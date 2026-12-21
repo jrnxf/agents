@@ -430,28 +430,35 @@ describe("the thread host", () => {
     expect(h.turns.at(-1)).toBe(0)
   })
 
-  // Bug: Claude Code exits at the end of the turn, and the background
-  // shells of its Bash tool still run (runner issue 06, the measure). The
-  // end of the turn ended the group only when its leader still ran.
-  test("a background shell outlives its turn", async () => {
+  // Bug: the background shells of a turn outlive Claude Code (runner issue
+  // 06, the measure), and nothing ended them. They belong to the session
+  // now, as in Claude Code: they stay after the turn, and the process of the
+  // next turn ends them.
+  test("a background shell outlives its turn until the next turn", async () => {
     const fake = fakeProcesses()
     const h = harness({ processes: fake.table })
+    let pid = 4242
     h.script = (request) => {
       const turn = holdTurn(request)
-      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+      return { ...turn, steps: [{ kind: "process", pid }, ...turn.steps] }
     }
     fake.alive.set(4242, 1_000)
     const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
     await settle(h)
-
-    // Claude Code exits. A shell that it started still runs in a group of
-    // its own.
-    fake.alive.delete(4242)
     driver(h).release()
     await waitFor(() => runner.state(h.thread)?.state === "idle", "the end")
+    expect(fake.ended).toEqual([])
+
+    pid = 4343
+    fake.alive.set(4343, 2_000)
+    await runner.command(send(h, "b"))
+    await driver(h).held()
+    await settle(h)
     expect(fake.ended).toEqual([4242])
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "b ends")
   })
 
   // Bug: a `process` call that comes after its turn ended was kept for no
@@ -510,7 +517,8 @@ describe("the thread host", () => {
     expect(fake.ended).toEqual([])
 
     driver(h).release()
-    await waitFor(() => fake.ended.includes(4242), "the end with its turn")
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "the end")
+    expect(fake.ended).toEqual([])
   })
 
   test("a queued draft with attachments jams the thread", async () => {

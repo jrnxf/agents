@@ -26,7 +26,7 @@ import {
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 
-import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 
 import type {
   ApprovalReply,
@@ -321,14 +321,58 @@ describe("the Claude driver", () => {
 
   // Bug: the turn gave its result, and Claude Code stays open for a shell
   // that it started in the background (measured on claude 2.1.332: a
-  // `sleep 90` kept the turn open after a success result). A stop then ends
-  // the turn with that success result, so the thread shows a stopped turn
-  // as done.
-  test("a stop after the result of a held turn ends it as stopped", async () => {
+  // `sleep 90` kept the turn open after a success result). The turn ran on
+  // until the shell ended, and the next message waited behind it.
+  test("a turn ends at its result while Claude Code stays open", async () => {
     const text = load("text")
     const record = recordingSink()
+    // The next query resumes the session. Claude Code first gives a turn
+    // of its own for the shell that the end stopped, with an empty result
+    // (measured on claude 2.1.332), then the answer.
+    const answer = text.findLast((message) => message.type === "result")
+    const notice = {
+      ...answer,
+      result: "",
+      origin: { kind: "task-notification" },
+    } as SDKMessage
     const { fake, driver } = make(
-      [{ messages: text, holdAt: text.length, quiet: true }],
+      [
+        { messages: text, holdAt: text.length, quiet: true },
+        { messages: [notice, ...text] },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await fake.held()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+    expect((await record.ended("turn-1")).result.status).toBe("success")
+
+    // The next message starts a turn. The open query ends first, so two
+    // Claude Code processes never write one session.
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    const outcome = await record.ended("turn-2")
+    expect(outcome.result.status).toBe("success")
+    expect(outcome.result.text).toBe(
+      answer?.type === "result" && answer.subtype === "success"
+        ? answer.result
+        : null,
+    )
+    expect(fake.calls).toHaveLength(2)
+    expect(fake.most).toBe(1)
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+  })
+
+  // Bug: the owner stops the turn as Claude Code gives its answer, and the
+  // answer comes after the stop. The turn ended with that success result,
+  // so the thread showed a stopped turn as done.
+  test("a stop before the result ends the turn as stopped", async () => {
+    const text = load("text")
+    const resultAt = text.findIndex((message) => message.type === "result")
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [{ messages: text, holdAt: resultAt, lateStop: true }],
       record.sink,
     )
     await driver.start("turn-1", { id: "d1", text: "Say hi." })

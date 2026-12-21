@@ -5,12 +5,18 @@
 // resolves only when the turn has ended and its Claude Code process exited,
 // so a new driver of the thread never resumes the session beside it.
 //
-// The turn ends at the last result of the query: one with no queued turn.
-// The driver then closes the input, so Claude Code exits, and reads the
-// stream to its end. A late steer can still start one more turn in Claude
-// Code before it exits, and the result of that turn is the last one. The
-// driver gives the last result through `ended`, and no result through
-// `event`, so a turn has one result in the log.
+// The turn ends at the final result of the query: one with no queued turn,
+// as Claude Code ends a turn at its result. The driver closes the input
+// there and gives the result through `ended`, and no result through
+// `event`, so a turn has one result in the log. Claude Code exits when its
+// input closes, unless a shell that it started in the background still
+// runs. It then stays open, and gives one more turn of its own when the
+// shell ends (measured on claude 2.1.332). That process belongs to the
+// session: the driver reads its stream to the end and drops it, and the
+// next turn ends it before its own query starts, so two Claude Code
+// processes never write one session. A background subagent keeps the turn
+// open: its steps belong to the turn, and the turn ends at the first final
+// result after the last one ended.
 //
 // It imports nothing from platform/. Its mapper has no costWeight, so each
 // weight is 0: the cost of a thread on the Mac belongs to the limits of a
@@ -107,7 +113,7 @@ export type ClaudeDriverOptions = {
   stopGraceMs?: number
   /**
    * How long the process may run after its stream ended before the driver
-   * kills its group. The turn ends only when the process is gone.
+   * kills its group. A stopped turn ends only when the process is gone.
    */
   exitGraceMs?: number
   /**
@@ -206,14 +212,13 @@ function endResult(subtype: string, error: string): ResultEvent {
 }
 
 /**
- * The result of a turn that the owner stopped. The interrupt result of
- * Claude Code stays as it is. A success result came before the stop: the
- * turn gave its answer, and Claude Code stayed open, for a shell that it
- * started in the background. That result ends the turn as an interrupt
- * would, so the turn reads as stopped, with the usage and the cost that it
- * spent. A stop between the final result and the exit of the process does
- * the same: the host wrote `run.cancel` by then, so the result matches the
- * log.
+ * The result of a turn that the owner stopped before its final result. The
+ * interrupt result of Claude Code stays as it is. A success result came
+ * after the stop: Claude Code gave its answer before it read the interrupt.
+ * That result ends the turn as an interrupt would, so the turn reads as
+ * stopped, with the usage and the cost that it spent. The host wrote
+ * `run.cancel` by then, so the result matches the log. A stop after the
+ * final result finds no turn: the turn ended at that result.
  */
 function stoppedResult(result: ResultEvent): ResultEvent {
   if (result.status !== "success") return result
@@ -336,6 +341,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // The end of the last query. A new query waits for it, so two Claude Code
   // processes never write one session.
   let last: Promise<void> = Promise.resolve()
+  // The turn that ended at its result while its Claude Code stays open for
+  // a shell in the background. The next turn ends that process.
+  let open: Turn | null = null
 
   const canUseTool =
     (turn: Turn): CanUseTool =>
@@ -489,8 +497,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // The last result counts no queued turn.
     let final = false
     let failure: unknown = null
+    // The background subagents that run now.
+    let agents = 0
+    // The query gave the result of a prompt of the turn.
+    let answered = false
 
     const take = (event: ReturnType<typeof mapper.map>[number]) => {
+      if (event.type === "background.agents") agents = event.count
       if (!isStored(event)) {
         sink.live(turn.id, event)
         return
@@ -506,6 +519,15 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       sink.event(turn.id, body)
     }
 
+    // The last events of the turn, and the step count of the session.
+    const settle = () => {
+      for (const event of mapper.endBackground()) take(event)
+      if (session !== null) {
+        session = { ...session, nextStep: mapper.state().nextStep }
+        sink.saved({ ...session })
+      }
+    }
+
     try {
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
@@ -519,6 +541,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       })
       turn.query = running
       for await (const message of running) {
+        // The turn ended at its result. A turn that Claude Code gives by
+        // itself, for a shell that ended, has no turn of the thread.
+        if (turn.finished) continue
         if (message.type === "system" && message.subtype === "init") {
           session = {
             sessionId: message.session_id,
@@ -531,25 +556,38 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         if (message.type === "result") {
           const reason = message.terminal_reason ?? message.stop_reason
           // The replay of a defer at the start of a resumed stream. Its
-          // result is not the result of this turn.
-          if (reason === "tool_deferred_unavailable") {
+          // result is not the result of this turn. Nor is the result of a
+          // turn that Claude Code gives by itself, before the answer, for a
+          // background task: a resume of a session whose shell the last
+          // query stopped starts with one (measured on claude 2.1.332).
+          if (
+            reason === "tool_deferred_unavailable" ||
+            (message.origin?.kind === "task-notification" && !answered)
+          ) {
             result = kept
             continue
           }
+          answered = true
           final = (message.queued_turn_count ?? 0) === 0
           // No new steer from here: the process exits after its queue.
           if (final) turn.input.close()
+          // A stopped turn waits for the exit, so the stop resolves after
+          // the process is gone, and its result reads as stopped.
+          const answer: ResultEvent | null = result
+          if (final && answer !== null && !turn.stopped && agents === 0) {
+            settle()
+            finish(turn, answer)
+            open = turn
+          }
         }
       }
     } catch (error) {
       failure = error
     }
-    for (const event of mapper.endBackground()) take(event)
-    if (session !== null) {
-      session = { ...session, nextStep: mapper.state().nextStep }
-      sink.saved({ ...session })
-    }
+    if (!turn.finished) settle()
     await Promise.all(turn.groups.map(exitOf))
+    if (open === turn) open = null
+    if (turn.finished) return
     const last: ResultEvent | null = result
     if (last !== null && turn.stopped) {
       finish(turn, stoppedResult(last))
@@ -596,6 +634,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     turn.input.push(userMessage(message.text))
     turns.set(id, turn)
     live = turn
+    // The process of the turn before still runs, for a shell in the
+    // background. The abort kills its group, and run() of that turn ends
+    // the shells, so the query of this turn waits only for that.
+    open?.abort.abort()
     const before = last
     turn.done = before.then(() => run(turn, resumed)).catch(() => undefined)
     last = turn.done

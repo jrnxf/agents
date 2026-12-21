@@ -69,6 +69,11 @@ export type Play = {
   }
   /** The tasks that an interrupt while it stands still takes to stop it. */
   stopTasks?: number
+  /**
+   * An interrupt while it stands still does not stop the play: Claude Code
+   * gave the rest of its answer before it read the interrupt.
+   */
+  lateStop?: boolean
 }
 
 export type FakeCall = {
@@ -187,7 +192,7 @@ export function fakeQuery(plays: Play[]) {
           await until(() => released || interrupted || signal?.aborted === true)
           holding = null
           check()
-          if (interrupted) {
+          if (interrupted && !play.lateStop) {
             for (let task = 0; task < (play.stopTasks ?? 0); task += 1) {
               await new Promise((resolve) => setTimeout(resolve, 0))
             }

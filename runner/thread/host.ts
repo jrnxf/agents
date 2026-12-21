@@ -354,10 +354,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let last: Promise<unknown> = Promise.resolve()
   let batch: SinkItem[] | null = null
   /**
-   * The agent process that the driver table keeps, and the turn that ran
-   * when the driver gave it. Each turn of a driver has a process of its own.
+   * The agent process that the driver table keeps. Each turn of a driver
+   * has a process of its own, and it stays kept after its turn ended, until
+   * the process of the next turn comes.
    */
-  let agent: { process: AgentProcess; turn: string | null } | null = null
+  let agent: AgentProcess | null = null
   /**
    * The entries that a step stages before the first entry of the queue: the
    * `thread.start` of a create, or the end of the cut turn of a resume. A
@@ -580,10 +581,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (running !== null && driver !== null) {
         await driver.stop(running).catch(() => undefined)
       }
-      const own = group ? (agent?.process ?? null) : null
+      const own = group ? agent : null
       if (own !== null) {
         agent = null
-        // The stop above waited for the exit of the agent.
+        // The stop above waited for the exit of the agent of a running
+        // turn. The process of an ended turn can still run, for a shell
+        // in the background, and ends here.
         await endIfSame(processes, own, { until: Date.now() }).catch(
           () => false,
         )
@@ -702,27 +705,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       staged.push(append(turn, event))
     }
     staged.push(append(turn, outcome.result))
-    // The background shells of Claude Code outlive it (issue 06, the
-    // measure), so the end of the turn ends its process group while the
-    // group can still exist. A process of the next turn stays.
-    const own = agent !== null && agent.turn === turn ? agent.process : null
-    if (own !== null) {
-      agent = null
-      // The driver ends a turn only after its agent process exited.
-      await endIfSame(processes, own, { until: Date.now() }).catch(() => false)
-    }
+    // The agent process stays kept after its turn: a shell that it started
+    // in the background belongs to the session, as in Claude Code (runner
+    // spec 5.5). The process of the next turn, a delete, a failed step or
+    // the restart check ends it.
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
     staged.push(...step.entries)
-    commit(
-      {
-        queue: step.state,
-        recoveries: 0,
-        ...(own === null ? {} : { driver: { process: null } }),
-      },
-      staged,
-    )
+    commit({ queue: step.state, recoveries: 0 }, staged)
   }
 
   async function ask(
@@ -771,14 +762,23 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const startedAt = await processes.startedAt(pid)
     if (startedAt === null) return
     const process = { group: pid, startedAt }
-    // The end of its turn did not see it, so it ends now.
+    // Its turn ended before it came, so no turn keeps it, and it ends now.
     if (facts.ended.has(turn)) {
       await endIfSame(processes, process, { until: Date.now() }).catch(
         () => false,
       )
       return
     }
-    agent = { process, turn }
+    // The kept process of a turn before ends first. The driver ended it
+    // before it started this one, so this end finds only what it left.
+    const before = agent
+    if (before !== null && before.group !== process.group) {
+      agent = null
+      await endIfSame(processes, before, { until: Date.now() }).catch(
+        () => false,
+      )
+    }
+    agent = process
     commit({ driver: { process } }, [])
   }
 
