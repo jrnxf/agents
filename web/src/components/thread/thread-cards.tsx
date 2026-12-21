@@ -18,6 +18,7 @@ import * as React from "react"
 
 import { QuestionCardView, type QuestionAnswer } from "./question-card"
 import { useThreadViewLog } from "./thread-log-context"
+import { useReportOpenCard } from "@/app/thread-list"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
@@ -336,6 +337,7 @@ export function ThreadCards({
     () => (entries === undefined ? null : openCardOf(entries)),
     [entries],
   )
+  useReportOpenCard(threadId, card)
   if (card === null) return null
   if (card.kind === "question") {
     return (
