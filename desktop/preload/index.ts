@@ -12,6 +12,7 @@ import { SHELL_GLOBAL, type ShellApi } from "../contract"
 import { alertsCalls } from "./alerts"
 import { externalCalls } from "./external"
 import { folderCalls } from "./folder"
+import { runnerCalls } from "./runner"
 import { themeCalls } from "./theme"
 import { updateCalls } from "./update"
 import { versionCalls } from "./version"
@@ -22,6 +23,7 @@ const api: ShellApi = {
   ...themeCalls,
   ...folderCalls,
   ...alertsCalls,
+  ...runnerCalls,
   ...updateCalls,
 }
 
