@@ -8,6 +8,7 @@ import {
   contextUse,
   fixBox,
   pullRequestPanel,
+  stepsText,
   threadSpent,
 } from "./thread-panel"
 
@@ -204,4 +205,11 @@ describe("changesPanel", () => {
     expect(text(empty, "uncommitted")).toBe("No changes yet.")
     expect(text(empty, "branch")).toBe("No changes yet.")
   })
+})
+
+// A text reply has no step, and "0 steps" reads as a fault.
+test("a count of no step shows no text", () => {
+  expect(stepsText(0)).toBeNull()
+  expect(stepsText(1)).toBe("1 step")
+  expect(stepsText(9)).toBe("9 steps")
 })

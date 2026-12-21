@@ -7,6 +7,7 @@ import {
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
+  stepsText,
   type ThreadLine,
   type ThreadStep,
   type ThreadTurn,
@@ -167,9 +168,7 @@ function Fold({
           )}
         </span>
         <span aria-hidden className="size-[3px] rounded-full bg-current/50" />
-        <span>
-          {fold.steps} {fold.steps === 1 ? "step" : "steps"}
-        </span>
+        <span>{stepsText(fold.steps)}</span>
       </CollapsibleTrigger>
       <CollapsibleContent className="-mx-2">
         <div className="flex flex-col gap-px pt-1.5">

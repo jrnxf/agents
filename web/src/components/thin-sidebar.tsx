@@ -16,6 +16,7 @@
 import {
   foldedAncestor,
   modelLabel,
+  providerLabelOf,
   needsYouGroups,
   type OwnerLabel,
   repositoryLabel,
@@ -140,7 +141,9 @@ function useFolds(storageKey: string, max = Number.POSITIVE_INFINITY) {
  */
 function engineOf(thread: ListThread): string | undefined {
   const { provider, model } = thread.summary
-  return model === "" ? undefined : `${provider} · ${engineText(thread)}`
+  return model === ""
+    ? undefined
+    : `${providerLabelOf(provider)} · ${engineText(thread)}`
 }
 
 /**
@@ -150,7 +153,7 @@ function engineOf(thread: ListThread): string | undefined {
  */
 function engineText(thread: ListThread): string {
   const { provider, model } = thread.summary
-  return model === "" ? provider : modelLabel(model)
+  return model === "" ? providerLabelOf(provider) : modelLabel(model)
 }
 
 /** The color of the status of a row, by `status.state`: waiting reads in the attention color. */

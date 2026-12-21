@@ -24,11 +24,17 @@ export type AppSettings = {
   newThreadRunsOn: RunsOn
   /** The settings of each repository, by its `repository` name. */
   repositories: Readonly<Record<string, RepositorySettings>>
+  /**
+   * The model that the owner picked last on the new thread page, by provider
+   * id. The empty string is the default model of the provider.
+   */
+  lastModels: Readonly<Record<string, string>>
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   newThreadRunsOn: "mac",
   repositories: {},
+  lastModels: {},
 }
 
 /** Where the settings live. Sync, as `localStorage` is. */
@@ -55,6 +61,7 @@ const settingsSchema = z.object({
       }),
     )
     .catch({}),
+  lastModels: z.record(z.string(), z.string()).catch({}),
 })
 
 function parse(text: string | null): AppSettings {
@@ -69,7 +76,11 @@ function parse(text: string | null): AppSettings {
         ...(value.mode === undefined ? {} : { mode: value.mode }),
       }
     }
-    return { newThreadRunsOn: parsed.data.newThreadRunsOn, repositories }
+    return {
+      newThreadRunsOn: parsed.data.newThreadRunsOn,
+      repositories,
+      lastModels: parsed.data.lastModels,
+    }
   } catch {
     return DEFAULT_SETTINGS
   }
@@ -151,6 +162,33 @@ export function repositoryMode(
     provider.modes.some((choice) => choice.value === mode)
     ? mode
     : null
+}
+
+/**
+ * The model that the new thread page starts with: the last pick of the owner
+ * for this provider, while the provider still lists it. Else null: the
+ * default model of the provider.
+ */
+export function lastModel(
+  settings: AppSettings,
+  provider: ProviderInfo,
+): string | null {
+  const model = settings.lastModels[provider.id]
+  return model !== undefined && provider.models.some((m) => m.value === model)
+    ? model
+    : null
+}
+
+/** The settings with the model that the owner picked for a provider. */
+export function withLastModel(
+  settings: AppSettings,
+  providerId: string,
+  model: string,
+): AppSettings {
+  return {
+    ...settings,
+    lastModels: { ...settings.lastModels, [providerId]: model },
+  }
 }
 
 /**
