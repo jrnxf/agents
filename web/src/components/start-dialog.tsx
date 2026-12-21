@@ -32,6 +32,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
+import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 
 import type { ApiModelPick, Effort } from "@platform/http/api-types"
@@ -40,7 +41,8 @@ import type { ApiModelPick, Effort } from "@platform/http/api-types"
 export function StartDialog() {
   const { state, close } = useStartDialog()
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
-  const apiAgents = useAgents().data
+  // The shell reads no host, so it has no agent to start (spec 5.4).
+  const apiAgents = useAgents(readsHost).data
   // The dialog shows only when an agent can start. The form has no agent
   // to show otherwise.
   if (startableAgents(apiAgents ?? []).length === 0) return null
@@ -115,7 +117,7 @@ export function StartForm({
 }) {
   const navigate = useNavigate()
   const state = { open: active, agent: wantedAgent, input: wantedInput }
-  const apiAgents = useAgents().data
+  const apiAgents = useAgents(readsHost).data
   const agents = React.useMemo(
     () => startableAgents(apiAgents ?? []).map(toViewAgent),
     [apiAgents],

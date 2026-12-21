@@ -7,6 +7,7 @@ import { refresh } from "@/api/refresh"
 import { SettingRow } from "@/components/settings-row"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
+import { readsHost } from "@/lib/shell"
 
 import type {
   PushDevicesResponse,
@@ -118,7 +119,9 @@ async function readState(publicKey: string): Promise<SubscriptionState> {
  * settings page opens.
  */
 export function usePushState() {
-  const key = useQuery(keyQuery)
+  // Web Push is of the host. The shell reads no host (desktop shell spec
+  // 5.4) and shows its own alerts.
+  const key = useQuery({ ...keyQuery, enabled: readsHost })
   const supported = pushSupported()
   const subscription = useQuery({
     queryKey: ["push", "subscription", key.data?.publicKey ?? null],
