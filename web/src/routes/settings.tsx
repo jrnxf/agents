@@ -1,25 +1,42 @@
-import { Radio } from "@base-ui/react/radio"
-import { RadioGroup } from "@base-ui/react/radio-group"
-import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react"
+// The Settings screen of the Workspace (desktop shell spec 5.14, issue 10):
+// General, This Mac, Notifications, Approvals and Shortcut. The shell shows
+// each group. The browser app hides This Mac and Shortcut, and keeps the
+// new thread defaults and the repository marks of the host.
+import { runsOnChoices, type RunsOn } from "@jrnxf/agents/chat/client"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import * as React from "react"
 
+import { HOST_SPEAKS, appSettings } from "@/api/new-thread-ports"
+import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
-import { PageHeader, SectionLabel } from "@/components/page"
+import { PageHeader } from "@/components/page"
 import { RepositoryMarksSetting } from "@/components/repository-marks-setting"
-import { SettingRow } from "@/components/settings-row"
-import { ThreadDefaultsSetting } from "@/components/thread-defaults-setting"
 import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@/components/ui/segmented-control"
-import { PairHubLine } from "@/components/workspace/parts"
-import { readsHost } from "@/lib/shell"
+  ChoiceControl,
+  SettingRow,
+  SettingsGroup,
+  SwitchSkeleton,
+  type Choice,
+} from "@/components/settings-row"
+import { ShortcutSetting } from "@/components/shortcut-setting"
+import { ThreadDefaultsSetting } from "@/components/thread-defaults-setting"
+import { Switch } from "@/components/ui/switch"
+import { PairHubLine, WorkspaceColumn } from "@/components/workspace/parts"
+import { readsHost, shell } from "@/lib/shell"
 import { setTheme, useTheme, type Theme } from "@/lib/theme"
+import {
+  setWindowSettings,
+  useWindowSettings,
+  type TurnEndAlert,
+} from "@/lib/window-settings"
 
-const themes = [
-  { value: "system", label: "System", icon: MonitorIcon },
-  { value: "light", label: "Light", icon: SunIcon },
-  { value: "dark", label: "Dark", icon: MoonIcon },
-] as const
+import type { ShellApi } from "../../../desktop/contract"
+
+const themes: readonly Choice<Theme>[] = [
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+  { value: "system", label: "System" },
+]
 
 function ThemeSetting() {
   const theme = useTheme()
@@ -29,72 +46,183 @@ function ThemeSetting() {
       title="Theme"
       description="System follows the setting of this device."
     >
-      <RadioGroup
-        aria-label="Theme"
+      <ChoiceControl
+        label="Theme"
         value={theme}
-        onValueChange={(value) => setTheme(value as Theme)}
-        render={<SegmentedControl size="sm" />}
-      >
-        {themes.map((t) => (
-          <Radio.Root
-            key={t.value}
-            value={t.value}
-            data-theme-option={t.value}
-            render={<SegmentedControlItem />}
-          >
-            <t.icon />
-            {t.label}
-          </Radio.Root>
-        ))}
-      </RadioGroup>
+        choices={themes}
+        onChange={setTheme}
+      />
     </SettingRow>
   )
 }
 
-/**
- * The settings: the theme, the new thread defaults and the notifications of
- * this browser, and the marks of the repositories.
- */
+const runsOnLabels: Readonly<Record<RunsOn, string>> = {
+  mac: "This Mac",
+  host: "Host",
+}
+
+/** The settings of the app, as a React store. */
+export function useAppSettings() {
+  return React.useSyncExternalStore(appSettings.subscribe, appSettings.read)
+}
+
+function RunsOnSetting() {
+  const settings = useAppSettings()
+  const choices = runsOnChoices(HOST_SPEAKS).map((value) => ({
+    value,
+    label: runsOnLabels[value],
+  }))
+  // "Host" counts as This Mac while no host runner speaks the protocol.
+  const value = HOST_SPEAKS ? settings.newThreadRunsOn : "mac"
+  return (
+    <SettingRow
+      data-slot="runs-on-setting"
+      title="Where a new thread runs"
+      description="You can change it for each thread."
+    >
+      <ChoiceControl
+        label="Where a new thread runs"
+        value={value}
+        choices={choices}
+        onChange={(newThreadRunsOn) =>
+          appSettings.write({ ...appSettings.read(), newThreadRunsOn })
+        }
+      />
+    </SettingRow>
+  )
+}
+
+const openAtLoginKey = ["open-at-login"] as const
+
+/** "Open the app at login": the login item of the app, as the system reads it. */
+function OpenAtLoginSetting({ api }: { api: ShellApi }) {
+  const client = useQueryClient()
+  const { data } = useQuery({
+    queryKey: openAtLoginKey,
+    queryFn: async () => (await api.getOpenAtLogin()) === true,
+  })
+  const [sending, setSending] = React.useState(false)
+  return (
+    <SettingRow data-slot="open-at-login" title="Open the app at login">
+      {data === undefined ? (
+        <SwitchSkeleton />
+      ) : (
+        <Switch
+          aria-label="Open the app at login"
+          checked={data}
+          disabled={sending}
+          onCheckedChange={(on) => {
+            setSending(true)
+            // The switch shows what the system holds after the write: an
+            // app with no signature can see the call fail with no error.
+            api
+              .setOpenAtLogin(on)
+              .catch((error: unknown) => {
+                console.warn(`[login] could not set the item: ${String(error)}`)
+              })
+              .then(() =>
+                client.invalidateQueries({ queryKey: openAtLoginKey }),
+              )
+              .finally(() => setSending(false))
+          }}
+        />
+      )}
+    </SettingRow>
+  )
+}
+
+const turnEndChoices: readonly Choice<TurnEndAlert>[] = [
+  { value: "background", label: "In the background" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+]
+
+/** The two alerts of this Mac, kept in the window (spec 5.18). */
+function MacAlertSettings() {
+  const settings = useWindowSettings()
+  return (
+    <>
+      <SettingRow
+        data-slot="alert-needs-you"
+        title="Alert on this Mac when a thread needs you"
+        description="An approval or a question."
+      >
+        <Switch
+          aria-label="Alert on this Mac when a thread needs you"
+          checked={settings.alertNeedsYou}
+          onCheckedChange={(alertNeedsYou) =>
+            setWindowSettings({ alertNeedsYou })
+          }
+        />
+      </SettingRow>
+      <SettingRow
+        data-slot="alert-turn-end"
+        title="Alert on this Mac when a turn ends"
+        description="In the background: only while you use another app."
+      >
+        <ChoiceControl
+          label="Alert on this Mac when a turn ends"
+          value={settings.alertTurnEnd}
+          choices={turnEndChoices}
+          onChange={(alertTurnEnd) => setWindowSettings({ alertTurnEnd })}
+        />
+      </SettingRow>
+    </>
+  )
+}
+
+function ApprovalsSetting() {
+  return (
+    <SettingRow
+      data-slot="ask-before-push"
+      title="Ask before a push or a pull request"
+      description="For runs on the host."
+    >
+      {/* The host asks each time, and no setting changes it yet. */}
+      <Switch
+        aria-label="Ask before a push or a pull request"
+        checked
+        disabled
+      />
+    </SettingRow>
+  )
+}
+
+/** The Settings screen. */
 export function SettingsScreen() {
   return (
     <div data-screen="settings" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Settings" />
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-8">
-        <div className="flex max-w-xl flex-col gap-6">
-          <section>
-            <SectionLabel>Appearance</SectionLabel>
-            <div className="mt-2 rounded-xl border bg-card">
-              <ThemeSetting />
-            </div>
-          </section>
-          <section>
-            <SectionLabel>New threads</SectionLabel>
-            <div className="mt-2 rounded-xl border bg-card">
+      <WorkspaceColumn className="flex flex-col gap-5">
+        <SettingsGroup label="General" data-slot="general">
+          <ThemeSetting />
+          <RunsOnSetting />
+          {shell && <OpenAtLoginSetting api={shell} />}
+        </SettingsGroup>
+        <MacSettings />
+        <SettingsGroup label="Notifications" data-slot="notifications">
+          {shell && <MacAlertSettings />}
+          {readsHost ? (
+            <NotificationsSetting />
+          ) : (
+            <PairHubLine className="py-3 not-first:border-t" />
+          )}
+        </SettingsGroup>
+        <SettingsGroup label="Approvals" data-slot="approvals">
+          <ApprovalsSetting />
+        </SettingsGroup>
+        <ShortcutSetting />
+        {readsHost && (
+          <>
+            <SettingsGroup label="New threads" data-slot="new-threads">
               <ThreadDefaultsSetting />
-            </div>
-          </section>
-          <section>
-            <SectionLabel>Notifications</SectionLabel>
-            <div className="mt-2 rounded-xl border bg-card">
-              {readsHost ? (
-                <NotificationsSetting />
-              ) : (
-                <PairHubLine className="px-3.5 py-3" />
-              )}
-            </div>
-          </section>
-          <section>
-            <SectionLabel>Repositories</SectionLabel>
-            <div className="mt-2 rounded-xl border bg-card">
-              {readsHost ? (
-                <RepositoryMarksSetting />
-              ) : (
-                <PairHubLine className="px-3.5 py-3" />
-              )}
-            </div>
-          </section>
-        </div>
-      </div>
+            </SettingsGroup>
+            <SettingsGroup label="Repositories" data-slot="repositories">
+              <RepositoryMarksSetting />
+            </SettingsGroup>
+          </>
+        )}
+      </WorkspaceColumn>
     </div>
   )
 }

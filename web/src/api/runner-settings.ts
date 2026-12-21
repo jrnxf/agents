@@ -1,0 +1,92 @@
+// The runner settings of the window (desktop shell spec 5.14, issue 10): the
+// `RunnerSettings` port that the This Mac group and the repository page read
+// and write. The runner of today has no settings path (spec 5.24), so the
+// shell gets `noRunnerSettings`, and the screens read "Needs a newer
+// runner". A dev build in the browser reads the fake source as its runner,
+// so it gets the fake settings path, kept in the window.
+import {
+  fakeRunnerSettings,
+  noRunnerSettings,
+  type RunnerSettings,
+  type RunnerSettingsChange,
+  type RunnerSettingsValues,
+} from "@jrnxf/agents/chat/client"
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query"
+import * as React from "react"
+
+import { windowStorage } from "./thread-sources"
+import { toast } from "@/components/ui/toast"
+import { shell } from "@/lib/shell"
+
+/**
+ * The window reads a runner of this Mac: the shell does, and a dev build in
+ * the browser reads the fake source as one. The browser app has none, so it
+ * hides the This Mac group (spec 5.14).
+ */
+export const readsMacRunner: boolean =
+  shell !== undefined || import.meta.env.DEV
+
+export const appRunnerSettings: RunnerSettings =
+  shell === undefined && import.meta.env.DEV
+    ? fakeRunnerSettings(windowStorage)
+    : noRunnerSettings
+
+const runnerSettingsKey = ["runner-settings"] as const
+
+export function runnerSettingsQuery(port: RunnerSettings) {
+  return queryOptions({
+    queryKey: runnerSettingsKey,
+    queryFn: () => port.read(),
+  })
+}
+
+/**
+ * Sends one change to the runner. It sends nothing to a runner with no
+ * settings path, or before the first read. The screen then shows what the
+ * runner answers, not what it asked for.
+ */
+export async function changeRunnerSetting(
+  client: QueryClient,
+  port: RunnerSettings,
+  change: RunnerSettingsChange,
+): Promise<void> {
+  const held = client.getQueryData<RunnerSettingsValues | null>(
+    runnerSettingsKey,
+  )
+  if (held === undefined || held === null) return
+  const next = await port.write(change)
+  client.setQueryData(runnerSettingsKey, next)
+}
+
+export type RunnerSettingsView = {
+  /** Undefined while the first read runs. Null: no settings path. */
+  values: RunnerSettingsValues | null | undefined
+  change(change: RunnerSettingsChange): void
+}
+
+/** The runner settings of the app, for the screens. */
+export function useRunnerSettings(): RunnerSettingsView {
+  const client = useQueryClient()
+  const { data } = useQuery({
+    ...runnerSettingsQuery(appRunnerSettings),
+    enabled: readsMacRunner,
+  })
+  const change = React.useCallback(
+    (next: RunnerSettingsChange) => {
+      changeRunnerSetting(client, appRunnerSettings, next).catch(() => {
+        toast.add({
+          title: "The runner did not save the setting.",
+          description: "Try again.",
+          timeout: 8_000,
+        })
+      })
+    },
+    [client],
+  )
+  return { values: data, change }
+}

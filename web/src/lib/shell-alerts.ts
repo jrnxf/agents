@@ -12,6 +12,11 @@ import {
 } from "@jrnxf/agents/chat/client"
 
 import { appThreadList } from "../api/thread-sources"
+import {
+  DEFAULT_WINDOW_SETTINGS,
+  windowSettings,
+  type WindowSettings,
+} from "./window-settings"
 
 import type { ShellApi } from "../../../desktop/contract"
 
@@ -24,12 +29,24 @@ export type AlertPlace = {
 }
 
 /**
- * The defaults of 2026-12-20 (spec 5.18). A thread that starts to need you
- * alerts unless the owner reads it now. A turn end alerts only when the app
- * is not in front. The switches of issue 10 change both later.
+ * Whether an alert shows (spec 5.18), by the two Mac switches of Settings
+ * (issue 10). With the defaults of 2026-12-20, a thread that starts to need
+ * you alerts unless the owner reads it now, and a turn end alerts only when
+ * the app is not in front.
  */
-export function shouldAlert(alert: ThreadAlert, place: AlertPlace): boolean {
-  if (alert.kind === "turn-end") return !place.focused
+export function shouldAlert(
+  alert: ThreadAlert,
+  place: AlertPlace,
+  settings: Pick<
+    WindowSettings,
+    "alertNeedsYou" | "alertTurnEnd"
+  > = DEFAULT_WINDOW_SETTINGS,
+): boolean {
+  if (alert.kind === "turn-end") {
+    if (settings.alertTurnEnd === "never") return false
+    return settings.alertTurnEnd === "always" || !place.focused
+  }
+  if (!settings.alertNeedsYou) return false
   return !(place.focused && place.openThread === alert.thread)
 }
 
@@ -61,6 +78,8 @@ export function followAlerts(
   window: {
     place(): AlertPlace
     go(path: string): void
+    /** The Mac alert switches of Settings, read at each alert. */
+    settings?(): Pick<WindowSettings, "alertNeedsYou" | "alertTurnEnd">
   },
 ): () => void {
   const watch = makeAlertWatch()
@@ -70,8 +89,9 @@ export function followAlerts(
     const alerts = watch(snapshot)
     if (alerts.length > 0) {
       const place = window.place()
+      const settings = window.settings?.()
       for (const alert of alerts) {
-        if (!shouldAlert(alert, place)) continue
+        if (!shouldAlert(alert, place, settings)) continue
         const { thread, title, line } = alert
         shell.notify({ thread, title, line }).catch(warn("no alert"))
       }
@@ -104,6 +124,7 @@ export function startShellAlerts(
       focused: document.hasFocus(),
       openThread: threadOfPath(router.state.location.pathname),
     }),
+    settings: windowSettings,
     go: (path) => {
       router.navigate({ href: path }).catch(warn("no path"))
     },

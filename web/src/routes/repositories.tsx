@@ -112,6 +112,37 @@ function ImageCell({
   )
 }
 
+/**
+ * The name of a row. A repository opens its settings page, and the link
+ * covers the row. A folder with no repository has no page (spec 5.14).
+ */
+function RowName({ row }: { row: RepositoryRow }) {
+  const name = "truncate text-ui font-medium"
+  if (row.repository === null) {
+    return (
+      <span className={name} title={row.key}>
+        {row.label}
+      </span>
+    )
+  }
+  const [owner = "", repo = ""] = row.repository.split("/")
+  return (
+    <Link
+      to="/repositories/$owner/$name/settings"
+      params={{ owner, name: repo }}
+      data-slot="repository-settings-link"
+      title={row.key}
+      aria-label={`The settings of ${row.label}`}
+      className={cn(
+        name,
+        "rounded-sm outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-3 focus-visible:after:ring-ring/50",
+      )}
+    >
+      {row.label}
+    </Link>
+  )
+}
+
 function Row({
   row,
   runsOn,
@@ -134,9 +165,7 @@ function Row({
       )}
     >
       <RepoMark label={row.label} repository={row.repository ?? undefined} />
-      <span className="truncate text-ui font-medium" title={row.key}>
-        {row.label}
-      </span>
+      <RowName row={row} />
       <span className="truncate text-xs text-muted-foreground">
         {runsOnLabel[runsOn]}
       </span>
@@ -144,7 +173,7 @@ function Row({
         {mode}
       </span>
       <ImageCell row={row} waits={waits} />
-      <span className="relative flex h-full items-center justify-end">
+      <span className="relative z-10 flex h-full items-center justify-end">
         <span
           data-slot="repository-open"
           className={cn(
