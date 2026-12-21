@@ -12,7 +12,6 @@ import {
   useThreadList,
   useThreadListSnapshot,
 } from "@/app/thread-list"
-import { CommandMenu } from "@/components/command-menu"
 import { CredentialBanner } from "@/components/credential-banner"
 import { HandoffDialog } from "@/components/handoff-dialog"
 import {
@@ -24,6 +23,7 @@ import {
 } from "@/components/nav"
 import { usePushState } from "@/components/notifications-setting"
 import { SidebarHiddenContext, SidebarSheetContext } from "@/components/page"
+import { Palette, type PaletteActions } from "@/components/palette"
 import { MarkHubContext } from "@/components/repo-mark"
 import { StartDialog } from "@/components/start-dialog"
 import { ThinSidebar } from "@/components/thin-sidebar"
@@ -137,6 +137,9 @@ function ShellBody() {
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  // The "Needs you" filter of the sidebar and of the sheet: one state, so
+  // the palette item sets it for both.
+  const [needsOnly, setNeedsOnly] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
   useMarkSeen(open.thread)
 
@@ -199,7 +202,22 @@ function ShellBody() {
   }, [])
 
   const openMenu = () => setMenuOpen(true)
+  const setSidebarHidden = sidebar.set
+  const paletteActions = React.useMemo<PaletteActions>(
+    () => ({
+      "needs-you": () => {
+        setNeedsOnly(true)
+        // The filter shows in the sidebar, or in the sheet on a narrow window.
+        if (window.matchMedia("(min-width: 48rem)").matches) {
+          setSidebarHidden(false)
+        } else setSheetOpen(true)
+      },
+    }),
+    [setSidebarHidden],
+  )
   const sidebarProps = {
+    needsOnly,
+    onNeedsOnly: setNeedsOnly,
     selectedThread: open.thread,
     agent: open.agent,
     workspace,
@@ -253,7 +271,11 @@ function ShellBody() {
               />
             </SheetContent>
           </Sheet>
-          <CommandMenu open={menuOpen} onOpenChange={setMenuOpen} />
+          <Palette
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            actions={paletteActions}
+          />
           <StartDialog />
           <HandoffDialog />
         </SidebarHiddenContext.Provider>

@@ -65,6 +65,32 @@ export const keyTable = [
     action: "Hide or show the sidebar",
     scope: "anywhere",
   },
+  // The palette (issue 08). Base UI moves the mark and opens the item: these
+  // rows name the keys for the key list and the menus.
+  {
+    id: "palette-up",
+    chord: { key: "arrowup" },
+    action: "Move the mark up",
+    scope: "palette",
+  },
+  {
+    id: "palette-down",
+    chord: { key: "arrowdown" },
+    action: "Move the mark down",
+    scope: "palette",
+  },
+  {
+    id: "palette-open",
+    chord: { key: "enter" },
+    action: "Open the marked row",
+    scope: "palette",
+  },
+  {
+    id: "palette-close",
+    chord: { key: "escape" },
+    action: "Close the palette",
+    scope: "palette",
+  },
 ] as const satisfies readonly KeyRow[]
 
 export type KeyId = (typeof keyTable)[number]["id"]
@@ -76,7 +102,15 @@ export function keyRow(id: KeyId): KeyRow {
   return row
 }
 
-const NAMES: Record<string, string> = { ",": ",", "[": "[", "]": "]" }
+const NAMES: Record<string, string> = {
+  ",": ",",
+  "[": "[",
+  "]": "]",
+  arrowup: "↑",
+  arrowdown: "↓",
+  enter: "↵",
+  escape: "Esc",
+}
 
 /** The key as the app shows it: "⌘K" on a Mac, "Ctrl K" elsewhere. */
 export function keyLabel(chord: KeyChord): string {
