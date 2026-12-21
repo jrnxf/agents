@@ -40,6 +40,25 @@ export function inventedUuid(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
 }
 
+/**
+ * The tool server of the runner listens on 127.0.0.1 at a port that the
+ * system picks, and each thread has a bearer token (tools for threads spec,
+ * sections 5.2 and 5.3). A recording keeps the shape with port 9 and this
+ * token.
+ */
+export const INVENTED_PORT = 9
+export const INVENTED_TOKEN = "fixture-thread-token"
+const localPortPattern =
+  /\b(http:\/\/127\.0\.0\.1):\d+(?=\/mcp\/(?:thread|pr)\b)/g
+const bearerPattern = /\bBearer [A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/
+
+export function scrubTokens(text: string, tokens: readonly string[]): string {
+  for (const token of tokens) {
+    if (token.length > 0) text = text.replaceAll(token, INVENTED_TOKEN)
+  }
+  return text
+}
+
 function invented(prefix: string, n: number): string {
   return `${prefix}fixture_${String(n).padStart(2, "0")}`
 }
@@ -126,6 +145,8 @@ export function createScrubber(options: {
   paths: readonly PathRule[]
   /** The facts of this machine. The default reads them. */
   local?: LocalFacts
+  /** Thread tokens of the run, each replaced by `INVENTED_TOKEN`. */
+  tokens?: readonly string[]
 }): (value: unknown) => unknown {
   const uuids = new Map<string, string>()
   const ids = new Map<string, Map<string, string>>()
@@ -171,6 +192,8 @@ export function createScrubber(options: {
     // Scan the whole JSON text, so that an id or a path inside a string (a
     // tool result that holds JSON, a model reply) is also replaced.
     let text = JSON.stringify(redactFields(redactInit(value)))
+    text = scrubTokens(text, options.tokens ?? [])
+    text = text.replace(localPortPattern, `$1:${INVENTED_PORT}`)
     for (const rule of rules) text = text.split(rule.real).join(rule.invented)
     for (const [pattern, replacement] of genericPaths) {
       text = text.replace(pattern, replacement)
@@ -216,8 +239,23 @@ export function localFacts(): LocalFacts {
 export function findLeaks(
   text: string,
   local: LocalFacts = localFacts(),
+  /** The thread tokens of the run. */
+  tokens: readonly string[] = [],
 ): string[] {
   const leaks: string[] = []
+  for (const token of tokens) {
+    if (token.length > 0 && text.includes(token)) {
+      leaks.push("secret: holds a thread token")
+    }
+  }
+  if (bearerPattern.test(text)) leaks.push("secret: holds a bearer token")
+  if (
+    text
+      .match(localPortPattern)
+      ?.some((url) => !url.endsWith(`:${INVENTED_PORT}`))
+  ) {
+    leaks.push("address: holds the local port of a real run")
+  }
   const pathPatterns: RegExp[] = [
     /\/Users\//,
     /\/private\//,

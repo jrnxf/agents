@@ -11,13 +11,19 @@ import type { DriverChoice, DriverModes } from "../../queue/types"
 // refuses a missing mode and an unknown one. The names are those of the
 // mode selector of Claude desktop, as the provider list of the app names
 // them (`chat/client/providers.ts`). Claude desktop does not name `dontAsk`.
-const modeNames: Record<PermissionMode, string> = {
-  default: "Ask",
-  acceptEdits: "Accept edits",
-  plan: "Plan",
-  auto: "Auto",
-  dontAsk: "Don't ask",
-  bypassPermissions: "Bypass permissions",
+//
+// The rank orders the modes from the narrowest (0) to the widest, for rule
+// 5 of the tools for threads spec: no tool widens a mode, and the narrowest
+// mode runs no tool that changes something. `dontAsk` runs only what is
+// pre-approved ("deny if not pre-approved", sdk.d.ts of 0.3.332), so it is
+// narrower than `default`. The owner picked this order.
+const modeTable: Record<PermissionMode, { label: string; rank: number }> = {
+  default: { label: "Ask", rank: 2 },
+  acceptEdits: { label: "Accept edits", rank: 3 },
+  plan: { label: "Plan", rank: 0 },
+  auto: { label: "Auto", rank: 4 },
+  dontAsk: { label: "Don't ask", rank: 1 },
+  bypassPermissions: { label: "Bypass permissions", rank: 5 },
 }
 
 /**
@@ -26,13 +32,19 @@ const modeNames: Record<PermissionMode, string> = {
  * where auto mode is available (sdk.d.ts of 0.3.332, `permissionMode`).
  */
 export const claudeModes: DriverModes = {
-  modes: Object.entries(modeNames).map(([value, label]) => ({ value, label })),
+  modes: Object.entries(modeTable).map(([value, { label }]) => ({
+    value,
+    label,
+  })),
   default: "auto",
+  ranks: Object.fromEntries(
+    Object.entries(modeTable).map(([value, { rank }]) => [value, rank]),
+  ),
 }
 
 /** True when the value is a permission mode of the pinned SDK. */
 export function isClaudeMode(mode: string): mode is PermissionMode {
-  return Object.hasOwn(modeNames, mode)
+  return Object.hasOwn(modeTable, mode)
 }
 
 /**
