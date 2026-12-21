@@ -139,6 +139,7 @@ function Fold({
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
 }) {
+  const count = stepsText(fold.steps)
   return (
     <Collapsible className="flex flex-col">
       <CollapsibleTrigger
@@ -167,8 +168,15 @@ function Fold({
             </span>
           )}
         </span>
-        <span aria-hidden className="size-[3px] rounded-full bg-current/50" />
-        <span>{stepsText(fold.steps)}</span>
+        {count !== null && (
+          <>
+            <span
+              aria-hidden
+              className="size-[3px] rounded-full bg-current/50"
+            />
+            <span>{count}</span>
+          </>
+        )}
       </CollapsibleTrigger>
       <CollapsibleContent className="-mx-2">
         <div className="flex flex-col gap-px pt-1.5">
