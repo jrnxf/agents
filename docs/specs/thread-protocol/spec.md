@@ -374,6 +374,204 @@ Each source serves the same paths. An app has one client code and a base URL for
 
 The paths of the host runs of today stay as they are. The sign-in spec says what each request carries.
 
+### 5.12 The second round
+
+Status: a draft of 2026-12-21. Six choices wait for the owner (questions 7.3, 7.4, 7.5, 7.7, 7.8 and 7.9). The rally page of build 3 shows them with the data. The other parts of sections 5.12 to 5.24 are reversible, and this draft takes them.
+
+The second round gives the Mac app what it needs with no hub:
+
+- A long thread opens at its end, and older turns come in pages.
+- A row says the right thing with no stream of its thread.
+- The seen mark lives outside the log, and the phone and the Mac agree on it.
+
+Each part is an optional field, a new frame, a new query parameter or a new path. So it fits rule 7, and the version stays 1. Hub copy issue 01 holds the hub copy additions. These are the version range, the runner name, the `machine` frame, the `from` of a device and the close codes. The `notes` field is notes issue 01. The fields of the sign-in are sign-in issue 03. This round does not repeat them.
+
+The facts of this round:
+
+| Fact | Where |
+|---|---|
+| The runner sends the whole log on each stream. It reads no `tail=` and serves no `history` and no `seen` path | `runner/server/server.ts` (`events`, `handle`), read on 2026-12-21 |
+| The client already reads `tail=0` for the open card of a waiting row. A source with no tail read answers with the whole log, and the client works with both | `chat/client/threads/tails.ts` (`followTail`) |
+| The client already writes `PUT /v1/threads/:thread/seen` with `{ seq }`, only to a source whose config says `seenPath`. No source sets it yet | `chat/client/threads/wire.ts` (`writeSeen`), `chat/client/threads/sources.ts` |
+| The client types six summary fields that the wire lacks: `seenSeq`, `latestEvent`, `stateSince`, `lastResult`, `lastCardAnswer` and `limit`. The fake source fills them, and the screens draw them | `chat/client/threads/gaps.ts` (`SummaryGaps`) |
+| The hub copy spec plans to fill the same six fields on the hub at each write | Hub copy spec section 5.6 |
+| The runner sets `needsYou` when the state is `waiting` or `failed`. The client does not read it: `ownerOf` derives its own rule | `runner/core/core.ts` (`summaryOf`), thread screens spec section 5.8 |
+| The runner lists each thread, archived ones too, on one page | `runner/core/list.ts` (`summaries`) |
+| `run.cancel` holds `from` (the state of the run) and `step`. A stop and a "Send now" write the same event | `chat/protocol/events.ts` (`RunCancelEvent`), `runner/queue/queue.ts` (`cut`) |
+| `thread.create` requires `permissionMode`. `GET /v1/providers` gives the `defaultMode` of each provider | `chat/protocol/commands.ts`, `chat/protocol/providers.ts` |
+| A batch of the runner line holds at most 500 entries and 1,000,000 bytes | `chat/protocol/line.ts` (`MAX_BATCH_ENTRIES`, `MAX_BATCH_BYTES`) |
+| The largest event of the recordings is 838 bytes. A check of 5,000 entries takes 4.7ms | Pull request 433 (`scripts/protocol-measures.ts`) |
+| The runner store of the build Mac holds 299 entries in 3 threads. Its largest entry is 3,865 bytes (`run.start`). The largest `tool.result` is 1,851 bytes | Measured on 2026-12-21, sizes only |
+| A desktop agent app store of the owner's real use holds 1,770 threads and 202,588 items. An item is 1,881 bytes at the median, 222 KB at the 99th percentile and 1.49 MB at most. 3,922 items are over 64 KiB, and 3,875 of them hold an image. With no image, the largest item is 144 KB, and 37 items are over 64 KiB | Measured on 2026-12-21, sizes only. The owner keeps the counts of their use out of the repository, so this table gives only sizes and shares |
+| In that store, a thread holds 1 turn at the median, 7 at the 90th percentile and 170 at most. A thread is 247 KB at the median, 2.5 MB at the 90th percentile and 35 MB at most | The same measure |
+| The 260 threads of 5 turns or more were measured. There, the last turn holds 1.6% of the bytes at the median and 10% at the 90th percentile. The last turn is 18 KB at the median and 100 KB at the 90th percentile | The same measure |
+| In that store, 1,759 of 1,773 threads are settled (out of the active list): 99% | The same measure |
+| bun:sqlite 1.4.3 on the build Mac runs an FTS5 table with the trigram tokenizer and its `snippet()` function | Run on 2026-12-21. The tokenizer and the function: [SQLite FTS5](https://www.sqlite.org/fts5.html), read through Context7 |
+
+The products that the rally page cites, read on 2026-12-21 from their public sources:
+
+| Product | What it does | Source |
+|---|---|---|
+| Codex app-server | `thread/resume` takes `initialTurnsPage`, newest first. `thread/turns/list` and `thread/items/list` page back with an opaque cursor. `thread/list` takes `archived`: true gives only archived threads, false or none gives the others. A `Thread` has a `preview` and a `status` with the flags `waitingOnApproval` and `waitingOnUserInput`. `ThreadReadState` keeps the first unread turn on the server, with a revision. `thread/search` gives a thread and a snippet | `codex-rs/app-server-protocol/src/protocol/v2/thread.rs` and `thread_data.rs` in [openai/codex](https://github.com/openai/codex) |
+| T3 Code | The detail snapshot is a window of turn items with `historyCursor` and `hasMoreHistory`. A newest turn that is too long gives its prompt and its latest rows. The thread shell carries `latestVisibleMessage`, `status`, `pendingRuntimeRequest`, `latestRunStopRequested`, `lastError`, `usageLimitResetAt` and `lastVisitedAt`. The client picks the status pill from these fields (`resolveThreadStatusPill`). `lastVisitedAt` is on the server and wins over a local mark. A stop holds a reason, such as "Stopped by user". Archived threads come in their own array. Server search gives a 240-character snippet | `packages/contracts/src/orchestrationV2.ts`, `orchestrationV2ShellWire.ts`, `threadSearch.ts` and `apps/web/src/components/Sidebar.logic.ts` in [pingdotgg/t3code](https://github.com/pingdotgg/t3code) |
+| OpenCode | Messages page with `limit`, `order` and an opaque cursor. A tool output over 2,000 lines or 50 KiB is cut, and the whole output goes to a file (`truncated`, `outputPath`). The session list takes `archived`, and with none it gives both. An FTS search of messages gives a 120-character snippet. `POST /api/session` takes an optional `agent`, `model` and `permissions` | `packages/core/src/` in [anomalyco/opencode](https://github.com/anomalyco/opencode) (`tool-output.ts`, `session/search.ts`, the API docs of the session) |
+| Happy | Messages page by the whole number `seq`: `before_seq` or `after_seq`, 1 to 500, 100 by default, with `hasMore` | `packages/happy-server/sources/app/api/routes/v3SessionRoutes.ts` in [slopus/happy](https://github.com/slopus/happy) |
+| Claude Code | A Bash output stays inline up to about 30,000 characters. Over that, the result is a file path and a preview. The desktop app leaves archived sessions out of its list and has an Archived tab | [tools reference](https://code.claude.com/docs/en/tools-reference), [desktop](https://code.claude.com/docs/en/desktop) |
+
+Not searched in this round: Conductor, Vibe Kanban, Zed, Superset, Emdash and Orca. Not found: the paging, the seen mark and the search of Claude Code, and the seen mark of Happy and OpenCode. Not verified: where T3 Code works out `hasUnseenCompletion`.
+
+### 5.13 The tail read and the `gap` frame
+
+This section makes the tail read of section 5.4 exact. The unit of the tail is question 7.3. The draft takes whole turns.
+
+- A turn start is the first entry of each `turn` id, in `seq` order. It is the `user.message` of the turn, or the `run.start` of a resumed turn.
+- `tail=<n>` is a whole number from 0. The source sends `gap` first. Then it sends each entry from the start of the turn `n` turns before the last one. Then it sends `live`. `tail=0` is the last turn.
+- `gap` is `{ type: "gap", before, turns }`, with no `id:`. `before` is the cursor of the entry before the first entry that the stream sends. `turns` is the count of turn starts before that entry. An app gives `before` to the first history page (section 5.14) and can say "12 earlier turns".
+- No `gap` comes when the tail reaches `seq` 1. Then the stream is the whole log, as with no cursor.
+- A cursor wins over `tail`. With `after=` or `Last-Event-ID`, the source sends the entries after the cursor and no `gap`. A browser sends `Last-Event-ID` on its own when it connects again, so a dropped tail stream continues and does not jump.
+- After a `reset` (a new log id), the source sends the tail of the new log, with its own `gap`.
+- A turn that is longer than the budget of a page (section 5.14) still comes whole in the tail. The tail is the open view, and a turn is the unit of the view. The 90th percentile of a last turn is 100 KB (section 5.12).
+- A stopped turn ends after the next turn starts (thread screens spec section 2). So a tail can hold an `approval.update` or a `result` of a turn whose start is before the `gap`. The reader keeps them under their turn, by `seq`. A history page that loads that turn puts its start before them.
+- The entries before the first turn, such as `thread.start`, come only with a history page that reaches `seq` 1. The title, the place, the provider and the model are in the summary.
+- A source that does not know `tail` sends the whole log with no `gap`. The reader of today already takes "no `gap`" as "the whole log" (`followTail`).
+- An app opens a thread view with `tail=1`: the last turn and the one before it. The tail streams of the waiting rows keep `tail=0`. The hub copy spec reads `tail=1` for the phone already (its section 5.12).
+
+### 5.14 The history pages
+
+- `GET /v1/threads/:thread/history?before=<cursor>&turns=<n>`. `turns` is 1 to 20, and 5 when left out.
+- The answer is `{ entries, before, turns }`. `entries` are in the shape of `entrySchema` (`{ seq, at, turn?, event }`), in `seq` order, up to the entry before the cursor. `before` is the cursor before the first entry of the page, or null when the page starts at `seq` 1. `turns` is the count of turn starts before the page.
+- A page is a range of `seq` with no hole: from the start of the turn `n` turns back to the cursor. It holds each entry in that range, the late entries of an older turn too.
+- A page stops at a turn start once it passes 1,000,000 bytes, the size of a batch of the line. It always holds at least one turn start, or the entries from the last start to the cursor. A cursor that falls inside a turn gives the rest of that turn as the first part of the page.
+- A page that reaches `seq` 1 holds the entries before the first turn.
+- A cursor of another log answers `cursor_invalid` (400). The stream of the thread has sent `reset` then, and the app reads its tail again.
+- The hub answers from its copy, through the index of turn starts (hub copy spec section 5.5).
+- A page is plain JSON, not a stream. An app loads it when the owner scrolls to the top of the view, and holds the pages in memory while the view is open.
+
+### 5.15 The size limit of an entry
+
+The limit and what happens over it are question 7.4. The draft takes 64 KiB, cut with a mark, and the whole value kept in a file of the runner.
+
+- The limit: 65,536 bytes of the JSON of one event, in UTF-8. The runner checks each event before it appends it.
+- Over the limit, the runner cuts the longest string of the event, then the next one, until the event fits. A cut keeps the first 48 KiB and the last 8 KiB of the string, with one line between them: `[… 412 KB cut …]`.
+- The event gets `cut`: a list of `{ path, bytes, file }`. `path` is the place of the string in the event, as a list of keys (`["output"]`). `bytes` is the size of the whole string. `file` is the id of the whole string in the file store of the runner (runner spec section 5.9). That store names a file by the hash of its content. A reader gets it with `GET /v1/attachments/:id`.
+- A screen shows the cut text with "Show the whole output", which reads the file. A reader that does not know `cut` shows the text with the cut line in it.
+- In practice three strings get long. They are the `output` of `tool.result`, the `input` of `tool.input` (a call that writes a whole file) and the text of `step.end`.
+- A command over the limit is refused, not cut: a `message.send` or a `thread.create` whose text is over 64 KiB gets `message_too_large`. The app checks the size before it sends, and offers to send the text as a file. The words of the owner are never cut.
+- A delta has no limit. The entry at its end is cut.
+- The schema does not refuse a larger entry. A runner of today can hold one, and a copy holds the log as it is (rule 4). A batch of the line holds one such entry alone.
+- With the limit, a batch of 1,000,000 bytes holds at least 15 entries. The data of section 5.12: with no image, 37 of 202,588 items of a real store are over 64 KiB. An image never enters an entry: a `tool.result` keeps text only, and other blocks show as a type name (`ToolResultEvent`).
+
+### 5.16 The seen mark
+
+This section replaces the last item of section 5.8 when the owner picks question 7.5. The draft takes a mark that the runner and the hub keep in step over the line.
+
+- The mark is the `seq` of the last entry that the owner saw in a thread. It only grows.
+- `PUT /v1/threads/:thread/seen` with `{ seq }`, a whole number from 0. The answer is 200 with `{ seq }`, the mark that the source holds after the write: the larger of the two. A `seq` past the last entry is cut to the last entry.
+- The runner keeps the mark in its store (`seen_seq` on the `threads` row). The hub keeps it in `thread_seen` (hub copy spec section 5.5).
+- The summary carries it as `seenSeq` (section 5.17). A write that raises it sends the summary again on the list stream, so each app of the source sees it.
+- The line carries it both ways. A new frame, `seen`, is `{ type, thread, seq }`. The runner sends it when its mark grows. The hub sends it when a device raises the mark on the hub. Each side keeps the larger. After a connect, the `index` carries `seenSeq` in each summary, and the hub sends `seen` for each thread whose mark is larger on the hub. The larger number wins in any order, so a drop or a repeat loses nothing.
+- A mark is not an entry (rule 1). It is not history, and a write needs no turn and no Mac that is awake.
+- An app writes the mark when the owner sees the end of a thread. Then the view is open, the window has focus and the last entry is in view. It writes at most once each 2s for each thread.
+- The runner can append a `user.message` of the owner (no `from`, or a `from` of a device). Then it raises the mark to the `seq` of that message. The owner wrote it, so it is not new.
+- An app keeps the local mark of today as a fallback, and takes the larger of the local mark and `seenSeq`.
+- A mark that goes back ("Mark as unread") is out of scope (section 10). Codex and T3 Code allow it on one server. Two stores that only grow cannot.
+
+### 5.17 The summary facts
+
+Six optional fields join `threadSummarySchema`. They carry what a row needs from the log, so a row with no stream says the right thing. Their names and shapes are those of `chat/client/threads/gaps.ts`, which the screens and the hub copy spec use now. The form of these fields is question 7.7.
+
+| Field | Shape | Meaning |
+|---|---|---|
+| `seenSeq` | A whole number from 0 | The seen mark (section 5.16) |
+| `stateSince` | ms | When the state took its name now, on the clock of the runner |
+| `latestEvent` | Text, at most 160 characters | The latest event of the thread as one line |
+| `lastResult` | `{ turn, status, subtype, at, cancelled?, cause? }`, or null | The last `result`. `cancelled` is true when its turn has a `run.cancel`, and `cause` is the cause of that cancel (section 5.19) |
+| `lastCardAnswer` | `{ answer, toolName }`, or null | The last answer of the owner to an approval in the turn of the last `result`. It holds `approve` or `deny`, and the tool of the card |
+| `limit` | `{ window, resetsAt }`, or null | The last `rate_limit.sample` with the status `rejected` in the turn of the last `result` |
+
+- Null means that the log holds none. A missing field means that the source does not say. A reader treats a missing field as today: the fallback of desktop shell spec section 5.24.
+- An unfamiliar `answer` reads as absent, as the values of the pull request view do (section 5.8).
+- One pure function in `chat/protocol`, `summaryFacts(facts, entry)`, folds each new entry into the five fields that a log gives. The runner and the hub copy both run it, so the phone list and the Mac list agree. The function moves from the reducers of `chat/client` that the screens use now. The runner imports only `chat/protocol`.
+- `latestEvent` comes from the last entry of a set of types, in `seq` order. The types are these: the text of `step.end` (its first line), `tool.input` (the tool and its main argument), `approval` (its question), `question` (its first question), `result` (its line), `user.message` (its first line). The words are those of the step lines of the thread view. An app shows the line as it is. With none, it shows the title.
+- `stateSince` is set when the state name changes. The runner keeps it on the `threads` row, so a restart that keeps the state name keeps the time.
+- The fields add about 300 bytes to a summary. A summary goes out again only when a field changes (`runner/core/list.ts`).
+- The worktree fields (`worktree: { changed, ahead, removed }`) are the runner spec second round (its section 5.15).
+
+### 5.18 The "needs you" mark
+
+When the source sets `needsYou` is question 7.8. The draft takes the rule of the screens, on the summary alone.
+
+- `needsYou` is true when `needsYouOf(summary)` is true. `needsYouOf` is one pure function in `chat/protocol`: `ownerOf` of the thread screens spec (its section 5.8) on the summary alone gives `you`. That is:
+  - the state is `waiting`,
+  - or a cut turn waits: the `subtype` of `lastResult` is `runner_restart_approval`, `runner_restart_limit` or `runner_restart_setting`, and no turn runs,
+  - or a limit stopped the last turn: `limit` is not null, and no turn runs,
+  - or the last turn failed (`turnFailed`), and `seq` is past `seenSeq`,
+  - or an open pull request has a failed check that no agent fixes.
+- The source uses its own `seenSeq`. With the `seen` frame of section 5.16, the runner and the hub hold the same mark once the line is open.
+- A snooze stays with the app (section 10). The app takes a snoozed thread out of its count.
+- The app runs `ownerOf` with the larger seen mark and the stream when it has one. The mark on the wire serves a reader that runs no `ownerOf`. Such readers are the push of the hub (hub copy spec section 5.11), a list on the hub and an older app.
+- `ownerOf` in `chat/client` calls `needsYouOf` for its summary part, so the two never differ.
+
+### 5.19 The cause of a `run.cancel`
+
+Reversible: an optional field (rule 7).
+
+- `run.cancel` gets an optional `cause`: `stop` (a `turn.cancel`) or `send_now` (a `message.send` with `how: "interrupt"`). The name is not `from`, which `run.cancel` holds already for the state of the run.
+- A reader maps a value that it does not know to `unknown`. A `run.cancel` with no `cause` is from a runner of today.
+- A stop by a tool of another thread is `stop`. The tools for threads spec can add who stopped it.
+- The screens use it (thread screens spec section 5.9). After a stop, they show "You stopped this turn." After a "Send now", they show no line, because the next turn shows.
+- T3 Code keeps a reason on each stop. Codex and OpenCode keep only "interrupted" (section 5.12).
+
+### 5.20 A `thread.create` with no mode
+
+Reversible: an optional field (rule 7).
+
+- `permissionMode` of `thread.create` becomes optional. With none, the runner takes the `defaultMode` of the provider (`GET /v1/providers`).
+- `thread.start` always holds the mode that the runner took. So each reader sees the real mode.
+- A runner of today refuses a `thread.create` with no mode (`command_invalid`). The app on the Mac ships with its runner. A command from the phone waits in the mailbox, and a refusal shows there with its reason (section 5.6).
+- Codex and OpenCode take a new thread with no mode. T3 Code requires both of its modes (section 5.12).
+
+### 5.21 Archived threads in the list
+
+Whether the list gives archived threads is question 7.9. The draft takes "not by default".
+
+- `GET /v1/threads` and `GET /v1/threads/events` take `archived`: `exclude` (the default) or `only`.
+- With `exclude`, a thread that the owner archives gets one more `thread` frame with `archived: true`. A reader then drops it from its list. A thread that the owner takes out of the archive comes back as a `thread` frame.
+- With `only`, the list mirrors it: a thread that leaves the archive gets one frame with `archived: false`.
+- The Archived view of the desktop shell reads `archived=only` (desktop shell spec section 5.17).
+- The cursor of the list stream is the same for both values. A reader that changes the value starts from no cursor.
+- This changes what a reader of today gets with no parameter. The only such reader is the app of this repository, and its Archived view moves to `archived=only` in the same issue.
+- The tools of a thread (`runner/tools/read.ts`, `scope: all`) read the core, not this path, so they still list archived threads.
+
+### 5.22 A search of log text
+
+Reversible: a new path. A reader that does not know it never calls it, and the index is a cache that the runner can drop and build again.
+
+- `GET /v1/search?q=<text>&after=<cursor>`: the threads whose log text holds the words, best first, 20 on a page. `q` is 2 to 200 characters.
+- The answer is `{ hits, next }`. A hit is `{ thread, seq, snippet }`: the best entry of the thread, and up to 240 characters around the match. `next` is the cursor of the next page, or null.
+- The text is that of `user.message`, of `step.end`, of `question` and of the title. Tool output is not in it: it is large, and a search of it finds noise.
+- The runner keeps an FTS5 table with the trigram tokenizer. So a part of a word matches, as in a file name or a branch name. It adds each entry of those types at append time. The hub index is the hub copy spec.
+- A source with no such path answers `path_unknown`. The palette then searches only the summaries, as today (desktop shell spec section 5.11).
+- T3 Code and Codex search the text on the server and give a snippet. OpenCode has an FTS search of messages. Claude Code searches session names only (section 5.12).
+
+### 5.23 What the second round asks of other specs
+
+- **The hub copy spec.** Its section 5.6 fills the summary facts with `summaryFacts` from `chat/protocol`, not from `chat/client`. The line carries the `seen` frame of section 5.16. Its push reads `needsYou` by the rule of section 5.18. Its list takes `archived`. Each one is a change to an issue that is not built yet.
+- **The desktop shell spec and the thread screens spec.** Each gap of their sections 5.24 and 5.14 that names the protocol spec for these parts closes when its issue lands. The rows read `needsYou` through `ownerOf`, which does not change for a screen.
+- **The runner spec.** The store gets `seen_seq` and `state_since` on `threads`, and the FTS table. The size limit needs its file store (runner spec section 5.9).
+
+### 5.24 Done when, second round
+
+1. A thread of 30 turns opens on the Mac with `tail=1`: the stream sends `gap`, the last two turns and `live`. A browser test scrolls to the top, loads the pages back to `seq` 1, and the view equals the view of the whole log.
+2. A tail stream that drops continues from its cursor and sends no second `gap`.
+3. A runner test appends a `tool.result` of 300 KiB. The entry is at most 64 KiB, holds `cut`, and the file holds the whole output.
+4. A seen write on the hub reaches the runner over the line, and a seen write on the runner reaches the hub. The larger mark wins on both sides, in any order.
+5. A row with no stream shows "A cut turn waits", "Stopped" and "A limit stopped the turn" from the summary alone.
+6. `needsYou` on the summary equals `ownerOf` of the summary for each fixture summary.
+7. The default list leaves out archived threads, and the Archived view lists them.
+8. Each new field and frame has fixtures in `tests/fixtures/protocol/`, and a reader of today skips each one.
+9. `bun preflight` passes.
+
 ## 6. The owner's decisions
 
 Decided in reviews on 2026-12-19:
@@ -398,10 +596,43 @@ Each one has a recommendation.
 
 1. **The line of the runner: one WebSocket, or HTTP requests with an SSE stream?** The text of decision 0011 says that a runner holds one line that it opens. The review named a WebSocket. A WebSocket carries the live deltas in both directions on one connection. Its known flaw is a socket that died in sleep and gives no close event, and a Mac sleeps. Recommendation: a WebSocket, with `ping` and `pong`, because rule 5 makes a dead line cost only one new connection. No measurement exists for either choice.
 2. **Does a waiting command expire?** A message that waits three days for a Mac then starts work with no warning. Recommendation: no expiry in the first build. The app shows each waiting command and lets the owner take it back. No data.
-3. **When is the tail read built?** Recommendation: the protocol has it from version 1, and the client part is in this build. The source part is in the build of each source.
-4. **The size limit of an entry.** A limit keeps a batch and a frame small. Recommendation: the build measures the largest event of the recordings that exist, then sets the limit. An output over the limit is cut, with a mark. No data for a number today.
-5. **The seen mark outside the log.** Recommendation: yes, as section 5.8 says. A mark in the log would need a command for each view, and it would wait in the mailbox while the Mac sleeps.
+3. **The unit of the tail read and of a history page.** Open: the owner picks (second round, section 5.13). Options:
+   - Whole turns: `tail=<n>` turns, and pages of `turns=<n>` with a byte stop.
+   - A count of entries: `limit=<n>` by `seq`.
+   - A count of bytes.
+
+   Recommendation: whole turns. The view, the fold and the owner label all work by turn, and a count of entries can cut a turn in half. Codex pages by turn. T3 Code pages a window of turn items. Happy and OpenCode page by message. Data: the last turn is 1.6% of a long thread at the median (section 5.12). The tail is in version 1 as an optional query parameter, so the source part is in this round and in the hub copy build.
+4. **The size limit of an entry.** Open: the owner picks (section 5.15). Options:
+   - 64 KiB, cut, and the whole value in a file of the runner.
+   - 256 KiB, cut, with no file.
+   - No limit at write, and a clip on the wire with a path for the whole value.
+
+   Recommendation: 64 KiB with the file. OpenCode (50 KiB) and Claude Code (about 30,000 characters) cut and keep the whole output in a file. T3 Code keeps all and clips on the wire. Data: with no image, 37 of 202,588 real items are over 64 KiB (section 5.12). Issue 06 measured 838 bytes on the recordings, which are too short to set a number.
+5. **The seen mark outside the log.** Open: the owner picks how the two sources agree (section 5.16). Options:
+   - A `seq` that the runner and the hub keep in step, with a `seen` frame on the line.
+   - A `seq` that each source keeps alone. The app takes the larger.
+   - The time of the last visit, as T3 Code keeps it.
+
+   Recommendation: the `seq` in step on the line. Codex and T3 Code keep one mark on the server for each thread, so each device agrees. Here two stores hold it, and only the line makes them agree. A push of the hub reads the mark. A mark that only the Mac knows sends a push for a failure that the owner saw. A time needs one clock, and the phone, the hub and the Mac each have their own. The mark stays outside the log. A mark in the log would need a command for each view. It would also wait in the mailbox while the Mac sleeps.
 6. **A question from the agent to the owner.** Claude, Codex and ACP each have one. Decided on 2026-12-21, in the build of the first Mac app: an event `question`, closed by an event `question.update`, and a command `question.answer` (sections 5.2 and 5.5). They follow `approval`, `approval.update` and `approval.answer`, and fit rule 7. The question has the shape of the AskUserQuestion input of the Agent SDK, so the Claude driver passes it on with no map. A skip is the answer `skip`, not a command of its own, so one command id covers each way to close the card. The Claude driver gives a skip to the agent as a denied call with a message that says that the owner skipped the question. A reply `{ skipped: true }` skips one question of the card, and the agent gets a sentence that says so for that question. The Agent SDK also documents an `unanswered` annotation behind the capability `ask_user_question_unanswered_v1`, and a later driver change may use it. The schema does not hold `header` to 12 characters: the agent is told the limit, but Claude Code does not check it, so a reader cuts a longer header.
+7. **The form of the summary facts.** Open: the owner picks (second round, section 5.17). Options:
+   - Six flat fields that the source works out: `seenSeq`, `stateSince`, `latestEvent`, `lastResult`, `lastCardAnswer`, `limit`.
+   - The last entries of the thread in the summary. Each reader works out the rest.
+   - One nested object `last` with the same facts.
+
+   Recommendation: the six flat fields. The client types them already (`gaps.ts`), and the hub copy spec plans to fill them. T3 Code and Codex put such worked-out fields on the list object: `latestVisibleMessage`, `status`, `pendingRuntimeRequest`, `lastError`, `preview`. No product found puts raw entries in a list. A field that a source works out stays small, and one function in `chat/protocol` keeps the runner and the hub the same.
+8. **When the source sets the "needs you" mark.** Open: the owner picks (section 5.18). Options:
+   - The rule of the screens on the summary alone (`needsYouOf`, with the seen mark).
+   - An open card only (the state `waiting`).
+   - The rule of today (`waiting` or `failed`).
+
+   Recommendation: the rule of the screens. Each product found works out its badge from fields of the server. T3 Code does it in the client (`resolveThreadStatusPill`). Codex sets server flags for an open approval or question. The app here does the same with `ownerOf`. The mark on the wire is for a reader with no `ownerOf`, and the main one is the push of the hub. With the rule of today, the hub pushes for a failure that the owner saw on the Mac. It never pushes for a cut turn that waits.
+9. **Does the list give archived threads?** Open: the owner picks (section 5.21). Options:
+   - Not by default, with `archived=only` for the Archived view.
+   - All threads with the archived mark, as today.
+   - A separate path for archived threads.
+
+   Recommendation: not by default. Codex (`archived` on `thread/list`) and Claude Code desktop (an Archived tab) leave them out. T3 Code sends them in a separate array. OpenCode gives both when the filter is left out. Data: in a real store, 99% of threads are out of the active list (section 5.12). So the full list is about 100 times the size of the list that the sidebar shows, and the hub sends 200 on a page.
 
 ## 8. Waves
 
@@ -422,9 +653,19 @@ These parts wait for the owner's answers:
 
 | Part | It waits for |
 |---|---|
-| The `gap` frame, the tail read and the history pages | Question 7.3 |
-| The size limit of an entry | Question 7.4. Issue 06 gives the data |
-| The seen mark and its path | Question 7.5 |
+| The `gap` frame, the tail read and the history pages (section 5.13, 5.14). Issue 07, no file yet | Question 7.3 |
+| The size limit of an entry (section 5.15). Issue 08, no file yet | Question 7.4. Issue 06 and section 5.12 give the data. It also needs the file store of the runner second round (runner spec section 5.9) |
+| The seen mark, its path and the `seen` frame (section 5.16). Issue 09, no file yet | Question 7.5 |
+| The summary facts and `summaryFacts` (section 5.17). Issue 10, no file yet | Question 7.7 |
+| The "needs you" mark and `needsYouOf` (section 5.18). Issue 11, no file yet | Question 7.8, and issues 09 and 10 |
+| The `archived` filter of the list (section 5.21). Issue 12, no file yet | Question 7.9 |
+
+The second round has two more issues that wait for no pick. They wait for the owner's approval of the round, and for the end of the "tools for threads" build, which edits `chat/protocol/`, `runner/server/server.ts` and `runner/core/list.ts`:
+
+| Issue | What it builds |
+|---|---|
+| 13, no file yet | The `cause` of `run.cancel` (section 5.19) and a `thread.create` with no mode (section 5.20) |
+| 14, no file yet | The search of log text: the path, the FTS5 table of the runner and the palette part (section 5.22) |
 | The `notes` field of `user.message` | The notes spec |
 | The client: the seven functions send commands, the mailbox states of a sent message | The owner's approval of this spec. It changes how the run page sends |
 
@@ -457,3 +698,10 @@ These parts wait for the owner's answers:
 - A restore of a log from its copy, after a runner lost its disk.
 - The snooze and the pin of a thread: the screens decide them.
 - The limits of a subscription: the spec of the drivers.
+- Second round. A seen mark that goes back ("Mark as unread"). Two stores that only grow cannot take it back. A later round can add a local "unread" mark on top.
+- Second round. The worktree fields of the summary (files not committed, commits to push): the runner spec second round, its section 5.15.
+- Second round. The hub copy additions: hub copy issue 01 edits this spec for them in its own pull request. They are the version range, the runner name, the `machine` frame, the `from` of a device and the close codes.
+- Second round. The `notes` field of `user.message`: notes issue 01. The fields of the sign-in: sign-in issue 03.
+- Second round. The search index of the hub, and the hub side of the history pages: the hub copy spec.
+- Second round. The quota of the Mac account as one view, and the list of modes of a driver: the drivers spec. `GET /v1/providers` already gives the modes.
+- Second round. The other runner settings, such as keep-awake and the resume of a cut turn. They get their own issue on the settings path of tools issue 07 (tools spec section 10).
