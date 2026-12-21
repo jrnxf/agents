@@ -896,12 +896,6 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   /**
-   * The driver saw the agent process exit and ended its group. A group that
-   * cannot exist any more leaves the driver table, so no later end, and no
-   * restart check, spans the time after it. A group with a process left
-   * stays kept, with the exit as its bound.
-   */
-  /**
    * The exit of the agent process while the host halts. The host writes
    * nothing now, so the row of the driver table stays for the restart
    * check. halt() ends what the group left, bounded by the exit, and a group
@@ -912,6 +906,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     agent = end.gone ? null : { ...agent, exitedAt: end.at }
   }
 
+  /**
+   * The driver saw the agent process exit and ended its group. A group that
+   * cannot exist any more leaves the driver table, so no later end, and no
+   * restart check, spans the time after it. A group with a process left
+   * stays kept, with the exit as its bound.
+   */
   function processExited(pid: number, end: { at: number; gone: boolean }) {
     if (agent === null || agent.process.group !== pid) return
     if (!end.gone) {

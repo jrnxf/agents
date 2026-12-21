@@ -2,6 +2,22 @@
 // that stays open until the driver closes it. The SDK reads it as an async
 // iterable, and the Claude Code process exits when it ends.
 
+import type {
+  SDKMessage,
+  SDKUserMessageReplay,
+} from "@anthropic-ai/claude-agent-sdk"
+
+/** Claude Code took this user message into a turn. */
+export function isReadBack(
+  message: SDKMessage,
+): message is SDKUserMessageReplay {
+  return (
+    message.type === "user" &&
+    "isReplay" in message &&
+    message.isReplay === true
+  )
+}
+
 export type Input<T> = {
   push(item: T): boolean
   close(): void

@@ -60,10 +60,16 @@ function commands(): string[] {
     })
 }
 
-/** Opens the row menu of a thread and picks one item. */
+/**
+ * Opens the row menu of a thread and picks one item. It returns when the
+ * menu is gone: the menu fades out, and a next pick would find two menus.
+ */
 async function pick(title: string, item: string): Promise<void> {
-  await page.getByRole("button", { name: `Actions for ${title}` }).click()
-  await page.getByRole("menuitem", { name: item }).click()
+  const label = `Actions for ${title}`
+  await page.getByRole("button", { name: label }).click()
+  const menu = page.getByRole("menu", { name: label })
+  await menu.getByRole("menuitem", { name: item }).click()
+  await expect(menu).toBeHidden()
 }
 
 test.beforeAll(async () => {

@@ -11,6 +11,7 @@ import {
   type ThreadHost,
 } from "../thread/host"
 import { makeSystemProcesses, type ProcessTable } from "../thread/process"
+import { modeRank } from "../tools/modes"
 import { makeThreadList, type ListFollow } from "./list"
 
 // The runner core (runner issue 06, item 3). It opens the store, makes a
@@ -19,6 +20,7 @@ import { makeThreadList, type ListFollow } from "./list"
 // turns run after each change.
 import type {
   Command,
+  Entry,
   LogCursor,
   Receipt,
   ThreadPlace,
@@ -26,7 +28,8 @@ import type {
   ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { Driver } from "../queue/types"
+import type { Driver, DriverModes } from "../queue/types"
+import type { Caller } from "../tools/tool"
 
 export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
@@ -44,6 +47,11 @@ export type RunnerOptions = {
   resumeCutTurn?: (place: ThreadPlace) => boolean
   /** The clock of the store, in ms. */
   now?: () => number
+  /**
+   * A thread was deleted or its creation failed. The tool server stops the
+   * token of the thread here (tools for threads spec, section 5.3).
+   */
+  onDeleted?: (thread: string) => void
 }
 
 export type Runner = {
@@ -61,6 +69,15 @@ export type Runner = {
   threads(): ThreadSummary[]
   /** The summaries after a cursor of the list, then each change. */
   followThreads(cursor: string | null): ListFollow
+  /** The whole log of a thread, archived ones too, or null. */
+  log(thread: string): Entry[] | null
+  /**
+   * What the tool server knows of a thread whose turn runs (tools for
+   * threads spec, section 5.3). Null when the thread has no turn that runs,
+   * also between turns and after its host stopped. A turn runs from its
+   * start to its result, also while it waits for an approval.
+   */
+  caller(thread: string): Caller | null
   /**
    * Stops each thread host in parallel, then the keep-awake and the store.
    * It writes no result: a cut turn resumes at the next start (spec 5.5).
@@ -85,6 +102,13 @@ function unknown(command: Command): Receipt {
   }
 }
 
+function modeOf(host: ThreadHost) {
+  return (
+    host.state().options.find((option) => option.id === "permissionMode")
+      ?.value ?? ""
+  )
+}
+
 export function startRunner(options: RunnerOptions): Runner {
   // Private to the runner, not in a shared temp folder (runner spec 5.3).
   const records = join(options.folder, "shells")
@@ -101,6 +125,41 @@ export function startRunner(options: RunnerOptions): Runner {
    * the next start of the runner.
    */
   const hosts = new Map<string, ThreadHost>()
+  /** The modes of the driver of each thread, with their rank. */
+  const modes = new Map<string, DriverModes>()
+  const turns = new Map<
+    string,
+    { id: string; mode: string; abort: AbortController }
+  >()
+
+  // A queued turn can replace its predecessor in the same commit, with
+  // no idle state between them. Keep the mode that the driver started in.
+  function syncTurn(host: ThreadHost) {
+    const thread = host.thread
+    const id = host.closed || host.deleting ? null : host.turn()
+    const previous = turns.get(thread)
+    if ((previous?.id ?? null) === id) return
+    turns.delete(thread)
+    previous?.abort.abort()
+    if (id !== null) {
+      turns.set(thread, {
+        id,
+        mode: modeOf(host),
+        abort: new AbortController(),
+      })
+    }
+  }
+
+  function discard(host: ThreadHost) {
+    const thread = host.thread
+    if (hosts.get(thread) !== host) return
+    hosts.delete(thread)
+    turns.get(thread)?.abort.abort()
+    turns.delete(thread)
+    modes.delete(thread)
+    options.onDeleted?.(thread)
+  }
+
   const id = store.runnerId()
   const list = makeThreadList()
   let stopped = false
@@ -141,6 +200,7 @@ export function startRunner(options: RunnerOptions): Runner {
       list.set(thread, null)
       return
     }
+    syncTurn(host)
     const summary = summaryOf(host)
     if (summary !== null) list.set(thread, summary)
   }
@@ -157,7 +217,11 @@ export function startRunner(options: RunnerOptions): Runner {
     const host = makeThreadHost({
       store,
       thread,
-      makeDriver: (input) => options.makeDriver({ ...input, records }),
+      makeDriver(input) {
+        const driver = options.makeDriver({ ...input, records })
+        modes.set(thread, driver.modes)
+        return driver
+      },
       processes,
       onChange() {
         countTurns()
@@ -226,7 +290,7 @@ export function startRunner(options: RunnerOptions): Runner {
     if (host !== undefined) {
       const receipt = await host.command(command)
       if (command.type === "thread.delete" && receipt.state === "accepted") {
-        hosts.delete(thread)
+        discard(host)
         countTurns()
         show(thread)
       }
@@ -242,10 +306,10 @@ export function startRunner(options: RunnerOptions): Runner {
     hosts.set(thread, made)
     try {
       const receipt = await made.create(command)
-      if (receipt.state === "refused") hosts.delete(thread)
+      if (receipt.state === "refused") discard(made)
       return receipt
     } catch (error) {
-      if (hosts.get(thread) === made) hosts.delete(thread)
+      discard(made)
       throw error
     } finally {
       countTurns()
@@ -267,11 +331,36 @@ export function startRunner(options: RunnerOptions): Runner {
       if (host === undefined) return null
       return follow({ store, host, cursor })
     },
+    log(thread) {
+      if (stopped) return null
+      return store.log(thread)?.entries ?? null
+    },
+    caller(thread) {
+      if (stopped) return null
+      const host = hosts.get(thread)
+      if (host === undefined || host.closed || host.deleting) return null
+      const turn = turns.get(thread)
+      if (turn === undefined || turn.id !== host.turn()) return null
+      const ranks = modes.get(thread) ?? null
+      const current = modeOf(host)
+      return {
+        thread,
+        turn: turn.id,
+        signal: turn.abort.signal,
+        mode:
+          modeRank(ranks, current) < modeRank(ranks, turn.mode)
+            ? current
+            : turn.mode,
+        modes: ranks,
+      }
+    },
     stop() {
       stopping ??= (async () => {
         stopped = true
         const open = [...hosts.values()]
         hosts.clear()
+        for (const turn of turns.values()) turn.abort.abort()
+        turns.clear()
         // Each close waits for its driver, up to about 20s (spec 5.4). In
         // parallel, so several threads fit in the `ExitTimeOut` of launchd.
         // The store closes only after each lane drained.

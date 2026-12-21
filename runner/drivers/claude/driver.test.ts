@@ -1,3 +1,9 @@
+import {
+  query as sdkQuery,
+  type SDKMessage,
+  type SDKUserMessage,
+  type SpawnOptions,
+} from "@anthropic-ai/claude-agent-sdk"
 // The door of the list alone: the client index holds browser code, and the
 // runner has no DOM types.
 import {
@@ -14,6 +20,9 @@ import {
   type AttachmentRef,
 } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import { driverContract, recordingSink, type DriverScenario } from "../contract"
 import { claudeModels, claudeModes } from "./choices"
@@ -24,15 +33,8 @@ import {
   SKIPPED_ONE_ANSWER,
   type ClaudeThreadOptions,
 } from "./driver"
-import {
-  fakeQuery,
-  isReadBack,
-  load,
-  recordings,
-  type Play,
-} from "./fake-query"
-
-import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
+import { fakeQuery, load, recordings, type Play } from "./fake-query"
+import { isReadBack } from "./input"
 
 import type {
   ApprovalReply,
@@ -45,9 +47,14 @@ const fixtureSession = "00000000-0000-4000-8000-000000000001"
 const savedSession = "00000000-0000-4000-8000-000000000009"
 const savedData = { sessionId: savedSession, nextStep: 3 }
 
+const steerTool = load("steer-tool")
+const steerHeldAt = steerTool.findIndex(
+  (m) => m.type === "user" && !isReadBack(m),
+)
 const toolCall = load("tool-call")
 // The tool runs between its call and the first tool result.
 const toolHeldAt = toolCall.findIndex((message) => message.type === "user")
+const heldTool = { messages: toolCall, holdAt: toolHeldAt }
 const toolUseID = "toolu_fixture_01"
 const toolName = "mcp__demo__read_note"
 
@@ -82,7 +89,7 @@ function playOf(scenario: DriverScenario): Play {
     case "resume":
       return { messages: load("text") }
     case "tool-held":
-      return { messages: toolCall, holdAt: toolHeldAt }
+      return { messages: steerTool, holdAt: steerHeldAt }
     case "silent":
       return { messages: load("text"), holdAt: 0, quiet: true }
     case "approval":
@@ -146,12 +153,8 @@ describe("the Claude driver", () => {
   // The recording steer-tool: Claude Code reads the steer back after the
   // tool result, and takes it into the model call after it.
   test("a steer during a tool call reaches the model after the turn", async () => {
-    const messages = load("steer-tool")
-    const toolRuns = messages.findIndex(
-      (m) => m.type === "user" && !isReadBack(m),
-    )
     const record = recordingSink()
-    const { fake, driver } = make([{ messages, holdAt: toolRuns }], record.sink)
+    const { fake, driver } = make([playOf("tool-held")], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Read the note." })
     await fake.held()
     await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
@@ -161,7 +164,7 @@ describe("the Claude driver", () => {
     // with priority "next": Claude Code takes it into the next model call.
     const [call] = fake.calls
     expect(fake.calls).toHaveLength(1)
-    expect(call?.played).toBe(toolRuns)
+    expect(call?.played).toBe(steerHeldAt)
     expect(call?.prompts).toHaveLength(2)
     expect(textOf(call?.prompts[1])).toBe("Then say bye.")
     expect(call?.prompts[1]?.priority).toBe("next")
@@ -178,7 +181,7 @@ describe("the Claude driver", () => {
     const record = recordingSink(
       () => new Promise((resolve) => answers.push(resolve)),
     )
-    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    const { fake, driver } = make([heldTool], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Read the note." })
     await fake.held()
     const canUseTool = fake.calls[0]?.options.canUseTool
@@ -231,7 +234,7 @@ describe("the Claude driver", () => {
       undefined,
       () => new Promise((resolve) => replies.push(resolve)),
     )
-    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    const { fake, driver } = make([heldTool], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Read the note." })
     await fake.held()
     const canUseTool = fake.calls[0]?.options.canUseTool
@@ -292,7 +295,7 @@ describe("the Claude driver", () => {
         answers: [{ skipped: true as const }, { labels: ["Tests"] }],
       }),
     )
-    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    const { fake, driver } = make([heldTool], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Read the note." })
     await fake.held()
     const canUseTool = fake.calls[0]?.options.canUseTool
@@ -482,19 +485,60 @@ describe("the Claude driver", () => {
     expect(fake.calls[0]?.interrupts).toBe(0)
   })
 
+  // A steer that Claude Code never reads leaves the turn stuck, or the
+  // answer to the first message passes for the answer to the steer.
+  test.each(["stays open", "exits"])(
+    "an unread steer fails the turn when Claude Code %s",
+    async (state) => {
+      const recorded = load("steer-late")
+      const messages = recorded.slice(
+        0,
+        recorded.findIndex((m) => m.type === "result") + 1,
+      )
+      const record = recordingSink()
+      const { fake, driver } = make(
+        [{ messages, holdAt: messages.length - 1, exit: state === "exits" }],
+        record.sink,
+      )
+      await driver.start("turn-1", { id: "d1", text: "Write about the sea." })
+      await fake.held()
+      await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
+      fake.release()
+      const { result } = await record.ended("turn-1")
+      expect(result.subtype).toBe("driver_failed")
+      expect(result.errors.join(" ")).toContain("d2")
+    },
+  )
+
+  // Built by hand from task_updated onward to model a resumed query
+  // that starts with the notice.
+  const recordedNotice = load("notice-prompt")
+  const noticeStream = recordedNotice.slice(
+    recordedNotice.findIndex(
+      (m) => m.type === "system" && m.subtype === "task_updated",
+    ),
+  )
+
+  // A notice result used to pass for the answer if Claude Code exited
+  // just after it took the prompt.
+  test("a prompt read after a notice needs its own answer", async () => {
+    const messages = noticeStream.slice(
+      0,
+      noticeStream.findLastIndex(isReadBack) + 1,
+    )
+    const record = recordingSink()
+    const { driver } = make([{ messages, exit: true }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Reply with ok." })
+    expect((await record.ended("turn-1")).result.subtype).toBe("driver_failed")
+  })
+
   // Bug: a shell in the background ended as the prompt went in. Claude Code
   // gave a turn of its own for the notice, with a model call and no queued
   // turn, before it took the prompt. The turn ended at the result of that
   // notice turn, with no answer to the prompt (notice-prompt, measured on
   // claude 2.1.332).
   test("a notice turn before the prompt was read does not end the turn", async () => {
-    const recorded = load("notice-prompt")
-    // The stream of the process from the notice on, as a resumed query
-    // that finds the notice gives it.
-    const from = recorded.findIndex(
-      (m) => m.type === "system" && m.subtype === "task_updated",
-    )
-    const messages = recorded.slice(from)
+    const messages = noticeStream
     const record = recordingSink()
     const { fake, driver } = make([{ messages }], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Reply with ok." })
@@ -659,8 +703,8 @@ describe("the Claude driver", () => {
       await driver.start("turn-1", { id: "d1", text: "Go." })
       // A steer for each read-back after the first, so the whole recording
       // plays.
-      const steers = messages.filter(isReadBack).slice(1)
-      for (const [index] of steers.entries()) {
+      const reads = messages.filter(isReadBack).length
+      for (let index = 1; index < reads; index += 1) {
         await driver.steer("turn-1", { id: `s${index}`, text: "And this." })
       }
       const outcome = await record.ended("turn-1")
@@ -701,3 +745,91 @@ test("the provider list of the app holds the modes, the models and the default o
   ).toEqual(claudeModels.filter((model) => model.value !== ""))
   expect(claudeModels[0]).toEqual({ value: "", label: modelLabelOf("") })
 })
+
+// The tool server of the runner (tools for threads spec, section 5.4).
+describe("the Claude driver with the thread tools", () => {
+  test("an SDK failure puts the thread token in the stored result", async () => {
+    const record = recordingSink()
+    const token = "fixture-thread-token"
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => ({}),
+      threadTools: { urls: { thread: "", pr: "" }, token },
+      query() {
+        throw new Error(`Connection failed with Bearer ${token}`)
+      },
+    })
+    await driver.start("turn-1", { id: "d1", text: "Go." })
+    const { result } = await record.ended("turn-1")
+    expect(result.errors.join(" ")).toContain("Connection failed")
+    expect(result.errors.join(" ")).not.toContain(token)
+  })
+
+  // Bug: the SDK puts the MCP servers with their headers on the command line
+  // by default (`mcpServersDelivery: "argv"`), where each user of the Mac
+  // reads the token with `ps`. The real SDK builds the command line here;
+  // only the process it starts is a stand-in that keeps its stdin.
+  test("the token of a thread is on the command line of Claude Code", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "driver-tools-"))
+    const stdin = join(folder, "stdin")
+    const token = "tok_FIXTURE_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    const seen: SpawnOptions[] = []
+    try {
+      const record = recordingSink()
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: folder,
+        options: () => ({}),
+        records: join(folder, "shells"),
+        stopGraceMs: 20,
+        exitGraceMs: 20,
+        threadTools: {
+          urls: {
+            thread: "http://127.0.0.1:9/mcp/thread",
+            pr: "http://127.0.0.1:9/mcp/pr",
+          },
+          token,
+        },
+        query: (params) => {
+          const spawnReal = params.options?.spawnClaudeCodeProcess
+          if (spawnReal === undefined) throw new Error("No spawn option.")
+          return sdkQuery({
+            ...params,
+            options: {
+              ...params.options,
+              spawnClaudeCodeProcess(options) {
+                seen.push(options)
+                return spawnReal({
+                  ...options,
+                  command: "/bin/sh",
+                  args: ["-c", 'cat > "$0"', stdin],
+                })
+              },
+            },
+          })
+        },
+      })
+      await driver.start("turn-1", { id: "d1", text: "List the threads." })
+      const deadline = Date.now() + 5_000
+      while (!readIfAny(stdin).includes('"subtype":"initialize"')) {
+        if (Date.now() > deadline) throw new Error("No initialize on stdin.")
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      await driver.stop("turn-1")
+
+      const [spawned] = seen
+      expect(spawned).toBeDefined()
+      expect(spawned?.args.join(" ")).not.toContain(token)
+      expect(JSON.stringify(spawned?.env)).not.toContain(token)
+      // The token reached Claude Code: over stdin, in the initialize request.
+      expect(readIfAny(stdin)).toContain(`Bearer ${token}`)
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+})
+
+function readIfAny(file: string): string {
+  return existsSync(file) ? readFileSync(file, "utf8") : ""
+}

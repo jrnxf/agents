@@ -65,7 +65,7 @@ import { randomUUID, type UUID } from "node:crypto"
 
 import { stoppedResult } from "../../queue/types"
 import { claudeModels, claudeModes } from "./choices"
-import { makeInput, type Input } from "./input"
+import { isReadBack, makeInput, type Input } from "./input"
 import {
   endProcessGroup,
   killGroup,
@@ -80,6 +80,7 @@ import type {
   DriverSink,
   Driver,
   QuestionAnswer,
+  ToolServerAccess,
 } from "../../queue/types"
 
 /** The options of a thread that reach each query. */
@@ -130,20 +131,24 @@ export type ClaudeDriverOptions = {
    * a folder in its data folder.
    */
   records?: string
+  /**
+   * The tool server of the runner, with the token of this thread (tools for
+   * threads spec, section 5.4). Each query gives it to Claude Code over
+   * stdin, never on the command line.
+   */
+  threadTools?: ToolServerAccess
 }
 
 type Turn = {
   id: string
+  options: ClaudeThreadOptions
   input: Input<SDKUserMessage>
   abort: AbortController
   query: Query | null
   stopped: boolean
   finished: boolean
-  /**
-   * The uuids of the user messages that went into the input and that
-   * Claude Code has not read back yet: no turn has taken them.
-   */
-  unread: Set<string>
+  /** SDK uuid to draft id for each message Claude Code has yet to read. */
+  unread: Map<string, string>
   grace: ReturnType<typeof setTimeout> | undefined
   /** The step of each tool call, for the step of an approval. */
   steps: Map<string, number>
@@ -155,6 +160,10 @@ type Turn = {
 
 const defaultStopGraceMs = 10_000
 const defaultExitGraceMs = 5_000
+// From the last assistant message through the result to the next read-back:
+// 29ms in steer-late, 33ms in notice-prompt. Allow over 60 times that for
+// local scheduling delays. A model call after the read-back has no limit.
+const readBackGraceMs = 2_000
 
 /**
  * Resolves with true when the promise settled within `ms`, and else with
@@ -200,15 +209,6 @@ function withoutSeq(event: StoredEvent): StoredEventBody {
 function firstLine(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
   return text.split("\n")[0] ?? text
-}
-
-/** The read-back of a user message: Claude Code took it into a turn. */
-function readBackOf(message: SDKMessage): string | null {
-  return message.type === "user" &&
-    "isReplay" in message &&
-    message.isReplay === true
-    ? message.uuid
-    : null
 }
 
 /** The result of a turn that ended with no result from Claude Code. */
@@ -358,7 +358,18 @@ function questionResult(
 }
 
 export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
-  const { sink } = config
+  const { sink, threadTools } = config
+
+  // Scrub before the sink can persist SDK text, including tool inputs,
+  // approval cards and errors. The query may outlive its own registration.
+  function clean<T>(value: T): T {
+    if (!threadTools?.token) return value
+    const json = JSON.stringify(value)
+    const own = json.replaceAll(threadTools.token, "[redacted]")
+    const safe = threadTools.redact?.(own) ?? own
+    return safe === json ? value : (JSON.parse(safe) as T)
+  }
+
   const query = config.query ?? sdkQuery
   const now = config.now ?? Date.now
   const graceMs = config.stopGraceMs ?? defaultStopGraceMs
@@ -396,7 +407,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         // claude 2.1.332, `./fake-query.ts`), so an ask that waits in the
         // lane of the thread behind a stop gets a deny at once.
         const reply = await untilAborted(
-          sink.approval(turn.id, ask),
+          sink.approval(turn.id, clean(ask)),
           options.signal,
         )
         return permission(reply, input, options.toolUseID)
@@ -433,11 +444,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // An interrupt aborts the signal, as for an approval, so a stop ends
       // the wait at once.
       const answer = await untilAborted(
-        sink.question(turn.id, {
-          step: turn.steps.get(toolUseID) ?? null,
-          toolUseId: toolUseID,
-          questions,
-        }),
+        sink.question(
+          turn.id,
+          clean({
+            step: turn.steps.get(toolUseID) ?? null,
+            toolUseId: toolUseID,
+            questions,
+          }),
+        ),
         options.signal,
       )
       return questionResult(answer, questions, input, toolUseID)
@@ -457,11 +471,20 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     turn.input.close()
     turns.delete(turn.id)
     if (live === turn) live = null
-    sink.ended(turn.id, { result })
+    sink.ended(turn.id, { result: clean(result) })
   }
 
   function queryOptions(turn: Turn, resume: string | null): Options {
-    const thread = config.options()
+    const thread = turn.options
+    // The tool server (tools for threads spec, section 5.4). `initialize`
+    // sends the servers with their header over stdin: the default `argv`
+    // puts the token on the command line, where each user of the Mac reads
+    // it. The timeout of 65m is above the longest `thread.wait` of 60m.
+    // `allowedTools` pre-approves the tools: the server itself refuses a
+    // tool that changes something in the narrowest mode.
+    const tools = config.threadTools
+    const headers = { Authorization: `Bearer ${tools?.token ?? ""}` }
+    const timeout = 3_900_000
     return {
       cwd: config.cwd,
       // The settings of the owner, as Claude Code in the same folder loads
@@ -490,6 +513,24 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       ...(config.pathToClaudeCodeExecutable === undefined
         ? {}
         : { pathToClaudeCodeExecutable: config.pathToClaudeCodeExecutable }),
+      ...(tools === undefined
+        ? {}
+        : {
+            mcpServers: {
+              thread: {
+                type: "http",
+                url: tools.urls.thread,
+                headers,
+                timeout,
+              },
+              pr: { type: "http", url: tools.urls.pr, headers, timeout },
+            },
+            mcpServersDelivery: "initialize",
+            // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED is expected for
+            // mcp__thread__* and mcp__pr__*. The pr.merge handler
+            // is the only merge gate.
+            allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+          }),
     }
   }
 
@@ -523,7 +564,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // `resumed` is the saved data of a resume. It becomes the session only
   // here, after the query before it ended, so the tail of a stopped turn
   // cannot write its own step count into it.
-  async function run(turn: Turn, resumed: ClaudeData | null) {
+  async function run(turn: Turn, resumed: ClaudeData | null, prompt: UUID) {
     if (resumed !== null) session = { ...resumed }
     if (turn.stopped) {
       finish(turn, endResult("driver_stopped", "The turn was stopped."))
@@ -538,6 +579,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // The last result counts no queued turn.
     let final = false
     let failure: unknown = null
+    let readTimer: ReturnType<typeof setTimeout> | undefined
     // The query gave the result of a prompt of the turn.
     let answered = false
     // A model call of the main agent came since the last result.
@@ -545,7 +587,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
     const take = (event: ReturnType<typeof mapper.map>[number]) => {
       if (!isStored(event)) {
-        sink.live(turn.id, event)
+        sink.live(turn.id, clean(event))
         return
       }
       const body = withoutSeq(event)
@@ -556,7 +598,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       if (body.type === "step.start" && body.kind === "tool") {
         turn.steps.set(body.toolUseId, body.step)
       }
-      sink.event(turn.id, body)
+      sink.event(turn.id, clean(body))
     }
 
     // The last events of the turn, and the step count of the session.
@@ -564,7 +606,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       for (const event of mapper.endBackground()) take(event)
       if (session !== null) {
         session = { ...session, nextStep: mapper.state().nextStep }
-        sink.saved({ ...session })
+        sink.saved(clean({ ...session }))
       }
     }
 
@@ -590,19 +632,33 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           if (startsOwnTurn(message)) turn.abort.abort()
           continue
         }
-        const read = readBackOf(message)
-        if (read !== null) turn.unread.delete(read)
+        if (isReadBack(message) && turn.unread.delete(message.uuid)) {
+          // A new turn took the message. Its answer can take as long as it
+          // needs, and an earlier result cannot stand in for it on exit.
+          clearTimeout(readTimer)
+          readTimer = undefined
+          final = false
+        }
         if (isModelCall(message)) called = true
         if (message.type === "system" && message.subtype === "init") {
           session = {
             sessionId: message.session_id,
             nextStep: mapper.state().nextStep,
           }
-          sink.saved({ ...session })
+          sink.saved(clean({ ...session }))
         }
         const kept: ResultEvent | null = result
         for (const event of mapper.map(message)) take(event)
         if (message.type === "result") {
+          const noQueue = (message.queued_turn_count ?? 0) === 0
+          // Leave stdin open for a late steer, but never wait forever for
+          // an idle CLI. Another notice must not extend the deadline.
+          if (noQueue && turn.unread.size > 0 && readTimer === undefined) {
+            readTimer = setTimeout(() => {
+              turn.input.close()
+              turn.abort.abort()
+            }, readBackGraceMs)
+          }
           const reason = message.terminal_reason ?? message.stop_reason
           const ownTurn = called
           called = false
@@ -614,10 +670,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           // call (measured on claude 2.1.332). A notice turn with a model
           // call counts only after the read-back of the prompt: then it
           // holds the prompt.
-          // The skipped turn leaves no other event: with no model call, it
-          // maps to no step, no cost and no rate sample, and the `run.start`
-          // of the stream before it belongs to this turn.
           if (
+            turn.unread.has(prompt) ||
             reason === "tool_deferred_unavailable" ||
             (message.origin?.kind === "task-notification" &&
               !answered &&
@@ -627,7 +681,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
             continue
           }
           answered = true
-          final = (message.queued_turn_count ?? 0) === 0
+          final = noQueue
           // A user message that no turn took yet gets a turn of its own.
           const done = final && turn.unread.size === 0
           // No new steer from here: the process exits after its queue.
@@ -648,6 +702,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       failure = error
     }
     // The stream ended: the next turn has no process to wait for.
+    clearTimeout(readTimer)
+    turn.input.close()
     clearTimeout(turn.grace)
     if (!turn.finished) settle()
     await Promise.all(turn.groups.map((group) => exitOf(turn, group)))
@@ -659,6 +715,21 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // final result finds no turn: the turn ended at that result.
     if (last !== null && turn.stopped) {
       finish(turn, stoppedResult(last))
+    } else if (!turn.stopped && turn.unread.size > 0) {
+      const missing = Array.from(turn.unread, ([uuid, id]) =>
+        uuid === prompt ? `Prompt ${id}` : `Steer ${id}`,
+      )
+      const detail =
+        failure === null || turn.abort.signal.aborted
+          ? ""
+          : ` ${firstLine(failure)}`
+      finish(
+        turn,
+        endResult(
+          "driver_failed",
+          `${missing.join(", ")} got no answer from Claude Code.${detail}`,
+        ),
+      )
     } else if (last !== null && final) {
       finish(turn, last)
     } else if (turn.stopped) {
@@ -683,10 +754,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // A fresh uuid for each user message: its read-back names it.
-  function write(turn: Turn, text: string, extra: Partial<SDKUserMessage>) {
+  function write(turn: Turn, message: Draft, extra: Partial<SDKUserMessage>) {
     const uuid: UUID = randomUUID()
-    turn.unread.add(uuid)
-    turn.input.push(userMessage(text, { ...extra, uuid }))
+    turn.unread.set(uuid, message.id)
+    turn.input.push(userMessage(message.text, { ...extra, uuid }))
+    return uuid
   }
 
   // It throws before it changes any state, so a rejected request did nothing.
@@ -696,18 +768,21 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
     const turn: Turn = {
       id,
+      // Capture the same settings as the core even when a previous
+      // process delays this query until after an option change.
+      options: { ...config.options() },
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),
       query: null,
       stopped: false,
       finished: false,
-      unread: new Set(),
+      unread: new Map(),
       grace: undefined,
       steps: new Map(),
       groups: [],
       done: Promise.resolve(),
     }
-    write(turn, message.text, {})
+    const prompt = write(turn, message, {})
     turns.set(id, turn)
     live = turn
     // The process of the turn before still runs: it is about to exit, or a
@@ -722,7 +797,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       before.grace = setTimeout(() => before.abort.abort(), exitGraceMs)
     }
     const previous = last
-    turn.done = previous.then(() => run(turn, resumed)).catch(() => undefined)
+    turn.done = previous
+      .then(() => run(turn, resumed, prompt))
+      .catch(() => undefined)
     last = turn.done
   }
 
@@ -750,7 +827,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         throw new Error(`The turn ${id} takes no more input.`)
       }
       noAttachments(message)
-      write(turn, message.text, { priority: "next" })
+      write(turn, message, { priority: "next" })
     },
     // It resolves when the turn has ended and its process exited, also
     // for a second stop of a turn that still ends.
