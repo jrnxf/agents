@@ -42,3 +42,33 @@ The owner decided that the runner starts at login (runner spec section 6, item 2
 ## Dependencies
 
 Issues 03 and 14. Runner issue 07 (the functions of `runner/launchd/`), and for a real Mac the owner's answer to its open question 1. Until runner issue 07 lands, the main process calls a fake with the same functions.
+
+## Built
+
+Built on 2026-12-21. The main process is in `desktop/main/runner.ts`: `runnerControl()` calls the functions of `runner/launchd/` and sets the reason of the bridge on the shared runner watch (`desktop/main/runner-watch.ts`). The preload calls are in `desktop/preload/runner.ts`. The tests are in `desktop/main/runner.test.ts`.
+
+- The door. `desktop/` reaches `runner/launchd/` only through `@jrnxf/agents/runner/launchd` (`runner/launchd/index.ts`), a path of `desktop/tsconfig.json`. The desktop wall of the lint plugin lets this one door of `runner/` through. It is not a door of the npm package.
+- The phase of the update. `update()` of runner issue 07 takes `onPhase`, which reports `waiting` and `updating`. The shell maps them to `waiting-for-turns` and `updating`, and to the reason `updating`.
+- Only a package with a runner binary drives the launch agent. A dev build, and any run with `AGENTS_DESKTOP_RUNNER_SOCKET` set (each hidden check), calls none of these functions. So `bun run test:desktop` with `AGENTS_DESKTOP_APP` never loads the agent of the Mac.
+- "The owner removed the runner" lives in `runner.json` in the data folder of the shell.
+- `showRunnerLog()` shows the log folder when the log file does not exist yet.
+
+### The check on a Mac
+
+macOS 26.6.2, arm64, the unsigned package of issue 14 (`bun run desktop:package`, 85s). It used a test label (`com.github.jrnxf.agents.runner.check-<random>`) and a temporary folder for the plist, the data, the logs and the binary, through a patch that was not committed. The real label was never loaded. The check drove the hidden app with Playwright and the preload calls.
+
+- The first start installed the runner: `GET /v1/info` answered through the bridge 3.1s after the start of the app (5.5s in a first run). The plist and the binary were in place, and no path of the plist pointed inside the `.app`.
+- `stopRunner()` took 0.27s. The window showed "Stopping the runner…", then "The runner is not running.". `print` then gave 113, and no runner process was left.
+- `startRunner()` after the stop: the runner answered within 1.0s.
+- A second start of the app with the same runner kept the same runner process.
+- `removeRunner()` took 0.28s. The plist and the binary were gone, `store.db` stayed, and the banner said "The runner is removed from this Mac.". A new start of the app kept the runner removed. "Install the runner" (`startRunner()`) installed it again in 2.4s.
+- So the install works from the unsigned package.
+- Background Task Management: the log of `backgroundtaskmanagementd` had no entry during the check. The plist was in a temporary folder, not in `~/Library/LaunchAgents`, so this does not tell whether macOS asks the owner to allow the real agent. No reason or banner was added for it.
+
+### Left for the final pass
+
+The real label, from the package, once (decision 2 of the build plan):
+
+- The install with the plist in `~/Library/LaunchAgents`, and whether macOS shows Background Task Management.
+- "Show in Finder" of the real log file.
+- A package with a newer runner while a turn runs: "A runner update waits for the running turns to end.", and "Update now". The unit tests of runner issue 07 (tests 5, 6 and 12) cover the order with a fake launchd.

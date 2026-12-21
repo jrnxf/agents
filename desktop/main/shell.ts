@@ -9,6 +9,7 @@ import { features } from "./features"
 import { registerHandlers } from "./ipc"
 import { lockNavigation } from "./links"
 import { lockPermissions } from "./permissions"
+import { shellRunnerWatch } from "./runner"
 import { lockRunnerLoads } from "./runner-loads"
 import { APP_SCHEME, appScheme } from "./scheme"
 import { applyTheme, readTheme } from "./theme"
@@ -49,7 +50,12 @@ export async function start(options: ShellOptions): Promise<BrowserWindow> {
 
   protocol.handle(
     APP_SCHEME,
-    appScheme(options.webRoot, runnerBridge(runnerSocket())),
+    // The runner feature sets the reasons of the launch agent on the watch
+    // that the bridge reads.
+    appScheme(
+      options.webRoot,
+      runnerBridge(runnerSocket(), { watch: shellRunnerWatch }),
+    ),
   )
   lockPermissions(session.defaultSession)
   lockRunnerLoads(session.defaultSession)

@@ -1,7 +1,9 @@
 // The state of the runner socket, as the main process knows it from the
 // socket alone (desktop shell spec 5.5, issue 03 item 1). The bridge tells
-// it each answer and asks it for the reason of each 503. Issue 15 adds the
-// reasons of runner issue 07 (`stopping`, `updating`, `removed`).
+// it each answer and asks it for the reason of each 503. In a package, the
+// launch agent of runner issue 07 knows more (issue 15): runner.ts sets its
+// reason, such as `stopping`, `updating` or `removed`, and that reason wins
+// over the timers of the socket.
 //
 // No Electron here, so a unit test runs it with its own clock.
 
@@ -26,6 +28,11 @@ export type RunnerWatch = {
   answered(): void
   /** The socket did not answer: why, for the body of the 503. */
   reason(): RunnerReason
+  /**
+   * The reason that the launch agent gives, or null when it says that the
+   * runner is up: the timers of the socket then decide again.
+   */
+  set(reason: RunnerReason | null): void
 }
 
 export function runnerWatch(now: () => number = Date.now): RunnerWatch {
@@ -33,12 +40,17 @@ export function runnerWatch(now: () => number = Date.now): RunnerWatch {
   let everAnswered = false
   /** The first failure after the last answer. */
   let downSince: number | null = null
+  let known: RunnerReason | null = null
   return {
     answered() {
       everAnswered = true
       downSince = null
     },
+    set(reason) {
+      known = reason
+    },
     reason() {
+      if (known !== null) return known
       const at = now()
       if (!everAnswered) {
         return at - startedAt < START_GRACE_MS ? "starting" : "not-running"

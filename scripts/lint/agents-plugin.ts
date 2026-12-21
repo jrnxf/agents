@@ -448,9 +448,11 @@ const chatWall: Rule = {
 // The desktop shell (desktop/) is a package of its own (decision 0012), and
 // its main process runs with Node and Electron. The wall has two sides:
 // - A file under desktop/ imports only other files under desktop/ by a
-//   relative path, npm packages (Electron among them), `node:` modules and
-//   the chat doors. A path out of desktop/, a path alias of this repository,
-//   or another door of the package would pull service code into the app.
+//   relative path, npm packages (Electron among them), `node:` modules, the
+//   chat doors and the launch agent door (LAUNCHD_DOOR), whose functions the
+//   main process calls to install and drive the runner (desktop shell spec
+//   5.6). A path out of desktop/, a path alias of this repository, or another
+//   door of the package would pull service code into the app.
 // - A file outside desktop/ imports only desktop/contract.ts, the type of the
 //   preload object, and never `electron`. So the web UI stays a web page
 //   that also runs in a browser.
@@ -461,6 +463,7 @@ const chatWall: Rule = {
 // as well: a file there uses a relative path.
 
 const DESKTOP_PACKAGE = "@jrnxf/agents-desktop"
+const LAUNCHD_DOOR = "@jrnxf/agents/runner/launchd"
 
 function desktopTarget(specifier: string, file: string, root: string) {
   if (specifier === DESKTOP_PACKAGE) return resolve(root, "desktop")
@@ -488,9 +491,10 @@ function desktopWallMessage(specifier: string, file: string): string | null {
       specifier.startsWith("@platform/") ||
       specifier.startsWith("#") ||
       ((specifier === PACKAGE || specifier.startsWith(`${PACKAGE}/`)) &&
-        !specifier.startsWith(CHAT_DOOR))
+        !specifier.startsWith(CHAT_DOOR) &&
+        specifier !== LAUNCHD_DOOR)
     return out
-      ? `desktop/ imports only desktop/ by a relative path, npm packages, node: modules and the chat doors, not "${specifier}".`
+      ? `desktop/ imports only desktop/ by a relative path, npm packages, node: modules, the chat doors and ${LAUNCHD_DOOR}, not "${specifier}".`
       : null
   }
   if (packageOf(specifier) === "electron") {
