@@ -1,6 +1,6 @@
 # Spec: the runner on the Mac
 
-Status: a draft. The owner's review of the second round is open. Section 6 holds the decisions that are made. Section 7 keeps the two questions that the owner answered on 2026-12-20, and asks four new questions of the second round. The issue files in `issues/` build the parts of the first round. The issues of the second round (09 to 16) are planned in section 8 and have no files yet. Each issue file names its pull request when it lands.
+Status: approved. The owner made the picks of the second round on 2026-12-21 (section 6). No question is open. The 16 issue files in `issues/` (01 to 16) build the spec: 01 to 08 the first round, 09 to 16 the second round. Each issue file names its pull request when it lands.
 Date: 2026-12-20. Second round: 2026-12-21.
 
 This is the second of eight specs for threads that a person drives (decision [0014](../../decisions/0014-thread-system-plan.md), decision 1). It builds on [the thread protocol](../thread-protocol/spec.md). The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -30,7 +30,7 @@ The second round is a success when all of these are true too:
 
 5. The owner attaches an image and a PDF to a message on the Mac. The agent sees the image and reads the PDF, and the owner opens both again from the log.
 6. A thread starts in a new worktree of a trusted repository, and a thread in a folder that the owner has not trusted is refused.
-7. "Start the dev server", then "open the page" works in two turns of one thread (if the owner picks the first option of question 7.6).
+7. "Start the dev server", then "open the page" works in two turns of one thread.
 8. With "Pause new runs" on, a new message waits in its queue, and the turn that runs goes on to its end.
 
 ## 2. Facts
@@ -209,7 +209,7 @@ A driver also lists `modes`: the permission modes of its provider, with the defa
 
 - One `query()` in streaming input mode for each live turn, as the host does. `steer` pushes a user message with priority `next`. `stop` calls `Query.interrupt()`, waits for the end of the query and the exit of Claude Code, and ends the process group of a process that still runs after a grace time. At the end of each query, also after a stop, the driver ends the background shells that Claude Code left (see the next item).
 - **The end of a turn.** The turn ends at the final result of its query: a result with no queued turn, as Claude Code ends a turn at its result. The driver closes the input there and calls `ended`, so the thread goes idle and the next queued message starts. Claude Code exits when its input closes, unless a shell that it started in the background still runs. Measured on claude 2.1.332: a `sleep` in the background kept the process open after the success result. When the shell ended, Claude Code gave one more turn of its own (a `task_notification`, then a model call and a second result), and then exited. That process belongs to the session, as a background shell stays in a Claude Code session. No turn of the thread owns that turn of its own, and in the mode `acceptEdits` or `bypassPermissions` it can run tools with no approval. So at the first message after the final result that starts a turn (the `task_notification`, an `init`, or any model output), the driver aborts the query, which kills the process, before the model call. The driver then ends the shells. The next turn waits up to the exit grace (5s) for that process to exit by itself, and then aborts it, so two Claude Code processes never write one session. A delete, a failed step, a runner stop and the restart check end it too (section 5.5).
-- **The cost of this pick to the owner.** A process that the agent started in the background lives only until the next message of the thread. A dev server or a watcher dies at the next message: "start the server", then "open the page" fails, because the server is gone when the second turn starts. The next message also waits up to 5s for the open process. And the turn that Claude Code starts by itself when a shell ends is stopped before its model call, so the agent does not react to the end of the shell until the next message. Claude Code keeps a shell across turns and reacts to its end. Keeping it would need one long-lived query for each session. A reversible pick of the worker. The owner may change it.
+- **The cost of this pick to the owner.** The owner's pick of question 7.6 replaces this item, and the abort and the 5s wait of the item before it (section 5.13, issue 15). They hold until issue 15 lands. A process that the agent started in the background lives only until the next message of the thread. A dev server or a watcher dies at the next message: "start the server", then "open the page" fails, because the server is gone when the second turn starts. The next message also waits up to 5s for the open process. And the turn that Claude Code starts by itself when a shell ends is stopped before its model call, so the agent does not react to the end of the shell until the next message. Claude Code keeps a shell across turns and reacts to its end. Keeping it would need one long-lived query for each session. A reversible pick of the worker. The owner may change it.
 - **The resume after a stopped shell.** Measured on claude 2.1.332: the first query after such an abort gives a turn of its own for the stopped shell before the answer. It is a `task_notification` with the status `stopped`, then a success result with an empty text, no model call and `origin.kind` `task-notification`. The driver skips a result with that origin and no model call since the result before it, until the turn has its own result, as it skips the replay of a defer. The skipped turn leaves no other event: with no model call, it maps to no step, no cost and no rate sample. A notice turn with a model call counts only when it took the prompt, by the read-back of the next item.
 - **The read-back of each user message.** The driver starts Claude Code with `--replay-user-messages` (`extraArgs` of the SDK), and gives each user message that it writes, the prompt and each steer, a uuid of its own. Claude Code reads a message back (`SDKUserMessageReplay`, `isReplay: true`, with that uuid) when a turn takes it: at the start of its own turn, or after a tool result when it folds a steer into the turn that runs. A result before the read-back of each message is the result of a turn without that message, so the turn does not end there, and the driver keeps the input open. A result before the prompt read-back never counts as its answer. After a final result with unread messages, the driver waits up to 30s for the next read-back. The last assistant message preceded the next read-back by 29ms and 33ms in the two recordings below, including the intervening result. A late read-back would fail a sound turn, and no known path leaves a message unread, so the limit leaves wide room for a starved host. It ends at the read-back, before the next answer. If the wait expires or the stream ends with unread messages, the driver fails the turn and names the unanswered drafts, unless the owner stopped it. The count of queued turns misses such a message. Measured on claude 2.1.332 with Haiku (recordings `steer-late`, `steer-tool` and `notice-prompt`, about 0.004 USD in all): a steer that came as the answer ended was queued before the result, and the result still said no queued turn. A prompt that came as a notice turn ran (a `task_notification` with a model call) was queued too, and the notice result said no queued turn. In both, the read-back came after that result, at the start of the turn of the message. A separate direct CLI call showed that an empty message gets a read-back and a turn too.
 - **A background subagent keeps the turn open.** Its steps belong to the turn, and the mapper keeps it in its state (`backgroundAgents`). The turn ends at the first final result after the last background subagent ended, or at the end of the stream.
@@ -369,13 +369,13 @@ The owner decided where the bytes live and the first limits on 2026-12-21 (secti
 
 **The upload: `POST /v1/attachments?name=<name>`.**
 
-- The body is the raw bytes. `Content-Length` is required: with none, the answer is 411. The runner does not read the `Content-Type` of the request.
+- The body is the raw bytes. `Content-Length` is required: with none, the answer is 411. An empty body answers 400, as on the host. The runner does not read the `Content-Type` of the request.
 - `name` is required: 1 to 255 characters, with no `/`, no NUL and no leading `.`. Otherwise the answer is 400 `name_invalid`.
 - A `Content-Length` over 50 MiB answers 413 `file_too_large` before the runner reads the body.
 - The runner writes the body to a temp file in `attachments/` and hashes it as it reads. Then it finds the kind from the first bytes, as `platform/attachments/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script.
 - An image over 10 MiB answers 413 `image_too_large`, and the temp file goes.
 - Then the runner renames the temp file to its hash and writes the row. When the hash exists, it removes the temp file and writes nothing. The same bytes always give the same id.
-- The answer is 201 with the reference, plus `mediaType`, and `width` and `height` for an image. The `name` of the answer is the name of this upload, so two uploads of the same bytes keep their own names.
+- The answer is 201 with `{attachment}`: the reference, plus `mediaType`, and `width` and `height` for an image. The host route answers the same shape, and `upload` of `web/src/api/protocol-client.ts` reads it. The `name` of the answer is the name of this upload, so two uploads of the same bytes keep their own names.
 - An upload works while "Pause new runs" is on.
 
 The route follows the host route (`platform/http/routes/attachments.ts`), so the composer of the web app needs no second upload code. The host limits differ from the runner limits. The owner took the limits of T3 Code for the runner (section 2).
@@ -430,7 +430,7 @@ A reversible pick. The owner may change it.
 
 ### 5.11 The repository list and the trust mark
 
-The thread screens spec settled the trust step on 2026-12-20 (its section 5.13): "Trust this folder?", kept for each folder on the Mac of the runner, and a folder inside a trusted folder is trusted. A thread from the phone starts only in a trusted folder. This section makes the runner keep the list and the mark. Question 7.5 asks the owner where the mark lives and who enforces it. The text below follows the first option, the pick.
+The thread screens spec settled the trust step on 2026-12-20 (its section 5.13): "Trust this folder?", kept for each folder on the Mac of the runner, and a folder inside a trusted folder is trusted. A thread from the phone starts only in a trusted folder. This section makes the runner keep the list and the mark. The owner picked that the runner keeps the mark and enforces it (section 6, the picks of the second round, question 7.5).
 
 **The list.** The `repositories` table holds one row for each folder (section 5.16): an id, the folder, the repository, the time it was added and the time it was trusted. The folder is the real path that the owner picked (`realpath`). The repository is the `owner/name` of the `origin` remote, read with `git remote get-url origin`, or null.
 
@@ -457,7 +457,7 @@ A `thread.create` in a trusted folder that is not on the list adds it, with no m
 
 ### 5.12 The worktree place
 
-A thread can run in a new git worktree of its repository, so two threads of one repository do not change the same files. Questions 7.3 and 7.4 ask the owner where a worktree lives and when it goes. The text below follows the picks of both.
+A thread can run in a new git worktree of its repository, so two threads of one repository do not change the same files. The owner picked where a worktree lives and when it goes (section 6, the picks of the second round, questions 7.3 and 7.4).
 
 **The command.** `thread.create` gets an optional `worktree: {branch?, base?}`. With no `worktree`, the thread runs in the folder of the place, as today. So an app of today gets what it got before (protocol rule 7). The app decides when to send it. Most products checked make a worktree for each task: Conductor, Superset, Emdash and Vibe Kanban do. The Claude Code desktop app and the Codex app make one only on request (section 2). The default of the app belongs to the thread screens spec.
 
@@ -466,7 +466,7 @@ A thread can run in a new git worktree of its repository, so two threads of one 
 1. The folder of the place must be in a git repository, and in a trusted folder (section 5.11). Otherwise the refusal is `not_a_repository` or `folder_untrusted`.
 2. The base. With no `base`, the runner runs `git fetch origin <default branch>`, with a limit of 30s, and uses `origin/<default branch>`. This is the `fresh` default of Claude Code (section 2). With no `origin`, or when the fetch fails, it uses the local default branch, and the base is still a commit that the owner had.
 3. The branch. With no `branch`, the runner names one `agents/<slug>-<4 hex>`. The slug comes from the first line of the first message: at most 40 characters, lower case, with `-` for each other character. The prefix `agents/` stays until the final name (decision 0014, decision 7). T3 Code uses `t3/` and the Codex app uses `codex/` (section 2). A given `branch` that exists and is not checked out elsewhere gets checked out as it is, so a thread can go on with a branch of a pull request.
-4. The runner runs `git worktree add -b <branch> <folder> <base>` from the main checkout. The folder is under the worktree root of question 7.3: `~/.agents/worktrees/<repository name>/<branch slug>`, the pick. The branch slug is the branch with no `agents/` prefix and with `-` for each `/`, such as `fix-login-3f2a`.
+4. The runner runs `git worktree add -b <branch> <folder> <base>` from the main checkout. The folder is under the worktree root, a folder of the product in the home folder: `~/.agents/worktrees/<repository name>/<branch slug>`. The branch slug is the branch with no `agents/` prefix and with `-` for each `/`, such as `fix-login-3f2a`. The `worktrees` table keeps the folder of each worktree, so a later setting that changes the root for new worktrees moves no worktree that exists. T3 Code, the Claude Code desktop app, Emdash and Superset have such a setting (section 2). The setting is not in this round.
 5. The place of `thread.start` holds the new folder and the branch, plus an optional `worktree: {main, base}`: the main checkout and the commit of the base. When the folder of the place was a folder inside the repository, the new folder is the same folder inside the worktree.
 6. A failure of a step ends the first turn with a `result` of the status `error` and the subtype `worktree_failed`, with the last line of git in its message. `turn.retry` tries again.
 
@@ -476,7 +476,7 @@ A thread can run in a new git worktree of its repository, so two threads of one 
 
 **A child thread.** A child shares the folder of its parent (tools spec, section 6, item 3). The tool `thread.start` of the tools spec gets an optional input `worktree` (a boolean). With true, the child gets a worktree of its own, with the HEAD commit of the parent as its base. This is the `head` base of Claude Code (section 2), because the child must see the work of its parent. A reversible pick. The owner may change it.
 
-**The lifetime** (question 7.4, the pick):
+**The lifetime.** An archive takes a snapshot, then removes the worktree. An unarchive restores it.
 
 - An archive (`thread.update` with `archived: true`) waits until the thread has no turn and no background task (section 5.13 ends them). Then the runner keeps each change in git and removes the folder (rule 10):
   - With changes, it writes a commit of the whole tree, tracked and untracked files, through a temp index (`GIT_INDEX_FILE`), with the HEAD as parent. It keeps that commit in the ref `refs/agents/snapshots/<thread>`. It uses no stash, because the stash list is shared by all worktrees of a repository.
@@ -488,7 +488,7 @@ A thread can run in a new git worktree of its repository, so two threads of one 
 
 ### 5.13 A background shell across turns
 
-Today the driver ends each background shell at the next message (section 5.3, the end of a turn). Question 7.6 asks the owner whether a shell lives across turns. The text below follows the pick: it does, as in Claude Code.
+Today the driver ends each background shell at the next message (section 5.3, the end of a turn). The owner picked that a shell lives across turns, through the live query, as in Claude Code (section 6, the picks of the second round, question 7.6).
 
 - **One live query while a task lives.** The Claude driver reads `background_tasks_changed` (section 2). After the final result of a turn, it keeps the input open while the list holds a task. It closes the input when the list is empty and no turn runs. So Claude Code and its shells stay alive between turns.
 - **The next message goes into that query.** A message of the owner goes to the live query as a new user message. No new process starts, and no 5s wait is left. The read-back rule of section 5.3 still finds the start of the turn of the message.
@@ -498,7 +498,7 @@ Today the driver ends each background shell at the next message (section 5.3, th
 - **A stop of the turn keeps the tasks.** `turn.cancel` stops the turn and leaves the tasks, as Codex CLI does (a secondary source, section 2). The list in the summary gives the stop of each task.
 - **The end of the tasks.** A task ends by itself, by `task.stop`, at an archive, at a delete and at a stop of the runner. At a restart, the check of section 5.5 ends each group that a crash left, as today. No time limit holds: a background command of Claude Code in a local session has none (section 2).
 - **Keep-awake.** A live task does not hold the Mac awake. Only a turn does (section 5.6). A dev server can run for days. A reversible pick. The owner may change it.
-- **What it replaces.** With this pick, these items of section 5.3 go: the abort at the first message after the final result, the 5s wait of the next turn, and "the cost of this pick to the owner". The process group, the shell records and the restart check stay.
+- **What it replaces.** These items of section 5.3 go: the abort at the first message after the final result, the 5s wait of the next turn, and "the cost of this pick to the owner". The process group, the shell records and the restart check stay.
 
 ### 5.14 Pause new runs
 
@@ -530,7 +530,7 @@ All changes are additive under protocol rule 7. The protocol spec records each o
 | New paths of the runner: `GET` and `POST /v1/repositories`, `PATCH` and `DELETE /v1/repositories/:id`. Runner: yes. Hub: not in this round | Protocol section 5.11, `runner/server/server.ts` |
 | The tool `thread.start` gets optional `worktree`, and the tool server gets `/mcp/chat` | `runner/tools/`, `runner/mcp/` |
 
-**The fit with the tools build.** The tools build changes `runner/server/server.ts`, `runner/thread/host.ts` and `chat/protocol/`. Each issue of this round starts after it lands, from its code: the settings path, the `settings` table, the tool server and its token. No issue of this round changes a line that the tools build adds, except to add a field, a tool or a path next to it.
+**The fit with the tools build.** The tools build changes `runner/server/server.ts`, `runner/thread/host.ts` and `chat/protocol/`. Three issues of this round build on its code. Issue 11 needs the tool server and its token (tools issue 02, built in PR 507). Issue 13 needs the tool `thread.start` (tools issue 03, built in PR 522). Issue 16 needs the settings path and the `settings` table (tools issue 07). The other issues start from main. No issue of this round changes a line that the tools build adds, except to add a field, a tool or a path next to it.
 
 The gaps of other specs that this round closes:
 
@@ -638,56 +638,66 @@ Each one is a pick of this draft under the owner's rule: do what most comparable
 10. **A background task does not hold the Mac awake** (section 5.13).
 11. **"Pause new runs" holds new turns only.** Resumes of the restart rule and task turns go on (section 5.14).
 
-## 7. Open questions
+### The owner's picks of 2026-12-21 (second round)
 
-The owner answered questions 7.1 and 7.2 on 2026-12-20. Section 6, "The questions of this draft", keeps their options and data.
+The second round asked the owner four questions as section 7. The owner picked on 2026-12-21. Each one is costly to undo. Other files name them as questions 7.3 to 7.6, so they keep the numbers here. Each table keeps the options and the data. The column "Who does this" names the products that do that option, with a source in section 2.
 
-The second round asks four questions. Each one is costly to undo. The first option of each is the pick of this draft. The rally page of the second round shows each one with a picture. The column "Who does this" names the products that do that option, with a source in section 2.
+#### Question 7.3: where a worktree lives
 
-### 7.3 Where a worktree lives
+The owner's pick: a folder of the product in the home folder, not beside the repository (section 5.12).
 
 A move of the root later means a move of each worktree with `git worktree move`, and each open editor and terminal loses its folder.
 
 | Option | Who does this | For | Against |
 |---|---|---|---|
-| **A folder of the product in the home folder: `~/.agents/worktrees/<repository>/<branch slug>`** (the pick) | T3 Code (`~/.t3/worktrees`), the Codex app (`$CODEX_HOME/worktrees`), Emdash (`~/emdash/worktrees`), Conductor (`~/conductor/workspaces`, a secondary source) | Out of the repository, so no watcher, test runner or search of the main checkout sees a second copy. A short path with no space. The owner can find it | `~/.agents` also holds the skills of other agent tools. The name waits on the final name (decision 0014, decision 7) |
+| **A folder of the product in the home folder: `~/.agents/worktrees/<repository>/<branch slug>`** (the owner's pick) | T3 Code (`~/.t3/worktrees`), the Codex app (`$CODEX_HOME/worktrees`), Emdash (`~/emdash/worktrees`), Conductor (`~/conductor/workspaces`, a secondary source) | Out of the repository, so no watcher, test runner or search of the main checkout sees a second copy. A short path with no space. The owner can find it | `~/.agents` also holds the skills of other agent tools. The name waits on the final name (decision 0014, decision 7) |
 | Inside the repository: `<repository>/.claude/worktrees/<name>` | Claude Code CLI, the Claude Code desktop app | The worktree sits next to its code. Claude Code finds it | Each tool of the main checkout that does not read `.gitignore` sees each worktree as more source |
 | The data folder of the runner: `~/Library/Application Support/agents/runner/worktrees/` | No product checked | One folder holds all the runner's data | A space in the path breaks some build scripts. Finder hides `~/Library` |
 | A temp folder of the system | Vibe Kanban | No clean-up needed for a lost worktree | macOS can remove files in a temp folder. A restart can lose work |
 
 Each option keeps a setting to change the root for new worktrees, as T3 Code, the Claude Code desktop app, Emdash and Superset have. A worktree that exists stays where it was made: the `worktrees` table keeps its folder.
 
-### 7.4 When a worktree goes
+#### Question 7.4: when a worktree goes
+
+The owner's pick: an archive takes a snapshot, then removes the worktree. An unarchive restores it (section 5.12).
 
 A removal that loses a change cannot be undone.
 
 | Option | Who does this | For | Against |
 |---|---|---|---|
-| **At an archive, after a snapshot of the changes in git. An unarchive brings it back. A delete removes the snapshot. The branch stays** (the pick) | The Codex app (a snapshot, then a delete at an archive), Conductor (it saves the git state at an archive), Superset (a removal after an archive, 1 day later) | No dialog, and no change is lost (rule 10). The disk holds only the worktrees of live threads | A file that git ignores, such as `node_modules`, is gone. An unarchive needs a new install |
+| **At an archive, after a snapshot of the changes in git. An unarchive brings it back. A delete removes the snapshot. The branch stays** (the owner's pick) | The Codex app (a snapshot, then a delete at an archive), Conductor (it saves the git state at an archive), Superset (a removal after an archive, 1 day later) | No dialog, and no change is lost (rule 10). The disk holds only the worktrees of live threads | A file that git ignores, such as `node_modules`, is gone. An unarchive needs a new install |
 | At an archive when clean. With changes, the app asks, and "Archive anyway" discards them | The Claude Code desktop app, Claude Code CLI (on exit) | Plain to explain | A dialog at each archive of a dirty thread. A click loses work |
 | Never by itself. The owner removes a worktree in the app | T3 Code (its clean-up is off by default), Vibe Kanban (an archive keeps it) | Nothing is ever lost | The disk fills: each worktree holds a full checkout and its installs |
 | A cap: keep the newest N, remove older ones after a snapshot | The Codex app (15 by default) | A bound on the disk | A live but quiet thread loses its folder |
 
-### 7.5 Who keeps and enforces the trust mark
+#### Question 7.5: who keeps and enforces the trust mark
+
+The owner's pick: the runner keeps the mark and refuses a folder with no mark (section 5.11).
 
 The mark is a security boundary: a hook of a repository runs code on the Mac on the first turn (section 2).
 
 | Option | Who does this | For | Against |
 |---|---|---|---|
-| **The runner keeps the mark and refuses `thread.create` in a folder with no mark. Only the socket sets it** (the pick) | Zed (it keeps the mark, and runs no MCP server before it), the Claude Code CLI (it keeps a mark for each folder, and applies no hook before it) | One check for the Mac, the phone and each agent that starts a thread. The phone rule of the thread screens holds even when the hub is wrong | The runner holds one more table. A thread from a script needs a mark first |
+| **The runner keeps the mark and refuses `thread.create` in a folder with no mark. Only the socket sets it** (the owner's pick) | Zed (it keeps the mark, and runs no MCP server before it), the Claude Code CLI (it keeps a mark for each folder, and applies no hook before it) | One check for the Mac, the phone and each agent that starts a thread. The phone rule of the thread screens holds even when the hub is wrong | The runner holds one more table. A thread from a script needs a mark first |
 | The runner keeps the mark. The app checks it and the runner does not | No product checked | Less code in the runner | A command from the hub or a tool skips the check. The phone rule then rests on the hub |
 | The runner reads and writes the mark of Claude Code itself, in its own config file | No product checked. The file format is not public, so this is not verified | One mark for Claude Code CLI and the app | A private format that can change in any release. Codex and ACP agents keep their own marks |
 
-### 7.6 Does a background shell live across turns
+#### Question 7.6: does a background shell live across turns
+
+The owner's pick: yes, through the live query (section 5.13).
 
 The pick changes the Claude driver: one process lives while a task lives (section 5.13).
 
 | Option | Who does this | For | Against |
 |---|---|---|---|
-| **Yes. Claude Code stays open while a task lives. The task turn is a turn of the thread** (the pick) | Claude Code CLI ("respond to new prompts while the command continues"), Codex CLI (`/ps` and `/stop`), T3 Code (it keeps the tasks of a live Claude session), the Claude Code desktop app (a Tasks pane, its end at quit not verified) | "Start the dev server", then "open the page" works. The agent sees the end of a long build | One Claude Code process stays open for each thread with a task. A task turn can run tools in the mode of the thread with no new message |
+| **Yes. Claude Code stays open while a task lives. The task turn is a turn of the thread** (the owner's pick) | Claude Code CLI ("respond to new prompts while the command continues"), Codex CLI (`/ps` and `/stop`), T3 Code (it keeps the tasks of a live Claude session), the Claude Code desktop app (a Tasks pane, its end at quit not verified) | "Start the dev server", then "open the page" works. The agent sees the end of a long build | One Claude Code process stays open for each thread with a task. A task turn can run tools in the mode of the thread with no new message |
 | Yes, with a limit: a task with no turn for 30m ends | No product checked | A forgotten server ends by itself | A long build or a dev server ends during a break |
 | No, as today: a shell ends at the next message | No product checked | One process for each turn. No turn starts with no message | A dev server dies at the next message. The next turn waits up to 5s |
 | A shell tool of the runner, outside Claude Code | Conductor (its run scripts are its own processes, with a stop), Superset (a run pane) | The same tool for the Codex and ACP drivers later | A second shell next to the Bash tool of Claude Code. The agent must learn it |
+
+## 7. Open questions
+
+No question is open. The owner answered questions 7.1 and 7.2 on 2026-12-20, and questions 7.3 to 7.6 on 2026-12-21. Section 6 keeps the options and the data of each.
 
 ## 8. Waves
 
@@ -724,24 +734,24 @@ These parts wait:
 | 5 | [Issue 07](issues/07-launch-agent.md): the runner as a launch agent, on issue 08 and its list paths |
 | Later | The line to the hub. It waits on the specs in the table above |
 
-**The issues of the second round.** Planned, with no files yet. Each one starts after the tools build lands (section 5.15).
+**The issues of the second round.** Each issue file names its dependencies inside this spec and across specs. Issues 11, 13 and 16 build on the tools build (section 5.15).
 
 | Issue | What it builds | It waits on |
 |---|---|---|
-| 09 | The attachment store, `POST /v1/attachments`, `GET /v1/attachments/:id`, the limits of a message, `attachment_refs` and the sweep (section 5.9). It unblocks notes issue 07 and the runner half of hub copy issues 10 and 11 | Issue 08 |
-| 10 | Attachments to the Claude driver: the copies, `additionalDirectories`, image blocks and path lines, `can.attachments`, and the end of the two refusals (section 5.9) | Issue 09 |
-| 11 | `chat.show` on the tool server (section 5.10) | Issue 09, the tool server of the tools build |
-| 12 | The repository list, its paths, the trust mark, the refusal `folder_untrusted` and the marks of the first start (section 5.11) | Issue 08, question 7.5 |
-| 13 | The worktree place: `worktree` in `thread.create`, the steps of the thread host, the place, `projectConfigRoot`, the changes in the summary, and the child worktree (section 5.12) | Issue 12, question 7.3 |
-| 14 | The lifetime of a worktree: the snapshot, the removal, the unarchive and the delete (section 5.12) | Issue 13, question 7.4 |
-| 15 | A background shell across turns: the live query, `begin`, `origin: "task"`, `tasks` in the summary and `task.stop` (section 5.13) | Issue 06, question 7.6 |
-| 16 | "Pause new runs": `paused` in the settings, the held starts and "Take new runs" (section 5.14) | The settings path of the tools build |
+| [09](issues/09-attachment-store.md) | The attachment store, `POST /v1/attachments`, `GET /v1/attachments/:id`, the limits of a message, `attachment_refs` and the sweep (section 5.9). It unblocks notes issue 07 and the runner half of hub copy issues 10 and 11 | Issue 08 |
+| [10](issues/10-attachments-to-claude.md) | Attachments to the Claude driver: the copies, `additionalDirectories`, image blocks and path lines, `can.attachments`, and the end of the two refusals (section 5.9) | Issue 09 |
+| [11](issues/11-chat-show.md) | `chat.show` on the tool server (section 5.10) | Issue 09, tools issue 02 |
+| [12](issues/12-trust-mark.md) | The repository list, its paths, the trust mark, the refusal `folder_untrusted` and the marks of the first start (section 5.11) | Issue 08 |
+| [13](issues/13-worktree-place.md) | The worktree place: `worktree` in `thread.create`, the steps of the thread host, the place, `projectConfigRoot`, the changes in the summary, and the child worktree (section 5.12) | Issue 12, tools issue 03 |
+| [14](issues/14-worktree-lifetime.md) | The lifetime of a worktree: the snapshot, the removal, the unarchive and the delete (section 5.12) | Issue 13. Issue 15 for the wait on background tasks at an archive |
+| [15](issues/15-background-tasks.md) | A background shell across turns: the live query, `begin`, `origin: "task"`, `tasks` in the summary and `task.stop` (section 5.13) | Issue 06 |
+| [16](issues/16-pause-new-runs.md) | "Pause new runs": `paused` in the settings, the held starts and "Take new runs" (section 5.14) | Tools issue 07 (the settings path) |
 
 | Wave | Issues |
 |---|---|
-| 6 | Issues 09, 12 and 16. They do not depend on each other |
-| 7 | Issues 10, 11 and 13 |
-| 8 | Issues 14 and 15 |
+| 6 | Issues 09, 12 and 15. They do not depend on each other |
+| 7 | Issues 10, 11 and 13. Issue 16 when tools issue 07 lands |
+| 8 | Issue 14 |
 
 The screens of these parts belong to the desktop shell and thread screens specs: "Add a repository", the trust dialog, the place pill, the task list, the toggle and its banner.
 
@@ -763,7 +773,7 @@ The second round is done when these are true too:
 11. A thread with `worktree` runs in a new worktree on a new branch from the base, with the main checkout as `projectConfigRoot`.
 12. An archive of a worktree thread with an untracked file and a changed file removes the folder. An unarchive brings back both files.
 13. With `paused` on, a `message.send` to an idle thread queues it, and a running turn ends with its own `result`. "Take new runs" starts it.
-14. If the owner picks the first option of question 7.6: a recording with a background shell shows the second message in the same Claude Code process, and a task turn with `origin: "task"`.
+14. A recording with a background shell shows the second message in the same Claude Code process, and a task turn with `origin: "task"`.
 
 ## 10. Out of scope
 
