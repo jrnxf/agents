@@ -1,0 +1,23 @@
+import { z } from "zod"
+
+/** One entry of GET /v1/providers (more drivers, section 5.7). */
+export const providerInfoSchema = z.looseObject({
+  id: z.string(),
+  label: z.string(),
+  kind: z.enum(["claude", "codex", "acp"]),
+  ready: z.boolean(),
+  reason: z.string().optional(),
+  models: z.array(
+    z.looseObject({
+      value: z.string(),
+      label: z.string(),
+      efforts: z.array(z.string()),
+      defaultEffort: z.string().optional(),
+    }),
+  ),
+  defaultModel: z.string(),
+  modes: z.array(z.looseObject({ value: z.string(), label: z.string() })),
+  defaultMode: z.string(),
+})
+
+export type ProviderInfo = z.infer<typeof providerInfoSchema>

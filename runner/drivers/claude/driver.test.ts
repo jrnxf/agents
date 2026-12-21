@@ -9,7 +9,6 @@ import {
 import {
   CLAUDE_PROVIDER,
   modelLabelOf,
-  modeName,
 } from "@jrnxf/agents/chat/client/providers"
 // The Claude driver on the recordings of tests/fixtures/sdk, through a fake
 // query() of the SDK (./fake-query.ts).
@@ -763,21 +762,13 @@ describe("the Claude driver", () => {
   )
 })
 
-// The app keeps its own list of the Claude modes and models, for the new
-// thread page, which has no thread to read the options of. The bug: the list
-// drifts from the driver, and the app offers a mode that the runner refuses,
-// names another default, or names a mode or a model in another way.
-test("the provider list of the app holds the modes, the models and the default of the driver", () => {
-  expect(
-    CLAUDE_PROVIDER.modes.map((mode) => ({
-      value: mode,
-      label: modeName(mode),
-    })),
-  ).toEqual([...claudeModes.modes])
+// A runner without /v1/providers still needs the same modes and model labels.
+test("the fallback provider holds the modes, the models and the default of the driver", () => {
+  expect(CLAUDE_PROVIDER.modes).toEqual([...claudeModes.modes])
   expect(CLAUDE_PROVIDER.defaultMode).toBe(claudeModes.default)
   expect(
     CLAUDE_PROVIDER.models.map((model) => ({
-      value: model.id,
+      value: model.value,
       label: model.label,
     })),
   ).toEqual(claudeModels.filter((model) => model.value !== ""))

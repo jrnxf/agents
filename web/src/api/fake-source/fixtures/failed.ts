@@ -1,7 +1,7 @@
-// A thread whose turn failed (desktop shell issue 06): the state `failed`,
-// which the real runner does not set yet (spec 5.24). With entries past the
-// seen mark and no tail stream, part 3 of its row in the full list shows
-// "The run failed" with "Retry".
+// A thread whose turn failed (desktop shell issue 06): the state `failed`.
+// With entries past the seen mark and no tail stream, part 3 of its row in
+// the full list shows "The run failed" with "Retry". The thread view ends
+// the turn with the error of its result.
 import {
   ago,
   block,
@@ -11,7 +11,13 @@ import {
   runStart,
   MODEL,
   type FakeFixture,
+  type Line,
 } from "./lines"
+
+/** The result with the words that the runner gives a failed turn. */
+function failedResult(line: Line, error: string): Line {
+  return { ...line, event: { ...line.event, errors: [error] } }
+}
 
 export const FAILED_ID = "c3f81e07-5b2a-4d96-8e14-7a0b9d6f2c58"
 
@@ -41,7 +47,10 @@ export const failed: FakeFixture = {
       ago(62),
       ago(61, 50),
     ),
-    result("f1", ago(61, 40), "error"),
+    failedResult(
+      result("f1", ago(61, 40), "error"),
+      "The Claude Code process ended with no result.",
+    ),
   ],
   gaps: (now) => ({
     stateSince: now - ago(61, 40),

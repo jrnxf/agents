@@ -1,16 +1,14 @@
 // The new thread page as plain data (thread screens spec 5.13, issue 06):
-// the items of the repository chip, the two picks before a thread exists,
+// the items of the repository chip, the picks before a thread exists,
 // and the `thread.create` that Send makes. Pure, so `bun test` covers it.
-import {
-  CLAUDE_PROVIDER,
-  PROVIDERS,
-  modeName,
-  modelLabelOf,
-  type Provider,
-} from "./providers"
 import { repositoryLabel } from "./thread-turns"
 
-import type { Command, ThreadPlace, ThreadSummary } from "../protocol"
+import type {
+  Command,
+  ProviderInfo,
+  ThreadPlace,
+  ThreadSummary,
+} from "../protocol"
 import type { MakeId, PickView } from "./composer"
 
 /** One item of the repository chip, keyed by its folder. */
@@ -65,44 +63,44 @@ export function placeOf(item: RepositoryItem): ThreadPlace {
     : { folder: item.folder, repository: item.repository }
 }
 
-/** The provider of a model. The runner has the Claude driver only. */
-export function providerOf(model: string): Provider {
-  return (
-    PROVIDERS.find((p) => p.models.some((m) => m.id === model)) ??
-    CLAUDE_PROVIDER
-  )
+/** Model ids, including the empty default, can occur under several providers. */
+export function newThreadProviderPick(
+  providers: readonly ProviderInfo[],
+  provider: ProviderInfo,
+): PickView {
+  return {
+    option: "provider",
+    value: provider.id,
+    label: provider.label,
+    choices: providers.map(({ id, label }) => ({ value: id, label })),
+    waiting: null,
+  }
 }
 
-/** The model of a new thread before the owner picks one: the first. */
-export const DEFAULT_MODEL = CLAUDE_PROVIDER.models[0]?.id ?? "claude-opus-5-5"
-
-/**
- * The mode pick of the new thread: the modes of the provider. No thread
- * exists yet, so no `session` frame lists them (spec 5.14).
- */
 export function newThreadModePick(
-  provider: Provider,
+  provider: ProviderInfo,
   mode: string | null,
 ): PickView {
   const value = mode ?? provider.defaultMode
   return {
     option: "permissionMode",
     value,
-    label: modeName(value),
-    choices: provider.modes.map((m) => ({ value: m, label: modeName(m) })),
+    label: provider.modes.find((m) => m.value === value)?.label ?? value,
+    choices: provider.modes,
     waiting: null,
   }
 }
 
-/** The model pick of the new thread: the models of each provider. */
-export function newThreadModelPick(model: string): PickView {
+export function newThreadModelPick(
+  provider: ProviderInfo,
+  model: string | null,
+): PickView {
+  const value = model ?? provider.defaultModel
   return {
     option: "model",
-    value: model,
-    label: modelLabelOf(model),
-    choices: PROVIDERS.flatMap((p) =>
-      p.models.map((m) => ({ value: m.id, label: m.label })),
-    ),
+    value,
+    label: provider.models.find((m) => m.value === value)?.label ?? value,
+    choices: provider.models,
     waiting: null,
   }
 }
@@ -111,6 +109,7 @@ export type NewThreadDraft = {
   /** The id of the runner that will own the thread. */
   runner: string
   place: ThreadPlace
+  provider: ProviderInfo
   model: string
   /** The picked mode, or the mode of the repository. Null: neither. */
   mode: string | null
@@ -131,7 +130,7 @@ export function createCommand(
   draft: NewThreadDraft,
   makeId: MakeId = uuid,
 ): ThreadCreate {
-  const provider = providerOf(draft.model)
+  const { provider } = draft
   return {
     type: "thread.create",
     id: makeId(),
@@ -147,11 +146,12 @@ export function createCommand(
 
 /** True when a kept `thread.create` holds the same draft. */
 function sameDraft(kept: ThreadCreate, draft: NewThreadDraft): boolean {
-  const provider = providerOf(draft.model)
+  const { provider } = draft
   return (
     kept.runner === draft.runner &&
     kept.place.folder === draft.place.folder &&
     kept.place.repository === draft.place.repository &&
+    kept.provider === provider.id &&
     kept.model === draft.model &&
     kept.permissionMode === (draft.mode ?? provider.defaultMode) &&
     kept.message.text === draft.text.trim()
@@ -169,7 +169,8 @@ export function createOrRetry(
   kept: ThreadCreate | null,
   draft: NewThreadDraft,
   makeId: MakeId = uuid,
-): ThreadCreate {
+): ThreadCreate | null {
+  if (!draft.provider.ready) return null
   return kept !== null && sameDraft(kept, draft)
     ? kept
     : createCommand(draft, makeId)

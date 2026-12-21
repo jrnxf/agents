@@ -1,0 +1,35 @@
+# The host threads in the thread list of the hub
+
+Status: not built.
+
+Wave 6. Spec: [the hub copy and the mailbox](../spec.md), section 5.14, and decision 6.2 item 9.
+
+## What
+
+1. `GET /v1/threads` of the hub also lists the host threads, as summaries with `runner: "host"`.
+2. The map of `chat/client/threads/host.ts` moves to the service, so each app reads one list.
+3. A host summary carries `pullRequests` from `pull_request_states` and `snoozedUntil`, as the host API gives them today.
+4. A host thread opens in the run page of today. Its stream stays on the host paths until the host runner spec.
+5. The browser build drops the host-thread source and reads the hub source only (desktop shell spec section 5.4).
+
+## Why
+
+One list for each app, and the browser build loses its second source (decision 6.2 item 9). The host runner moves to the rule of one writer in a spec of its own (decision 0014, item 4). Until then the host threads ride in the same list.
+
+## Acceptance check
+
+- The browser build shows the same host threads as before, from the hub source only.
+- A host thread still opens in the run page.
+- `bun preflight` passes.
+
+## Tests
+
+1. "a host thread drops its pull requests on the move to the hub list"
+
+## Files
+
+Changed: `chat/client/threads/host.ts` (its map moves to the service), `chat/client/threads/sources.ts`, `web/src/api/thread-sources.ts`, `platform/http/routes/threads.ts`, `platform/db/pull-states.ts`.
+
+## Dependencies
+
+Issues 05 and 06.

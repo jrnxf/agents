@@ -168,9 +168,9 @@ function ModeRow({ repository }: { repository: string }) {
         </SelectTrigger>
         <SelectContent width="content" align="end">
           <SelectItem value={DEFAULT}>{providerDefault}</SelectItem>
-          {CLAUDE_PROVIDER.modes.map((mode) => (
-            <SelectItem key={mode} value={mode}>
-              {modeName(mode)}
+          {CLAUDE_PROVIDER.modes.map(({ value, label }) => (
+            <SelectItem key={value} value={value}>
+              {label}
             </SelectItem>
           ))}
         </SelectContent>

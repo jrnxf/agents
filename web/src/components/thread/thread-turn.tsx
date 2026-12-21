@@ -39,7 +39,7 @@ import * as React from "react"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
-import { CutTurnLine, DeliveryLine } from "./thread-lines"
+import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
 import { useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
 import { MarkdownText } from "@/components/ai/markdown"
@@ -294,6 +294,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
       {turn.lines.map((line, index) => (
         <SystemLine key={index} line={line} />
       ))}
+      {turn.failed !== null && <FailedTurnLine line={turn.failed} />}
     </div>
   )
 }

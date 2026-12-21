@@ -17,6 +17,7 @@ import { join } from "node:path"
 
 import { HostStopped, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
+import { providers } from "../providers"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
@@ -297,6 +298,9 @@ export function startServer(options: ServerOptions): RunnerServer {
     const version = readRequestVersion(request.headers)
     if (!version.ok) {
       return problem(400, `version_${version.update}`, version.message)
+    }
+    if (url.pathname === "/v1/providers" && method === "GET") {
+      return Response.json({ providers: providers() })
     }
     if (url.pathname === "/v1/threads" && method === "GET") {
       return Response.json({ threads: core.threads(), next: null })

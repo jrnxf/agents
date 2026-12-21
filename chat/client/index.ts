@@ -59,3 +59,6 @@ export * from "./drafts"
 // The settings screens (desktop shell issue 10): the `RunnerSettings` port,
 // its fake, and the port of today's runner, which has no settings path.
 export * from "./runner-settings"
+
+// The failed turn line: what failed, at the end of a failed turn.
+export * from "./failed-line"
