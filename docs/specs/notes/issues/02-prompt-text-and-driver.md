@@ -15,6 +15,12 @@ Wave 1. Spec: [notes on any output](../spec.md), section 5.8, rule 2, decisions 
    - The function escapes `<` and `>` in each copy and each comment.
 2. The Claude driver sends the text and the block, at the start of a turn (`begin` in `runner/drivers/claude/driver.ts`) and in a steer.
 3. The runner makes the block at the hand-off to the driver, and stores none of it. A message with notes and no text still gets the block.
+4. At the hand-off, the runner reads the parts of each attribute that the anchor does not hold:
+   - The turn of a `text` note: the turn of the entry `seq`, from the log.
+   - The tool name of a `tool output` note: the tool entry `seq`, from the log.
+   - The page name of a `page` note: the name in the attachment record of `page.attachment`, or the fenced block `page.block` of the entry `page.seq`.
+   - When the runner cannot find one (a log that lost the entry, or an attachment with no record), it leaves that attribute out and gives `seq="…"` or `attachment="…"` in its place. The note still holds its copy, so the agent still reads the part (rule 1).
+5. This issue changes the Claude driver only. The drivers spec owns the text of the Codex and ACP drivers. Spec section 5.8 says that they get the same block.
 
 ## Why
 
@@ -32,12 +38,14 @@ Checks:
 - A test sends a note whose comment holds `</note>`, and the agent text holds it escaped. ("Done when" item 6.)
 - The owner's scenario of spec section 1, item 1 passes against the fake driver: one text note and one diff note in one send, and the agent text holds both, with the place and the selected part of each. ("Done when" item 1, for this item.)
 - The `user.message` in the log holds the text as the owner wrote it, with no block.
+- A `text` note whose entry is not in the log gives `seq` in place of `turn`, and still holds its copy.
 - `bun preflight` passes.
 
 ## Tests
 
 1. "a comment that holds </note> closes the tag and forges a note"
 2. "the notes block is stored in the log"
+3. "a note whose entry is gone loses its copy in the block"
 
 ## Files
 

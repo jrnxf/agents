@@ -11,7 +11,7 @@ Wave 1. Spec: [notes on any output](../spec.md), sections 5.2, 5.3 to 5.5 (the a
 3. `chat/protocol/index.ts` exports the new schemas for the app, the runner and a hub.
 4. `runner/queue/queue.ts` copies `notes` from the draft into the queued draft and into the `user.message`. Today it copies text, `draftId`, `queuedId` and attachments field by field, so a new field is lost unless it is named there.
 5. The runner checks the limits when it takes `message.send`: at most 200 notes, at most 8,000 characters of comment, the copy caps of each kind, and 512 KB for the `notes` of one message. A failed check refuses the command with a reason.
-6. The protocol spec lists the shape of a note in its section 5.2, in the same pull request. The protocol spec already names a `notes` field there and leaves its shape to the notes spec. So this is an addition (protocol rule 7), and it needs no protocol second round.
+6. The protocol spec lists the shape of a note in its section 5.2, in the same pull request. The protocol spec already names a `notes` field there and leaves its shape to the notes spec. So this is an addition (protocol rule 7). This issue changes the protocol spec in the same pull request.
 
 ## Why
 
@@ -28,7 +28,7 @@ The rules of the spec that this issue builds, word for word:
 Checks:
 
 - A test sends a message with one note of each kind, kills the runner, and reads the same notes back from the log after the restart. ("Done when" item 2.)
-- A test parses a log with an anchor kind of `"shape"`, and the note keeps its text and its unknown anchor. ("Done when" item 3, its parse half. Issue 07 builds the bubble half.)
+- A test parses a log with an anchor kind of `"shape"`, and the note keeps its text and its unknown anchor. ("Done when" item 3, its parse half. Issue 08 builds the bubble half.)
 - A draft of 201 notes is refused by the runner with a reason.
 - `message.send` and `thread.create` do not change: they carry the notes inside the draft.
 - `bun preflight` passes.

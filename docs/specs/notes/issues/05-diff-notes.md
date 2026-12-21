@@ -10,7 +10,7 @@ Wave 2. Spec: [notes on any output](../spec.md), sections 5.4 and 5.6 (step 2), 
 2. The diff anchor of spec section 5.4: `file`, `side`, an optional `startSide`, `start`, `end`, `source` (`{ seq }` for a tool step), and `lines` as diff text with `+` and `-` marks, at most 32,000 characters.
 3. In a diff of a tool step, the owner clicks a line number. A shift click extends the range. An "Add note" button shows on the last line. It opens the popover of issue 04.
 4. A range from a removed line to an added line sets `startSide: "old"` and `side: "new"`. When both ends are on one side, `startSide` is left out.
-5. `file` is the path on the side of the end line. A renamed file keeps its new path when the range ends on an added line, and its old path when the range ends on a removed line.
+5. `file` is the path on the side of the end line. A renamed file keeps its new path when the range ends on an added line, and its old path when the range ends on a removed line. The copy shows both paths when they differ.
 6. A selection whose end has no number on its side takes the nearest known number of that side.
 7. On the phone, a diff line takes a tap on its number.
 

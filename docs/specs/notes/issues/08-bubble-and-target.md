@@ -43,4 +43,4 @@ The hub copy issue 08 changes the owner's bubble too ("From your phone"). Merge 
 
 ## Dependencies
 
-Issues 01, 04 and 05. Issue 06 for the click to a page target.
+Issues 01, 04 and 05. Issue 07 for the click to a page target: it builds the page anchor that the click follows.
