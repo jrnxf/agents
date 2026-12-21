@@ -173,6 +173,27 @@ function isClosed(row: StoredPullRequest): boolean {
   return ended(row) && isRead(row.read) && row.read.state === "closed"
 }
 
+/**
+ * The most closed pull requests that get a read at the slow pace. Each one
+ * costs 12 points an hour, and closed rows only grow, so the newest links
+ * win: 20 cost at most 240 of the 5,000 points an hour (spec 5.9).
+ */
+export const MAX_CLOSED_READS = 20
+
+/**
+ * The closed pull requests to read at the slow pace: those of threads that
+ * are not archived, newest link first, at most `MAX_CLOSED_READS`.
+ */
+export function closedToRead(
+  rows: StoredPullRequest[],
+  live: (thread: string) => boolean,
+): StoredPullRequest[] {
+  return rows
+    .filter((row) => isClosed(row) && live(row.thread))
+    .toSorted((a, b) => b.linkedAt - a.linkedAt)
+    .slice(0, MAX_CLOSED_READS)
+}
+
 export function startWatch(options: WatchOptions): Watch {
   const { github, store } = options
   const pace = { ...WATCH_PACE, ...options.pace }
@@ -402,7 +423,11 @@ export function startWatch(options: WatchOptions): Watch {
     // A closed pull request can open again on github.com, with no turn of
     // the thread: its row is read at the slow pace, while the thread is not
     // archived. A merged one cannot open again.
-    const closed = store.pullRequests().filter(isClosed)
+    const closed = closedToRead(store.pullRequests(), (id) => {
+      const thread = threads.get(id)
+      return thread !== undefined && !thread.archived
+    })
+    const slow = new Set(closed.map(keyOf))
     for (const row of [...store.openPullRequests(), ...closed, ...again]) {
       const thread = threads.get(row.thread)
       const key = keyOf(row)
@@ -410,7 +435,7 @@ export function startWatch(options: WatchOptions): Watch {
       seen.add(key)
       const once = readAgain.has(key) && !busy.has(key)
       const over = ended(row)
-      if (over && !once && (!isClosed(row) || thread.archived)) continue
+      if (over && !once && !slow.has(key)) continue
       const checkRuns =
         !over &&
         isRead(row.read) &&

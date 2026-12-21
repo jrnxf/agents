@@ -15,8 +15,14 @@ import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { makeGithubClient } from "../github/client"
 import { makeFakeGh, type FakeGh, type FakeGhState } from "../github/fake-gh"
-import { openStore, type Store } from "../store/store"
-import { startWatch, type Watch, type WatchedThread } from "./watch"
+import { openStore, type Store, type StoredPullRequest } from "../store/store"
+import {
+  closedToRead,
+  MAX_CLOSED_READS,
+  startWatch,
+  type Watch,
+  type WatchedThread,
+} from "./watch"
 
 import type {
   Command,
@@ -528,5 +534,35 @@ test("a find after a turn that fails once is tried again", async () => {
   await waitFor(
     () => (summaryOf(runner, thread)?.pullRequests ?? []).length === 1,
     "the link after a failed look",
+  )
+})
+
+test("the slow reads of closed pull requests grow past the GitHub limit", () => {
+  // Closed rows only grow. Each one read at the slow pace costs 12 points an
+  // hour, so 400 of them would take most of the 5,000 points an hour.
+  const rows: StoredPullRequest[] = Array.from({ length: 30 }, (_, i) => ({
+    thread: i === 29 ? "archived" : `t-${i}`,
+    repository: REPOSITORY,
+    number: i,
+    by: "open",
+    linkedAt: i,
+    readAt: 1,
+    read: {
+      title: `Fix ${i}`,
+      url: `https://github.com/${REPOSITORY}/pull/${i}`,
+      state: "closed",
+      checks: [],
+    },
+    autoFix: false,
+    tries: 0,
+    mergeMark: false,
+  }))
+
+  const picked = closedToRead(rows, (thread) => thread !== "archived")
+
+  expect(picked).toHaveLength(MAX_CLOSED_READS)
+  // The newest links of live threads win.
+  expect(picked.map((row) => row.number)).toEqual(
+    Array.from({ length: 20 }, (_, i) => 28 - i),
   )
 })
