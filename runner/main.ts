@@ -27,7 +27,10 @@ import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
 import { readShellPath } from "./launchd/shell-path"
+import { makeTokenRegistry } from "./mcp/registry"
+import { startToolServer, type ToolServer } from "./mcp/server"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
+import { threadTools, toolInstructions } from "./tools"
 
 /** The build of the binary, set by `scripts/build-runner.ts`. */
 declare const RUNNER_BUILD: string | undefined
@@ -157,7 +160,9 @@ async function embeddedCli(): Promise<{
   return { path, restore }
 }
 
-async function makeDriver(): Promise<RunnerOptions["makeDriver"]> {
+async function makeDriver(
+  tools: ToolServer,
+): Promise<RunnerOptions["makeDriver"]> {
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
   if (scriptFile !== undefined && scriptFile !== "") {
     const script = readFakeScript(scriptFile)
@@ -165,11 +170,14 @@ async function makeDriver(): Promise<RunnerOptions["makeDriver"]> {
       makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
   }
   const cli = await embeddedCli()
-  return ({ sink, place, data, settings, records }) =>
+  return ({ thread, sink, place, data, settings, records }) =>
     makeClaudeDriver({
       sink,
       cwd: place.folder ?? homedir(),
       records,
+      // A new driver of the thread gets a new token, and the old one stops
+      // (tools for threads spec, section 5.3).
+      threadTools: tools.access(thread),
       ...(cli === null
         ? {}
         : { pathToClaudeCodeExecutable: cli.path, beforeQuery: cli.restore }),
@@ -192,7 +200,12 @@ async function makeDriver(): Promise<RunnerOptions["makeDriver"]> {
  * 5.5). A second signal does nothing more: launchd sends `SIGKILL` after
  * `ExitTimeOut`.
  */
-function stopOn(server: RunnerServer, core: Runner, log: RunnerLog) {
+function stopOn(
+  server: RunnerServer,
+  tools: ToolServer,
+  core: Runner,
+  log: RunnerLog,
+) {
   let stopping = false
   const stop = (signal: string) => {
     if (stopping) return
@@ -203,6 +216,8 @@ function stopOn(server: RunnerServer, core: Runner, log: RunnerLog) {
       let status = 0
       try {
         await server.stop()
+        // Each token stops, so no call acts as a thread while it stops.
+        await tools.stop()
         await core.stop()
       } catch (error) {
         console.error(error)
@@ -234,17 +249,32 @@ async function main() {
   // that exists, so the guard sets 0700 on one that is wider.
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   guardFolder(folder)
-  const driver = await makeDriver()
+  // The tool server listens before the core starts: the restart rule can
+  // resume a cut turn at once, and its driver needs the URL. Until `bind`,
+  // each token gets 401.
+  const registry = makeTokenRegistry()
+  const tools = startToolServer({
+    registry,
+    tools: threadTools,
+    instructions: toolInstructions,
+  })
+  const driver = await makeDriver(tools)
   const name = await runnerName()
-  const core: Runner = startRunner({ folder, makeDriver: driver })
+  const core: Runner = startRunner({
+    folder,
+    makeDriver: driver,
+    onDeleted: (thread) => registry.revoke(thread),
+  })
+  tools.bind(core)
   let server: RunnerServer
   try {
     server = startServer({ folder, core, name })
   } catch (error) {
+    await tools.stop()
     await core.stop()
     throw error
   }
-  stopOn(server, core, log)
+  stopOn(server, tools, core, log)
   console.log(`The runner serves ${server.path}.`)
 }
 

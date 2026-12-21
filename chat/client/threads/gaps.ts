@@ -5,12 +5,7 @@
 // The fixture summaries of the fake source fill them, so the screens draw
 // each gap part in tests.
 import type { ThreadSummary } from "../../protocol"
-import type {
-  CardAnswer,
-  LastResult,
-  LimitStop,
-  PullRequestView,
-} from "../owner-label"
+import type { CardAnswer, LastResult, LimitStop } from "../owner-label"
 
 export type SummaryGaps = {
   /** The seen mark that the source holds: the last `seq` the owner saw. */
@@ -29,8 +24,11 @@ export type SummaryGaps = {
   lastCardAnswer?: CardAnswer | null
   /** The last `rate_limit.sample` with the status `rejected` of that turn. */
   limit?: LimitStop | null
-  /** The pull requests of the thread, merged ones too. */
-  pullRequests?: readonly PullRequestView[]
+  /**
+   * The pull requests of the thread, merged ones too. The wire carries them
+   * now (`threadSummarySchema`). The fake source still sets them here.
+   */
+  pullRequests?: ThreadSummary["pullRequests"]
   /** The files in the place that are not committed. Null: none. */
   uncommitted?: { files: number; added: number; removed: number } | null
   /** The commits that wait to be pushed. Null: none. */

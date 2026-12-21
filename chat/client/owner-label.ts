@@ -5,6 +5,9 @@
 import {
   turnFailed,
   type Entry,
+  type PullRequestCheck,
+  type PullRequestCheckState,
+  type PullRequestView,
   type RateLimitSampleEvent,
   type ResultEvent,
   type SessionState,
@@ -18,41 +21,11 @@ import {
 } from "./open-card"
 
 // --- The pull request view model --------------------------------------------
+// The shape is on the wire now: the summary of a thread carries it
+// (`threadSummarySchema`). It lives in the protocol, and this file gives it
+// again, so each caller keeps its import.
 
-/**
- * The state of one check of a pull request. A check that waits to start
- * counts as `running`.
- */
-export type PullRequestCheckState = "passed" | "failed" | "running"
-
-export type PullRequestCheck = {
-  name: string
-  state: PullRequestCheckState
-  /** When the check started, in ms, or null when the source does not say. */
-  startedAt: number | null
-  /** When the check ended, in ms, or null while it runs. */
-  endedAt: number | null
-}
-
-/**
- * A pull request of a thread, with its checks and who fixes a failed check.
- * No source fills it yet: the pull request tools of the tools for threads
- * spec bring it (spec 5.14). Until then each caller passes an empty list.
- */
-export type PullRequestView = {
-  number: number
-  title: string
-  state: "open" | "merged" | "closed"
-  checks: PullRequestCheck[]
-  /** `agent` while an agent fixes a failed check, or null when none does. */
-  fixer: "agent" | null
-  /** The tries of an agent to fix a failed check. 0 when none tried. */
-  tries: number
-  /** The most tries an agent gets, or null when the source names none. */
-  triesLimit: number | null
-  /** "Merge when green" is set on the pull request. */
-  mergeWhenGreen?: boolean
-}
+export type { PullRequestCheck, PullRequestCheckState, PullRequestView }
 
 /** The state of a pull request, from its checks: the worst one wins. */
 export function pullRequestStatus(

@@ -11,7 +11,7 @@
 // Each stream is scrubbed (scripts/scrub.ts) and written to
 // tests/fixtures/sdk/<name>.jsonl, one SDK message per line. The script
 // refuses to write a file that still holds a leak. --raw also writes the
-// unscrubbed streams to a folder outside the repository, to audit the
+// streams with only thread tokens removed to a folder outside the repository, to audit the
 // scrubber. --rescrub writes the fixtures again from such a folder, with no
 // query, after a change to the scrubber.
 
@@ -37,7 +37,19 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
-import { createScrubber, findLeaks, type PathRule } from "./scrub"
+import { claudeModes } from "../runner/drivers/claude/choices"
+import { makeTokenRegistry } from "../runner/mcp/registry"
+import { startToolServer } from "../runner/mcp/server"
+import { threadTools, toolInstructions } from "../runner/tools"
+import {
+  createScrubber,
+  findLeaks,
+  inventedUuid,
+  scrubTokens,
+  type PathRule,
+} from "./scrub"
+
+import type { ThreadSummary } from "@jrnxf/agents/chat/protocol"
 
 const model = "claude-haiku-5-5"
 const fixtureDir = join(import.meta.dir, "..", "tests", "fixtures", "sdk")
@@ -154,7 +166,11 @@ function options(extra: Partial<Options>): Options {
   }
 }
 
-async function run(prompt: string, opts: Options): Promise<SDKMessage[]> {
+async function run(
+  prompt: string,
+  opts: Options,
+  tokens: readonly string[] = [],
+): Promise<SDKMessage[]> {
   queries++
   const messages: SDKMessage[] = []
   try {
@@ -164,10 +180,13 @@ async function run(prompt: string, opts: Options): Promise<SDKMessage[]> {
   } catch (error) {
     // The iterator throws after an error result (seen with error_max_turns).
     // The messages before the throw are the recording.
-    if (!messages.some((m) => m.type === "result")) throw error
-    console.log(
-      `the query threw after its result: ${String(error).split("\n")[0]}`,
-    )
+    const detail = scrubTokens(String(error), tokens)
+    if (!messages.some((m) => m.type === "result")) {
+      if (tokens.length === 0) throw error
+      // oxlint-disable-next-line eslint/preserve-caught-error -- The original cause may expose the bearer token.
+      throw new Error(detail)
+    }
+    console.log(`the query threw after its result: ${detail.split("\n")[0]}`)
   }
   // total_cost_usd is a running total for the session, and a resume starts
   // from the saved total. So the cost of a query is the change from its
@@ -200,19 +219,25 @@ type Stream = { name: string; messages: SDKMessage[] }
 
 // Streams of one recording share one scrubber, so the ids of a defer and of
 // its resume stay linked.
-function write(streams: Stream[], folder = cwd): void {
-  const scrub = createScrubber({ paths: pathRules(folder) })
+function write(
+  streams: Stream[],
+  folder = cwd,
+  tokens: readonly string[] = [],
+): void {
+  const scrub = createScrubber({ paths: pathRules(folder), tokens })
   for (const stream of streams) {
     if (rawDir) {
       mkdirSync(rawDir, { recursive: true })
       writeFileSync(
         join(rawDir, `${stream.name}.jsonl`),
-        stream.messages.map((m) => JSON.stringify(m)).join("\n") + "\n",
+        stream.messages
+          .map((m) => scrubTokens(JSON.stringify(m), tokens))
+          .join("\n") + "\n",
       )
     }
     const lines = stream.messages.map((m) => JSON.stringify(scrub(m)))
     const body = lines.join("\n") + "\n"
-    const leaks = findLeaks(body)
+    const leaks = findLeaks(body, undefined, tokens)
     if (leaks.length > 0) {
       throw new Error(`${stream.name}: leaks after scrub:\n${leaks.join("\n")}`)
     }
@@ -395,6 +420,84 @@ async function recordStructuredOutput(): Promise<void> {
   write([{ name: "structured-output", messages }])
 }
 
+/** An invented thread of the stand-in runner of `thread-list`. */
+function threadSummary(
+  id: string,
+  title: string,
+  parent?: string,
+): ThreadSummary {
+  return {
+    id,
+    runner: "runner-1",
+    title,
+    state: "idle",
+    needsYou: false,
+    place: { folder: "/home/user/agent" },
+    provider: "claude",
+    model,
+    ...(parent === undefined ? {} : { parent }),
+    firstAt: 1_767_225_600_000,
+    lastAt: 1_767_229_200_000,
+    seq: 12,
+    archived: false,
+  }
+}
+
+// 7. A thread tool of the runner: the tool server of `runner/mcp/` with the
+// bearer token of one thread, in the MCP config that the Claude driver gives
+// (tools for threads spec, section 5.4). The runner is a stand-in with two
+// invented threads.
+async function recordThreadList(): Promise<void> {
+  const caller = inventedUuid(101)
+  const threads = [
+    threadSummary(caller, "Plan the release"),
+    threadSummary(inventedUuid(102), "Fix the login bug", caller),
+  ]
+  const registry = makeTokenRegistry()
+  const server = startToolServer({
+    registry,
+    tools: threadTools,
+    instructions: toolInstructions,
+    log: () => {},
+  })
+  const turn = new AbortController()
+  server.bind({
+    threads: () => threads,
+    state: () => null,
+    log: () => null,
+    caller: (thread) =>
+      !turn.signal.aborted
+        ? {
+            thread,
+            signal: turn.signal,
+            turn: "turn-1",
+            mode: "default",
+            modes: claudeModes,
+          }
+        : null,
+  })
+  const access = server.access(caller)
+  const headers = { Authorization: `Bearer ${access.token}` }
+  try {
+    const messages = await run(
+      'Call the tool mcp__thread__list with the scope "all". Then reply with the title of each thread, one per line.',
+      options({
+        mcpServers: {
+          thread: { type: "http", url: access.urls.thread, headers },
+          pr: { type: "http", url: access.urls.pr, headers },
+        },
+        mcpServersDelivery: "initialize",
+        allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+      }),
+      [access.token],
+    )
+    write([{ name: "thread-list", messages }], cwd, [access.token])
+  } finally {
+    turn.abort()
+    await server.stop()
+  }
+}
+
 const all: Record<string, () => Promise<void>> = {
   text: recordText,
   thinking: recordThinking,
@@ -423,6 +526,7 @@ const all: Record<string, () => Promise<void>> = {
   "error-max-turns": recordMaxTurns,
   "mirror-error": recordMirrorError,
   "structured-output": recordStructuredOutput,
+  "thread-list": recordThreadList,
 }
 
 // The streams of one recording share the part of the name before the dot.

@@ -7,7 +7,13 @@
 import { z } from "zod"
 
 import { checkReplies, type QuestionView } from "./question"
-import { draftSchema, questionReplySchema, threadPlaceSchema } from "./schema"
+import {
+  commitShaSchema,
+  draftSchema,
+  messageFromSchema,
+  questionReplySchema,
+  threadPlaceSchema,
+} from "./schema"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
@@ -36,6 +42,18 @@ export const threadCreateSchema = z.looseObject({
   // A free string: the permission mode is an open question of the runner spec.
   permissionMode: z.string(),
   message: draftSchema,
+  /**
+   * The title. The runner copies it to `thread.start`. With none, the
+   * thread takes its title as today.
+   */
+  title: z.string().trim().min(1).optional(),
+  /** The id of the parent thread, for a child thread. */
+  parent: z.uuid().optional(),
+  /**
+   * Who sent the first message, when it is not the owner. Only the tool
+   * server and the watch set it (tools for threads spec 5.8).
+   */
+  from: messageFromSchema.optional(),
 })
 
 export const messageSendSchema = z.looseObject({
@@ -43,6 +61,11 @@ export const messageSendSchema = z.looseObject({
   type: z.literal("message.send"),
   draft: draftSchema,
   how: sendHowSchema,
+  /**
+   * Who sent the message, when it is not the owner. Only the tool server
+   * and the watch set it (tools for threads spec 5.8).
+   */
+  from: messageFromSchema.optional(),
 })
 
 export const queueRemoveSchema = z.looseObject({
@@ -131,6 +154,55 @@ export const commandSchema = z.discriminatedUnion("type", [
 
 export type Command = z.infer<typeof commandSchema>
 export type CommandType = Command["type"]
+
+// --- The commands of a pull request (tools for threads spec 5.9) -----------
+// No runner runs them yet, so they are not in `commandSchema`: a runner of
+// today gives each one the refused receipt of `refuseUnknownCommand`. The
+// task that adds their handler moves them into `commandSchema`.
+
+const pullRequestBase = {
+  ...base,
+  /** The repository of the pull request, as `owner/name`. */
+  repository: z.string(),
+  /** The number of the pull request. */
+  number: z.number().int().positive(),
+}
+
+export const prMergeSchema = z.looseObject({
+  ...pullRequestBase,
+  type: z.literal("pr.merge"),
+  /**
+   * - now: merge it now.
+   * - green: merge it when its checks pass.
+   * - off: take back "merge when green".
+   */
+  when: z.enum(["now", "green", "off"]),
+  /**
+   * The head commit that the owner saw. The runner merges only that commit,
+   * so a later push does not merge unseen.
+   */
+  head: commitShaSchema.optional(),
+})
+
+export const prReadySchema = z.looseObject({
+  ...pullRequestBase,
+  type: z.literal("pr.ready"),
+})
+
+export const prFixSchema = z.looseObject({
+  ...pullRequestBase,
+  type: z.literal("pr.fix"),
+  /** Turns auto-fix of the pull request on or off. */
+  on: z.boolean(),
+})
+
+export const prCommandSchema = z.discriminatedUnion("type", [
+  prMergeSchema,
+  prReadySchema,
+  prFixSchema,
+])
+
+export type PrCommand = z.infer<typeof prCommandSchema>
 
 /** Why the runner refused a command. */
 export const refusalSchema = z.looseObject({
@@ -263,27 +335,6 @@ export function refuseForState(
         code: REFUSAL.turnEnded,
         message: "The turn of the approval has ended.",
       })
-    }
-  }
-  if (command.type === "question.answer") {
-    const question = view.questions?.get(command.question)
-    if (question === undefined) {
-      return refuse(command, {
-        code: REFUSAL.questionUnknown,
-        message: "The thread has no such question.",
-      })
-    }
-    if (question.state !== "open") {
-      return refuse(command, {
-        code: REFUSAL.questionClosed,
-        message: "The question has an answer already, or its turn ended.",
-      })
-    }
-    if (command.answer !== "skip") {
-      const wrong = checkReplies(question.questions, command.answer.answers)
-      if (wrong !== null) {
-        return refuse(command, { code: REFUSAL.answerInvalid, message: wrong })
-      }
     }
   }
   if (command.type === "question.answer") {
