@@ -1,6 +1,6 @@
 # The protocol additions
 
-Status: built.
+Status: built in PR 509.
 
 Wave 1. Spec: [tools for threads](../spec.md), sections 5.8, 5.9 and 5.11.
 
