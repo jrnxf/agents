@@ -10,7 +10,9 @@
 // `modules` with one line, and its fixtures as files of `./fixtures`.
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
+import { attachmentsModule } from "./attachments"
 import { cards } from "./fixtures/cards"
+import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { folderOnly } from "./fixtures/folder-only"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
@@ -27,7 +29,12 @@ import type { FakeFixture } from "./fixtures/lines"
 export { FAKE_SOURCE_MARK }
 
 /** The path families, in the order the source asks them. */
-const modules: FakeModule[] = [infoModule, listModule, threadModule]
+const modules: FakeModule[] = [
+  infoModule,
+  listModule,
+  threadModule,
+  attachmentsModule,
+]
 
 /** The fixture threads. */
 export const fixtures: FakeFixture[] = [
@@ -36,6 +43,9 @@ export const fixtures: FakeFixture[] = [
   untitled,
   stops,
   ...cards,
+  sendOff,
+  noCancel,
+  takesFiles,
 ]
 
 /** The id of the fake runner. */
@@ -56,10 +66,12 @@ export function loadFixture(
   now: number,
 ) {
   const { model, permissionMode } = fixture.start
-  store.create(
-    fixture.id,
-    runnerState(fixture.state, { model, permissionMode }),
-  )
+  const state = runnerState(fixture.state, { model, permissionMode })
+  store.create(fixture.id, {
+    ...state,
+    can: { ...state.can, ...fixture.can },
+    ...(fixture.reason === undefined ? {} : { reason: fixture.reason }),
+  })
   const first = fixture.lines[0]?.ago ?? 0
   store.append(
     fixture.id,

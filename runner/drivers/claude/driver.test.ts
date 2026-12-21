@@ -1,3 +1,6 @@
+// The door of the list alone: the client index holds browser code, and the
+// runner has no DOM types.
+import { CLAUDE_PROVIDER } from "@jrnxf/agents/chat/client/providers"
 // The Claude driver on the recordings of tests/fixtures/sdk, through a fake
 // query() of the SDK (./fake-query.ts).
 import {
@@ -9,7 +12,11 @@ import {
 import { describe, expect, test } from "bun:test"
 
 import { driverContract, recordingSink, type DriverScenario } from "../contract"
-import { makeClaudeDriver, type ClaudeThreadOptions } from "./driver"
+import {
+  claudeModes,
+  makeClaudeDriver,
+  type ClaudeThreadOptions,
+} from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
@@ -268,4 +275,12 @@ describe("the Claude driver", () => {
       expect(record.endsOf("turn-1")).toHaveLength(1)
     },
   )
+})
+
+// The app keeps its own list of the Claude modes, because nothing on the
+// wire lists them yet. The bug: the list drifts from the driver, and the app
+// offers a mode that the runner refuses, or names another default.
+test("the provider list of the app holds the modes and the default of the driver", () => {
+  expect(new Set(CLAUDE_PROVIDER.modes)).toEqual(new Set(claudeModes.modes))
+  expect(CLAUDE_PROVIDER.defaultMode).toBe(claudeModes.default)
 })
