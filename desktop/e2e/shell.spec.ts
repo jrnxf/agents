@@ -116,9 +116,12 @@ test("the renderer can reach Node", async () => {
     process: "undefined",
     shell: [
       "chooseFolder",
+      "getUpdate",
       "notify",
       "onGo",
+      "onUpdate",
       "openExternal",
+      "restartToUpdate",
       "setNeedsYou",
       "setTheme",
       "version",

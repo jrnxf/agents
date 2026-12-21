@@ -38,7 +38,11 @@ registerScheme()
 
 const root = app.getAppPath()
 start({
-  webRoot: join(root, "..", "web", "dist"),
+  // The package keeps the web build in its Resources folder
+  // (desktop/scripts/package.ts). A dev build reads web/dist of the checkout.
+  webRoot: app.isPackaged
+    ? join(process.resourcesPath, "web")
+    : join(root, "..", "web", "dist"),
   preload: join(root, "dist", "preload.cjs"),
   dataDir: app.getPath("userData"),
   hidden,

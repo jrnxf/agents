@@ -15,6 +15,8 @@ Run `bun preflight` before each commit. It runs lint, format check, typecheck an
 
 `bun preflight` does not start Electron. After a change in `desktop/`, or in the web UI that the shell loads, run `bun run test:desktop` too: the hidden Electron check of the shell. No window shows. CI runs it in the `desktop` job.
 
+`bun run desktop:package` makes a local `.app` in `build/desktop/` (Mac only, about 2m with the runner binary, 7s with `--no-runner`). To run the hidden check on it, set `AGENTS_DESKTOP_APP` to the executable in `Agents.app/Contents/MacOS/`.
+
 ## Lint and format
 
 - Format with `bun run format` (oxfmt). Never run prettier: it reflows files into a different style.
