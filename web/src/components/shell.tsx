@@ -59,7 +59,7 @@ import {
   menuKeys,
   type KeyRow,
 } from "@/lib/keys"
-import { shell } from "@/lib/shell"
+import { readsHost, shell } from "@/lib/shell"
 import { openLayer, shortcutKey } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
@@ -68,8 +68,11 @@ import { cn } from "@/lib/utils"
  * or the page of a run.
  */
 function useOpenPage(pathname: string) {
-  // The run page reads the same query, so this adds no request.
-  const openRun = useRun(/^\/runs\/([^/]+)/.exec(pathname)?.[1])
+  // The run page reads the same query, so this adds no request. The shell
+  // reads no run of a host (desktop shell spec 5.4).
+  const openRun = useRun(
+    readsHost ? /^\/runs\/([^/]+)/.exec(pathname)?.[1] : undefined,
+  )
   return {
     agent:
       /^\/agents\/([^/]+)/.exec(pathname)?.[1] ?? openRun.data?.run.agentId,
