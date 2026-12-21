@@ -14,7 +14,6 @@
 // - `quiet`: the banner says why the list is empty, so "No threads yet."
 //   does not show (5.5).
 import {
-  childCounts,
   foldedAncestor,
   modelLabel,
   needsYouGroups,
@@ -281,11 +280,12 @@ function ThinRow({
   full: boolean
   /** The open thread sits under this row, and the fold hides it. */
   holds: boolean
+  /** The children that the fold opens: the ones in the tree under the row. */
   kids: number
   /**
    * The fold of the children under the row (thread tools spec 5.7). With
    * it, the child count is the button that opens and closes the fold.
-   * Without it (the "Needs you" filter), the count is a plain mark.
+   * Without it (the "Needs you" filter), the rows are flat and no count shows.
    */
   fold?: { open: boolean; controls: string; onToggle: () => void }
   actions: React.ReactNode
@@ -338,7 +338,7 @@ function ThinRow({
         className={cn(
           "col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55",
           owner === null
-            ? "hover:bg-sidebar-accent/60 data-holds:bg-sidebar-accent/40 data-selected:bg-sidebar-accent"
+            ? "group-hover/row:not-data-holds:not-data-selected:bg-sidebar-accent/60 data-holds:bg-sidebar-accent/40 data-selected:bg-sidebar-accent"
             : "pb-1",
         )}
       >
@@ -362,22 +362,13 @@ function ThinRow({
           <RowStatus thread={thread} snapshot={snapshot} />
         </span>
         <span className="flex h-5 min-w-0 items-center gap-1.5">
-          {kids > 0 &&
-            (fold === undefined ? (
-              <span
-                data-slot="row-kids"
-                title={kidsLabel(kids)}
-                className={kidsChip}
-              >
-                <KidsCount kids={kids} />
-              </span>
-            ) : (
-              // The room of the fold button, which sits over it: a button
-              // cannot live inside a link.
-              <span aria-hidden className={cn(kidsChip, "invisible")}>
-                <KidsCount kids={kids} />
-              </span>
-            ))}
+          {kids > 0 && (
+            // The room of the fold button, which sits over it: a button
+            // cannot live inside a link.
+            <span aria-hidden className={cn(kidsChip, "invisible")}>
+              <KidsCount kids={kids} />
+            </span>
+          )}
           <span
             data-slot="row-title"
             className={cn(
@@ -398,13 +389,13 @@ function ThinRow({
           type="button"
           data-slot="row-kids"
           aria-expanded={fold.open}
-          aria-controls={fold.controls}
+          aria-controls={fold.open ? fold.controls : undefined}
           aria-label={kidsLabel(kids)}
           title={`${fold.open ? "Hide" : "Show"} ${kidsLabel(kids)}`}
           onClick={fold.onToggle}
           className={cn(
             kidsChip,
-            "absolute top-[26px] left-2 outline-none hover:bg-fg10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+            "absolute top-[26px] left-2 outline-none group-has-data-muted/row:opacity-55 before:absolute before:-inset-1 hover:bg-fg10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
           )}
         >
           <KidsCount kids={kids} />
@@ -452,7 +443,11 @@ function TreeRows({
 }: {
   node: TreeNode
   folds: { folds: ReadonlySet<string>; toggle: (key: string) => void } | null
-  renderRow: (thread: ListThread, fold: RowFold) => React.ReactNode
+  renderRow: (
+    thread: ListThread,
+    fold: RowFold,
+    kids: number,
+  ) => React.ReactNode
 }) {
   const id = node.thread.summary.id
   const childrenId = `thread-children-${id}`
@@ -463,7 +458,7 @@ function TreeRows({
       : { open, controls: childrenId, onToggle: () => folds.toggle(id) }
   return (
     <>
-      {renderRow(node.thread, fold)}
+      {renderRow(node.thread, fold, node.children.length)}
       {open && node.children.length > 0 && (
         <div
           id={childrenId}
@@ -618,10 +613,6 @@ export function ThinSidebar({
   const snapshot = useThreadListSnapshot()
   const { folds, toggle } = useFolds(FOLDS_KEY)
   const childFolds = useFolds(CHILD_FOLDS_KEY, CHILD_FOLDS_MAX)
-  const kids = React.useMemo(
-    () => childCounts(snapshot.threads),
-    [snapshot.threads],
-  )
   // The filter shows the threads of the one count (spec 5.10).
   const groups = React.useMemo(
     () =>
@@ -940,7 +931,7 @@ export function ThinSidebar({
                       key={`${node.thread.source}:${node.thread.summary.id}`}
                       node={node}
                       folds={needsOnly ? null : childFolds}
-                      renderRow={(thread, fold) => (
+                      renderRow={(thread, fold, kids) => (
                         <ThinRow
                           thread={thread}
                           snapshot={snapshot}
@@ -951,7 +942,7 @@ export function ThinSidebar({
                           full={full}
                           holds={thread.summary.id === holdsSelected}
                           onOpen={openRow}
-                          kids={kids.get(thread.summary.id) ?? 0}
+                          kids={kids}
                           fold={fold}
                           actions={slots.rowActions?.(thread)}
                           muted={slots.muted?.(thread) ?? false}

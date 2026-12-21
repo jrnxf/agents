@@ -17,8 +17,9 @@ Wave 1. Spec: [tools for threads](../spec.md), section 5.7, and section 6, item 
 - "Stop" of a child row (item 5) moved to the child steps task ([08](08-child-steps.md)). `turn.cancel` names a turn, and the summary of a child holds none yet (owner pick 10 of the build plan). This issue built the state mark, the time and "Open" (the row is the link).
 - The order of the children was the last time, newest first, in the panel. Both places now use the start time (`firstAt`), oldest first.
 - The child count moved to the start of the title line of the parent row, so the tree lines can sit at the center of its fork icon. At the end of a title, its place changed with the length of the title.
-- The "Needs you" filter shows a flat list: each thread that needs the owner is its own row, and the count is a plain mark there, so no fold hides a row that needs the owner. The search of the palette and the Archived view stay flat lists, as before.
+- The "Needs you" filter shows a flat list: each thread that needs the owner is its own row, and the child count shows only the children that the fold opens, so no fold hides a row that needs the owner and a flat row shows no count. The search of the palette and the Archived view stay flat lists, as before.
 - A child in another group than its parent, or whose parent is archived, ended or deleted, shows at the top level of its group.
+- The child count is the number of children in the tree under the row (the ones the fold opens), not all the threads with that parent. With none in view, no count shows.
 - A fold that hides the marked row of the full list moves the keyboard mark to the folded parent. A folded parent that holds the open thread gets a quiet fill.
 - The fake source has a second child of the panel thread, which runs, for the screens.
 
