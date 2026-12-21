@@ -77,6 +77,7 @@ beforeAll(async () => {
         WHERE schemaname = 'public' AND tablename <> 'pgmigrations'`,
     )
     tables = rows.map((row) => `"${row.tablename}"`)
+    if (tables.length === 0) throw new Error("No tables to empty.")
   } finally {
     await db.close()
   }
