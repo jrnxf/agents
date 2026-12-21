@@ -18,6 +18,7 @@ import { cutRetry, cutWaits } from "./fixtures/cut-turns"
 import { folderOnly } from "./fixtures/folder-only"
 import { plans } from "./fixtures/plan"
 import { panelChild, pullRequests } from "./fixtures/pull-requests"
+import { questions } from "./fixtures/questions"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
 import { untitled } from "./fixtures/untitled"
@@ -55,6 +56,7 @@ export const fixtures: FakeFixture[] = [
   sendOff,
   noCancel,
   takesFiles,
+  ...questions,
   ...plans,
   cutWaits,
   cutRetry,
