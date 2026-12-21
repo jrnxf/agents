@@ -41,7 +41,7 @@ The owner picked the link in the text, shown as a chip, as T3 Code does. It need
 2. "a link to a thread that is gone breaks the turn"
 3. "a thread link in a message of an agent reaches the driver with no block" (item 5)
 
-No test fakes a block line with a crafted title: the block and the heading share `promptTitle`, and the heading test already covers it.
+The block and the heading share `promptTitle`. It folds full-width look-alikes with NFKC, turns control and line separator characters into spaces, and drops ASCII and curly quotes and brackets (review of PR 531). In a message of an agent, a line that reads as a line of the runner (a heading or a block) gets a leading `\`.
 
 ## Files
 

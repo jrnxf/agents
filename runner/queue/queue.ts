@@ -12,7 +12,7 @@ import {
   sendHow,
 } from "@jrnxf/agents/chat/protocol"
 
-import { promptTitle, referenceBlock } from "../tools/references"
+import { agentText, promptTitle, referenceBlock } from "../tools/references"
 import { QUEUE_REFUSAL } from "./types"
 
 import type {
@@ -167,6 +167,7 @@ export function makeQueue(options: {
    * The draft as the driver gets it. A message of an agent or of the runner
    * starts with its heading. A resume goes on in the same session, which
    * holds it, and such a message never steers (see `message.send` below).
+   * Its own lines that read as a line of the runner are escaped.
    * A block for each thread link follows the text (spec 5.10). The log
    * keeps the text as sent.
    */
@@ -174,7 +175,7 @@ export function makeQueue(options: {
     const { titleOf } = options
     const parts = [
       ...(from === undefined ? [] : [fromHeading(from, titleOf)]),
-      draft.text,
+      from === undefined ? draft.text : agentText(draft.text),
       ...(titleOf === undefined ? [] : [referenceBlock(draft.text, titleOf)]),
     ].filter((part) => part !== "")
     const text = parts.join("\n\n")

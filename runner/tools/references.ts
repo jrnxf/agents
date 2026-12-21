@@ -21,10 +21,28 @@ export const REFERENCE_NOTE =
 /**
  * A thread title as a prompt shows it. A title is text that an agent can
  * set, so it is one line with no quotes or brackets: it cannot fake the end
- * of a heading or add a line to the prompt.
+ * of a heading or add a line to the prompt. NFKC folds full-width look-alikes
+ * to ASCII first. Control and separator characters (U+0085, U+2028) become
+ * spaces, and curly quotes go with the ASCII ones.
  */
 export function promptTitle(title: string | undefined): string {
-  return oneLine((title ?? "").replace(/["[\]\\]/g, "")) || "Untitled"
+  const plain = (title ?? "")
+    .normalize("NFKC")
+    .replaceAll(/[\p{C}\p{Zl}\p{Zp}]/gu, " ")
+    .replaceAll(/["[\]\\\p{Pi}\p{Pf}]/gu, "")
+  return oneLine(plain) || "Untitled"
+}
+
+/**
+ * The text of a message of an agent, with each line that would read as a
+ * line of the runner (a heading or a reference block) escaped by a `\`.
+ * Only the runner writes those lines.
+ */
+export function agentText(text: string): string {
+  return text.replaceAll(
+    /^\[(?=Reference to thread |From |Not from |\d+ more thread links )/gm,
+    "\\[",
+  )
 }
 
 /** The ids of the thread links of a text, each one once, in order. */
