@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { modelLabel } from "./providers"
+import { modelLabel, modelLabelOf } from "./providers"
 
 describe("modelLabel", () => {
   // The bug: a dated id shows its date as the version, "Opus 5.20260101".
@@ -11,5 +11,13 @@ describe("modelLabel", () => {
     ["opus", "opus"],
   ])("%s shows as %s", (id, label) => {
     expect(modelLabel(id)).toBe(label)
+  })
+})
+
+describe("modelLabelOf", () => {
+  // The bug: the runner sends the model "" for a thread on the default model
+  // of Claude Code, and the model pick and the panel showed an empty name.
+  test("the empty model shows as Default", () => {
+    expect(modelLabelOf("")).toBe("Default")
   })
 })
