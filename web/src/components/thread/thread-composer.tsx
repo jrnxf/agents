@@ -37,7 +37,7 @@ import {
 } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
 import { DeliveryLine, type DeliveryAction } from "./thread-lines"
-import { PlusSheet } from "./thread-phone"
+import { PlusSheet, plusSheetHasRows } from "./thread-phone"
 import { useThreadView } from "./thread-view"
 import { attachmentKind, sizeLabel } from "@/api/attachments"
 import { ProtocolError, type ProtocolClient } from "@/api/protocol-client"
@@ -122,6 +122,7 @@ export function ThreadComposer({
   // (spec 5.12).
   const phone = useIsPhone()
   const [plusOpen, setPlusOpen] = React.useState(false)
+  const plusButton = React.useRef<HTMLButtonElement>(null)
 
   // The draft stays when the owner leaves the thread and comes back (spec
   // 5.6), and when the phone drops the page (decision 0013).
@@ -459,6 +460,13 @@ export function ThreadComposer({
     }
   })
 
+  // The files row of the plus sheet, off while the composer is off (as
+  // `takesFiles` turns off the menu row of the desktop). A sheet with no row
+  // has no plus button.
+  const phoneFiles =
+    controls.attachments === false || controls.off ? null : addFiles
+  const plusRows = plusSheetHasRows({ mode, model, addFiles: phoneFiles })
+
   return (
     <div
       data-slot="thread-composer"
@@ -521,10 +529,12 @@ export function ThreadComposer({
               },
             }
           : {})}
-        {...(controls.attachments === false
+        {...(controls.attachments === false || (phone && !plusRows)
           ? {}
           : { files: { add: addFiles } })}
-        {...(phone ? { plus: () => setPlusOpen(true) } : {})}
+        {...(phone && plusRows
+          ? { plus: () => setPlusOpen(true), plusRef: plusButton }
+          : {})}
         // Round 12: a 10px corner and a field of two lines, as in the mock.
         // The phone: a one-line field in a rounder box.
         className={phone ? PHONE_BOX : "*:data-[slot=input-group]:rounded-lg"}
@@ -592,7 +602,8 @@ export function ThreadComposer({
           mode={mode}
           model={model}
           onPick={(option, value) => void pick(option, value)}
-          addFiles={controls.attachments === false ? null : addFiles}
+          addFiles={phoneFiles}
+          opener={plusButton}
         />
       )}
     </div>

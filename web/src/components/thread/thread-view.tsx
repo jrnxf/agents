@@ -44,6 +44,7 @@ import {
   ConversationItem,
   ConversationProvider,
   END_SLACK_PX,
+  useConversationScroller,
 } from "@/components/ai/conversation"
 import { SidebarButton } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
@@ -403,11 +404,39 @@ function ThreadGone() {
 }
 
 /**
- * Where the owner left each thread, by thread id, when the view was not at
- * the end. A thread opens there again, else at its end (decision 0013, the
- * scroll position of a long thread). It lives as long as the page.
+ * Where the owner left each thread, by thread id: the message at the top of
+ * the view, when the view was not at the end. A thread opens there again,
+ * else at its end (decision 0013, the scroll position of a long thread). A
+ * message id, not a scroll offset: the scroller follows the end until a
+ * jump to a message tells it to stop. It lives as long as the page.
  */
-const scrollTops = new Map<string, number>()
+const scrollAnchors = new Map<string, string>()
+
+/** The id of the first message that shows at the top of the view. */
+function topMessage(view: HTMLElement): string | null {
+  const top = view.getBoundingClientRect().top
+  for (const item of view.querySelectorAll<HTMLElement>("[data-message-id]")) {
+    if (item.getBoundingClientRect().bottom > top + 1) {
+      return item.dataset.messageId ?? null
+    }
+  }
+  return null
+}
+
+/**
+ * Opens the view at the kept message. The jump stops the follow of the end,
+ * so a resize or a new line does not move the view, and a cut turn line
+ * does not take the focus (spec 5.9). It runs before the first paint, after
+ * the items are in place.
+ */
+function RestoreScroll({ anchor }: { anchor: string }) {
+  const { scrollToMessage, scrollToEnd } = useConversationScroller()
+  React.useLayoutEffect(() => {
+    // A message that is gone (a log that the runner cut) opens at the end.
+    if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
+  }, [anchor, scrollToMessage, scrollToEnd])
+  return null
+}
 
 function Turns({
   turns,
@@ -418,33 +447,27 @@ function Turns({
 }) {
   // Read once: the view opens where the owner left it.
   const [restore] = React.useState(() =>
-    threadId === undefined ? undefined : scrollTops.get(threadId),
+    threadId === undefined ? undefined : scrollAnchors.get(threadId),
   )
   const viewport = React.useRef<HTMLDivElement>(null)
-  // The provider opens the view at its start, then this moves it to the
-  // kept place, before the first paint.
-  React.useLayoutEffect(() => {
-    if (restore !== undefined && viewport.current !== null) {
-      viewport.current.scrollTop = restore
-    }
-  }, [restore])
   // The place of each scroll, kept when the view closes: the element is out
-  // of the page by then.
+  // of the page by then. It starts at the kept place, so a view that closes
+  // before a scroll (the second mount of React dev) keeps it.
   React.useEffect(() => {
     const view = viewport.current
     if (view === null || threadId === undefined) return
-    let top: number | null = null
+    let anchor: string | null = restore ?? null
     const onScroll = () => {
       const gap = view.scrollHeight - view.scrollTop - view.clientHeight
-      top = gap <= END_SLACK_PX ? null : view.scrollTop
+      anchor = gap <= END_SLACK_PX ? null : topMessage(view)
     }
     view.addEventListener("scroll", onScroll, { passive: true })
     return () => {
       view.removeEventListener("scroll", onScroll)
-      if (top === null) scrollTops.delete(threadId)
-      else scrollTops.set(threadId, top)
+      if (anchor === null) scrollAnchors.delete(threadId)
+      else scrollAnchors.set(threadId, anchor)
     }
-  }, [threadId])
+  }, [threadId, restore])
   return (
     <ConversationProvider
       autoScroll
@@ -463,6 +486,7 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
+      {restore !== undefined && <RestoreScroll anchor={restore} />}
     </ConversationProvider>
   )
 }
@@ -489,6 +513,7 @@ export function ThreadView({
   // The phone has no panel: the more menu opens it as a sheet (spec 5.12).
   const phone = useIsPhone()
   const [moreOpen, setMoreOpen] = React.useState(false)
+  const moreButton = React.useRef<HTMLButtonElement>(null)
   const context = React.useMemo(
     () => ({ log, info, now, turns }),
     [log, info, now, turns],
@@ -537,7 +562,10 @@ export function ThreadView({
                 }
                 action={
                   slots.panel !== undefined && (
-                    <MoreButton onClick={() => setMoreOpen(true)} />
+                    <MoreButton
+                      ref={moreButton}
+                      onClick={() => setMoreOpen(true)}
+                    />
                   )
                 }
               />
@@ -559,7 +587,7 @@ export function ThreadView({
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">
                 {log.live ? (
-                  <Turns turns={turns} threadId={threadId} />
+                  <Turns key={threadId} turns={turns} threadId={threadId} />
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
                     <ThreadTurnsSkeleton />
@@ -578,6 +606,7 @@ export function ThreadView({
                 title="Pull requests and details"
                 hideTitle
                 slot="phone-more-sheet"
+                opener={moreButton}
               >
                 <PanelPlaceContext value="sheet">
                   {slots.panel}

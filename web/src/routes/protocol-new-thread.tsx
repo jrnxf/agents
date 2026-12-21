@@ -1,3 +1,5 @@
+import { Radio } from "@base-ui/react/radio"
+import { RadioGroup } from "@base-ui/react/radio-group"
 // The new thread page of the protocol source (thread screens spec 5.13,
 // issue 06): "What should the agent do?", and the composer with the
 // repository and place chips, the mode and model picks, and Send. Send makes
@@ -349,6 +351,7 @@ export function ProtocolNewThreadPage({
   // trust dialog: a new folder and its trust start on the Mac.
   const phone = useIsPhone()
   const [plusOpen, setPlusOpen] = React.useState(false)
+  const plusButton = React.useRef<HTMLButtonElement>(null)
   if (phone) {
     const untrusted = item !== null && trust.needsTrust(item.folder)
     const noRepository = listed.length === 0 && unreachable === null
@@ -366,41 +369,37 @@ export function ProtocolNewThreadPage({
           ) : (
             <>
               <h2 className={SECTION}>Repository</h2>
-              <div
-                role="radiogroup"
+              <RadioGroup
+                value={item?.folder ?? null}
                 aria-label="Repository"
                 data-slot="new-thread-repositories"
                 className="flex flex-wrap gap-1.5"
+                onValueChange={(folder) => {
+                  const choice = listed.find((one) => one.folder === folder)
+                  if (choice === undefined) return
+                  setPicked(choice)
+                  setPickedPlace(null)
+                  setPickedMode(null)
+                }}
               >
-                {listed.map((choice) => {
-                  const on = choice.folder === item?.folder
-                  return (
-                    <button
-                      key={choice.folder}
-                      type="button"
-                      role="radio"
-                      aria-checked={on}
-                      title={choice.folder}
-                      className={cn(
-                        "inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-lg border px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-                        on && "border-foreground bg-muted",
-                      )}
-                      onClick={() => {
-                        setPicked(choice)
-                        setPickedPlace(null)
-                        setPickedMode(null)
-                      }}
-                    >
-                      <RepoMark
-                        label={choice.label}
-                        repository={choice.repository}
-                        className="size-4"
-                      />
-                      <span className="truncate">{choice.label}</span>
-                    </button>
-                  )
-                })}
-              </div>
+                {listed.map((choice) => (
+                  <Radio.Root
+                    key={choice.folder}
+                    value={choice.folder}
+                    nativeButton
+                    render={<button type="button" aria-label={choice.label} />}
+                    title={choice.folder}
+                    className="inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-lg border px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-foreground data-checked:bg-muted"
+                  >
+                    <RepoMark
+                      label={choice.label}
+                      repository={choice.repository}
+                      className="size-4"
+                    />
+                    <span className="truncate">{choice.label}</span>
+                  </Radio.Root>
+                ))}
+              </RadioGroup>
               {untrusted && (
                 <p
                   data-slot="new-thread-trust-on-mac"
@@ -428,6 +427,7 @@ export function ProtocolNewThreadPage({
             empty={empty}
             send={{ pending: sending, ready: ready && !untrusted }}
             plus={() => setPlusOpen(true)}
+            plusRef={plusButton}
             className={PHONE_BOX}
             textarea={{ ref: field, className: "min-h-0" }}
             error={error ?? unreachable}
@@ -442,6 +442,7 @@ export function ProtocolNewThreadPage({
               else setModel(value)
             }}
             addFiles={null}
+            opener={plusButton}
           />
         </div>
       </div>

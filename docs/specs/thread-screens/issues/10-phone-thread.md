@@ -21,13 +21,16 @@ The thread screen is the same conversation at phone width, with the panel in a s
 - The sheet of the plus button changes the mode with `option.set`.
 - With `can.attachments` off, the sheet shows the mode and the model, and no attachment row.
 - A draft typed in a thread is still there after back and open.
+- A thread that the owner scrolled up opens again with the same message at the top.
 - When issue 09 has landed, the compose button of the home list opens the new thread screen.
 - With no thread in the fake source, the new thread screen shows "No repository yet. Start the first thread on the Mac." and sends nothing.
 - `bun preflight` passes.
 
 ## Tests
 
-1. "the draft is gone after the owner opens another thread" (a unit test of the draft store)
+1. "the draft stays after the owner opens another thread" (a unit test of the draft store)
+2. "a sent draft stays gone when another tab writes" (a unit test of the draft store)
+3. "a thread opens at the message the owner left at the top" (a browser test, decision 0013)
 
 ## Dependencies
 

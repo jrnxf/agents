@@ -91,6 +91,8 @@ export type ComposerShellProps = (PlainField | HostField) & {
    * phone. A drop or a paste still gives files.
    */
   plus?: () => void
+  /** The plus button of `plus`, which its sheet gives the focus back. */
+  plusRef?: React.Ref<HTMLButtonElement>
   /** More buttons after the plus button. */
   tools?: React.ReactNode
   /** The options before Send, as a model menu. */
@@ -125,6 +127,7 @@ export function ComposerShell({
   attachments,
   menuItems,
   plus,
+  plusRef,
   tools,
   options,
   above,
@@ -234,6 +237,7 @@ export function ComposerShell({
               )}
               {plus !== undefined ? (
                 <PromptInputButton
+                  ref={plusRef}
                   aria-label="Add files and more"
                   size="icon-md"
                   aria-haspopup="dialog"

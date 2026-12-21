@@ -3,6 +3,8 @@
 // sheets of the phone. The plus sheet holds the attachment, the mode and the
 // model. The more sheet holds the thread panel. The parts inside are the
 // same parts as on the desktop (rule 7).
+import { Toggle } from "@base-ui/react/toggle"
+import { ToggleGroup } from "@base-ui/react/toggle-group"
 import { useCanGoBack, useRouter } from "@tanstack/react-router"
 import {
   CheckIcon,
@@ -112,9 +114,16 @@ export function PhoneHeaderSkeleton({ line = true }: { line?: boolean }) {
 }
 
 /** The more button of the thread header. */
-export function MoreButton({ onClick }: { onClick: () => void }) {
+export function MoreButton({
+  onClick,
+  ref,
+}: {
+  onClick: () => void
+  ref?: React.Ref<HTMLButtonElement>
+}) {
   return (
     <Button
+      ref={ref}
       variant="ghost"
       size="icon-lg"
       aria-label="Pull requests and details"
@@ -166,6 +175,7 @@ export function PhoneSheet({
   hideTitle = false,
   children,
   slot,
+  opener,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -176,10 +186,15 @@ export function PhoneSheet({
   children: React.ReactNode
   /** The data-slot of the sheet, for a test. */
   slot: string
+  /**
+   * The button that opens the sheet. The focus goes back to it when the
+   * sheet closes, as with a trigger.
+   */
+  opener: React.RefObject<HTMLElement | null>
 }) {
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
-      <DrawerContent data-slot={slot}>
+      <DrawerContent data-slot={slot} finalFocus={opener}>
         <DrawerBody>
           <DrawerTitle className={cn(hideTitle && "sr-only")}>
             {title}
@@ -211,7 +226,12 @@ const GROUP = "flex flex-col overflow-hidden rounded-lg border bg-card"
 const ROW =
   "flex h-12 w-full items-center gap-3 px-3.5 text-left text-base outline-none not-first:border-t focus-visible:bg-muted active:bg-muted disabled:opacity-50"
 
-/** The choices of a pick as rows. The row of the value has a check. */
+/**
+ * The choices of a pick as rows. The row of the value has a check. One tab
+ * stop: the arrow keys move between the rows, and Space or Enter picks.
+ * An arrow key does not pick, so it sends no `option.set` and the sheet
+ * stays open.
+ */
 function PickGroup({
   pick,
   label,
@@ -225,8 +245,9 @@ function PickGroup({
   return (
     <section className="flex flex-col gap-1.5">
       <GroupLabel>{label}</GroupLabel>
-      <div
-        role="radiogroup"
+      <ToggleGroup
+        value={[shown]}
+        orientation="vertical"
         aria-label={label}
         data-slot={`phone-pick-${pick.option}`}
         className={GROUP}
@@ -234,12 +255,9 @@ function PickGroup({
         {pick.choices.map((choice) => {
           const on = choice.value === shown
           return (
-            <button
+            <Toggle
               key={choice.value}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              title={choice.value}
+              value={choice.value}
               className={ROW}
               onClick={() => {
                 // A pick on its way can be taken back: the current value goes
@@ -256,12 +274,21 @@ function PickGroup({
                 ) : (
                   <Spinner aria-label="Sending the pick" className="size-4" />
                 ))}
-            </button>
+            </Toggle>
           )
         })}
-      </div>
+      </ToggleGroup>
     </section>
   )
+}
+
+/** Whether the plus sheet has a row: with none, the plus button hides. */
+export function plusSheetHasRows(parts: {
+  mode: PickView | null
+  model: PickView | null
+  addFiles: ((files: File[]) => void) | null
+}): boolean {
+  return parts.mode !== null || parts.model !== null || parts.addFiles !== null
 }
 
 /**
@@ -275,9 +302,12 @@ export function PlusSheet({
   model,
   onPick,
   addFiles,
+  opener,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** The plus button, which takes the focus back. */
+  opener: React.RefObject<HTMLElement | null>
   mode: PickView | null
   model: PickView | null
   onPick: (option: string, value: string) => void
@@ -296,6 +326,7 @@ export function PlusSheet({
       title="Add to the message"
       description="The files, the mode and the model of the thread."
       slot="phone-plus-sheet"
+      opener={opener}
     >
       {addFiles !== null && (
         <div className={GROUP}>
