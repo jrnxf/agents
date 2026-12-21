@@ -294,8 +294,8 @@ function cleanUpSync(folder: string): void {
 
 /**
  * Runs one task after the earlier ones end. A test file that makes many
- * databases (the budget tests make 44) would else send all its DROP DATABASE
- * statements at once. Each one forces a checkpoint, so the server works
+ * databases (the recovery tests make one per test) would else send all its
+ * DROP DATABASE statements at once. Each one forces a checkpoint, so the server works
  * through them in line, and the client gives up while the work is still in
  * the line. The next file then waits for its CREATE DATABASE behind the rest
  * of the line and times out.
