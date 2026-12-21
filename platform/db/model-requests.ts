@@ -46,6 +46,11 @@ export type ModelRequestRecord = {
   durationMs: number
   /** The error text of the model API. It must hold no credential. */
   error: string | null
+  /**
+   * When the request ended. The table takes the time of the insert when it
+   * is absent, which is wrong for a write that comes late or is tried again.
+   */
+  at?: Date
   /** The pool whose credential the proxy sent. */
   pool?: Pool | null
   /**

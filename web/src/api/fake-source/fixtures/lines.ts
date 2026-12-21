@@ -17,6 +17,8 @@ export type FakeFixture = {
     provider: string
     model: string
     permissionMode: string
+    /** The parent thread, for a child thread. */
+    parent?: string
   }
   /** Each entry after `thread.start`, oldest first. */
   lines: Line[]
@@ -26,6 +28,7 @@ export type FakeFixture = {
    * the time of the state, the latest event, the pull requests and the
    * place. Times are ms, from `now`, the start of the fake source. The
    * store reads the last result, the limit and the card answer from the log.
+   * The list paths put them on the summary of the thread.
    */
   gaps?: (now: number) => SummaryGaps
   /** Controls that differ from those of a runner thread. */
@@ -99,7 +102,7 @@ export function call(
   turn: string,
   step: number,
   toolName: string,
-  input: Record<string, string>,
+  input: Record<string, unknown>,
   from: number,
   end?: number,
   output = "",

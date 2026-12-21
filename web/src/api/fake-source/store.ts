@@ -4,11 +4,7 @@
 // runner/thread). Each entry, state and summary passes the schema of
 // `chat/protocol` before it goes in, so a fixture or a module that writes a
 // wrong frame fails at once, not in the page.
-import {
-  CLAUDE_PROVIDER,
-  ownerFactsOf,
-  type SummaryGaps,
-} from "@jrnxf/agents/chat/client"
+import { CLAUDE_PROVIDER, ownerFactsOf } from "@jrnxf/agents/chat/client"
 import {
   checkEvent,
   deltaEventSchema,
@@ -22,6 +18,8 @@ import {
   type ThreadState,
   type ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
+
+import type { SummaryGaps } from "@jrnxf/agents/chat/client"
 
 /** What a reader of one thread gets after its replay. */
 export type ThreadFrame =
