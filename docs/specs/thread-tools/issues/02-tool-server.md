@@ -1,6 +1,6 @@
 # The tool server and the thread token
 
-Status: built in PR PRNUMBER.
+Status: built in PR 507.
 
 Wave 1. Spec: [tools for threads](../spec.md), sections 5.1 to 5.4, rules 2 and 3, and section 6, items 11 to 14.
 
