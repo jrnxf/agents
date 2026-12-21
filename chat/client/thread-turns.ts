@@ -6,13 +6,15 @@
 // stopped turn writes its end after the message of the next turn. No React
 // and no DOM, so `bun test` covers it.
 import {
+  foldTurn,
   replayQuestions,
+  turnEndFacts,
   threadStartEventSchema,
   type QuestionCard,
-  type RateLimitSampleEvent,
   type SessionEvent,
   type ThreadPlace,
   type ThreadStartEvent,
+  type TurnFold,
   type UserMessageEvent,
 } from "../protocol"
 import { cutLineOf, type CutLine } from "./cut-turn"
@@ -249,23 +251,15 @@ export function splitAnswer(text: string): { lead: string; body: string } {
 
 /**
  * The limit line of a turn that a usage limit stopped: the last
- * `rate_limit.sample` with the status `rejected` before its `result`.
+ * `rate_limit.sample` with the status `rejected` before its `result`, from
+ * the fold of the turn.
  */
 function limitLine(
-  entries: readonly ThreadEntry[],
+  end: TurnFold,
   clock: (ms: number) => string,
 ): ThreadLine | null {
-  const end = entries.findIndex((e) => e.event.type === "result")
-  if (end === -1) return null
-  const sample = entries
-    .slice(0, end)
-    .map((e) => e.event)
-    .findLast(
-      (event): event is RateLimitSampleEvent & SessionEvent =>
-        event.type === "rate_limit.sample" &&
-        field(event, "status") === "rejected",
-    )
-  if (sample === undefined) return null
+  const sample = end.limit
+  if (end.result === null || sample === null) return null
   const name = limitWindowName(sample.window)
   const hit =
     name === null ? "You hit a usage limit." : `You hit the ${name} limit.`
@@ -476,22 +470,6 @@ function isEnded(entries: readonly ThreadEntry[]): boolean {
 }
 
 /**
- * The owner denied a step of the turn, by the rule of the runner
- * (runner/thread/host.ts): a deny marks the turn, and only a later approval
- * clears it. A question, or a card that the end of the turn closed, changes
- * nothing.
- */
-function isDenied(entries: readonly ThreadEntry[]): boolean {
-  for (const { event } of entries.toReversed()) {
-    if (event.type !== "approval.update") continue
-    const answer = field(event, "state")
-    if (answer === "denied") return true
-    if (answer === "approved") return false
-  }
-  return false
-}
-
-/**
  * The turn that runs now: the turn of the last `user.message`, while no
  * stop and no result that was not deferred ended it. Null when none runs.
  * A cut turn can write entries (a cost, an approval update) after the
@@ -615,8 +593,10 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     const open =
       shown.findLast((s) => s.kind === "tool" && s.status === "running") ??
       shown.findLast((s) => s.status === "running")
+    // The end of the turn, by the fold that the runner sets `failed` with.
+    const turnEnd = foldTurn(entries.map((e) => e.event))
     const refusals = refusalLines(entries)
-    const limit = limitLine(entries, clock)
+    const limit = limitLine(turnEnd, clock)
     const lines = [
       ...refusals,
       limit,
@@ -634,24 +614,18 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
         return running && (call === undefined || call.status === "running")
       },
     )
-    const final = entries.findLast(
-      (e) =>
-        e.event.type === "result" && field(e.event, "status") !== "deferred",
-    )?.event
+    const final = turnEnd.result
+    const facts = turnEndFacts(turnEnd)
     // A cut turn and a refusal of the proxy say what happened already.
     const failed =
-      final === undefined || cut !== null || refusals.length > 0
+      final === null || facts === null || cut !== null || refusals.length > 0
         ? null
         : failedLineOf(
             {
-              status: field(final, "status") === "error" ? "error" : "success",
-              subtype: String(field(final, "subtype") ?? ""),
-              cancelled: entries.some((e) => e.event.type === "run.cancel"),
-              denied: isDenied(entries),
-              limited: limit !== null,
-              errors: field(final, "errors"),
-              text: field(final, "text"),
-              apiErrorStatus: field(final, "apiErrorStatus"),
+              ...facts,
+              errors: final.errors,
+              text: final.text,
+              apiErrorStatus: final.apiErrorStatus,
             },
             {
               retry:
