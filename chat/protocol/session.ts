@@ -90,6 +90,10 @@ export type QueuedDraft = {
  *
  * `command` is the id of the command that sent the message (thread protocol
  * spec 5.2). A host run has none.
+ *
+ * `from` says who sent a message that is not the owner's words: another
+ * thread or the watch of a pull request (tools for threads spec 5.8). A
+ * message with `from` shows as a notice, never as a message of the owner.
  */
 export type UserMessageEvent = {
   type: "user.message"
@@ -98,7 +102,34 @@ export type UserMessageEvent = {
   queuedId?: string
   attachments?: AttachmentRef[]
   command?: string
+  from?: MessageFrom
 }
+
+/** A message that a tool of another thread sent. */
+export type ThreadFrom = {
+  kind: "thread"
+  /** The id of the thread that sent it. */
+  thread: string
+  /** The tool call of that thread that sent it. */
+  toolUseId: string
+}
+
+/** A message that the watch of a pull request sent. */
+export type WatchFrom = {
+  kind: "watch"
+  /** The repository, as `owner/name`. */
+  repository: string
+  number: number
+}
+
+/**
+ * A `from` of a kind that this reader does not know, from a newer runner.
+ * The reader keeps it and shows a plain notice (rule 7).
+ */
+export type OtherFrom = { kind: string }
+
+/** Who sent a message that is not the owner's words. */
+export type MessageFrom = ThreadFrom | WatchFrom | OtherFrom
 
 /** The state of the session, as the `session` frame gives it. */
 export type SessionInfo = {

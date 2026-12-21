@@ -7,7 +7,12 @@
 import { z } from "zod"
 
 import { checkReplies, type QuestionView } from "./question"
-import { draftSchema, questionReplySchema, threadPlaceSchema } from "./schema"
+import {
+  draftSchema,
+  messageFromSchema,
+  questionReplySchema,
+  threadPlaceSchema,
+} from "./schema"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
@@ -36,6 +41,13 @@ export const threadCreateSchema = z.looseObject({
   // A free string: the permission mode is an open question of the runner spec.
   permissionMode: z.string(),
   message: draftSchema,
+  /** The id of the parent thread, for a child thread. */
+  parent: z.uuid().optional(),
+  /**
+   * Who sent the first message, when it is not the owner. Only the tool
+   * server and the watch set it (tools for threads spec 5.8).
+   */
+  from: messageFromSchema.optional(),
 })
 
 export const messageSendSchema = z.looseObject({
@@ -43,6 +55,11 @@ export const messageSendSchema = z.looseObject({
   type: z.literal("message.send"),
   draft: draftSchema,
   how: sendHowSchema,
+  /**
+   * Who sent the message, when it is not the owner. Only the tool server
+   * and the watch set it (tools for threads spec 5.8).
+   */
+  from: messageFromSchema.optional(),
 })
 
 export const queueRemoveSchema = z.looseObject({
@@ -131,6 +148,50 @@ export const commandSchema = z.discriminatedUnion("type", [
 
 export type Command = z.infer<typeof commandSchema>
 export type CommandType = Command["type"]
+
+// --- The commands of a pull request (tools for threads spec 5.9) -----------
+// No runner runs them yet, so they are not in `commandSchema`: a runner of
+// today gives each one the refused receipt of `refuseUnknownCommand`. The
+// task that adds their handler moves them into `commandSchema`.
+
+const pullRequestBase = {
+  ...base,
+  /** The repository of the pull request, as `owner/name`. */
+  repository: z.string(),
+  /** The number of the pull request. */
+  number: z.number().int().positive(),
+}
+
+export const prMergeSchema = z.looseObject({
+  ...pullRequestBase,
+  type: z.literal("pr.merge"),
+  /**
+   * - now: merge it now.
+   * - green: merge it when its checks pass.
+   * - off: take back "merge when green".
+   */
+  when: z.enum(["now", "green", "off"]),
+})
+
+export const prReadySchema = z.looseObject({
+  ...pullRequestBase,
+  type: z.literal("pr.ready"),
+})
+
+export const prFixSchema = z.looseObject({
+  ...pullRequestBase,
+  type: z.literal("pr.fix"),
+  /** Turns auto-fix of the pull request on or off. */
+  on: z.boolean(),
+})
+
+export const prCommandSchema = z.discriminatedUnion("type", [
+  prMergeSchema,
+  prReadySchema,
+  prFixSchema,
+])
+
+export type PrCommand = z.infer<typeof prCommandSchema>
 
 /** Why the runner refused a command. */
 export const refusalSchema = z.looseObject({

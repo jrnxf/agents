@@ -1,6 +1,6 @@
 # The protocol additions
 
-Status: open.
+Status: built.
 
 Wave 1. Spec: [tools for threads](../spec.md), sections 5.8, 5.9 and 5.11.
 
@@ -37,3 +37,13 @@ Each later issue of this spec reads or writes one of these fields. The protocol 
 ## Dependencies
 
 None.
+
+## Changes in the build
+
+- The commands `pr.merge`, `pr.ready` and `pr.fix` have their own schema, `prCommandSchema`. They are not in `commandSchema`: no runner runs them yet, and a runner of today gives each one a refused receipt (`command_unknown`). The task that adds their handler moves them in.
+- `url`, `draft`, `repository` and `autoFix` of `PullRequestView` are optional, as each new field is (protocol rule 7). The fields that the client type had keep their form.
+- `github` of `GET /v1/info` takes any text, so a later value breaks no reader. `githubSignInOf` reads it, and gives `unknown` for a value that it does not know.
+- `from` passes with a kind that a reader does not know. A known kind must fit its shape.
+- `pr.link` is a thread event in `chat/protocol/schema.ts`, beside `thread.start`. `chat/protocol/events.ts` holds the run events, so it did not change.
+- More files: `chat/protocol/session.ts` (the type of `user.message`), `chat/protocol/version.ts` (`github`), `chat/client/threads/gaps.ts` (its `pullRequests` takes the wire type), the fixtures and their test. A test now checks that each valid fixture comes back from its parse equal to itself.
+- PR 500 of the other build merged first, as the plan asked.

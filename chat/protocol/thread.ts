@@ -151,6 +151,58 @@ export const threadStateSchema = z.looseObject({
 })
 export type ThreadState = z.infer<typeof threadStateSchema>
 
+// --- The pull requests of a thread (tools for threads spec 5.9) ------------
+
+/**
+ * The state of one check of a pull request. A check that waits to start
+ * counts as `running`. The runner maps each state of GitHub to one of the
+ * three.
+ */
+export const pullRequestCheckStateSchema = z.enum([
+  "passed",
+  "failed",
+  "running",
+])
+export type PullRequestCheckState = z.infer<typeof pullRequestCheckStateSchema>
+
+export const pullRequestCheckSchema = z.looseObject({
+  name: z.string(),
+  state: pullRequestCheckStateSchema,
+  /** When the check started, in ms, or null when the source does not say. */
+  startedAt: z.number().nullable(),
+  /** When the check ended, in ms, or null while it runs. */
+  endedAt: z.number().nullable(),
+})
+export type PullRequestCheck = z.infer<typeof pullRequestCheckSchema>
+
+/**
+ * A pull request of a thread, with its checks and who fixes a failed check.
+ * The watch of the runner fills it (tools for threads spec 5.9).
+ */
+export const pullRequestViewSchema = z.looseObject({
+  number: z.number().int().positive(),
+  title: z.string(),
+  state: z.enum(["open", "merged", "closed"]),
+  checks: z.array(pullRequestCheckSchema),
+  /** `agent` while an agent fixes a failed check, or null when none does. */
+  fixer: z.literal("agent").nullable(),
+  /** The tries of an agent to fix a failed check. 0 when none tried. */
+  tries: z.number().int().nonnegative(),
+  /** The most tries an agent gets, or null when the source names none. */
+  triesLimit: z.number().int().nonnegative().nullable(),
+  /** "Merge when green" is set on the pull request. */
+  mergeWhenGreen: z.boolean().optional(),
+  /** The page of the pull request on GitHub. */
+  url: z.string().optional(),
+  /** The pull request is a draft. */
+  draft: z.boolean().optional(),
+  /** The repository, as `owner/name`. */
+  repository: z.string().optional(),
+  /** Auto-fix of a failed check is on for this pull request. */
+  autoFix: z.boolean().optional(),
+})
+export type PullRequestView = z.infer<typeof pullRequestViewSchema>
+
 // --- The summary of a thread (spec 5.8) -------------------------------------
 
 /**
@@ -181,6 +233,11 @@ export const threadSummarySchema = z.looseObject({
   /** The last `seq` of the log, or 0 for a log with no entry. */
   seq: z.number().int().nonnegative(),
   archived: z.boolean(),
+  /**
+   * The pull requests of the thread, merged and closed ones too. A runner
+   * with no watch, or with no GitHub sign-in, leaves it out.
+   */
+  pullRequests: z.array(pullRequestViewSchema).optional(),
   /** Hub only: the runner of the thread and whether its line is open now. */
   owner: threadOwnerSchema.optional(),
   /** Hub only: how many commands of the thread wait in the mailbox. */

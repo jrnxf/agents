@@ -76,9 +76,11 @@ import type {
   Capabilities,
   Cursor,
   Draft,
+  MessageFrom,
   OpenBlock,
   OpenState,
   OpenToolOutput,
+  OtherFrom,
   QueuedDraft,
   SegmentEnd,
   SessionEvent,
@@ -86,7 +88,9 @@ import type {
   SessionInfo,
   SessionOption,
   SessionState,
+  ThreadFrom,
   UserMessageEvent,
+  WatchFrom,
 } from "./session"
 import type {
   ApiClock,
@@ -734,6 +738,40 @@ export const queuedDraftSchema = z.looseObject({
   attachments: z.array(attachmentRefSchema).optional(),
 })
 
+export const threadFromSchema = z.looseObject({
+  kind: z.literal("thread"),
+  thread: z.uuid(),
+  toolUseId: z.string(),
+})
+
+export const watchFromSchema = z.looseObject({
+  kind: z.literal("watch"),
+  repository: z.string(),
+  number: z.number().int().positive(),
+})
+
+const KNOWN_FROM_KINDS: ReadonlySet<string> = new Set(["thread", "watch"])
+
+/**
+ * A kind of a newer runner passes, so the message stays. A known kind must
+ * fit its own shape.
+ */
+export const otherFromSchema = z.looseObject({
+  kind: z.string().refine((kind) => !KNOWN_FROM_KINDS.has(kind), {
+    message: "A known kind of from must fit its shape.",
+  }),
+})
+
+/**
+ * Who sent a message that is not the owner's words. One shape for
+ * `thread.create`, `message.send` and `user.message`.
+ */
+export const messageFromSchema = z.union([
+  threadFromSchema,
+  watchFromSchema,
+  otherFromSchema,
+])
+
 export const userMessageEventSchema = z.looseObject({
   type: z.literal("user.message"),
   text: z.string(),
@@ -741,6 +779,7 @@ export const userMessageEventSchema = z.looseObject({
   queuedId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
   command: z.string().optional(),
+  from: messageFromSchema.optional(),
 })
 
 export const sessionInfoSchema = z.looseObject({
@@ -870,7 +909,26 @@ export const threadUpdateEventSchema = z.looseObject({
 })
 export type ThreadUpdateEvent = z.infer<typeof threadUpdateEventSchema>
 
-export type ThreadEvent = ThreadStartEvent | ThreadUpdateEvent
+/**
+ * A pull request that the thread linked (tools for threads spec 5.9). The
+ * runner writes it once for each pull request of the thread.
+ */
+export const prLinkEventSchema = z.looseObject({
+  type: z.literal("pr.link"),
+  /** The repository, as `owner/name`. */
+  repository: z.string(),
+  number: z.number().int().positive(),
+  url: z.string(),
+  title: z.string(),
+  /**
+   * How the thread got it: `tool` for a tool of the thread, `branch` for an
+   * open pull request whose head is the branch of the thread.
+   */
+  by: z.enum(["tool", "branch"]),
+})
+export type PrLinkEvent = z.infer<typeof prLinkEventSchema>
+
+export type ThreadEvent = ThreadStartEvent | ThreadUpdateEvent | PrLinkEvent
 
 // --- The run stream (stream.ts) ---------------------------------------------
 
@@ -972,6 +1030,7 @@ const knownEventSchemas = new Map<string, z.ZodType>([
   ["user.message", userMessageEventSchema],
   ["thread.start", threadStartEventSchema],
   ["thread.update", threadUpdateEventSchema],
+  ["pr.link", prLinkEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })
@@ -1094,6 +1153,10 @@ export type SchemaProofs = [
   Expect<Proof<SessionOption, typeof sessionOptionSchema>>,
   Expect<Proof<Draft, typeof draftSchema>>,
   Expect<Proof<QueuedDraft, typeof queuedDraftSchema>>,
+  Expect<Proof<ThreadFrom, typeof threadFromSchema>>,
+  Expect<Proof<WatchFrom, typeof watchFromSchema>>,
+  Expect<Proof<OtherFrom, typeof otherFromSchema>>,
+  Expect<Proof<MessageFrom, typeof messageFromSchema>>,
   Expect<Proof<UserMessageEvent, typeof userMessageEventSchema>>,
   Expect<Proof<SessionInfo, typeof sessionInfoSchema>>,
   Expect<Proof<OpenBlock, typeof openBlockSchema>>,

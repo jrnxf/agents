@@ -9,8 +9,12 @@ import {
   followEntries,
   hubFrameSchema,
   lastSeq,
+  prCommandSchema,
   receiptSchema,
   runnerFrameSchema,
+  runnerSettingsPatchSchema,
+  runnerSettingsSchema,
+  sourceInfoSchema,
   threadSummarySchema,
 } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
@@ -28,6 +32,10 @@ const schemas: Record<string, z.ZodType> = {
   "frames-runner": runnerFrameSchema,
   "frames-hub": hubFrameSchema,
   summaries: threadSummarySchema,
+  "commands-pr": prCommandSchema,
+  info: sourceInfoSchema,
+  settings: runnerSettingsSchema,
+  "settings-patch": runnerSettingsPatchSchema,
 }
 
 function lines(file: string): unknown[] {
@@ -62,6 +70,18 @@ describe("a message that the schema must refuse passes", () => {
       expect(results).toEqual(results.map(() => outcome ?? ""))
     })
   }
+
+  // Bug: a reader drops or changes a field of a message that it passes, so
+  // a hub that stores the parsed message loses a newer field (rule 7).
+  test("a valid message comes back changed from its parse", () => {
+    for (const file of files.filter((name) => name.endsWith(".valid.jsonl"))) {
+      const schema = schemas[file.split(".")[0] ?? ""]
+      if (schema === undefined) continue
+      for (const message of lines(file)) {
+        expect(schema.parse(message)).toStrictEqual(message)
+      }
+    }
+  })
 
   test("each kind has a valid file and an invalid file", () => {
     for (const kind of ["events", ...Object.keys(schemas)]) {
