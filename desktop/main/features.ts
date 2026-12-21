@@ -5,6 +5,7 @@ import { alertsFeature } from "./alerts"
 import { externalFeature } from "./external"
 import { type Feature } from "./feature"
 import { folderFeature } from "./folder"
+import { runnerFeature } from "./runner"
 import { themeFeature } from "./theme"
 import { updateFeature } from "./update"
 import { versionFeature } from "./version"
@@ -15,5 +16,6 @@ export const features: readonly Feature[] = [
   themeFeature,
   folderFeature,
   alertsFeature,
+  runnerFeature,
   updateFeature,
 ]

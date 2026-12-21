@@ -128,6 +128,7 @@ test("the renderer can reach Node", async () => {
       "restartToUpdate",
       "setNeedsYou",
       "setTheme",
+      "startRunner",
       "version",
     ],
   })

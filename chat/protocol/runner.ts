@@ -22,3 +22,22 @@ export const RUNNER_SOCKET_FILE = "runner.sock"
  * shell spec 5.3). The window reads the runner at `app://app/runner/…`.
  */
 export const BRIDGE_PATH = "/runner"
+
+/**
+ * Why the runner does not answer (desktop shell spec 5.5). The bridge sends
+ * it as `reason` in the body of a 503, next to `code` and `message`.
+ */
+export const RUNNER_REASONS = [
+  "starting",
+  "stopping",
+  "updating",
+  "not-running",
+  "removed",
+] as const
+
+export type RunnerReason = (typeof RUNNER_REASONS)[number]
+
+/** The reason of a 503 body, or null for any other value. */
+export function runnerReasonOf(value: unknown): RunnerReason | null {
+  return RUNNER_REASONS.find((reason) => reason === value) ?? null
+}

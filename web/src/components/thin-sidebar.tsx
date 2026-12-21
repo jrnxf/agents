@@ -9,6 +9,10 @@
 // - `foot`: rows over the Workspace row (the update row, 5.21).
 // - `workspaceMeta`: the meta at the right of the Workspace row (the
 //   quota, 5.12).
+// - `muted`: a row keeps its last state with a muted mark (the runner
+//   states, 5.5).
+// - `quiet`: the banner says why the list is empty, so "No threads yet."
+//   does not show (5.5).
 import {
   childCounts,
   modelLabel,
@@ -60,6 +64,8 @@ export type SidebarSlots = {
   rowActions?: (thread: ListThread) => React.ReactNode
   foot?: React.ReactNode
   workspaceMeta?: React.ReactNode
+  muted?: (thread: ListThread) => boolean
+  quiet?: boolean
 }
 
 /** The key of the folded groups of this device. */
@@ -156,6 +162,7 @@ function ThinRow({
   full,
   kids,
   actions,
+  muted,
   onNavigate,
   onOpen,
 }: {
@@ -170,6 +177,7 @@ function ThinRow({
   full: boolean
   kids: number
   actions: React.ReactNode
+  muted: boolean
   onNavigate?: () => void
   /** Opens a thread from the full list: the list shrinks first. */
   onOpen: (id: string) => void
@@ -204,8 +212,10 @@ function ThinRow({
         data-thread={summary.id}
         data-selected={selected || undefined}
         data-marked={marked || undefined}
+        data-muted={muted || undefined}
         aria-current={selected ? "page" : undefined}
-        className="col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-sidebar-accent"
+        title={muted ? "The last state the runner gave" : undefined}
+        className="col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55 data-selected:bg-sidebar-accent"
       >
         <span className="flex h-4 min-w-0 items-center gap-2 text-xs leading-4">
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
@@ -612,12 +622,14 @@ export function ThinSidebar({
         {!snapshot.loaded ? (
           <SkeletonRows />
         ) : groups.length === 0 ? (
-          <p
-            data-slot="sidebar-empty"
-            className="px-2 py-1 text-xs text-muted-foreground"
-          >
-            {needsOnly ? "Nothing needs you." : "No threads yet."}
-          </p>
+          slots.quiet !== true && (
+            <p
+              data-slot="sidebar-empty"
+              className="px-2 py-1 text-xs text-muted-foreground"
+            >
+              {needsOnly ? "Nothing needs you." : "No threads yet."}
+            </p>
+          )
         ) : (
           groups.map((group) => {
             const folded = folds.has(group.key)
@@ -647,6 +659,7 @@ export function ThinSidebar({
                       onOpen={openRow}
                       kids={kids.get(thread.summary.id) ?? 0}
                       actions={slots.rowActions?.(thread)}
+                      muted={slots.muted?.(thread) ?? false}
                       onNavigate={onRowNavigate}
                     />
                   ))}

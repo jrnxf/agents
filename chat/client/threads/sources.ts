@@ -2,7 +2,7 @@
 // each with its base URL, its kind, its info from `GET /v1/info` and its
 // connection state. The shell has the runner of this Mac, and a hub once
 // one is paired. The browser build has one host-thread source (spec 5.4).
-import { BRIDGE_PATH, type SourceInfo } from "../../protocol"
+import { BRIDGE_PATH, type RunnerReason, type SourceInfo } from "../../protocol"
 
 /**
  * - `runner`: the runner of this Mac, through the bridge.
@@ -44,6 +44,20 @@ export type SourceState = {
   loaded: boolean
   /** The words of the last failure, or null. */
   problem: string | null
+  /**
+   * Why the runner does not answer: the reason of the last 503 of the
+   * bridge (spec 5.5). Null once the source answers again.
+   */
+  reason: RunnerReason | null
+  /** `GET /v1/info` answered once: a `starting` is then a restart. */
+  answered: boolean
+  /**
+   * When the source stopped answering, in ms: the first failure after the
+   * last answer. Null while it answers.
+   */
+  downSince: number | null
+  /** The side that must update so the app reads the source, or null. */
+  update: "app" | "source" | null
 }
 
 export function initialSourceState(config: SourceConfig): SourceState {
@@ -53,6 +67,10 @@ export function initialSourceState(config: SourceConfig): SourceState {
     connection: "connecting",
     loaded: false,
     problem: null,
+    reason: null,
+    answered: false,
+    downSince: null,
+    update: null,
   }
 }
 

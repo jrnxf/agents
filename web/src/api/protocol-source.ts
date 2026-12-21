@@ -66,8 +66,8 @@ export async function isProtocolThread(
 ): Promise<boolean> {
   try {
     // A fresh list, so a thread that started since the last list counts.
-    // A source that fails does not hold the thread: the run page opens,
-    // at once, with no retry.
+    // In the browser, a source that fails does not hold the thread: the run
+    // page opens, at once, with no retry.
     const threads = await queries.fetchQuery({
       ...protocolThreadsQuery,
       staleTime: 0,
@@ -75,6 +75,10 @@ export async function isProtocolThread(
     })
     return threads.some((thread) => thread.id === threadId)
   } catch {
-    return false
+    // In the shell, each thread is a thread of the runner: it has no host
+    // threads (desktop shell spec 5.4). A runner that is down shows its
+    // state in the thread view, which reads the thread again when it
+    // answers, not "No thread has this id." (spec 5.5).
+    return Boolean(shell)
   }
 }
