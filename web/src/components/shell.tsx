@@ -52,7 +52,7 @@ import {
   type KeyRow,
 } from "@/lib/keys"
 import { shell } from "@/lib/shell"
-import { shortcutKey } from "@/lib/shortcut"
+import { openLayer, shortcutKey } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
 /**
@@ -153,6 +153,17 @@ function rowMenuOf(thread: ListThread) {
   return <RowMenu thread={thread} />
 }
 
+/**
+ * A layer over the page that takes the keys: a dialog, a confirm, a menu,
+ * the palette or the key list. The sheet of the sidebar in a narrow window
+ * is the sidebar, not a layer over it.
+ */
+function layerOpen(): boolean {
+  return [...document.querySelectorAll(openLayer)].some(
+    (layer) => layer.getAttribute("data-slot") !== "sidebar-sheet",
+  )
+}
+
 /** The command of a key press with a menu key of the table, or null. */
 function menuCommandOf(event: KeyboardEvent): MenuCommand | null {
   for (const row of keyTable as readonly KeyRow[]) {
@@ -165,13 +176,14 @@ function menuCommandOf(event: KeyboardEvent): MenuCommand | null {
 
 /**
  * The thread after (or before) the open one, in the order of the sidebar:
- * its groups, with the filter on and the folded groups left out. With no
- * open thread, the first one (or the last).
+ * its groups, with the filter on and the folded groups left out, or the
+ * rows of the Archived view when it shows. With no open thread, the first
+ * one (or the last).
  */
 function threadAfter(open: string | undefined, step: 1 | -1): string | null {
   const ids = [
     ...document.querySelectorAll<HTMLElement>(
-      '[data-slot="sidebar-aside"] [data-slot="thin-row"]',
+      '[data-slot="sidebar-aside"] :is([data-slot="thin-row"], [data-slot="archived-row"])',
     ),
   ]
     .map((row) => row.dataset.thread)
@@ -186,6 +198,7 @@ function ShellBody() {
   // the row of the service stays the one of this browser.
   usePushState()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const href = useRouterState({ select: (s) => s.location.href })
   const open = useOpenPage(pathname)
   const workspace = useLastWorkspace(pathname)
   const sidebar = useSidebarHidden()
@@ -219,11 +232,11 @@ function ShellBody() {
     [sidebar],
   )
 
-  // The last page that is not a Workspace screen: Esc on a Workspace
-  // screen goes back to it (spec 5.16).
+  // The last page that is not a Workspace screen, with its query: Esc on a
+  // Workspace screen goes back to it (spec 5.16).
   const [lastPlace, setLastPlace] = React.useState<string>(newThreadPage.to)
-  if (workspaceOf(pathname) === null && pathname !== lastPlace) {
-    setLastPlace(pathname)
+  if (workspaceOf(pathname) === null && href !== lastPlace) {
+    setLastPlace(href)
   }
 
   const rowActions = useRowActions()
@@ -309,11 +322,22 @@ function ShellBody() {
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat) return
+      if (event.defaultPrevented) return
+      if (event.repeat) {
+        // A held key runs its command once. On a Mac the menu bar owns the
+        // key too, and a repeat that the page lets through runs the menu
+        // item on each repeat: the page takes the repeat and drops it.
+        if (menuCommandOf(event) !== null || matchesKey(event, "palette")) {
+          event.preventDefault()
+        }
+        return
+      }
       // The keys with ⌘ work from a field too.
       if (matchesKey(event, "palette")) {
         if (startDialog.open) return
         event.preventDefault()
+        // Another layer keeps the keys: the palette does not open over it.
+        if (!menuOpen && layerOpen()) return
         setSheetOpen(false)
         setMenuOpen((on) => !on)
         return
@@ -321,6 +345,9 @@ function ShellBody() {
       const command = menuCommandOf(event)
       if (command !== null) {
         event.preventDefault()
+        // Under an open layer a ⌘ key does nothing, so it cannot change the
+        // page behind a dialog. Only the key list opens over a layer.
+        if (command !== "key-list" && layerOpen()) return
         runCommand(command)
         return
       }
@@ -337,7 +364,7 @@ function ShellBody() {
           setNeedsOnly(false)
         } else if (workspaceOf(pathname) !== null) {
           event.preventDefault()
-          void navigate({ to: lastPlace })
+          void navigate({ href: lastPlace })
         }
         return
       }
@@ -358,6 +385,7 @@ function ShellBody() {
     return () => window.removeEventListener("keydown", onKey)
   }, [
     startDialog.open,
+    menuOpen,
     runCommand,
     archivedOpen,
     needsOnly,
@@ -409,10 +437,13 @@ function ShellBody() {
         if (window.matchMedia(WIDE_QUERY).matches) {
           sidebar.set(false)
         } else setSheetOpen(true)
+        // The back button of the view that shows: the sidebar or the sheet.
         return () =>
-          document.querySelector<HTMLElement>(
-            '[data-slot="archived-view"] [data-slot="archived-back"]',
-          )
+          [
+            ...document.querySelectorAll<HTMLElement>(
+              '[data-slot="archived-view"] [data-slot="archived-back"]',
+            ),
+          ].find((button) => button.checkVisibility()) ?? null
       },
     }),
     [showNeedsYou, fullList, runCommand, sidebar],

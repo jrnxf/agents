@@ -4,10 +4,14 @@
 //
 // The keys come from the one key table of the web UI (web/src/lib/keys.ts),
 // which this side cannot import. The window sends them with setMenuKeys(),
-// and the menu shows them. The web UI handles each key itself, so an item
-// with a key from the table does not register it (`registerAccelerator`
-// false, as VS Code does): one press does its action once. A click on the
-// item sends its command to the window through `onMenu`.
+// and the menu shows them. The web UI handles each key itself, and a click
+// on the item sends its command to the window through `onMenu`.
+//
+// An item with a key from the table sets `registerAccelerator: false`, as
+// VS Code does. Electron reads that only on Linux and Windows. On a Mac the
+// menu still owns the key, so the web UI calls `preventDefault` on each key
+// press that it handles, a held key's repeats too: a key that the page
+// prevents does not reach the menu, so one press does its action once.
 
 import { app, Menu, type MenuItemConstructorOptions as Item } from "electron"
 
@@ -51,9 +55,11 @@ export type MenuActions = {
   restartToUpdate(): void
 }
 
-/** An accelerator of the key table: modifiers, then one key. */
-const ACCELERATOR =
-  /^(CmdOrCtrl\+)?(Alt\+)?(Shift\+)?([A-Z0-9]|[,./[\]]|Up|Down|Enter|Escape)$/
+/**
+ * An accelerator of the key table: ⌘, then Alt and Shift if any, then one
+ * key. A key with no ⌘ would take a plain key from the page on a Mac.
+ */
+const ACCELERATOR = /^CmdOrCtrl\+(Alt\+)?(Shift\+)?([A-Z0-9]|[,./[\]])$/
 
 /** The keys of the window, checked: an unknown command or key is dropped. */
 export function readMenuKeys(value: unknown): MenuKeys {

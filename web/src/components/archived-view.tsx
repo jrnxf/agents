@@ -3,13 +3,19 @@
 // threads" opens it, and Esc or the back button goes back to the list. Its
 // row menu gives Unarchive in place of Archive, so an archived thread can
 // always come back.
-import { modelLabel, titleOf, type ListThread } from "@jrnxf/agents/chat/client"
+import {
+  archivedThreads,
+  modelLabel,
+  titleOf,
+  type ListThread,
+} from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
 import { ArrowLeftIcon, LaptopIcon, ServerIcon } from "lucide-react"
 import * as React from "react"
 
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { RowMenu } from "@/components/row-menu"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
 function ArchivedRow({
@@ -62,6 +68,29 @@ function ArchivedRow({
   )
 }
 
+/** Rows in the shape of archived rows, while the list loads. */
+function SkeletonRows() {
+  return (
+    <div
+      data-slot="archived-skeleton"
+      aria-hidden
+      className="flex flex-col gap-0.5"
+    >
+      {[0, 1, 2, 3].map((n) => (
+        <div key={n} className="flex flex-col gap-0.5 px-2 py-1.5">
+          <div className="flex h-4 items-center gap-1.5">
+            <Skeleton shape="chip" className="h-4 w-12" />
+            <Skeleton className="h-3 w-20" />
+          </div>
+          <div className="flex h-5 items-center">
+            <Skeleton className={cn("h-3.5", n % 2 === 0 ? "w-40" : "w-32")} />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function ArchivedView({
   selectedThread,
   onBack,
@@ -75,10 +104,7 @@ export function ArchivedView({
 }) {
   const snapshot = useThreadListSnapshot()
   const archived = React.useMemo(
-    () =>
-      snapshot.all
-        .filter((thread) => thread.summary.archived)
-        .toSorted((a, b) => (b.summary.lastAt ?? 0) - (a.summary.lastAt ?? 0)),
+    () => archivedThreads(snapshot.all),
     [snapshot.all],
   )
   const back = React.useRef<HTMLButtonElement>(null)
@@ -117,7 +143,9 @@ export function ArchivedView({
         aria-label="Archived threads"
         className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
       >
-        {!snapshot.loaded ? null : archived.length === 0 ? (
+        {!snapshot.loaded ? (
+          <SkeletonRows />
+        ) : archived.length === 0 ? (
           <p
             data-slot="archived-empty"
             className="px-2 py-1 text-xs text-muted-foreground"

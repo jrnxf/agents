@@ -348,8 +348,21 @@ export function QuestionCardView({
     }
   })
   React.useEffect(() => {
-    window.addEventListener("keydown", keys)
-    return () => window.removeEventListener("keydown", keys)
+    // The card is nearer than the shell, so its Esc runs first, in the
+    // capture phase, and the Esc of the shell sees it taken. The other keys
+    // wait for the bubble phase, so a control of the page keeps its own.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") keys(event)
+    }
+    const others = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") keys(event)
+    }
+    window.addEventListener("keydown", escape, { capture: true })
+    window.addEventListener("keydown", others)
+    return () => {
+      window.removeEventListener("keydown", escape, { capture: true })
+      window.removeEventListener("keydown", others)
+    }
   }, [])
 
   const title = review
