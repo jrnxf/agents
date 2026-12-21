@@ -1,6 +1,10 @@
 // The door of the list alone: the client index holds browser code, and the
 // runner has no DOM types.
-import { CLAUDE_PROVIDER } from "@jrnxf/agents/chat/client/providers"
+import {
+  CLAUDE_PROVIDER,
+  modelLabelOf,
+  modeName,
+} from "@jrnxf/agents/chat/client/providers"
 // The Claude driver on the recordings of tests/fixtures/sdk, through a fake
 // query() of the SDK (./fake-query.ts).
 import {
@@ -12,9 +16,9 @@ import {
 import { describe, expect, test } from "bun:test"
 
 import { driverContract, recordingSink, type DriverScenario } from "../contract"
+import { claudeModels, claudeModes } from "./choices"
 import {
   ASK_TOOL,
-  claudeModes,
   makeClaudeDriver,
   SKIPPED_MESSAGE,
   SKIPPED_ONE_ANSWER,
@@ -315,6 +319,34 @@ describe("the Claude driver", () => {
     expect(record.endsOf("turn-1")).toHaveLength(1)
   })
 
+  // Bug: the turn gave its result, and Claude Code stays open for a shell
+  // that it started in the background (measured on claude 2.1.332: a
+  // `sleep 90` kept the turn open after a success result). A stop then ends
+  // the turn with that success result, so the thread shows a stopped turn
+  // as done.
+  test("a stop after the result of a held turn ends it as stopped", async () => {
+    const text = load("text")
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [{ messages: text, holdAt: text.length, quiet: true }],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    await fake.held()
+    await driver.stop("turn-1")
+    const outcome = await record.ended("turn-1")
+
+    expect(outcome.result).toMatchObject({
+      status: "error",
+      subtype: "error_during_execution",
+      stopReason: null,
+      terminalReason: "aborted_tools",
+    })
+    // The spend of the turn stays: the model gave its answer.
+    expect(outcome.result.totalCostUsd).toBeGreaterThan(0)
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+  })
+
   // Bug: a file of the draft is dropped, so the log shows a file that the
   // agent never saw.
   test("a draft with attachments starts a turn with no files", async () => {
@@ -435,10 +467,23 @@ describe("the Claude driver", () => {
   )
 })
 
-// The app keeps its own list of the Claude modes, because nothing on the
-// wire lists them yet. The bug: the list drifts from the driver, and the app
-// offers a mode that the runner refuses, or names another default.
-test("the provider list of the app holds the modes and the default of the driver", () => {
-  expect(new Set(CLAUDE_PROVIDER.modes)).toEqual(new Set(claudeModes.modes))
+// The app keeps its own list of the Claude modes and models, for the new
+// thread page, which has no thread to read the options of. The bug: the list
+// drifts from the driver, and the app offers a mode that the runner refuses,
+// names another default, or names a mode or a model in another way.
+test("the provider list of the app holds the modes, the models and the default of the driver", () => {
+  expect(
+    CLAUDE_PROVIDER.modes.map((mode) => ({
+      value: mode,
+      label: modeName(mode),
+    })),
+  ).toEqual([...claudeModes.modes])
   expect(CLAUDE_PROVIDER.defaultMode).toBe(claudeModes.default)
+  expect(
+    CLAUDE_PROVIDER.models.map((model) => ({
+      value: model.id,
+      label: model.label,
+    })),
+  ).toEqual(claudeModels.filter((model) => model.value !== ""))
+  expect(claudeModels[0]).toEqual({ value: "", label: modelLabelOf("") })
 })

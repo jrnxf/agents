@@ -218,7 +218,7 @@ function create(
     place: {},
     provider: "fake",
     model: "m",
-    permissionMode: "ask",
+    permissionMode: "default",
     message: { id: crypto.randomUUID(), text },
   }
 }
@@ -294,6 +294,7 @@ async function breakReceipts(h: Harness) {
 function beforeResume(fake: FakeDriver, hook: () => void): Driver {
   return {
     modes: fake.modes,
+    models: fake.models,
     start: (turn, message) => fake.start(turn, message),
     steer: (turn, message) => fake.steer(turn, message),
     stop: (turn) => fake.stop(turn),
@@ -326,6 +327,53 @@ async function cutTurn(h: Harness) {
 }
 
 describe("the thread host", () => {
+  // Bug: the options of a thread name each choice by its raw value, and the
+  // model option lists only the value, so the composer shows "" or
+  // "bypassPermissions" and offers no other model.
+  test("the options of a thread name each choice of the driver", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command({ ...create(h, "a"), model: "" })
+    await driver(h).held()
+    const options = runner.state(h.thread)?.options ?? []
+    const mode = options.find((o) => o.id === "permissionMode")
+    const model = options.find((o) => o.id === "model")
+
+    expect(mode?.value).toBe("default")
+    expect(mode?.choices).toEqual([...driver(h).modes.modes])
+    expect(mode?.choices).toContainEqual({ value: "default", label: "Ask" })
+    expect(model?.value).toBe("")
+    expect(model?.choices).toEqual([...driver(h).models])
+    expect(model?.choices[0]).toEqual({ value: "", label: "Default" })
+    driver(h).release()
+  })
+
+  // Bug: `option.set` refused the empty model, so the owner could not go
+  // back to "Default" after a pick.
+  test("option.set takes the default model back, and refuses a blank one", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const set = (value: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        type: "option.set",
+        thread: h.thread,
+        option: "model",
+        value,
+      })
+    const model = () =>
+      runner.state(h.thread)?.options.find((o) => o.id === "model")?.value
+
+    expect(model()).toBe("m")
+    expect((await set("")).state).toBe("accepted")
+    expect(model()).toBe("")
+    expect((await set("  ")).state).toBe("refused")
+    expect(model()).toBe("")
+    driver(h).release()
+  })
+
   test("a run of commands leaves the entries in order with no gap", async () => {
     const h = harness()
     const runner = await h.start()
@@ -507,6 +555,7 @@ describe("the thread host", () => {
     })
     h.wrap = (fake) => ({
       modes: fake.modes,
+      models: fake.models,
       start: (turn, message) => fake.start(turn, message),
       resume: (turn, data, note) => fake.resume(turn, data, note),
       steer: (turn, message) => fake.steer(turn, message),
@@ -742,6 +791,7 @@ describe("the runner core", () => {
     const seen: { aliveAtResume?: boolean } = {}
     h.wrap = (fake) => ({
       modes: fake.modes,
+      models: fake.models,
       start: (turn, message) => fake.start(turn, message),
       steer: (turn, message) => fake.steer(turn, message),
       stop: (turn) => fake.stop(turn),
@@ -853,6 +903,7 @@ describe("the runner core", () => {
     const cut = driver(h).requests[0]?.turn
     h.wrap = (fake) => ({
       modes: fake.modes,
+      models: fake.models,
       start: (turn, message) => fake.start(turn, message),
       steer: (turn, message) => fake.steer(turn, message),
       stop: (turn) => fake.stop(turn),
@@ -1176,6 +1227,7 @@ describe("the runner core", () => {
     let unhang = () => {}
     h.wrap = (fake) => ({
       modes: fake.modes,
+      models: fake.models,
       start: (turn, message) => fake.start(turn, message),
       steer: (turn, message) => fake.steer(turn, message),
       stop: (turn) => fake.stop(turn),
@@ -1237,6 +1289,7 @@ describe("the clean stop", () => {
     let stopAsked = false
     h.wrap = (fake) => ({
       modes: fake.modes,
+      models: fake.models,
       start: (turn, message) => fake.start(turn, message),
       resume: (turn, data, note) => fake.resume(turn, data, note),
       steer: (turn, message) => fake.steer(turn, message),
@@ -1280,6 +1333,7 @@ describe("the clean stop", () => {
         drivers.push(fake)
         return {
           modes: fake.modes,
+          models: fake.models,
           start: (turn, message) => fake.start(turn, message),
           resume: (turn, data, note) => fake.resume(turn, data, note),
           steer: (turn, message) => fake.steer(turn, message),

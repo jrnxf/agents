@@ -51,7 +51,11 @@ export function load(name: string): SDKMessage[] {
 
 export type Play = {
   messages: SDKMessage[]
-  /** Stand still before the message at this index. */
+  /**
+   * Stand still before the message at this index. The length of the
+   * messages stands still after the last one, as Claude Code stays open
+   * after its result while a background shell runs.
+   */
   holdAt?: number
   /** An interrupt while it stands still gives no result: Claude Code was idle. */
   quiet?: boolean
@@ -157,7 +161,7 @@ export function fakeQuery(plays: Play[]) {
       )
       check()
       if (call.prompts.length === 0) return
-      for (let i = 0; i < play.messages.length; i += 1) {
+      for (let i = 0; i <= play.messages.length; i += 1) {
         const ask = play.ask
         if (ask !== undefined && i === ask.at) {
           const asking = new AbortController()

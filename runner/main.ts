@@ -19,12 +19,8 @@ import { homedir } from "node:os"
 import { z } from "zod"
 
 import { startRunner, type Runner, type RunnerOptions } from "./core/core"
-import {
-  claudeModes,
-  isClaudeData,
-  makeClaudeDriver,
-  type ClaudeThreadOptions,
-} from "./drivers/claude/driver"
+import { isClaudeMode } from "./drivers/claude/choices"
+import { isClaudeData, makeClaudeDriver } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { runnerName } from "./identity"
@@ -112,12 +108,6 @@ function readFakeScript(file: string): FakeScript {
     )
   }
   return parsed.data as FakeScript
-}
-
-function isClaudeMode(
-  mode: string,
-): mode is NonNullable<ClaudeThreadOptions["mode"]> {
-  return claudeModes.modes.includes(mode)
 }
 
 /**

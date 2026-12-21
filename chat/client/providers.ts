@@ -1,10 +1,9 @@
 // The fixed provider list (thread screens spec 5.6 and 5.13): the Claude
-// provider, its models, its modes and its default mode. Nothing on the wire
-// lists them yet: `GET /v1/info` names no provider, and the option `model`
-// of a runner thread lists only the current model (spec 5.14). Until the
-// drivers spec closes that gap, the composer, the new thread page and the
-// settings read this one list, and the fake source serves it in the option
-// `model` of its `session` frame.
+// provider, its models, its modes and its default mode. A thread reads its
+// modes and models, with their labels, from the options of its `session`
+// frame. The new thread page has no thread yet, and `GET /v1/info` names no
+// provider, so it and the settings read this one list. The fake source
+// serves it in the options of its `session` frame.
 
 /** One model of a provider, by the id that the driver takes. */
 export type ProviderModel = { id: string; label: string }
@@ -28,8 +27,9 @@ export type Provider = {
  * The Claude provider of the runner (runner spec 5.3). The models are the
  * four that the pinned Claude Code lists in `supportedModels()`. The modes
  * and the default mode are those of `claudeModes` in
- * `runner/drivers/claude/driver.ts`: the runner owns the default, so the app
- * names the same one. A runner test keeps the two in step.
+ * `runner/drivers/claude/choices.ts`: the runner owns the default, so the app
+ * names the same one. A runner test keeps the two lists and their labels in
+ * step.
  */
 export const CLAUDE_PROVIDER: Provider = {
   id: "claude",
