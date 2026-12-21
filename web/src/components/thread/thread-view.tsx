@@ -59,6 +59,11 @@ export type ThreadSlots = {
   planLine?: React.ReactNode
   /** The thread panel, right of the conversation (issue 05). */
   panel?: React.ReactNode
+  /**
+   * In place of the skeleton while the thread has nothing to show: the
+   * state of a runner that is down (desktop shell spec 5.5).
+   */
+  down?: React.ReactNode
 }
 
 /** What a slot reads of the thread: its log and its turns. */
@@ -374,7 +379,19 @@ export function ThreadView({
       : "Mac"
 
   if (connection === "not_found") return <ThreadGone />
-  if (!log.live && log.entries.length === 0) return <ThreadViewSkeleton />
+  if (!log.live && log.entries.length === 0) {
+    return slots.down === undefined ? (
+      <ThreadViewSkeleton />
+    ) : (
+      <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
+        <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5">
+          <SidebarButton />
+          <h1 className="min-w-0 truncate text-sm font-semibold">Thread</h1>
+        </header>
+        {slots.down}
+      </div>
+    )
+  }
   // The follow subscribes again from its cursor after a drop. Until then
   // the turns stay, with a notice in place of the state pill.
   const reconnecting = connection === "connecting"

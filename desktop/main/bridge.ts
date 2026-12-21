@@ -21,6 +21,7 @@ import { join } from "node:path"
 import { Readable } from "node:stream"
 
 import { APP_ORIGIN } from "../contract"
+import { runnerWatch, type RunnerWatch } from "./runner-watch"
 
 /**
  * The socket of the runner in its data folder (runner spec, section 5.7).
@@ -92,8 +93,13 @@ const NO_BODY = new Set([204, 205, 304])
 /** The request of `protocol.handle`. Electron adds `initiatorOrigin`. */
 type SchemeRequest = Request & { initiatorOrigin?: string }
 
-function problem(status: number, code: string, message: string): Response {
-  return new Response(JSON.stringify({ code, message }), {
+function problem(
+  status: number,
+  code: string,
+  message: string,
+  more: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify({ code, message, ...more }), {
     status,
     headers: { "Content-Type": "application/json", ...RUNNER_ANSWER_HEADERS },
   })
@@ -202,6 +208,7 @@ function forward(
   request: Request,
   path: string,
   timeoutMs: number,
+  watch: RunnerWatch,
 ): Promise<Response> {
   return new Promise((resolve) => {
     const upstream = httpRequest({
@@ -241,16 +248,20 @@ function forward(
         )
       }
       close()
+      // The window reads the state of the runner from the reason (spec
+      // 5.5). Each 503 has one, so a stream that drops gets it too.
       resolve(
         problem(
           503,
           "runner_unreachable",
           "The runner does not answer on its socket.",
+          { reason: watch.reason() },
         ),
       )
     })
     upstream.on("response", (answer) => {
       clearTimeout(timer)
+      watch.answered()
       const status = answer.statusCode ?? 502
       const headers = answerHeaders(answer)
       if (NO_BODY.has(status)) {
@@ -279,9 +290,10 @@ function forward(
  */
 export function runnerBridge(
   socketPath: string,
-  options: { answerTimeoutMs?: number } = {},
+  options: { answerTimeoutMs?: number; watch?: RunnerWatch } = {},
 ) {
   const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
+  const watch = options.watch ?? runnerWatch()
   return async (raw: Request): Promise<Response> => {
     const request = raw as SchemeRequest
     const why = refusal(request)
@@ -291,6 +303,6 @@ export function runnerBridge(
     }
     const path = runnerPath(new URL(request.url))
     if (path === null) return problem(404, "path_unknown", "No such path.")
-    return forward(socketPath, request, path, timeoutMs)
+    return forward(socketPath, request, path, timeoutMs, watch)
   }
 }

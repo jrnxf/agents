@@ -25,6 +25,7 @@ import {
 import { usePushState } from "@/components/notifications-setting"
 import { SidebarHiddenContext, SidebarSheetContext } from "@/components/page"
 import { MarkHubContext } from "@/components/repo-mark"
+import { useRunnerSlots } from "@/components/runner-state"
 import { StartDialog } from "@/components/start-dialog"
 import { ThinSidebar } from "@/components/thin-sidebar"
 import {
@@ -199,12 +200,15 @@ function ShellBody() {
   }, [])
 
   const openMenu = () => setMenuOpen(true)
+  // The runner states (desktop shell spec 5.5). The browser build shows none.
+  const runnerSlots = useRunnerSlots()
   const sidebarProps = {
     selectedThread: open.thread,
     agent: open.agent,
     workspace,
     workspaceActive: workspaceOf(pathname) !== null,
     onSearch: openMenu,
+    slots: runnerSlots,
   }
   return (
     <MarkHubContext.Provider value={hub}>

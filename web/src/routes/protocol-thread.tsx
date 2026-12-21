@@ -2,11 +2,17 @@
 // `/threads/$threadId`, serves each thread: the thread source decides if an
 // id opens the thread view or the run page (thread screens spec 6.3, item
 // 8). The thread route opens this page when the source holds the id.
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
-import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
+import { protocolThreadsQuery } from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
+import { useThreadListSnapshot } from "@/app/thread-list"
+import {
+  blocksThread,
+  RunnerDownNotice,
+  useRunnerView,
+} from "@/components/runner-state"
 import { ThreadCards } from "@/components/thread/thread-cards"
 import { ThreadComposer } from "@/components/thread/thread-composer"
 import { ThreadPanel } from "@/components/thread/thread-panel"
@@ -23,12 +29,25 @@ export function ProtocolThreadPage({
   client: ProtocolClient
   threadId: string
 }) {
-  const { data: info } = useSuspenseQuery(protocolInfoQuery)
-  // The summaries give the panel the pull requests (a gap field) and the
-  // child threads. The loader of the route fetched them once: this read
-  // does not follow `thread` frames, so a pull request that changes shows
-  // on the next load only, until the page mounts the thread list store.
-  const { data: summaries } = useSuspenseQuery(protocolThreadsQuery)
+  // The info and the summaries come from the thread list of the window,
+  // which follows the runner: they keep their last value while the runner
+  // is down, and a pull request that changes shows at once. The summaries
+  // give the panel the pull requests (a gap field) and the child threads.
+  const snapshot = useThreadListSnapshot()
+  const info =
+    snapshot.sources.find((state) => state.config.kind === "runner")?.info ??
+    null
+  const summaries = React.useMemo(
+    () =>
+      snapshot.all
+        .filter((thread) => thread.sourceKind === "runner")
+        .map((thread) => thread.summary),
+    [snapshot.all],
+  )
+  const runner = useRunnerView()
+  const down = blocksThread(runner) ? (
+    <RunnerDownNotice view={runner} />
+  ) : undefined
   const source = React.useMemo(
     () => client.thread(threadId),
     [client, threadId],
@@ -53,8 +72,14 @@ export function ProtocolThreadPage({
     }),
     [client, threadId, summaries],
   )
+  const withDown = down === undefined ? slots : { ...slots, down }
   return (
-    <ThreadView source={source} info={info} threadId={threadId} slots={slots} />
+    <ThreadView
+      source={source}
+      info={info}
+      threadId={threadId}
+      slots={withDown}
+    />
   )
 }
 

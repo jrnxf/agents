@@ -36,6 +36,7 @@ import {
   readThreads,
   SourceError,
   versionProblem,
+  versionUpdate,
   writeSeen,
   type Fetch,
 } from "./wire"
@@ -113,6 +114,11 @@ export function bandIn(
 
 const FIRST_RETRY_MS = 1000
 const MAX_RETRY_MS = 15_000
+/**
+ * The runner of this Mac is a local socket: a try costs nothing, and the
+ * list must come back soon after the runner does (spec 5.5).
+ */
+const MAX_RUNNER_RETRY_MS = 2000
 /** The longest delay of `setTimeout`: a longer one fires at once. */
 const MAX_TIMEOUT_MS = 2_147_483_647
 
@@ -128,13 +134,19 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-/** A source gave its list once, or failed once: it holds no skeleton. */
+/**
+ * A source gave its list once, or failed once: it holds no skeleton. A
+ * runner that starts before its first answer holds the skeleton (spec 5.5).
+ */
 function isSettled(state: SourceState): boolean {
-  return (
-    state.loaded ||
-    state.connection === "retrying" ||
-    state.connection === "refused"
-  )
+  if (state.loaded || state.connection === "refused") return true
+  if (state.connection !== "retrying") return false
+  return state.answered || state.reason !== "starting"
+}
+
+/** The side that must update, from the code of a version refusal. */
+function updateOfCode(code: string): "app" | "source" {
+  return code === "version_app" ? "app" : "source"
 }
 
 function messageOf(error: unknown): string {
@@ -285,6 +297,14 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   /** Follows a source of the protocol: its info, its list and its stream. */
   async function follow(config: SourceConfig, signal: AbortSignal) {
     const { key, baseUrl: base } = config
+    const maxRetry =
+      config.kind === "runner" ? MAX_RUNNER_RETRY_MS : MAX_RETRY_MS
+    /** The source stopped answering: keep the time of the first failure. */
+    const down = (reason: SourceState["reason"]) =>
+      setState(key, {
+        reason,
+        downSince: states.get(key)?.downSince ?? now(),
+      })
     // The cursor of the last list that reached `live`. A cut replay leaves
     // it null, so the next try reads the whole list again: a cursor from
     // the middle of a replay would skip a thread that was gone before it.
@@ -294,13 +314,20 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       try {
         if (cursor === null) {
           const info = await readInfo(fetch, base, signal)
+          const answer = { answered: true, reason: null, downSince: null }
           const problem = versionProblem(info)
           if (problem !== null) {
-            setState(key, { info, connection: "refused", problem })
+            setState(key, {
+              ...answer,
+              info,
+              connection: "refused",
+              problem,
+              update: versionUpdate(info),
+            })
             changed()
             return
           }
-          setState(key, { info })
+          setState(key, { ...answer, info, update: null })
           replaceList(key, await readThreads(fetch, base, signal))
           setState(key, { loaded: true })
           changed()
@@ -350,29 +377,42 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               }
               catchUp = false
               delay = FIRST_RETRY_MS
-              setState(key, { connection: "open", loaded: true, problem: null })
+              setState(key, {
+                connection: "open",
+                loaded: true,
+                problem: null,
+                reason: null,
+                downSince: null,
+              })
               break
           }
           // The replay before `live` paints once, at its end.
           if (replay === null) changed()
         }
         if (signal.aborted) return
+        // The stream ended: the source went away.
+        down(null)
       } catch (error) {
         if (signal.aborted) return
         if (
           error instanceof SourceError &&
           (error.isVersion || isGoneStatus(error.status))
         ) {
-          setState(key, { connection: "refused", problem: error.message })
+          setState(key, {
+            connection: "refused",
+            problem: error.message,
+            update: error.isVersion ? updateOfCode(error.code) : null,
+          })
           changed()
           return
         }
         setState(key, { problem: messageOf(error) })
+        down(error instanceof SourceError ? error.reason : null)
       }
       setState(key, { connection: "retrying" })
       changed()
       await sleep(delay, signal)
-      delay = Math.min(delay * 2, MAX_RETRY_MS)
+      delay = Math.min(delay * 2, maxRetry)
     }
   }
 

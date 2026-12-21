@@ -121,6 +121,7 @@ test("the renderer can reach Node", async () => {
       "openExternal",
       "setNeedsYou",
       "setTheme",
+      "startRunner",
       "version",
     ],
   })

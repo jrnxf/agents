@@ -611,21 +611,21 @@ export function parseSseFrame(
 }
 
 /**
- * The frames of one SSE request of a chat server stream. The cursor goes as
- * the `lastEventId` query parameter. The frames end with the body. A status
- * that a new try will not change throws `SessionGoneError`.
+ * The frames of one SSE request of a chat server stream. The cursor goes in
+ * the `Last-Event-ID` header, as the runner and `chat/server/stream.ts` read
+ * it (desktop shell spec 5.3, item 11). The frames end with the body. A
+ * status that a new try will not change throws `SessionGoneError`.
  */
 export async function* sseFrames(
   url: string,
   options: { from: Cursor | null; signal: AbortSignal },
 ): AsyncGenerator<SessionFrame> {
-  const target =
-    options.from === null
-      ? url
-      : `${url}${url.includes("?") ? "&" : "?"}lastEventId=${encodeURIComponent(options.from)}`
-  const response = await fetch(target, {
+  const response = await fetch(url, {
     cache: "no-store",
-    headers: { accept: "text/event-stream" },
+    headers: {
+      accept: "text/event-stream",
+      ...(options.from === null ? {} : { "Last-Event-ID": options.from }),
+    },
     signal: options.signal,
   })
   if (!response.ok) {
@@ -672,7 +672,9 @@ export async function* sseFrames(
 ------------------------------------------------------------------ */
 
 const firstRetryMs = 1_000
-const maxRetryMs = 15_000
+// A thread of the runner must come back within seconds of a restart of the
+// runner (desktop shell spec 5.5), so the tries stay close.
+const maxRetryMs = 5_000
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {

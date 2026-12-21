@@ -16,3 +16,5 @@ export * from "./store"
 export * from "./wire"
 // The alert events and the needs-you summary (desktop shell issue 12).
 export * from "./alerts"
+// The state of the runner of this Mac (desktop shell issue 03).
+export * from "./runner-state"
