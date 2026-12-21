@@ -257,7 +257,7 @@ describe("the server on the Unix socket", () => {
     ).toBeNull()
   })
 
-  test("a socket left by a crash stops the next start", async () => {
+  function scriptedRunner() {
     const folder = tempFolder()
     const script = join(folder, "script.json")
     writeFileSync(
@@ -266,6 +266,7 @@ describe("the server on the Unix socket", () => {
     )
     const env = {
       ...process.env,
+      SHELL: "",
       AGENTS_RUNNER_DATA: join(folder, "data"),
       AGENTS_RUNNER_LOGS: join(folder, "logs"),
       AGENTS_RUNNER_FAKE_SCRIPT: script,
@@ -297,6 +298,39 @@ describe("the server on the Unix socket", () => {
       return { child, info: (await info.json()) as { id: string } }
     }
 
+    return { start, socket }
+  }
+
+  test("a thread of an unknown provider cannot start a Claude turn", async () => {
+    const { start, socket } = scriptedRunner()
+    const { info } = await start()
+    const thread = crypto.randomUUID()
+    const command = {
+      ...create(thread, "hello"),
+      runner: info.id,
+      provider: "unlisted",
+    }
+    const response = await fetch(
+      `http://runner/v1/threads/${thread}/commands`,
+      {
+        unix: socket,
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(command),
+      } as RequestInit,
+    )
+    expect(await response.json()).toMatchObject({
+      command: command.id,
+      state: "refused",
+      reason: {
+        code: "provider_unknown",
+        message: expect.stringContaining("unlisted"),
+      },
+    })
+  })
+
+  test("a socket left by a crash stops the next start", async () => {
+    const { start, socket } = scriptedRunner()
     const first = await start()
     first.child.kill("SIGKILL")
     await first.child.exited

@@ -2,7 +2,7 @@
 // 5.4, 5.5, 5.8 and 5.11): a runner, a hub, or the fake source of a dev
 // build. It sends the `Protocol-Version` header on each request, and the
 // cursor of a stream in the `Last-Event-ID` header, as the runner reads it.
-import { parseSseFrame } from "@jrnxf/agents/chat/client"
+import { parseSseFrame, readProviders } from "@jrnxf/agents/chat/client"
 import {
   attachmentRefSchema,
   PROTOCOL_VERSION,
@@ -15,6 +15,7 @@ import {
   type Command,
   type CommandAnswer,
   type Cursor,
+  type ProviderInfo,
   type SessionFrame,
   type SessionSource,
   type SourceInfo,
@@ -27,6 +28,7 @@ export type ProtocolFetch = (request: Request) => Promise<Response>
 
 export type ProtocolClient = {
   info(): Promise<SourceInfo>
+  providers(): Promise<ProviderInfo[]>
   /** The summaries of the threads of the source. */
   threads(): Promise<ThreadSummary[]>
   /**
@@ -140,6 +142,7 @@ export function makeProtocolClient(
     async info() {
       return sourceInfoSchema.parse(await json("/v1/info"))
     },
+    providers: () => readProviders(request),
     async threads() {
       return listSchema.parse(await json("/v1/threads")).threads
     },

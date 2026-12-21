@@ -114,11 +114,19 @@ export type Runner = {
   stop(): Promise<void>
 }
 
+/** The driver factory has no driver for the requested provider. */
+export class UnknownProvider extends Error {
+  constructor(provider: string) {
+    super(`This runner does not know the provider "${provider}".`)
+  }
+}
+
 export const CORE_REFUSAL = {
   /** The runner holds no such thread. */
   threadUnknown: "thread_unknown",
   /** The parent of a new thread is not a thread of this runner. */
   parentUnknown: "parent_unknown",
+  providerUnknown: "provider_unknown",
 } as const
 
 function unknown(command: Command): Receipt {
@@ -387,6 +395,16 @@ export function startRunner(options: RunnerOptions): Runner {
       return receipt
     } catch (error) {
       discard(made)
+      if (error instanceof UnknownProvider) {
+        return {
+          command: command.id,
+          state: "refused",
+          reason: {
+            code: CORE_REFUSAL.providerUnknown,
+            message: error.message,
+          },
+        }
+      }
       throw error
     } finally {
       countTurns()
