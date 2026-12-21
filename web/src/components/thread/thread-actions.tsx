@@ -11,7 +11,7 @@ export type ThreadActions = {
   client: ProtocolClient
   threadId: string
   /** The field of the composer. The composer sets it. */
-  field: React.RefObject<HTMLTextAreaElement | null>
+  field: React.RefObject<HTMLDivElement | null>
   /**
    * The cut turns that had their one chance at the focus. A turn takes the
    * focus once, when it shows: not again on each render.
@@ -30,7 +30,7 @@ export function ThreadActionsProvider({
   threadId: string
   children: React.ReactNode
 }) {
-  const field = React.useRef<HTMLTextAreaElement | null>(null)
+  const field = React.useRef<HTMLDivElement | null>(null)
   // A new thread starts with no turn that had the focus.
   const value = React.useMemo(
     () => ({ client, threadId, field, focused: new Set<string>() }),
