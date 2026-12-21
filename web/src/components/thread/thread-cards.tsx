@@ -1,6 +1,7 @@
 // The cards of a thread (thread screens spec 5.4, issues 03 and 11): the
 // approval card at the end of the conversation, and the question card in
-// place of the composer, each answered in place. The approval card reads the open card of `chat/client`, the same
+// place of the composer, each answered in place. The child card of a
+// `thread.start` step lives here too (tools for threads spec 5.6). The approval card reads the open card of `chat/client`, the same
 // view model as the owner label and the state pill. A click sends
 // `approval.answer`. The buttons stay pending until `approval.update`
 // comes: then the open card closes, and the turn shows the answer line.
@@ -8,7 +9,9 @@ import {
   openCardOf,
   type OpenApprovalCard,
   type OpenQuestionCard,
+  type ThreadRow,
 } from "@jrnxf/agents/chat/client"
+import { Link } from "@tanstack/react-router"
 import {
   GitPullRequestIcon,
   MessageSquarePlusIcon,
@@ -16,10 +19,11 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
+import { ChildMark } from "./child-mark"
 import { QuestionCardView, type QuestionAnswer } from "./question-card"
 import { useThreadViewLog } from "./thread-log-context"
 import { useReportOpenCard } from "@/app/thread-list"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
@@ -75,6 +79,73 @@ function CardText({
     >
       {children}
     </p>
+  )
+}
+
+/** The state of a child in words, as the card says it under the title. */
+const childCardWords: Record<ThreadRow["state"], string> = {
+  running: "Runs",
+  waiting: "Waits on you",
+  failed: "Failed",
+  idle: "Done",
+  ended: "Ended",
+}
+
+/**
+ * The child card of a `thread.start` step (spec 5.6): the title, a live
+ * state mark from the summary of the child, and "Open". The title of the
+ * summary wins over the title of the input: the child can rename itself.
+ * Until the result gives the child id, the card shows "Starting" and no
+ * "Open".
+ */
+export function ChildCard({
+  title,
+  thread,
+  summary,
+}: {
+  /** The title of the input of the call. */
+  title: string
+  /** The child id from the result, or null before it. */
+  thread: string | null
+  /** The summary of the child from the thread list, or null. */
+  summary: ThreadRow | null
+}) {
+  const state = summary?.state ?? null
+  const shown = summary?.title ?? (title.trim() === "" ? "New thread" : title)
+  return (
+    <section
+      data-slot="child-card"
+      data-state={state ?? "starting"}
+      aria-label={`Child thread ${shown}`}
+      className="flex h-11 items-center gap-2.5 rounded-md border bg-card pr-2 pl-3"
+    >
+      <span className="inline-flex w-4 shrink-0 justify-center">
+        <ChildMark state={state} />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-ui leading-4.5 font-medium text-foreground">
+          {shown}
+        </span>
+        <span
+          className={cn(
+            "truncate meta-size leading-4 text-muted-foreground",
+            state === "running" && "text-live",
+            state === "waiting" && "text-attn",
+          )}
+        >
+          Child thread · {state === null ? "Starting" : childCardWords[state]}
+        </span>
+      </span>
+      {thread !== null && (
+        <Link
+          to="/threads/$threadId"
+          params={{ threadId: thread }}
+          className={buttonVariants({ variant: "outline", size: "xs" })}
+        >
+          Open
+        </Link>
+      )}
+    </section>
   )
 }
 

@@ -13,6 +13,7 @@ import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 import { attachmentsModule } from "./attachments"
 import { asleep } from "./fixtures/asleep"
 import { cards } from "./fixtures/cards"
+import { bugChild, childSteps, testsChild } from "./fixtures/child-steps"
 import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { cutRetry, cutWaits } from "./fixtures/cut-turns"
 import { failed } from "./fixtures/failed"
@@ -74,6 +75,10 @@ export const fixtures: FakeFixture[] = [
   // The owner label cases that no fixture above gives (desktop shell
   // issue 07).
   ...ownerCases,
+  // The child steps of a turn (tools for threads issue 08).
+  childSteps,
+  bugChild,
+  testsChild,
 ]
 
 /** The id of the fake runner. */

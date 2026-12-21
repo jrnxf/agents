@@ -308,6 +308,8 @@ function approvalWaits(entries: readonly ThreadEntry[]): Wait[] {
 function verbOf(step: StreamStep, folder: string | null): string {
   if (step.kind === "thinking") return "Thought"
   if (step.kind === "text") return "Said"
+  const child = childStepOf(step)
+  if (child !== null) return child.kind === "start" ? "Start" : "Wait"
   switch (classifyCall(step, folder).kind) {
     case "read":
       return "Read"
@@ -608,7 +610,7 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
   for (const entry of entries) {
     // The watch can link a pull request between two turns: its row shows
     // in the turn before it.
-    const turn =
+    const turn: string | null =
       entry.turn ?? ((entry.event.type as string) === "pr.link" ? last : null)
     if (turn === null) continue
     last = turn
