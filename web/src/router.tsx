@@ -12,11 +12,13 @@ import * as React from "react"
 
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
+import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
 import { chipAgents } from "@/api/new-thread-view"
 import {
   isProtocolThread,
   protocolClient,
   protocolInfoQuery,
+  protocolThreadsQuery,
 } from "@/api/protocol-source"
 import {
   agentQuery,
@@ -65,6 +67,7 @@ import { KnownIssuesScreen } from "@/routes/known-issues"
 import { MachineScreen } from "@/routes/machine"
 import { NewThreadScreen } from "@/routes/new-thread"
 import { OverviewScreen } from "@/routes/overview"
+import { ProtocolNewThreadPage } from "@/routes/protocol-new-thread"
 import { ProtocolThreadPage, ThreadPending } from "@/routes/protocol-thread"
 import { RepositoryProfileScreen } from "@/routes/repository-profile"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
@@ -101,9 +104,19 @@ const newThreadRoute = createRoute({
       throw redirect({ to: "/tickets", hash: location.hash, replace: true })
     }
   },
-  // The chips under the composer show the next scheduled run, and the one
-  // that ran last comes first. Both load here, so the chips do not move.
+  // A window with a thread source (the shell, or the fake source of a dev
+  // build) opens the new thread of that source (thread screens issue 06).
+  // Else the chips under the composer show the next scheduled run, and the
+  // one that ran last comes first. Both load here, so the chips do not move.
   loader: async () => {
+    const client = await protocolClient()
+    if (client !== null) {
+      await Promise.all([
+        queryClient.ensureQueryData(protocolInfoQuery),
+        queryClient.fetchQuery(protocolThreadsQuery),
+      ])
+      return { client }
+    }
     const [agents] = await Promise.all([
       queryClient.ensureQueryData(agentsQuery),
       queryClient.prefetchQuery(scheduleQuery),
@@ -113,6 +126,7 @@ const newThreadRoute = createRoute({
         queryClient.prefetchQuery(recentQuery(agent.id)),
       ),
     )
+    return { client: null }
   },
   pendingComponent: NewThreadSkeleton,
   errorComponent: ({ error }) => (
@@ -127,6 +141,17 @@ const newThreadRoute = createRoute({
   ),
   component: function NewThreadRoute() {
     const { agent } = newThreadRoute.useSearch()
+    const { client } = newThreadRoute.useLoaderData()
+    if (client !== null) {
+      return (
+        <ProtocolNewThreadPage
+          client={client}
+          settings={appSettings}
+          trust={appTrust}
+          chooseFolder={appChooseFolder}
+        />
+      )
+    }
     return <NewThreadScreen agent={agent} />
   },
 })
