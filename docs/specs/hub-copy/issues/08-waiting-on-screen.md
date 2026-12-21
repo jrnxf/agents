@@ -35,7 +35,7 @@ Checks:
 
 ## Files
 
-Changed: `web/src/components/thread/thread-turn.tsx` (the owner's bubble), `web/src/components/thread/thread-composer.tsx` (the delivery line), the list row in `web/src/components/workspace/`, `chat/client/thread-turns.ts`.
+Changed: `web/src/components/thread/thread-turn.tsx` (the owner's bubble), `web/src/components/thread/thread-composer.tsx` (the delivery line), the list rows in `web/src/components/thin-sidebar.tsx` and `web/src/components/phone-home.tsx`, `chat/client/delivery.ts` (the delivery line), `chat/client/thread-turns.ts`.
 
 The thread screens build and the thread tools build change these files too. Merge the base before review.
 

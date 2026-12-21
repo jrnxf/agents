@@ -2,7 +2,7 @@
 
 Status: not built.
 
-Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.2 (the close codes), 5.4, 5.12 and 5.13, and the owner's pick 6.1.4. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.10 and 5.11, rule 7.
+Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.2 (the close codes), 5.4, 5.12 and 5.13, and the owner's pick 6.1.4. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.2, 5.5, 5.7, 5.8, 5.10 and 5.11, rule 7.
 
 ## What
 
@@ -13,12 +13,11 @@ This issue builds the five items of spec section 5.13 in `chat/protocol`. Each o
 3. A `machine` frame, runner to hub: `{ turns, cpu, memory: { used, total }, disk: { free } }`.
 4. A new kind of `from`: `{ kind: "device", device, name, client }`, on a command and on `user.message`. It joins `MessageFrom` in `chat/protocol/session.ts` and `messageFromSchema` in `chat/protocol/schema.ts`.
 5. The close codes of spec section 5.2 (4400, 4401, 4403, 4409, 4426) as named constants, and the codes `runner_removed` and `file_pending` in the code list of `chat/protocol/commands.ts`.
+6. The protocol spec takes the five items in the same pull request: the version range in its section 5.10, the `machine` frame in its section 5.7, `owner.name` in its section 5.8, the device kind of `from` in its sections 5.2 and 5.5, and the codes in its section 5.11.
 
-## The protocol second round
+## The protocol spec
 
-The wire is frozen, and a change to `chat/protocol` goes through the protocol spec (decision 0014, item 5). The five items above are the requests of the hub copy for the protocol second round: the next revision of the protocol spec. This issue does not start until that revision has merged and lists the five items. Then the issue builds them as the revision states them.
-
-If the revision changes a name or a shape, the revision wins. Update this file and the hub copy spec in the same pull request.
+The wire is frozen, and a change to `chat/protocol` goes through the protocol spec (decision 0014, item 5). Each item is an optional field or a new frame, so it fits protocol rule 7. So this issue changes `chat/protocol` and `docs/specs/thread-protocol/spec.md` together, in one pull request, as sign-in issue 03 and notes issue 01 do.
 
 ## Why
 
@@ -39,10 +38,10 @@ Two sides of different ages meet on the line, so each side needs to say which ve
 
 ## Files
 
-Changed: `chat/protocol/line.ts`, `chat/protocol/session.ts`, `chat/protocol/schema.ts`, `chat/protocol/commands.ts`, `chat/protocol/version.ts`, `chat/protocol/index.ts`. The protocol spec is changed by its own second round, not by this issue.
+Changed: `chat/protocol/line.ts`, `chat/protocol/session.ts`, `chat/protocol/schema.ts`, `chat/protocol/commands.ts`, `chat/protocol/version.ts`, `chat/protocol/index.ts`, `docs/specs/thread-protocol/spec.md`.
 
-The sign-in issue 03 adds codes to `chat/protocol/commands.ts` too. Merge the base before review.
+The sign-in issue 03 and the notes issue 01 change `chat/protocol` and the protocol spec too. Merge the base before review.
 
 ## Dependencies
 
-The protocol second round. It lands before wave 2 (spec section 8). No other issue of this spec.
+None. It lands before wave 2 (spec section 8).

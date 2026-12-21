@@ -8,7 +8,7 @@ Wave 2. Spec: [the hub copy and the mailbox](../spec.md), sections 5.2 (the clos
 
 1. `runner/hub/line.ts`: the runner reads `hub.json` (sign-in issue 09) and opens `GET /v1/runner/line` with the `WebSocket` of Bun and `Authorization: Bearer <agr_…>`.
 2. After each connect, it sends `hello` with `versions`, then `index`. The copy rules do the rest (protocol section 5.7). It sends a batch only after a `want` or an `ack`.
-3. The runner calls the check of the hub id in `welcome` (sign-in issue 11).
+3. The runner calls the check of the hub id in `welcome` (sign-in issue 13).
 4. Liveness, in `runner/hub/liveness.ts`, with the numbers in one file:
    - A `ping` frame each 20s.
    - When no frame came for 45s, it closes the socket with `terminate()` and connects again.
@@ -58,4 +58,4 @@ New: `runner/hub/line.ts`, `runner/hub/liveness.ts`. Changed: `runner/main.ts` (
 
 ## Dependencies
 
-Issues 01, 02 and 03. Sign-in issues 09 (`hub.json`) and 11 (the check of the hub id).
+Issues 01, 02 and 03. Sign-in issues 09 (`hub.json`) and 13 (the check of the hub id).

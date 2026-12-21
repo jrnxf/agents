@@ -13,7 +13,7 @@ The hub serves the paths of protocol section 5.11 from the copy, behind a device
 3. `GET /v1/threads/:thread/events`: the entries after the cursor from `thread_entries`, then each new entry, `state` and delta as it comes. `tail=<n>` and `GET …/history` read the index of the turn starts.
 4. `PUT /v1/threads/:thread/seen`: the larger value wins.
 5. Each stream joins the map from credential id to connections of the sign-in spec, so a removal closes it.
-6. The first app stream of a thread sends `watch` with `watched: true` down the line. The last one to close sends `false` (issue 03).
+6. When the first app stream of a thread opens, this issue calls the `watch` function of issue 03 with `watched: true`. When the last one closes, it calls it with `false`. Issue 03 builds the function.
 
 ## Why
 
@@ -35,7 +35,7 @@ The phone and the browser read each Mac thread from the hub while the Mac sleeps
 
 ## Files
 
-Changed: `platform/http/routes/threads.ts` (it holds the `/api/threads` routes of today; the `/v1` routes go beside them), `platform/http/page-reads.ts`, `platform/db/copy.ts`. New: `platform/hub/bus.ts` (the in-process bus).
+Changed: `platform/http/routes/threads.ts` (it holds the `/api/threads` routes of today, and the `/v1` routes go beside them), `platform/http/page-reads.ts`, `platform/db/copy.ts`. New: `platform/hub/bus.ts` (the in-process bus).
 
 ## Dependencies
 

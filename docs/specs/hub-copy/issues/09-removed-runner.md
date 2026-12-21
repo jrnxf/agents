@@ -26,7 +26,7 @@ The rules of the spec that this issue builds, word for word:
 Checks:
 
 - A removal of a runner refuses its waiting commands and keeps its copy readable. ("Done when" item 7.)
-- A removed runner can open no line (sign-in issue 11).
+- A removed runner can open no line (sign-in issue 12).
 - `DELETE /v1/runners/:id/copy` deletes only the copy of a removed runner. On a runner that is not removed it answers 409.
 - `bun preflight` passes.
 
@@ -37,8 +37,8 @@ Checks:
 
 ## Files
 
-Changed: `platform/db/copy.ts`, `platform/db/mailbox.ts`, `platform/http/routes/access.ts` (the removal of sign-in issue 07 calls the copy store), the copy routes, `web/src/routes/machines.tsx`.
+Changed: `platform/db/copy.ts`, `platform/db/mailbox.ts`, `platform/http/routes/access.ts` (the removal of sign-in issue 07 calls the copy store), the copy routes, `web/src/routes/machines.tsx` ("Delete its threads from the hub"), `chat/client/delivery.ts` and `web/src/components/thread/thread-composer.tsx` ("The Mac was removed from the hub" in place of the delivery line), `web/src/components/thin-sidebar.tsx` and `web/src/components/phone-home.tsx` (the mark "Removed" on each row of the list).
 
 ## Dependencies
 
-Issues 05 and 07. Sign-in issue 07 (the removal) and 11 (a removed runner opens no line).
+Issues 05 and 07. Sign-in issues 07 (the removal) and 12 (a removed runner opens no line).
