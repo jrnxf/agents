@@ -10,6 +10,7 @@ import {
   titleOf,
   type ListThread,
 } from "@jrnxf/agents/chat/client"
+import { RENAME_MAX } from "@jrnxf/agents/chat/protocol"
 import { useNavigate } from "@tanstack/react-router"
 import {
   AlarmClockIcon,
@@ -58,9 +59,6 @@ import { Input } from "@/components/ui/input"
 import { toast } from "@/components/ui/toast"
 import { keyLabel, keyRow } from "@/lib/keys"
 import { shell } from "@/lib/shell"
-
-/** The longest title: the host API takes 1 to 60 characters. */
-const MAX_TITLE = 60
 
 /** 09:00 of the next day, in the time of this device (spec 5.17). */
 export function tomorrowAt9(now: number): number {
@@ -338,7 +336,7 @@ function RenameDialog({
   // The title can be a first line of up to 120 characters (the title rule of
   // chat/protocol), longer than the host API takes: the field starts with
   // the part that fits, so Rename never opens off.
-  const start = title.slice(0, MAX_TITLE).trim()
+  const start = title.slice(0, RENAME_MAX).trim()
   const [text, setText] = React.useState(start)
   const [wasOpen, setWasOpen] = React.useState(open)
   if (wasOpen !== open) {
@@ -346,7 +344,7 @@ function RenameDialog({
     if (open) setText(start)
   }
   const next = text.trim()
-  const valid = next !== "" && next.length <= MAX_TITLE
+  const valid = next !== "" && next.length <= RENAME_MAX
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-slot="rename-dialog">
@@ -368,7 +366,7 @@ function RenameDialog({
           <Input
             aria-label="Name"
             value={text}
-            maxLength={MAX_TITLE}
+            maxLength={RENAME_MAX}
             onChange={(event) => setText(event.target.value)}
             onFocus={(event) => event.target.select()}
           />

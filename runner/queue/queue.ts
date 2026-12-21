@@ -2,13 +2,17 @@
 import {
   decide,
   type Draft,
+  isThreadFrom,
+  isWatchFrom,
   type KeptCommand,
+  type MessageFrom,
   type Receipt,
   REFUSAL,
   type Refusal,
   sendHow,
 } from "@jrnxf/agents/chat/protocol"
 
+import { oneLine } from "../tools/limits"
 import { QUEUE_REFUSAL } from "./types"
 
 import type {
@@ -24,8 +28,11 @@ import type {
   ThreadQueue,
 } from "./types"
 
-/** A message that waits for its turn, with the command that sent it. */
-type Waiting = { command: string; draft: Draft }
+/**
+ * A message that waits for its turn, with the command that sent it, and who
+ * sent it when that is not the owner (tools for threads spec 5.8).
+ */
+type Waiting = { command: string; draft: Draft; from?: MessageFrom }
 
 /**
  * What one call to the queue did so far. `command` is the id of the command
@@ -58,6 +65,31 @@ async function request(doing: Doing, call: () => Promise<void>) {
   }
 }
 
+/**
+ * The line that the driver gets before the text of a message that is not
+ * the owner's words (tools for threads spec 5.8), so the agent can tell it
+ * from the owner. Only the driver gets it: the log keeps the text as sent,
+ * and the `from` of the log marks it for a screen. A title is text of an
+ * agent, so it is one line with no quotes or brackets.
+ */
+export function fromHeading(
+  from: MessageFrom,
+  titleOf: (thread: string) => string | undefined = () => undefined,
+): string {
+  if (isThreadFrom(from)) {
+    // The title drops quotes and brackets, so it cannot fake the end of
+    // the heading.
+    const title =
+      oneLine((titleOf(from.thread) ?? "").replace(/["[\]\\]/g, "")) ||
+      "Untitled"
+    return `[From thread "${title}" (${from.thread}), not the owner]`
+  }
+  if (isWatchFrom(from)) {
+    return `[From the watch of pull request ${from.repository}#${from.number}, not the owner]`
+  }
+  return "[Not from the owner]"
+}
+
 function receiptOf(
   command: QueueCommand,
   doing: Doing,
@@ -77,6 +109,8 @@ export function makeQueue(options: {
   append: Append
   /** The state from the store. A new thread leaves it out. */
   from?: QueueStart
+  /** The title of a thread, for the heading of a message that it sent. */
+  titleOf?: (thread: string) => string | undefined
 }): ThreadQueue {
   const { append } = options
   const from = options.from ?? {}
@@ -91,6 +125,7 @@ export function makeQueue(options: {
       text: queued.text,
       ...(queued.attachments ? { attachments: queued.attachments } : {}),
     },
+    ...(queued.from === undefined ? {} : { from: queued.from }),
   }))
   let last: Promise<unknown> = Promise.resolve()
 
@@ -105,11 +140,12 @@ export function makeQueue(options: {
   function state(): QueueState {
     return {
       turn,
-      queued: waiting.map(({ command, draft }) => ({
+      queued: waiting.map(({ command, draft, from }) => ({
         id: command,
         text: draft.text,
         draftId: draft.id,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
+        ...(from === undefined ? {} : { from }),
       })),
     }
   }
@@ -127,16 +163,27 @@ export function makeQueue(options: {
 
   async function start(doing: Doing, next: Waiting, queued: boolean) {
     const id = crypto.randomUUID()
-    await request(doing, () => options.driver.start(id, next.draft))
+    // A message of an agent or of the runner reaches the driver with its
+    // heading. A resume goes on in the same session, which holds it, and
+    // such a message never steers (see `message.send` below).
+    const sent =
+      next.from === undefined
+        ? next.draft
+        : {
+            ...next.draft,
+            text: `${fromHeading(next.from, options.titleOf)}\n\n${next.draft.text}`,
+          }
+    await request(doing, () => options.driver.start(id, sent))
     turn = id
     waiting = waiting.filter((w) => w !== next)
-    const { draft, command } = next
+    const { draft, command, from } = next
     const event: QueueEvent = {
       type: "user.message",
       text: draft.text,
       draftId: draft.id,
       ...(queued ? { queuedId: command } : {}),
       ...(draft.attachments ? { attachments: draft.attachments } : {}),
+      ...(from === undefined ? {} : { from }),
       command,
     }
     write(doing, id, event, command === doing.command)
@@ -166,8 +213,18 @@ export function makeQueue(options: {
   ): Promise<Refusal | undefined> {
     switch (command.type) {
       case "message.send": {
-        const message: Waiting = { command: command.id, draft: command.draft }
-        const how = sendHow(command.how, turn !== null)
+        const message: Waiting = {
+          command: command.id,
+          draft: command.draft,
+          ...(command.from === undefined ? {} : { from: command.from }),
+        }
+        // A steer has no `from` in the log, so a message of an agent or of
+        // the runner never steers: it waits as `auto` does, and reads as
+        // a notice when its turn starts.
+        const how =
+          command.from !== undefined && command.how === "steer"
+            ? "auto"
+            : sendHow(command.how, turn !== null)
         if (turn === null) {
           if (waiting.length === 0) {
             await start(doing, message, false)

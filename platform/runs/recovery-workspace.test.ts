@@ -48,6 +48,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { resetDb } from "@/platform/testing/reset-db"
 import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
 
 import type { JsonObject, StoredEvent } from "@jrnxf/agents/chat/protocol"
@@ -63,12 +64,13 @@ import type {
 } from "../runtime/runner"
 
 let postgres: TestPostgres
-// Each test gets its own database, so recover() finds only its run.
+// Each test starts with empty tables, so recover() finds only its run.
 let db: Db
 const opened: Db[] = []
 
 beforeAll(async () => {
   postgres = await startPostgres()
+  await migrate(postgres.url)
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -77,10 +79,9 @@ afterAll(async () => {
 })
 
 async function freshDb(): Promise<void> {
-  const url = await postgres.createDatabase()
-  await migrate(url)
-  db = createDb(url)
+  db = createDb(postgres.url)
   opened.push(db)
+  await resetDb(db)
 }
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void }

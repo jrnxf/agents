@@ -253,3 +253,40 @@ function readThread(
   }
   return ok(value)
 }
+
+/**
+ * The final answer of one turn: the text of its `result`, else its last text
+ * step, as `thread.read` gives it. Null when the turn gave none.
+ */
+export function turnAnswer(
+  entries: readonly Entry[],
+  turn: string,
+): string | null {
+  let last: string | null = null
+  for (const entry of entries) {
+    if (entry.turn !== turn) continue
+    const event = entry.event as Record<string, unknown>
+    if (event.type === "result" && typeof event.text === "string") {
+      return event.text
+    }
+    if (
+      event.type === "step.end" &&
+      event.kind === "text" &&
+      typeof event.text === "string"
+    ) {
+      last = event.text
+    }
+  }
+  return last
+}
+
+/** The newest turn of a log that has a `result`, or null. */
+export function lastEndedTurn(entries: readonly Entry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]
+    if (entry?.event.type === "result" && entry.turn !== undefined) {
+      return entry.turn
+    }
+  }
+  return null
+}
