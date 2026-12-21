@@ -517,6 +517,7 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | The focus on the composer after a cut turn that waits, and retry | The `result` of the cut turn, `turn.retry`. The message of the owner is a plain `message.send` | On the wire |
 | The delivery line on the sender | `mailbox` of the state, `user.message` (`draftId`, `command`), the mailbox `DELETE` path | On the wire. The hub copy builds it |
 | "From your phone" on the other device | — | Gap: `user.message` names no device |
+| A held command that is no message: `turn.cancel`, `queue.remove`, `option.set`, `approval.answer` | `mailbox` of the state, the `waiting` answer of the hub | Gap in the app: the hub keeps the command and answers `waiting`, but no screen shows it. The control acts as if the command went, and the effect comes when the Mac wakes. Until a later issue gives these commands a line, only a `message.send` and a `turn.retry` show that they wait |
 | Pull requests, their checks, who fixes a check, the try count | — | Gap: the pull request tools of the tools for threads spec. The `check` event covers the host sandbox only |
 | Merge, merge when green, ask to fix, retry | `message.send` for "Ask to fix", `turn.retry` for "Retry". Merge acts on GitHub | Gap for the two merges: the tools for threads spec |
 | Changes: files and counts | — | Gap: no event gives the changes of the worktree |

@@ -7,6 +7,7 @@ import * as React from "react"
 
 import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
+import { ThreadActionsProvider } from "@/components/thread/thread-actions"
 import { ThreadCards } from "@/components/thread/thread-cards"
 import { ThreadComposer } from "@/components/thread/thread-composer"
 import { ThreadPanel } from "@/components/thread/thread-panel"
@@ -54,7 +55,14 @@ export function ProtocolThreadPage({
     [client, threadId, summaries],
   )
   return (
-    <ThreadView source={source} info={info} threadId={threadId} slots={slots} />
+    <ThreadActionsProvider client={client} threadId={threadId}>
+      <ThreadView
+        source={source}
+        info={info}
+        threadId={threadId}
+        slots={slots}
+      />
+    </ThreadActionsProvider>
   )
 }
 

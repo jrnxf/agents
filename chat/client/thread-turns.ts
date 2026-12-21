@@ -13,6 +13,7 @@ import {
   type ThreadStartEvent,
   type UserMessageEvent,
 } from "../protocol"
+import { cutLineOf, type CutLine } from "./cut-turn"
 import { isApprovalEvent, isApprovalUpdateEvent, openCardOf } from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
 import { limitWindowName, resetClockTime } from "./owner-label"
@@ -93,6 +94,11 @@ export type ThreadTurn = {
    * (spec 5.4). An open card has none: it shows as a card.
    */
   answers: ThreadLine[]
+  /**
+   * The line of a turn that a restart of the runner cut (spec 5.9), in
+   * place of the answer. Null for any other turn.
+   */
+  cut: CutLine | null
 }
 
 export type ThreadTurnsInput = {
@@ -383,7 +389,9 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
   // The folder of the place, so a step shows a path from the repository.
   const placeFolder = threadStartOf(log.entries)?.place.folder ?? null
   const updates = approvalStates(log.entries)
-  return [...byTurn(log.entries)].map(([id, entries]): ThreadTurn => {
+  const queued = log.state?.queued.length ?? 0
+  const grouped = [...byTurn(log.entries)]
+  return grouped.map(([id, entries], index): ThreadTurn => {
     const view = log.turns.get(id)
     const running = working && !isEnded(entries)
     const waits = [...(view?.waits ?? []), ...approvalWaits(entries)]
@@ -409,10 +417,21 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       running,
     )
     const folder = placeFolder ?? workFolder(main)
+    const cut = cutLineOf(
+      entries.map((e) => e.event),
+      { last: index === grouped.length - 1, queued },
+    )
     // The answer is the last text of the turn, when no call came after it.
+    // A cut turn has its line in place of the answer: its last text stays a
+    // step of the fold.
     const last = main.findLast((s) => s.kind !== "thinking")
     const answerStep =
-      !running && last?.kind === "text" && last.text.trim() !== "" ? last : null
+      !running &&
+      cut === null &&
+      last?.kind === "text" &&
+      last.text.trim() !== ""
+        ? last
+        : null
     const shown = main.filter(
       (s) =>
         s !== answerStep &&
@@ -447,6 +466,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       answer: answerStep === null ? null : splitAnswer(answerStep.text),
       lines,
       answers: answerLines(entries, updates),
+      cut,
     }
   })
 }
