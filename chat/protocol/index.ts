@@ -22,3 +22,4 @@ export * from "./tool-names"
 export * from "./version"
 // The tools for threads build.
 export * from "./settings"
+export * from "./link-scheme"
