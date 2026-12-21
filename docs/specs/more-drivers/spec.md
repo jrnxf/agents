@@ -479,7 +479,7 @@ No time is given: no measured base exists for one.
 | 4 | [09](issues/09-acp-driver.md) | The ACP driver | 01, 02, 06 |
 | 5 | [10](issues/10-limits-in-the-app.md) | The Workspace row, Usage and the composer line | 08 |
 | 5 | [11](issues/11-acp-agents.md) | The ACP agents: store, commands, Settings → Providers | 09 |
-| 5 | [12](issues/12-thread-tools-config.md) | The MCP config of the tools for threads, passed to Codex and ACP | 06, 09, and the server of the tools for threads spec |
+| 5 | [12](issues/12-thread-tools-config.md) | The MCP config of the tools for threads, passed to Codex and ACP, and the stdio bridge | 06, 09, and issue 02 of the tools for threads spec |
 
 ## 9. Done when
 
@@ -504,5 +504,5 @@ No time is given: no measured base exists for one.
 - Codex MCP elicitation and permission profile requests, past a decline.
 - The cost in dollars of a subscription turn.
 - How long a source keeps an old protocol version: the phone app spec.
-- The MCP server, its token and its stdio bridge: the tools for threads spec.
+- The MCP server and its token: the tools for threads spec. This spec builds the stdio bridge (issue 12) to the shape of that spec's section 5.4.
 - The thread panel, the sidebar, the question card and the runner code itself: this spec gives their changes, and their own specs build them.
