@@ -4,7 +4,11 @@
 // runner/thread). Each entry, state and summary passes the schema of
 // `chat/protocol` before it goes in, so a fixture or a module that writes a
 // wrong frame fails at once, not in the page.
-import { CLAUDE_PROVIDER, ownerFactsOf } from "@jrnxf/agents/chat/client"
+import {
+  CLAUDE_PROVIDER,
+  modeName,
+  ownerFactsOf,
+} from "@jrnxf/agents/chat/client"
 import {
   checkEvent,
   deltaEventSchema,
@@ -64,24 +68,28 @@ export function runnerState(
         id: "permissionMode",
         label: "Mode",
         value: options.permissionMode,
-        // The modes of the Claude driver, as the runner lists them: the raw
-        // mode string as the label.
+        // The modes of the Claude driver, with the labels the runner gives.
         choices: CLAUDE_PROVIDER.modes.map((mode) => ({
           value: mode,
-          label: mode,
+          label: modeName(mode),
         })),
       },
       {
-        // The fixed provider list, as thread screens spec 5.13 asks: the
-        // runner lists only the current model here (a gap of spec 5.14).
+        // The models of the Claude driver, as the runner lists them: the
+        // default ("") first, and a value it does not list before them.
         id: "model",
         label: "Model",
         value: options.model,
         choices: [
-          ...(CLAUDE_PROVIDER.models.some((m) => m.id === options.model)
+          ...(options.model === "" ||
+          CLAUDE_PROVIDER.models.some((m) => m.id === options.model)
             ? []
             : [{ value: options.model, label: options.model }]),
-          ...CLAUDE_PROVIDER.models.map((m) => ({ value: m.id, label: m.id })),
+          { value: "", label: "Default" },
+          ...CLAUDE_PROVIDER.models.map((m) => ({
+            value: m.id,
+            label: m.label,
+          })),
         ],
       },
     ],

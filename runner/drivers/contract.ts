@@ -292,7 +292,9 @@ export function driverContract(name: string, make: DriverMaker) {
 
     test("the modes of the driver hold its default mode", () => {
       const { driver } = make("answer", recordingSink().sink)
-      expect(driver.modes.modes).toContain(driver.modes.default)
+      expect(driver.modes.modes.map((mode) => mode.value)).toContain(
+        driver.modes.default,
+      )
     })
   })
 }
