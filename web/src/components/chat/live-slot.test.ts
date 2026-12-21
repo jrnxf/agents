@@ -2,6 +2,7 @@ import {
   buildOutline,
   buildTurns,
   type OutlineSection,
+  type StepApproval,
   type StreamStep,
 } from "@jrnxf/agents/chat/client"
 import { describe, expect, test } from "bun:test"
@@ -299,4 +300,44 @@ describe("the live slot", () => {
     expect(shown.at(-1)).toBeGreaterThanOrEqual(a.end + MIN_DISPLAY_MS - 16)
     expect(shown.length).toBe(((shown.at(-1) ?? 0) - (shown[0] ?? 0)) / 16 + 1)
   })
+
+  test("a call that waited for the owner shows its row in the frame of the answer", () => {
+    // The owner approved 150ms after the call opened, before its reveal, and
+    // the call runs 50ms more. The card goes in the frame of the answer, so
+    // the row takes its place then. Before, it waited for the result, and
+    // the call showed nowhere for 17-50ms (the fast approve of
+    // e2e/waiting-state.spec.ts on a loaded machine).
+    const call = { step: 1, open: 0, end: 200 }
+    const answer = 150
+    const calls =
+      sectionAt([call], answer)?.entries.flatMap((e) =>
+        e.kind === "call"
+          ? [{ ...e.call, step: { ...e.call.step, approval: approved } }]
+          : [],
+      ) ?? []
+    const { state } = pickSlot({
+      calls,
+      thinking: null,
+      prev: emptySlot,
+      now: answer,
+    })
+    expect(showsCall(state.pick, 1)).toBe(true)
+  })
 })
+
+const approved: StepApproval = {
+  id: "approval-1",
+  toolName: "demo.save_note",
+  toolUseId: "tool-1",
+  input: {},
+  state: "approved",
+  question: "Save the note?",
+  effect: "",
+  fields: [],
+  body: null,
+  reason: null,
+  note: null,
+  calls: 1,
+  pullRequest: null,
+  changes: null,
+}
