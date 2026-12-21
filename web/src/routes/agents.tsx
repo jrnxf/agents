@@ -2,7 +2,6 @@
 // in the groups Running, Idle and Not set up yet, the cost of the week, and
 // "Start a run". It reads the host API of today, so the shell shows "Pair a
 // hub to see this." in its place (spec 5.4).
-import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { BotIcon, PlayIcon, PlusIcon } from "lucide-react"
 import * as React from "react"
@@ -13,7 +12,7 @@ import {
   useSuspenseAgentsFolder,
   useSuspenseRecentRuns,
   useSuspenseSchedule,
-  usageQuery,
+  useUsage,
 } from "@/api/queries"
 import { formatCost } from "@/api/view"
 import { agentGroups, type AgentLine } from "@/api/workspace-view"
@@ -34,11 +33,14 @@ const agentsGuideUrl =
 export const agentRowGrid =
   "grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 sm:grid-cols-[1rem_minmax(0,1fr)_minmax(0,11rem)_minmax(0,10rem)]"
 
-/** "This week $11.62": the plan runs of the agents in the plan week. */
+/**
+ * "This week $11.62": the plan runs of the agents in the plan week. A
+ * skeleton while the read is pending, and nothing when it failed.
+ */
 function WeekCost() {
-  const { data } = useQuery(usageQuery)
+  const { data, isPending } = useUsage(true)
   if (data === undefined) {
-    return <Skeleton className="h-3.5 w-24" />
+    return isPending ? <Skeleton className="h-3.5 w-24" /> : null
   }
   return (
     <span
@@ -57,7 +59,7 @@ function WeekCost() {
 function StartButton() {
   const { openFor } = useStartDialog()
   return (
-    <Button variant="outline" size="sm" onClick={() => openFor()}>
+    <Button size="sm" onClick={() => openFor()}>
       <PlusIcon aria-hidden />
       Start a run
     </Button>

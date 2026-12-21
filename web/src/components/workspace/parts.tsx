@@ -1,21 +1,13 @@
 // The parts that the Workspace screens and the section sidebar share
 // (desktop shell spec 5.12 and 5.13): the gate of the host API, the quota
 // and the column of a screen.
-import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
-import { usageQuery } from "@/api/queries"
+import { useUsage } from "@/api/queries"
 import { quotaOf, type Quota } from "@/api/workspace-view"
 import { PageHeader } from "@/components/page"
-import { shell } from "@/lib/shell"
+import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
-
-/**
- * The app may read the host API. The shell sends nothing to the hub until
- * the sign-in spec lands (spec 5.4), so it reads none. The browser build
- * reads it as today.
- */
-export const readsHost: boolean = shell === undefined
 
 /**
  * A route loader that reads the host API. In the shell it reads nothing, and
@@ -70,11 +62,7 @@ export function hostScreen<Props extends object>(
  * /api/usage`, read each 30s. Null with no hub or no current sample.
  */
 export function useQuota(): Quota | null {
-  const { data } = useQuery({
-    ...usageQuery,
-    refetchInterval: 30_000,
-    enabled: readsHost,
-  })
+  const { data } = useUsage(readsHost)
   return readsHost ? quotaOf(data) : null
 }
 
@@ -89,7 +77,7 @@ export function QuotaMeta({ bar = true }: { bar?: boolean }) {
     <span
       data-slot="workspace-quota"
       title={quota.title}
-      className="flex items-center gap-1.5 meta-size text-muted-foreground num"
+      className="flex shrink-0 items-center gap-1.5 meta-size whitespace-nowrap text-muted-foreground num"
     >
       {bar && (
         <span
@@ -99,7 +87,7 @@ export function QuotaMeta({ bar = true }: { bar?: boolean }) {
           <span
             className={cn(
               "absolute inset-y-0 left-0 w-(--quota) rounded-full",
-              quota.percent >= 90 ? "bg-attn" : "bg-muted-foreground",
+              quota.atCeiling ? "bg-attn" : "bg-muted-foreground",
             )}
             style={
               {

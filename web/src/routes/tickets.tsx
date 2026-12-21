@@ -1,6 +1,5 @@
 // The Tickets screen (app shape spec 5.2 item 6): the ticket graph of each
-// list that waits, runs or ended lately, on a page of its own. The Overview
-// keeps only a line for each ticket question.
+// list that waits, runs or ended lately, on a page of its own.
 import { Suspense } from "react"
 
 import { useSuspenseTickets } from "@/api/queries"

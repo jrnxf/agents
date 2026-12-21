@@ -1,14 +1,22 @@
 // The Repositories screen of the Workspace (desktop shell spec 5.13): one
 // row for each repository or folder of the threads, and each repository of
 // the host. A row gives where new threads run, the state of the run profile
-// of the host, and the open threads. "Open" shows the group of the row in
-// the full list. The screen reads nothing new: the thread list, the marks
-// and the sidebar read of the host, which every page reads already.
+// of the host, the default mode, and the open threads. "Open" shows the
+// group of the row in the full list. The screen reads nothing new: the
+// thread list, the marks and the sidebar read of the host, which every page
+// reads already.
+import {
+  CLAUDE_PROVIDER,
+  modeName,
+  placeDefault,
+  repositoryMode,
+  type AppSettings,
+} from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import * as React from "react"
 
-import { appSettings } from "@/api/new-thread-ports"
+import { HOST_SPEAKS, appSettings } from "@/api/new-thread-ports"
 import { repositoryMarksQuery, sidebarQuery } from "@/api/queries"
 import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
 import { useThreadListSnapshot } from "@/app/thread-list"
@@ -16,17 +24,19 @@ import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import {
-  OpenGroupContext,
-  WorkspaceColumn,
-  readsHost,
-} from "@/components/workspace/parts"
+import { OpenGroupContext, WorkspaceColumn } from "@/components/workspace/parts"
+import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 
-/** The columns: the mark, the name, where threads run, the image, the open threads. */
-const columns = readsHost
-  ? "grid grid-cols-[1rem_minmax(0,1fr)_7rem_4rem] items-center gap-x-3 sm:grid-cols-[1rem_minmax(0,1fr)_9rem_9rem_4rem]"
-  : "grid grid-cols-[1rem_minmax(0,1fr)_7rem_4rem] items-center gap-x-3 sm:grid-cols-[1rem_minmax(0,1fr)_9rem_4rem]"
+/**
+ * The columns: the mark, the name, where threads run, the default mode, the
+ * image, the open threads. A narrow window hides the mode and the image.
+ */
+const columns =
+  "grid grid-cols-[1rem_minmax(0,1fr)_7rem_4rem] items-center gap-x-3 sm:grid-cols-[1rem_minmax(0,1fr)_7.5rem_7.5rem_9rem_4rem]"
+
+/** A cell that a narrow window hides. */
+const wideCell = "hidden truncate text-xs text-muted-foreground sm:block"
 
 const head = "truncate text-xs font-medium text-muted-foreground"
 
@@ -47,6 +57,22 @@ function useProfileWaits(): ReadonlySet<string> {
   return React.useMemo(() => new Set(data), [data])
 }
 
+/**
+ * The default mode of the new threads of a row: its own setting, else the
+ * default of the provider. A folder with no repository has no setting.
+ */
+function modeOf(settings: AppSettings, row: RepositoryRow): string {
+  return modeName(
+    repositoryMode(settings, row.repository ?? undefined, CLAUDE_PROVIDER) ??
+      CLAUDE_PROVIDER.defaultMode,
+  )
+}
+
+/**
+ * The image of a repository. The host gives no image state (Ready,
+ * Building) yet, a gap of spec 5.24, so the cell shows the state of the run
+ * profile that builds it. The shell reads no host (spec 5.4).
+ */
 function ImageCell({
   row,
   waits,
@@ -54,12 +80,19 @@ function ImageCell({
   row: RepositoryRow
   waits: ReadonlySet<string>
 }) {
-  if (row.repository === null) {
+  if (!readsHost) {
     return (
-      <span className="hidden truncate text-xs text-muted-foreground sm:block">
-        —
+      <span
+        data-slot="pair-hub"
+        title="Pair a hub to see this."
+        className={wideCell}
+      >
+        Pair a hub to see this.
       </span>
     )
+  }
+  if (row.repository === null) {
+    return <span className={wideCell}>—</span>
   }
   const [owner = "", name = ""] = row.repository.split("/")
   const waiting = waits.has(row.repository)
@@ -82,10 +115,12 @@ function ImageCell({
 function Row({
   row,
   runsOn,
+  mode,
   waits,
 }: {
   row: RepositoryRow
   runsOn: keyof typeof runsOnLabel
+  mode: string
   waits: ReadonlySet<string>
 }) {
   const open = React.useContext(OpenGroupContext)
@@ -105,7 +140,10 @@ function Row({
       <span className="truncate text-xs text-muted-foreground">
         {runsOnLabel[runsOn]}
       </span>
-      {readsHost && <ImageCell row={row} waits={waits} />}
+      <span data-slot="repository-mode" className={wideCell}>
+        {mode}
+      </span>
+      <ImageCell row={row} waits={waits} />
       <span className="relative flex h-full items-center justify-end">
         <span
           data-slot="repository-open"
@@ -142,7 +180,8 @@ function Head() {
       <span />
       <span className={head}>Repository</span>
       <span className={head}>New threads run on</span>
-      {readsHost && <span className={cn(head, "hidden sm:block")}>Image</span>}
+      <span className={cn(head, "hidden sm:block")}>Default mode</span>
+      <span className={cn(head, "hidden sm:block")}>Image</span>
       <span className={cn(head, "text-right")}>Open</span>
     </div>
   )
@@ -185,10 +224,12 @@ export function RepositoriesScreen() {
                 <Row
                   key={row.key}
                   row={row}
-                  runsOn={
-                    settings.repositories[row.key]?.runsOn ??
-                    settings.newThreadRunsOn
-                  }
+                  runsOn={placeDefault(
+                    settings,
+                    row.repository ?? undefined,
+                    HOST_SPEAKS,
+                  )}
+                  mode={modeOf(settings, row)}
                   waits={waits}
                 />
               ))}
@@ -216,7 +257,8 @@ export function RepositoriesSkeleton() {
             <Skeleton className="size-4" />
             <Skeleton className="h-3.5 w-36" />
             <Skeleton className="h-3 w-16" />
-            {readsHost && <Skeleton className="hidden h-3 w-20 sm:block" />}
+            <Skeleton className="hidden h-3 w-14 sm:block" />
+            <Skeleton className="hidden h-3 w-20 sm:block" />
             <Skeleton className="h-3.5 w-4 justify-self-end" />
           </div>
         ))}

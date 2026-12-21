@@ -7,7 +7,7 @@ import {
   type ThreadGroup,
 } from "@jrnxf/agents/chat/client"
 
-import { resetLabel, sevenDayWindow } from "@/api/usage-view"
+import { planWindow, resetLabel } from "@/api/usage-view"
 
 import type { ApiAgentEntry, UsageResponse } from "@platform/http/api-types"
 
@@ -16,6 +16,11 @@ import type { AgentTile, HomeAgentRow } from "@/api/home-view"
 export type Quota = {
   /** A whole percent of the 7-day window of the plan. It can pass 100. */
   percent: number
+  /**
+   * The week is at the safety stop of the plan (`plan.ceiling`): no agent
+   * run starts, so the bar turns red.
+   */
+  atCeiling: boolean
   /** "41% of week". */
   label: string
   /** "Weekly quota: 41% used. It resets Thu 09:00." */
@@ -29,13 +34,14 @@ export type Quota = {
  */
 export function quotaOf(usage: UsageResponse | undefined): Quota | null {
   if (usage === undefined) return null
-  const window = sevenDayWindow(usage)
+  const window = planWindow(usage, "seven_day")
   if (window === null || window.utilization === null) return null
   const percent = Math.round(window.utilization * 100)
   const resets =
     window.resetsAt === null ? "" : ` It resets ${resetLabel(window.resetsAt)}.`
   return {
     percent,
+    atCeiling: window.utilization >= usage.plan.ceiling,
     label: `${percent}% of week`,
     title: `Weekly quota: ${percent}% used.${resets}`,
   }
@@ -47,7 +53,7 @@ export type AgentLine = {
   id: string
   description: string
   setup: boolean
-  /** "Daily 07:30", "Webhook", "Manual start". Empty for a placeholder. */
+  /** "Daily 07:30", "Webhook", "By hand". Empty for a placeholder. */
   trigger: string
   /** The words at the right: the live run, the next slot, or the state. */
   status: string
@@ -69,7 +75,7 @@ const groupLabels: Record<AgentGroupKey, string> = {
 }
 
 /** The tile states that say no more than the trigger column. */
-const triggerStates = new Set(["Manual start", "Next delivery"])
+const triggerStates = new Set(["By hand", "Next delivery"])
 
 /**
  * The agents of the Agents screen in the groups Running, Idle and Not set up
@@ -135,11 +141,6 @@ export function agentGroups(
   return (["running", "idle", "setup"] as const)
     .filter((key) => lines[key].length > 0)
     .map((key) => ({ key, label: groupLabels[key], lines: lines[key] }))
-}
-
-/** The number of agents with a run that works now, for the meta of Agents. */
-export function runningCount(groups: readonly AgentGroup[]): number {
-  return groups.find((group) => group.key === "running")?.lines.length ?? 0
 }
 
 export type RepositoryRow = {

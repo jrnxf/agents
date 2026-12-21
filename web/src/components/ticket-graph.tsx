@@ -1,4 +1,4 @@
-// The ticket graph, on the Tickets screen and the Overview: each approved list as a graph of
+// The ticket graph, on the Tickets screen: each approved list as a graph of
 // its open tickets, from left to right by dependency. The nodes share the
 // width of the pane, so the graph never scrolls sideways. A node that needs
 // the owner is a button: it grows into a dialog with the answers, and the

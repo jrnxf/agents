@@ -15,6 +15,12 @@ import { windowStorage } from "./thread-sources"
 /** The settings of the app: where new threads run, the mode of a repository. */
 export const appSettings: SettingsPort = storedSettings(windowStorage)
 
+/**
+ * No host runner speaks the protocol yet (decision 0014, item 4), so "Host"
+ * of "Where a new thread runs" counts as This Mac.
+ */
+export const HOST_SPEAKS = false
+
 /** The folders that the owner trusts. */
 export const appTrust: TrustMarks = trustMarks(windowStorage)
 

@@ -41,7 +41,6 @@ const SMALL_POINTS = 48
 // Three hero cards in a row, or one under the other. Four small cards in a
 // row, or two by two. A row never ends with one card alone: the Relay card
 // is two columns wide.
-export const machinePane = "@container/machine min-h-0 flex-1 px-6 pt-5 pb-8"
 export const heroGrid = "grid grid-cols-1 gap-3 @[40rem]/machine:grid-cols-3"
 export const smallGrid =
   "mt-3 grid grid-cols-2 gap-3 @[40rem]/machine:grid-cols-4"

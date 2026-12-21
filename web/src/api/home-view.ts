@@ -1,7 +1,8 @@
 import { formatDuration } from "@jrnxf/agents/chat/client"
 
-// What the Overview shows, from GET /api/agents, GET /api/schedule, the
-// newest runs of each agent and the live runs of GET /api/events.
+// What the Agents screen and the Schedule screen show of each agent, from GET
+// /api/agents, GET /api/schedule, the newest runs of each agent and the live
+// runs of GET /api/events.
 import { ago } from "./tickets-view"
 import {
   addDays,
@@ -30,7 +31,7 @@ import type {
 
 const FINISHED: ApiRunState[] = ["succeeded", "failed", "cancelled"]
 
-/** The clock line of the Overview header, in the zone of the browser. */
+/** The clock line of the Schedule header, in the zone of the browser. */
 export function nowLabel(d: Date): string {
   const day = localDay(d)
   return `${weekday(day)} ${dayMonth(day)}, ${localTime(d)}`
@@ -214,7 +215,7 @@ export function homeAgentRow(
           kind: "event",
           label: more > 0 ? `${event.label} and ${more} more` : event.label,
         }
-      : { kind: "manual", label: "Manual start" }
+      : { kind: "manual", label: "By hand" }
 
   const live = liveOf(input.live, entry.id)
   const newest = input.runs[0]
@@ -306,7 +307,7 @@ export type AgentTile = {
   barsNote: string
 }
 
-/** One agent as a tile of the Fleet of the Overview. */
+/** One agent as a tile: the state of its row on the Agents screen. */
 export function agentTile(
   entry: ApiAgentEntry,
   input: {
@@ -359,7 +360,7 @@ export function agentTile(
   } else if (entry.triggers.some((t) => t.kind === "webhook")) {
     state = "Next delivery"
   } else {
-    state = "Manual start"
+    state = "By hand"
   }
   return {
     id: entry.id,

@@ -56,6 +56,19 @@ describe("quotaOf", () => {
   test("a current sample gives the percent of the week", () => {
     expect(quotaOf(usage({}))?.label).toBe("41% of week")
   })
+
+  // Bug: the bar turns red at a fixed 90% while the safety stop of the plan
+  // is elsewhere, so it shows no stop at the real one.
+  test("the bar is red from the safety stop of the plan", () => {
+    const at = (utilization: number, ceiling: number) => {
+      const read = usage({ utilization })
+      read.plan.ceiling = ceiling
+      return quotaOf(read)?.atCeiling
+    }
+    expect(at(0.79, 0.8)).toBe(false)
+    expect(at(0.8, 0.8)).toBe(true)
+    expect(at(0.92, 0.95)).toBe(false)
+  })
 })
 
 function group(

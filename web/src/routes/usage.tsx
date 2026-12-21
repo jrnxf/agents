@@ -2,11 +2,13 @@
 // the 5-hour window and the week of the plan, one for the API credits, and
 // the spend of each agent against its budget. It reads the host API
 // (`/api/usage`), so the shell shows "Pair a hub to see this." in its place.
-// Runs per day has no source yet (a gap), so the screen leaves it out.
+// Runs per day has no source yet (a gap, spec 5.24), so the screen leaves it
+// out.
+import { formatDuration } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
 
 import { useSuspenseUsage } from "@/api/queries"
-import { resetLabel, wholePercent } from "@/api/usage-view"
+import { planWindow, resetLabel, wholePercent } from "@/api/usage-view"
 import { AT_BUDGET, formatCost } from "@/api/view"
 import { Meter } from "@/components/chat/meter"
 import { PageHeader, SectionLabel } from "@/components/page"
@@ -35,45 +37,89 @@ export const meterBox = {
 export const spendGrid =
   "grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_4.5rem] items-center gap-x-4 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_4.5rem_8.5rem]"
 
-const hourFormat = new Intl.DateTimeFormat("en-GB", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-})
+const DAY_MS = 24 * 60 * 60 * 1000
 
-/** "Resets 14:10" today, else "Resets Mon 09:00". */
-function resetWords(iso: string, now: Date): string {
-  const at = new Date(iso)
-  return at.toDateString() === now.toDateString()
-    ? `Resets ${hourFormat.format(at)}`
-    : `Resets ${resetLabel(iso)}`
+/** "Resets in 2h 10m" within a day, else "Resets Mon 09:00", as the mock. */
+function resetWords(iso: string, nowMs: number): string {
+  const left = Date.parse(iso) - nowMs
+  if (left < DAY_MS) {
+    // A minute at least: a reset in seconds reads as "1m".
+    return `Resets in ${formatDuration(Math.max(60, Math.round(left / 60_000) * 60))}`
+  }
+  return `Resets ${resetLabel(iso)}`
 }
 
-function windowOf(
-  usage: UsageResponse,
-  name: ApiPlanWindow["name"],
-): ApiPlanWindow | null {
-  const window = usage.plan.windows.find((w) => w.name === name)
-  if (window === undefined || window.expired || window.utilization === null) {
-    return null
-  }
-  return window
+/** A budget in two decimals at most: "$1.25", or "<$0.01" for a tiny one. */
+function budgetCost(usd: number): string {
+  return usd > 0 && usd < 0.01 ? "<$0.01" : `$${usd.toFixed(2)}`
 }
 
 function PlanMeter({
   usage,
   name,
   title,
+  extra,
 }: {
   usage: UsageResponse
   name: ApiPlanWindow["name"]
   title: string
+  /**
+   * Words at the right of the value, as "Agents $3.10 of $20.00". The note
+   * under the bar has no room for them in a third of the page.
+   */
+  extra?: string
 }) {
-  const window = windowOf(usage, name)
+  const window = planWindow(usage, name)
   const percent = window === null ? null : (window.utilization ?? 0) * 100
   return (
     <section data-panel={`plan-${name}`} className={meterBox.card}>
       <h4 className={meterBox.title}>{title}</h4>
+      <div className="flex items-baseline justify-between gap-3">
+        <span
+          className={cn(
+            meterBox.value,
+            percent === null && "text-muted-foreground",
+          )}
+        >
+          {percent === null ? "—" : `${Math.round(percent)}%`}
+        </span>
+        {extra === undefined ? null : (
+          <span
+            data-slot="agent-share"
+            className="truncate text-xs leading-4 text-muted-foreground num"
+          >
+            {extra}
+          </span>
+        )}
+      </div>
+      <Meter value={percent ?? 0} label={title} className={meterBox.meter} />
+      <p className={meterBox.note}>
+        {window === null
+          ? "No sample of the account yet."
+          : window.resetsAt === null
+            ? "No reset time yet."
+            : // oxlint-disable-next-line react/purity -- the note names the time left at this render
+              resetWords(window.resetsAt, Date.now())}
+      </p>
+    </section>
+  )
+}
+
+function ApiMeter({ usage }: { usage: UsageResponse }) {
+  const { api } = usage
+  // No credit set: no share to show, as PlanMeter shows a window with no
+  // sample.
+  const percent =
+    api.monthlyCreditUsd > 0
+      ? (api.spentUsd / api.monthlyCreditUsd) * 100
+      : null
+  const month = new Intl.DateTimeFormat("en-GB", {
+    month: "long",
+    timeZone: "UTC",
+  }).format(new Date(api.periodStart))
+  return (
+    <section data-panel="api-credits" className={meterBox.card}>
+      <h4 className={meterBox.title}>API · {month}</h4>
       <span
         className={cn(
           meterBox.value,
@@ -82,35 +128,15 @@ function PlanMeter({
       >
         {percent === null ? "—" : `${Math.round(percent)}%`}
       </span>
-      <Meter value={percent ?? 0} label={title} className={meterBox.meter} />
+      <Meter
+        value={percent ?? 0}
+        label="API credits"
+        className={meterBox.meter}
+      />
       <p className={meterBox.note}>
-        {window === null
-          ? "No sample of the account yet."
-          : window.resetsAt === null
-            ? "No reset time yet."
-            : // oxlint-disable-next-line react/purity -- the note names the day of this render
-              resetWords(window.resetsAt, new Date())}
-      </p>
-    </section>
-  )
-}
-
-function ApiMeter({ usage }: { usage: UsageResponse }) {
-  const { api } = usage
-  const percent =
-    api.monthlyCreditUsd > 0 ? (api.spentUsd / api.monthlyCreditUsd) * 100 : 0
-  const month = new Intl.DateTimeFormat("en-GB", {
-    month: "long",
-    timeZone: "UTC",
-  }).format(new Date(api.periodStart))
-  return (
-    <section data-panel="api-credits" className={meterBox.card}>
-      <h4 className={meterBox.title}>API · {month}</h4>
-      <span className={meterBox.value}>{Math.round(percent)}%</span>
-      <Meter value={percent} label="API credits" className={meterBox.meter} />
-      <p className={meterBox.note}>
-        {formatCost(api.spentUsd)} of {formatCost(api.monthlyCreditUsd)} in API
-        credits
+        {percent === null
+          ? `${formatCost(api.spentUsd)} spent. No monthly credit is set.`
+          : `${formatCost(api.spentUsd)} of ${formatCost(api.monthlyCreditUsd)} in API credits`}
       </p>
     </section>
   )
@@ -137,7 +163,7 @@ function SpendRow({ budget, top }: { budget: ApiAgentBudget; top: number }) {
       to="/agents/$agentId"
       params={{ agentId: budget.agentId }}
       data-budget={budget.agentId}
-      title={`${formatCost(budget.spentUsd)} of ${formatCost(budget.limitUsd)} each ${budget.period}. ${AT_BUDGET[budget.atBudget]}`}
+      title={`${formatCost(budget.spentUsd)} of ${budgetCost(budget.limitUsd)} each ${budget.period}. ${AT_BUDGET[budget.atBudget]}`}
       className={cn(
         spendGrid,
         "h-8 rounded-md px-2 outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50",
@@ -162,7 +188,7 @@ function SpendRow({ budget, top }: { budget: ApiAgentBudget; top: number }) {
         {formatCost(budget.spentUsd)}
       </span>
       <span className="hidden truncate text-right text-xs text-muted-foreground num sm:block">
-        of {formatCost(budget.limitUsd)} a {budget.period}
+        of {budgetCost(budget.limitUsd)} a {budget.period}
       </span>
     </Link>
   )
@@ -199,6 +225,18 @@ function SpendGroup({
   )
 }
 
+/**
+ * The agent share of the plan week, after the reset: " · Agents $3.10 of
+ * $20.00". The cap is `AGENT_PLAN_USD_PER_WEEK`. With no cap, the spend
+ * alone.
+ */
+function agentShareWords(usage: UsageResponse): string {
+  const { spentUsd, capUsd } = usage.plan.agentShare
+  return capUsd === null
+    ? `Agents ${formatCost(spentUsd)}`
+    : `Agents ${formatCost(spentUsd)} of ${formatCost(capUsd)}`
+}
+
 // "Week of Dec 14", as the owner's mock writes it.
 const weekFormat = new Intl.DateTimeFormat("en-US", {
   day: "numeric",
@@ -224,7 +262,12 @@ export function UsageScreen() {
             name="five_hour"
             title="Plan · 5-hour window"
           />
-          <PlanMeter usage={usage} name="seven_day" title="Plan · this week" />
+          <PlanMeter
+            usage={usage}
+            name="seven_day"
+            title="Plan · this week"
+            extra={agentShareWords(usage)}
+          />
           <ApiMeter usage={usage} />
         </div>
         <SafetyLine usage={usage} />

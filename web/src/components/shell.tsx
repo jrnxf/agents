@@ -175,7 +175,19 @@ function ShellBody() {
   const threadsTo = useLastThreadsPath(pathname)
   // A Workspace screen swaps the thread list for the section sidebar (spec
   // 5.12). The full list is the thread list, so it shows over any screen.
+  // `sheetThreads` shows the thread list in the sheet over a Workspace
+  // screen, until the sheet closes.
   const [sheetThreads, setSheetThreads] = React.useState(false)
+  // Every close of the sheet goes through here, so the next open of the
+  // sheet on a Workspace screen shows the section sidebar again.
+  const closeSheet = React.useCallback(() => {
+    setSheetOpen(false)
+    setSheetThreads(false)
+  }, [])
+  const openSheetThreads = React.useCallback(() => {
+    setSheetThreads(true)
+    setSheetOpen(true)
+  }, [])
   const section = workspaceOf(pathname) !== null && !fullList.mounted
   const sheetSection = workspaceOf(pathname) !== null && !sheetThreads
 
@@ -205,7 +217,7 @@ function ShellBody() {
       if (matchesChord(event, keyRow("palette").chord)) {
         if (startDialog.open) return
         event.preventDefault()
-        setSheetOpen(false)
+        closeSheet()
         setMenuOpen((on) => !on)
         return
       }
@@ -246,18 +258,18 @@ function ShellBody() {
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [navigate, open.agent, sidebar, startDialog.open, fullList])
+  }, [navigate, open.agent, sidebar, startDialog.open, fullList, closeSheet])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {
     const wide = window.matchMedia(WIDE_QUERY)
     const onChange = () => {
-      if (wide.matches) setSheetOpen(false)
+      if (wide.matches) closeSheet()
       else shrinkFullList()
     }
     wide.addEventListener("change", onChange)
     return () => wide.removeEventListener("change", onChange)
-  }, [shrinkFullList])
+  }, [shrinkFullList, closeSheet])
 
   const openMenu = () => setMenuOpen(true)
   const setSidebarHidden = sidebar.set
@@ -267,16 +279,15 @@ function ShellBody() {
   const { grow: growFullList } = fullList
   const openGroup = React.useCallback(
     (key: string) => {
+      // The filter would hide a group with no thread that needs the owner.
+      setNeedsOnly(false)
       if (window.matchMedia(WIDE_QUERY).matches) {
         setSidebarHidden(false)
         growFullList()
-      } else {
-        setSheetThreads(true)
-        setSheetOpen(true)
-      }
+      } else openSheetThreads()
       setFlash({ key })
     },
-    [growFullList, setSidebarHidden],
+    [growFullList, setSidebarHidden, openSheetThreads],
   )
   React.useEffect(() => {
     if (flash === null) return
@@ -292,16 +303,19 @@ function ShellBody() {
     () => ({
       "needs-you": () => {
         setNeedsOnly(true)
-        // The filter shows in the sidebar, or in the sheet on a narrow window.
+        // The filter shows in the thread list: the sidebar, or the sheet on
+        // a narrow window. A Workspace screen shows the section sidebar,
+        // which has no filter, so a wide window goes back to the threads.
         if (window.matchMedia(WIDE_QUERY).matches) {
           setSidebarHidden(false)
-        } else setSheetOpen(true)
+          if (section) void navigate({ to: threadsTo })
+        } else openSheetThreads()
         // The row of the filter takes the focus, so it does not stay behind
         // the sheet.
         return () => visibleNeedsYouRow()
       },
     }),
-    [setSidebarHidden],
+    [setSidebarHidden, openSheetThreads, section, navigate, threadsTo],
   )
   // The runner states (desktop shell spec 5.5). The browser build shows none.
   const runnerSlots = useRunnerSlots()
@@ -373,10 +387,7 @@ function ShellBody() {
             </div>
             <Sheet
               open={sheetOpen}
-              onOpenChange={(next) => {
-                setSheetOpen(next)
-                if (!next) setSheetThreads(false)
-              }}
+              onOpenChange={(next) => (next ? openSheet() : closeSheet())}
             >
               <SheetContent
                 side="left"
@@ -392,23 +403,20 @@ function ShellBody() {
                   <SectionSidebar
                     {...sectionProps}
                     onSearch={() => {
-                      setSheetOpen(false)
+                      closeSheet()
                       openMenu()
                     }}
-                    onNavigate={() => setSheetOpen(false)}
+                    onNavigate={closeSheet}
                     className="h-full"
                   />
                 ) : (
                   <ThinSidebar
                     {...sidebarProps}
                     onSearch={() => {
-                      setSheetOpen(false)
+                      closeSheet()
                       openMenu()
                     }}
-                    onNavigate={() => {
-                      setSheetOpen(false)
-                      setSheetThreads(false)
-                    }}
+                    onNavigate={closeSheet}
                     className="h-full"
                   />
                 )}

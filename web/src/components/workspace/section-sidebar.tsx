@@ -12,7 +12,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { repositoryMarksQuery } from "@/api/queries"
+import { agentsQuery, repositoryMarksQuery } from "@/api/queries"
 import { repositoryRows } from "@/api/workspace-view"
 import { useLive } from "@/app/live-runs"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
@@ -26,9 +26,9 @@ import {
 import { useRunnerView } from "@/components/runner-state"
 import { navRow } from "@/components/thin-sidebar"
 import { Kbd } from "@/components/ui/kbd"
-import { QuotaMeta, readsHost } from "@/components/workspace/parts"
+import { QuotaMeta } from "@/components/workspace/parts"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
-import { shell } from "@/lib/shell"
+import { shell, readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 import { appVersion } from "@/lib/version"
 
@@ -38,12 +38,26 @@ const topButton =
 
 const metaText = "ml-auto meta-size text-muted-foreground num"
 
-/** "2 running": the live runs of the host. Empty with no hub. */
+/**
+ * "2 running": the agents with a run that works now, as the mock. With none,
+ * the count of the agents. Empty with no hub.
+ */
 function AgentsMeta() {
   const live = useLive()
+  const { data: count } = useQuery({
+    ...agentsQuery,
+    enabled: readsHost,
+    select: (data) => data.agents.length,
+  })
   if (!readsHost) return null
-  const running = live.filter((run) => run.state === "running").length
-  if (running === 0) return null
+  const running = new Set(
+    live.filter((run) => run.state === "running").map((run) => run.agentId),
+  ).size
+  if (running === 0) {
+    return count === undefined ? null : (
+      <span className={metaText}>{count}</span>
+    )
+  }
   return (
     <span className={cn(metaText, "flex items-center gap-1.5")}>
       <span aria-hidden className="size-1.5 rounded-full bg-live-dot" />
@@ -236,7 +250,7 @@ export function SectionSidebar({
       </div>
       <nav
         aria-label="Workspace"
-        className="mt-3 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
+        className="mt-3 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pb-3"
       >
         <Link
           to={threadsTo}
@@ -250,7 +264,7 @@ export function SectionSidebar({
             <span className={metaText}>{snapshot.counts.open}</span>
           )}
         </Link>
-        <h2 className="mt-2.5 flex h-7 items-center px-2 text-xs font-medium text-muted-foreground">
+        <h2 className="mt-1.75 flex h-7 items-center px-2 text-xs font-medium text-muted-foreground">
           Workspace
         </h2>
         {rows.map(({ to, label, icon: Icon, meta }) => (

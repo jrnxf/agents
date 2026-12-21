@@ -64,7 +64,6 @@ export const keys = {
   // and details share the prefix, so a change refreshes them all.
   findings: ["findings"] as const,
   findingList: ["findings", "list"] as const,
-  findingCounts: ["findings", "counts"] as const,
   finding: (id: string) => ["findings", "detail", id] as const,
   // The lists, claims and blocker cards of the ticket loop, in one query.
   tickets: ["tickets"] as const,

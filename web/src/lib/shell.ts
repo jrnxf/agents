@@ -9,6 +9,13 @@ export const shell: ShellApi | undefined =
     ? undefined
     : (window as unknown as Record<string, ShellApi | undefined>)[SHELL_GLOBAL]
 
+/**
+ * The app may read the host API. The shell sends nothing to the hub until
+ * the sign-in spec lands (desktop shell spec 5.4), so it reads none. The
+ * browser build reads it as today.
+ */
+export const readsHost: boolean = shell === undefined
+
 // The title bar is hidden in the shell, so index.css makes room for the
 // traffic lights and marks the drag area under this attribute.
 if (shell) document.documentElement.dataset.shell = ""

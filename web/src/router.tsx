@@ -55,9 +55,9 @@ import { PageHeader, ScreenError } from "@/components/page"
 import { Shell } from "@/components/shell"
 // The Workspace (desktop shell issue 09): its screens, and the gate that
 // keeps the shell from reading the host API.
-import { hostLoader, hostScreen, readsHost } from "@/components/workspace/parts"
+import { hostLoader, hostScreen } from "@/components/workspace/parts"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
-import { shell } from "@/lib/shell"
+import { shell, readsHost } from "@/lib/shell"
 import {
   AgentScreen,
   AgentSkeleton,
