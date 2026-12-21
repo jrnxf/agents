@@ -101,9 +101,25 @@ function make(
     options: () => options,
     query: fake.query,
     now: () => 0,
+    // A next turn waits this long for an open query to end by itself.
+    exitGraceMs: 20,
     ...(data === undefined ? {} : { data }),
   })
   return { fake, driver }
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+/** The text recording with another answer. */
+function withAnswer(
+  messages: SDKMessage[],
+  change: Record<string, unknown>,
+): SDKMessage[] {
+  return messages.map((message) =>
+    message.type === "result"
+      ? ({ ...message, ...change } as SDKMessage)
+      : message,
+  )
 }
 
 driverContract("the Claude driver", (scenario, sink) => {
@@ -362,6 +378,97 @@ describe("the Claude driver", () => {
     expect(fake.calls).toHaveLength(2)
     expect(fake.most).toBe(1)
     expect(record.endsOf("turn-1")).toHaveLength(1)
+  })
+
+  // Bug: Claude Code starts a turn of its own when a shell in the
+  // background ends, after the turn of the thread ended at its result. In
+  // acceptEdits or bypassPermissions that turn can run tools with no
+  // approval, and the driver dropped it unseen.
+  test("the own turn of Claude Code after the result stops before its model call", async () => {
+    const text = load("text")
+    const record = recordingSink()
+    const notice = {
+      type: "system",
+      subtype: "task_notification",
+      task_id: "shell-1",
+      status: "completed",
+      output_file: "",
+      summary: "The shell ended.",
+      session_id: fixtureSession,
+      uuid: "00000000-0000-4000-8000-0000000000aa",
+    } as SDKMessage
+    const { fake, driver } = make(
+      [{ messages: [...text, notice, ...text], holdAt: text.length }],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await fake.held()
+    await tick()
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+
+    // The shell ends.
+    fake.release()
+    const [call] = fake.calls
+    for (
+      let i = 0;
+      i < 50 && call?.options.abortController?.signal.aborted !== true;
+      i += 1
+    ) {
+      await tick()
+    }
+    expect(call?.interrupts).toBe(1)
+    expect(call?.options.abortController?.signal.aborted).toBe(true)
+    // Nothing after the notice played: no model call.
+    expect(call?.played).toBe(text.length + 1)
+    expect(record.endsOf("turn-1")).toHaveLength(1)
+  })
+
+  // Bug: a steer went into the input as Claude Code gave its result, with
+  // no queued turn. The turn ended at that result, and the steer was lost.
+  test("a steer as the result comes keeps the turn for its answer", async () => {
+    const text = load("text")
+    const resultAt = text.findIndex((message) => message.type === "result")
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [
+        {
+          messages: [...text, ...withAnswer(text, { result: "Bye." })],
+          holdAt: resultAt,
+        },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    await fake.held()
+    await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
+    fake.release()
+    const outcome = await record.ended("turn-1")
+
+    expect(outcome.result.text).toBe("Bye.")
+    expect(fake.calls[0]?.prompts).toHaveLength(2)
+  })
+
+  // Bug: the driver skipped each first result with the origin
+  // task-notification. When Claude Code takes the prompt into that turn,
+  // no other result comes, and the turn never ended.
+  test("a notice turn that answers the prompt ends the turn", async () => {
+    const text = load("text")
+    const record = recordingSink()
+    const { driver } = make(
+      [
+        {
+          messages: withAnswer(text, {
+            origin: { kind: "task-notification" },
+          }),
+        },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    const outcome = await record.ended("turn-1")
+
+    expect(outcome.result.status).toBe("success")
+    expect(outcome.result.text).not.toBeNull()
   })
 
   // Bug: the owner stops the turn as Claude Code gives its answer, and the

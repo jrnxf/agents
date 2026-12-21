@@ -87,6 +87,8 @@ const holdTurn: Script = ({ kind }) => ({
 function fakeProcesses() {
   const alive = new Map<number, number>()
   const ended: number[] = []
+  /** The bound of each end: the latest start that it ends. */
+  const bounds: (number | null)[] = []
   const table: ProcessTable = {
     async startedAt(pid) {
       return alive.get(pid) ?? null
@@ -94,12 +96,13 @@ function fakeProcesses() {
     async bootedAt() {
       return 0
     },
-    async end(kept) {
+    async end(kept, until) {
       ended.push(kept.group)
+      bounds.push(until)
       alive.delete(kept.group)
     },
   }
-  return { alive, ended, table }
+  return { alive, ended, bounds, table }
 }
 
 const folders: string[] = []
@@ -262,6 +265,13 @@ function texts(entries: Entry[], type: string): string[] {
   return entries
     .filter((e) => e.event.type === type)
     .map((e) => String(e.event.text))
+}
+
+/** The turn of the first start that the driver took. */
+function startedTurn(h: Harness): string {
+  const start = h.drivers[0]?.requests.find((r) => r.kind === "start")
+  if (start === undefined) throw new Error("No turn started.")
+  return start.turn
 }
 
 /**
@@ -459,6 +469,174 @@ describe("the thread host", () => {
     expect(fake.ended).toEqual([4242])
     driver(h).release()
     await waitFor(() => runner.state(h.thread)?.state === "idle", "b ends")
+  })
+
+  // Bug: the end of a kept group whose leader exited spanned up to now. An
+  // idle thread keeps its group for hours, and a process of the owner that
+  // took the reused group id in that time was killed.
+  test("a kept group ends up to its exit, not up to now", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    const sinks: DriverSink[] = []
+    let pid = 4242
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid }, ...turn.steps] }
+    }
+    h.make = ({ sink }) => {
+      sinks.push(sink)
+      const made = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(made)
+      return made
+    }
+    fake.alive.set(4242, 1_000)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await settle(h)
+    const turn = startedTurn(h)
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "a ends")
+
+    // Claude Code exits, and a shell of it still runs: the driver tells
+    // the exit and that the group is not gone.
+    fake.alive.delete(4242)
+    sinks[0]?.exited(turn, 4242, { at: 5_000, gone: false })
+    pid = 4343
+    fake.alive.set(4343, 9_000)
+    await runner.command(send(h, "b"))
+    await driver(h).held()
+    await settle(h)
+    expect(fake.ended).toEqual([4242])
+    expect(fake.bounds).toEqual([5_000])
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "b ends")
+
+    // With no exit told, the bound is the restart margin of the record.
+    fake.alive.delete(4343)
+    pid = 4444
+    fake.alive.set(4444, 12_000)
+    await runner.command(send(h, "c"))
+    await driver(h).held()
+    await settle(h)
+    expect(fake.ended).toEqual([4242, 4343])
+    expect(fake.bounds).toEqual([5_000, null])
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "c ends")
+  })
+
+  // Bug: the driver table kept the group of an ended turn after the driver
+  // ended it, so the restart check of a later start could end a process of
+  // the owner that took the id.
+  test("a group that the driver ended leaves the driver table", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    const sinks: DriverSink[] = []
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return {
+        ...turn,
+        steps: [{ kind: "process", pid: 4242 }, ...turn.steps],
+      }
+    }
+    h.make = ({ sink }) => {
+      sinks.push(sink)
+      const made = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(made)
+      return made
+    }
+    fake.alive.set(4242, 1_000)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await settle(h)
+    const turn = startedTurn(h)
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "a ends")
+
+    fake.alive.delete(4242)
+    sinks[0]?.exited(turn, 4242, { at: 5_000, gone: true })
+    await settle(h)
+    await h.runner.stop()
+    const store = openStore({ folder: h.folder })
+    try {
+      expect(store.driver(h.thread)?.process ?? null).toBeNull()
+    } finally {
+      store.close()
+    }
+    expect(fake.ended).toEqual([])
+  })
+
+  // Bug: a stop of the runner ended no group of an ended turn, so a
+  // Claude Code that a shell kept open, and the shell, outlived the runner.
+  test("a stop of the runner ends the kept group of an ended turn", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return {
+        ...turn,
+        steps: [{ kind: "process", pid: 4242 }, ...turn.steps],
+      }
+    }
+    fake.alive.set(4242, 1_000)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await settle(h)
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "a ends")
+    expect(fake.ended).toEqual([])
+
+    await h.runner.stop()
+    expect(fake.ended).toEqual([4242])
+    // The row stays for the restart check, as after a crash.
+    const store = openStore({ folder: h.folder })
+    try {
+      expect(store.driver(h.thread)?.process?.group).toBe(4242)
+    } finally {
+      store.close()
+    }
+  })
+
+  // Bug: a cancel that the queue took as the driver gave its result wrote
+  // `run.cancel`, and the result after it said that the turn succeeded.
+  test("a cancel at the result ends the turn as stopped", async () => {
+    const h = harness()
+    let ended: (() => void) | null = null
+    h.make = ({ sink }) => {
+      const late: DriverSink = {
+        ...sink,
+        ended: (turn, outcome) => {
+          ended = () => sink.ended(turn, outcome)
+        },
+      }
+      const made = makeFakeDriver({ sink: late, script: (r) => h.script(r) })
+      h.drivers.push(made)
+      // The turn ended in the driver, so a stop finds no turn.
+      return { ...made, stop: async () => {} }
+    }
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const turn = startedTurn(h)
+    driver(h).release()
+    await waitFor(() => ended !== null, "the driver ends the turn")
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.cancel",
+      turn,
+    })
+    ended?.()
+    const result = await entryOf(
+      h,
+      (entry) => entry.turn === turn && entry.event.type === "result",
+    )
+    expect(result.event).toMatchObject({
+      status: "error",
+      terminalReason: "aborted_tools",
+    })
   })
 
   // Bug: a `process` call that comes after its turn ended was kept for no
