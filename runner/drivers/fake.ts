@@ -118,6 +118,7 @@ export function makeFakeDriver(options: {
     text: string
   }) => FakeTurn
   modes?: DriverModes
+  models?: readonly DriverChoice[]
   /** The tasks that a stopped turn takes to end. */
   stopTasks?: number
 }): FakeDriver {
@@ -198,7 +199,7 @@ export function makeFakeDriver(options: {
 
   return {
     modes: options.modes ?? fakeModes,
-    models: fakeModels,
+    models: options.models ?? fakeModels,
     requests,
     async start(turn, message) {
       noAttachments(message)
