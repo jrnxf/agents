@@ -259,8 +259,8 @@ export function splitPath(path: string): { name: string; folder: string } {
 
 /**
  * The child threads of a thread: the summaries whose `parent` is it, the
- * newest first. `GET /v1/threads` has no filter by parent, so this reads
- * the joined list.
+ * oldest start first, as in the sidebar (thread tools spec 5.7). `GET
+ * /v1/threads` has no filter by parent, so this reads the joined list.
  */
 export function childThreadsOf(
   summaries: Iterable<ThreadRow>,
@@ -270,8 +270,8 @@ export function childThreadsOf(
     .filter((summary) => summary.parent === thread)
     .toSorted(
       (a, b) =>
-        (b.lastAt ?? Number.NEGATIVE_INFINITY) -
-        (a.lastAt ?? Number.NEGATIVE_INFINITY),
+        (a.firstAt ?? Number.POSITIVE_INFINITY) -
+        (b.firstAt ?? Number.POSITIVE_INFINITY),
     )
 }
 

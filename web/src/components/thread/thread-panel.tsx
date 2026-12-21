@@ -584,6 +584,30 @@ function Changes({
 
 // --- Child threads ------------------------------------------------------------
 
+/** The state mark of a child row: live, waits on the owner, failed or done. */
+function ChildMark({ state }: { state: ThreadRow["state"] }) {
+  if (state === "running") return <Ring className="text-live" />
+  if (state === "waiting") return <Ring className="text-attn" />
+  if (state === "failed") {
+    return <CircleXIcon aria-hidden className="size-3.5 text-fail" />
+  }
+  return <CheckIcon aria-hidden className="size-3.5 text-pass" />
+}
+
+/** The words of the state of a child, for a screen reader. */
+const childStateWords: Record<ThreadRow["state"], string> = {
+  running: "runs",
+  waiting: "waits on you",
+  failed: "failed",
+  idle: "done",
+  ended: "ended",
+}
+
+/**
+ * The child threads, oldest start first. A row opens its child. "Stop"
+ * comes with the child steps (thread tools issue 08): `turn.cancel` names
+ * a turn, and the summary of a child holds none yet.
+ */
 function ChildThreads({
   threads,
   model,
@@ -598,28 +622,27 @@ function ChildThreads({
     <section aria-label="Child threads" className="flex flex-col">
       <SectionLabel count={threads.length}>Child threads</SectionLabel>
       {threads.map((child) => {
-        const live = child.state === "running" || child.state === "waiting"
         return (
           <Link
             key={child.id}
             to="/threads/$threadId"
             params={{ threadId: child.id }}
+            data-slot="child-row"
+            data-state={child.state}
             className="-mx-1.5 flex h-[30px] items-center gap-2 rounded-md px-1.5 hover:bg-muted"
           >
             <span className="inline-flex w-4 shrink-0 justify-center">
-              {live ? (
-                <Ring className="text-live" />
-              ) : (
-                <CheckIcon className="size-3.5 text-pass" />
-              )}
+              <ChildMark state={child.state} />
             </span>
             <span className="min-w-0 flex-1 truncate">
               {child.title ?? "New thread"}
+              <span className="sr-only">, {childStateWords[child.state]}</span>
             </span>
             <span
               className={cn(
                 "inline-flex shrink-0 items-center gap-1.5 meta-size text-muted-foreground",
-                live && "text-live",
+                child.state === "running" && "text-live",
+                child.state === "waiting" && "text-attn",
               )}
             >
               {child.model !== model && (

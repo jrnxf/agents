@@ -1,0 +1,51 @@
+import { expect, test } from "bun:test"
+
+import { NOW, summary } from "./summaries.fixtures"
+import { threadTree, type TreeNode } from "./tree"
+
+import type { ThreadRow } from "./gaps"
+import type { ListThread } from "./join"
+
+const MINUTE = 60_000
+
+function row(more: Partial<ThreadRow>): ListThread {
+  return {
+    source: "runner",
+    sourceKind: "runner",
+    place: "mac",
+    summary: summary(more),
+  }
+}
+
+/** The tree as titles, a child as "  title" under its parent. */
+function shape(nodes: readonly TreeNode[], depth = 0): string[] {
+  return nodes.flatMap((node) => [
+    `${"  ".repeat(depth)}${node.thread.summary.title}`,
+    ...shape(node.children, depth + 1),
+  ])
+}
+
+test("a child sits under its parent, and the children of one parent are in start order", () => {
+  const parent = row({ title: "parent", lastAt: NOW - 30 * MINUTE })
+  const id = parent.summary.id
+  // The list order is newest first: the late child comes before the early one.
+  const late = row({ title: "late", parent: id, firstAt: NOW - 10 * MINUTE })
+  const early = row({ title: "early", parent: id, firstAt: NOW - 50 * MINUTE })
+  const other = row({ title: "other", lastAt: NOW - 40 * MINUTE })
+
+  expect(shape(threadTree([late, parent, early, other]))).toEqual([
+    "parent",
+    "  early",
+    "  late",
+    "other",
+  ])
+})
+
+test("a child whose parent is gone does not show in the list", () => {
+  // The bug: a child whose parent is archived, ended or deleted is in no
+  // fold, so the list drops it. It must show at the top level.
+  const child = row({ title: "child", parent: crypto.randomUUID() })
+  const other = row({ title: "other" })
+
+  expect(shape(threadTree([child, other]))).toEqual(["child", "other"])
+})
