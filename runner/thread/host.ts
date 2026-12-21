@@ -765,9 +765,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   function view() {
-    const approvals = new Map<string, "open" | "answered">()
+    const approvals = new Map<string, "open" | "answered" | "closed">()
     for (const [id, approval] of facts.approvals) {
-      approvals.set(id, approval.state)
+      // An approval of a turn that ended or that the owner cancelled takes
+      // no answer: the driver already told the agent that it got none.
+      approvals.set(id, turnIsLive(approval.turn) ? approval.state : "closed")
     }
     const questions = new Map<string, QuestionView>()
     for (const [id, question] of facts.questions) {

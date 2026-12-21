@@ -225,7 +225,8 @@ export type ThreadView = {
   /** The id of the turn that runs now, or null when no turn runs. */
   turn: string | null
   /** Each approval of the thread, and whether it has an answer. */
-  approvals: ReadonlyMap<string, "open" | "answered">
+  /** "closed": its turn ended or was cancelled, so no agent reads an answer. */
+  approvals: ReadonlyMap<string, "open" | "answered" | "closed">
   /**
    * Each question of the thread. A runner with no question support leaves
    * it out, and refuses each `question.answer` as unknown.
@@ -254,6 +255,12 @@ export function refuseForState(
       return refuse(command, {
         code: REFUSAL.approvalAnswered,
         message: "The approval has an answer already.",
+      })
+    }
+    if (state === "closed") {
+      return refuse(command, {
+        code: REFUSAL.turnEnded,
+        message: "The turn of the approval has ended.",
       })
     }
   }
