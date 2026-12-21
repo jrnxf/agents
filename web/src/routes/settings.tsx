@@ -11,6 +11,8 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from "@/components/ui/segmented-control"
+import { PairHubLine } from "@/components/workspace/parts"
+import { readsHost } from "@/lib/shell"
 import { setTheme, useTheme, type Theme } from "@/lib/theme"
 
 const themes = [
@@ -74,13 +76,21 @@ export function SettingsScreen() {
           <section>
             <SectionLabel>Notifications</SectionLabel>
             <div className="mt-2 rounded-xl border bg-card">
-              <NotificationsSetting />
+              {readsHost ? (
+                <NotificationsSetting />
+              ) : (
+                <PairHubLine className="px-3.5 py-3" />
+              )}
             </div>
           </section>
           <section>
             <SectionLabel>Repositories</SectionLabel>
             <div className="mt-2 rounded-xl border bg-card">
-              <RepositoryMarksSetting />
+              {readsHost ? (
+                <RepositoryMarksSetting />
+              ) : (
+                <PairHubLine className="px-3.5 py-3" />
+              )}
             </div>
           </section>
         </div>

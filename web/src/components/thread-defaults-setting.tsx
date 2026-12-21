@@ -1,11 +1,10 @@
 import { modelLabel } from "@jrnxf/agents/chat/client"
 // The defaults of a new thread on the Settings page: the model, the effort
 // and the agent that the composer of the new thread page opens on.
-import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
 import { textAgents } from "@/api/new-thread-view"
-import { agentsQuery } from "@/api/queries"
+import { useAgents } from "@/api/queries"
 import { SettingRow } from "@/components/settings-row"
 import {
   Select,
@@ -14,6 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { readsHost } from "@/lib/shell"
 import {
   AUTO,
   setThreadDefault,
@@ -76,7 +76,8 @@ const pick =
 export function ThreadDefaultsSetting() {
   const set = useThreadDefaults()
   // The options come with the agents. Until then, each row shows what is set.
-  const { data: entries = [] } = useQuery(agentsQuery)
+  // The shell reads no host (desktop shell spec 5.4), so it shows what is set.
+  const { data: entries = [] } = useAgents(readsHost)
   const agents = React.useMemo(() => textAgents(entries), [entries])
   const models = React.useMemo(() => {
     const ids = new Set(agents.flatMap((a) => a.models))

@@ -27,6 +27,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { ShieldAlertIcon, ShieldIcon, SquarePenIcon } from "lucide-react"
 import * as React from "react"
 
+import { HOST_SPEAKS, type ChooseFolder } from "@/api/new-thread-ports"
 import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
 import { ComposerShell } from "@/components/chat/composer"
 import { PageHeader } from "@/components/page"
@@ -57,14 +58,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
-import type { ChooseFolder } from "@/api/new-thread-ports"
 import type { ProtocolClient } from "@/api/protocol-client"
 
 /** The draft of the page. It stays when the owner leaves and comes back. */
 let draft = ""
-
-/** No host runner speaks the protocol yet (decision 0014, item 4). */
-const HOST_SPEAKS = false
 
 // oxlint-disable-next-line shadcn/no-arbitrary-values -- 15px, the prompt of the round 12 mock, between two steps of the scale
 const promptClass = "text-[15px] font-semibold text-foreground"

@@ -25,7 +25,7 @@ export type PageReadDeps = {
 }
 
 // The ticket lists and the open questions: ticketsQuery of
-// web/src/api/queries.ts, for the Overview and the Tickets screen.
+// web/src/api/queries.ts, for the Tickets screen.
 const ticketReads = [
   "/api/ticket-lists?state=pending",
   "/api/ticket-lists?state=approved",
@@ -35,7 +35,8 @@ const ticketReads = [
 
 // The shell of each page: the agent list of the palette and the start form,
 // the push setting, the host threads of the thin sidebar (readHostThreads of
-// chat/client/threads/host.ts) and the repository marks of its groups.
+// chat/client/threads/host.ts), the repository marks of its groups and the
+// quota of its Workspace row (useQuota of web/src/components/workspace).
 const shellReads = [
   "/api/agents",
   "/api/push/key",
@@ -44,13 +45,15 @@ const shellReads = [
   "/api/threads?section=settled&limit=55",
   // The marks of the repositories: repositoryMarksQuery.
   "/api/repository-marks",
+  // The quota of the Workspace row: usageQuery.
+  "/api/usage",
 ]
 
 // The first page of the thread feed with the default display of
 // web/src/hooks/use-feed-display.ts.
 const feedReads = "/api/threads?limit=50&group=status"
 
-// The newest runs of each agent for the Overview: RECENT_LIMIT of
+// The newest runs of each agent for the Agents screen: RECENT_LIMIT of
 // web/src/api/queries.ts.
 const recentLimit = 20
 
@@ -113,14 +116,11 @@ async function readsOf(
         .map((entry) => `${agentPath(entry.id)}/runs?limit=${recentLimit}`),
     ]
   }
-  // The Agents screen shows the Overview until the Workspace (desktop shell
-  // spec 5.15). The old /overview link lands there.
+  // The Agents screen (desktop shell spec 5.13): the schedule and the newest
+  // runs of each agent. The old /overview link lands there.
   if ((first === "agents" || first === "overview") && second === undefined) {
     return [
-      ...ticketReads,
       "/api/schedule",
-      "/api/handoffs",
-      "/api/findings?limit=0",
       ...deps.registry
         .list()
         .map((entry) => `${agentPath(entry.id)}/runs?limit=${recentLimit}`),

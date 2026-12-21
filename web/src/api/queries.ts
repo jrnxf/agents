@@ -19,7 +19,6 @@ import { profilePath } from "./profile-view"
 import { refresh } from "./refresh"
 import { runChanged } from "./run-changed"
 import { readEndedRun } from "./session-source"
-import { ticketQuestions } from "./tickets-view"
 import { rowEnded } from "./transcript"
 
 import type {
@@ -371,14 +370,6 @@ export const findingsQuery = queryOptions({
     ),
 })
 
-/** The number of findings in each state, for the line on Home. */
-export const findingCountsQuery = queryOptions({
-  queryKey: keys.findingCounts,
-  queryFn: ({ signal }) =>
-    api.get<FindingsResponse>("/api/findings?limit=0", signal),
-  select: (data) => data.counts,
-})
-
 export const findingQuery = (id: string) =>
   queryOptions({
     queryKey: keys.finding(id),
@@ -422,8 +413,9 @@ export const endedRunQuery = (runId: string) =>
     structuralSharing: false,
   })
 
-export function useAgents() {
-  return useQuery(agentsQuery)
+/** The agent list. `enabled` is false where the app reads no host. */
+export function useAgents(enabled = true) {
+  return useQuery({ ...agentsQuery, enabled })
 }
 
 /** The agent list for a screen under a route loader that fetched it. */
@@ -436,9 +428,13 @@ export function useSuspenseAgentsFolder() {
   return useSuspenseQuery({ ...agentsQuery, select: (data) => data.folder })
 }
 
-/** The usage for the sidebar ring. It loads again each half minute. */
-export function useUsage() {
-  return useQuery({ ...usageQuery, refetchInterval: 30_000 })
+/**
+ * The usage of the plan for the quota of the Workspace row and the cost of
+ * the Agents header. It loads again each half minute. `enabled` is false
+ * where the app reads no host (the shell with no hub).
+ */
+export function useUsage(enabled: boolean) {
+  return useQuery({ ...usageQuery, refetchInterval: 30_000, enabled })
 }
 
 export function useSuspenseUsage() {
@@ -1226,18 +1222,6 @@ export const ticketsQuery = queryOptions({
 
 export function useSuspenseTickets() {
   return useSuspenseQuery(ticketsQuery)
-}
-
-// Stable, so the select runs again only for new data.
-const questionCount = (data: TicketsData) =>
-  ticketQuestions(data, Date.now()).length
-
-/**
- * The number of open ticket questions, as the Overview lists them. Zero
- * while the tickets load or fail.
- */
-export function useTicketQuestionCount(): number {
-  return useQuery({ ...ticketsQuery, select: questionCount }).data ?? 0
 }
 
 /** Approves or denies a pending list. */

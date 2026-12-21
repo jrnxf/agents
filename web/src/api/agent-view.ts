@@ -132,7 +132,7 @@ export function triggerRows(
     return {
       key,
       kind: "manual",
-      label: "Manual start",
+      label: "By hand",
       detail:
         trigger.input === null
           ? "You start it. It takes no input."

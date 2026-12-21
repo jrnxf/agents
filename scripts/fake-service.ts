@@ -28,8 +28,8 @@
 // Every other agent plays the recording of the options.
 //
 // One approved ticket list of an invented repository waits on a blocker that
-// closed with no merge, so the Overview, the Tickets screen and the Dashboard
-// badge have one ticket question to show (seedTicketQuestion).
+// closed with no merge, so the Tickets screen and the Dashboard badge have
+// one ticket question to show (seedTicketQuestion).
 //
 // The repository marks have a fake GitHub read: the seeded repository has a
 // public/favicon.svg, and every other repository has no icon file. The

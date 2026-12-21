@@ -972,3 +972,26 @@
     transition: none !important;
   }
 }
+
+/* --- The Workspace (desktop shell spec 5.13) ------------------------------ */
+/* "Open" on a repository row: the group of the full list flashes once.
+   GROUP_FLASH_MS of components/workspace/parts.tsx is its time. */
+@keyframes group-flash {
+  0%,
+  35% {
+    background: var(--color-sidebar-accent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+[data-slot="thread-group"][data-flash] {
+  border-radius: calc(var(--radius) * 0.8);
+  animation: group-flash 1200ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="thread-group"][data-flash] {
+    animation-duration: 1ms;
+    outline: 2px solid var(--color-ring);
+  }
+}

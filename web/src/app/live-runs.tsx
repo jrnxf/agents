@@ -3,6 +3,7 @@ import * as React from "react"
 
 import { runChanged } from "@/api/run-changed"
 import { useLiveRuns } from "@/api/sse"
+import { readsHost } from "@/lib/shell"
 
 import type { ApiCredentialPause, ApiLiveRun } from "@platform/http/api-types"
 
@@ -46,6 +47,8 @@ export function LiveRunsProvider({
       onThreadsChange?.()
     },
     onThreadsChange,
+    // The shell reads no host (desktop shell spec 5.4), so it has no stream.
+    readsHost,
   )
   const paused = React.useMemo(
     () => ({ pools: credentials, dispatch: dispatchCredentials }),
