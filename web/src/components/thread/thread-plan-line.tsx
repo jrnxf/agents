@@ -2,16 +2,20 @@
 // agent, pinned above the composer as one folded line, "Agent's plan · 3 of
 // 7" with the item that runs now. A click opens the list in place, each item
 // with its state. The line hides when the thread has no plan, and when each
-// item is done and the turn ended (`threadPlan` of `chat/client`).
+// item is done and the turn ended (`threadPlan` of `chat/client`). A plan
+// that Codex or ACP wrote can hold a cancelled item, which shows struck out,
+// and a note of the agent, which shows under the title.
 import { threadPlan, type PlanItem } from "@jrnxf/agents/chat/client"
 import {
   ChevronRightIcon,
   CircleCheckIcon,
   CircleIcon,
+  CircleXIcon,
   ListTodoIcon,
 } from "lucide-react"
 import * as React from "react"
 
+import { useThreadViewLog } from "./thread-log-context"
 import { useThreadView } from "./thread-view"
 import { panelMotion } from "@/components/ai/panel-motion"
 import {
@@ -25,6 +29,7 @@ const stateLabel: Record<PlanItem["status"], string> = {
   completed: "Done",
   in_progress: "Running",
   pending: "Waiting",
+  cancelled: "Cancelled",
 }
 
 /**
@@ -43,6 +48,14 @@ function ItemMark({
       <CircleCheckIcon
         aria-hidden
         className="size-3.5 justify-self-center text-muted-foreground"
+      />
+    )
+  }
+  if (status === "cancelled") {
+    return (
+      <CircleXIcon
+        aria-hidden
+        className="size-3.5 justify-self-center text-muted-foreground/60"
       />
     )
   }
@@ -85,6 +98,8 @@ const PlanRow = React.memo(function PlanRow({
         className={cn(
           "min-w-0 wrap-break-word",
           status === "completed" && "text-muted-foreground line-through",
+          status === "cancelled" &&
+            "text-muted-foreground/70 line-through decoration-muted-foreground/60",
           status === "in_progress" && "font-medium text-foreground",
           status === "pending" && "text-foreground/80",
         )}
@@ -99,7 +114,8 @@ const PlanRow = React.memo(function PlanRow({
 /** The plan line slot of the thread view. */
 export function ThreadPlanLine() {
   const { turns } = useThreadView()
-  const plan = React.useMemo(() => threadPlan(turns), [turns])
+  const entries = useThreadViewLog()?.entries
+  const plan = React.useMemo(() => threadPlan(turns, entries), [turns, entries])
   const running = turns.at(-1)?.running ?? false
   if (plan === null) return null
   const total = plan.items.length
@@ -152,7 +168,20 @@ export function ThreadPlanLine() {
               )}
             </CollapsibleTrigger>
             <CollapsibleContent render={<div className={panelMotion} />}>
-              <ol className="flex max-h-[40vh] flex-col overflow-y-auto border-t px-1 py-1.5">
+              {plan.note !== undefined && (
+                <p
+                  data-slot="thread-plan-note"
+                  className="border-t px-3 pt-2 pb-0.5 text-ui leading-5 wrap-break-word text-muted-foreground"
+                >
+                  {plan.note}
+                </p>
+              )}
+              <ol
+                className={cn(
+                  "flex max-h-[40vh] flex-col overflow-y-auto px-1 py-1.5",
+                  plan.note === undefined && "border-t",
+                )}
+              >
                 {plan.items.map((item, index) => (
                   // An item has no id of its own in a TodoWrite list.
                   <PlanRow
