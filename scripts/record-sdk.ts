@@ -25,6 +25,7 @@ import {
   type SDKUserMessage,
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
+import { threadLinkPrefix } from "@jrnxf/agents/chat/protocol"
 import { randomUUID } from "node:crypto"
 import {
   mkdirSync,
@@ -782,6 +783,141 @@ async function recordChildThreads(): Promise<void> {
   }
 }
 
+// 9. A reference to another thread (tools for threads spec 5.10, issue 10).
+// Both threads live on a real runner core and run on the fake driver. The
+// queue gives the parent's fake driver the owner's text with the reference
+// block, and that text is the prompt of this query, with the token of the
+// parent. The query must call `thread.read` with the id of the link.
+async function recordThreadReference(): Promise<void> {
+  const folder = mkdtempSync(join(tmpdir(), "record-runner-"))
+  const registry = makeTokenRegistry()
+  const server = startToolServer({
+    registry,
+    tools: threadTools,
+    instructions: toolInstructions,
+    log: () => {},
+  })
+  const prompts: string[] = []
+  let releaseParent: (() => void) | undefined
+  const core = startRunner({
+    folder,
+    keepAwake: { setTurns() {}, stop() {} },
+    processes: {
+      startedAt: async () => null,
+      bootedAt: async () => 0,
+      end: async () => {},
+    },
+    makeDriver({ sink }) {
+      const index = prompts.length
+      const fake = makeFakeDriver({
+        sink,
+        script: ({ text }) => {
+          prompts.push(text)
+          // The first thread ends with its answer. The parent stands still
+          // while the query stands in for its turn.
+          if (index === 0) {
+            return {
+              steps: [],
+              result: {
+                ...stoppedResult,
+                status: "success",
+                subtype: "success",
+                text: "The session check skips the expiry date.",
+              },
+            }
+          }
+          return { steps: [{ kind: "hold" }], result: stoppedResult }
+        },
+      })
+      if (index > 0) releaseParent = () => fake.release()
+      return fake
+    },
+  })
+  server.bind(core)
+  const referenced = randomUUID()
+  const parent = randomUUID()
+  const create = (thread: string, text: string, title?: string) =>
+    core.command({
+      id: randomUUID(),
+      thread,
+      type: "thread.create",
+      runner: core.id,
+      place: { folder: cwd },
+      provider: "claude",
+      model,
+      permissionMode: "default",
+      ...(title === undefined ? {} : { title }),
+      message: { id: randomUUID(), text },
+    })
+  await core.ready
+  const first = await create(
+    referenced,
+    "Find the login bug.",
+    "Fix the login bug",
+  )
+  if (first.state !== "accepted") throw new Error("no referenced thread")
+  for (let i = 0; i < 100; i++) {
+    const one = core.threads().find((summary) => summary.id === referenced)
+    if (one?.state === "idle") break
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const owner = `What did [Fix the login bug](${threadLinkPrefix}${referenced}) find? Reply in one line.`
+  const created = await create(parent, owner)
+  if (created.state !== "accepted") throw new Error("no parent thread")
+  const prompt = prompts[1] ?? ""
+  if (
+    !prompt.includes(`(${referenced})]\nThis thread is reference material.`)
+  ) {
+    throw new Error("The driver got no reference block.")
+  }
+  const stored = core
+    .log(parent)
+    ?.map((entry) => entry.event)
+    .find((event) => event.type === "user.message")
+  if (stored?.type !== "user.message" || stored.text !== owner) {
+    throw new Error("The stored message is not the owner's text.")
+  }
+  const access = server.access(parent)
+  const headers = { Authorization: `Bearer ${access.token}` }
+  try {
+    const messages = await run(
+      prompt,
+      options({
+        mcpServers: {
+          thread: { type: "http", url: access.urls.thread, headers },
+          pr: { type: "http", url: access.urls.pr, headers },
+        },
+        mcpServersDelivery: "initialize",
+        allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+      }),
+      [access.token],
+    )
+    const reads = messages.flatMap((message) =>
+      message.type === "assistant"
+        ? message.message.content.filter(
+            (block) =>
+              block.type === "tool_use" &&
+              block.name === "mcp__thread__read" &&
+              (block.input as { thread?: unknown }).thread === referenced,
+          )
+        : [],
+    )
+    if (reads.length === 0) {
+      throw new Error("The query did not read the referenced thread.")
+    }
+    write(
+      [{ name: "thread-reference", messages: joinInputDeltas(messages) }],
+      cwd,
+      [access.token],
+    )
+  } finally {
+    releaseParent?.()
+    await server.stop()
+    await core.stop()
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
 const all: Record<string, () => Promise<void>> = {
   text: recordText,
   thinking: recordThinking,
@@ -815,6 +951,7 @@ const all: Record<string, () => Promise<void>> = {
   "notice-prompt": recordNoticePrompt,
   "thread-list": recordThreadList,
   "child-threads": recordChildThreads,
+  "thread-reference": recordThreadReference,
 }
 
 // The streams of one recording share the part of the name before the dot.

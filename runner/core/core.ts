@@ -289,8 +289,12 @@ export function startRunner(options: RunnerOptions): Runner {
         if (stopped || hosts.get(thread) !== host) return
         children.turnEnded(thread, turn, result)
       },
-      titleOf: (sender) =>
-        list.summaries().find((one) => one.id === sender)?.title,
+      // "" for a thread with no title, undefined for no thread: a link to
+      // a thread that is gone gets its own reference block.
+      titleOf: (id) => {
+        const one = list.summaries().find((summary) => summary.id === id)
+        return one === undefined ? undefined : (one.title ?? "")
+      },
       onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
         if (hosts.get(thread) === host) show(thread)
