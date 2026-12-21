@@ -57,17 +57,12 @@ import {
 } from "@/components/full-list"
 import { newThreadPage, type WorkspacePath } from "@/components/nav"
 import { RepoMark } from "@/components/repo-mark"
+import { useRowActions } from "@/components/row-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useClock } from "@/lib/clock"
-import { keyAria, keyLabel, keyRow, type KeyChord } from "@/lib/keys"
+import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
-
-/**
- * The key of the "Needs you" filter (issue 07 binds it, and issue 11 takes
- * it into the key table).
- */
-export const needsYouChord: KeyChord = { key: "a", mod: true, alt: true }
 
 export type SidebarSlots = {
   banner?: React.ReactNode
@@ -341,7 +336,7 @@ function ThinRow({
       {actions !== null && actions !== undefined && (
         <div
           data-slot="row-actions"
-          className="absolute top-1 right-1 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100"
+          className="absolute top-1 right-1 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 has-aria-expanded:opacity-100"
         >
           {actions}
         </div>
@@ -563,7 +558,16 @@ export function ThinSidebar({
     [full, navigate, onNavigate, shrink],
   )
   const close = React.useCallback(() => shrink?.(), [shrink])
+  const rowActions = useRowActions()
+  const snoozeRow = React.useCallback(
+    (id: string) => {
+      const thread = snapshot.all.find((row) => row.summary.id === id)
+      if (thread !== undefined) void rowActions.snooze(thread)
+    },
+    [snapshot.all, rowActions],
+  )
   useFullListKeys({
+    snooze: snoozeRow,
     active: full,
     rows: rowIds,
     mark,
@@ -678,8 +682,8 @@ export function ThinSidebar({
           type="button"
           data-slot="needs-you-row"
           aria-pressed={needsOnly}
-          aria-keyshortcuts={keyAria(needsYouChord)}
-          title={`Show only the threads that need you (${keyLabel(needsYouChord)})`}
+          aria-keyshortcuts={keyAria(keyRow("needs-you").chord)}
+          title={`Show only the threads that need you (${keyLabel(keyRow("needs-you").chord)})`}
           onClick={() => onNeedsOnly(!needsOnly)}
           className={cn(navRow, "shrink-0")}
         >

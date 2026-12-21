@@ -35,6 +35,7 @@ import { protocolClient } from "@/api/protocol-source"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { useClock } from "@/lib/clock"
+import { isKey } from "@/lib/keys"
 import { shortcutKey } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
@@ -170,7 +171,7 @@ export function useFullList(): FullList {
 
 /**
  * ↑ and ↓ (or k and j) move the keyboard mark, Enter opens the marked row,
- * and Esc shrinks the list (spec 5.8). The keys work only while the list is
+ * S snoozes it, and Esc shrinks the list (spec 5.8). The keys work only while the list is
  * wide, outside a field and with no open layer. The list covers the page,
  * so it takes each one-key shortcut first (capture) and the page under it
  * does not get it: a question card does not take Esc or a number.
@@ -182,6 +183,7 @@ export function useFullListKeys({
   setMark,
   open,
   shrink,
+  snooze,
 }: {
   active: boolean
   /** The ids of the rows, in the order they show. */
@@ -190,24 +192,22 @@ export function useFullListKeys({
   setMark: (id: string) => void
   open: (id: string) => void
   shrink: () => void
+  /** S: snoozes the marked thread until tomorrow (spec 5.17). */
+  snooze?: (id: string) => void
 }) {
   React.useEffect(() => {
     if (!active) return
+    // The keys come from the key table (spec 5.16).
     const onKey = (event: KeyboardEvent) => {
       const key = shortcutKey(event)
       if (key === null) return
       event.stopImmediatePropagation()
-      if (key === "escape") {
+      if (isKey(key, "escape")) {
         event.preventDefault()
         shrink()
         return
       }
-      const step =
-        key === "arrowdown" || key === "j"
-          ? 1
-          : key === "arrowup" || key === "k"
-            ? -1
-            : 0
+      const step = isKey(key, "list-down") ? 1 : isKey(key, "list-up") ? -1 : 0
       if (step !== 0) {
         event.preventDefault()
         if (rows.length === 0) return
@@ -222,18 +222,23 @@ export function useFullListKeys({
         if (id !== undefined) setMark(id)
         return
       }
+      if (isKey(key, "snooze") && mark !== null && snooze !== undefined) {
+        event.preventDefault()
+        snooze(mark)
+        return
+      }
       // Enter on a focused link or button clicks it by itself.
       const target = event.target
       const onControl =
         target instanceof HTMLElement && target.closest("a,button") !== null
-      if (key === "enter" && mark !== null && !onControl) {
+      if (isKey(key, "list-open") && mark !== null && !onControl) {
         event.preventDefault()
         open(mark)
       }
     }
     window.addEventListener("keydown", onKey, { capture: true })
     return () => window.removeEventListener("keydown", onKey, { capture: true })
-  }, [active, rows, mark, setMark, open, shrink])
+  }, [active, rows, mark, setMark, open, shrink, snooze])
 }
 
 // --- The top row --------------------------------------------------------------

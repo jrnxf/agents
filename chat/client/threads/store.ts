@@ -8,7 +8,13 @@ import { sleep } from "../sleep"
 import { isGoneStatus } from "../status"
 import { bandOf, type Band } from "./band"
 import { groupByPlace, type ThreadGroup } from "./groups"
-import { readHostThreads, writeHostSeen, writeHostSnooze } from "./host"
+import {
+  readHostThreads,
+  writeHostSeen,
+  writeHostSettle,
+  writeHostSnooze,
+  writeHostTitle,
+} from "./host"
 import { isVisible, joinLists, type ListThread } from "./join"
 import {
   freshMarks,
@@ -36,6 +42,7 @@ import {
   listFrames,
   readInfo,
   readThreads,
+  sendRowCommand,
   SourceError,
   versionProblem,
   versionUpdate,
@@ -113,7 +120,24 @@ export type ThreadList = {
   setInView(ids: readonly string[]): void
   /** The ids of the threads with an open tail stream. */
   tails(): ReadonlySet<string>
+  /** Names a thread: the host title, or `thread.update` with `title`. */
+  rename(thread: string, title: string): Promise<void>
+  /**
+   * Archives a thread, or brings it back with false: `thread.update` with
+   * `archived`. The host API has no archive, so a host thread throws.
+   */
+  archive(thread: string, archived: boolean): Promise<void>
+  /** Deletes a thread: `thread.delete`. A host thread throws. */
+  remove(thread: string): Promise<void>
+  /**
+   * Dismisses a thread (spec 5.17): the host settle, or for a Mac thread
+   * `thread.update` with `archived`, as Archive does.
+   */
+  dismiss(thread: string): Promise<void>
 }
+
+/** What a row action of a host thread cannot do: the host API has no path. */
+export const NO_HOST_PATH = "no_host_path"
 
 /** The band of a row of a snapshot, at a time. */
 export function bandIn(
@@ -419,6 +443,19 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     changed()
   }
 
+  /** A thread of a protocol source. A host thread throws: no host path. */
+  function mine(thread: string) {
+    const found = find(thread)
+    if (found?.list.place === "host") {
+      throw new SourceError(
+        0,
+        NO_HOST_PATH,
+        "The host cannot archive or delete a thread yet.",
+      )
+    }
+    return found
+  }
+
   /** A summary that shows a new turn ends the snooze of a Mac thread. */
   function endSnooze(summary: ThreadRow, catchUp: boolean) {
     const snooze = marks.snoozes[summary.id]
@@ -696,6 +733,66 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     },
 
     tails: () => tailPlan,
+
+    async rename(thread, title) {
+      const found = find(thread)
+      if (found === null) return
+      if (found.list.place === "host") {
+        await writeHostTitle(fetch, found.config.baseUrl, thread, title)
+      } else {
+        await sendRowCommand(fetch, found.config.baseUrl, thread, {
+          type: "thread.update",
+          title,
+        })
+      }
+      patchRow(found.config.key, thread, { title })
+      changed()
+    },
+
+    async archive(thread, archived) {
+      const found = mine(thread)
+      if (found === null) return
+      await sendRowCommand(fetch, found.config.baseUrl, thread, {
+        type: "thread.update",
+        archived,
+      })
+      patchRow(found.config.key, thread, { archived })
+      changed()
+    },
+
+    async remove(thread) {
+      const found = mine(thread)
+      if (found === null) return
+      await sendRowCommand(fetch, found.config.baseUrl, thread, {
+        type: "thread.delete",
+      })
+      // A hub may hold the delete until the Mac wakes: the row goes now.
+      listOf(found.config.key).delete(thread)
+      changed()
+    },
+
+    async dismiss(thread) {
+      const found = find(thread)
+      if (found === null) return
+      if (found.list.place === "host") {
+        await writeHostSettle(fetch, found.config.baseUrl, thread)
+        // The host settled it: the row changes now. The read after it only
+        // catches up, so its failure is no failure of the Dismiss.
+        patchRow(found.config.key, thread, {
+          needsYou: false,
+          seenSeq: found.list.summary.seq,
+        })
+        changed()
+        void readHost(found.config).catch(() => undefined)
+        return
+      }
+      await sendRowCommand(fetch, found.config.baseUrl, thread, {
+        type: "thread.update",
+        archived: true,
+      })
+      patchRow(found.config.key, thread, { archived: true })
+      changed()
+    },
   }
 }
 
