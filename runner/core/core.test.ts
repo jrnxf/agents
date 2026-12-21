@@ -603,15 +603,15 @@ describe("the thread host", () => {
   // `run.cancel`, and the result after it said that the turn succeeded.
   test("a cancel at the result ends the turn as stopped", async () => {
     const h = harness()
-    let ended: (() => void) | null = null
+    const late: { end: (() => void) | null } = { end: null }
     h.make = ({ sink }) => {
-      const late: DriverSink = {
+      const held: DriverSink = {
         ...sink,
         ended: (turn, outcome) => {
-          ended = () => sink.ended(turn, outcome)
+          late.end = () => sink.ended(turn, outcome)
         },
       }
-      const made = makeFakeDriver({ sink: late, script: (r) => h.script(r) })
+      const made = makeFakeDriver({ sink: held, script: (r) => h.script(r) })
       h.drivers.push(made)
       // The turn ended in the driver, so a stop finds no turn.
       return { ...made, stop: async () => {} }
@@ -621,14 +621,14 @@ describe("the thread host", () => {
     await driver(h).held()
     const turn = startedTurn(h)
     driver(h).release()
-    await waitFor(() => ended !== null, "the driver ends the turn")
+    await waitFor(() => late.end !== null, "the driver ends the turn")
     await runner.command({
       id: crypto.randomUUID(),
       thread: h.thread,
       type: "turn.cancel",
       turn,
     })
-    ended?.()
+    late.end?.()
     const result = await entryOf(
       h,
       (entry) => entry.turn === turn && entry.event.type === "result",
