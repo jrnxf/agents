@@ -13,15 +13,22 @@ import { describe, expect, test } from "bun:test"
 
 import { driverContract, recordingSink, type DriverScenario } from "../contract"
 import {
+  ASK_TOOL,
   claudeModes,
   makeClaudeDriver,
+  SKIPPED_MESSAGE,
+  SKIPPED_ONE_ANSWER,
   type ClaudeThreadOptions,
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk"
 
-import type { ApprovalReply, DriverSink } from "../../queue/types"
+import type {
+  ApprovalReply,
+  DriverSink,
+  QuestionAnswer,
+} from "../../queue/types"
 
 // The session of the recordings, and a saved one that differs from it.
 const fixtureSession = "00000000-0000-4000-8000-000000000001"
@@ -34,6 +41,31 @@ const toolHeldAt = toolCall.findIndex((message) => message.type === "user")
 const toolUseID = "toolu_fixture_01"
 const toolName = "mcp__demo__read_note"
 const toolResultAt = toolCall.findIndex((message) => message.type === "result")
+
+// The input of an AskUserQuestion call, in the shape of the Agent SDK.
+const askInput = {
+  questions: [
+    {
+      question: "Which library should format the dates?",
+      header: "Library",
+      options: [
+        { label: "date-fns", description: "Small, one function per import." },
+        { label: "Temporal", description: "The new built-in API." },
+      ],
+      multiSelect: false,
+    },
+    {
+      question: "Which checks should run?",
+      header: "Checks",
+      options: [
+        { label: "Lint", description: "oxlint." },
+        { label: "Tests", description: "bun test." },
+        { label: "Types", description: "tsc." },
+      ],
+      multiSelect: true,
+    },
+  ],
+}
 
 function playOf(scenario: DriverScenario): Play {
   switch (scenario) {
@@ -155,6 +187,132 @@ describe("the Claude driver", () => {
     expect(answers).toHaveLength(2)
     fake.release()
     await record.ended("turn-1")
+  })
+
+  // Bug: the agent reads no answer, or an answer under the wrong question,
+  // or a skip as a choice that the owner never made.
+  test("the answer of the owner reaches the agent as the SDK reads it", async () => {
+    const replies: ((answer: QuestionAnswer) => void)[] = []
+    const record = recordingSink(
+      undefined,
+      () => new Promise((resolve) => replies.push(resolve)),
+    )
+    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Read the note." })
+    await fake.held()
+    const canUseTool = fake.calls[0]?.options.canUseTool
+    if (canUseTool === undefined)
+      throw new Error("The query has no canUseTool.")
+    const ask = (input: Record<string, unknown>) =>
+      canUseTool(ASK_TOOL, input, {
+        signal: new AbortController().signal,
+        toolUseID,
+        requestId: "request-1",
+      })
+
+    const answered = ask(askInput)
+    await record.asked()
+    replies[0]?.({
+      answers: [{ text: "Luxon" }, { labels: ["Lint", "Types"] }],
+    })
+    // The answers go by the text of each question, as the SDK docs say,
+    // and the labels of a multiple choice join with ", ".
+    expect(await answered).toEqual({
+      behavior: "allow",
+      updatedInput: {
+        ...askInput,
+        answers: {
+          "Which library should format the dates?": "Luxon",
+          "Which checks should run?": "Lint, Types",
+        },
+      },
+      toolUseID,
+    })
+    expect(record.calls.find((c) => c.kind === "question")).toMatchObject({
+      turn: "turn-1",
+      request: { toolUseId: toolUseID, questions: askInput.questions },
+    })
+
+    const skipped = ask(askInput)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    replies[1]?.("skip")
+    expect(await skipped).toEqual({
+      behavior: "deny",
+      message: SKIPPED_MESSAGE,
+      toolUseID,
+    })
+
+    // An input that the owner cannot answer gets a deny, with no card.
+    expect(await ask({ questions: [] })).toMatchObject({ behavior: "deny" })
+    expect(replies).toHaveLength(2)
+    fake.release()
+    await record.ended("turn-1")
+  })
+
+  // Bug: the owner skips one question of a card and answers the other, and
+  // the agent reads no answer, or a choice the owner never made, for the
+  // skipped one.
+  test("a skip of one question reaches the agent beside the other answer", async () => {
+    const record = recordingSink(undefined, () =>
+      Promise.resolve({
+        answers: [{ skipped: true as const }, { labels: ["Tests"] }],
+      }),
+    )
+    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Read the note." })
+    await fake.held()
+    const canUseTool = fake.calls[0]?.options.canUseTool
+    if (canUseTool === undefined)
+      throw new Error("The query has no canUseTool.")
+
+    expect(
+      await canUseTool(ASK_TOOL, askInput, {
+        signal: new AbortController().signal,
+        toolUseID,
+        requestId: "request-1",
+      }),
+    ).toEqual({
+      behavior: "allow",
+      updatedInput: {
+        ...askInput,
+        answers: {
+          "Which library should format the dates?": SKIPPED_ONE_ANSWER,
+          "Which checks should run?": "Tests",
+        },
+      },
+      toolUseID,
+    })
+    fake.release()
+    await record.ended("turn-1")
+  })
+
+  // Bug: a stop while the question waits leaves the agent waiting, so the
+  // turn never ends and the thread host waits on itself.
+  test("a stop while a question waits ends the turn one time", async () => {
+    const record = recordingSink(undefined, () => new Promise(() => {}))
+    const { driver } = make(
+      [
+        {
+          messages: toolCall,
+          ask: {
+            at: toolHeldAt,
+            toolName: ASK_TOOL,
+            toolUseID,
+            input: askInput,
+          },
+        },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Read the note." })
+    await record.asked()
+    expect(record.calls.at(-1)?.kind).toBe("question")
+    await driver.stop("turn-1")
+    const outcome = await record.ended("turn-1")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(outcome.result.status).toBe("error")
+    expect(record.endsOf("turn-1")).toHaveLength(1)
   })
 
   // Bug: a file of the draft is dropped, so the log shows a file that the

@@ -25,6 +25,8 @@ import type {
   DriverData,
   DriverSink,
   Driver,
+  QuestionAnswer,
+  QuestionAsk,
   TurnOutcome,
 } from "../queue/types"
 
@@ -68,17 +70,21 @@ export type SinkCall =
   | { kind: "live"; turn: string; delta: DeltaEvent }
   | { kind: "ended"; turn: string; outcome: TurnOutcome }
   | { kind: "approval"; turn: string; request: ApprovalAsk }
+  | { kind: "question"; turn: string; request: QuestionAsk }
   | { kind: "saved"; data: DriverData }
   | { kind: "process"; turn: string; pid: number }
 
 /**
- * A sink that keeps each call. It approves each question, or with `answer`
- * gives each question that answer. `answer` may give a promise that never
- * settles, as an owner who does not answer.
+ * A sink that keeps each call. It approves each approval, or with `answer`
+ * gives each approval that answer. It skips each question of the agent, or
+ * with `reply` gives each one that answer. Each may give a promise that
+ * never settles, as an owner who does not answer.
  */
 export function recordingSink(
   answer: (request: ApprovalAsk) => Promise<ApprovalReply> = () =>
     Promise.resolve({ answer: "approve" }),
+  reply: (request: QuestionAsk) => Promise<QuestionAnswer> = () =>
+    Promise.resolve("skip"),
 ) {
   const calls: SinkCall[] = []
   const waiters = new Map<string, ((outcome: TurnOutcome) => void)[]>()
@@ -97,6 +103,12 @@ export function recordingSink(
       askWaiters = []
       return answer(request)
     },
+    question(turn, request): Promise<QuestionAnswer> {
+      calls.push({ kind: "question", turn, request })
+      for (const resolve of askWaiters) resolve()
+      askWaiters = []
+      return reply(request)
+    },
     saved: (data) => calls.push({ kind: "saved", data }),
     process: (turn, pid) => calls.push({ kind: "process", turn, pid }),
   }
@@ -113,9 +125,9 @@ export function recordingSink(
         waiters.set(turn, [...(waiters.get(turn) ?? []), resolve])
       })
     },
-    /** Resolves when the driver asked a question. */
+    /** Resolves when the driver asked for an approval or an answer. */
     asked(): Promise<void> {
-      if (calls.some((call) => call.kind === "approval")) {
+      if (calls.some((c) => c.kind === "approval" || c.kind === "question")) {
         return Promise.resolve()
       }
       return new Promise((resolve) => askWaiters.push(resolve))

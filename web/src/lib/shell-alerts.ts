@@ -92,15 +92,14 @@ export function followAlerts(
 }
 
 /** Starts the alerts of the window, with the router of the app. */
-export async function startShellAlerts(
+export function startShellAlerts(
   shell: AlertShell,
   router: {
     state: { location: { pathname: string } }
     navigate(options: { href: string }): Promise<void>
   },
-): Promise<void> {
-  const list = await appThreadList()
-  followAlerts(list, shell, {
+): void {
+  followAlerts(appThreadList(), shell, {
     place: () => ({
       focused: document.hasFocus(),
       openThread: threadOfPath(router.state.location.pathname),

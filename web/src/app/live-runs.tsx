@@ -21,18 +21,31 @@ const CredentialsContext = React.createContext<{
  * also refreshes the stored run lists, and so does a snapshot after the
  * stream came back.
  */
-export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
+export function LiveRunsProvider({
+  children,
+  onThreadsChange,
+}: {
+  children: React.ReactNode
+  /** A run or a thread changed: the host thread list reads again. */
+  onThreadsChange?: () => void
+}) {
   const client = useQueryClient()
   const { runs, credentials, dispatchCredentials } = useLiveRuns(
-    (run) =>
+    (run) => {
       runChanged(client, {
         runId: run.id,
         agentId: run.agentId,
         chain: run.chain,
         continues: run.continues,
-      }),
+      })
+      onThreadsChange?.()
+    },
     // A snapshot after a gap: any run may have ended unseen.
-    () => runChanged(client),
+    () => {
+      runChanged(client)
+      onThreadsChange?.()
+    },
+    onThreadsChange,
   )
   const paused = React.useMemo(
     () => ({ pools: credentials, dispatch: dispatchCredentials }),

@@ -22,6 +22,15 @@ async function load(): Promise<ProtocolClient | null> {
   return null
 }
 
+/**
+ * True when the page has a protocol source: the shell, or a dev build. It
+ * answers at once, so a pending page can take the shape of the page that
+ * will open.
+ */
+export function hasProtocolSource(): boolean {
+  return Boolean(shell) || import.meta.env.DEV
+}
+
 /** The protocol source of the page, or null. It loads once. */
 export function protocolClient(): Promise<ProtocolClient | null> {
   loading ??= load()

@@ -396,12 +396,15 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     const running = working && !isEnded(entries)
     const waits = [...(view?.waits ?? []), ...approvalWaits(entries)]
     const { main, subagentOf } = placeSteps(view?.steps ?? emptyRun)
+    // A stop ends the work at its `run.cancel`. The `result` comes later:
+    // after the driver ends, and after the next message for "Send now".
+    const stopAt = entries.find((e) => e.event.type === "run.cancel")?.at
     const calls = buildTurns({
       view: {
         steps: main,
         waits,
         startedAt: view?.startedAt ?? null,
-        endedAt: view?.endedAt ?? null,
+        endedAt: stopAt ?? view?.endedAt ?? null,
       },
       subagentOf,
       live: running,
@@ -434,10 +437,10 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
         s !== answerStep &&
         !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
     )
-    // A stopped turn leaves its call open: its time ends with the turn.
+    // A stopped turn leaves its call open: its time ends with the stop.
     const end = running
       ? now
-      : (entries.findLast((e) => e.at !== null)?.at ?? now)
+      : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
     const steps = shown.map((s) => threadStep(s, folder, waits, now, end))
     const open =
       shown.findLast((s) => s.kind === "tool" && s.status === "running") ??
@@ -516,7 +519,7 @@ export function repositoryLabel(place: ThreadPlace | undefined): string | null {
 
 /** The state pill of the top bar (spec 5.2). */
 export type ThreadStatus =
-  | { kind: "working"; ms: number }
+  | { kind: "working"; ms: number | null }
   | { kind: "approval" }
   | { kind: "question" }
   | { kind: "done" }
@@ -527,7 +530,10 @@ const QUESTION_TOOL = "AskUserQuestion"
 
 /**
  * The state pill: "Approval" or "Question" while a card waits, "Working"
- * while a turn runs, else "Done" or "Failed".
+ * while the session state is `running` or `waiting`, else "Done" or
+ * "Failed". The live state decides, not the entries: the state can say
+ * `running` before the entry of the turn comes, or after its `result`.
+ * With no state yet, a turn with no end gives "Working".
  */
 export function threadStatus(
   log: Pick<ThreadLog, "entries" | "state">,
@@ -540,8 +546,16 @@ export function threadStatus(
       ? { kind: "question" }
       : { kind: "approval" }
   }
+  const state = log.state?.state
   const running = turns.findLast((t) => t.running)
-  if (running !== undefined) return { kind: "working", ms: running.workMs }
-  if (log.state?.state === "failed") return { kind: "failed" }
+  // With no state yet, the entries are all the view has.
+  const working =
+    state === undefined
+      ? running !== undefined
+      : state === "running" || state === "waiting"
+  // With no live turn (the state runs before the entry of the turn, or after
+  // its `result`), the pill shows no time: a "0s" would be false.
+  if (working) return { kind: "working", ms: running?.workMs ?? null }
+  if (state === "failed") return { kind: "failed" }
   return { kind: "done" }
 }

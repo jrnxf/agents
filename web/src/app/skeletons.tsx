@@ -299,7 +299,7 @@ export function NewThreadSkeleton() {
       aria-busy
       className="flex h-full min-h-0 flex-col"
     >
-      <PageHeader title="New thread" />
+      <PageHeader title="New thread" thread />
       <div className="flex min-h-0 flex-1 flex-col items-center overflow-hidden px-6 pt-6 pb-16">
         <div className={newThreadColumn}>
           <NewThreadHero />

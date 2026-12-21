@@ -81,7 +81,7 @@ test("each screen loads with no refusal of the Content Security Policy", async (
   })
   for (const route of [
     "/",
-    "/overview",
+    "/agents",
     "/threads/new",
     "/threads/x",
     "/agents/x",
@@ -91,7 +91,8 @@ test("each screen loads with no refusal of the Content Security Policy", async (
     "/known-issues",
     "/tickets",
     "/schedule",
-    "/machine",
+    "/machines",
+    "/repositories",
     "/settings",
     "/repositories/owner/name",
     "/approve/1",

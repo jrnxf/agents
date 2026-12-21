@@ -39,7 +39,12 @@ import type {
   SendHow,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { ApprovalAsk, Driver, DriverSink } from "../queue/types"
+import type {
+  ApprovalAsk,
+  Driver,
+  DriverSink,
+  QuestionAsk,
+} from "../queue/types"
 import type { MakeDriver } from "../thread/host"
 import type { ListFrame } from "./list"
 
@@ -1000,6 +1005,149 @@ describe("the runner core", () => {
       { type: "approval.update", id: asked.event.id, state: "cancelled" },
       { type: "result", subtype: RESTART_SUBTYPE.approval },
     ])
+  })
+
+  // Bug: the answer of the owner never reaches the waiting agent, a second
+  // answer reaches it again, or a question stays open after its turn, so
+  // the card takes an answer that no agent reads.
+  test("an answer reaches the agent that asked, and the turn end closes an open question", async () => {
+    const h = harness()
+    const sinks: DriverSink[] = []
+    h.make = (input) => {
+      sinks.push(input.sink)
+      const made = makeFakeDriver({
+        sink: input.sink,
+        script: (r) => h.script(r),
+      })
+      h.drivers.push(made)
+      return made
+    }
+    const ask: QuestionAsk = {
+      step: null,
+      toolUseId: "toolu_q",
+      questions: [
+        {
+          question: "Which library?",
+          header: "Library",
+          options: [
+            { label: "date-fns", description: "Small." },
+            { label: "Temporal", description: "Built in." },
+          ],
+          multiSelect: false,
+        },
+      ],
+    }
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const turn = (await entryOf(h, (e) => e.event.type === "user.message")).turn
+    const held = sinks.at(-1)
+    if (turn === undefined || held === undefined) throw new Error("No turn.")
+    const answer = (question: string, body: Record<string, unknown>) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "question.answer",
+        question,
+        ...body,
+      } as Command)
+
+    const first = held.question(turn, ask)
+    const asked = await entryOf(h, (e) => e.event.type === "question")
+    expect(runner.state(h.thread)?.state).toBe("waiting")
+    const answers = [{ labels: ["Temporal"] }]
+    const receipt = await answer(String(asked.event.id), {
+      answer: { answers },
+    })
+    expect(receipt.state).toBe("accepted")
+    expect(await first).toEqual({ answers })
+    expect(
+      await answer(String(asked.event.id), { answer: "skip" }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: "question_closed" },
+    })
+
+    const second = held.question(turn, ask)
+    const open = await entryOf(
+      h,
+      (e) => e.event.type === "question" && e.event.id !== asked.event.id,
+    )
+    // An answer that comes during the stop is refused: the driver already
+    // gave the agent "no answer", so the log must not say "answered".
+    const [, late] = await Promise.all([
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "turn.cancel",
+        turn,
+      }),
+      answer(String(open.event.id), { answer: { answers } }),
+    ])
+    expect(late).toMatchObject({
+      state: "refused",
+      reason: { code: "question_closed" },
+    })
+    await expect(second).rejects.toThrow("no answer")
+    const own = (await storedLog(h)).filter((e) => e.turn === turn)
+    expect(own.slice(-2).map((e) => e.event)).toMatchObject([
+      { type: "question.update", id: open.event.id, state: "cancelled" },
+      { type: "result" },
+    ])
+    expect(own.map((e) => e.event)).toContainEqual({
+      type: "question.update",
+      id: asked.event.id,
+      state: "answered",
+      answers,
+    })
+  })
+
+  // Bug: an approval answer that comes while the owner stops the turn runs
+  // after run.cancel and is logged as approved, though the agent got none.
+  test("an approval answer during a stop is refused", async () => {
+    const h = harness()
+    const sinks: DriverSink[] = []
+    h.make = (input) => {
+      sinks.push(input.sink)
+      const made = makeFakeDriver({
+        sink: input.sink,
+        script: (r) => h.script(r),
+      })
+      h.drivers.push(made)
+      return made
+    }
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const turn = (await entryOf(h, (e) => e.event.type === "user.message")).turn
+    const held = sinks.at(-1)
+    if (turn === undefined || held === undefined) throw new Error("No turn.")
+    const waiting = held.approval(turn, ask)
+    const asked = await entryOf(h, (e) => e.event.type === "approval")
+    const [, late] = await Promise.all([
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "turn.cancel",
+        turn,
+      }),
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "approval.answer",
+        approval: String(asked.event.id),
+        answer: "approve",
+      } as Command),
+    ])
+    expect(late).toMatchObject({
+      state: "refused",
+      reason: { code: "turn_ended" },
+    })
+    await waiting.catch(() => undefined)
+    const own = (await storedLog(h)).filter((e) => e.turn === turn)
+    expect(own.map((e) => e.event)).not.toContainEqual(
+      expect.objectContaining({ type: "approval.update", state: "approved" }),
+    )
   })
 
   test("a thread.delete retried after a restart is refused as unknown", async () => {

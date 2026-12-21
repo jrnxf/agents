@@ -11,6 +11,8 @@ type TurnSeen = {
   approvals: string[]
   /** An `approval` entry of the turn has no id. */
   unreadApproval: boolean
+  /** The ids of its questions, in the order of the log. */
+  questions: string[]
 }
 
 /**
@@ -26,11 +28,12 @@ function idOf(event: object): string | null {
  * turn has no `result` when the log holds an entry with its turn id and no
  * `result` for it, so a turn cut before its `run.start` counts too. An
  * approval is pending when no `approval.update` names its id, wherever that
- * update is in the log.
+ * update is in the log. So is a question with no `question.update`.
  */
 export function readLog(entries: readonly Entry[]): LogFacts {
   const turns = new Map<string, TurnSeen>()
   const answered = new Set<string>()
+  const closed = new Set<string>()
   let hasRunStart = false
 
   for (const entry of entries) {
@@ -39,6 +42,10 @@ export function readLog(entries: readonly Entry[]): LogFacts {
     if (event.type === "approval.update") {
       const id = idOf(event)
       if (id !== null) answered.add(id)
+    }
+    if (event.type === "question.update") {
+      const id = idOf(event)
+      if (id !== null) closed.add(id)
     }
     if (entry.turn === undefined) continue
 
@@ -49,6 +56,7 @@ export function readLog(entries: readonly Entry[]): LogFacts {
         cancelled: false,
         approvals: [],
         unreadApproval: false,
+        questions: [],
       }
       turns.set(entry.turn, seen)
     }
@@ -60,6 +68,12 @@ export function readLog(entries: readonly Entry[]): LogFacts {
       if (id === null) seen.unreadApproval = true
       else seen.approvals.push(id)
     }
+    if (event.type === "question") {
+      // A question has no unread case: a question with no id fails its
+      // schema, so no reader shows it, and it needs no update.
+      const id = idOf(event)
+      if (id !== null) seen.questions.push(id)
+    }
   }
 
   const cut: CutTurn[] = []
@@ -70,6 +84,7 @@ export function readLog(entries: readonly Entry[]): LogFacts {
       cancelled: seen.cancelled,
       pendingApprovals: seen.approvals.filter((id) => !answered.has(id)),
       unreadApproval: seen.unreadApproval,
+      pendingQuestions: seen.questions.filter((id) => !closed.has(id)),
     })
   }
   return { cut, hasRunStart }

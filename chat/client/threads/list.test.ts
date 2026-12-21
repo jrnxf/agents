@@ -316,6 +316,36 @@ test("the host threads show once each, in their repository group", async () => {
   expect([...set]).toEqual(["chain-api"])
 })
 
+// Bug: an ended thread stays in the sidebar (desktop shell issue 05).
+test("a thread that ends or is archived leaves the rows and the groups", async () => {
+  const ending = summary({ title: "Ends", state: "running" })
+  const archiving = summary({ title: "Archived" })
+  const kept = summary({ title: "Kept" })
+  const { list, runner } = await liveList([ending, archiving, kept])
+  const titles = (snapshot: ThreadListSnapshot) => ({
+    rows: snapshot.threads.map((thread) => thread.summary.title),
+    groups: snapshot.groups.flatMap((group) =>
+      group.threads.map((thread) => thread.summary.title),
+    ),
+  })
+  expect(titles(list.snapshot()).groups.toSorted()).toEqual([
+    "Archived",
+    "Ends",
+    "Kept",
+  ])
+
+  runner.put({ ...ending, state: "ended", seq: ending.seq + 1 })
+  runner.put({ ...archiving, archived: true, seq: archiving.seq + 1 })
+  // Both frames are in: the list holds the ended and the archived summary.
+  const after = await until(
+    list,
+    (s) =>
+      s.all.some((thread) => thread.summary.state === "ended") &&
+      s.all.some((thread) => thread.summary.archived),
+  )
+  expect(titles(after)).toEqual({ rows: ["Kept"], groups: ["Kept"] })
+})
+
 // Bug: the needs-you count differs from the rows in the filter.
 test("the needs-you count is the count of threads for which ownerOf gives you", async () => {
   const threads = fixtureThreads()

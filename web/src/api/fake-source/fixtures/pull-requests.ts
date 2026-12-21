@@ -89,7 +89,7 @@ export const pullRequests: FakeFixture = {
     permissionMode: "acceptEdits",
   },
   state: "running",
-  gaps: {
+  gaps: () => ({
     pullRequests: [
       {
         number: 209,
@@ -152,7 +152,7 @@ export const pullRequests: FakeFixture = {
         triesLimit: null,
       },
     ],
-  },
+  }),
   lines: [
     message(
       "p1",

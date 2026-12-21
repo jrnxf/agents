@@ -4,6 +4,7 @@
 // `chat/client`) gives the data. This file only draws it.
 import {
   deliveryOf,
+  formatDuration,
   formatLiveDuration,
   formatStepDuration,
   type ThreadLine,
@@ -114,7 +115,12 @@ function StepRow({
         )}
       </span>
       <span className="meta-size whitespace-nowrap text-muted-foreground num">
-        {live ? formatLiveDuration(ms) : formatStepDuration(ms)}
+        {live
+          ? formatLiveDuration(ms)
+          : // Tenths under 1s, as round 12 ("0.1s"). Whole seconds from 1s.
+            ms < 950
+            ? formatStepDuration(ms)
+            : formatDuration(ms / 1000)}
       </span>
     </div>
   )
@@ -148,10 +154,11 @@ function Fold({
         {/* "Worked 3m 40s · 9 steps": the words of the run page. */}
         <span>
           Worked
-          {fold.workMs > 0 && (
+          {/* Whole seconds, as the home list and the panel: no "Worked 0s". The run page keeps tenths. */}
+          {fold.workMs >= 500 && (
             <span className="ml-1 meta-size num">
               {" "}
-              {formatStepDuration(fold.workMs)}
+              {formatDuration(fold.workMs / 1000)}
             </span>
           )}
         </span>

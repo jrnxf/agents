@@ -120,7 +120,9 @@ function StatePill({ status }: { status: ThreadStatus }) {
             className="size-2.5 animate-spin-slow rounded-full border border-dashed border-current motion-reduce:animate-none"
           />
           Working
-          <span className="meta-size num">{shortAge(status.ms)}</span>
+          {status.ms !== null && (
+            <span className="meta-size num">{shortAge(status.ms)}</span>
+          )}
         </Pill>
       )
     case "approval":
@@ -162,7 +164,7 @@ function PlaceMark({
           />
         }
       >
-        <RepoMark name={label} repository={repository} />
+        <RepoMark label={label} repository={repository} />
       </TooltipTrigger>
       <TooltipContent side="bottom" align="start">
         {label}
