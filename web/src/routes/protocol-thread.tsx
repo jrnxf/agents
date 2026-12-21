@@ -9,6 +9,7 @@ import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
 import { ThreadCards } from "@/components/thread/thread-cards"
 import { ThreadComposer } from "@/components/thread/thread-composer"
+import { ThreadPlanLine } from "@/components/thread/thread-plan-line"
 import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
 
 import type { ProtocolClient } from "@/api/protocol-client"
@@ -29,6 +30,7 @@ export function ProtocolThreadPage({
   const slots = React.useMemo(
     () => ({
       cards: <ThreadCards client={client} threadId={threadId} />,
+      planLine: <ThreadPlanLine />,
       composer: (
         <ThreadComposer key={threadId} client={client} threadId={threadId} />
       ),

@@ -14,6 +14,7 @@ import { attachmentsModule } from "./attachments"
 import { cards } from "./fixtures/cards"
 import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { folderOnly } from "./fixtures/folder-only"
+import { plans } from "./fixtures/plan"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
 import { untitled } from "./fixtures/untitled"
@@ -46,6 +47,7 @@ export const fixtures: FakeFixture[] = [
   sendOff,
   noCancel,
   takesFiles,
+  ...plans,
 ]
 
 /** The id of the fake runner. */

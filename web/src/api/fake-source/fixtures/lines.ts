@@ -91,7 +91,7 @@ export function call(
   turn: string,
   step: number,
   toolName: string,
-  input: Record<string, string>,
+  input: Record<string, unknown>,
   from: number,
   end?: number,
   output = "",

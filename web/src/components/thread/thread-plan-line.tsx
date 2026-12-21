@@ -1,0 +1,146 @@
+// The agent's plan (thread screens spec 5.5, issue 08): the todo list of the
+// agent, pinned above the composer as one folded line, "Agent's plan · 3 of
+// 7" with the item that runs now. A click opens the list in place, each item
+// with its state. The line hides when the thread has no plan, and when each
+// item is done and the turn ended (`threadPlan` of `chat/client`).
+import { threadPlan, type PlanItem } from "@jrnxf/agents/chat/client"
+import {
+  ChevronRightIcon,
+  CircleCheckIcon,
+  CircleIcon,
+  ListTodoIcon,
+} from "lucide-react"
+import * as React from "react"
+
+import { useThreadView } from "./thread-view"
+import { panelMotion } from "@/components/ai/panel-motion"
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible"
+import { cn } from "@/lib/utils"
+
+const stateLabel: Record<PlanItem["status"], string> = {
+  completed: "Done",
+  in_progress: "Running",
+  pending: "Waiting",
+}
+
+/** The mark of the state of an item: a check, a turning ring, a ring. */
+function ItemMark({ status }: { status: PlanItem["status"] }) {
+  if (status === "completed") {
+    return (
+      <CircleCheckIcon
+        aria-hidden
+        className="size-3.5 justify-self-center text-muted-foreground"
+      />
+    )
+  }
+  if (status === "in_progress") {
+    return (
+      <span
+        aria-hidden
+        className="size-3 animate-spin-slow justify-self-center rounded-full border border-dashed border-live motion-reduce:animate-none"
+      />
+    )
+  }
+  return (
+    <CircleIcon
+      aria-hidden
+      className="size-3.5 justify-self-center text-muted-foreground/60"
+    />
+  )
+}
+
+function PlanRow({ item }: { item: PlanItem }) {
+  return (
+    <li
+      data-slot="thread-plan-item"
+      data-status={item.status}
+      className="grid min-h-7 grid-cols-[20px_minmax(0,1fr)] items-center gap-2 px-2 py-1 text-ui leading-5"
+    >
+      <ItemMark status={item.status} />
+      <span
+        className={cn(
+          "min-w-0 wrap-break-word",
+          item.status === "completed" && "text-muted-foreground line-through",
+          item.status === "in_progress" && "font-medium text-foreground",
+          item.status === "pending" && "text-foreground/80",
+        )}
+      >
+        <span className="sr-only">{stateLabel[item.status]}: </span>
+        {item.subject}
+      </span>
+    </li>
+  )
+}
+
+/** The plan line slot of the thread view. */
+export function ThreadPlanLine() {
+  const { turns } = useThreadView()
+  const plan = React.useMemo(() => threadPlan(turns), [turns])
+  if (plan === null) return null
+  const total = plan.items.length
+  return (
+    <div data-slot="thread-plan" className="shrink-0 px-4 md:px-5">
+      <div className="mx-auto w-full max-w-[540px] pb-2">
+        <div className="rounded-md border bg-card">
+          <Collapsible className="flex flex-col">
+            <CollapsibleTrigger
+              data-slot="thread-plan-line"
+              render={
+                // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- the trigger passes its text to the button
+                <button
+                  type="button"
+                  className="group/plan flex h-9 min-w-0 items-center gap-2 rounded-md px-3 text-left text-ui transition-colors outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50"
+                />
+              }
+            >
+              <ChevronRightIcon
+                aria-hidden
+                className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-120 ease-out group-data-[panel-open]/plan:rotate-90 motion-reduce:transition-none"
+              />
+              <ListTodoIcon
+                aria-hidden
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+              <span className="shrink-0 font-medium text-foreground">
+                Agent's plan
+              </span>
+              <span
+                aria-hidden
+                className="size-[3px] shrink-0 rounded-full bg-muted-foreground/50"
+              />
+              <span className="shrink-0 text-muted-foreground num">
+                {plan.done} of {total}
+              </span>
+              {plan.current !== null && (
+                <>
+                  <span
+                    aria-hidden
+                    className="size-[3px] shrink-0 rounded-full bg-muted-foreground/50"
+                  />
+                  <span
+                    data-slot="thread-plan-current"
+                    className="min-w-0 truncate text-foreground/80"
+                  >
+                    {plan.current.subject}
+                  </span>
+                </>
+              )}
+            </CollapsibleTrigger>
+            <CollapsibleContent render={<div className={panelMotion} />}>
+              <ol className="flex max-h-[40vh] flex-col overflow-y-auto border-t px-1 py-1.5">
+                {plan.items.map((item, index) => (
+                  // An item has no id of its own in a TodoWrite list.
+                  <PlanRow key={index} item={item} />
+                ))}
+              </ol>
+            </CollapsibleContent>
+          </Collapsible>
+        </div>
+      </div>
+    </div>
+  )
+}
