@@ -5,6 +5,7 @@
 // and the lines. This file draws them and reads the keys.
 import {
   answerOf,
+  draftText,
   EMPTY_DRAFT,
   pickOption,
   typeAnswer,
@@ -22,6 +23,7 @@ import * as React from "react"
 
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import { isTextTarget, openLayer } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
 import type { QuestionItem, QuestionReply } from "@jrnxf/agents/chat/protocol"
@@ -45,16 +47,6 @@ function Key({ children }: { children: React.ReactNode }) {
     >
       {children}
     </kbd>
-  )
-}
-
-/** Is the key for a text field, so the card must leave it alone? */
-function typing(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  return (
-    target.isContentEditable ||
-    target instanceof HTMLTextAreaElement ||
-    (target instanceof HTMLInputElement && target.type !== "checkbox")
   )
 }
 
@@ -227,32 +219,24 @@ function QuestionBody({
   )
 }
 
-/** The text of an answer for the review and the answered card. */
-function draftText(draft: QuestionDraft): string | null {
-  const text = draft.text.trim()
-  if (text !== "") return text
-  return draft.labels.length > 0 ? draft.labels.join(", ") : null
-}
-
 /**
  * The open question card, in place of the composer. It takes its data as
  * props: `ThreadCards` feeds it from the stream and sends its answer.
  */
 export function QuestionCardView({
   card,
-  questions,
   onAnswer,
   pending,
   error,
 }: {
   card: OpenQuestionCard
-  questions: readonly QuestionItem[]
   onAnswer: (answer: QuestionAnswer) => void
   /** The answer on its way, or null. */
   pending: "answer" | "skip" | null
   /** Why the last answer did not count. */
   error: string | null
 }) {
+  const { questions } = card
   const many = questions.length > 1
   const [drafts, setDrafts] = React.useState<QuestionDraft[]>(() =>
     questions.map(() => EMPTY_DRAFT),
@@ -309,7 +293,8 @@ export function QuestionCardView({
     if (busy) return
     if (review) send(drafts)
     else if (!many) send(drafts)
-    else if (draftText(draft) !== null) go(tab + 1)
+    // Enter goes to the next tab, answered or not (spec 5.4).
+    else go(tab + 1)
   }
 
   const skip = () => {
@@ -317,39 +302,41 @@ export function QuestionCardView({
   }
 
   // The keys of the card: numbers pick, Esc skips, the arrows move between
-  // tabs, Enter goes on. A key in another text field, or with a modifier,
-  // is not for the card.
+  // tabs, Enter goes on. A key with a modifier, a key of another text field
+  // and a key while a dialog or a menu is open are not for the card. The
+  // card's own field keeps its keys, but Esc skips from it too.
   const keys = React.useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey) return
-    if (event.altKey || event.isComposing) return
-    const own = event.target === inputRef.current
+    if (event.defaultPrevented || event.isComposing) return
+    if (event.metaKey || event.ctrlKey || event.altKey) return
+    const target = event.target
+    const own = target === inputRef.current
+    if (!own && isTextTarget(target)) return
+    if (document.querySelector(openLayer) !== null) return
     if (event.key === "Escape") {
       event.preventDefault()
       skip()
       return
     }
-    if (typing(event.target) && !own) return
     if (own) return
-    const target = event.target
-    if (
-      target instanceof HTMLElement &&
-      target.closest("[role=dialog], [role=menu], [role=listbox]") !== null
-    ) {
-      return
-    }
     if (many && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault()
       go(tab + (event.key === "ArrowLeft" ? -1 : 1))
       return
     }
     if (event.key === "Enter") {
-      // A focused button answers Enter itself.
-      if (target instanceof HTMLButtonElement) return
+      // Only a press on the card: a link, a summary or another control of
+      // the page keeps its own Enter, and a button of the card answers
+      // Enter itself.
+      const card = cardRef.current
+      if (!(target instanceof Node) || card === null) return
+      if (!card.contains(target) || target instanceof HTMLButtonElement) return
       event.preventDefault()
       enter()
       return
     }
-    if (item === undefined || !/^[1-9]$/.test(event.key)) return
+    // A held number key picks once, not on each repeat.
+    if (event.repeat || item === undefined) return
+    if (!/^[1-9]$/.test(event.key)) return
     const number = Number(event.key)
     const option = item.options[number - 1]
     if (option !== undefined) {
@@ -365,10 +352,9 @@ export function QuestionCardView({
     return () => window.removeEventListener("keydown", keys)
   }, [])
 
-  const [first] = questions
   const title = review
     ? "Review your answers"
-    : (item?.question ?? first?.question ?? card.question)
+    : (item?.question ?? card.question)
   const pendingLabel =
     pending === "answer" && !many && item !== undefined && !item.multiSelect
       ? (draft.labels[0] ?? null)

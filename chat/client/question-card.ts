@@ -43,6 +43,19 @@ export function questionReplyOf(draft: QuestionDraft): QuestionReply | null {
   return null
 }
 
+/** The text of a reply: its labels ("Unit tests, Replay"), its text, or "Skipped". */
+export function replyText(reply: QuestionReply): string {
+  if ("skipped" in reply) return "Skipped"
+  if ("text" in reply) return reply.text
+  return reply.labels.join(", ")
+}
+
+/** The text of a draft for the review, or null while it has no reply. */
+export function draftText(draft: QuestionDraft): string | null {
+  const reply = questionReplyOf(draft)
+  return reply === null ? null : replyText(reply)
+}
+
 /**
  * The answer of `question.answer`: one reply for each question, in order.
  * Null until each question has one.
@@ -80,33 +93,18 @@ export type AnsweredQuestion = {
 }
 
 function answeredRow(item: QuestionItem, reply: QuestionReply): AnsweredRow {
-  if ("skipped" in reply) {
-    return {
-      question: item.question,
-      answer: "Skipped",
-      detail: null,
-      skipped: true,
-    }
-  }
-  if ("text" in reply) {
-    return {
-      question: item.question,
-      answer: reply.text,
-      detail: null,
-      skipped: false,
-    }
-  }
-  const [only] = reply.labels
+  const labels = "labels" in reply ? reply.labels : []
+  const [only] = labels
   const detail =
-    reply.labels.length === 1
+    labels.length === 1
       ? (item.options.find((option) => option.label === only)?.description ??
         null)
       : null
   return {
     question: item.question,
-    answer: reply.labels.join(", "),
+    answer: replyText(reply),
     detail: detail === null || detail.trim() === "" ? null : detail,
-    skipped: false,
+    skipped: "skipped" in reply,
   }
 }
 
@@ -134,13 +132,13 @@ export function closedQuestionOf(
         const reply = answers[index]
         return reply === undefined ? [] : [answeredRow(item, reply)]
       })
+      // A question that the owner skipped among others is no answer.
+      const answered = rows.filter((row) => !row.skipped).length
       return {
         kind: "question",
         id: card.event.id,
         title:
-          rows.length === 1
-            ? "You answered"
-            : `You answered ${rows.length} questions`,
+          answered <= 1 ? "You answered" : `You answered ${answered} questions`,
         rows,
       }
     }

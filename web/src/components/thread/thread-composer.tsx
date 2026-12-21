@@ -137,7 +137,10 @@ export function ThreadComposer({
 
   // A question of the agent takes the place of the composer while it waits
   // (spec 5.4). When it closes, the field comes back with the focus.
-  const question = openCardOf(log.entries)?.kind === "question"
+  const question = React.useMemo(
+    () => openCardOf(log.entries)?.kind === "question",
+    [log.entries],
+  )
   const hadQuestion = React.useRef(question)
   React.useEffect(() => {
     if (hadQuestion.current && !question) field.current?.focus()

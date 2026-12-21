@@ -2,7 +2,7 @@
 // an approval with no answer yet, or a question. The owner label, the cards
 // in the thread and the rows that answer a card in place all read this one
 // view model. Pure: no React, no DOM, no clock.
-import { questionEventSchema } from "../protocol"
+import { replayQuestions } from "../protocol"
 
 import type {
   ApprovalEvent,
@@ -53,11 +53,8 @@ export type OpenQuestionCard = {
   question: string
   /** The labels of the options of the first question, in their order. */
   choices: string[]
-  /**
-   * Each question of the event, in order. Absent in a card that a source
-   * builds by hand.
-   */
-  questions?: QuestionItem[]
+  /** Each question of the event, in order. */
+  questions: QuestionItem[]
   /** The `seq` of the `question` entry. */
   seq?: number
   /** The turn of the question, when its entry names one. */
@@ -95,10 +92,14 @@ export type OpenCardEntry = Pick<Entry, "seq" | "event"> & {
  * the turn ended before the owner answered.
  */
 export function openCardOf(entries: readonly OpenCardEntry[]): OpenCard | null {
+  // A question waits by the one rule of the log (`replayQuestions`): no
+  // update of its id yet. Its place in the order is its first entry.
+  const waiting = new Map(
+    replayQuestions(entries.map((entry) => entry.event))
+      .filter((card) => card.state === "pending")
+      .map((card) => [card.event.id, card.event]),
+  )
   const open = new Map<string, OpenCard>()
-  // A question closes for good: a second event of its id does not open it
-  // again (an entry never changes, protocol rule 5).
-  const seen = new Set<string>()
   for (const entry of entries) {
     const { event } = entry
     if (isApprovalEvent(event)) {
@@ -120,23 +121,20 @@ export function openCardOf(entries: readonly OpenCardEntry[]): OpenCard | null {
     } else if (isApprovalUpdateEvent(event)) {
       open.delete(event.id)
     } else if (event.type === "question") {
-      const parsed = questionEventSchema.safeParse(event)
-      if (!parsed.success || seen.has(parsed.data.id)) continue
-      const { id, questions } = parsed.data
-      seen.add(id)
+      const id = (event as { id?: unknown }).id
+      const question = typeof id === "string" ? waiting.get(id) : undefined
+      if (question === undefined || open.has(question.id)) continue
+      const { questions } = question
       const first = questions[0]
-      open.set(id, {
+      open.set(question.id, {
         kind: "question",
-        id,
+        id: question.id,
         question: first?.question ?? "",
         choices: first?.options.map((option) => option.label) ?? [],
         questions,
         seq: entry.seq,
         turn: entry.turn ?? null,
       })
-    } else if (event.type === "question.update") {
-      const id = (event as { id?: unknown }).id
-      if (typeof id === "string") open.delete(id)
     }
   }
   let last: OpenCard | null = null

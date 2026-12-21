@@ -338,8 +338,6 @@ export function ThreadCards({
   )
   if (card === null) return null
   if (card.kind === "question") {
-    // A question that a source built by hand has no questions to show.
-    if (card.questions === undefined) return null
     return (
       <QuestionColumn>
         {/* A new question starts with no answer on its way. */}
@@ -398,11 +396,7 @@ function OpenApproval({
       })
       .catch((cause: unknown) => {
         setPending(null)
-        setError(
-          cause instanceof Error && cause.message !== ""
-            ? cause.message
-            : "The answer did not reach the thread.",
-        )
+        setError(failure(cause, "The answer did not reach the thread."))
       })
   }
   return (
@@ -460,7 +454,6 @@ function OpenQuestion({
   return (
     <QuestionCardView
       card={card}
-      questions={card.questions ?? []}
       onAnswer={answer}
       pending={pending}
       error={error}
