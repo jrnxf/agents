@@ -1,5 +1,7 @@
 # The provider list
 
+Status: built in PR 524.
+
 Wave 1. Spec: [more drivers](../spec.md), sections 5.1, 5.7 and 7.3.
 
 ## What
