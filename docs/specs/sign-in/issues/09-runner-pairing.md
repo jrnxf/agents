@@ -24,7 +24,6 @@ The Mac app pairs its own runner with a second pairing of the kind runner (spec 
 The security rules of the spec that this issue builds, word for word:
 
 - "**One credential for each device and each runner.** Two devices never share one. So the owner removes one device and the others keep working."
-- "**A secret never goes in a URL that a server sees.** A credential goes in the `Authorization` header or in a cookie. The pairing code goes in the fragment of the link, which the browser does not send."
 - "**A runner credential holds the line of its own runner, and nothing else.** It reads no thread, sends no command and makes no pairing."
 - Spec section 5.8: "Only the socket serves them, never the hub."
 
@@ -47,4 +46,6 @@ New: `runner/hub/pairing.ts`. Changed: `runner/server/server.ts`, `runner/main.t
 
 ## Dependencies
 
-Issues 01, 03, 04 and 07 (`DELETE /v1/runners/current`). Hub copy issue 04 builds the line that `PUT /v1/hub` opens.
+Issues 01, 03, 04 and 07 (`DELETE /v1/runners/current`).
+
+Soft, not a dependency: hub copy issue 04 builds the line that `PUT /v1/hub` opens, and it builds on this issue. This issue lands first, with the line closed.

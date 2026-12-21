@@ -2,11 +2,11 @@
 
 Status: not built.
 
-Wave 3. Spec: [sign-in and pairing](../spec.md), section 5.10, decision 6.2 item 9, and "done when" item 5.
+Wave 3. Spec: [sign-in and pairing](../spec.md), section 5.10, decision 6.2 item 9, and "done when" item 5 (its device half).
 
 ## What
 
-1. The device paths of spec section 5.10, each behind a device credential: `POST /v1/pairings`, `GET /v1/pairings/:id`, `DELETE /v1/pairings/:id`, `GET /v1/devices`, `PATCH /v1/devices/:id`, `DELETE /v1/devices/:id`, `GET /v1/runners/access` and `DELETE /v1/runners/:id/access`.
+1. The device paths of spec section 5.10, each behind a device credential: `POST /v1/pairings`, `GET /v1/pairings/:id`, `DELETE /v1/pairings/:id`, `GET /v1/devices`, `PATCH /v1/devices/:id`, `DELETE /v1/devices/:id` for a device by its id, `GET /v1/runners/access` and `DELETE /v1/runners/:id/access`.
 2. `DELETE /v1/runners/current`, behind a runner credential: a runner removes itself.
 3. A pairing made through `POST /v1/pairings` has `created_by` set to the device that asks. `GET /v1/devices` marks that device `current`.
 4. A map from credential id to open connections, in `platform/access/connections.ts`. Each stream of `platform/http/routes/events.ts` joins it, with the credential id that issue 04 gives the handler. The line of the hub copy spec joins it later.
@@ -28,7 +28,7 @@ The security rules of the spec that this issue builds, word for word:
 
 Checks:
 
-- A removal of a device closes its open stream within 1s, and its next request gets 401. ("Done when" item 5.) The runner half of that item waits for the line: issue 11.
+- A removal of a device closes its open stream within 1s, and its next request gets 401. ("Done when" item 5.) The runner half of that item waits for the line: issue 12.
 - A runner credential gets 403 `credential_kind` on `POST /v1/pairings`.
 - `GET /v1/devices` and `GET /v1/runners/access` answer rows that parse with the schemas of issue 03, with no digest.
 - A new pairing sends one push to each other device, and none to the device that paired.
@@ -47,4 +47,4 @@ New: `platform/access/connections.ts`. Changed: `platform/http/routes/access.ts`
 
 ## Dependencies
 
-Issues 01, 03 and 04. Issue 05 (the route file). Issue 02 for the `devices remove` code, which this issue calls too.
+Issues 01, 03 and 04. Issue 05 (the route file, and `DELETE /v1/devices/current`, the sign out, which this issue does not build again). Issue 02 for the `devices remove` code, which this issue calls too.

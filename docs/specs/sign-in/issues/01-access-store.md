@@ -8,12 +8,13 @@ Wave 1. Spec: [sign-in and pairing](../spec.md), sections 5.2, 5.3 (items 2, 4, 
 
 1. `access_credentials` and `access_pairings` in `platform/db/schema.ts`, with the columns of spec section 5.10, and a new migration in `platform/db/migrations/`. `digest` is unique in each table. `runner_id` is unique.
 2. `push_subscriptions` gets a nullable `device_id`, in the same migration.
-3. `platform/access/credential.ts` (new): make a credential (`agd_` or `agr_`, then 32 random bytes in base64url), its SHA-256 digest, and a check by digest with one indexed read. The check returns the id, the kind and the runner id, or nothing. It treats a credential with no use for 30 days as expired.
-4. The last use: the check writes `last_used_at` and `last_address` at most one time a minute for each credential.
-5. `platform/access/pairing.ts` (new): make a pairing code (12 characters of Crockford base32, 60 bits), its digest, and a reader of a typed code. The reader ignores case, dashes and spaces, and reads `O` as `0` and `I` and `L` as `1`. A pairing ends 10 minutes after it is made.
-6. The redeem in one transaction: check the digest, the time and the kind, mark the pairing used, and make the credential. A runner redeem binds the credential to the runner id and replaces the credential of an earlier pairing of the same runner id.
-7. The limit: 10 failed redeems in the last minute for the whole hub, then each redeem fails with `pairing_limit` until the minute passes.
-8. Each query uses Drizzle in `platform/db/` (`platform/db/access.ts`, new), through `run()` of `platform/db/pool`.
+3. A table `hub_identity` with one row, in the same migration: `id` (a UUID that the hub makes at its first start) and `created_at`. `GET /v1/info` of issue 04 reads it, and the runner checks it in `welcome` (issue 13).
+4. `platform/access/credential.ts` (new): make a credential (`agd_` or `agr_`, then 32 random bytes in base64url), its SHA-256 digest, and a check by digest with one indexed read. The check returns the id, the kind and the runner id, or nothing. It treats a credential with no use for 30 days as expired.
+5. The last use: the check writes `last_used_at` and `last_address` at most one time a minute for each credential.
+6. `platform/access/pairing.ts` (new): make a pairing code (12 characters of Crockford base32, 60 bits), its digest, and a reader of a typed code. The reader ignores case, dashes and spaces, and reads `O` as `0` and `I` and `L` as `1`. A pairing ends 10 minutes after it is made.
+7. The redeem in one transaction: check the digest, the time and the kind, mark the pairing used, and make the credential. A runner redeem binds the credential to the runner id and replaces the credential of an earlier pairing of the same runner id.
+8. The limit: 10 failed redeems in the last minute for the whole hub, then each redeem fails with `pairing_limit` until the minute passes. The counter lives in the memory of the service, not in Postgres. A restart of the service resets it.
+9. Each query uses Drizzle in `platform/db/` (`platform/db/access.ts`, new), through `run()` of `platform/db/pool`.
 
 ## Why
 
@@ -33,6 +34,7 @@ Checks:
 - No column of either table holds a credential or a pairing code in plain text. A test reads each row after a redeem and finds neither secret.
 - A second redeem of one code fails. A redeem after 10 minutes fails. A redeem of a device code as a runner fails. Each failure is the same `pairing_invalid`.
 - A second pairing of one runner id leaves one credential row for that runner. The first credential no longer checks.
+- The hub id stays the same across a restart of the service.
 - `bun preflight` passes.
 
 ## Tests

@@ -15,7 +15,7 @@ Wave 2. Spec: [sign-in and pairing](../spec.md), sections 5.1, 5.9 and 5.13, rul
 2. The proof reads the cookie `__Host-agents_session` or `Authorization: Bearer agd_…` or `agr_…`, and checks it with the code of issue 01. It runs on each peer, loopback too.
 3. A route mark for the public paths, in `platform/http/router.ts`. The public paths, and no others: the files of the web build and the sign-in page, `GET /v1/info`, `POST /v1/pair/redeem`, the webhook routes (`exemptOrigin` today), and the health check of the host if one exists.
 4. A route mark for the paths that a runner credential reaches. Today that is `DELETE /v1/runners/current` and the line path. The hub copy spec adds its two file paths (hub copy issue 10) through this mark.
-5. `GET /v1/info` on the hub: the kind `hub`, its id, its name and its versions. The hub id is a UUID that the hub makes once and keeps in Postgres.
+5. `GET /v1/info` on the hub: the kind `hub`, its id, its name and its versions. The hub id is the UUID of the `hub_identity` table of issue 01.
 6. `platform/http/page-reads.ts` names the preloads only when the page request carries a valid cookie. A page with no cookie starts no read that fails.
 7. The handler gets the credential id of the request, so later issues know the device of each request (issue 07, and the mailbox of the hub copy spec).
 
@@ -55,7 +55,7 @@ Checks:
 
 ## Files
 
-Changed: `platform/http/guards.ts`, `platform/http/router.ts` (the two marks), `platform/http/server.ts`, `platform/http/page-reads.ts`, each route file in `platform/http/routes/` that holds a public path. New: a `/v1/info` route in `platform/http/routes/`, the hub id in `platform/db/access.ts`.
+Changed: `platform/http/guards.ts`, `platform/http/router.ts` (the two marks), `platform/http/server.ts`, `platform/http/page-reads.ts`, each route file in `platform/http/routes/` that holds a public path. New: a `/v1/info` route in `platform/http/routes/`. Changed: the read of the hub id in `platform/db/access.ts` (issue 01).
 
 ## Dependencies
 

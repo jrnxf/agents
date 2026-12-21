@@ -14,7 +14,7 @@ Wave 1. Spec: [sign-in and pairing](../spec.md), sections 5.10 (the paths of the
 
 ## Why
 
-Each app (the web app, the Mac app, the runner and the Expo app later) uses one client code (spec section 5.10). The wire is frozen, and a change to `chat/protocol` goes through the protocol spec (decision 0014, item 5). These are additions only (protocol rule 7), so they need no protocol second round. They land first, so issues 04 to 10 build on one set of types.
+Each app (the web app, the Mac app, the runner and the Expo app later) uses one client code (spec section 5.10). The wire is frozen, and a change to `chat/protocol` goes through the protocol spec (decision 0014, item 5). These are additions only (protocol rule 7). This issue changes the protocol spec in the same pull request. They land first, so issues 04 to 13 build on one set of types.
 
 ## Acceptance check
 
