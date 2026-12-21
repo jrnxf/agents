@@ -229,7 +229,10 @@ function ShellBody() {
         return
       }
       // The "Needs you" filter (issue 07): ⌘⌥A turns it on and off, and Esc
-      // clears it when no layer, field or full list takes the Esc.
+      // clears it when no layer, field or full list takes the Esc. A card
+      // that takes Esc (the question card skips) takes it in the capture
+      // phase and prevents it, so the check at the top ends this one: one
+      // Esc does one thing.
       if (matchesChord(event, needsYouChord)) {
         event.preventDefault()
         setNeedsOnly((on) => !on)
