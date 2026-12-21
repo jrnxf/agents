@@ -401,6 +401,28 @@ test("with no seen path, opening a thread sends no PUT and moves the local mark"
   expect(list.snapshot().needsYou.has(failed.id)).toBe(false)
 })
 
+// Risk of the runner update that sets `failed`: each old thread whose last
+// turn failed turns `failed` at once. The seen mark keeps a thread that the
+// owner opened out of the count. A thread with no mark joins it.
+test("an old failed thread that the owner saw stays out of the count when the runner sets failed", async () => {
+  const seen = summary({ title: "Seen", state: "idle", seq: 12 })
+  const unseen = summary({ title: "Unseen", state: "idle", seq: 12 })
+  const { list, runner } = await liveList([seen, unseen])
+  await list.markSeen(seen.id)
+  expect(list.snapshot().counts.needYou).toBe(0)
+
+  // The runner update: no new entry, so the same `seq`, and the state that
+  // the new runner reads from the log.
+  for (const row of [seen, unseen]) {
+    runner.put({ ...row, state: "failed", needsYou: true })
+  }
+  const after = await until(list, (snapshot) =>
+    snapshot.threads.every((thread) => thread.summary.state === "failed"),
+  )
+  expect([...after.needsYou]).toEqual([unseen.id])
+  expect(after.counts.needYou).toBe(1)
+})
+
 // Bug: a snoozed thread stayed in the count, or never came back.
 test("a snoozed Mac thread leaves the set and comes back at its time or a new turn", async () => {
   const waiting = gapSummary({ state: "waiting", seq: 12, lastResult: null })

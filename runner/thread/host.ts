@@ -34,6 +34,7 @@ import {
   type ThreadUpdateEvent,
   type UserMessageEvent,
   firstLine,
+  turnFailed,
 } from "@jrnxf/agents/chat/protocol"
 
 import { makeQueue } from "../queue/queue"
@@ -240,6 +241,12 @@ type Facts = {
   ended: Set<string>
   /** Turns with a `run.cancel`. */
   cancelled: Set<string>
+  /** Turns whose last answer of the owner to a card is a deny. */
+  denied: Set<string>
+  /** Turns with a `rate_limit.sample` of the status `rejected` before their `result`. */
+  limited: Set<string>
+  /** The newest `result`, with its turn: the end of the last turn. */
+  lastResult?: { turn?: string; event: ResultEvent }
   approvals: Map<string, Approval>
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
@@ -258,6 +265,8 @@ function emptyFacts(): Facts {
     turns: new Set(),
     ended: new Set(),
     cancelled: new Set(),
+    denied: new Set(),
+    limited: new Set(),
     approvals: new Map(),
     questions: new Map(),
   }
@@ -309,6 +318,16 @@ function observe(facts: Facts, entry: Entry) {
       return
     case "result":
       if (turn !== undefined) facts.ended.add(turn)
+      facts.lastResult = { ...(turn === undefined ? {} : { turn }), event }
+      return
+    case "rate_limit.sample":
+      if (
+        turn !== undefined &&
+        event.status === "rejected" &&
+        !facts.ended.has(turn)
+      ) {
+        facts.limited.add(turn)
+      }
       return
     case "approval":
       if (turn !== undefined) {
@@ -318,6 +337,10 @@ function observe(facts: Facts, entry: Entry) {
     case "approval.update": {
       const approval = facts.approvals.get(event.id)
       if (approval) approval.state = "answered"
+      if (turn !== undefined && event.state === "denied") facts.denied.add(turn)
+      if (turn !== undefined && event.state === "approved") {
+        facts.denied.delete(turn)
+      }
       return
     }
     case "question":
@@ -344,6 +367,25 @@ function titleOf(facts: Facts): { title?: string } {
     return { title: facts.title }
   }
   return facts.firstLine ? { title: facts.firstLine } : {}
+}
+
+/**
+ * The last turn failed (thread screens spec 5.8): the rule of the owner
+ * label, so a row and the thread view agree. A stop, a deny, a limit and a
+ * cut turn that waits do not fail.
+ */
+function lastTurnFailed(facts: Facts): boolean {
+  const last = facts.lastResult
+  if (last === undefined) return false
+  const { turn, event } = last
+  const of = (turns: Set<string>) => turn !== undefined && turns.has(turn)
+  return turnFailed({
+    status: event.status,
+    subtype: event.subtype,
+    cancelled: of(facts.cancelled),
+    denied: of(facts.denied),
+    limited: of(facts.limited),
+  })
 }
 
 function hasAttachments(draft: Draft): boolean {
@@ -576,7 +618,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       ...facts.questions.values(),
     ].some((wait) => wait.state === "open" && wait.turn === turn)
     return {
-      state: turn === null ? "idle" : waiting ? "waiting" : "running",
+      state:
+        turn !== null
+          ? waiting
+            ? "waiting"
+            : "running"
+          : lastTurnFailed(facts)
+            ? "failed"
+            : "idle",
       can: {
         send: { whileBusy: "queue", interrupt: true },
         cancel: turn !== null,

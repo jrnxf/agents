@@ -1,5 +1,6 @@
 // The alert events of the thread list (desktop shell spec 5.18, issue 12):
-// a thread starts to need you, or a turn ends (`running` to `idle`). The
+// a thread starts to need you, or a turn ends (`running` to `idle`, or to
+// `failed` for a thread that does not need you, as a snoozed one). The
 // core gives the events from one snapshot to the next. The window decides
 // whether each one alerts (it knows the focus and the open thread), and the
 // Dock badge reads `needsYouOf`. Pure: no DOM, no Electron, no clock.
@@ -92,12 +93,15 @@ export function makeAlertWatch(): (
           title,
           line: needsYouLine(snapshot, thread),
         })
-      } else if (before?.state === "running" && now.state === "idle") {
+      } else if (
+        before?.state === "running" &&
+        (now.state === "idle" || now.state === "failed")
+      ) {
         events.push({
           kind: "turn-end",
           thread: summary.id,
           title,
-          line: "Done",
+          line: now.state === "failed" ? "Failed" : "Done",
         })
       }
     }
