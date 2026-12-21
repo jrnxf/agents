@@ -60,7 +60,7 @@ test("a link opens the thread with an empty composer and sends nothing", async (
   await page.waitForURL(`app://app/threads/${FAKE_THREAD}`)
   const composer = page.getByRole("textbox")
   await expect(composer).toBeVisible()
-  await expect(composer).toHaveValue("")
+  await expect(composer).toHaveText("")
 
   // A link out of the three forms leaves the page where it is. A good link
   // after them shows that the shell took them all: only its place follows.

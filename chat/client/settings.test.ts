@@ -35,6 +35,7 @@ test("a repository set to Host keeps it across a mode write and a reload", () =>
   const command = createCommand(
     {
       runner: "runner-01",
+      provider: CLAUDE_PROVIDER,
       place: { folder: "/home/user/code/app", repository: "example/app" },
       model: "claude-opus-5-5",
       mode: repositoryMode(reloaded, "example/app", CLAUDE_PROVIDER),

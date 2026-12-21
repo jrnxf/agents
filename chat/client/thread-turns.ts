@@ -6,16 +6,19 @@
 // stopped turn writes its end after the message of the next turn. No React
 // and no DOM, so `bun test` covers it.
 import {
+  foldTurn,
   replayQuestions,
+  turnEndFacts,
   threadStartEventSchema,
   type QuestionCard,
-  type RateLimitSampleEvent,
   type SessionEvent,
   type ThreadPlace,
   type ThreadStartEvent,
+  type TurnFold,
   type UserMessageEvent,
 } from "../protocol"
 import { cutLineOf, type CutLine } from "./cut-turn"
+import { failedLineOf, type FailedLine } from "./failed-line"
 import { isApprovalEvent, isApprovalUpdateEvent, openCardOf } from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
 import { limitWindowName, resetClockTime } from "./owner-label"
@@ -113,6 +116,12 @@ export type ThreadTurn = {
    * place of the answer. Null for any other turn.
    */
   cut: CutLine | null
+  /**
+   * The line of a turn that failed (spec 5.8), at its end: what failed, in
+   * the words of the runner. Null for a turn that did not fail, and for a
+   * cut turn, whose cut line says it.
+   */
+  failed: FailedLine | null
 }
 
 export type ThreadTurnsInput = {
@@ -242,23 +251,15 @@ export function splitAnswer(text: string): { lead: string; body: string } {
 
 /**
  * The limit line of a turn that a usage limit stopped: the last
- * `rate_limit.sample` with the status `rejected` before its `result`.
+ * `rate_limit.sample` with the status `rejected` before its `result`, from
+ * the fold of the turn.
  */
 function limitLine(
-  entries: readonly ThreadEntry[],
+  end: TurnFold,
   clock: (ms: number) => string,
 ): ThreadLine | null {
-  const end = entries.findIndex((e) => e.event.type === "result")
-  if (end === -1) return null
-  const sample = entries
-    .slice(0, end)
-    .map((e) => e.event)
-    .findLast(
-      (event): event is RateLimitSampleEvent & SessionEvent =>
-        event.type === "rate_limit.sample" &&
-        field(event, "status") === "rejected",
-    )
-  if (sample === undefined) return null
+  const sample = end.limit
+  if (end.result === null || sample === null) return null
   const name = limitWindowName(sample.window)
   const hit =
     name === null ? "You hit a usage limit." : `You hit the ${name} limit.`
@@ -592,11 +593,54 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     const open =
       shown.findLast((s) => s.kind === "tool" && s.status === "running") ??
       shown.findLast((s) => s.status === "running")
+    // The end of the turn, by the fold that the runner sets `failed` with.
+    const turnEnd = foldTurn(entries.map((e) => e.event))
+    const refusals = refusalLines(entries)
+    const limit = limitLine(turnEnd, clock)
     const lines = [
-      ...refusalLines(entries),
-      limitLine(entries, clock),
+      ...refusals,
+      limit,
       stoppedLine(entries, log.entries),
     ].filter((line): line is ThreadLine => line !== null)
+    const answers = answerLines(
+      entries,
+      updates,
+      questions,
+      shownQuestions,
+      // A call with no step (a hub tool) runs while its turn runs. The
+      // call of a subagent is no step of `main`, so look in all steps.
+      (toolUseId) => {
+        const call = view?.steps.find((s) => s.toolUseId === toolUseId)
+        return running && (call === undefined || call.status === "running")
+      },
+    )
+    // The text of the failed line comes from the newest `result` that the
+    // runner did not defer, the newest-result rule of the fold.
+    const final = entries.findLast(
+      (e) =>
+        e.event.type === "result" && field(e.event, "status") !== "deferred",
+    )?.event
+    const facts = turnEndFacts(turnEnd)
+    // A cut turn and a refusal of the proxy say what happened already.
+    const failed =
+      final === undefined ||
+      facts === null ||
+      cut !== null ||
+      refusals.length > 0
+        ? null
+        : failedLineOf(
+            {
+              ...facts,
+              errors: field(final, "errors"),
+              text: field(final, "text"),
+              apiErrorStatus: field(final, "apiErrorStatus"),
+            },
+            {
+              retry:
+                index === grouped.length - 1 &&
+                (state === "idle" || state === "failed"),
+            },
+          )
     return {
       id,
       messages: entries.map((e) => e.event).filter(isUserMessage),
@@ -615,19 +659,9 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           : null,
       answer: answerStep === null ? null : splitAnswer(answerStep.text),
       lines,
-      answers: answerLines(
-        entries,
-        updates,
-        questions,
-        shownQuestions,
-        // A call with no step (a hub tool) runs while its turn runs. The
-        // call of a subagent is no step of `main`, so look in all steps.
-        (toolUseId) => {
-          const call = view?.steps.find((s) => s.toolUseId === toolUseId)
-          return running && (call === undefined || call.status === "running")
-        },
-      ),
+      answers,
       cut,
+      failed,
     }
   })
 }

@@ -36,6 +36,7 @@ import type {
   ModelSpendEvent,
   NetworkLevel,
   NoteEvent,
+  PlanEvent,
   PlatformEvent,
   QuestionEvent,
   QuestionItem,
@@ -312,6 +313,17 @@ export const rateLimitSampleEventSchema = z.looseObject({
   utilization: z.number().nullable(),
   resetsAt: z.number().nullable(),
   status: z.string(),
+})
+
+export const planEventSchema = z.looseObject({
+  type: z.literal("plan"),
+  items: z.array(
+    z.looseObject({
+      text: z.string(),
+      state: z.enum(["pending", "in_progress", "completed", "cancelled"]),
+    }),
+  ),
+  note: z.string().optional(),
 })
 
 export const resultEventSchema = z.looseObject({
@@ -604,6 +616,7 @@ export const storedEventSchemas = {
   "sandbox.profile": sandboxProfileEventSchema,
   "chat.show": chatShowEventSchema,
   check: checkEventSchema,
+  plan: planEventSchema,
 } satisfies {
   [K in StoredEventBody["type"]]: z.ZodType<
     Extract<StoredEventBody, { type: K }>
@@ -641,6 +654,7 @@ export const storedEventBodySchema = z.union([
   sandboxProfileEventSchema,
   chatShowEventSchema,
   checkEventSchema,
+  planEventSchema,
 ])
 
 export const storedEventSchema = z.intersection(
@@ -1147,6 +1161,7 @@ export type SchemaProofs = [
   Expect<Proof<StepUsageEvent, typeof stepUsageEventSchema>>,
   Expect<Proof<CostEvent, typeof costEventSchema>>,
   Expect<Proof<RateLimitSampleEvent, typeof rateLimitSampleEventSchema>>,
+  Expect<Proof<PlanEvent, typeof planEventSchema>>,
   Expect<Proof<ResultEvent, typeof resultEventSchema>>,
   Expect<Proof<BackgroundAgentsEvent, typeof backgroundAgentsEventSchema>>,
   Expect<Proof<MirrorErrorEvent, typeof mirrorErrorEventSchema>>,

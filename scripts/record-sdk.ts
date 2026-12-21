@@ -25,6 +25,7 @@ import {
   type SDKUserMessage,
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
+import { threadLinkPrefix } from "@jrnxf/agents/chat/protocol"
 import { randomUUID } from "node:crypto"
 import {
   mkdirSync,
@@ -39,8 +40,11 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { makeChildren } from "../runner/core/children"
+import { startRunner } from "../runner/core/core"
 import { claudeModes } from "../runner/drivers/claude/choices"
 import { isReadBack } from "../runner/drivers/claude/input"
+import { makeFakeDriver, stoppedResult } from "../runner/drivers/fake"
 import { makeTokenRegistry } from "../runner/mcp/registry"
 import { startToolServer } from "../runner/mcp/server"
 import { threadTools, toolInstructions } from "../runner/tools"
@@ -580,6 +584,11 @@ function threadSummary(
 // bearer token of one thread, in the MCP config that the Claude driver gives
 // (tools for threads spec, section 5.4). The runner is a stand-in with two
 // invented threads.
+/** A part of the stand-in runner that this recording never calls. */
+function refused(): Promise<never> {
+  return Promise.reject(new Error("Not in this recording."))
+}
+
 async function recordThreadList(): Promise<void> {
   const caller = inventedUuid(101)
   const threads = [
@@ -595,9 +604,21 @@ async function recordThreadList(): Promise<void> {
   })
   const turn = new AbortController()
   server.bind({
+    id: "runner-1",
     threads: () => threads,
     state: () => null,
     log: () => null,
+    command: refused,
+    driver: () => null,
+    modeOf: () => null,
+    ask: refused,
+    watch: () => () => {},
+    children: makeChildren({
+      threads: () => threads,
+      log: () => null,
+      command: refused,
+      hasReceipt: () => false,
+    }),
     caller: (thread) =>
       !turn.signal.aborted
         ? {
@@ -606,6 +627,7 @@ async function recordThreadList(): Promise<void> {
             turn: "turn-1",
             mode: "default",
             modes: claudeModes,
+            parent: null,
           }
         : null,
   })
@@ -628,6 +650,271 @@ async function recordThreadList(): Promise<void> {
   } finally {
     turn.abort()
     await server.stop()
+  }
+}
+
+/**
+ * Joins the input deltas of each tool call block into its first delta, and
+ * leaves the others empty. The scrubber maps each whole UUID, and a thread
+ * id that the stream splits across deltas would keep its real parts.
+ */
+function joinInputDeltas(messages: SDKMessage[]): SDKMessage[] {
+  type Delta = { delta: { type: string; partial_json: string } }
+  let first = new Map<number, Delta>()
+  return messages.map((message) => {
+    if (message.type !== "stream_event") return message
+    const event = structuredClone(message.event) as {
+      type: string
+      index?: number
+    } & Partial<Delta>
+    if (event.type === "message_start") first = new Map()
+    if (
+      event.type !== "content_block_delta" ||
+      event.delta?.type !== "input_json_delta" ||
+      event.index === undefined
+    ) {
+      return message
+    }
+    const head = first.get(event.index)
+    if (head === undefined) {
+      first.set(event.index, event as Delta)
+    } else {
+      head.delta.partial_json += event.delta.partial_json
+      event.delta.partial_json = ""
+    }
+    return { ...message, event } as SDKMessage
+  })
+}
+
+// 8. The child thread tools on a real runner core (tools for threads spec,
+// section 5.6). The parent is this query, with the token of a thread of the
+// core whose own fake turn stands still. Each child runs on the fake driver,
+// and ends with a short answer once the wait of the parent watches it.
+async function recordChildThreads(): Promise<void> {
+  const folder = mkdtempSync(join(tmpdir(), "record-runner-"))
+  const registry = makeTokenRegistry()
+  const server = startToolServer({
+    registry,
+    tools: threadTools,
+    instructions: toolInstructions,
+    log: () => {},
+  })
+  const answers = [
+    "The login bug is in the session check.",
+    "All 12 tests pass.",
+  ]
+  const releases: (() => void)[] = []
+  const core = startRunner({
+    folder,
+    keepAwake: { setTurns() {}, stop() {} },
+    processes: {
+      startedAt: async () => null,
+      bootedAt: async () => 0,
+      end: async () => {},
+    },
+    makeDriver({ sink }) {
+      const index = releases.length
+      const fake = makeFakeDriver({
+        sink,
+        script: () => ({
+          steps: [{ kind: "hold" }],
+          result: {
+            ...stoppedResult,
+            status: "success",
+            subtype: "success",
+            text: answers[index - 1] ?? null,
+          },
+        }),
+      })
+      releases.push(() => fake.release())
+      return fake
+    },
+  })
+  // The children end only once the wait watches them, so the wait waits.
+  server.bind({
+    ...core,
+    watch(listener) {
+      const stop = core.watch(listener)
+      setTimeout(() => {
+        for (const release of releases.slice(1)) release()
+      }, 500)
+      return stop
+    },
+  })
+  const parent = randomUUID()
+  await core.ready
+  const created = await core.command({
+    id: randomUUID(),
+    thread: parent,
+    type: "thread.create",
+    runner: core.id,
+    place: { folder: cwd },
+    provider: "claude",
+    model,
+    permissionMode: "default",
+    message: { id: randomUUID(), text: "The query stands in for this turn." },
+  })
+  if (created.state !== "accepted") throw new Error("no parent thread")
+  const access = server.access(parent)
+  const headers = { Authorization: `Bearer ${access.token}` }
+  try {
+    const messages = await run(
+      'Call mcp__thread__start two times: the title "Find the bug" with the prompt "Find the login bug.", and the title "Run the tests" with the prompt "Run the tests.". Then call mcp__thread__wait once with both thread ids. Then reply with the answer of each child, one per line.',
+      options({
+        mcpServers: {
+          thread: { type: "http", url: access.urls.thread, headers },
+          pr: { type: "http", url: access.urls.pr, headers },
+        },
+        mcpServersDelivery: "initialize",
+        allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+      }),
+      [access.token],
+    )
+    write(
+      [{ name: "child-threads", messages: joinInputDeltas(messages) }],
+      cwd,
+      [access.token],
+    )
+  } finally {
+    releases[0]?.()
+    await server.stop()
+    await core.stop()
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
+// 9. A reference to another thread (tools for threads spec 5.10, issue 10).
+// Both threads live on a real runner core and run on the fake driver. The
+// queue gives the parent's fake driver the owner's text with the reference
+// block, and that text is the prompt of this query, with the token of the
+// parent. The query must call `thread.read` with the id of the link.
+async function recordThreadReference(): Promise<void> {
+  const folder = mkdtempSync(join(tmpdir(), "record-runner-"))
+  const registry = makeTokenRegistry()
+  const server = startToolServer({
+    registry,
+    tools: threadTools,
+    instructions: toolInstructions,
+    log: () => {},
+  })
+  const prompts: string[] = []
+  let releaseParent: (() => void) | undefined
+  const core = startRunner({
+    folder,
+    keepAwake: { setTurns() {}, stop() {} },
+    processes: {
+      startedAt: async () => null,
+      bootedAt: async () => 0,
+      end: async () => {},
+    },
+    makeDriver({ sink }) {
+      const index = prompts.length
+      const fake = makeFakeDriver({
+        sink,
+        script: ({ text }) => {
+          prompts.push(text)
+          // The first thread ends with its answer. The parent stands still
+          // while the query stands in for its turn.
+          if (index === 0) {
+            return {
+              steps: [],
+              result: {
+                ...stoppedResult,
+                status: "success",
+                subtype: "success",
+                text: "The session check skips the expiry date.",
+              },
+            }
+          }
+          return { steps: [{ kind: "hold" }], result: stoppedResult }
+        },
+      })
+      if (index > 0) releaseParent = () => fake.release()
+      return fake
+    },
+  })
+  server.bind(core)
+  const referenced = randomUUID()
+  const parent = randomUUID()
+  const create = (thread: string, text: string, title?: string) =>
+    core.command({
+      id: randomUUID(),
+      thread,
+      type: "thread.create",
+      runner: core.id,
+      place: { folder: cwd },
+      provider: "claude",
+      model,
+      permissionMode: "default",
+      ...(title === undefined ? {} : { title }),
+      message: { id: randomUUID(), text },
+    })
+  await core.ready
+  const first = await create(
+    referenced,
+    "Find the login bug.",
+    "Fix the login bug",
+  )
+  if (first.state !== "accepted") throw new Error("no referenced thread")
+  for (let i = 0; i < 100; i++) {
+    const one = core.threads().find((summary) => summary.id === referenced)
+    if (one?.state === "idle") break
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  const owner = `What did [Fix the login bug](${threadLinkPrefix}${referenced}) find? Reply in one line.`
+  const created = await create(parent, owner)
+  if (created.state !== "accepted") throw new Error("no parent thread")
+  const prompt = prompts[1] ?? ""
+  if (
+    !prompt.includes(`(${referenced})]\nThis thread is reference material.`)
+  ) {
+    throw new Error("The driver got no reference block.")
+  }
+  const stored = core
+    .log(parent)
+    ?.map((entry) => entry.event)
+    .find((event) => event.type === "user.message")
+  if (stored?.type !== "user.message" || stored.text !== owner) {
+    throw new Error("The stored message is not the owner's text.")
+  }
+  const access = server.access(parent)
+  const headers = { Authorization: `Bearer ${access.token}` }
+  try {
+    const messages = await run(
+      prompt,
+      options({
+        mcpServers: {
+          thread: { type: "http", url: access.urls.thread, headers },
+          pr: { type: "http", url: access.urls.pr, headers },
+        },
+        mcpServersDelivery: "initialize",
+        allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+      }),
+      [access.token],
+    )
+    const reads = messages.flatMap((message) =>
+      message.type === "assistant"
+        ? message.message.content.filter(
+            (block) =>
+              block.type === "tool_use" &&
+              block.name === "mcp__thread__read" &&
+              (block.input as { thread?: unknown }).thread === referenced,
+          )
+        : [],
+    )
+    if (reads.length === 0) {
+      throw new Error("The query did not read the referenced thread.")
+    }
+    write(
+      [{ name: "thread-reference", messages: joinInputDeltas(messages) }],
+      cwd,
+      [access.token],
+    )
+  } finally {
+    releaseParent?.()
+    await server.stop()
+    await core.stop()
+    rmSync(folder, { recursive: true, force: true })
   }
 }
 
@@ -663,6 +950,8 @@ const all: Record<string, () => Promise<void>> = {
   "steer-tool": recordSteerTool,
   "notice-prompt": recordNoticePrompt,
   "thread-list": recordThreadList,
+  "child-threads": recordChildThreads,
+  "thread-reference": recordThreadReference,
 }
 
 // The streams of one recording share the part of the name before the dot.

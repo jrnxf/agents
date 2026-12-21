@@ -3,6 +3,9 @@
 // so the thread panel, the phone rows and the rows of the shell never
 // disagree (spec rule 5). Later screens import it and copy no table.
 import {
+  foldTurn,
+  lastTurnEnd,
+  turnEndsOf,
   turnFailed,
   type Entry,
   type PullRequestCheck,
@@ -11,14 +14,10 @@ import {
   type RateLimitSampleEvent,
   type ResultEvent,
   type SessionState,
+  type TurnFold,
 } from "../protocol"
 import { formatDuration } from "./duration"
-import {
-  isApprovalEvent,
-  isApprovalUpdateEvent,
-  openCardOf,
-  type OpenCard,
-} from "./open-card"
+import { isApprovalEvent, openCardOf, type OpenCard } from "./open-card"
 
 // --- The pull request view model --------------------------------------------
 // The shape is on the wire now: the summary of a thread carries it
@@ -521,22 +520,13 @@ export function countsAsNeedsYou(owner: OwnerLabel, snoozed: boolean): boolean {
 
 // --- The input from the stream ----------------------------------------------
 
-function isResultEvent(event: { type: string }): event is ResultEvent {
-  return event.type === "result"
-}
-
-function isRateLimitSample(event: {
-  type: string
-}): event is RateLimitSampleEvent {
-  return event.type === "rate_limit.sample"
-}
-
 /**
  * The part of the input of `ownerOf` that the entries of a thread give: the
  * open card, the last `seq`, the last `result` with the `run.cancel` of its
  * turn, the limit that stopped that turn, and the last answer of the owner
  * to a card in it. The caller adds the state, the seen mark and the pull
- * requests.
+ * requests. The facts of the turn come from the fold that the runner sets
+ * the state `failed` with, so the label and the state agree.
  */
 export function ownerFactsOf(
   entries: readonly Entry[],
@@ -546,16 +536,8 @@ export function ownerFactsOf(
 > {
   const lastSeq = entries.at(-1)?.seq ?? 0
   const openCard = openCardOf(entries)
-
-  let at = -1
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    if (entries[index]?.event.type === "result") {
-      at = index
-      break
-    }
-  }
-  const resultEntry = entries[at]
-  if (resultEntry === undefined || !isResultEvent(resultEntry.event)) {
+  const end = lastEndOf(entries)
+  if (end === null || end.result === null) {
     return {
       openCard,
       lastSeq,
@@ -564,52 +546,41 @@ export function ownerFactsOf(
       lastCardAnswer: null,
     }
   }
-  const result = resultEntry.event
-
-  // The entries of the turn of the result: by its `turn` id, which a stopped
-  // turn keeps after the next turn starts. With no id, the entries after the
-  // result before it.
-  const { turn } = resultEntry
-  let start = 0
-  if (turn === undefined) {
-    for (let index = at - 1; index >= 0; index -= 1) {
-      if (entries[index]?.event.type === "result") {
-        start = index + 1
-        break
-      }
-    }
-  }
-  const inTurn = (entry: Entry, index: number): boolean =>
-    turn === undefined ? index >= start && index <= at : entry.turn === turn
-
+  const { result, cancelled, limit, answer } = end
   const tools = new Map<string, string>()
-  let cancelled = false
-  let limit: LimitStop | null = null
-  let lastCardAnswer: CardAnswer | null = null
-  for (const [index, entry] of entries.entries()) {
-    const { event } = entry
+  for (const { event } of entries) {
     if (isApprovalEvent(event)) tools.set(event.id, event.toolName)
-    if (!inTurn(entry, index)) continue
-    if (event.type === "run.cancel") cancelled = true
-    if (index < at && isRateLimitSample(event) && event.status === "rejected") {
-      limit = { window: event.window, resetsAt: event.resetsAt }
-    }
-    if (
-      isApprovalUpdateEvent(event) &&
-      (event.state === "approved" || event.state === "denied")
-    ) {
-      lastCardAnswer = {
-        answer: event.state === "approved" ? "approve" : "deny",
-        toolName: tools.get(event.id) ?? null,
-      }
-    }
   }
-
   return {
     openCard,
     lastSeq,
     lastResult: { status: result.status, subtype: result.subtype, cancelled },
-    limit,
-    lastCardAnswer,
+    limit:
+      limit === null
+        ? null
+        : { window: limit.window, resetsAt: limit.resetsAt },
+    lastCardAnswer:
+      answer === null
+        ? null
+        : {
+            answer: answer.state === "approved" ? "approve" : "deny",
+            toolName: tools.get(answer.approval) ?? null,
+          },
   }
+}
+
+/**
+ * The fold of the turn of the last `result`. By its `turn` id, which a
+ * stopped turn keeps after the next turn starts, and null while the newest
+ * turn has no `result` (the rule of the runner). A `result` with no turn
+ * id (a log with no turns) takes the entries after the result before it.
+ */
+function lastEndOf(entries: readonly Entry[]): TurnFold | null {
+  const at = entries.findLastIndex((entry) => entry.event.type === "result")
+  const last = entries[at]
+  if (last === undefined) return null
+  if (last.turn !== undefined) return lastTurnEnd(turnEndsOf(entries))
+  const start =
+    entries.slice(0, at).findLastIndex((e) => e.event.type === "result") + 1
+  return foldTurn(entries.slice(start, at + 1).map((entry) => entry.event))
 }

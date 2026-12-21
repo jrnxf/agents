@@ -17,6 +17,7 @@ import { join } from "node:path"
 
 import { HostStopped, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
+import { providers } from "../providers"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
@@ -246,6 +247,20 @@ export function startServer(options: ServerOptions): RunnerServer {
         "The thread of the body is not the thread of the path.",
       )
     }
+    // Only the tool server and the runner itself mark a message as from an
+    // agent or a watch, in process (tools for threads spec 5.8). An app
+    // that sends `from` would put words in the mouth of another thread.
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      Object.hasOwn(body, "from")
+    ) {
+      return problem(
+        403,
+        "from_refused",
+        "A command from an app cannot name its sender.",
+      )
+    }
     const unknown = refuseUnknownCommand(body)
     if (unknown !== null) return Response.json(unknown)
     const parsed = commandSchema.safeParse(body)
@@ -297,6 +312,9 @@ export function startServer(options: ServerOptions): RunnerServer {
     const version = readRequestVersion(request.headers)
     if (!version.ok) {
       return problem(400, `version_${version.update}`, version.message)
+    }
+    if (url.pathname === "/v1/providers" && method === "GET") {
+      return Response.json({ providers: providers() })
     }
     if (url.pathname === "/v1/threads" && method === "GET") {
       return Response.json({ threads: core.threads(), next: null })

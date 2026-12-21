@@ -11,7 +11,8 @@ import {
   type ThreadHost,
 } from "../thread/host"
 import { makeSystemProcesses, type ProcessTable } from "../thread/process"
-import { modeRank } from "../tools/modes"
+import { callerRank } from "../tools/modes"
+import { makeChildren, type Children } from "./children"
 import { makeThreadList, type ListFollow } from "./list"
 
 // The runner core (runner issue 06, item 3). It opens the store, makes a
@@ -28,8 +29,14 @@ import type {
   ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { Driver, DriverModes } from "../queue/types"
-import type { Caller } from "../tools/tool"
+import type {
+  ApprovalAsk,
+  ApprovalReply,
+  Driver,
+  DriverChoice,
+  DriverModes,
+} from "../queue/types"
+import type { Caller, ThreadMode } from "../tools/tool"
 
 export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
@@ -78,6 +85,27 @@ export type Runner = {
    * start to its result, also while it waits for an approval.
    */
   caller(thread: string): Caller | null
+  /** The modes and the models of the driver of a thread, or null. */
+  driver(
+    thread: string,
+  ): { modes: DriverModes; models: readonly DriverChoice[] } | null
+  /** The mode of a thread, or null for a thread that the runner lacks. */
+  modeOf(thread: string): ThreadMode | null
+  /** Asks the owner in a thread during its turn (tools for threads, rule 5). */
+  ask(
+    thread: string,
+    turn: string,
+    request: ApprovalAsk,
+  ): Promise<ApprovalReply>
+  /** Calls the listener after each change of the list. Gives back the stop. */
+  watch(listener: () => void): () => void
+  /** The waits, the notices and the chains of the child threads. */
+  readonly children: Children
+  /**
+   * Resolves when the runner sent each notice that a crash lost (build
+   * plan, gap 15), after `ready`.
+   */
+  readonly recovered: Promise<void>
   /**
    * Stops each thread host in parallel, then the keep-awake and the store.
    * It writes no result: a cut turn resumes at the next start (spec 5.5).
@@ -86,9 +114,19 @@ export type Runner = {
   stop(): Promise<void>
 }
 
+/** The driver factory has no driver for the requested provider. */
+export class UnknownProvider extends Error {
+  constructor(provider: string) {
+    super(`This runner does not know the provider "${provider}".`)
+  }
+}
+
 export const CORE_REFUSAL = {
   /** The runner holds no such thread. */
   threadUnknown: "thread_unknown",
+  /** The parent of a new thread is not a thread of this runner. */
+  parentUnknown: "parent_unknown",
+  providerUnknown: "provider_unknown",
 } as const
 
 function unknown(command: Command): Receipt {
@@ -127,6 +165,10 @@ export function startRunner(options: RunnerOptions): Runner {
   const hosts = new Map<string, ThreadHost>()
   /** The modes of the driver of each thread, with their rank. */
   const modes = new Map<string, DriverModes>()
+  /** The models of the driver of each thread. */
+  const models = new Map<string, readonly DriverChoice[]>()
+  /** The listeners of `watch`. */
+  const watchers = new Set<() => void>()
   const turns = new Map<
     string,
     { id: string; mode: string; abort: AbortController }
@@ -157,7 +199,19 @@ export function startRunner(options: RunnerOptions): Runner {
     turns.get(thread)?.abort.abort()
     turns.delete(thread)
     modes.delete(thread)
+    models.delete(thread)
     options.onDeleted?.(thread)
+    notify()
+  }
+
+  function notify() {
+    for (const listener of watchers) {
+      try {
+        listener()
+      } catch {
+        // A listener of a tool call never stops the core.
+      }
+    }
   }
 
   const id = store.runnerId()
@@ -205,6 +259,7 @@ export function startRunner(options: RunnerOptions): Runner {
     syncTurn(host)
     const summary = summaryOf(host)
     if (summary !== null) list.set(thread, summary)
+    notify()
   }
 
   function countTurns() {
@@ -222,12 +277,23 @@ export function startRunner(options: RunnerOptions): Runner {
       makeDriver(input) {
         const driver = options.makeDriver({ ...input, records })
         modes.set(thread, driver.modes)
+        models.set(thread, driver.models)
         return driver
       },
       processes,
       onChange() {
         countTurns()
         if (hosts.get(thread) === host) show(thread)
+      },
+      onTurnEnded(turn, result) {
+        if (stopped || hosts.get(thread) !== host) return
+        children.turnEnded(thread, turn, result)
+      },
+      // "" for a thread with no title, undefined for no thread: a link to
+      // a thread that is gone gets its own reference block.
+      titleOf: (id) => {
+        const one = list.summaries().find((summary) => summary.id === id)
+        return one === undefined ? undefined : (one.title ?? "")
       },
       onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
@@ -280,6 +346,15 @@ export function startRunner(options: RunnerOptions): Runner {
 
   // The restart rule ended what the old records name, so a record of a
   // Claude Code that no longer runs goes.
+  // Before the first host opens: a host can end a turn as soon as it runs.
+  const children = makeChildren({
+    threads: () => list.summaries(),
+    log: (thread) => (stopped ? null : (store.log(thread)?.entries ?? null)),
+    command: (one) => command(one),
+    hasReceipt: (thread, one) =>
+      store.receipts(thread).some((kept) => kept.command.id === one),
+  })
+  const startedAt = (options.now ?? Date.now)()
   const ready = Promise.all(store.threads().map((row) => open(row.id))).then(
     () =>
       sweepShellRecords(records, { keep: named, booted: processes.bootedAt }),
@@ -295,6 +370,8 @@ export function startRunner(options: RunnerOptions): Runner {
         discard(host)
         countTurns()
         show(thread)
+        // The children stay. The turn of each one that runs stops.
+        children.deleted(thread)
       }
       return receipt
     }
@@ -304,6 +381,16 @@ export function startRunner(options: RunnerOptions): Runner {
       .find((one) => one.command.id === command.id)
     if (gone !== undefined) return gone.receipt
     if (command.type !== "thread.create") return unknown(command)
+    if (command.parent !== undefined && !live(command.parent)) {
+      return {
+        command: command.id,
+        state: "refused",
+        reason: {
+          code: CORE_REFUSAL.parentUnknown,
+          message: "The parent is not a thread of this runner.",
+        },
+      }
+    }
     const made = makeHost(thread)
     hosts.set(thread, made)
     try {
@@ -312,15 +399,48 @@ export function startRunner(options: RunnerOptions): Runner {
       return receipt
     } catch (error) {
       discard(made)
+      if (error instanceof UnknownProvider) {
+        return {
+          command: command.id,
+          state: "refused",
+          reason: {
+            code: CORE_REFUSAL.providerUnknown,
+            message: error.message,
+          },
+        }
+      }
       throw error
     } finally {
       countTurns()
     }
   }
 
+  function live(thread: string): boolean {
+    const host = hosts.get(thread)
+    return host !== undefined && !host.deleting
+  }
+
+  const recovered = ready.then(
+    () => (stopped ? undefined : children.recover(startedAt)),
+    () => undefined,
+  )
+
+  function modeOfThread(thread: string): ThreadMode | null {
+    const host = hosts.get(thread)
+    if (host === undefined || host.deleting) return null
+    const turn = turns.get(thread)
+    return {
+      modes: modes.get(thread) ?? null,
+      setting: modeOf(host),
+      running: turn === undefined ? null : turn.mode,
+    }
+  }
+
   return {
     id,
     ready,
+    recovered,
+    children,
     command,
     threads: () => list.summaries(),
     followThreads: (cursor) => list.follow(cursor),
@@ -349,16 +469,38 @@ export function startRunner(options: RunnerOptions): Runner {
         thread,
         turn: turn.id,
         signal: turn.abort.signal,
+        // As a caller, an unranked mode counts as the narrowest.
         mode:
-          modeRank(ranks, current) < modeRank(ranks, turn.mode)
+          callerRank(ranks, current) < callerRank(ranks, turn.mode)
             ? current
             : turn.mode,
         modes: ranks,
+        parent: host.facts().parent ?? null,
+      }
+    },
+    driver(thread) {
+      const own = modes.get(thread)
+      if (own === undefined || !live(thread)) return null
+      return { modes: own, models: models.get(thread) ?? [] }
+    },
+    modeOf: modeOfThread,
+    ask(thread, turn, request) {
+      const host = hosts.get(thread)
+      if (stopped || host === undefined || host.closed || host.deleting) {
+        return Promise.reject(new Error("The thread has no turn that runs."))
+      }
+      return host.ask(turn, request)
+    },
+    watch(listener) {
+      watchers.add(listener)
+      return () => {
+        watchers.delete(listener)
       }
     },
     stop() {
       stopping ??= (async () => {
         stopped = true
+        watchers.clear()
         const open = [...hosts.values()]
         hosts.clear()
         for (const turn of turns.values()) turn.abort.abort()

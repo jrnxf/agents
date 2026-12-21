@@ -1,12 +1,14 @@
-// Two lines of the conversation (thread screens spec 5.9 and 5.10, issue
-// 07): the line of a turn that a restart of the runner cut, and the
-// delivery line under a message that this device sent through the mailbox
-// of the hub. The view models (`cutLineOf` and `deliveryOf` of
-// `chat/client`) give the data. This file draws it and runs its actions.
+// Three lines of the conversation (thread screens spec 5.8, 5.9 and 5.10,
+// issue 07): the line of a turn that a restart of the runner cut, the line
+// of a turn that failed, and the delivery line under a message that this
+// device sent through the mailbox of the hub. The view models (`cutLineOf`,
+// `failedLineOf` and `deliveryOf` of `chat/client`) give the data. This
+// file draws it and runs its actions.
 import {
   resetClockTime,
   type CutLine,
   type Delivery,
+  type FailedLine,
 } from "@jrnxf/agents/chat/client"
 import {
   CheckIcon,
@@ -14,6 +16,7 @@ import {
   ClockIcon,
   RotateCwIcon,
   SendIcon,
+  XCircleIcon,
   type LucideIcon,
 } from "lucide-react"
 import * as React from "react"
@@ -24,33 +27,25 @@ import { Button } from "@/components/ui/button"
 import { isTextTarget } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
+type Retry = {
+  /** The retry went, and no answer came yet. */
+  retrying: boolean
+  /** Why the runner refused it, or why it did not go. */
+  error: string | null
+  /** The hub keeps the retry in its mailbox: the Mac sleeps. */
+  held: boolean
+  run: () => void
+}
+
 /**
- * The line of a cut turn, in place of its answer. A turn that waits for the
- * owner gives the composer the focus once, when the line is the last part
- * of the conversation: not while the owner writes in another field, and not
- * when the owner scrolled up (spec 5.9). The owner types to continue, so
- * the line has no button. "Retry" sends `turn.retry`.
+ * "Retry" of the last turn: it sends `turn.retry`, which starts the last
+ * message again. The cut line and the failed line share it.
  */
-export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
+function useRetry(): Retry {
   const actions = useThreadActions()
-  const follow = useConversationFollow()
   const [retrying, setRetrying] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  // The hub keeps the retry in its mailbox: the Mac sleeps.
   const [held, setHeld] = React.useState(false)
-
-  React.useEffect(() => {
-    if (line.action !== "focus" || actions === null) return
-    if (actions.focused.has(turn)) return
-    if (follow !== null && follow.current !== "end") return
-    const field = actions.field.current
-    if (field === null) return
-    // The owner writes in another field.
-    const active = document.activeElement
-    if (active !== field && isTextTarget(active)) return
-    actions.focused.add(turn)
-    field.focus({ preventScroll: true })
-  }, [actions, follow, line.action, turn])
 
   async function retry() {
     if (actions === null) return
@@ -80,6 +75,66 @@ export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
     }
   }
 
+  return { retrying, error, held, run: () => void retry() }
+}
+
+function RetryButton({ retry }: { retry: Retry }) {
+  return (
+    <Button
+      size="xs"
+      variant="outline"
+      className="ml-1 shrink-0"
+      disabled={retry.retrying}
+      onClick={retry.run}
+    >
+      Retry
+    </Button>
+  )
+}
+
+/** What the retry gave, under its line: a wait for the Mac, or a refusal. */
+function RetryNote({ retry }: { retry: Retry }) {
+  if (retry.error !== null) {
+    return (
+      <p role="alert" className="mt-1 pl-5 text-xs text-destructive">
+        {retry.error}
+      </p>
+    )
+  }
+  if (!retry.held) return null
+  return (
+    <p className="mt-1 flex items-center gap-1.5 pl-5 text-xs text-muted-foreground">
+      <ClockIcon aria-hidden className="size-3 shrink-0" />
+      Waiting for the Mac
+    </p>
+  )
+}
+
+/**
+ * The line of a cut turn, in place of its answer. A turn that waits for the
+ * owner gives the composer the focus once, when the line is the last part
+ * of the conversation: not while the owner writes in another field, and not
+ * when the owner scrolled up (spec 5.9). The owner types to continue, so
+ * the line has no button. "Retry" sends `turn.retry`.
+ */
+export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
+  const actions = useThreadActions()
+  const follow = useConversationFollow()
+  const retry = useRetry()
+
+  React.useEffect(() => {
+    if (line.action !== "focus" || actions === null) return
+    if (actions.focused.has(turn)) return
+    if (follow !== null && follow.current !== "end") return
+    const field = actions.field.current
+    if (field === null) return
+    // The owner writes in another field.
+    const active = document.activeElement
+    if (active !== field && isTextTarget(active)) return
+    actions.focused.add(turn)
+    field.focus({ preventScroll: true })
+  }, [actions, follow, line.action, turn])
+
   return (
     <div data-slot="thread-cut-line" data-subtype={line.subtype}>
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -89,28 +144,35 @@ export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
           {line.queue !== null && ` ${line.queue}`}
         </span>
         {line.action === "retry" && actions !== null && (
-          <Button
-            size="xs"
-            variant="outline"
-            className="ml-1 shrink-0"
-            disabled={retrying}
-            onClick={() => void retry()}
-          >
-            Retry
-          </Button>
+          <RetryButton retry={retry} />
         )}
       </p>
-      {held && error === null && (
-        <p className="mt-1 flex items-center gap-1.5 pl-5 text-xs text-muted-foreground">
-          <ClockIcon aria-hidden className="size-3 shrink-0" />
-          Waiting for the Mac
-        </p>
-      )}
-      {error !== null && (
-        <p role="alert" className="mt-1 pl-5 text-xs text-destructive">
-          {error}
-        </p>
-      )}
+      <RetryNote retry={retry} />
+    </div>
+  )
+}
+
+/**
+ * The line at the end of a turn that failed: what failed, in the words of
+ * the runner (spec 5.8). The last turn of the thread has "Retry", as the
+ * row of the thread list has.
+ */
+export function FailedTurnLine({ line }: { line: FailedLine }) {
+  const actions = useThreadActions()
+  const retry = useRetry()
+  return (
+    <div data-slot="thread-failed-line">
+      <p role="status" className="flex items-center gap-1.5 text-xs">
+        <XCircleIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-destructive"
+        />
+        <span className="min-w-0 wrap-break-word text-destructive">
+          {line.text}
+        </span>
+        {line.retry && actions !== null && <RetryButton retry={retry} />}
+      </p>
+      <RetryNote retry={retry} />
     </div>
   )
 }
