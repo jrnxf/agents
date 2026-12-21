@@ -21,19 +21,8 @@ import * as React from "react"
 import { useThreadActions } from "./thread-actions"
 import { useConversationFollow } from "@/components/ai/conversation"
 import { Button } from "@/components/ui/button"
+import { isTextTarget } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
-
-/** True while the owner writes in a field that is not the composer. */
-function typingElsewhere(field: HTMLTextAreaElement | null): boolean {
-  const active = document.activeElement
-  if (!(active instanceof HTMLElement) || active === field) return false
-  return (
-    active instanceof HTMLInputElement ||
-    active instanceof HTMLTextAreaElement ||
-    active instanceof HTMLSelectElement ||
-    active.isContentEditable
-  )
-}
 
 /**
  * The line of a cut turn, in place of its answer. A turn that waits for the
@@ -47,14 +36,19 @@ export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
   const follow = useConversationFollow()
   const [retrying, setRetrying] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  // The hub keeps the retry in its mailbox: the Mac sleeps.
+  const [held, setHeld] = React.useState(false)
 
   React.useEffect(() => {
     if (line.action !== "focus" || actions === null) return
     if (actions.focused.has(turn)) return
-    actions.focused.add(turn)
     if (follow !== null && follow.current !== "end") return
     const field = actions.field.current
-    if (field === null || typingElsewhere(field)) return
+    if (field === null) return
+    // The owner writes in another field.
+    const active = document.activeElement
+    if (active !== field && isTextTarget(active)) return
+    actions.focused.add(turn)
     field.focus({ preventScroll: true })
   }, [actions, follow, line.action, turn])
 
@@ -62,6 +56,7 @@ export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
     if (actions === null) return
     setRetrying(true)
     setError(null)
+    setHeld(false)
     try {
       const answer = await actions.client.command({
         type: "turn.retry",
@@ -73,6 +68,9 @@ export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
       if (answer.state === "refused") {
         setRetrying(false)
         setError(answer.reason.message)
+      } else if (answer.state === "waiting") {
+        setRetrying(false)
+        setHeld(true)
       }
     } catch (failure) {
       setRetrying(false)
@@ -102,6 +100,12 @@ export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
           </Button>
         )}
       </p>
+      {held && error === null && (
+        <p className="mt-1 flex items-center gap-1.5 pl-5 text-xs text-muted-foreground">
+          <ClockIcon aria-hidden className="size-3 shrink-0" />
+          Waiting for the Mac
+        </p>
+      )}
       {error !== null && (
         <p role="alert" className="mt-1 pl-5 text-xs text-destructive">
           {error}

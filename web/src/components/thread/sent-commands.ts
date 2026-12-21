@@ -37,8 +37,9 @@ function read(): Store {
       ]),
     )
   } catch {
-    // No storage (a private window), or a value that is not JSON.
-    return {}
+    // No storage (a private window), or a value that is not JSON: the
+    // lines of this page stay until it reloads.
+    return store ?? {}
   }
 }
 
@@ -50,39 +51,65 @@ function current(): Store {
   return store
 }
 
-function write(thread: string, list: readonly SentCommand[]) {
-  const next = { ...current() }
+/**
+ * Changes the list of one thread. It reads the storage again first, so a
+ * write of another tab since the last read stays.
+ */
+function write(
+  thread: string,
+  change: (list: readonly SentCommand[]) => readonly SentCommand[] | null,
+) {
+  const fresh = read()
+  // Null: nothing to change. The `storage` event brings the writes of
+  // another tab.
+  const list = change(fresh[thread] ?? NONE)
+  if (list === null) return
+  const next = { ...fresh }
   if (list.length === 0) delete next[thread]
   else next[thread] = list.slice(-PER_THREAD)
-  store = next
   try {
     localStorage.setItem(KEY, JSON.stringify(next))
   } catch {
     // The line still shows until the page reloads.
   }
+  refresh(next)
+}
+
+function refresh(next: Store) {
+  store = next
   for (const listener of listeners) listener()
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
-  return () => listeners.delete(listener)
+  // Another tab of this device sent or took back a command.
+  function onStorage(event: StorageEvent) {
+    if (event.key !== KEY && event.key !== null) return
+    store = read()
+    listener()
+  }
+  window.addEventListener("storage", onStorage)
+  return () => {
+    listeners.delete(listener)
+    window.removeEventListener("storage", onStorage)
+  }
 }
 
 /** Keeps a command that the hub took into its mailbox. */
 export function keepSent(thread: string, sent: SentCommand) {
-  const list = current()[thread] ?? NONE
-  write(thread, [...list.filter((s) => s.command !== sent.command), sent])
+  write(thread, (list) => [
+    ...list.filter((s) => s.command !== sent.command),
+    sent,
+  ])
 }
 
 /** Marks the commands that a `session` frame listed in the mailbox. */
 export function markListed(thread: string, commands: readonly string[]) {
-  const list = current()[thread] ?? NONE
-  if (!list.some((s) => !s.listed && commands.includes(s.command))) return
-  write(
-    thread,
-    list.map((s) =>
-      !s.listed && commands.includes(s.command) ? { ...s, listed: true } : s,
-    ),
+  const fresh = (s: SentCommand) => !s.listed && commands.includes(s.command)
+  write(thread, (list) =>
+    list.some(fresh)
+      ? list.map((s) => (fresh(s) ? { ...s, listed: true } : s))
+      : null,
   )
 }
 
@@ -95,22 +122,21 @@ export function markQueued(
   drafts: readonly string[],
   at: number,
 ) {
-  const list = current()[thread] ?? NONE
   const fresh = (s: SentCommand) =>
     s.queuedAt === undefined && drafts.includes(s.draft)
-  if (!list.some(fresh)) return
-  write(
-    thread,
-    list.map((s) => (fresh(s) ? { ...s, queuedAt: at } : s)),
+  write(thread, (list) =>
+    list.some(fresh)
+      ? list.map((s) => (fresh(s) ? { ...s, queuedAt: at } : s))
+      : null,
   )
 }
 
 /** Forgets a command that this device took back: it shows no line. */
 export function forgetSent(thread: string, command: string) {
-  const list = current()[thread] ?? NONE
-  write(
-    thread,
-    list.filter((s) => s.command !== command),
+  write(thread, (list) =>
+    list.some((s) => s.command === command)
+      ? list.filter((s) => s.command !== command)
+      : null,
   )
 }
 

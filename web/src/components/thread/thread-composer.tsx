@@ -23,6 +23,7 @@ import {
   type Outgoing,
   type PickView,
 } from "@jrnxf/agents/chat/client"
+import { MAILBOX_REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
 
@@ -37,6 +38,7 @@ import { useThreadActions } from "./thread-actions"
 import { DeliveryLine, type DeliveryAction } from "./thread-lines"
 import { useThreadView } from "./thread-view"
 import { attachmentKind, sizeLabel } from "@/api/attachments"
+import { ProtocolError, type ProtocolClient } from "@/api/protocol-client"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
 import { ComposerShell } from "@/components/chat/composer"
 import {
@@ -62,8 +64,6 @@ import type {
   Command,
   SendHow,
 } from "@jrnxf/agents/chat/protocol"
-
-import type { ProtocolClient } from "@/api/protocol-client"
 
 /**
  * The drafts of the threads, by thread id. The draft stays when the owner
@@ -133,7 +133,7 @@ export function ThreadComposer({
   // The commands that this device sent to the mailbox of a hub, and the
   // mailbox of the latest frame (spec 5.10).
   const sentCommands = useSentCommands(threadId)
-  const mailbox = mailboxOf(state)
+  const mailbox = React.useMemo(() => mailboxOf(state), [state])
   // The ids as one string, so a new frame with the same ids does not write.
   const listed = mailbox
     .map((m) => m.command.id)
@@ -300,9 +300,17 @@ export function ThreadComposer({
       forgetSent(threadId, command)
       putBack(message)
     } catch (failure) {
-      // `mailbox_sent`: the hub sent it in the meantime. The line shows
-      // "Sent to the Mac" with the next frame.
-      setError(reasonOf(failure))
+      if (
+        failure instanceof ProtocolError &&
+        (failure.code === MAILBOX_REFUSAL.sent ||
+          failure.code === MAILBOX_REFUSAL.unknown)
+      ) {
+        // The hub sent it in the meantime, or the runner took it and it
+        // left the mailbox: the line says "Sent to the Mac" (spec 5.10).
+        markListed(threadId, [command])
+      } else {
+        setError(reasonOf(failure))
+      }
     } finally {
       setTakingBack(null)
     }
@@ -389,11 +397,33 @@ export function ThreadComposer({
         : null
   const sendNow = controls.sendNow && controls.send !== null && !empty
 
-  const queued: QueueEntry[] = (state?.queued ?? []).map((q) => ({
-    id: q.id,
-    text: q.text,
-    ...(q.attachments === undefined ? {} : { attachments: q.attachments }),
-  }))
+  const queued: QueueEntry[] = (state?.queued ?? []).map((q) => {
+    // A message of this device that the hub held: "Taken by the Mac" and
+    // the time the queue took it (spec 5.10).
+    const own =
+      q.draftId === undefined
+        ? undefined
+        : sentCommands.find((s) => s.draft === q.draftId)
+    return {
+      id: q.id,
+      text: q.text,
+      ...(q.attachments === undefined ? {} : { attachments: q.attachments }),
+      ...(own === undefined
+        ? {}
+        : {
+            status: (
+              <DeliveryLine
+                className="shrink-0 self-center"
+                delivery={deliveryOf(own, {
+                  mailbox,
+                  queued: state?.queued ?? [],
+                  entries: log.entries,
+                })}
+              />
+            ),
+          }),
+    }
+  })
 
   return (
     <div

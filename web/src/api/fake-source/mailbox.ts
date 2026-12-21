@@ -86,9 +86,21 @@ function wake(store: FakeStore, thread: string, command: Command, url: URL) {
     // A command that its sender took back is gone: nothing to send.
     if (sent.kind !== "moved") return
     setTimeout(() => {
-      void deliver(store, command, url).then((receipt) =>
-        move(store, thread, { type: "receipt", receipt }),
-      )
+      void deliver(store, command, url)
+        // A runner that fails to answer refuses the command, so the
+        // mailbox does not keep it as sent for good.
+        .catch((failure: unknown): Receipt => ({
+          command: command.id,
+          state: "refused",
+          reason: {
+            code: "runner_error",
+            message:
+              failure instanceof Error
+                ? failure.message
+                : "The Mac did not answer.",
+          },
+        }))
+        .then((receipt) => move(store, thread, { type: "receipt", receipt }))
     }, SEND_MS)
   }, WAIT_MS)
 }
