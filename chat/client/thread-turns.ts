@@ -81,14 +81,20 @@ export type ThreadTurn = {
   steps: ThreadStep[]
   /** The turn has no end yet: no result and no stop. */
   running: boolean
+  /**
+   * The turn runs and an approval or a question of it waits for the owner.
+   * The card shows the call, so the turn draws its fold and its last text,
+   * not the live step (round 12 and the question card mock).
+   */
+  waiting: boolean
   /** The work time of the turn, waits for the owner left out. */
   workMs: number
   /**
-   * "Worked 3m 40s · 9 steps". Null while the turn runs: a running turn
-   * shows its live step and no fold.
+   * "Worked 3m 40s · 9 steps". Null while the turn runs and waits for no
+   * card: such a turn shows its live step and no fold.
    */
   fold: { workMs: number; steps: number } | null
-  /** The step that runs now. Null when the turn does not run. */
+  /** The step that runs now. Null when the turn does not run or waits. */
   liveStep: ThreadStep | null
   /**
    * The answer: the last text step of the turn, when no call came after it.
@@ -323,6 +329,8 @@ function answerLines(
   questions: ReadonlyMap<string, QuestionCard>,
   /** The ids of the questions that an earlier turn showed. */
   shown: Set<string>,
+  /** The call of this tool use id still runs. */
+  runs: (toolUseId: string) => boolean,
 ): ThreadAnswer[] {
   return turn.flatMap(({ event }): ThreadAnswer[] => {
     if (event.type === "question") {
@@ -338,8 +346,14 @@ function answerLines(
     const tool = `\`${event.toolName}\``
     switch (updates.get(event.id)) {
       case "approved":
+        // The line says "It runs now" only while the call runs.
         return [
-          { kind: "approved", text: `You approved ${tool}. It runs now.` },
+          {
+            kind: "approved",
+            text: runs(event.toolUseId)
+              ? `You approved ${tool}. It runs now.`
+              : `You approved ${tool}.`,
+          },
         ]
       case "not_used":
         return [
@@ -358,6 +372,47 @@ function answerLines(
         return []
     }
   })
+}
+
+/**
+ * An approval of the turn has no answer yet, or a question of it waits.
+ * The update of either can come with no turn, so the states come from the
+ * whole log.
+ */
+function waitsForOwner(
+  turn: readonly ThreadEntry[],
+  updates: ReadonlyMap<string, string>,
+  questions: ReadonlyMap<string, QuestionCard>,
+): boolean {
+  return turn.some(({ event }) => {
+    if (isApprovalEvent(event)) return !updates.has(event.id)
+    if (event.type !== "question") return false
+    const id = field(event, "id")
+    return typeof id === "string" && questions.get(id)?.state === "pending"
+  })
+}
+
+/** The question texts of each question of the turn that waits. */
+function openQuestionTexts(
+  turn: readonly ThreadEntry[],
+  questions: ReadonlyMap<string, QuestionCard>,
+): string[] {
+  return turn.flatMap(({ event }) => {
+    if (event.type !== "question") return []
+    const id = field(event, "id")
+    const card = typeof id === "string" ? questions.get(id) : undefined
+    if (card?.state !== "pending") return []
+    return card.event.questions.map((item) => item.question)
+  })
+}
+
+/** A text in lower case, with no markdown marks and one space for each gap. */
+function plain(text: string): string {
+  return text
+    .replace(/[*_`#>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase()
 }
 
 /** The entries of each turn, in the order of the first entry of each. */
@@ -421,11 +476,17 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     ]),
   )
   const shownQuestions = new Set<string>()
+  // The AskUserQuestion call of each question: its card shows it, so no
+  // step row repeats it.
+  const questionCalls = new Set(
+    [...questions.values()].map((card) => card.event.toolUseId),
+  )
   const queued = log.state?.queued.length ?? 0
   const grouped = [...byTurn(log.entries)]
   return grouped.map(([id, entries], index): ThreadTurn => {
     const view = log.turns.get(id)
     const running = working && !isEnded(entries)
+    const waiting = running && waitsForOwner(entries, updates, questions)
     const waits = [...(view?.waits ?? []), ...approvalWaits(entries)]
     const { main, subagentOf } = placeSteps(view?.steps ?? emptyRun)
     // A stop ends the work at its `run.cancel`. The `result` comes later:
@@ -456,15 +517,32 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     // The answer is the last text of the turn, when no call came after it.
     // A cut turn has its line in place of the answer: its last text stays a
     // step of the fold.
-    const last = main.findLast((s) => s.kind !== "thinking")
+    const own = main.filter(
+      (s) =>
+        !(
+          s.kind === "tool" &&
+          s.toolUseId !== null &&
+          questionCalls.has(s.toolUseId)
+        ),
+    )
+    const last = own.findLast((s) => s.kind !== "thinking")
+    // While a question waits, a text that only says the question again
+    // stays in the fold: the card shows the question.
+    const repeats =
+      waiting &&
+      last?.kind === "text" &&
+      openQuestionTexts(entries, questions).some((q) =>
+        plain(last.text).includes(plain(q)),
+      )
     const answerStep =
-      !running &&
+      (!running || waiting) &&
+      !repeats &&
       cut === null &&
       last?.kind === "text" &&
       last.text.trim() !== ""
         ? last
         : null
-    const shown = main.filter(
+    const shown = own.filter(
       (s) =>
         s !== answerStep &&
         !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
@@ -488,16 +566,29 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       calls,
       steps,
       running,
+      waiting,
       workMs,
       fold:
-        running || steps.length === 0 ? null : { workMs, steps: steps.length },
+        (running && !waiting) || steps.length === 0
+          ? null
+          : { workMs, steps: steps.length },
       liveStep:
-        running && open !== undefined
+        running && !waiting && open !== undefined
           ? threadStep(open, folder, waits, now, now)
           : null,
       answer: answerStep === null ? null : splitAnswer(answerStep.text),
       lines,
-      answers: answerLines(entries, updates, questions, shownQuestions),
+      answers: answerLines(
+        entries,
+        updates,
+        questions,
+        shownQuestions,
+        // A call with no step (a hub tool) runs while its turn runs.
+        (toolUseId) => {
+          const call = main.find((s) => s.toolUseId === toolUseId)
+          return running && (call === undefined || call.status === "running")
+        },
+      ),
       cut,
     }
   })
