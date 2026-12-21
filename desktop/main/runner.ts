@@ -95,15 +95,19 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
   }
 
   /** A stop or a remove of the owner, one count each. */
-  async function stopping(act: () => Promise<void>, what: string) {
+  async function stopping(act: () => Promise<void>, what: "stop" | "remove") {
     stops += 1
     watch.set("stopping")
     try {
       await act()
       last = "down"
     } catch (error) {
-      // The runner can still run: the last status of the agent stands.
       console.error(`[runner] could not ${what} the runner.`, error)
+      // A failed stop: the runner can still run, so the last status of the
+      // agent stands. A remove sets the flag and ends the watch first, so
+      // the watch never corrects a status that it left behind: with the
+      // flag set, the remove shows "removed".
+      if (what === "remove" && removed.get()) last = "down"
     } finally {
       stops -= 1
       if (stops === 0) show(last ?? "down")
@@ -122,8 +126,13 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
   }
 
   function afterUpdate(result: UpdateResult) {
-    if (result === "up" || result === "current") watch.set(null)
-    else if (result === "starting") watch.set("starting")
+    if (result === "up" || result === "current") last = "up"
+    else if (result === "starting") last = "starting"
+    else last = "down"
+    // A stop that waited for the update sets the reason at its own end.
+    if (stops > 0) return
+    if (last === "up") watch.set(null)
+    else if (last === "starting") watch.set("starting")
     else watch.set(downReason())
   }
 
@@ -150,7 +159,10 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
       if (updating) afterUpdate(result)
     } catch (error) {
       console.error("[runner] the update failed.", error)
-      if (updating) watch.set(downReason())
+      if (updating) {
+        last = "down"
+        if (stops === 0) watch.set(downReason())
+      }
     } finally {
       updating = false
       if (asked === ask.resolve) asked = null
@@ -180,6 +192,7 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
         show(await agent.ensure())
       } catch (error) {
         console.error("[runner] could not start the runner.", error)
+        last = "down"
         watch.set(downReason())
       }
       follow(agent)
@@ -198,6 +211,7 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
         show(await agent.start())
       } catch (error) {
         console.error("[runner] could not start the runner.", error)
+        last = "down"
         watch.set(downReason())
       }
       // A start after a remove at the last start of the app: the watch was

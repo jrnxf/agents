@@ -369,3 +369,61 @@ test("a failed stop shows a running runner as not running", async () => {
   // Null: the agent last said that the runner is up, so the socket decides.
   expect(set.at(-1)).toBeNull()
 })
+
+// The review of PR 497: a stop in the `updating` phase waits for the update
+// in `claim()`. The end of the update set its own reason over "stopping", so
+// the app showed a running runner during the bootout.
+test("the end of an update shows a runner that a stop takes down as running", async () => {
+  const removed = removedFlag(await folder())
+  const fake = fakeAgent(removed)
+  const updated = Promise.withResolvers<void>()
+  const phase = Promise.withResolvers<void>()
+  fake.agent.update = async ({ onPhase } = {}) => {
+    onPhase?.("updating")
+    phase.resolve()
+    await updated.promise
+    return "up"
+  }
+  // The stop waits for the update to release the launch agent.
+  fake.hold(updated.promise)
+  const { watch, set } = recordingWatch()
+  const shell = runnerControl({
+    agent: fake.agent,
+    removed,
+    watch,
+    onUpdate: () => undefined,
+  })
+  const booting = shell.boot()
+  await phase.promise
+  const stopped = shell.stop()
+  const mark = set.length
+  updated.resolve()
+  await booting
+  expect(set.slice(mark)).toEqual([])
+  expect(watch.reason()).toBe("stopping")
+  await stopped
+  expect(set.slice(mark)).toEqual(["not-running"])
+})
+
+// The review of PR 497: a remove whose `takeDown()` ended but whose file
+// removal failed kept the last status "up", and the ended watch never
+// corrected it.
+test("a remove that fails after the runner went down shows it running", async () => {
+  const removed = removedFlag(await folder())
+  const fake = fakeAgent(removed)
+  fake.agent.uninstall = async () => {
+    removed.set(true)
+    await runner.down()
+    throw new Error("EACCES: the plist could not be removed.")
+  }
+  const { watch } = recordingWatch()
+  const shell = runnerControl({
+    agent: fake.agent,
+    removed,
+    watch,
+    onUpdate: () => undefined,
+  })
+  await shell.boot()
+  await shell.remove()
+  expect(watch.reason()).toBe("removed")
+})

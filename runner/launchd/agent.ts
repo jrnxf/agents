@@ -555,11 +555,14 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
 
   /**
    * Waits until no turn runs, the service is not loaded, or the owner asks.
-   * It calls `onWait` once, when a poll finds a turn that runs.
+   * It calls `onWait` once, when a poll finds a turn that runs, or when the
+   * runner still gives no threads after the first nap. A runner that never
+   * answers (an old binary in a crash loop) then shows "Update now" too.
    */
   async function noTurn(asked: Promise<void> | undefined, onWait: () => void) {
     let ask = false
     let waiting = false
+    let napped = false
     const asking = asked?.then(() => {
       ask = true
     })
@@ -573,12 +576,13 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
         (one) => one.state === "running" || one.state === "waiting",
       )
       if (running === false) return
-      if (running === true && !waiting) {
+      if (!waiting && (running === true || (threads === null && napped))) {
         waiting = true
         onWait()
       }
       const nap = clock.sleep(TURN_POLL_MS)
       await (asking === undefined ? nap : Promise.race([nap, asking]))
+      napped = true
     }
   }
 
