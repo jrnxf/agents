@@ -1,8 +1,9 @@
 // The update of the app (desktop shell spec 5.21, issue 14): the state
 // (none, downloading, ready), getUpdate(), onUpdate() and restartToUpdate()
 // of the preload. The window shows "Restart to update" in the foot of the
-// sidebar when the state is ready. The keys task adds the two items of the
-// app menu, with checkForUpdates() and restartToUpdate() below.
+// sidebar when the state is ready. The app menu (menus.ts) holds "Check for
+// updates" and "Restart to update", through checkForUpdates() and
+// restartToUpdate() below.
 //
 // The feed is a port. The real feed, its signature and the notarization are
 // out of the UI build (spec section 10), so the only feeds are "none" and
@@ -88,6 +89,13 @@ export function feedOf(value: string | undefined): UpdateFeed {
 const feed = feedOf(process.env.AGENTS_DESKTOP_UPDATE_FEED)
 let state: UpdateState = { state: "none" }
 let context: ShellContext | null = null
+const watchers = new Set<(state: UpdateState) => void>()
+
+/** Calls `watcher` on each change of the state. The app menu rebuilds. */
+export function watchUpdate(watcher: (state: UpdateState) => void): () => void {
+  watchers.add(watcher)
+  return () => watchers.delete(watcher)
+}
 
 function report(next: UpdateState): void {
   // A ready update stays ready: a later check cannot take it back.
@@ -95,6 +103,7 @@ function report(next: UpdateState): void {
   state = next
   console.log(`[update] ${next.state}`)
   context?.window()?.webContents.send(channelOf("onUpdate"), next)
+  for (const watcher of watchers) watcher(next)
 }
 
 /** The state now. The app menu reads it. */

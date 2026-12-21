@@ -88,9 +88,11 @@ export function isVisible(thread: ListThread): boolean {
   return !thread.summary.archived && thread.summary.state !== "ended"
 }
 
-/** The archived threads, for the Archived view (spec 5.17). */
+/** The archived threads, newest first, for the Archived view (spec 5.17). */
 export function archivedThreads(threads: readonly ListThread[]): ListThread[] {
-  return threads.filter((thread) => thread.summary.archived)
+  return threads
+    .filter((thread) => thread.summary.archived)
+    .toSorted((a, b) => (b.summary.lastAt ?? 0) - (a.summary.lastAt ?? 0))
 }
 
 /** The child threads of each thread, by the id of the parent. */

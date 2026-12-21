@@ -21,6 +21,14 @@ export function needsYouNow(): NeedsYou {
   return needsYou
 }
 
+const watchers = new Set<(needsYou: NeedsYou) => void>()
+
+/** Calls `watcher` on each new needs-you set. The Dock menu rebuilds. */
+export function watchNeedsYou(watcher: (next: NeedsYou) => void): () => void {
+  watchers.add(watcher)
+  return () => watchers.delete(watcher)
+}
+
 /**
  * The alerts that show now. A `Notification` that nothing holds can be
  * collected before its click, so each one stays here until it closes.
@@ -104,6 +112,7 @@ function setNeedsYou(_context: ShellContext, value: unknown): void {
   }
   needsYou = next
   app.dock?.setBadge(badgeOf(next.count))
+  for (const watcher of watchers) watcher(next)
 }
 
 export const alertsFeature: Feature = {
