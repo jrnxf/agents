@@ -12,12 +12,24 @@ export type TreeNode = {
   children: TreeNode[]
 }
 
-/** The oldest start first. A thread with no entry goes last. */
-function byStart(a: ListThread, b: ListThread): number {
-  return (
-    (a.summary.firstAt ?? Number.POSITIVE_INFINITY) -
-    (b.summary.firstAt ?? Number.POSITIVE_INFINITY)
-  )
+/**
+ * The oldest start first. A thread with no entry goes last. Two threads with
+ * the same start (or none) go by their last entry, then by id, so the order
+ * is stable and never NaN.
+ */
+export function byStart(
+  a: Pick<ListThread["summary"], "firstAt" | "lastAt" | "id">,
+  b: Pick<ListThread["summary"], "firstAt" | "lastAt" | "id">,
+): number {
+  const first =
+    (a.firstAt ?? Number.POSITIVE_INFINITY) -
+    (b.firstAt ?? Number.POSITIVE_INFINITY)
+  if (first !== 0 && !Number.isNaN(first)) return first
+  const last =
+    (a.lastAt ?? Number.POSITIVE_INFINITY) -
+    (b.lastAt ?? Number.POSITIVE_INFINITY)
+  if (last !== 0 && !Number.isNaN(last)) return last
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
 }
 
 /**
@@ -41,7 +53,7 @@ export function threadTree(threads: readonly ListThread[]): TreeNode[] {
     placed.add(thread.summary.id)
     const kids = (childrenOf.get(thread.summary.id) ?? [])
       .filter((kid) => !placed.has(kid.summary.id))
-      .toSorted(byStart)
+      .toSorted((a, b) => byStart(a.summary, b.summary))
     for (const kid of kids) placed.add(kid.summary.id)
     return { thread, children: kids.map(nodeOf) }
   }
@@ -66,4 +78,29 @@ export function treeRowIds(
     const id = node.thread.summary.id
     return folded.has(id) ? [id] : [id, ...treeRowIds(node.children, folded)]
   })
+}
+
+/**
+ * The folded row that hides `id`: the top folded ancestor of the row, or null
+ * when `id` is in view (or not in the tree).
+ */
+export function foldedAncestor(
+  nodes: readonly TreeNode[],
+  folded: ReadonlySet<string>,
+  id: string,
+): string | null {
+  const holds = (node: TreeNode): boolean =>
+    node.children.some(
+      (child) => child.thread.summary.id === id || holds(child),
+    )
+  for (const node of nodes) {
+    const own = node.thread.summary.id
+    if (folded.has(own)) {
+      if (holds(node)) return own
+    } else {
+      const found = foldedAncestor(node.children, folded, id)
+      if (found !== null) return found
+    }
+  }
+  return null
 }

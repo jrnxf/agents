@@ -3,6 +3,7 @@
 // and the details (spent and context). Pure: no React, no DOM, no clock.
 // The panel in the web app draws what these functions give.
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
+import { byStart } from "./threads/tree"
 
 import type { CostEvent, StepStartEvent, StepUsageEvent } from "../protocol"
 import type { ThreadRow } from "./threads/gaps"
@@ -268,11 +269,7 @@ export function childThreadsOf(
 ): ThreadRow[] {
   return [...summaries]
     .filter((summary) => summary.parent === thread)
-    .toSorted(
-      (a, b) =>
-        (a.firstAt ?? Number.POSITIVE_INFINITY) -
-        (b.firstAt ?? Number.POSITIVE_INFINITY),
-    )
+    .toSorted(byStart)
 }
 
 // --- Spent --------------------------------------------------------------------

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { NOW, summary } from "./summaries.fixtures"
-import { threadTree, type TreeNode } from "./tree"
+import { foldedAncestor, threadTree, type TreeNode } from "./tree"
 
 import type { ThreadRow } from "./gaps"
 import type { ListThread } from "./join"
@@ -48,4 +48,42 @@ test("a child whose parent is gone does not show in the list", () => {
   const other = row({ title: "other" })
 
   expect(shape(threadTree([child, other]))).toEqual(["child", "other"])
+})
+
+test("children with no start sort by their last entry, then by id, not NaN", () => {
+  const parent = row({ title: "parent" })
+  const id = parent.summary.id
+  const a = row({ title: "a", parent: id, firstAt: null, lastAt: NOW - MINUTE })
+  const b = row({
+    title: "b",
+    parent: id,
+    firstAt: null,
+    lastAt: NOW - 5 * MINUTE,
+  })
+  const c = row({ title: "c", parent: id, firstAt: NOW - 9 * MINUTE })
+
+  expect(shape(threadTree([a, parent, c, b]))).toEqual([
+    "parent",
+    "  c",
+    "  b",
+    "  a",
+  ])
+})
+
+test("foldedAncestor names the folded row that hides a thread", () => {
+  const parent = row({ title: "parent" })
+  const kid = row({ title: "kid", parent: parent.summary.id, firstAt: NOW })
+  const grandkid = row({
+    title: "grandkid",
+    parent: kid.summary.id,
+    firstAt: NOW,
+  })
+  const tree = threadTree([parent, kid, grandkid])
+  const folded = new Set([kid.summary.id, parent.summary.id])
+
+  expect(foldedAncestor(tree, folded, grandkid.summary.id)).toBe(
+    parent.summary.id,
+  )
+  expect(foldedAncestor(tree, folded, parent.summary.id)).toBeNull()
+  expect(foldedAncestor(tree, new Set(), grandkid.summary.id)).toBeNull()
 })
