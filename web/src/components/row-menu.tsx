@@ -335,11 +335,15 @@ function RenameDialog({
   title: string
   onRename: (title: string) => void
 }) {
-  const [text, setText] = React.useState(title)
+  // The title can be a first line of up to 120 characters (the title rule of
+  // chat/protocol), longer than the host API takes: the field starts with
+  // the part that fits, so Rename never opens off.
+  const start = title.slice(0, MAX_TITLE).trim()
+  const [text, setText] = React.useState(start)
   const [wasOpen, setWasOpen] = React.useState(open)
   if (wasOpen !== open) {
     setWasOpen(open)
-    if (open) setText(title)
+    if (open) setText(start)
   }
   const next = text.trim()
   const valid = next !== "" && next.length <= MAX_TITLE
