@@ -10,6 +10,7 @@ import { AGENT_FRAME_SANDBOX } from "../contract"
 import {
   FAKE_THREAD,
   FRAME_GAP_MS,
+  fromThreadList,
   HTML_ATTACHMENT,
   startFakeRunner,
   type FakeRunner,
@@ -50,9 +51,23 @@ test.beforeEach(async () => {
   consoleLines.length = 0
 })
 
-/** The requests that reached the fake runner, as `METHOD path`. */
+/**
+ * The requests of the check that reached the fake runner, as `METHOD path`.
+ * The thread list of the window follows the runner too: its requests are
+ * left out.
+ */
 function reached(): string[] {
-  return runner.requests.map(({ method, path }) => `${method} ${path}`)
+  return runner.requests
+    .filter(({ headers }) => !fromThreadList(headers))
+    .map(({ method, path }) => `${method} ${path}`)
+}
+
+/** The closed connection of the check's own stream, if one closed. */
+function streamClosed() {
+  return runner.closed.find(
+    ({ path, headers }) =>
+      path === "/v1/threads/events" && !fromThreadList(headers),
+  )
 }
 
 /** Waits for a line of the main process log. */
@@ -344,9 +359,7 @@ test("an aborted fetch leaves the runner stream open", async () => {
     control.abort()
     return Date.now()
   }, `${RUNNER}/v1/threads/events`)
-  await expect
-    .poll(() => runner.closed.some(({ path }) => path === "/v1/threads/events"))
-    .toBe(true)
-  const closed = runner.closed.find(({ path }) => path === "/v1/threads/events")
+  await expect.poll(() => streamClosed() !== undefined).toBe(true)
+  const closed = streamClosed()
   expect((closed?.at ?? Infinity) - abortedAt).toBeLessThan(1000)
 })

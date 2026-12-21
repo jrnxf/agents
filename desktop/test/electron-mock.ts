@@ -27,6 +27,11 @@ class Emitter {
 
 export class FakeWebContents extends Emitter {
   windowOpenHandler: Listener | null = null
+  /** Each message sent to the window, as [channel, ...args]. */
+  sent: unknown[][] = []
+  send(channel: string, ...args: unknown[]) {
+    this.sent.push([channel, ...args])
+  }
   setWindowOpenHandler(handler: Listener) {
     this.windowOpenHandler = handler
   }
@@ -52,6 +57,10 @@ export class FakeWindow extends Emitter {
   hide() {
     this.visible = false
   }
+  focus() {
+    this.focused = true
+  }
+  focused = false
   isDestroyed() {
     return false
   }
@@ -76,6 +85,32 @@ type PermissionCheck = (
   details: { isMainFrame: boolean },
 ) => boolean
 
+/** An alert. `shown` turns true at show(); a test emits `click` on it. */
+export class FakeNotification extends Emitter {
+  options: { title?: string; body?: string }
+  shown = false
+  constructor(options: { title?: string; body?: string }) {
+    super()
+    this.options = options
+    electron.notifications.push(this)
+  }
+  show() {
+    this.shown = true
+  }
+}
+
+/** The Dock of macOS: only its badge. */
+const dock = {
+  badge: "",
+  hide: () => undefined,
+  setBadge(text: string) {
+    dock.badge = text
+  },
+  getBadge() {
+    return dock.badge
+  },
+}
+
 class FakeNativeTheme extends Emitter {
   themeSource = "system"
   /** Set by a test: the scheme that the system uses. */
@@ -91,6 +126,8 @@ const nativeTheme = new FakeNativeTheme()
 
 export const electron = {
   windows: [] as FakeWindow[],
+  notifications: [] as FakeNotification[],
+  dock,
   /** The IPC handlers by channel. */
   handlers: new Map<string, Listener>(),
   /** What showOpenDialog resolves to. */
@@ -104,6 +141,8 @@ export const electron = {
   nativeTheme,
   reset() {
     electron.windows.length = 0
+    electron.notifications.length = 0
+    dock.badge = ""
     electron.handlers.clear()
     electron.dialogAnswer = { canceled: true, filePaths: [] }
     electron.opened.length = 0
@@ -124,13 +163,14 @@ const app = Object.assign(new Emitter(), {
   setPath: () => undefined,
   exit: () => undefined,
   setActivationPolicy: () => undefined,
-  dock: { hide: () => undefined },
+  dock,
   commandLine: { hasSwitch: () => false, appendSwitch: () => undefined },
 })
 
 const fake = {
   app,
   BrowserWindow: FakeWindow,
+  Notification: FakeNotification,
   nativeTheme,
   ipcMain: {
     handle(channel: string, handler: Listener) {
