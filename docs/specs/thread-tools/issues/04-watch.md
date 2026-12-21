@@ -1,6 +1,6 @@
 # The watch of pull requests
 
-Status: open.
+Status: built in PR 525.
 
 Wave 2. Spec: [tools for threads](../spec.md), sections 5.9 and 5.12, rule 7, and section 6, items 4 and 9.
 
