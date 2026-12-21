@@ -136,7 +136,7 @@ Two walls protect the hub. The network gate of today is the outer wall. The cred
 
 ### 5.2 The credential
 
-The pick of open question 6.1.1.
+An opaque random secret for each device, stored as a digest. Section 6.1.1 gives the decision and its reasons.
 
 - A credential is 32 random bytes in base64url, after a prefix that names its kind: `agd_` for a device, `agr_` for a runner. The prefix lets a secret scanner find a leaked one, and lets the hub refuse a credential of the wrong kind by name. The prefix keeps "ag" until the final name (decision 0014, item 7). A rename keeps the old prefixes valid.
 - The hub stores the SHA-256 digest of the credential, its id (a UUID), its kind, its name, its client, the time it was made, the time of its last use and the address of its last use. The id is public. The secret is shown one time, in the answer of the redeem.
@@ -146,7 +146,7 @@ The pick of open question 6.1.1.
 
 ### 5.3 The pairing
 
-The pick of open question 6.1.2.
+A one-time link with a QR code and a typed code. Section 6.1.2 gives the decision and its reasons.
 
 1. The owner makes a pairing on a signed-in device: "Pair a device" or "Pair a machine". The device sends `POST /v1/pairings` with `{ kind: "device" | "runner" }`.
 2. The hub makes a pairing code: 12 characters of Crockford base32 (60 bits), shown in groups of four: `K7M2-9QXA-P4TB`. A typed code ignores case, dashes and spaces, and reads `O` as `0` and `I` and `L` as `1`.
@@ -199,7 +199,7 @@ The same command is the way back when the owner has removed each device or lost 
 
 ### 5.7 The Mac app and its runner
 
-The pick of open question 6.1.3.
+The main process keeps the credential and serves the hub on `app://app/hub/`. Section 6.1.3 gives the decision and its reasons.
 
 **Pair a hub.** On a Mac with no hub, Settings → Hub shows "Pair a hub", with two fields: the URL of the hub and the pairing code. A pasted link fills both. The owner gets the link from another signed-in device or from `agents pair` on the host.
 
@@ -420,7 +420,7 @@ No product data or measure exists for these. Each has a recommendation.
 
 ## 8. Waves
 
-No issue files yet. They come after the owner's picks. A sketch, under the picks of section 6.1. No time is given: no measured base exists for one.
+No issue files yet. They come next, from the picks of section 6.1. A sketch follows. No time is given: no measured base exists for one.
 
 | Wave | Parts |
 |---|---|
