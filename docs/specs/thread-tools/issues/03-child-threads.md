@@ -16,14 +16,14 @@ Wave 2. Spec: [tools for threads](../spec.md), sections 5.5, 5.6 and 5.8, rules 
 8. The limits count from the store at start, not from memory.
 9. `thread.send` to a thread with a wider mode than the caller's mode (for example `default` to `bypassPermissions`) asks the owner with an approval card first, in the thread of the caller. With no yes, it sends nothing. The wider of the setting of the target and the mode of its running turn counts. After a yes, the send stops when the calling turn ended or the target mode grew wider.
 10. Loops: `wait`, `send` and `stop` refuse the caller as the target, and `wait` refuses the parent of the caller. A turn sends at most 20 messages. At most 20 turns in a row may start from a message of an agent, counted in memory: `send` and `start` check it.
+11. A retry of a turn whose message came from another thread keeps its `from`.
+12. The result of `thread.start` is the id, the title and the state of the child. It has no link yet: `LINK_SCHEME` is only in `desktop/contract.ts` until PR 515 moves it to `chat/protocol`.
 13. `send` with `how: interrupt` reaches only a child or a grandchild of the caller, as `stop` does (decision 8). `stop` walks two levels, no more.
 14. The driver gets the heading `[From thread "<title>" (<id>), not the owner]` before the text of a message with `from`. The stored `user.message` keeps the text as sent: a resume goes on in the session that already holds the heading, and a retry adds it again.
 15. A `thread.wait` that ends with no result (the calling turn ended) sends the notice of each covered child that ended during the wait. The start finds a stored wait by the tool name of its step (`runner/tools/wait-result.ts` builds and reads the result).
 16. The approval card of a send names the wider of the setting of the target and the mode of its running turn, and both when they differ.
 
 Accepted gap (review of PR 522): a message of an agent that waits in the queue of the target is not checked again when its turn starts. If the owner widens the mode of the target while it waits, it runs in the wider mode with no new card. A check there needs a hook in the queue, a new event that drops the message, and an approval that survives a restart, while the calling turn that could show a card has often ended. The owner widens the mode by hand, in a thread whose queue shows the message as from another thread.
-11. A retry of a turn whose message came from another thread keeps its `from`.
-12. The result of `thread.start` is the id, the title and the state of the child. It has no link yet: `LINK_SCHEME` is only in `desktop/contract.ts` until PR 515 moves it to `chat/protocol`.
 
 ## Why
 

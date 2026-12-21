@@ -70,15 +70,19 @@ async function request(doing: Doing, call: () => Promise<void>) {
  * the owner's words (tools for threads spec 5.8), so the agent can tell it
  * from the owner. Only the driver gets it: the log keeps the text as sent,
  * and the `from` of the log marks it for a screen. A title is text of an
- * agent, so it is one quoted line.
+ * agent, so it is one line with no quotes or brackets.
  */
 export function fromHeading(
   from: MessageFrom,
   titleOf: (thread: string) => string | undefined = () => undefined,
 ): string {
   if (isThreadFrom(from)) {
-    const title = oneLine(titleOf(from.thread) ?? "") || "Untitled"
-    return `[From thread ${JSON.stringify(title)} (${from.thread}), not the owner]`
+    // The title drops quotes and brackets, so it cannot fake the end of
+    // the heading.
+    const title =
+      oneLine((titleOf(from.thread) ?? "").replace(/["[\]\\]/g, "")) ||
+      "Untitled"
+    return `[From thread "${title}" (${from.thread}), not the owner]`
   }
   if (isWatchFrom(from)) {
     return `[From the watch of pull request ${from.repository}#${from.number}, not the owner]`
