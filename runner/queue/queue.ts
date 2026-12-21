@@ -12,7 +12,7 @@ import {
   sendHow,
 } from "@jrnxf/agents/chat/protocol"
 
-import { oneLine } from "../tools/limits"
+import { agentText, promptTitle, referenceBlock } from "../tools/references"
 import { QUEUE_REFUSAL } from "./types"
 
 import type {
@@ -79,10 +79,7 @@ export function fromHeading(
   if (isThreadFrom(from)) {
     // The title drops quotes and brackets, so it cannot fake the end of
     // the heading.
-    const title =
-      oneLine((titleOf(from.thread) ?? "").replace(/["[\]\\]/g, "")) ||
-      "Untitled"
-    return `[From thread "${title}" (${from.thread}), not the owner]`
+    return `[From thread "${promptTitle(titleOf(from.thread))}" (${from.thread}), not the owner]`
   }
   if (isWatchFrom(from)) {
     return `[From the watch of pull request ${from.repository}#${from.number}, not the owner]`
@@ -109,7 +106,12 @@ export function makeQueue(options: {
   append: Append
   /** The state from the store. A new thread leaves it out. */
   from?: QueueStart
-  /** The title of a thread, for the heading of a message that it sent. */
+  /**
+   * The title of a thread ("" when it has none), or undefined when this
+   * runner holds no such thread. The heading of a message that a thread
+   * sent and the reference blocks read it. With no lookup, a message gets
+   * no reference block.
+   */
   titleOf?: (thread: string) => string | undefined
 }): ThreadQueue {
   const { append } = options
@@ -161,18 +163,28 @@ export function makeQueue(options: {
     if (mine) doing.own = entry
   }
 
+  /**
+   * The draft as the driver gets it. A message of an agent or of the runner
+   * starts with its heading. A resume goes on in the same session, which
+   * holds it, and such a message never steers (see `message.send` below).
+   * Its own lines that read as a line of the runner are escaped.
+   * A block for each thread link follows the text (spec 5.10). The log
+   * keeps the text as sent.
+   */
+  function forDriver(draft: Draft, from: MessageFrom | undefined): Draft {
+    const { titleOf } = options
+    const parts = [
+      ...(from === undefined ? [] : [fromHeading(from, titleOf)]),
+      from === undefined ? draft.text : agentText(draft.text),
+      ...(titleOf === undefined ? [] : [referenceBlock(draft.text, titleOf)]),
+    ].filter((part) => part !== "")
+    const text = parts.join("\n\n")
+    return text === draft.text ? draft : { ...draft, text }
+  }
+
   async function start(doing: Doing, next: Waiting, queued: boolean) {
     const id = crypto.randomUUID()
-    // A message of an agent or of the runner reaches the driver with its
-    // heading. A resume goes on in the same session, which holds it, and
-    // such a message never steers (see `message.send` below).
-    const sent =
-      next.from === undefined
-        ? next.draft
-        : {
-            ...next.draft,
-            text: `${fromHeading(next.from, options.titleOf)}\n\n${next.draft.text}`,
-          }
+    const sent = forDriver(next.draft, next.from)
     await request(doing, () => options.driver.start(id, sent))
     turn = id
     waiting = waiting.filter((w) => w !== next)
@@ -242,9 +254,8 @@ export function makeQueue(options: {
         }
         if (how === "steer") {
           const running = turn
-          await request(doing, () =>
-            options.driver.steer(running, command.draft),
-          )
+          const sent = forDriver(command.draft, undefined)
+          await request(doing, () => options.driver.steer(running, sent))
           const { draft } = command
           const event: QueueEvent = {
             type: "steer",

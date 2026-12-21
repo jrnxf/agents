@@ -35,8 +35,11 @@ import {
   type ThreadState,
   type ThreadUpdateEvent,
   type UserMessageEvent,
+  emptyTurnEnds,
   firstLine,
-  turnFailed,
+  lastTurnFailed,
+  noteTurnEntry,
+  type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
 import { makeQueue } from "../queue/queue"
@@ -265,20 +268,12 @@ type Facts = {
   lastAt: number | null
   seq: number
   settings: ThreadSettings
-  /** Turns with an entry in the log. */
-  turns: Set<string>
-  /** The newest turn with an entry in the log. */
-  newestTurn?: string
-  /** Turns with a `result`. */
-  ended: Set<string>
-  /** Turns with a `run.cancel`. */
-  cancelled: Set<string>
-  /** Turns whose last answer of the owner to a card is a deny. */
-  denied: Set<string>
-  /** Turns with a `rate_limit.sample` of the status `rejected` before their `result`. */
-  limited: Set<string>
-  /** The newest `result`, with its turn: the end of the last turn. */
-  lastResult?: { turn?: string; event: ResultEvent }
+  /**
+   * The fold of each turn with an entry in the log: its `result`, its stop,
+   * its deny and its limit, by the shared fold of the thread view and the
+   * owner label.
+   */
+  ends: ThreadTurnEnds
   approvals: Map<string, Approval>
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
@@ -299,11 +294,7 @@ function emptyFacts(): Facts {
     lastAt: null,
     seq: 0,
     settings: { model: "", permissionMode: "" },
-    turns: new Set(),
-    ended: new Set(),
-    cancelled: new Set(),
-    denied: new Set(),
-    limited: new Set(),
+    ends: emptyTurnEnds(),
     approvals: new Map(),
     questions: new Map(),
   }
@@ -317,10 +308,7 @@ function observe(facts: Facts, entry: Entry) {
     | ThreadUpdateEvent
     | UserMessageEvent
   const { turn } = entry
-  if (turn !== undefined && !facts.turns.has(turn)) {
-    facts.turns.add(turn)
-    facts.newestTurn = turn
-  }
+  noteTurnEntry(facts.ends, entry)
   facts.firstAt ??= entry.at
   // A link by branch is the runner's own find, not work of the thread, so
   // an idle thread keeps its place in the sidebar and its age.
@@ -359,22 +347,6 @@ function observe(facts: Facts, entry: Entry) {
       }
       facts.lastFrom = event.from
       return
-    case "run.cancel":
-      if (turn !== undefined) facts.cancelled.add(turn)
-      return
-    case "result":
-      if (turn !== undefined) facts.ended.add(turn)
-      facts.lastResult = { ...(turn === undefined ? {} : { turn }), event }
-      return
-    case "rate_limit.sample":
-      if (
-        turn !== undefined &&
-        event.status === "rejected" &&
-        !facts.ended.has(turn)
-      ) {
-        facts.limited.add(turn)
-      }
-      return
     case "approval":
       if (turn !== undefined) {
         facts.approvals.set(event.id, { turn, event, state: "open" })
@@ -383,10 +355,6 @@ function observe(facts: Facts, entry: Entry) {
     case "approval.update": {
       const approval = facts.approvals.get(event.id)
       if (approval) approval.state = "answered"
-      if (turn !== undefined && event.state === "denied") facts.denied.add(turn)
-      if (turn !== undefined && event.state === "approved") {
-        facts.denied.delete(turn)
-      }
       return
     }
     case "question":
@@ -415,27 +383,19 @@ function titleOf(facts: Facts): { title?: string } {
   return facts.firstLine ? { title: facts.firstLine } : {}
 }
 
-/**
- * The last turn failed (thread screens spec 5.8): the rule of the owner
- * label, so a row and the thread view agree. A stop, a deny, a limit and a
- * cut turn that waits do not fail. A newest turn with no `result` yet (a
- * stop commits its `run.cancel` before the `result`) has not failed: the
- * `result` of an older turn does not speak for it.
- */
-function lastTurnFailed(facts: Facts): boolean {
-  const last = facts.lastResult
-  if (last === undefined) return false
-  const newest = facts.newestTurn
-  if (newest !== undefined && !facts.ended.has(newest)) return false
-  const { turn, event } = last
-  const of = (turns: Set<string>) => turn !== undefined && turns.has(turn)
-  return turnFailed({
-    status: event.status,
-    subtype: event.subtype,
-    cancelled: of(facts.cancelled),
-    denied: of(facts.denied),
-    limited: of(facts.limited),
-  })
+/** The turn has an entry in the log. */
+function hasTurn(facts: Facts, turn: string): boolean {
+  return facts.ends.turns.has(turn)
+}
+
+/** The turn has a `result`. */
+function hasEnded(facts: Facts, turn: string): boolean {
+  return facts.ends.turns.get(turn)?.result != null
+}
+
+/** The turn has a `run.cancel`. */
+function wasCancelled(facts: Facts, turn: string): boolean {
+  return facts.ends.turns.get(turn)?.cancelled === true
 }
 
 function hasAttachments(draft: Draft): boolean {
@@ -661,7 +621,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           ? waiting
             ? "waiting"
             : "running"
-          : lastTurnFailed(facts)
+          : lastTurnFailed(facts.ends)
             ? "failed"
             : "idle",
       can: {
@@ -789,7 +749,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   /** A driver event of a turn that ended or that the owner cancelled is dropped. */
   function turnIsLive(turn: string) {
-    return !facts.ended.has(turn) && !facts.cancelled.has(turn)
+    return !hasEnded(facts, turn) && !wasCancelled(facts, turn)
   }
 
   async function flush(items: SinkItem[]) {
@@ -857,7 +817,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   async function endTurn(turn: string, outcome: TurnOutcome) {
-    if (!facts.turns.has(turn) || facts.ended.has(turn)) return
+    if (!hasTurn(facts, turn) || hasEnded(facts, turn)) return
     const staged: Entry[] = []
     // The result is the last event of its turn: each open approval and
     // question of the turn closes before it (runner spec 5.5).
@@ -867,7 +827,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // A cancel that the queue wrote while the driver gave its result: the
     // log says that the owner stopped the turn, so the result says it too,
     // with the spend that it shows (runner spec 5.3).
-    const result = facts.cancelled.has(turn)
+    const result = wasCancelled(facts, turn)
       ? stoppedResult(outcome.result)
       : outcome.result
     staged.push(append(turn, result))
@@ -933,7 +893,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const process = { group: pid, startedAt }
     // Its turn ended before it came, so no turn keeps it, and it ends now.
     // Its leader ran at the read above, so `now` bounds its group.
-    if (facts.ended.has(turn)) {
+    if (hasEnded(facts, turn)) {
       await endIfSame(processes, process, { until: Date.now() }).catch(
         () => false,
       )
