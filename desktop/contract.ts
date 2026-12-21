@@ -58,7 +58,8 @@ export type ShellApi = {
   onMenu?(callback: (command: string) => void): Unsubscribe
 
   // Issue 03 adds the call, issue 15 makes it start the launch agent.
-  startRunner?(): Promise<void>
+  /** "Start the runner" and "Install the runner" of the banners (5.5). */
+  startRunner(): Promise<void>
   // Issue 15.
   stopRunner?(): Promise<void>
   removeRunner?(): Promise<void>
@@ -75,10 +76,11 @@ export type ShellApi = {
   // Issue 16.
   setShowIn?(where: "dock" | "menu-bar" | "both"): Promise<void>
 
-  // Issue 14.
-  getUpdate?(): Promise<UpdateState>
-  onUpdate?(callback: (state: UpdateState) => void): Unsubscribe
-  restartToUpdate?(): Promise<void>
+  // Issue 14. The app menu items "Restart to update" and "Check for
+  // updates" come with issue 11.
+  getUpdate(): Promise<UpdateState>
+  onUpdate(callback: (state: UpdateState) => void): Unsubscribe
+  restartToUpdate(): Promise<void>
 }
 
 /** The name of the preload object on `window`. */
@@ -95,6 +97,12 @@ export const APP_ORIGIN = "app://app"
  * frame from it.
  */
 export const AGENT_FRAME_SANDBOX = ""
+
+/**
+ * The message that the preload sends as the page subscribes to `onGo`. The
+ * main process holds each path until it comes (desktop/main/go.ts).
+ */
+export const GO_READY = "shell:goReady"
 
 /** The IPC channel of a call. */
 export function channelOf(call: keyof ShellApi): string {

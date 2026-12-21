@@ -9,6 +9,10 @@
 // - `foot`: rows over the Workspace row (the update row, 5.21).
 // - `workspaceMeta`: the meta at the right of the Workspace row (the
 //   quota, 5.12).
+// - `muted`: a row keeps its last state with a muted mark (the runner
+//   states, 5.5).
+// - `quiet`: the banner says why the list is empty, so "No threads yet."
+//   does not show (5.5).
 import {
   childCounts,
   modelLabel,
@@ -47,6 +51,8 @@ export type SidebarSlots = {
   rowActions?: (thread: ListThread) => React.ReactNode
   foot?: React.ReactNode
   workspaceMeta?: React.ReactNode
+  muted?: (thread: ListThread) => boolean
+  quiet?: boolean
 }
 
 /** The key of the folded groups of this device. */
@@ -171,6 +177,7 @@ function ThinRow({
   selected,
   kids,
   actions,
+  muted,
   onNavigate,
 }: {
   thread: ListThread
@@ -178,6 +185,7 @@ function ThinRow({
   selected: boolean
   kids: number
   actions: React.ReactNode
+  muted: boolean
   onNavigate?: () => void
 }) {
   const { summary } = thread
@@ -193,8 +201,10 @@ function ThinRow({
         data-slot="thin-row"
         data-thread={summary.id}
         data-selected={selected || undefined}
+        data-muted={muted || undefined}
         aria-current={selected ? "page" : undefined}
-        className="flex flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-sidebar-accent"
+        title={muted ? "The last state the runner gave" : undefined}
+        className="flex flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55 data-selected:bg-sidebar-accent"
       >
         <span className="flex h-4 min-w-0 items-center gap-2 text-xs leading-4">
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
@@ -316,8 +326,8 @@ function SkeletonRows() {
 const topButton =
   "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none [&_svg]:size-4"
 
-/** A row of the nav: "Needs you", "Workspace". */
-const navRow =
+/** A row of the nav: "Needs you", "Workspace", and the rows of the foot slot. */
+export const navRow =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
 
 export function ThinSidebar({
@@ -462,12 +472,14 @@ export function ThinSidebar({
         {!snapshot.loaded ? (
           <SkeletonRows />
         ) : groups.length === 0 ? (
-          <p
-            data-slot="sidebar-empty"
-            className="px-2 py-1 text-xs text-muted-foreground"
-          >
-            {needsOnly ? "Nothing needs you." : "No threads yet."}
-          </p>
+          slots.quiet !== true && (
+            <p
+              data-slot="sidebar-empty"
+              className="px-2 py-1 text-xs text-muted-foreground"
+            >
+              {needsOnly ? "Nothing needs you." : "No threads yet."}
+            </p>
+          )
         ) : (
           groups.map((group) => {
             const folded = folds.has(group.key)
@@ -493,6 +505,7 @@ export function ThinSidebar({
                       selected={thread.summary.id === selectedThread}
                       kids={kids.get(thread.summary.id) ?? 0}
                       actions={slots.rowActions?.(thread)}
+                      muted={slots.muted?.(thread) ?? false}
                       onNavigate={onNavigate}
                     />
                   ))}

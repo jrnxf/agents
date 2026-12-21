@@ -1,0 +1,182 @@
+// The state of the runner of this Mac (desktop shell spec 5.5): the line or
+// the banner over the thread list, and the notice of a thread that cannot
+// load while the runner is down. Both read `runnerViewIn` of the shared
+// core, so they never disagree. The browser build shows none of them (spec
+// 5.4): it has no runner of its own.
+import {
+  mutesRunnerRows,
+  nextRunnerChange,
+  runnerViewIn,
+  type ListThread,
+  type RunnerView,
+} from "@jrnxf/agents/chat/client"
+import * as React from "react"
+
+import { useThreadListSnapshot } from "@/app/thread-list"
+import { Button } from "@/components/ui/button"
+import { shell } from "@/lib/shell"
+
+const OK: RunnerView = { state: "ok" }
+
+/**
+ * The view of the runner, or `ok` in the browser build. It draws again when
+ * "Reconnecting…" is due, with no new event.
+ */
+export function useRunnerView(): RunnerView {
+  const snapshot = useThreadListSnapshot()
+  // The time of the last timer, or of the snapshot when it is newer.
+  const [tick, setNow] = React.useState(() => Date.now())
+  const now = Math.max(tick, snapshot.now)
+  const due = shell ? nextRunnerChange(snapshot, now) : null
+  React.useEffect(() => {
+    if (due === null) return
+    const timer = setTimeout(
+      () => setNow(Date.now()),
+      Math.max(0, due - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [due])
+  if (!shell) return OK
+  return runnerViewIn(snapshot, now)
+}
+
+/** The words of a view: a line (no button) or a banner (one button). */
+type Words =
+  | { kind: "line"; text: string }
+  | { kind: "banner"; text: string; button: string | null }
+
+function wordsOf(view: RunnerView): Words | null {
+  switch (view.state) {
+    case "ok":
+      return null
+    case "starting":
+      return { kind: "line", text: "Starting the runner…" }
+    case "restarting":
+      return view.reconnecting ? { kind: "line", text: "Reconnecting…" } : null
+    case "stopping":
+      return { kind: "line", text: "Stopping the runner…" }
+    case "updating":
+      return { kind: "line", text: "Updating the runner…" }
+    case "not-running":
+      return {
+        kind: "banner",
+        text: "The runner is not running.",
+        button: "Start the runner",
+      }
+    case "removed":
+      return {
+        kind: "banner",
+        text: "The runner is removed from this Mac.",
+        button: "Install the runner",
+      }
+    case "version":
+      return {
+        kind: "banner",
+        text:
+          view.update === "app"
+            ? "Update the app to read this runner."
+            : "Update the runner.",
+        button: null,
+      }
+  }
+}
+
+function startRunner() {
+  void shell?.startRunner()
+}
+
+/** The line or the banner of the runner, over the thread list. */
+export function RunnerBanner() {
+  const view = useRunnerView()
+  const words = wordsOf(view)
+  if (words === null) return null
+  if (words.kind === "line") {
+    return (
+      <p
+        data-slot="runner-line"
+        data-state={view.state}
+        role="status"
+        className="mt-2 flex h-5 shrink-0 items-center gap-1.5 px-4 text-xs text-muted-foreground"
+      >
+        <span
+          aria-hidden
+          className="size-2.5 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
+        />
+        {words.text}
+      </p>
+    )
+  }
+  return (
+    <div
+      data-slot="runner-banner"
+      data-state={view.state}
+      role="status"
+      className="mx-2 mt-2 flex shrink-0 flex-col items-start gap-2 rounded-md border bg-background p-2.5 text-xs"
+    >
+      <p className="text-foreground">{words.text}</p>
+      {words.button !== null && (
+        <Button variant="outline" size="xs" onClick={startRunner}>
+          {words.button}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Whether a thread that has nothing to show yet shows the state of the
+ * runner, in place of a skeleton that never ends. Not while the runner
+ * starts or restarts: then the skeleton is right.
+ */
+export function blocksThread(view: RunnerView): boolean {
+  return (
+    view.state !== "ok" &&
+    view.state !== "starting" &&
+    view.state !== "restarting"
+  )
+}
+
+/** The state of the runner, in place of a thread that cannot load. */
+export function RunnerDownNotice({ view }: { view: RunnerView }) {
+  const words = wordsOf(view)
+  if (words === null) return null
+  return (
+    <div
+      data-slot="runner-down"
+      data-state={view.state}
+      role="status"
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+    >
+      <p className="text-sm text-foreground">{words.text}</p>
+      {view.state !== "version" && (
+        <p className="max-w-80 text-xs text-muted-foreground">
+          The thread shows again when the runner answers.
+        </p>
+      )}
+      {words.kind === "banner" && words.button !== null && (
+        <Button variant="outline" size="sm" onClick={startRunner}>
+          {words.button}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The slots of the thin sidebar for the runner states: the line or the
+ * banner, the muted mark of the Mac rows, and no empty line while the
+ * runner is down.
+ */
+export function useRunnerSlots(): {
+  banner: React.ReactNode
+  muted: (thread: ListThread) => boolean
+  quiet: boolean
+} {
+  const view = useRunnerView()
+  const mutes = mutesRunnerRows(view)
+  const muted = React.useCallback(
+    (thread: ListThread) => mutes && thread.sourceKind === "runner",
+    [mutes],
+  )
+  return { banner: <RunnerBanner />, muted, quiet: view.state !== "ok" }
+}

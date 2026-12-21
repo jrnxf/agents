@@ -25,6 +25,7 @@ import { usePushState } from "@/components/notifications-setting"
 import { SidebarHiddenContext, SidebarSheetContext } from "@/components/page"
 import { Palette, type PaletteActions } from "@/components/palette"
 import { MarkHubContext } from "@/components/repo-mark"
+import { useRunnerSlots } from "@/components/runner-state"
 import { StartDialog } from "@/components/start-dialog"
 import { ThinSidebar } from "@/components/thin-sidebar"
 import {
@@ -34,6 +35,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Toaster } from "@/components/ui/toast"
+import { UpdateRow } from "@/components/update-row"
 import { WIDE_QUERY } from "@/hooks/use-media-query"
 import { keyRow, matchesChord } from "@/lib/keys"
 import { shell } from "@/lib/shell"
@@ -227,6 +229,8 @@ function ShellBody() {
     }),
     [setSidebarHidden],
   )
+  // The runner states (desktop shell spec 5.5). The browser build shows none.
+  const runnerSlots = useRunnerSlots()
   const sidebarProps = {
     needsOnly,
     onNeedsOnly: setNeedsOnly,
@@ -235,6 +239,9 @@ function ShellBody() {
     workspace,
     workspaceActive: workspaceOf(pathname) !== null,
     onSearch: openMenu,
+    // The runner states (spec 5.5) and the update row of the app (spec
+    // 5.21).
+    slots: { ...runnerSlots, foot: <UpdateRow /> },
   }
   return (
     <MarkHubContext.Provider value={hub}>

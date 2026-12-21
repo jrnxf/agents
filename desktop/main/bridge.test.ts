@@ -122,7 +122,10 @@ test("a command of the page reaches the runner whole, and a missing socket answe
     schemeRequest("/runner/v1/info", { initiator: "app://app" }),
   )
   expect(gone.status).toBe(503)
-  expect(await gone.json()).toMatchObject({ code: "runner_unreachable" })
+  expect(await gone.json()).toMatchObject({
+    code: "runner_unreachable",
+    reason: "starting",
+  })
 })
 
 // A runner that takes the connection and then hangs (stuck on a lock, or

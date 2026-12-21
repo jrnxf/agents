@@ -23,6 +23,8 @@ export type ShellOptions = {
   dataDir: string
   /** The test mode: the window never shows. */
   hidden: boolean
+  /** The path that the window loads first, read as it loads. Default `/`. */
+  firstPath?: () => string
 }
 
 /** Must run before the app is ready. */
@@ -83,6 +85,6 @@ export async function start(options: ShellOptions): Promise<BrowserWindow> {
     if (!options.hidden && !window.isDestroyed()) window.show()
   })
 
-  await window.loadURL(`${APP_SCHEME}://app/`)
+  await window.loadURL(`${APP_SCHEME}://app${options.firstPath?.() ?? "/"}`)
   return window
 }

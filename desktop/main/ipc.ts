@@ -9,7 +9,9 @@ import { ipcMain, type IpcMainInvokeEvent } from "electron"
 import { APP_ORIGIN, channelOf, type ShellApi } from "../contract"
 import { type Feature, type Handler, type ShellContext } from "./feature"
 
-export function fromApp(event: IpcMainInvokeEvent): boolean {
+export function fromApp(
+  event: Pick<IpcMainInvokeEvent, "senderFrame">,
+): boolean {
   const frame = event.senderFrame
   return frame !== null && frame.origin === APP_ORIGIN && frame.parent === null
 }
