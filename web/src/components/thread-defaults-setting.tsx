@@ -1,3 +1,4 @@
+import { modelLabel } from "@jrnxf/agents/chat/client"
 // The defaults of a new thread on the Settings page: the model, the effort
 // and the agent that the composer of the new thread page opens on.
 import { useQuery } from "@tanstack/react-query"
@@ -5,7 +6,6 @@ import * as React from "react"
 
 import { textAgents } from "@/api/new-thread-view"
 import { agentsQuery } from "@/api/queries"
-import { modelLabel } from "@/api/run-pick"
 import { SettingRow } from "@/components/settings-row"
 import {
   Select,

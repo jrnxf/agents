@@ -12,6 +12,7 @@
 import {
   bandIn,
   childCounts,
+  modelLabel,
   repositoryLabel,
   thinStatusOf,
   titleOf,
@@ -34,7 +35,6 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { modelLabel } from "@/api/run-pick"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { newThreadPage, type WorkspacePath } from "@/components/nav"
 import { RepoMark } from "@/components/repo-mark"

@@ -12,7 +12,9 @@ import {
 import {
   BanIcon,
   BrainIcon,
+  CheckIcon,
   ChevronRightIcon,
+  CircleSlashIcon,
   CircleStopIcon,
   FilePenIcon,
   FileTextIcon,
@@ -26,10 +28,12 @@ import {
   TerminalIcon,
   Trash2Icon,
   WrenchIcon,
+  XCircleIcon,
   type LucideIcon,
 } from "lucide-react"
 
 import { MarkdownText } from "@/components/ai/markdown"
+import { CodeSpans } from "@/components/chat/code-spans"
 import {
   Collapsible,
   CollapsibleContent,
@@ -57,6 +61,9 @@ const lineIcons: Record<ThreadLine["kind"], LucideIcon> = {
   stopped: CircleStopIcon,
   limit: GaugeIcon,
   refusal: BanIcon,
+  approved: CheckIcon,
+  denied: XCircleIcon,
+  unanswered: CircleSlashIcon,
 }
 
 /** A row of a step: its icon, the verb, the argument and the time. */
@@ -173,7 +180,9 @@ function SystemLine({ line }: { line: ThreadLine }) {
       className="flex items-center gap-1.5 text-xs text-muted-foreground"
     >
       <Icon aria-hidden className="size-3.5 shrink-0" />
-      {line.text}
+      <span className="min-w-0">
+        <CodeSpans text={line.text} />
+      </span>
     </p>
   )
 }
@@ -210,11 +219,14 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           {message.text}
         </div>
       ))}
-      {turn.running ? (
-        <LiveStep turn={turn} />
-      ) : (
-        turn.fold !== null && <Fold fold={turn.fold} steps={turn.steps} />
+      {!turn.running && turn.fold !== null && (
+        <Fold fold={turn.fold} steps={turn.steps} />
       )}
+      {/* The answer to a card: above the live step while the turn runs, below the fold once it ends. */}
+      {turn.answers.map((line, index) => (
+        <SystemLine key={index} line={line} />
+      ))}
+      {turn.running && <LiveStep turn={turn} />}
       {turn.answer !== null && (
         <div
           data-slot="thread-answer"

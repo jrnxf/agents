@@ -96,6 +96,24 @@ function approvals(thread: FakeThread): Map<string, "open" | "answered"> {
   return map
 }
 
+/** A deny, or an option of a `reject_*` kind, denies the approval. */
+/** The rule of the runner: only "approve" or a known allow option allows. */
+function answerDenies(
+  thread: FakeThread,
+  approval: string,
+  answer: "approve" | "deny" | { option: string },
+): boolean {
+  if (answer === "approve") return false
+  if (answer === "deny") return true
+  const event = thread.entries.find(
+    (entry) =>
+      entry.event.type === "approval" &&
+      (entry.event as { id?: unknown }).id === approval,
+  )?.event as { options?: { id: string; kind: string }[] } | undefined
+  const kind = event?.options?.find((o) => o.id === answer.option)?.kind
+  return kind?.startsWith("allow") !== true
+}
+
 function accepted(command: Command, seq?: number): Receipt {
   return receiptSchema.parse({
     command: command.id,
@@ -157,6 +175,9 @@ function drain(store: FakeStore, thread: FakeThread) {
   startTurn(store, thread, next.text, {
     queuedId: next.id,
     ...(next.draftId === undefined ? {} : { draftId: next.draftId }),
+    ...(next.attachments === undefined
+      ? {}
+      : { attachments: next.attachments }),
   })
 }
 
@@ -197,7 +218,12 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
   switch (command.type) {
     case "message.send": {
       const how = sendHow(command.how, turn !== null)
-      const extra = { draftId: command.draft.id, command: command.id }
+      const files = command.draft.attachments
+      const extra = {
+        draftId: command.draft.id,
+        command: command.id,
+        ...(files === undefined ? {} : { attachments: files }),
+      }
       if (turn === null) {
         return accepted(
           command,
@@ -219,6 +245,7 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
             id: crypto.randomUUID(),
             text: command.draft.text,
             draftId: command.draft.id,
+            ...(files === undefined ? {} : { attachments: files }),
           },
         ],
       })
@@ -230,13 +257,14 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       return accepted(command, entry.seq)
     }
     case "approval.answer": {
-      const answer = command.answer
       const entry = store.append(
         thread.id,
         {
           type: "approval.update",
           id: command.approval,
-          state: answer === "deny" ? "denied" : "approved",
+          state: answerDenies(thread, command.approval, command.answer)
+            ? "denied"
+            : "approved",
           note: command.note ?? null,
         },
         { turn: turn ?? undefined },
@@ -270,9 +298,36 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       })
       return accepted(command, entry.seq)
     }
+    case "option.set": {
+      // As `runner/thread/host.ts` takes it: a mode of the driver, or any
+      // model that is not empty. The entry writes the change, and the
+      // `session` frame carries the new value.
+      const option = thread.state.options.find((o) => o.id === command.option)
+      const known =
+        option !== undefined &&
+        (command.option === "model"
+          ? command.value.trim() !== ""
+          : option.choices.some((choice) => choice.value === command.value))
+      if (!known) {
+        return refused(
+          command,
+          "option_unknown",
+          "The thread has no such option or value.",
+        )
+      }
+      const entry = store.append(thread.id, {
+        type: "thread.update",
+        [command.option]: command.value,
+      })
+      store.setState(thread.id, {
+        options: thread.state.options.map((o) =>
+          o.id === command.option ? { ...o, value: command.value } : o,
+        ),
+      })
+      return accepted(command, entry.seq)
+    }
     case "thread.create":
     case "turn.retry":
-    case "option.set":
     case "thread.delete":
       return notYet(command)
   }
