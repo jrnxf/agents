@@ -287,12 +287,13 @@ Each link writes an entry `pr.link` to the log of the thread: `{ repository, num
 |---|---|
 | A check runs, or a window shows the thread | 30s |
 | Else, while the pull request is open | 5m |
-| After a merge or a close | One last read, then none |
+| After a merge | One last read, then none |
+| After a close, while the thread is not archived | 5m, because the pull request can open again on github.com |
 | A `pr.*` tool call or a panel button | A read at once |
 
-The watch finds a new branch link (case 3 of the link) only for a thread that works on its branch: every 30s while the thread has a live turn, and once after a turn ends. An idle thread gets no find, because its branch gets no new pull request of its own. One find of a repository and a branch serves each thread that asks for it in the same tick. A find of a pull request that the thread has as merged or closed reads it once more, so a pull request that opened again shows open.
+The watch finds a new branch link (case 3 of the link) only for a thread that works on its branch: every 30s while the thread has a live turn, and once after a turn ends. An idle thread gets no find, because its branch gets no new pull request of its own. A find that gets no answer (a network error) is tried again every 5m until it does. One find of a repository and a branch serves each thread that asks for it in the same tick. A find of a pull request that the thread has as merged or closed reads it once more, so a pull request that opened again shows open.
 
-Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The read query costs 1 point, and the find of a branch link costs 1 point (`rateLimit { cost }` on a private scratch repository, 2026-12-21). A read took 0.6s to 0.9s. So ten pull requests at 30s cost 1,200 points an hour, under a quarter of the limit (1,250), and the pace stays. A find costs 120 points an hour for each branch with a live turn, and 1 point for each turn end. Ten pull requests at 30s and four branches with a live turn for the whole hour cost 1,200 + 480 = 1,680 points an hour, a third of the limit.
+Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The read query costs 1 point, and the find of a branch link costs 1 point (`rateLimit { cost }` on a private scratch repository, 2026-12-21). A read took 0.6s to 0.9s. So ten pull requests at 30s cost 1,200 points an hour, under a quarter of the limit (1,250), and the pace stays. A find costs 120 points an hour for each branch with a live turn, and 1 point for each turn end. A closed pull request costs 12 points an hour, as long as its thread is not archived. Ten pull requests at 30s and four branches with a live turn for the whole hour cost 1,200 + 480 = 1,680 points an hour, a third of the limit.
 
 The watch keeps the result in the `pull_requests` table and puts it on the summary of the thread as `pullRequests`, in the shape of `PullRequestView` (section 5.11). The summary goes out on `GET /v1/threads/events`, as each change does.
 

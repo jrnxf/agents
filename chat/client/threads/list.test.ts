@@ -646,7 +646,9 @@ test("a sign-in change while the list stream is down reaches the panel", async (
     return Response.json({ code: "not_found" }, { status: 404 })
   }
   const list = createThreadList({
-    sources: [{ key: "runner", kind: "runner", baseUrl: "http://app.test/runner" }],
+    sources: [
+      { key: "runner", kind: "runner", baseUrl: "http://app.test/runner" },
+    ],
     storage: memoryStorage(),
     fetch,
     now: () => NOW,

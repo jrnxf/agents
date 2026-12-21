@@ -69,6 +69,8 @@ The review of PR 525 changed:
 - A link by branch never takes a pull request that a thread holds. The store checks it in the transaction of the link, so two threads in one folder never show one pull request (spec 6.9).
 - The look of a branch runs only while a turn runs (at 30s) and once after a turn, not for an idle thread or a thread that a window shows (item 5 above). One find of a repository and a branch serves each look of a tick. Spec 5.9 has the cost of the finds.
 - A find of a pull request that the thread has as merged or closed reads it once more, so a pull request that opened again reads open.
+- A closed pull request of a thread that is not archived is read at the 5m pace, with no window and no turn, so a pull request that the owner opens again on github.com reads open. A merged one is read no more. A look that gets no answer is tried again every 5m.
+- The app reads `GET /v1/info` again after each `live` frame of the list stream, as the runner sends the `info` frame to open streams only.
 - A `pr.link` entry by branch leaves `lastAt` of the thread, and carries the id of the turn that runs, if one runs. The row and the entry keep the repository in lower case.
 - Each `gh` and `git` call runs in a process group of its own, and the time limit kills the group. A child that holds the output pipe no longer holds a slot.
 - The first `GET /v1/info` waits up to 3s for the first sign-in check. A later change of the sign-in sends an `info` frame on the list stream (protocol spec 5.8), and the app reads the info again.

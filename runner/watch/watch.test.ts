@@ -1,7 +1,13 @@
 // The tests of the watch of pull requests (thread-tools issue 04). Each one
 // runs the real GitHub client on a fake `gh` program, and waits on a state.
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -464,4 +470,63 @@ test("a pull request that opens again after a close reads open", async () => {
   const sent = await runner.command(send(thread, "Open it again."))
   expect(sent.state).toBe("accepted")
   await waitFor(() => stateOf() === "open", "the read after the reopen")
+})
+
+test("a pull request that the owner opens again on github.com reads open while the thread is idle", async () => {
+  // No turn and no window: the owner opens #9 again on github.com. The
+  // thread is idle, so only the slow read of a closed row can see it.
+  const folder = gitFolder("feat/w")
+  const closed = { ...openPull(9, "f00"), state: "CLOSED" }
+  const gh = makeFakeGh(tempFolder(), {
+    auth: "signed_in",
+    heads: { [`${REPOSITORY}:feat/w`]: [headOf(9)] },
+    pulls: { [`${REPOSITORY}#9`]: closed },
+  })
+  const runner = startCore(gh)
+  const thread = crypto.randomUUID()
+  await runner.command(create(thread, { folder, repository: REPOSITORY }))
+  const stateOf = () => summaryOf(runner, thread)?.pullRequests?.[0]?.state
+  await waitFor(() => stateOf() === "closed", "the read of the close")
+
+  gh.set({
+    auth: "signed_in",
+    heads: { [`${REPOSITORY}:feat/w`]: [headOf(9)] },
+    pulls: { [`${REPOSITORY}#9`]: openPull(9, "f00") },
+  })
+  await waitFor(() => stateOf() === "open", "the read after the reopen")
+})
+
+test("a find after a turn that fails once is tried again", async () => {
+  // The agent ran `gh pr create` at the end of its turn. The one look after
+  // the turn meets a network error (HTTP 502). The link must still come.
+  const folder = gitFolder("feat/y")
+  const fake = makeFakeGh(tempFolder(), { auth: "signed_in" })
+  const wrap = tempFolder()
+  const wrapped = join(wrap, "gh")
+  const failOnce = join(wrap, "fail-once")
+  writeFileSync(
+    wrapped,
+    `#!/bin/sh\ncase "$*" in *branch=*) if [ -f "${failOnce}" ]; then rm "${failOnce}"; echo "HTTP 502: Bad Gateway" >&2; exit 1; fi;; esac\nexec "${fake.path}" "$@"\n`,
+  )
+  chmodSync(wrapped, 0o755)
+  const runner = startCore(
+    { ...fake, path: wrapped },
+    { hold: true, pace: { ...PACE, fast: 60_000 } },
+  )
+  const thread = crypto.randomUUID()
+  await runner.command(create(thread, { folder, repository: REPOSITORY }))
+  await waitFor(() => finds(fake) > 0, "a look while the turn runs")
+  fake.set({
+    auth: "signed_in",
+    heads: { [`${REPOSITORY}:feat/y`]: [headOf(8)] },
+    pulls: { [`${REPOSITORY}#8`]: openPull(8, "c4d5e6") },
+  })
+  writeFileSync(failOnce, "")
+  const [driver] = runner.drivers
+  if (driver === undefined) throw new Error("The core made no driver.")
+  driver.release()
+  await waitFor(
+    () => (summaryOf(runner, thread)?.pullRequests ?? []).length === 1,
+    "the link after a failed look",
+  )
 })

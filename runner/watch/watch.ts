@@ -169,6 +169,10 @@ function ended(row: StoredPullRequest): boolean {
   return row.read.state === "merged" || row.read.state === "closed"
 }
 
+function isClosed(row: StoredPullRequest): boolean {
+  return ended(row) && isRead(row.read) && row.read.state === "closed"
+}
+
 export function startWatch(options: WatchOptions): Watch {
   const { github, store } = options
   const pace = { ...WATCH_PACE, ...options.pace }
@@ -194,6 +198,8 @@ export function startWatch(options: WatchOptions): Watch {
   const readAgain = new Set<string>()
   /** What each thread was at its last look: its turn count, and a live turn. */
   const looked = new Map<string, { turns: number; live: boolean }>()
+  /** The threads whose last look got no answer: it is tried again. */
+  const unanswered = new Set<string>()
   /** The count of ticks: a find serves the looks of its own tick. */
   let round = 0
   /** The finds of a repository and a branch, by the tick that started them. */
@@ -300,9 +306,16 @@ export function startWatch(options: WatchOptions): Watch {
     const what = `the branch of thread ${thread.id}`
     const at = round
     return launch(`branch\n${thread.id}`, what, async () => {
+      // The look is done when it gets an answer, with or without a pull
+      // request. A failed one (a network error) stays in the set.
+      unanswered.add(thread.id)
       const place = await branchOf(thread.place)
-      if (place === null || stopped) return
+      if (place === null || stopped) {
+        unanswered.delete(thread.id)
+        return
+      }
       const found = await find(place.repository, place.branch, at)
+      unanswered.delete(thread.id)
       if (found === null || stopped) return
       const repository = formatRepository(place.repository)
       const known = store
@@ -348,8 +361,9 @@ export function startWatch(options: WatchOptions): Watch {
 
   /**
    * A look of the branch is due while a turn runs, at the fast pace, and
-   * once when a turn started or ended since the last look. An idle thread
-   * gets none: its branch has no new pull request of its own.
+   * once when a turn started or ended since the last look. A look that got
+   * no answer is tried again at the slow pace. An idle thread gets no other
+   * look: its branch has no new pull request of its own.
    */
   function lookDue(thread: WatchedThread, key: string, at: number) {
     if (busy.has(key)) return false
@@ -357,9 +371,12 @@ export function startWatch(options: WatchOptions): Watch {
     if (thread.live) {
       return last?.turns !== thread.turns || due(key, null, true, at)
     }
-    return last === undefined
-      ? thread.turns > 0
-      : last.live || last.turns !== thread.turns
+    const changed =
+      last === undefined
+        ? thread.turns > 0
+        : last.live || last.turns !== thread.turns
+    if (changed) return true
+    return unanswered.has(thread.id) && due(key, null, false, at)
   }
 
   function tick() {
@@ -382,21 +399,27 @@ export function startWatch(options: WatchOptions): Watch {
       const thread = key.slice(0, key.indexOf("\n"))
       return store.pullRequests(thread).filter((row) => keyOf(row) === key)
     })
-    for (const row of [...store.openPullRequests(), ...again]) {
+    // A closed pull request can open again on github.com, with no turn of
+    // the thread: its row is read at the slow pace, while the thread is not
+    // archived. A merged one cannot open again.
+    const closed = store.pullRequests().filter(isClosed)
+    for (const row of [...store.openPullRequests(), ...closed, ...again]) {
       const thread = threads.get(row.thread)
       const key = keyOf(row)
       if (thread === undefined || seen.has(key)) continue
       seen.add(key)
       const once = readAgain.has(key) && !busy.has(key)
-      if (!once && ended(row)) continue
+      const over = ended(row)
+      if (over && !once && (!isClosed(row) || thread.archived)) continue
       const checkRuns =
+        !over &&
         isRead(row.read) &&
         row.read.checks.some((check) => check.state === "running")
       const ask = toRead.has(row.thread) && !busy.has(key)
       if (
         !ask &&
         !once &&
-        !due(key, row.readAt, checkRuns || thread.shown, at)
+        !due(key, row.readAt, checkRuns || (!over && thread.shown), at)
       ) {
         continue
       }
@@ -429,6 +452,9 @@ export function startWatch(options: WatchOptions): Watch {
     }
     for (const id of looked.keys()) {
       if (!threads.has(id)) looked.delete(id)
+    }
+    for (const id of unanswered) {
+      if (!threads.has(id)) unanswered.delete(id)
     }
   }
 
