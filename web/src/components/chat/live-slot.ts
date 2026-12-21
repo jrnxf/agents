@@ -9,10 +9,15 @@ import { FLIP_BACK_HOLD_MS, MIN_DISPLAY_MS, REVEAL_MS } from "./live-timing"
 /**
  * The first time the row of a call can show: `REVEAL_MS` after its step
  * opened, and for a Bash call not before its command has text. A call with
- * no open time can show at once.
+ * no open time, or one that waited for the owner, can show at once.
  */
 export function revealAt(call: OutlineCall): number {
   const { step } = call
+  // A call that waited for the owner showed as its card. Its row takes the
+  // place of the card in the frame of the answer, with the header and the
+  // composer. A wait for its reveal left a gap for the frames up to the
+  // result, when the owner answered soon after the call opened.
+  if (step.approval !== null) return -Infinity
   const opened = step.openedAt ?? step.startedAt
   // A Bash call shows once its command has text (`writesUnseen`): from the
   // first text of the command, or from its whole input. The first is the
