@@ -93,6 +93,7 @@ function make(
   sink: DriverSink,
   options: ClaudeThreadOptions = {},
   data?: typeof savedData,
+  exitGraceMs = 20,
 ) {
   const fake = fakeQuery(plays)
   const driver = makeClaudeDriver({
@@ -102,7 +103,7 @@ function make(
     query: fake.query,
     now: () => 0,
     // A next turn waits this long for an open query to end by itself.
-    exitGraceMs: 20,
+    exitGraceMs,
     ...(data === undefined ? {} : { data }),
   })
   return { fake, driver }
@@ -378,6 +379,31 @@ describe("the Claude driver", () => {
     expect(fake.calls).toHaveLength(2)
     expect(fake.most).toBe(1)
     expect(record.endsOf("turn-1")).toHaveLength(1)
+  })
+
+  // Bug: a stop of a turn that waits behind an open query (a shell keeps
+  // Claude Code open) waited for the whole exit grace.
+  test("a stop of a turn that waits behind an open query ends at once", async () => {
+    const text = load("text")
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [
+        { messages: text, holdAt: text.length, quiet: true },
+        { messages: text },
+      ],
+      record.sink,
+      {},
+      undefined,
+      60_000,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await fake.held()
+    await tick()
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    const stopped = driver.stop("turn-2").then(() => "stopped")
+    const late = new Promise((resolve) => setTimeout(resolve, 2_000, "late"))
+    expect(await Promise.race([stopped, late])).toBe("stopped")
+    expect(fake.calls).toHaveLength(1)
   })
 
   // Bug: Claude Code starts a turn of its own when a shell in the

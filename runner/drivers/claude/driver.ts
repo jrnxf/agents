@@ -718,8 +718,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // turn ends the shells. The query of this turn waits for that end, so
     // two Claude Code processes never write one session.
     const before = open
-    if (before !== null) {
-      clearTimeout(before.grace)
+    // The grace starts at the first next turn only: another begin does not
+    // push the abort back.
+    if (before !== null && before.grace === undefined) {
       before.grace = setTimeout(() => before.abort.abort(), exitGraceMs)
     }
     const previous = last
@@ -765,6 +766,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         turn.stopped = true
         if (live === turn) live = null
         turn.grace = setTimeout(() => turn.abort.abort(), graceMs)
+        // A turn with no query yet may wait behind the open query of the
+        // turn before (a shell keeps Claude Code open). That query ends at
+        // once, not after the exit grace, so the stop does not wait for it.
+        const before = open
+        if (turn.query === null && before !== null && before !== turn) {
+          clearTimeout(before.grace)
+          before.abort.abort()
+        }
         // With no query yet, run() ends the turn with no query.
         // An interrupt while Claude Code is idle writes no result, so the
         // input closes after it, and the process exits.
