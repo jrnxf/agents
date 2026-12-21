@@ -13,7 +13,7 @@ Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.5 and 5.6, 
    - A `reset` of a log deletes the rows of that thread and takes the log from 1, in one transaction.
    - `gone` sets `gone_at`, deletes the entries and keeps the copy row 30 days.
    - A `state` with a lower `seq` than the one held is dropped.
-   - The gap fields: `latestEvent`, `stateSince`, `lastResult`, `lastCardAnswer` and `limit`, worked out with `summaryFacts` of `chat/protocol` (protocol section 5.17, issue 10).
+   - The gap fields: `latestEvent`, `lastResult`, `lastCardAnswer` and `limit`, worked out with `summaryFacts` of `chat/protocol` (protocol section 5.17, issue 10). `stateSince` is the `since` of the last `state` frame.
 3. `platform/db/mailbox.ts`: the mailbox rows, moved by `moveMailbox` of `chat/protocol/mailbox.ts`. Issue 07 uses it.
 4. The contract test of the protocol (`chat/protocol/copy.contract.test.ts`) runs against the real store with Postgres.
 5. Measure the size in Postgres of 100 recorded turns, and write the number in the pull request (spec section 5.5).

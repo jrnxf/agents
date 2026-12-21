@@ -591,11 +591,11 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Part 3: a question and its buttons | Gap |
 | Part 3: "Agent fixing", "Ready for you", "Waiting for CI", "Merge #n", "Merge when green", "Ask to fix #n" | Gap |
 | Needs you count, filter, Dock badge, Dock menu, menu bar item | `ownerOf` in the shared core (local). The protocol rule of the mark: gap until protocol issue 11 |
-| Seen: a row is no longer new | `PUT /v1/threads/:thread/seen` when the thread opens. A gap until protocol issue 09 (section 5.16). Fallback: a local mark for each device, and no seen write |
+| Seen: a row is no longer new | `PUT /v1/threads/:thread/seen` when the thread view is open, the window has focus and the last entry is in view, at most once each 2s for each thread (protocol section 5.16). A gap until protocol issue 09 (section 5.16). Fallback: a local mark for each device, and no seen write |
 | Search | The summaries in the shared core (local). Log text: gap |
 | Row menu: rename, archive, unarchive, delete | `thread.update`, `thread.delete` (wire) |
 | Row menu: snooze, dismiss | Host API for a host thread. For a Mac thread: snooze is a state of the shared core (local), and dismiss is `thread.update` with `archived` (wire) |
-| Archived view | The summaries with the archived mark (wire). Whether `GET /v1/threads` lists them: gap |
+| Archived view | `GET /v1/threads?archived=only` and its stream (wire, protocol section 5.21, issue 12). Until issue 12 lands, the summaries with the archived mark: the runner lists each thread, archived ones too |
 | Runner states | `ensure()`, `watch()`, `stop()` and the update of runner issue 07, in the main process (local). `GET /v1/info` (wire) |
 | Settings: the runner, its removal, its update, its log | The functions of runner issue 07 through the preload (local) |
 | Weekly quota | `GET /api/usage` of the host (host API). The Mac account: gap |

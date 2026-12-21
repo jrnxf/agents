@@ -497,7 +497,7 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | The approval card | `approval`, `approval.update` (`approved`, `denied`, `not_used`, `cancelled`), the command `approval.answer` | On the wire. A runner approval of a Claude tool fills only the question and the effect |
 | The note of an answer | `approval.answer` (`note`), `approval.update` (`note`) | On the wire. The Claude driver gives the note of a deny to the agent. Gap: it gives the note of an approve to no agent (section 5.4) |
 | "You stopped this turn." | `run.cancel`, when the entry right after it is not a `user.message` with no `queuedId` (section 5.3), then the `result` of the turn | On the wire. On a runner thread, a `run.cancel` with such a `user.message` right after it is "Send now", not a stop. "You stopped the fix of #214." waits on the pull request gap. The race of a stop and a queued send is a gap (the row of the cause of a `run.cancel`) |
-| The cause of a `run.cancel` | — | Gap: `run.cancel` names no cause (a stop or a "Send now"). Until it closes, the rule of section 5.3 reads the entry after it. A `message.send` that comes in while a stop waits for the driver can write a `user.message` with no `queuedId` right after the `run.cancel` (`runner/thread/host.ts`, `serial`, and `runner/queue/queue.ts`, `start`). Then the stop shows as "Send now": "You stopped this turn." does not show. The owner label is the same for both |
+| The cause of a `run.cancel` | — | Gap until protocol issue 13 lands (protocol section 5.19, the field `cause`): `run.cancel` names no cause (a stop or a "Send now"). Until it closes, the rule of section 5.3 reads the entry after it. A `message.send` that comes in while a stop waits for the driver can write a `user.message` with no `queuedId` right after the `run.cancel` (`runner/thread/host.ts`, `serial`, and `runner/queue/queue.ts`, `start`). Then the stop shows as "Send now": "You stopped this turn." does not show. The owner label is the same for both |
 | The limit line in the thread | The last `rate_limit.sample` with the status `rejected` (`window`, `resetsAt`), and the `result` of the turn | On the wire |
 | Other limit samples | `rate_limit.sample` with another status | Not shown in the thread. The home line and Usage read `GET /api/usage` |
 | The refusal line | `model.refusal` (`message`) | Host only: only the model proxy of the host writes it (`platform/model-proxy/proxy.ts`), and a runner thread has no model proxy. It shows when the host runner moves to the protocol (decision 0014, item 4). The turn ends with no answer, so the line says why |
@@ -571,8 +571,8 @@ The gaps, by the spec that can close them:
 | The last `result` of a thread, with the `run.cancel` of its turn, in the summary, and the last answer of the owner to a card | The protocol spec: section 5.17 and its issue 10, optional fields of the summary (rule 7) |
 | The agent that started a thread, and the count of agents that run | The tools for threads spec, or the protocol spec as an optional field (rule 7) |
 | The providers, models, efforts and modes of a runner before a thread exists, and an effort in `thread.create` | The drivers spec, or the runner spec |
-| A `thread.create` with no mode | The protocol spec, as an optional field (rule 7) |
-| The cause of a `run.cancel` (a stop or a "Send now") | The protocol spec, as an optional field (rule 7) |
+| A `thread.create` with no mode | The protocol spec: section 5.20 and its issue 13 |
+| The cause of a `run.cancel` (a stop or a "Send now") | The protocol spec: section 5.19 and its issue 13 |
 | The device of a message | The protocol spec, as an optional field (rule 7) |
 | The name and kind of the runner of a thread, read through the hub | The protocol spec, as an optional field of the owner (rule 7) |
 | The isolation of a place ("worktree", "sandbox") | The runner spec, or the protocol spec |

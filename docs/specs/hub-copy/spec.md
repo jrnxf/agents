@@ -189,7 +189,7 @@ Section 6.1.2 holds the costly choice. The pick: one row for each entry, as `run
 |---|---|---|
 | `hub_runners` | `id` (the runner id), `name`, `version`, `opened_at`, `heard_at`, `machine` (json, the last `machine` frame), `removed_at` | One row for each runner that ever opened a line |
 | `thread_copies` | `thread_id` (primary key), `runner_id`, `log_id`, `seq` (the last entry held), `summary` (json), `state` (json), `state_seq`, `gaps` (json, section 5.6), `change` (bigint), `gone_at` | `change` takes the next value of one sequence at each write. It is the cursor of the list stream |
-| `thread_entries` | `thread_id`, `seq`, `at` (bigint, ms), `turn`, `type`, `event` (json) | Primary key `(thread_id, seq)`. An index on `(thread_id, type, seq)` finds the starts of turns for `tail` and `history` |
+| `thread_entries` | `thread_id`, `seq`, `at` (bigint, ms), `turn`, `type`, `event` (json) | Primary key `(thread_id, seq)`. An index on `(thread_id, turn, seq)` finds the starts of turns for `tail` and `history`: the first `seq` of each `turn` (protocol section 5.13) |
 | `mailbox_commands` | `id` (the command id, primary key), `thread_id`, `runner_id`, `command` (json), `state`, `reason` (json), `at`, `sent_at`, `device_id`, `position` (bigserial) | `position` keeps the order in which commands came |
 | `thread_seen` | `thread_id` (primary key), `seq` | The seen mark of the hub. Only grows |
 | `hub_files` | `sha256` (primary key), `bytes`, `media_type`, `name`, `created_at` | The bytes are files in the data folder, `hub-files/<sha256>` |
@@ -205,7 +205,7 @@ Section 6.1.2 holds the costly choice. The pick: one row for each entry, as `run
 The hub runs `followIndex`, `followEntries` and `nextBatch` of `chat/protocol/copy.ts`, as the contract test does. This spec adds what the pure rules leave open:
 
 - **The write.** An `entries` frame is one transaction: insert the entries, set `seq`, set the gap fields, bump `change`. Then the hub sends `ack`.
-- **The gap fields.** At each write, the hub works out from the new entries the fields of `chat/client/threads/gaps.ts` that a log gives: `latestEvent`, `stateSince`, `lastResult`, `lastCardAnswer`, `limit`. It runs `summaryFacts` of `chat/protocol` (protocol section 5.17, issue 10). `seenSeq` comes from `thread_seen`. So the phone list shows the same parts as the Mac list.
+- **The gap fields.** At each write, the hub works out from the new entries the four facts of the log: `latestEvent`, `lastResult`, `lastCardAnswer`, `limit`. It runs `summaryFacts` of `chat/protocol` (protocol section 5.17, issue 10). `stateSince` comes from the `since` of the `state` frame, and `seenSeq` comes from `thread_seen`. So the phone list shows the same parts as the Mac list.
 - **The state.** A `state` frame replaces `state` and `state_seq`. A `state` with a `seq` that is lower than the one held is old, and the hub drops it.
 - **The live frames.** The hub sends `watch` with `watched: true` when the first app stream of the thread opens on the hub, and `false` when the last one closes. Deltas and snapshots then pass from the line to the open streams. The hub stores none.
 - **A thread that a runner does not own.** The hub refuses its entries (protocol section 5.7) and logs it once.
@@ -280,7 +280,7 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 |---|---|---|
 | `needsYou` became true: an approval | Title, then "Wants to <tool summary>" | "Push to the phone" |
 | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
-| The state became `failed` | Title, then "Failed" | "Push to the phone" |
+| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
@@ -437,5 +437,5 @@ The protocol change of section 5.13 lands before wave 2.
 - A native push to the Mac app, which needs a signed app: after the final name (decision 0014, item 7).
 - The Expo phone app: the later spec of the phone app. It reads the same routes.
 - "Pause new runs" on a machine: the runner spec, through the protocol spec.
-- The size limit of an entry: protocol section 5.15 and its issue 08.
+- The size limit of an entry: protocol section 5.15 and its issues 08 and 15.
 - A relay or access from outside the private network: decision 0013, item 6.
