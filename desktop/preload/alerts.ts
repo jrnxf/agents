@@ -1,6 +1,6 @@
 import { ipcRenderer, type IpcRendererEvent } from "electron"
 
-import { channelOf, type ShellApi } from "../contract"
+import { channelOf, GO_READY, type ShellApi } from "../contract"
 import { invoke } from "./invoke"
 
 export const alertsCalls: Pick<ShellApi, "notify" | "setNeedsYou" | "onGo"> = {
@@ -12,6 +12,9 @@ export const alertsCalls: Pick<ShellApi, "notify" | "setNeedsYou" | "onGo"> = {
       if (typeof path === "string") callback(path)
     }
     ipcRenderer.on(channelOf("onGo"), listener)
+    // A message with no listener is lost, so the main process holds each
+    // path until the page says that it listens.
+    ipcRenderer.send(GO_READY)
     return () => {
       ipcRenderer.removeListener(channelOf("onGo"), listener)
     }
