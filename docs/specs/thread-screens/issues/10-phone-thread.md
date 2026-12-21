@@ -2,7 +2,7 @@
 
 Status: built in PR 479.
 
-Real threads need sign-in and the hub copy. Starting a thread also needs the runner’s repository list and trust marks.
+Real threads need sign-in and the hub copy. Starting a thread also needs the runner's repository list and trust marks.
 
 Wave 5. Spec: [the screens of a thread](../spec.md), section 5.12. This issue is input to the later spec of the phone app (decision 0014, item 1).
 
