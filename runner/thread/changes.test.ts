@@ -1,10 +1,11 @@
 // The tests of the changes of a place (thread protocol spec 5.3): each one
 // reads a git repository of its own in a temp folder.
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, jest, test } from "bun:test"
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { scheduler } from "node:timers/promises"
 
 import {
   ChangesTimeout,
@@ -37,6 +38,7 @@ function git(cwd: string, ...args: string[]) {
   if (run.exitCode !== 0) {
     throw new Error(`git ${args.join(" ")}: ${run.stderr.toString()}`)
   }
+  return run.stdout.toString().trim()
 }
 
 /** A repository on main with one commit of `a.txt` (2 lines) and `b.txt`. */
@@ -135,19 +137,39 @@ describe("readChanges", () => {
   test("an untracked file that the index lost is one row in each view", async () => {
     const folder = repository()
     git(folder, "switch", "-q", "-c", "feature")
+    writeFileSync(join(folder, "b.txt"), "gone\nback\n")
+    git(folder, "commit", "-q", "-am", "one more line")
     git(folder, "rm", "-q", "--cached", "a.txt", "b.txt")
     writeFileSync(join(folder, "b.txt"), "gone\nback\nagain\n")
 
     const changes = await readChanges(folder)
 
-    // a.txt has the lines of HEAD: no line changed. b.txt is a rewrite.
+    // a.txt has the lines of HEAD: no line changed. b.txt kept its old lines.
     expect(changes?.uncommitted.files).toEqual([
       { path: "a.txt", added: 0, removed: 0 },
-      { path: "b.txt", added: 3, removed: 1 },
+      { path: "b.txt", added: 1, removed: 0 },
     ])
     expect(changes?.branch?.files).toEqual([
       { path: "a.txt", added: 0, removed: 0, uncommitted: true },
-      { path: "b.txt", added: 3, removed: 1, uncommitted: true },
+      { path: "b.txt", added: 2, removed: 0, uncommitted: true },
+    ])
+  })
+
+  test("a file replacing a submodule with no local blob leaves other counts intact", async () => {
+    const folder = repository()
+    // A gitlink names a commit in another repository, not a local blob.
+    const missing = "1".repeat(git(folder, "rev-parse", "HEAD").length)
+    git(folder, "update-index", "--add", "--cacheinfo", `160000,${missing},lib`)
+    git(folder, "commit", "-q", "-m", "add submodule")
+    git(folder, "rm", "-q", "--cached", "lib")
+    writeFileSync(join(folder, "lib"), "replacement\n")
+    writeFileSync(join(folder, "a.txt"), "one\n")
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "a.txt", added: 0, removed: 1 },
+      { path: "lib", added: 0, removed: 0, uncounted: true },
     ])
   })
 
@@ -222,6 +244,22 @@ describe("readChanges", () => {
       ChangesTimeout,
     )
     await expect(readChanges(join(folder, "gone"))).rejects.toThrow()
+  })
+
+  test("a corrupt HEAD fails the read instead of listing every file as new", async () => {
+    const folder = repository()
+    const head = git(folder, "rev-parse", "HEAD")
+    const object = join(
+      folder,
+      ".git",
+      "objects",
+      head.slice(0, 2),
+      head.slice(2),
+    )
+    unlinkSync(object)
+    writeFileSync(object, "corrupt")
+
+    await expect(readChanges(folder)).rejects.toThrow()
   })
 
   test("a folder with no git gives no changes", async () => {
@@ -320,6 +358,8 @@ describe("the watch", () => {
     w.watch.open()
     await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
 
+    await w.watch.idle()
+    expect(w.watch.current()).toEqual({ uncommitted: { files: [], more: 0 } })
     w.watch.leave()
     expect(w.watch.watching).toBe(WATCHERS)
     w.watch.leave()
@@ -334,6 +374,75 @@ describe("the watch", () => {
     w.watch.toolResult()
     w.watch.turnEnded()
     expect(w.reads()).toBe(reads)
+  })
+
+  test("the first timeout keeps the skeleton until a retry finds the edit", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "a.txt"), "edited\n")
+    let slow = true
+    const watch = makeChangesWatch({
+      folder: () => folder,
+      changed: () => {},
+      read: async (path) => {
+        if (slow) throw new ChangesTimeout()
+        return readChanges(path)
+      },
+    })
+    watches.push(watch)
+    watch.open()
+    await watch.idle()
+    expect(watch.current()).toBe("reading")
+
+    slow = false
+    watch.turnEnded()
+    await watch.idle()
+    expect(watch.current()).toMatchObject({
+      uncommitted: { files: [{ path: "a.txt" }] },
+    })
+  })
+
+  test("a safety read that times out doubles the very next wait", async () => {
+    const folder = repository()
+    const before = { uncommitted: { files: [], more: 0 } }
+    const after = {
+      uncommitted: {
+        files: [{ path: "a.txt", added: 1, removed: 0 }],
+        more: 0,
+      },
+    }
+    let reads = 0
+    const watch = makeChangesWatch({
+      folder: () => folder,
+      changed: () => {},
+      read: async () => {
+        reads++
+        if (reads === 2) throw new ChangesTimeout()
+        return reads === 1 ? before : after
+      },
+    })
+    watches.push(watch)
+    jest.useFakeTimers()
+    try {
+      watch.open()
+      // Let the real git lookup finish without advancing the safety clock.
+      const deadline = performance.now() + 3_000
+      while (watch.watching !== WATCHERS) {
+        if (performance.now() > deadline) throw new Error("No watchers")
+        await scheduler.yield()
+      }
+      await watch.idle()
+      jest.advanceTimersByTime(5_000)
+      await watch.idle()
+      jest.advanceTimersByTime(9_999)
+      await watch.idle()
+      expect(watch.current()).toEqual(before)
+      jest.advanceTimersByTime(1)
+      await watch.idle()
+      expect(watch.current()).toEqual(after)
+    } finally {
+      watch.stop()
+      jest.useRealTimers()
+    }
   })
 
   test("reads never overlap, and an unchanged list calls nothing", async () => {

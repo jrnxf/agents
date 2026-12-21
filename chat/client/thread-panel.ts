@@ -257,8 +257,8 @@ export type ThreadChanges = {
 
 /**
  * The changes of the place of a thread, with the views that it has. `reading`:
- * the source reads the place and has no list yet, so the panel shows a
- * skeleton in the shape of the list, not the empty text.
+ * the source has no successful read yet. The panel shows a skeleton,
+ * then a retry notice if the wait continues.
  */
 export type ChangesPanel =
   | { reading: true }
@@ -297,8 +297,8 @@ function fileOf(file: PlaceFile): ChangedFile {
  * branch view shows first (as Vibe Kanban, Claude Code desktop and Cursor
  * do, so a commit does not empty it). `picked` is the view that the owner
  * picked; a place with no base branch has the uncommitted view only. No
- * state yet, or `"reading"`, gives the skeleton. A state with no field (no
- * git, or a source that does not read changes) gives an empty list.
+ * state yet, or `"reading"`, means the first read is pending. A state with
+ * no field (no git, or a source that does not read changes) gives an empty list.
  */
 export function changesPanel(
   changes: PlaceChanges | "reading" | undefined,

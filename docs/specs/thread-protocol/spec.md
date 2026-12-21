@@ -134,10 +134,10 @@ The `session` frame of a thread whose place has a folder has an optional `change
 | Form | Meaning | What the panel shows |
 |---|---|---|
 | Left out | No list: the place has no folder or no git, or the source does not read changes | "No changes yet." |
-| `"reading"` | The place has a folder, and the first read since a reader opened the stream has not come | A skeleton in the shape of the list |
+| `"reading"` | No read has succeeded since the first reader opened the stream | A skeleton of the switch and three rows. After 15s in `"reading"`, a retry notice fills the switch slot and the rows stay in place. |
 | An object | The lists below, possibly empty | The list |
 
-An app tells "not read yet" (`"reading"`) from "read, and empty" (an object with empty lists) by the form. A runner that read a folder with no git, or whose first read failed, sends the frame again with the field left out.
+An app tells "not read yet" (`"reading"`) from "read, and empty" (an object with empty lists) by the form. A failed first read keeps `"reading"` through retries. Only a successful read that finds no git clears the field.
 
 The object has one field for each view:
 
@@ -156,7 +156,7 @@ Each list holds `files` and `more`. A list keeps at most 200 files, in path orde
 | `uncounted` | `true` for a new text file that the runner did not count: over 8MB, or past the budget of 32MB that one read counts. A later read may count it |
 | `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
 
-A mark that is not `true` is left out. A rename shows as a delete and a new file. An untracked file that the index lost (`git rm --cached`) is one row with no `new` and no `deleted` mark: its old lines against the lines of the work tree, and 0 and 0 when they are the same.
+A mark that is not `true` is left out. A rename shows as a delete and a new file. An untracked file that the index lost (`git rm --cached`) is one row with no `new` and no `deleted` mark: git compares the work tree file with the old blob of each view. Appending one line counts as one addition and no removals. Identical contents count as zero additions and zero removals.
 
 ```json
 {
@@ -193,7 +193,7 @@ When the runner reads:
 - After a tool result, at most once each 500ms.
 - At each turn end.
 - When a file of the work tree changes, or `HEAD`, the index, `packed-refs` or the ref of the current branch or of a base, about 200ms after the last change. A change to a path that git ignores does not count. In a linked worktree, the refs and `packed-refs` are in the shared git folder, and the runner watches them there. So a `reset --soft`, an `update-ref` or a fetch that moves the base reads at once.
-- Each 5s, as a safety net. After a read that runs past its limit, the wait doubles, up to 60s. A read that ends in time sets it back to 5s.
+- As a safety net, 5s after a read ends. A timeout doubles the very next wait, up to 60s. A successful read resets the wait to 5s.
 
 The runner watches and reads only while at least one reader is open. When the last reader leaves, it clears the list, so a new reader never sees an old one: it gets `"reading"` first. A read has a limit of 2s and never overlaps another read. It counts the lines of new files a few at a time, within its budget, and keeps the counts of a file while its size and time stay the same. A failed read keeps the last list. A new `session` frame goes out only when the lists changed.
 
