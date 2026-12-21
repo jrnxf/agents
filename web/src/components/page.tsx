@@ -142,16 +142,27 @@ export function PageHeader({
   title,
   sub,
   toolbar,
+  thread = false,
   children,
 }: {
   title: React.ReactNode
   sub?: React.ReactNode
   /** Controls right after the title, as wide as the rest of the header. */
   toolbar?: React.ReactNode
+  /**
+   * The 52px header of the thread screens (round 12 of the mocks), so the
+   * New thread page and the thread view line up. Else 56px.
+   */
+  thread?: boolean
   children?: React.ReactNode
 }) {
   return (
-    <header className="flex min-h-14 shrink-0 items-center gap-3 border-b px-6">
+    <header
+      className={cn(
+        "flex shrink-0 items-center gap-3 border-b px-6",
+        thread ? "min-h-13" : "min-h-14",
+      )}
+    >
       <SidebarButton />
       <div className="flex min-w-0 items-baseline gap-3">
         <h3 className="shrink-0 text-[0.9375rem] font-medium tracking-[-0.005em]">
