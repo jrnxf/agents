@@ -33,3 +33,7 @@ export * from "./thread-panel"
 // controls, the picks and the commands of the composer of a thread.
 export * from "./composer"
 export * from "./providers"
+
+// The agent's plan (thread screens issue 08): the plan line above the
+// composer.
+export * from "./plan"
