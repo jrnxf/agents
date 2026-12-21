@@ -15,6 +15,7 @@
 //   does not show (5.5).
 import {
   childCounts,
+  foldedAncestor,
   modelLabel,
   needsYouGroups,
   type OwnerLabel,
@@ -259,6 +260,7 @@ function ThinRow({
   banded,
   filtered,
   full,
+  holds,
   kids,
   fold,
   actions,
@@ -277,6 +279,8 @@ function ThinRow({
   filtered: boolean
   /** The list is wide, or grows (`FullList.full`). */
   full: boolean
+  /** The open thread sits under this row, and the fold hides it. */
+  holds: boolean
   kids: number
   /**
    * The fold of the children under the row (thread tools spec 5.7). With
@@ -327,13 +331,14 @@ function ThinRow({
         data-thread={summary.id}
         data-selected={selected || undefined}
         data-marked={marked || undefined}
+        data-holds={holds || undefined}
         data-muted={muted || undefined}
         aria-current={selected ? "page" : undefined}
         title={muted ? "The last state the runner gave" : undefined}
         className={cn(
           "col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55",
           owner === null
-            ? "hover:bg-sidebar-accent/60 data-selected:bg-sidebar-accent"
+            ? "hover:bg-sidebar-accent/60 data-holds:bg-sidebar-accent/40 data-selected:bg-sidebar-accent"
             : "pb-1",
         )}
       >
@@ -708,6 +713,36 @@ export function ThinSidebar({
         ),
     [groups, folds, trees, childFolds.folds],
   )
+  // A fold that hides the marked row moves the mark to the folded parent, so
+  // the keys never act on a row that is not in view.
+  const markHidden = React.useMemo(() => {
+    if (mark === null || rowIds.includes(mark)) return null
+    for (const group of groups) {
+      if (folds.has(group.key)) continue
+      const parent = foldedAncestor(
+        trees.get(group.key) ?? [],
+        childFolds.folds,
+        mark,
+      )
+      if (parent !== null) return parent
+    }
+    return null
+  }, [mark, rowIds, groups, folds, trees, childFolds.folds])
+  if (markHidden !== null) setMark(markHidden)
+  // The folded parent that holds the open thread gets a quiet mark.
+  const holdsSelected = React.useMemo(() => {
+    if (selectedThread === undefined) return null
+    for (const group of groups) {
+      if (folds.has(group.key)) continue
+      const parent = foldedAncestor(
+        trees.get(group.key) ?? [],
+        childFolds.folds,
+        selectedThread,
+      )
+      if (parent !== null) return parent
+    }
+    return null
+  }, [selectedThread, groups, folds, trees, childFolds.folds])
   // The rows in view get their tail streams first (spec 5.10).
   useReportInView(navRef, snapshot.loaded ? rowIds : [])
   // A link of the sidebar shrinks the list, and its page opens under it.
@@ -914,6 +949,7 @@ export function ThinSidebar({
                           banded={banded}
                           filtered={needsOnly}
                           full={full}
+                          holds={thread.summary.id === holdsSelected}
                           onOpen={openRow}
                           kids={kids.get(thread.summary.id) ?? 0}
                           fold={fold}
