@@ -1,5 +1,9 @@
 import { Popover } from "@base-ui/react/popover"
 import { titleOf } from "@jrnxf/agents/chat/client"
+import {
+  threadReferenceParts as parts,
+  type ThreadReference as Reference,
+} from "@jrnxf/agents/chat/protocol"
 import { useNavigate } from "@tanstack/react-router"
 import { Editor, Node, type JSONContent } from "@tiptap/core"
 import { history, redo, undo } from "@tiptap/pm/history"
@@ -8,14 +12,7 @@ import { EditorState } from "@tiptap/pm/state"
 import { MessageSquareIcon } from "lucide-react"
 import * as React from "react"
 
-import {
-  chipClass,
-  chipTitle,
-  linkText,
-  parts,
-  pastedText,
-  type Reference,
-} from "./thread-reference"
+import { chipClass, chipTitle, linkText, pastedText } from "./thread-reference"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { cn } from "@/lib/utils"
 
@@ -235,7 +232,9 @@ function ThreadEditor(props: Props) {
               const text = data.getData("text/plain").replace(/\r\n?/g, "\n")
               if (text)
                 instance.commands.insertContent(
-                  inline(pastedText(text, current.current.titles)),
+                  inline(
+                    pastedText(text, current.current.titles, location.origin),
+                  ),
                 )
             }
             return true
