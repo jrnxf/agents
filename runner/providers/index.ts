@@ -2,9 +2,19 @@ import { claudeModels, claudeModes } from "../drivers/claude/choices"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
-/** Check the runner's PATH on each read. Only the CLI knows its sign-in. */
+/** The packaged runner carries its own Claude Code (`runner/main.ts`). */
+function embedsClaude(): boolean {
+  return Bun.embeddedFiles.some(
+    (file) => (file as Blob & { name?: string }).name === "claude.zst",
+  )
+}
+
+/**
+ * Claude is ready when the runner carries its own CLI, or finds `claude` on
+ * its PATH (checked on each read). Only the CLI knows its sign-in.
+ */
 function claudeProvider(): ProviderInfo {
-  const ready = Bun.which("claude") !== null
+  const ready = embedsClaude() || Bun.which("claude") !== null
   return {
     id: "claude",
     kind: "claude",
