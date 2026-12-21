@@ -130,6 +130,11 @@ export const jsonObjectSchema: z.ZodType<JsonObject> = z.record(
   jsonSchema,
 )
 
+/** The id of a git commit: 40 hex digits, or 64 in a SHA-256 repository. */
+export const commitShaSchema = z
+  .string()
+  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/, "A commit is 40 or 64 hex digits.")
+
 export const stepKindSchema = z.enum(["text", "thinking", "tool"])
 
 export const stepStatusSchema = z.enum(["done", "error", "dropped", "stopped"])

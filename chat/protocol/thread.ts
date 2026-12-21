@@ -7,6 +7,7 @@ import { z } from "zod"
 
 import { mailboxCommandSchema } from "./mailbox"
 import {
+  commitShaSchema,
   sessionInfoSchema,
   sessionStateSchema,
   threadPlaceSchema,
@@ -205,6 +206,18 @@ export const pullRequestViewSchema = z.looseObject({
   repository: z.string().optional(),
   /** Auto-fix of a failed check is on for this pull request. */
   autoFix: z.boolean().optional(),
+  /**
+   * Whether GitHub lets it merge now. The runner maps each merge state of
+   * GitHub to one of the four, and any other to `unknown`.
+   */
+  merge: z.enum(["clean", "blocked", "conflicts", "unknown"]).optional(),
+  /** The review decision, or null when the repository asks for none. */
+  review: z
+    .enum(["approved", "changes_requested", "required"])
+    .nullable()
+    .optional(),
+  /** The head commit that the watch read. */
+  head: commitShaSchema.optional(),
 })
 export type PullRequestView = z.infer<typeof pullRequestViewSchema>
 

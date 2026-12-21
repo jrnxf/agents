@@ -8,6 +8,7 @@ import { z } from "zod"
 
 import { checkReplies, type QuestionView } from "./question"
 import {
+  commitShaSchema,
   draftSchema,
   messageFromSchema,
   questionReplySchema,
@@ -176,6 +177,11 @@ export const prMergeSchema = z.looseObject({
    * - off: take back "merge when green".
    */
   when: z.enum(["now", "green", "off"]),
+  /**
+   * The head commit that the owner saw. The runner merges only that commit,
+   * so a later push does not merge unseen.
+   */
+  head: commitShaSchema.optional(),
 })
 
 export const prReadySchema = z.looseObject({
