@@ -116,6 +116,7 @@ function make(
     now: () => 0,
     // A next turn waits this long for an open query to end by itself.
     exitGraceMs,
+    readBackGraceMs: 50,
     ...(data === undefined ? {} : { data }),
   })
   return { fake, driver }

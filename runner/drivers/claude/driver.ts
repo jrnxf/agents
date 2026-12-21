@@ -127,6 +127,12 @@ export type ClaudeDriverOptions = {
    */
   exitGraceMs?: number
   /**
+   * How long the driver waits, after a result with no queued turn, for
+   * Claude Code to read back a message it sent. Then the turn fails and
+   * names the message that got no answer.
+   */
+  readBackGraceMs?: number
+  /**
    * The folder of the shell records (`./process.ts`). The runner core gives
    * a folder in its data folder.
    */
@@ -161,9 +167,11 @@ type Turn = {
 const defaultStopGraceMs = 10_000
 const defaultExitGraceMs = 5_000
 // From the last assistant message through the result to the next read-back:
-// 29ms in steer-late, 33ms in notice-prompt. Allow over 60 times that for
-// local scheduling delays. A model call after the read-back has no limit.
-const readBackGraceMs = 2_000
+// 29ms in steer-late, 33ms in notice-prompt. A late read-back aborts a turn
+// that is fine, while a read-back that never comes has no known cause, so
+// the limit leaves room for a starved host. A model call after the
+// read-back has no limit.
+const defaultReadBackGraceMs = 30_000
 
 /**
  * Resolves with true when the promise settled within `ms`, and else with
@@ -374,6 +382,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const now = config.now ?? Date.now
   const graceMs = config.stopGraceMs ?? defaultStopGraceMs
   const exitGraceMs = config.exitGraceMs ?? defaultExitGraceMs
+  const readBackGraceMs = config.readBackGraceMs ?? defaultReadBackGraceMs
   const turns = new Map<string, Turn>()
   let session: ClaudeData | null = config.data ?? null
   // The turn that takes a steer: the last one that started and was not
