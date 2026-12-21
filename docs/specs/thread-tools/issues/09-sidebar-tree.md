@@ -1,6 +1,6 @@
 # The children in the sidebar
 
-Status: built in PR PRNUM.
+Status: built in PR 506.
 
 Wave 1. Spec: [tools for threads](../spec.md), section 5.7, and section 6, item 10. The owner's pick: section 7.6.
 
