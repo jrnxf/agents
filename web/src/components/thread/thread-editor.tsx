@@ -119,6 +119,9 @@ export function ThreadEditor(props: Props) {
   } = props
   const anchor = React.useRef<HTMLDivElement>(null)
   const editor = React.useRef<Editor | null>(null)
+  // The last draft value the sync below applied, so a change of the @ list
+  // state does not reset the editor when its text differs from the value.
+  const synced = React.useRef<string | null>(null)
   const navigate = useNavigate()
   const titles = useThreadTitles()
   const menu = React.useId()
@@ -241,6 +244,8 @@ export function ThreadEditor(props: Props) {
             if (!data) return false
             // ComposerShell handles file drops as the event bubbles.
             if (data.files.length > 0) return true
+            // A drag inside this editor is a move: ProseMirror deletes the source.
+            if (view.dragging) return false
             event.preventDefault()
             const at = view.posAtCoords({
               left: event.clientX,
@@ -291,7 +296,7 @@ export function ThreadEditor(props: Props) {
       dom.removeAttribute("aria-activedescendant")
     }
     // Send and Take back replace the draft, including its undo history.
-    if (instance.getText() !== value) {
+    if (synced.current !== value && instance.getText() !== value) {
       const { schema, plugins } = instance.state
       const doc = schema.nodeFromJSON(draft(value))
       instance.view.updateState(
@@ -299,6 +304,7 @@ export function ThreadEditor(props: Props) {
       )
       setMatch(null)
     }
+    synced.current = value
   }, [value, disabled, open, menu, active, placeholder])
 
   return (
