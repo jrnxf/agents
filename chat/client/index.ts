@@ -34,6 +34,13 @@ export * from "./thread-panel"
 export * from "./composer"
 export * from "./providers"
 
+// The new thread (thread screens issue 06): the repository chip, the picks
+// before a thread exists, `thread.create`, the trust marks and the settings
+// port of the app.
+export * from "./new-thread"
+export * from "./settings"
+export * from "./trust"
+
 // The agent's plan (thread screens issue 08): the plan line above the
 // composer.
 export * from "./plan"
