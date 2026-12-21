@@ -862,8 +862,7 @@ describe("the runner core", () => {
     await runner.ready
     expect(title()).toBe("Fix the login bug")
 
-    // A title that the owner sets wins, after a restart too. An empty one
-    // gives the first line back, as the header does.
+    // A title that the owner sets wins, after a restart too.
     await runner.command({
       id: crypto.randomUUID(),
       thread: h.thread,
@@ -874,6 +873,10 @@ describe("the runner core", () => {
     runner = await h.start()
     await runner.ready
     expect(title()).toBe("Login")
+    // The wire schema refuses a blank title at the server, but the core takes
+    // the command unchecked, so this step writes one to the log. It guards a
+    // log that holds a blank title (an older runner, a hand edit): the
+    // summary shows the first line, not a blank row.
     await runner.command({
       id: crypto.randomUUID(),
       thread: h.thread,
