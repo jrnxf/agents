@@ -2,7 +2,7 @@
 // files, its send button and its cancel button. The host owns what a message
 // does. A missing function hides its control, and a control that the
 // session cannot use now is off.
-import { ArrowUpIcon, PaperclipIcon, SquareIcon } from "lucide-react"
+import { ArrowUpIcon, PaperclipIcon, PlusIcon, SquareIcon } from "lucide-react"
 import * as React from "react"
 
 import {
@@ -11,6 +11,7 @@ import {
   PromptInputActionMenuContent,
   PromptInputActionMenuItem,
   PromptInputActionMenuTrigger,
+  PromptInputButton,
   PromptInputFooter,
   PromptInputHeader,
   PromptInputTextarea,
@@ -85,6 +86,11 @@ export type ComposerShellProps = (PlainField | HostField) & {
   attachments?: React.ReactNode
   /** More items for the menu of the plus button. */
   menuItems?: React.ReactNode
+  /**
+   * The plus button opens this in place of its menu, as the sheet of the
+   * phone. A drop or a paste still gives files.
+   */
+  plus?: () => void
   /** More buttons after the plus button. */
   tools?: React.ReactNode
   /** The options before Send, as a model menu. */
@@ -118,6 +124,7 @@ export function ComposerShell({
   files,
   attachments,
   menuItems,
+  plus,
   tools,
   options,
   above,
@@ -225,28 +232,40 @@ export function ComposerShell({
                   }}
                 />
               )}
-              {(files !== undefined || menuItems) && (
-                <PromptInputActionMenu>
-                  <PromptInputActionMenuTrigger
-                    aria-label="Add files and more"
-                    size="icon-md"
-                  />
-                  <PromptInputActionMenuContent>
-                    {files !== undefined && (
-                      <PromptInputActionMenuItem
-                        disabled={!takesFiles}
-                        onClick={() => fileInput.current?.click()}
-                      >
-                        <PaperclipIcon />
-                        Add files
-                        <span className="ml-auto text-xs text-muted-foreground">
-                          or drop, paste
-                        </span>
-                      </PromptInputActionMenuItem>
-                    )}
-                    {menuItems}
-                  </PromptInputActionMenuContent>
-                </PromptInputActionMenu>
+              {plus !== undefined ? (
+                <PromptInputButton
+                  aria-label="Add files and more"
+                  size="icon-md"
+                  aria-haspopup="dialog"
+                  data-slot="composer-plus"
+                  onClick={plus}
+                >
+                  <PlusIcon />
+                </PromptInputButton>
+              ) : (
+                (files !== undefined || menuItems) && (
+                  <PromptInputActionMenu>
+                    <PromptInputActionMenuTrigger
+                      aria-label="Add files and more"
+                      size="icon-md"
+                    />
+                    <PromptInputActionMenuContent>
+                      {files !== undefined && (
+                        <PromptInputActionMenuItem
+                          disabled={!takesFiles}
+                          onClick={() => fileInput.current?.click()}
+                        >
+                          <PaperclipIcon />
+                          Add files
+                          <span className="ml-auto text-xs text-muted-foreground">
+                            or drop, paste
+                          </span>
+                        </PromptInputActionMenuItem>
+                      )}
+                      {menuItems}
+                    </PromptInputActionMenuContent>
+                  </PromptInputActionMenu>
+                )
               )}
               {tools}
             </PromptInputTools>

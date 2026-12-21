@@ -24,24 +24,38 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { ThreadViewProvider, usePanelOpen } from "./thread-context"
+import {
+  PanelPlaceContext,
+  ThreadViewProvider,
+  usePanelOpen,
+} from "./thread-context"
 import { ThreadLogContext } from "./thread-log-context"
+import {
+  MoreButton,
+  PhoneHeader,
+  PhoneHeaderSkeleton,
+  PhoneSheet,
+  PlaceLine,
+} from "./thread-phone"
 import { ThreadTurnView } from "./thread-turn"
 import {
   Conversation,
   ConversationContent,
   ConversationItem,
   ConversationProvider,
+  END_SLACK_PX,
 } from "@/components/ai/conversation"
 import { SidebarButton } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 import type { SessionSource, SourceInfo } from "@jrnxf/agents/chat/protocol"
@@ -137,6 +151,56 @@ function StatePill({ status }: { status: ThreadStatus }) {
       return <Pill data-slot="thread-state">Done</Pill>
     case "failed":
       return <Pill data-slot="thread-state">Failed</Pill>
+  }
+}
+
+/** The live state in the line under the title of the phone header. */
+function PhoneState({
+  status,
+  reconnecting,
+}: {
+  status: ThreadStatus | null
+  reconnecting: boolean
+}) {
+  if (reconnecting) {
+    return (
+      <span data-slot="thread-reconnecting" role="status" className="text-attn">
+        Reconnecting
+      </span>
+    )
+  }
+  if (status === null) return null
+  switch (status.kind) {
+    case "working":
+      return (
+        <span
+          data-slot="thread-state"
+          className="inline-flex items-center gap-1 text-live"
+        >
+          <Spinner aria-label="Working" className="size-3" />
+          {status.ms === null ? (
+            "Working"
+          ) : (
+            <span className="num">{shortAge(status.ms)}</span>
+          )}
+        </span>
+      )
+    case "approval":
+      return (
+        <span data-slot="thread-state" className="text-attn">
+          Approval
+        </span>
+      )
+    case "question":
+      return (
+        <span data-slot="thread-state" className="text-attn">
+          Question
+        </span>
+      )
+    case "done":
+      return <span data-slot="thread-state">Done</span>
+    case "failed":
+      return <span data-slot="thread-state">Failed</span>
   }
 }
 
@@ -286,6 +350,21 @@ export function ThreadTurnsSkeleton() {
  * shows it while it loads too, so the owner sees one skeleton.
  */
 export function ThreadViewSkeleton() {
+  const phone = useIsPhone()
+  if (phone) {
+    return (
+      <div
+        data-slot="thread-view-skeleton"
+        aria-busy
+        className="flex h-full min-h-0 flex-col"
+      >
+        <PhoneHeaderSkeleton />
+        <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+          <ThreadTurnsSkeleton />
+        </div>
+      </div>
+    )
+  }
   return (
     <div
       data-slot="thread-view-skeleton"
@@ -323,11 +402,60 @@ function ThreadGone() {
   )
 }
 
-function Turns({ turns }: { turns: readonly ThreadTurn[] }) {
+/**
+ * Where the owner left each thread, by thread id, when the view was not at
+ * the end. A thread opens there again, else at its end (decision 0013, the
+ * scroll position of a long thread). It lives as long as the page.
+ */
+const scrollTops = new Map<string, number>()
+
+function Turns({
+  turns,
+  threadId,
+}: {
+  turns: readonly ThreadTurn[]
+  threadId: string | undefined
+}) {
+  // Read once: the view opens where the owner left it.
+  const [restore] = React.useState(() =>
+    threadId === undefined ? undefined : scrollTops.get(threadId),
+  )
+  const viewport = React.useRef<HTMLDivElement>(null)
+  // The provider opens the view at its start, then this moves it to the
+  // kept place, before the first paint.
+  React.useLayoutEffect(() => {
+    if (restore !== undefined && viewport.current !== null) {
+      viewport.current.scrollTop = restore
+    }
+  }, [restore])
+  // The place of each scroll, kept when the view closes: the element is out
+  // of the page by then.
+  React.useEffect(() => {
+    const view = viewport.current
+    if (view === null || threadId === undefined) return
+    let top: number | null = null
+    const onScroll = () => {
+      const gap = view.scrollHeight - view.scrollTop - view.clientHeight
+      top = gap <= END_SLACK_PX ? null : view.scrollTop
+    }
+    view.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      view.removeEventListener("scroll", onScroll)
+      if (top === null) scrollTops.delete(threadId)
+      else scrollTops.set(threadId, top)
+    }
+  }, [threadId])
   return (
-    <ConversationProvider autoScroll defaultScrollPosition="end">
+    <ConversationProvider
+      autoScroll
+      defaultScrollPosition={restore === undefined ? "end" : "start"}
+    >
       <Conversation>
-        <ConversationContent className={cn(COLUMN, AT_END)} label="Thread">
+        <ConversationContent
+          className={cn(COLUMN, AT_END)}
+          label="Thread"
+          viewportRef={viewport}
+        >
           {turns.map((turn) => (
             <ConversationItem key={turn.id} id={turn.id}>
               <ThreadTurnView turn={turn} />
@@ -358,6 +486,9 @@ export function ThreadView({
   const now = useRunnerNow(working, log.clockOffsetMs)
   const turns = React.useMemo(() => threadTurns({ log, now }), [log, now])
   const [panelOpen, togglePanel] = usePanelOpen(threadId)
+  // The phone has no panel: the more menu opens it as a sheet (spec 5.12).
+  const phone = useIsPhone()
+  const [moreOpen, setMoreOpen] = React.useState(false)
   const context = React.useMemo(
     () => ({ log, info, now, turns }),
     [log, info, now, turns],
@@ -378,29 +509,57 @@ export function ThreadView({
   // The follow subscribes again from its cursor after a drop. Until then
   // the turns stay, with a notice in place of the state pill.
   const reconnecting = connection === "connecting"
+  const label = repositoryLabel(start?.place)
+  const status = log.state === null ? null : threadStatus(log, turns)
 
   return (
     <ThreadViewProvider value={context}>
       <ThreadViewContext value={slotState}>
         <ThreadLogContext value={log}>
           <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
-            <TopBar
-              title={title}
-              repository={start?.place.repository}
-              label={repositoryLabel(start?.place)}
-              place={place}
-              status={log.state === null ? null : threadStatus(log, turns)}
-              reconnecting={reconnecting}
-              panel={
-                slots.panel === undefined
-                  ? null
-                  : { open: panelOpen, toggle: togglePanel }
-              }
-            />
+            {phone ? (
+              <PhoneHeader
+                title={title}
+                line={
+                  <PlaceLine
+                    label={label}
+                    repository={start?.place.repository}
+                    rest={
+                      <>
+                        <span className="shrink-0">{place}</span>
+                        <PhoneState
+                          status={status}
+                          reconnecting={reconnecting}
+                        />
+                      </>
+                    }
+                  />
+                }
+                action={
+                  slots.panel !== undefined && (
+                    <MoreButton onClick={() => setMoreOpen(true)} />
+                  )
+                }
+              />
+            ) : (
+              <TopBar
+                title={title}
+                repository={start?.place.repository}
+                label={label}
+                place={place}
+                status={status}
+                reconnecting={reconnecting}
+                panel={
+                  slots.panel === undefined
+                    ? null
+                    : { open: panelOpen, toggle: togglePanel }
+                }
+              />
+            )}
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">
                 {log.live ? (
-                  <Turns turns={turns} />
+                  <Turns turns={turns} threadId={threadId} />
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
                     <ThreadTurnsSkeleton />
@@ -410,8 +569,21 @@ export function ThreadView({
                 {slots.planLine}
                 {slots.composer}
               </div>
-              {panelOpen && slots.panel}
+              {!phone && panelOpen && slots.panel}
             </div>
+            {phone && slots.panel !== undefined && (
+              <PhoneSheet
+                open={moreOpen}
+                onOpenChange={setMoreOpen}
+                title="Pull requests and details"
+                hideTitle
+                slot="phone-more-sheet"
+              >
+                <PanelPlaceContext value="sheet">
+                  {slots.panel}
+                </PanelPlaceContext>
+              </PhoneSheet>
+            )}
           </div>
         </ThreadLogContext>
       </ThreadViewContext>

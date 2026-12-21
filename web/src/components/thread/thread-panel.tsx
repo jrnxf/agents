@@ -48,7 +48,7 @@ import {
 import * as React from "react"
 
 import { keepSent } from "./sent-commands"
-import { useThreadView } from "./thread-context"
+import { PanelPlaceContext, useThreadView } from "./thread-context"
 import { Counts } from "@/components/review/parts"
 import { Button } from "@/components/ui/button"
 import {
@@ -766,6 +766,7 @@ export function ThreadPanel({
   summaries: readonly ThreadRow[]
 }) {
   const view = useThreadView()
+  const inSheet = React.use(PanelPlaceContext) === "sheet"
   const [picked, setPicked] = React.useState<number | null>(null)
   const [failure, setFailure] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
@@ -856,8 +857,13 @@ export function ThreadPanel({
     <aside
       data-slot="thread-side-panel"
       aria-label="Thread panel"
-      // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets the panel text here, between two steps of the scale; the rows take it
-      className="flex w-[300px] shrink-0 [scrollbar-width:none] flex-col gap-5 overflow-y-auto border-l bg-sidebar px-4 pt-3.5 pb-5 text-[12.5px]"
+      className={cn(
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets the panel text here, between two steps of the scale; the rows take it
+        "flex w-[300px] shrink-0 [scrollbar-width:none] flex-col gap-5 overflow-y-auto border-l bg-sidebar px-4 pt-3.5 pb-5 text-[12.5px]",
+        // The more sheet of the phone: the sheet scrolls, at its width.
+        inSheet &&
+          "-mx-4 -mt-1 w-auto overflow-visible border-l-0 bg-transparent pb-0 text-sm",
+      )}
     >
       <PullRequests
         panel={panel}

@@ -48,3 +48,7 @@ export * from "./plan"
 // The cut turn line and the delivery line (thread screens issue 07).
 export * from "./cut-turn"
 export * from "./delivery"
+
+// The phone thread screen (thread screens issue 10): the draft of each
+// thread.
+export * from "./drafts"

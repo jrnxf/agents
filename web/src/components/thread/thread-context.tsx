@@ -20,6 +20,12 @@ const Context = React.createContext<ThreadViewContext | null>(null)
 
 export const ThreadViewProvider = Context.Provider
 
+/**
+ * Where the thread panel shows: beside the conversation, or in the more
+ * sheet of the phone (spec 5.12).
+ */
+export const PanelPlaceContext = React.createContext<"side" | "sheet">("side")
+
 /** The log of the thread view around the caller, or null outside one. */
 export function useThreadView(): ThreadViewContext | null {
   return React.useContext(Context)
