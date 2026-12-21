@@ -32,6 +32,7 @@ import {
   type ThreadLog,
   type ThreadRow,
   type ThreadTurn,
+  modelLabelOf,
   type TonedPart,
 } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
@@ -47,7 +48,6 @@ import {
 import * as React from "react"
 
 import { useThreadView } from "./thread-context"
-import { modelLabel } from "@/api/run-pick"
 import { Counts } from "@/components/review/parts"
 import { Button } from "@/components/ui/button"
 import {
@@ -623,7 +623,7 @@ function ChildThreads({
             >
               {child.model !== model && (
                 <span className="rounded bg-muted px-1 text-muted-foreground">
-                  {modelLabel(child.model)}
+                  {modelLabelOf(child.model)}
                 </span>
               )}
               {child.lastAt === null ? "" : shortAge(now - child.lastAt)}
@@ -692,7 +692,7 @@ function Details({
             {branch}
           </Detail>
         )}
-        {model !== null && <Detail label="Model">{modelLabel(model)}</Detail>}
+        {model !== null && <Detail label="Model">{modelLabelOf(model)}</Detail>}
         <Detail label="Spent" className="num">
           {formatUsd(spent.usd)} · {spent.steps}{" "}
           {spent.steps === 1 ? "step" : "steps"}

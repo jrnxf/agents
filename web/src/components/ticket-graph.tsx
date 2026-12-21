@@ -4,12 +4,12 @@
 // the owner is a button: it grows into a dialog with the answers, and the
 // dialog shrinks back into the node when it closes.
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
+import { modelLabel } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
 import { ArrowUpRightIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
 import { useSuspenseTickets } from "@/api/queries"
-import { modelLabel } from "@/api/run-pick"
 import {
   columnCount,
   ticketGraph,

@@ -4,12 +4,14 @@
 // cursor of a stream in the `Last-Event-ID` header, as the runner reads it.
 import { parseSseFrame } from "@jrnxf/agents/chat/client"
 import {
+  attachmentRefSchema,
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
   receiptSchema,
   SessionGoneError,
   sourceInfoSchema,
   threadSummarySchema,
+  type AttachmentRef,
   type Command,
   type Cursor,
   type Receipt,
@@ -31,6 +33,11 @@ export type ProtocolClient = {
   command(command: Command): Promise<Receipt>
   /** The source of one thread for the chat stream. */
   thread(id: string): SessionSource
+  /**
+   * Sends the bytes of a file (`POST /v1/attachments`), and gives back the
+   * reference that a draft holds.
+   */
+  upload(file: Blob, name: string, signal?: AbortSignal): Promise<AttachmentRef>
 }
 
 /** An error answer of the source: `{code, message}`. */
@@ -46,6 +53,8 @@ export class ProtocolError extends Error {
 }
 
 const problemSchema = z.looseObject({ code: z.string(), message: z.string() })
+
+const uploadSchema = z.looseObject({ attachment: attachmentRefSchema })
 
 const listSchema = z.looseObject({
   threads: z.array(threadSummarySchema),
@@ -135,6 +144,21 @@ export function makeProtocolClient(
           },
         ),
       )
+    },
+    async upload(file, name, signal) {
+      const body = await json(
+        `/v1/attachments?name=${encodeURIComponent(name)}`,
+        {
+          method: "POST",
+          headers: {
+            "content-type":
+              file.type === "" ? "application/octet-stream" : file.type,
+          },
+          body: file,
+          ...(signal === undefined ? {} : { signal }),
+        },
+      )
+      return uploadSchema.parse(body).attachment
     },
     thread(id) {
       return {

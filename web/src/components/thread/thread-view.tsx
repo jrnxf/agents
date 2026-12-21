@@ -11,6 +11,7 @@ import {
   threadTitle,
   threadTurns,
   useThreadLog,
+  type ThreadLog,
   type ThreadStatus,
   type ThreadTurn,
 } from "@jrnxf/agents/chat/client"
@@ -58,6 +59,24 @@ export type ThreadSlots = {
   planLine?: React.ReactNode
   /** The thread panel, right of the conversation (issue 05). */
   panel?: React.ReactNode
+}
+
+/** What a slot reads of the thread: its log and its turns. */
+export type ThreadViewState = {
+  log: ThreadLog
+  turns: readonly ThreadTurn[]
+}
+
+const ThreadViewContext = React.createContext<ThreadViewState | null>(null)
+
+/**
+ * The log and the turns of the thread view, for a part in a slot. The view
+ * reads the stream once, and each slot reads it here.
+ */
+export function useThreadView(): ThreadViewState {
+  const state = React.use(ThreadViewContext)
+  if (state === null) throw new Error("useThreadView needs a ThreadView.")
+  return state
 }
 
 /** The time now on the clock of the runner. It ticks while `live`. */
@@ -341,6 +360,7 @@ export function ThreadView({
     () => ({ log, info, now, turns }),
     [log, info, now, turns],
   )
+  const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
 
   const start = threadStartOf(log.entries)
   const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")
@@ -359,38 +379,40 @@ export function ThreadView({
 
   return (
     <ThreadViewProvider value={context}>
-      <ThreadLogContext value={log}>
-        <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
-          <TopBar
-            title={title}
-            repository={start?.place.repository}
-            label={repositoryLabel(start?.place)}
-            place={place}
-            status={log.state === null ? null : threadStatus(log, turns)}
-            reconnecting={reconnecting}
-            panel={
-              slots.panel === undefined
-                ? null
-                : { open: panelOpen, toggle: togglePanel }
-            }
-          />
-          <div className="flex min-h-0 flex-1">
-            <div className="flex min-w-0 flex-1 flex-col">
-              {log.live ? (
-                <Turns turns={turns} />
-              ) : (
-                <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
-                  <ThreadTurnsSkeleton />
-                </div>
-              )}
-              {slots.cards}
-              {slots.planLine}
-              {slots.composer}
+      <ThreadViewContext value={slotState}>
+        <ThreadLogContext value={log}>
+          <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
+            <TopBar
+              title={title}
+              repository={start?.place.repository}
+              label={repositoryLabel(start?.place)}
+              place={place}
+              status={log.state === null ? null : threadStatus(log, turns)}
+              reconnecting={reconnecting}
+              panel={
+                slots.panel === undefined
+                  ? null
+                  : { open: panelOpen, toggle: togglePanel }
+              }
+            />
+            <div className="flex min-h-0 flex-1">
+              <div className="flex min-w-0 flex-1 flex-col">
+                {log.live ? (
+                  <Turns turns={turns} />
+                ) : (
+                  <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+                    <ThreadTurnsSkeleton />
+                  </div>
+                )}
+                {slots.cards}
+                {slots.planLine}
+                {slots.composer}
+              </div>
+              {panelOpen && slots.panel}
             </div>
-            {panelOpen && slots.panel}
           </div>
-        </div>
-      </ThreadLogContext>
+        </ThreadLogContext>
+      </ThreadViewContext>
     </ThreadViewProvider>
   )
 }

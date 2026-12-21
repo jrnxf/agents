@@ -8,6 +8,7 @@ import * as React from "react"
 import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
 import { ThreadCards } from "@/components/thread/thread-cards"
+import { ThreadComposer } from "@/components/thread/thread-composer"
 import { ThreadPanel } from "@/components/thread/thread-panel"
 import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
 
@@ -31,25 +32,27 @@ export function ProtocolThreadPage({
     () => client.thread(threadId),
     [client, threadId],
   )
+  const slots = React.useMemo(
+    () => ({
+      cards: <ThreadCards client={client} threadId={threadId} />,
+      composer: (
+        <ThreadComposer key={threadId} client={client} threadId={threadId} />
+      ),
+      panel: (
+        <ThreadPanel
+          // A child-thread link keeps the page: the key drops the pick
+          // and the failure of the thread before.
+          key={threadId}
+          client={client}
+          threadId={threadId}
+          summaries={summaries}
+        />
+      ),
+    }),
+    [client, threadId, summaries],
+  )
   return (
-    <ThreadView
-      source={source}
-      info={info}
-      threadId={threadId}
-      slots={{
-        cards: <ThreadCards client={client} threadId={threadId} />,
-        panel: (
-          <ThreadPanel
-            // A child-thread link keeps the page: the key drops the pick
-            // and the failure of the thread before.
-            key={threadId}
-            client={client}
-            threadId={threadId}
-            summaries={summaries}
-          />
-        ),
-      }}
-    />
+    <ThreadView source={source} info={info} threadId={threadId} slots={slots} />
   )
 }
 

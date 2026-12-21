@@ -1,3 +1,4 @@
+import { modelLabel } from "@jrnxf/agents/chat/client"
 import { useNavigate } from "@tanstack/react-router"
 import {
   CircleAlertIcon,
@@ -10,7 +11,6 @@ import * as React from "react"
 import { ApiRequestError } from "@/api/client"
 import { samePick, type ModelEffort } from "@/api/model-pick-view"
 import { useAgents, useModelPick, useStartRun } from "@/api/queries"
-import { modelLabel } from "@/api/run-pick"
 import { startableAgents, toViewAgent } from "@/api/view"
 import { useStartDialog } from "@/app/start-dialog-state"
 import { PickSelects } from "@/components/model-pick"

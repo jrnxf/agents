@@ -78,6 +78,11 @@
       "agents-source": "./platform/diagram/index.ts",
       "types": "./dist/types/platform/diagram/index.d.ts",
       "default": "./platform/diagram/index.ts"
+    },
+    "./chat/client/providers": {
+      "agents-source": "./chat/client/providers.ts",
+      "types": "./dist/types/chat/client/providers.d.ts",
+      "default": "./chat/client/providers.ts"
     }
   },
   "scripts": {

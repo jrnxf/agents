@@ -2,7 +2,7 @@
 // its turn and its time. A time is ms before the fake source starts, so a
 // running step has run for a known time when the page opens.
 import type { SummaryGaps } from "@jrnxf/agents/chat/client"
-import type { ThreadState } from "@jrnxf/agents/chat/protocol"
+import type { Capabilities, ThreadState } from "@jrnxf/agents/chat/protocol"
 
 export type Body = { type: string } & Record<string, unknown>
 
@@ -29,6 +29,10 @@ export type FakeFixture = {
   /** Each entry after `thread.start`, oldest first. */
   lines: Line[]
   state: ThreadState["state"]
+  /** Controls that differ from those of a runner thread. */
+  can?: Partial<Capabilities>
+  /** Why a control is off, as the `session` frame says it. */
+  reason?: string
 }
 
 /** ms before the start: `ago(4, 10)` is 4m 10s ago. */

@@ -1,3 +1,4 @@
+import { modelLabel } from "@jrnxf/agents/chat/client"
 // The pickers in the foot of the new thread composer: the agent, the
 // repository, the model and the effort. Each one is a small button that
 // opens a menu. The agent and the repository menus search.
@@ -11,7 +12,6 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { modelLabel } from "@/api/run-pick"
 import { PromptInputButton } from "@/components/ai/prompt-input"
 import {
   ListError,
