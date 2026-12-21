@@ -1,6 +1,6 @@
 // The tests of the restart rule (runner issue 04). Each test reads a log as
 // the runner finds it after a restart, and checks what the rule does.
-import { resultEventSchema } from "@jrnxf/agents/chat/protocol"
+import { resultEventSchema, turnFailed } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { readLog } from "./read-log"
@@ -305,4 +305,31 @@ describe("the restart rule", () => {
     )
     expect(subtypeOf(off, "t1")).toBe(RESTART_SUBTYPE.noSession)
   })
+})
+
+// The restart subtypes live in this rule, in the rule of a failed turn and
+// in the owner label. The record names each subtype, so a new one fails
+// the typecheck until it says whether its turn failed.
+test("the rule of a failed turn classifies each restart subtype", () => {
+  const failed: Record<keyof typeof RESTART_SUBTYPE, boolean> = {
+    cancel: false,
+    resume: false,
+    approval: false,
+    limit: false,
+    setting: false,
+    noSession: true,
+  }
+  for (const [key, subtype] of Object.entries(RESTART_SUBTYPE)) {
+    const end = {
+      status: "error" as const,
+      subtype,
+      cancelled: false,
+      denied: false,
+      limited: false,
+    }
+    expect({ key, failed: turnFailed(end) }).toEqual({
+      key,
+      failed: failed[key as keyof typeof RESTART_SUBTYPE],
+    })
+  }
 })

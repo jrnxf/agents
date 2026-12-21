@@ -1563,6 +1563,50 @@ describe("the failed state", () => {
     await stateIs(h, "idle")
   })
 
+  // Bug: a stop after a failed turn showed `failed` for a moment. The stop
+  // commits `run.cancel` before the `result` of its turn, and the state read
+  // the `result` of the older failed turn: a false "Failed" alert.
+  test("a stop after a failed turn never shows failed again", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await stateIs(h, "failed")
+
+    const list = runner.followThreads(null)
+    const states: SessionState[] = []
+    void (async () => {
+      for await (const frame of list.frames) {
+        if (frame.type === "thread") states.push(frame.summary.state)
+      }
+    })()
+    await waitFor(() => states.includes("failed"), "the list shows failed")
+
+    h.script = holdTurn
+    await runner.command(send(h, "b"))
+    await driver(h).held()
+    await stateIs(h, "running")
+    const second = driver(h)
+      .requests.filter((r) => r.kind === "start")
+      .at(-1)?.turn
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.cancel",
+      turn: String(second),
+    })
+    await entryOf(
+      h,
+      (entry) => entry.event.type === "result" && entry.turn === second,
+    )
+    await stateIs(h, "idle")
+    await waitFor(() => states.at(-1) === "idle", "the list shows idle")
+    list.close()
+
+    const afterRun = states.slice(states.indexOf("running"))
+    expect(afterRun).not.toContain("failed")
+  })
+
   test("a turn that a limit stopped stays idle", async () => {
     const h = harness()
     h.script = endsWith(failedResult, [

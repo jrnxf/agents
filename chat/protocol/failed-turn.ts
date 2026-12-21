@@ -9,7 +9,7 @@ import type { ResultEvent } from "./events"
  * fail: it waits for the owner, the next turn continues it, or the owner
  * stopped it (thread screens spec 5.9).
  */
-export const CUT_TURN_NOT_FAILED: ReadonlySet<string> = new Set([
+const CUT_TURN_NOT_FAILED: ReadonlySet<string> = new Set([
   "runner_restart_approval",
   "runner_restart_limit",
   "runner_restart_setting",
@@ -18,7 +18,7 @@ export const CUT_TURN_NOT_FAILED: ReadonlySet<string> = new Set([
 ])
 
 /** How the last turn of a thread ended: its `result` and the facts of its turn. */
-export type TurnEnd = {
+export type TurnEndFacts = {
   status: ResultEvent["status"]
   subtype: string
   /** The turn has a `run.cancel`: the owner stopped it, or "Send now" cut it. */
@@ -34,7 +34,7 @@ export type TurnEnd = {
  * did not stop it, did not deny its card, no limit stopped it, and no cut
  * turn that did not fail ended it.
  */
-export function turnFailed(end: TurnEnd): boolean {
+export function turnFailed(end: TurnEndFacts): boolean {
   return (
     end.status === "error" &&
     !CUT_TURN_NOT_FAILED.has(end.subtype) &&

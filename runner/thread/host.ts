@@ -237,6 +237,8 @@ type Facts = {
   settings: ThreadSettings
   /** Turns with an entry in the log. */
   turns: Set<string>
+  /** The newest turn with an entry in the log. */
+  newestTurn?: string
   /** Turns with a `result`. */
   ended: Set<string>
   /** Turns with a `run.cancel`. */
@@ -279,7 +281,10 @@ function observe(facts: Facts, entry: Entry) {
     | ThreadUpdateEvent
     | UserMessageEvent
   const { turn } = entry
-  if (turn !== undefined) facts.turns.add(turn)
+  if (turn !== undefined && !facts.turns.has(turn)) {
+    facts.turns.add(turn)
+    facts.newestTurn = turn
+  }
   facts.firstAt ??= entry.at
   facts.lastAt = entry.at
   facts.seq = entry.seq
@@ -372,11 +377,15 @@ function titleOf(facts: Facts): { title?: string } {
 /**
  * The last turn failed (thread screens spec 5.8): the rule of the owner
  * label, so a row and the thread view agree. A stop, a deny, a limit and a
- * cut turn that waits do not fail.
+ * cut turn that waits do not fail. A newest turn with no `result` yet (a
+ * stop commits its `run.cancel` before the `result`) has not failed: the
+ * `result` of an older turn does not speak for it.
  */
 function lastTurnFailed(facts: Facts): boolean {
   const last = facts.lastResult
   if (last === undefined) return false
+  const newest = facts.newestTurn
+  if (newest !== undefined && !facts.ended.has(newest)) return false
   const { turn, event } = last
   const of = (turns: Set<string>) => turn !== undefined && turns.has(turn)
   return turnFailed({

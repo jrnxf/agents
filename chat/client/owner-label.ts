@@ -1,3 +1,7 @@
+// The owner label (thread screens spec 5.8, issue 04): who owns the next step
+// of a thread, in a few words, with its actions. One pure function gives it,
+// so the thread panel, the phone rows and the rows of the shell never
+// disagree (spec rule 5). Later screens import it and copy no table.
 import {
   turnFailed,
   type Entry,
@@ -5,10 +9,6 @@ import {
   type ResultEvent,
   type SessionState,
 } from "../protocol"
-// The owner label (thread screens spec 5.8, issue 04): who owns the next step
-// of a thread, in a few words, with its actions. One pure function gives it,
-// so the thread panel, the phone rows and the rows of the shell never
-// disagree (spec rule 5). Later screens import it and copy no table.
 import { formatDuration } from "./duration"
 import {
   isApprovalEvent,
@@ -416,7 +416,8 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
       subtype: result.subtype,
       cancelled: result.cancelled === true,
       denied,
-      limited: limit !== null,
+      // `failed` below checks the limit itself.
+      limited: false,
     })
   // A cancel or a deny of an older turn never hides a real `failed` state.
   const failed =

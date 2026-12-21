@@ -58,14 +58,15 @@ function needsYouLine(snapshot: ThreadListSnapshot, thread: ListThread) {
     : owner.text
 }
 
-type Seen = { state: string; needsYou: boolean }
+type Seen = { state: string; needsYou: boolean; seq: number }
 
 /**
  * Gives the alert events of each new snapshot. Each change alerts once: a
  * thread that stays in the set, or a reconnect that replays the same
  * summaries, gives no event. The threads of a source give no event until
  * that source has read its list once, so the threads that already wait at
- * the start of the app do not alert.
+ * the start of the app do not alert. A thread that turns `failed` from
+ * `idle` with no new entry (a runner update) does not alert either.
  */
 export function makeAlertWatch(): (
   snapshot: ThreadListSnapshot,
@@ -81,12 +82,20 @@ export function makeAlertWatch(): (
       const now: Seen = {
         state: summary.state,
         needsYou: snapshot.needsYou.has(summary.id),
+        seq: summary.seq,
       }
       next.set(summary.id, now)
       if (!loaded.has(thread.source)) continue
       const before = seen.get(summary.id)
       const title = titleOf(summary)
-      if (now.needsYou && before?.needsYou !== true) {
+      // `idle` to `failed` with the same `seq` is no new event: a runner
+      // update reads its old log by the rule of `failed`. The thread joins
+      // the set and the Dock count with no alert.
+      const oldFailure =
+        before?.state === "idle" &&
+        now.state === "failed" &&
+        before.seq === now.seq
+      if (now.needsYou && before?.needsYou !== true && !oldFailure) {
         events.push({
           kind: "needs-you",
           thread: summary.id,
