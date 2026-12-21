@@ -59,6 +59,8 @@ export async function changeRunnerSetting(
     runnerSettingsKey,
   )
   if (held === undefined || held === null) return
+  // A read that runs now could land after the write, with the old values.
+  await client.cancelQueries({ queryKey: runnerSettingsKey })
   const next = await port.write(change)
   client.setQueryData(runnerSettingsKey, next)
 }

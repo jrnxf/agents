@@ -2,17 +2,23 @@
 // General, This Mac, Notifications, Approvals and Shortcut. The shell shows
 // each group. The browser app hides This Mac and Shortcut, and keeps the
 // new thread defaults and the repository marks of the host.
-import { runsOnChoices, type RunsOn } from "@jrnxf/agents/chat/client"
+import { runsOnChoices } from "@jrnxf/agents/chat/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
-import { HOST_SPEAKS, appSettings } from "@/api/new-thread-ports"
+import {
+  HOST_SPEAKS,
+  RUNS_ON_LABELS,
+  appSettings,
+  useAppSettings,
+} from "@/api/new-thread-ports"
 import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
 import { PageHeader } from "@/components/page"
 import { RepositoryMarksSetting } from "@/components/repository-marks-setting"
 import {
   ChoiceControl,
+  PlainValue,
   SettingRow,
   SettingsGroup,
   SwitchSkeleton,
@@ -56,24 +62,25 @@ function ThemeSetting() {
   )
 }
 
-const runsOnLabels: Readonly<Record<RunsOn, string>> = {
-  mac: "This Mac",
-  host: "Host",
-}
-
-/** The settings of the app, as a React store. */
-export function useAppSettings() {
-  return React.useSyncExternalStore(appSettings.subscribe, appSettings.read)
-}
-
 function RunsOnSetting() {
   const settings = useAppSettings()
   const choices = runsOnChoices(HOST_SPEAKS).map((value) => ({
     value,
-    label: runsOnLabels[value],
+    label: RUNS_ON_LABELS[value],
   }))
-  // "Host" counts as This Mac while no host runner speaks the protocol.
-  const value = HOST_SPEAKS ? settings.newThreadRunsOn : "mac"
+  // One choice is no choice: while no host runner speaks the protocol,
+  // each new thread runs on this Mac.
+  if (!HOST_SPEAKS) {
+    return (
+      <SettingRow
+        data-slot="runs-on-setting"
+        title="Where a new thread runs"
+        description="The host runs no threads yet."
+      >
+        <PlainValue>{RUNS_ON_LABELS.mac}</PlainValue>
+      </SettingRow>
+    )
+  }
   return (
     <SettingRow
       data-slot="runs-on-setting"
@@ -82,7 +89,7 @@ function RunsOnSetting() {
     >
       <ChoiceControl
         label="Where a new thread runs"
-        value={value}
+        value={settings.newThreadRunsOn}
         choices={choices}
         onChange={(newThreadRunsOn) =>
           appSettings.write({ ...appSettings.read(), newThreadRunsOn })

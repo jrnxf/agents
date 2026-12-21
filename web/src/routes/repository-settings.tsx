@@ -12,9 +12,14 @@ import {
   type RepositorySettings,
 } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
+import { ChevronRightIcon } from "lucide-react"
 
-import { useAppSettings } from "./settings"
-import { HOST_SPEAKS, appSettings } from "@/api/new-thread-ports"
+import {
+  HOST_SPEAKS,
+  RUNS_ON_LABELS,
+  appSettings,
+  useAppSettings,
+} from "@/api/new-thread-ports"
 import { readsMacRunner, useRunnerSettings } from "@/api/runner-settings"
 import { NEEDS_NEWER_RUNNER } from "@/components/mac-settings"
 import { PageHeader } from "@/components/page"
@@ -22,6 +27,7 @@ import { useRunnerView } from "@/components/runner-state"
 import {
   ChoiceControl,
   ChoiceSkeleton,
+  PlainValue,
   SettingRow,
   SettingsGroup,
   type Choice,
@@ -37,8 +43,6 @@ import { WorkspaceColumn } from "@/components/workspace/parts"
 
 const DEFAULT = "default-of-app"
 
-const runsOnLabels = { mac: "This Mac", host: "Host" } as const
-
 function change(repository: string, next: RepositorySettings) {
   appSettings.write(
     withRepositorySettings(appSettings.read(), repository, next),
@@ -52,18 +56,30 @@ function RunsOnRow({ repository }: { repository: string }) {
     { value: DEFAULT, label: "Use the default" },
     ...runsOnChoices(HOST_SPEAKS).map((value) => ({
       value,
-      label: runsOnLabels[value],
+      label: RUNS_ON_LABELS[value],
     })),
   ]
   // A "Host" kept from before reads as This Mac while no host runner speaks
   // the protocol, as the place chip does.
   const value =
     own === undefined ? DEFAULT : own === "host" && !HOST_SPEAKS ? "mac" : own
+  // While no host runner speaks the protocol, each choice means This Mac.
+  if (!HOST_SPEAKS) {
+    return (
+      <SettingRow
+        data-slot="repository-runs-on"
+        title="New threads run on"
+        description="The host runs no threads yet."
+      >
+        <PlainValue>{RUNS_ON_LABELS.mac}</PlainValue>
+      </SettingRow>
+    )
+  }
   return (
     <SettingRow
       data-slot="repository-runs-on"
       title="New threads run on"
-      description={`The default: ${runsOnLabels[HOST_SPEAKS ? settings.newThreadRunsOn : "mac"]}, from Settings.`}
+      description={`The default: ${RUNS_ON_LABELS[settings.newThreadRunsOn]}, from Settings.`}
     >
       <ChoiceControl
         label="New threads run on"
@@ -176,14 +192,20 @@ export function RepositorySettingsScreen({
     >
       <PageHeader
         title={
-          <Link
-            to="/repositories"
-            className="text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
-          >
-            Repositories
-          </Link>
+          <span className="flex items-center gap-1">
+            <Link
+              to="/repositories"
+              className="text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+            >
+              Repositories
+            </Link>
+            <ChevronRightIcon
+              aria-hidden
+              className="size-3.5 text-muted-foreground"
+            />
+            <span className="font-mono text-sm">{repository}</span>
+          </span>
         }
-        sub={<span className="font-mono text-foreground">{repository}</span>}
       />
       <WorkspaceColumn className="flex flex-col gap-5">
         <SettingsGroup label="New threads" data-slot="repository-new-threads">

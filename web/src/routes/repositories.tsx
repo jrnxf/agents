@@ -11,12 +11,17 @@ import {
   placeDefault,
   repositoryMode,
   type AppSettings,
+  type RunsOn,
 } from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import * as React from "react"
 
-import { HOST_SPEAKS, appSettings } from "@/api/new-thread-ports"
+import {
+  HOST_SPEAKS,
+  RUNS_ON_LABELS,
+  useAppSettings,
+} from "@/api/new-thread-ports"
 import { repositoryMarksQuery, sidebarQuery } from "@/api/queries"
 import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
 import { useThreadListSnapshot } from "@/app/thread-list"
@@ -40,11 +45,15 @@ const wideCell = "hidden truncate text-xs text-muted-foreground sm:block"
 
 const head = "truncate text-xs font-medium text-muted-foreground"
 
-const runsOnLabel = { mac: "This Mac", host: "Host" } as const
-
-/** The settings of the app, as a React store. */
-function useAppSettings() {
-  return React.useSyncExternalStore(appSettings.subscribe, appSettings.read)
+/**
+ * The route params of a repository name. The name keeps each slash after
+ * the first (`group/sub/app`), and the router encodes it as one segment.
+ */
+function repositoryParams(repository: string): { owner: string; name: string } {
+  const slash = repository.indexOf("/")
+  return slash === -1
+    ? { owner: repository, name: "" }
+    : { owner: repository.slice(0, slash), name: repository.slice(slash + 1) }
 }
 
 /** The repositories whose run profile waits for the owner. */
@@ -94,12 +103,11 @@ function ImageCell({
   if (row.repository === null) {
     return <span className={wideCell}>—</span>
   }
-  const [owner = "", name = ""] = row.repository.split("/")
   const waiting = waits.has(row.repository)
   return (
     <Link
       to="/repositories/$owner/$name"
-      params={{ owner, name }}
+      params={repositoryParams(row.repository)}
       data-slot="repository-image"
       data-state={waiting ? "waits" : "idle"}
       className={cn(
@@ -125,11 +133,10 @@ function RowName({ row }: { row: RepositoryRow }) {
       </span>
     )
   }
-  const [owner = "", repo = ""] = row.repository.split("/")
   return (
     <Link
       to="/repositories/$owner/$name/settings"
-      params={{ owner, name: repo }}
+      params={repositoryParams(row.repository)}
       data-slot="repository-settings-link"
       title={row.key}
       aria-label={`The settings of ${row.label}`}
@@ -150,7 +157,7 @@ function Row({
   waits,
 }: {
   row: RepositoryRow
-  runsOn: keyof typeof runsOnLabel
+  runsOn: RunsOn
   mode: string
   waits: ReadonlySet<string>
 }) {
@@ -167,7 +174,7 @@ function Row({
       <RepoMark label={row.label} repository={row.repository ?? undefined} />
       <RowName row={row} />
       <span className="truncate text-xs text-muted-foreground">
-        {runsOnLabel[runsOn]}
+        {RUNS_ON_LABELS[runsOn]}
       </span>
       <span data-slot="repository-mode" className={wideCell}>
         {mode}

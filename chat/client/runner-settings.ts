@@ -76,21 +76,6 @@ export function applyRunnerChange(
   }
 }
 
-/**
- * "Resume a cut turn" for the threads of a repository: its override, else
- * the setting of the runner.
- */
-export function resumesCutTurn(
-  values: RunnerSettingsValues,
-  repository: string | undefined,
-): boolean {
-  const own =
-    repository === undefined
-      ? undefined
-      : values.repositories[repository]?.resumeCutTurn
-  return own ?? values.resumeCutTurn
-}
-
 /** The key of the fake settings in the storage port. */
 export const FAKE_RUNNER_SETTINGS_KEY = "agents.fake-runner-settings.v1"
 

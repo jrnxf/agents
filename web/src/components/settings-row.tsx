@@ -66,6 +66,15 @@ export function SettingsGroup({
   )
 }
 
+/** A value with no choice yet, in place of a control. */
+export function PlainValue({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="flex h-7 items-center text-ui text-muted-foreground">
+      {children}
+    </span>
+  )
+}
+
 export type Choice<T extends string> = { value: T; label: string }
 
 /** A pick of one value, as a segmented control. */
@@ -98,7 +107,9 @@ export function ChoiceControl<T extends string>({
           key={choice.value}
           value={choice.value}
           data-choice={choice.value}
-          render={<SegmentedControlItem />}
+          // 24px items in a 2px frame: 28px, as the buttons and selects of
+          // the rows.
+          render={<SegmentedControlItem className="h-6 sm:h-6" />}
         >
           {choice.label}
         </Radio.Root>
@@ -112,7 +123,7 @@ export function ChoiceControl<T extends string>({
  * the width of the control.
  */
 export function ChoiceSkeleton({ className }: { className: string }) {
-  return <Skeleton aria-hidden className={cn("h-7.5", className)} />
+  return <Skeleton aria-hidden className={cn("h-7", className)} />
 }
 
 /** The place of a switch while its value loads. */
