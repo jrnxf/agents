@@ -19,7 +19,8 @@ function fakeDriver() {
   let held: Promise<void> | null = null
   let failNext = false
   const driver: Driver = {
-    modes: { modes: ["ask"], default: "ask" },
+    modes: { modes: [{ value: "ask", label: "Ask" }], default: "ask" },
+    models: [],
     start: async (turn, message) => {
       if (failNext) {
         failNext = false

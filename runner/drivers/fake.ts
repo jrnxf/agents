@@ -12,6 +12,8 @@
 // with attachments rejects, as in the Claude driver, so a thread host test
 // on the fake sees what the real driver does with one.
 
+import { claudeModels, claudeModes } from "./claude/choices"
+
 import type {
   DeltaEvent,
   Draft,
@@ -21,6 +23,7 @@ import type {
 
 import type {
   ApprovalAsk,
+  DriverChoice,
   DriverData,
   DriverModes,
   DriverSink,
@@ -85,10 +88,12 @@ export const stoppedResult: ResultEvent = {
   errors: [],
 }
 
-export const fakeModes: DriverModes = {
-  modes: ["ask", "allow"],
-  default: "ask",
-}
+/**
+ * The modes and the models of the fake driver: those of the Claude driver,
+ * so a fake runner offers the owner what the real one offers.
+ */
+export const fakeModes: DriverModes = claudeModes
+export const fakeModels: readonly DriverChoice[] = claudeModels
 
 type Playing = {
   id: string
@@ -193,6 +198,7 @@ export function makeFakeDriver(options: {
 
   return {
     modes: options.modes ?? fakeModes,
+    models: fakeModels,
     requests,
     async start(turn, message) {
       noAttachments(message)

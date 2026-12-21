@@ -43,6 +43,11 @@ export type QueueCommand = Extract<
 export type Driver = {
   /** The permission modes of the provider (runner spec 5.3). */
   readonly modes: DriverModes
+  /**
+   * The models that the driver takes, each with its name. The empty value
+   * names no model: the agent picks its default.
+   */
+  readonly models: readonly DriverChoice[]
   /** Start a turn with a message. */
   start(turn: string, message: Draft): Promise<void>
   /**
@@ -132,9 +137,12 @@ export type DriverSink = {
 /** The saved data of a driver. Its shape belongs to each driver. */
 export type DriverData = { [key: string]: unknown }
 
+/** A value of an option of a driver, with the name that the owner reads. */
+export type DriverChoice = { value: string; label: string }
+
 /** The permission modes of a provider, and the one it starts in. */
 export type DriverModes = {
-  modes: readonly string[]
+  modes: readonly DriverChoice[]
   default: string
 }
 

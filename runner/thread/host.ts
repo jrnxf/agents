@@ -49,6 +49,7 @@ import type {
   ApprovalAsk,
   ApprovalReply,
   Driver,
+  DriverChoice,
   DriverData,
   DriverSink,
   QuestionAnswer,
@@ -177,6 +178,20 @@ export type ThreadFacts = {
   lastAt: number | null
   /** The last `seq` of the log, or 0. */
   seq: number
+}
+
+/**
+ * The choices of an option, with the value of the thread first when the
+ * driver does not list it (a model that the owner named, or a mode of an
+ * older driver), so the choices always hold the value. Its name is the
+ * value, as nothing else names it.
+ */
+function withValue(
+  choices: readonly DriverChoice[],
+  value: string,
+): DriverChoice[] {
+  if (choices.some((choice) => choice.value === value)) return [...choices]
+  return [{ value, label: value }, ...choices]
 }
 
 /** The host stopped: after a failed step, a failed restart check, a delete or a close. */
@@ -432,6 +447,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       get modes() {
         return needDriver().modes
       },
+      get models() {
+        return needDriver().models
+      },
       // A job that the close lets drain must start no turn: `halt` read the
       // turn once, so nothing would stop it (issue 07, item 1).
       start: async (turn, message) => {
@@ -513,7 +531,6 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       ...facts.approvals.values(),
       ...facts.questions.values(),
     ].some((wait) => wait.state === "open" && wait.turn === turn)
-    const modes = driver?.modes.modes ?? []
     return {
       state: turn === null ? "idle" : waiting ? "waiting" : "running",
       can: {
@@ -527,15 +544,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           id: "permissionMode",
           label: "Mode",
           value: facts.settings.permissionMode,
-          choices: modes.map((mode) => ({ value: mode, label: mode })),
+          choices: withValue(
+            driver?.modes.modes ?? [],
+            facts.settings.permissionMode,
+          ),
         },
         {
           id: "model",
           label: "Model",
           value: facts.settings.model,
-          choices: [
-            { value: facts.settings.model, label: facts.settings.model },
-          ],
+          choices: withValue(driver?.models ?? [], facts.settings.model),
         },
       ],
       queued: queueState.queued,
@@ -921,10 +939,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }
       case "option.set": {
         const modes = driver?.modes.modes ?? []
+        const models = driver?.models ?? []
+        // A model of the list, the default ("") among them, or any other
+        // name that the agent may take.
         const known =
           (command.option === "permissionMode" &&
-            modes.includes(command.value)) ||
-          (command.option === "model" && command.value.trim() !== "")
+            modes.some((mode) => mode.value === command.value)) ||
+          (command.option === "model" &&
+            (command.value.trim() !== "" ||
+              models.some((model) => model.value === command.value)))
         if (!known) {
           const receipt = refused(command, {
             code: HOST_REFUSAL.option,
