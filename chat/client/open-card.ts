@@ -39,9 +39,9 @@ export type OpenApprovalCard = {
 }
 
 /**
- * A question of the agent. The wire has no question event yet (protocol
- * question 7.6, the drivers spec), so no stream fills it. A source that has
- * one passes it to `ownerOf` as the open card.
+ * A question of the agent. The wire has the `question` event (protocol
+ * question 7.6), but `ownerOf` does not read it yet: a source that has an
+ * open question passes it to `ownerOf` as the open card.
  */
 export type OpenQuestionCard = {
   kind: "question"
