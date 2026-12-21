@@ -274,7 +274,7 @@ The thin sidebar is 232px wide. From top to bottom:
 
 A thin row has two lines:
 
-- Line 1: the place icon and its name ("Mac" or "Host"), the provider and model, then at its right the status of section 5.9.
+- Line 1: the place icon and its name ("Mac" or "Host"), the model label alone (the provider shows only when the summary names no model), then at its right the status of section 5.9. The hover title gives both, as "claude · Opus 5.5".
 - Line 2: the title, and a child count with a fork icon when the thread has child threads. A summary with no title shows "New thread", by the rule of [thread screens](../thread-screens/spec.md) section 5.2.
 
 The place name: a row says "Mac", as in the owner's mocks, for its width. Each other place (Settings, Machines, the place chip) says "This Mac".
