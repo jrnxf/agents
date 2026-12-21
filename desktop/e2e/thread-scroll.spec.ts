@@ -1,0 +1,276 @@
+// The hidden Electron check of the scroll position of a long thread
+// (decision 0013, thread screens issue 10). Value score: 70. The owner
+// scrolls up in a long thread to read, opens another thread, and comes
+// back: the thread must open where they left it, not at its end, and the
+// composer must not take the focus over that place (spec 5.9). Only a real
+// layout proves it: the scroller of the conversation follows the end until
+// a jump to a message stops it, and the cut turn line reads that mode.
+//
+// The fake runner serves the log of two threads of its own, as the runner
+// writes it, so the window reads them through the bridge.
+
+import {
+  formatCursor,
+  threadStateSchema,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
+import { expect, test, type Page } from "@playwright/test"
+
+import {
+  fakeSummary,
+  sse,
+  startFakeRunner,
+  type FakeRoute,
+  type FakeRunner,
+} from "../test/fake-runner"
+import { startHiddenApp, type HiddenApp } from "./app"
+
+const LONG = "5c1e4a7b-2d3f-4e8a-9b6c-0f1a2b3c4d5e"
+const SHORT = "6d2f5b8c-3e4a-4f9b-8c7d-1a2b3c4d5e6f"
+const MODEL = "claude-opus-5-5"
+const START = Date.UTC(2026, 11, 20, 9)
+
+const PARAGRAPH =
+  "The split timer reads the clock of the first rider, and the second rider waits for it. "
+
+type Event = { type: string } & Record<string, unknown>
+type Entry = { turn?: string; event: Event }
+
+/**
+ * The log of a thread of `turns` turns, each with a long answer. A restart
+ * of the runner cut the last turn, which waits for the owner: its line gives
+ * the composer the focus while the view follows the end.
+ */
+function log(title: string, turns: number): Entry[] {
+  const entries: Entry[] = [
+    {
+      event: {
+        type: "thread.start",
+        runner: "runner-fake",
+        title,
+        place: { repository: "example/race-timer", branch: "main" },
+        provider: "claude",
+        model: MODEL,
+        permissionMode: "default",
+      },
+    },
+  ]
+  for (let n = 0; n < turns; n++) {
+    const turn = `t${n}`
+    const last = n === turns - 1
+    entries.push(
+      {
+        turn,
+        event: {
+          type: "user.message",
+          text: `Question ${n}: why does the timer stop?`,
+        },
+      },
+      {
+        turn,
+        event: {
+          type: "run.start",
+          model: MODEL,
+          tools: ["Read"],
+          sessionId: `session-${turn}`,
+          resumed: false,
+        },
+      },
+      { turn, event: { type: "step.start", step: 1, kind: "text" } },
+      {
+        turn,
+        event: {
+          type: "step.end",
+          step: 1,
+          kind: "text",
+          status: "done",
+          durationMs: 1000,
+          text: PARAGRAPH.repeat(6),
+        },
+      },
+      {
+        turn,
+        event: {
+          type: "result",
+          status: last ? "error" : "success",
+          subtype: last ? "runner_restart_approval" : "success",
+          stopReason: null,
+          terminalReason: last ? "runner_restart" : null,
+          totalCostUsd: null,
+          costIsEstimate: true,
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            thinkingTokens: 0,
+          },
+          text: null,
+          structuredOutput: null,
+          errors: [],
+        },
+      },
+    )
+  }
+  return entries
+}
+
+const LOGS = new Map([
+  [LONG, log("A long thread", 24)],
+  [SHORT, log("A short thread", 1)],
+])
+
+function summary(id: string, title: string, minutes: number): ThreadSummary {
+  return fakeSummary({
+    id,
+    title,
+    place: { repository: "example/race-timer", branch: "main" },
+    lastAt: START + minutes * 60_000,
+  })
+}
+
+/**
+ * `GET /v1/threads/:thread/events`: the state, each entry, then `live`. The
+ * stream stays open, as the runner keeps it.
+ */
+const threadEvents: FakeRoute = {
+  method: "GET",
+  path: /^\/v1\/threads\/([^/]+)\/events$/,
+  handle: ({ response, match }) => {
+    const id = match[1] ?? ""
+    const entries = LOGS.get(id)
+    if (entries === undefined) {
+      response.writeHead(404, { "content-type": "application/json" })
+      response.end(
+        JSON.stringify({ code: "thread_unknown", message: "No such thread." }),
+      )
+      return
+    }
+    const state = threadStateSchema.parse({
+      state: "idle",
+      can: {
+        send: { whileBusy: "queue", interrupt: true },
+        cancel: false,
+        approvals: true,
+        attachments: false,
+      },
+      options: [],
+      queued: [],
+    })
+    response.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+    })
+    response.write(sse("clock", { type: "clock", now: Date.now() }))
+    response.write(sse("session", { ...state, type: "session" }))
+    for (const [index, { turn, event }] of entries.entries()) {
+      const seq = index + 1
+      response.write(
+        sse(
+          event.type,
+          {
+            ...event,
+            seq,
+            loggedAt: START + seq * 1000,
+            ...(turn === undefined ? {} : { turnId: turn }),
+          },
+          formatCursor({ log: id, seq }),
+        ),
+      )
+    }
+    response.write(sse("live", { type: "live" }))
+  },
+}
+
+let runner: FakeRunner
+let hidden: HiddenApp
+let page: Page
+
+test.beforeAll(async () => {
+  runner = await startFakeRunner({
+    routes: [threadEvents],
+    script: true,
+    threads: [
+      summary(LONG, "A long thread", 2),
+      summary(SHORT, "A short thread", 1),
+    ],
+  })
+  hidden = await startHiddenApp({
+    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+  })
+  ;({ page } = hidden)
+})
+
+test.afterAll(async () => {
+  await hidden?.close()
+  await runner?.stop()
+})
+
+/** The id of the first message that shows at the top of the thread view. */
+function topMessage(): Promise<string | null> {
+  return page.evaluate(() => {
+    const view = document.querySelector<HTMLElement>(
+      '[data-slot="thread-view"] [aria-label="Thread"]',
+    )
+    if (view === null) return null
+    const top = view.getBoundingClientRect().top
+    for (const item of view.querySelectorAll<HTMLElement>(
+      "[data-message-id]",
+    )) {
+      if (item.getBoundingClientRect().bottom > top + 1) {
+        return item.dataset.messageId ?? null
+      }
+    }
+    return null
+  })
+}
+
+test("a thread opens at the message the owner left at the top", async () => {
+  await page.goto(`app://app/threads/${LONG}`)
+  const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
+  await expect(view.locator("[data-message-id]")).toHaveCount(24)
+  // It opens at its end, and the line of the cut turn gives the composer
+  // the focus.
+  await expect.poll(topMessage).not.toBe("t0")
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused()
+
+  // The owner scrolls up with the wheel, to the middle of the thread. The
+  // wheel scrolls smooth, so the place counts once the scroll ends.
+  await view.hover()
+  const ended = view.evaluate(
+    (element) =>
+      new Promise((done) =>
+        element.addEventListener("scrollend", done, { once: true }),
+      ),
+  )
+  await page.mouse.wheel(0, -2000)
+  await ended
+  const left = await topMessage()
+  expect(left).not.toBeNull()
+  expect(left).not.toBe("t0")
+
+  // Another thread, then back, in the window.
+  await page
+    .getByRole("link", { name: /A short thread/ })
+    .first()
+    .click()
+  await page.waitForURL(`app://app/threads/${SHORT}`)
+  await expect(view.locator("[data-message-id]")).toHaveCount(1)
+  await page
+    .getByRole("link", { name: /A long thread/ })
+    .first()
+    .click()
+  await page.waitForURL(`app://app/threads/${LONG}`)
+  await expect(view.locator("[data-message-id]")).toHaveCount(24)
+
+  // The same message is at the top, and the composer has no focus.
+  await expect.poll(topMessage).toBe(left)
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  )
+  expect(await topMessage()).toBe(left)
+  await expect(page.getByRole("textbox", { name: "Message" })).not.toBeFocused()
+})

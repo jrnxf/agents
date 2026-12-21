@@ -37,9 +37,11 @@ import {
 } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
 import { DeliveryLine, type DeliveryAction } from "./thread-lines"
+import { PlusSheet, plusSheetHasRows } from "./thread-phone"
 import { useThreadView } from "./thread-view"
 import { attachmentKind, sizeLabel } from "@/api/attachments"
 import { ProtocolError, type ProtocolClient } from "@/api/protocol-client"
+import { appDrafts } from "@/api/thread-drafts"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
 import { ComposerShell } from "@/components/chat/composer"
 import {
@@ -58,6 +60,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
 import { Spinner } from "@/components/ui/spinner"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -65,12 +68,6 @@ import type {
   Command,
   SendHow,
 } from "@jrnxf/agents/chat/protocol"
-
-/**
- * The drafts of the threads, by thread id. The draft stays when the owner
- * leaves the thread and comes back (spec 5.6). It lives as long as the page.
- */
-const drafts = new Map<string, string>()
 
 /** A file of the draft, from the pick to its reference. */
 type DraftFile = {
@@ -121,13 +118,19 @@ export function ThreadComposer({
   const state = log.state
   const controls = composerControls(state)
   const turn = cancelTurnOf(turns)
+  // The phone moves the mode and the model to the sheet of the plus button
+  // (spec 5.12).
+  const phone = useIsPhone()
+  const [plusOpen, setPlusOpen] = React.useState(false)
+  const plusButton = React.useRef<HTMLButtonElement>(null)
 
-  const [text, setTextState] = React.useState(() => drafts.get(threadId) ?? "")
+  // The draft stays when the owner leaves the thread and comes back (spec
+  // 5.6), and when the phone drops the page (decision 0013).
+  const [text, setTextState] = React.useState(() => appDrafts.read(threadId))
   const setText = React.useCallback(
     (next: string) => {
       setTextState(next)
-      if (next === "") drafts.delete(threadId)
-      else drafts.set(threadId, next)
+      appDrafts.write(threadId, next)
     },
     [threadId],
   )
@@ -457,11 +460,21 @@ export function ThreadComposer({
     }
   })
 
+  // The files row of the plus sheet, off while the composer is off (as
+  // `takesFiles` turns off the menu row of the desktop). A sheet with no row
+  // has no plus button.
+  const phoneFiles =
+    controls.attachments === false || controls.off ? null : addFiles
+  const plusRows = plusSheetHasRows({ mode, model, addFiles: phoneFiles })
+
   return (
     <div
       data-slot="thread-composer"
       hidden={question}
-      className="mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5"
+      className={cn(
+        "mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5",
+        phone && PHONE_COMPOSER,
+      )}
     >
       {shown.map((message) => {
         const own = sentCommands.find((s) => s.command === message.command.id)
@@ -498,7 +511,7 @@ export function ThreadComposer({
         onSubmit={() => {
           if (primary !== null) submit(primary.how)
         }}
-        placeholder={PLACEHOLDER}
+        placeholder={phone ? "Message" : PLACEHOLDER}
         label="Message"
         empty={empty}
         send={{
@@ -516,12 +529,16 @@ export function ThreadComposer({
               },
             }
           : {})}
-        {...(controls.attachments === false
+        {...(controls.attachments === false || (phone && !plusRows)
           ? {}
           : { files: { add: addFiles } })}
+        {...(phone && plusRows
+          ? { plus: () => setPlusOpen(true), plusRef: plusButton }
+          : {})}
         // Round 12: a 10px corner and a field of two lines, as in the mock.
-        className="*:data-[slot=input-group]:rounded-lg"
-        textarea={{ ref: field, className: "min-h-15.25" }}
+        // The phone: a one-line field in a rounder box.
+        className={phone ? PHONE_BOX : "*:data-[slot=input-group]:rounded-lg"}
+        textarea={{ ref: field, className: phone ? "min-h-0" : "min-h-15.25" }}
         {...(controls.off ? { disabled: controls.reason ?? "" } : {})}
         above={
           queued.length > 0 && (
@@ -559,7 +576,7 @@ export function ThreadComposer({
                 Send now
               </InputGroupButton>
             )}
-            {mode !== null && (
+            {!phone && mode !== null && (
               <Pick
                 pick={mode}
                 label="Mode"
@@ -567,7 +584,7 @@ export function ThreadComposer({
                 onPick={(value) => void pick(mode.option, value)}
               />
             )}
-            {model !== null && (
+            {!phone && model !== null && (
               <Pick
                 pick={model}
                 label="Model"
@@ -578,9 +595,31 @@ export function ThreadComposer({
         }
         error={error}
       />
+      {phone && (
+        <PlusSheet
+          open={plusOpen}
+          onOpenChange={setPlusOpen}
+          mode={mode}
+          model={model}
+          onPick={(option, value) => void pick(option, value)}
+          addFiles={phoneFiles}
+          opener={plusButton}
+        />
+      )}
     </div>
   )
 }
+
+/**
+ * The composer column of the phone: 10px from the edges, and above the
+ * home bar of the phone (round 12).
+ */
+export const PHONE_COMPOSER =
+  // oxlint-disable-next-line shadcn/no-arbitrary-values -- the safe area of the phone home bar, which no scale step holds
+  "max-w-none px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+
+/** The box of the phone composer: a 16px corner, as round 12 draws it. */
+export const PHONE_BOX = "*:data-[slot=input-group]:rounded-2xl"
 
 /**
  * A pick of the foot: the value of the stream, and a menu of its choices.

@@ -1,3 +1,5 @@
+import { Radio } from "@base-ui/react/radio"
+import { RadioGroup } from "@base-ui/react/radio-group"
 // The new thread page of the protocol source (thread screens spec 5.13,
 // issue 06): "What should the agent do?", and the composer with the
 // repository and place chips, the mode and model picks, and Send. Send makes
@@ -22,14 +24,25 @@ import {
 } from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { ShieldIcon, SquarePenIcon } from "lucide-react"
+import { ShieldAlertIcon, ShieldIcon, SquarePenIcon } from "lucide-react"
 import * as React from "react"
 
 import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
 import { ComposerShell } from "@/components/chat/composer"
 import { PageHeader } from "@/components/page"
+import { RepoMark } from "@/components/repo-mark"
 import { PlaceChip, RepositoryChip } from "@/components/thread/new-thread-chips"
-import { Pick, handOffFirstMessage } from "@/components/thread/thread-composer"
+import {
+  PHONE_BOX,
+  PHONE_COMPOSER,
+  Pick,
+  handOffFirstMessage,
+} from "@/components/thread/thread-composer"
+import {
+  PhoneHeader,
+  PhoneHeaderSkeleton,
+  PlusSheet,
+} from "@/components/thread/thread-phone"
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -41,6 +54,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 import type { ChooseFolder } from "@/api/new-thread-ports"
@@ -85,6 +99,8 @@ const CHIP_BARS = [
  * of the composer at its size, with the chips and the picks as bars.
  */
 export function ProtocolNewThreadSkeleton() {
+  const phone = useIsPhone()
+  if (phone) return <PhoneNewThreadSkeleton />
   return (
     <div
       data-screen="new-thread"
@@ -112,6 +128,54 @@ export function ProtocolNewThreadSkeleton() {
     </div>
   )
 }
+
+/** The repository chips of the phone page, as bars. */
+const CHIP_SKELETONS = [
+  "h-8.5 w-28 overflow-hidden rounded-lg",
+  "h-8.5 w-24 overflow-hidden rounded-lg",
+  "h-8.5 w-32 overflow-hidden rounded-lg",
+]
+
+/** The phone page while the runner loads, in the shape of the phone page. */
+function PhoneNewThreadSkeleton() {
+  return (
+    <div
+      data-screen="new-thread"
+      aria-busy
+      className="flex h-full min-h-0 flex-col"
+    >
+      <PhoneHeaderSkeleton />
+      <div className="flex min-h-0 flex-1 flex-col px-4">
+        <span className={SECTION}>
+          <Skeleton className="h-3 w-20" />
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          {CHIP_SKELETONS.map((bar) => (
+            <div key={bar} className={bar}>
+              <Skeleton className="size-full" />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className={cn(composerColumn, PHONE_COMPOSER)}>
+        <div className="h-23 overflow-hidden rounded-2xl">
+          <Skeleton className="size-full" />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** The label over the repository chips of the phone page (round 12). */
+const SECTION =
+  // oxlint-disable-next-line shadcn/no-arbitrary-values -- 12.5px, the section label of the round 12 phone, between two steps of the scale
+  "mt-0.5 flex h-7 items-center text-[12.5px] font-semibold text-muted-foreground"
+
+/** The phone page with no folder: a thread in a new folder starts on the Mac. */
+const NO_REPOSITORY = "No repository yet. Start the first thread on the Mac."
+
+/** The phone has no trust dialog: the Mac trusts a folder first. */
+const TRUST_ON_MAC = "Trust it on the Mac first"
 
 /** The text of a refusal or a failed request. */
 function reasonOf(error: unknown): string {
@@ -281,6 +345,109 @@ export function ProtocolNewThreadPage({
 
   const modePick = newThreadModePick(provider, mode)
   const modelPick = newThreadModelPick(model)
+
+  // The phone (spec 5.12): the repository as chips over the composer, and
+  // the mode and the model in the plus sheet. It has no folder dialog and no
+  // trust dialog: a new folder and its trust start on the Mac.
+  const phone = useIsPhone()
+  const [plusOpen, setPlusOpen] = React.useState(false)
+  const plusButton = React.useRef<HTMLButtonElement>(null)
+  if (phone) {
+    const untrusted = item !== null && trust.needsTrust(item.folder)
+    const noRepository = listed.length === 0 && unreachable === null
+    return (
+      <div data-screen="new-thread" className="flex h-full min-h-0 flex-col">
+        <PhoneHeader title="New thread" line="Runs on this Mac" />
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
+          {noRepository ? (
+            <p
+              data-slot="new-thread-no-repository"
+              className="m-auto max-w-64 text-center text-sm text-muted-foreground"
+            >
+              {NO_REPOSITORY}
+            </p>
+          ) : (
+            <>
+              <h2 className={SECTION}>Repository</h2>
+              <RadioGroup
+                value={item?.folder ?? null}
+                aria-label="Repository"
+                data-slot="new-thread-repositories"
+                className="flex flex-wrap gap-1.5"
+                onValueChange={(folder) => {
+                  const choice = listed.find((one) => one.folder === folder)
+                  if (choice === undefined) return
+                  setPicked(choice)
+                  setPickedPlace(null)
+                  setPickedMode(null)
+                }}
+              >
+                {listed.map((choice) => (
+                  <Radio.Root
+                    key={choice.folder}
+                    value={choice.folder}
+                    nativeButton
+                    render={<button type="button" aria-label={choice.label} />}
+                    title={choice.folder}
+                    className="inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-lg border px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-foreground data-checked:bg-muted"
+                  >
+                    <RepoMark
+                      label={choice.label}
+                      repository={choice.repository}
+                      className="size-4"
+                    />
+                    <span className="truncate">{choice.label}</span>
+                  </Radio.Root>
+                ))}
+              </RadioGroup>
+              {untrusted && (
+                <p
+                  data-slot="new-thread-trust-on-mac"
+                  className="mt-3 flex items-center gap-1.5 text-sm text-muted-foreground"
+                >
+                  <ShieldAlertIcon aria-hidden className="size-4" />
+                  {TRUST_ON_MAC}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+        <div
+          data-slot="new-thread-composer"
+          className={cn(composerColumn, PHONE_COMPOSER)}
+        >
+          <ComposerShell
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            onSubmit={() => {
+              if (!untrusted) void start()
+            }}
+            placeholder="What should the agent do?"
+            label="Task"
+            empty={empty}
+            send={{ pending: sending, ready: ready && !untrusted }}
+            plus={() => setPlusOpen(true)}
+            plusRef={plusButton}
+            className={PHONE_BOX}
+            textarea={{ ref: field, className: "min-h-0" }}
+            error={error ?? unreachable}
+          />
+          <PlusSheet
+            open={plusOpen}
+            onOpenChange={setPlusOpen}
+            mode={modePick}
+            model={modelPick}
+            onPick={(option, value) => {
+              if (option === modePick.option) setPickedMode(value)
+              else setModel(value)
+            }}
+            addFiles={null}
+            opener={plusButton}
+          />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div data-screen="new-thread" className="flex h-full min-h-0 flex-col">
