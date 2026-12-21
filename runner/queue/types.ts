@@ -186,6 +186,24 @@ export const QUEUE_REFUSAL = {
 } as const
 
 /**
+ * The result of a turn that the owner stopped before its final result. A
+ * success result that came after the stop ends the turn as an interrupt
+ * would: the agent gave its answer before it read the stop. The turn reads
+ * as stopped, with the usage and the cost that it spent. An error result
+ * stays as it is.
+ */
+export function stoppedResult(result: ResultEvent): ResultEvent {
+  if (result.status !== "success") return result
+  return {
+    ...result,
+    status: "error",
+    subtype: "error_during_execution",
+    stopReason: null,
+    terminalReason: "aborted_tools",
+  }
+}
+
+/**
  * The events that the queue writes. The driver writes the rest of a turn.
  * The `run.start` is the one that the runner writes for a resumed turn.
  */

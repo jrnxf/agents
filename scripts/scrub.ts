@@ -75,6 +75,8 @@ const genericPaths: Array<[RegExp, string]> = [
   // puts its messaging socket there.
   [/\/run\/user\/\d+/g, "/home/user/tmp"],
   [/(?<![A-Za-z0-9_.-])\/tmp\//g, "/home/user/tmp/"],
+  // Claude Code includes the local user id in each task output path.
+  [/\/tmp\/claude-\d+\//g, "/tmp/claude-1000/"],
   [/\/Users\/[^/"\\\s]+/g, "/home/user"],
   [/\/home\/(?!user\b)[^/"\\\s]+/g, "/home/user"],
   [/-private-var-folders-[A-Za-z0-9._-]*/g, "-home-user-tmp"],

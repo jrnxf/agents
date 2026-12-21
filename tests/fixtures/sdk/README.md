@@ -18,8 +18,13 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 | `echo-read`         | `demo.read_note` one time. The script has no scenario.              |
 | `notes-plan`        | `demo.read_note` 7 times. The script has no scenario.               |
 | `live-run`          | Bash 2 times, the first fails at once. Spend lines of the proxy.    |
+| `steer-late`        | No tool. A steer sent at the answer, then the turn of the steer.    |
+| `steer-tool`        | `demo.read_note`, with a steer sent at the tool call.               |
+| `notice-prompt`     | Bash in the background, then a prompt sent at its notice turn.      |
 
 `live-run` comes from no scenario. It joins the message shapes of `notes-plan`, `thinking` and `sandbox-builtins`, and adds `model.spend` lines, which the fake runner plays as lines of the service.
+
+`steer-late`, `steer-tool` and `notice-prompt` are streams of one query in streaming input mode, as the runner's Claude driver runs a turn. Claude Code reads back each user message (`--replay-user-messages`), so they hold the read-backs, with the uuid that the script gave each message.
 
 No recording file calls `pr.open`. `tests/coding-run.test.ts` builds one at test time from `sandbox-builtins` and `defer-allow`.
 

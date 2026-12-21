@@ -22,8 +22,10 @@ import {
   type HookCallback,
   type Options,
   type SDKMessage,
+  type SDKUserMessage,
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
+import { randomUUID } from "node:crypto"
 import {
   mkdirSync,
   mkdtempSync,
@@ -38,6 +40,7 @@ import { join } from "node:path"
 import { z } from "zod"
 
 import { claudeModes } from "../runner/drivers/claude/choices"
+import { isReadBack } from "../runner/drivers/claude/input"
 import { makeTokenRegistry } from "../runner/mcp/registry"
 import { startToolServer } from "../runner/mcp/server"
 import { threadTools, toolInstructions } from "../runner/tools"
@@ -420,6 +423,136 @@ async function recordStructuredOutput(): Promise<void> {
   write([{ name: "structured-output", messages }])
 }
 
+// A query in streaming input mode, as the runner's Claude driver runs a turn,
+// with each user message read back (`--replay-user-messages`). `react` sees
+// each message and may send another user message. The input closes at the
+// first result with no queued turn after the replay of each message sent,
+// as the driver ends a turn, once `done` says so, or after a minute.
+async function runStream(
+  first: string,
+  opts: Options,
+  react: (message: SDKMessage, send: (text: string) => void) => void,
+  done: () => boolean,
+): Promise<SDKMessage[]> {
+  queries++
+  const messages: SDKMessage[] = []
+  const pending: SDKUserMessage[] = []
+  const unread = new Set<string>()
+  let wake: (() => void) | null = null
+  let closed = false
+  const close = () => {
+    closed = true
+    wake?.()
+  }
+  const send = (text: string) => {
+    const uuid = randomUUID()
+    unread.add(uuid)
+    pending.push({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+      priority: "next",
+      uuid,
+    })
+    wake?.()
+  }
+  async function* input(): AsyncGenerator<SDKUserMessage> {
+    while (true) {
+      const next = pending.shift()
+      if (next !== undefined) {
+        yield next
+        continue
+      }
+      if (closed) return
+      await new Promise<void>((resolve) => (wake = resolve))
+      wake = null
+    }
+  }
+  const timer = setTimeout(close, 60_000)
+  send(first)
+  for await (const message of query({
+    prompt: input(),
+    options: { ...opts, extraArgs: { "replay-user-messages": null } },
+  })) {
+    messages.push(message)
+    if (isReadBack(message)) {
+      unread.delete(message.uuid)
+    }
+    react(message, send)
+    if (
+      message.type === "result" &&
+      (message.queued_turn_count ?? 0) === 0 &&
+      unread.size === 0 &&
+      done()
+    ) {
+      close()
+    }
+  }
+  clearTimeout(timer)
+  const last = messages.findLast((m) => m.type === "result")
+  totalCost += last?.type === "result" ? last.total_cost_usd : 0
+  return messages
+}
+
+// 7. A steer sent at the last assistant message of a text answer, the
+// moment before Claude Code gives its result (runner spec 5.3, the read
+// of a steer). The stream shows where the replay of the steer comes.
+async function recordSteerLate(): Promise<void> {
+  let sent = false
+  const messages = await runStream(
+    "Write two short sentences about the sea.",
+    options({}),
+    (message, send) => {
+      if (sent || message.type !== "assistant") return
+      sent = true
+      send("Then say bye in one word.")
+    },
+    () => sent,
+  )
+  write([{ name: "steer-late", messages }])
+}
+
+// 8. A steer sent at the tool call, so Claude Code folds it into the turn
+// before its next model call.
+async function recordSteerTool(): Promise<void> {
+  let sent = false
+  const messages = await runStream(
+    'Call the tool mcp__demo__read_note with the name "groceries". Then reply with the note text.',
+    options({ mcpServers: { demo }, hooks: allowAll }),
+    (message, send) => {
+      if (sent || message.type !== "assistant") return
+      if (!message.message.content.some((block) => block.type === "tool_use"))
+        return
+      sent = true
+      send("Then say bye in one word.")
+    },
+    () => sent,
+  )
+  write([{ name: "steer-tool", messages }])
+}
+
+// 9. A notice turn: a shell in the background ends after the result, and
+// Claude Code starts a turn of its own with a model call. A prompt sent at
+// the notice shows whether that turn holds it.
+async function recordNoticePrompt(): Promise<void> {
+  let sent = false
+  const messages = await runStream(
+    "Run the shell command `sleep 3` with the Bash tool in the background " +
+      "(run_in_background: true). Do not wait for it. " +
+      "Reply with the single word started.",
+    options({ tools: ["Bash"], hooks: allowAll }),
+    (message, send) => {
+      if (sent) return
+      if (message.type !== "system" || message.subtype !== "task_notification")
+        return
+      sent = true
+      send("Reply with the single word ok.")
+    },
+    () => sent,
+  )
+  write([{ name: "notice-prompt", messages }])
+}
+
 /** An invented thread of the stand-in runner of `thread-list`. */
 function threadSummary(
   id: string,
@@ -526,6 +659,9 @@ const all: Record<string, () => Promise<void>> = {
   "error-max-turns": recordMaxTurns,
   "mirror-error": recordMirrorError,
   "structured-output": recordStructuredOutput,
+  "steer-late": recordSteerLate,
+  "steer-tool": recordSteerTool,
+  "notice-prompt": recordNoticePrompt,
   "thread-list": recordThreadList,
 }
 

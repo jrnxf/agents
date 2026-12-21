@@ -63,6 +63,7 @@ describe("createScrubber", () => {
       ],
     })
     const out = scrub({
+      task: "/tmp/claude-1234/project/tasks/output",
       cwd: temp,
       file: `${temp}/notes.txt`,
       config: `${home}/.claude/settings.json`,
@@ -71,6 +72,7 @@ describe("createScrubber", () => {
       key: `-Users-someone--claude-projects`,
     })
     expect(out).toEqual({
+      task: "/home/user/tmp/claude-1000/project/tasks/output",
       cwd: "/home/user/agent",
       file: "/home/user/agent/notes.txt",
       config: "/home/user/.claude/settings.json",

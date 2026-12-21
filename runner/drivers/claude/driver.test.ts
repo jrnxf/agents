@@ -34,6 +34,7 @@ import {
   type ClaudeThreadOptions,
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
+import { isReadBack } from "./input"
 
 import type {
   ApprovalReply,
@@ -46,12 +47,16 @@ const fixtureSession = "00000000-0000-4000-8000-000000000001"
 const savedSession = "00000000-0000-4000-8000-000000000009"
 const savedData = { sessionId: savedSession, nextStep: 3 }
 
+const steerTool = load("steer-tool")
+const steerHeldAt = steerTool.findIndex(
+  (m) => m.type === "user" && !isReadBack(m),
+)
 const toolCall = load("tool-call")
 // The tool runs between its call and the first tool result.
 const toolHeldAt = toolCall.findIndex((message) => message.type === "user")
+const heldTool = { messages: toolCall, holdAt: toolHeldAt }
 const toolUseID = "toolu_fixture_01"
 const toolName = "mcp__demo__read_note"
-const toolResultAt = toolCall.findIndex((message) => message.type === "result")
 
 // The input of an AskUserQuestion call, in the shape of the Agent SDK.
 const askInput = {
@@ -84,7 +89,7 @@ function playOf(scenario: DriverScenario): Play {
     case "resume":
       return { messages: load("text") }
     case "tool-held":
-      return { messages: toolCall, holdAt: toolHeldAt }
+      return { messages: steerTool, holdAt: steerHeldAt }
     case "silent":
       return { messages: load("text"), holdAt: 0, quiet: true }
     case "approval":
@@ -111,6 +116,7 @@ function make(
     now: () => 0,
     // A next turn waits this long for an open query to end by itself.
     exitGraceMs,
+    readBackGraceMs: 50,
     ...(data === undefined ? {} : { data }),
   })
   return { fake, driver }
@@ -145,6 +151,8 @@ const textOf = (message: SDKUserMessage | undefined) => message?.message.content
 describe("the Claude driver", () => {
   // Bug: a steer during a tool call waits for the next turn, so the model
   // ends the turn without it.
+  // The recording steer-tool: Claude Code reads the steer back after the
+  // tool result, and takes it into the model call after it.
   test("a steer during a tool call reaches the model after the turn", async () => {
     const record = recordingSink()
     const { fake, driver } = make([playOf("tool-held")], record.sink)
@@ -157,12 +165,14 @@ describe("the Claude driver", () => {
     // with priority "next": Claude Code takes it into the next model call.
     const [call] = fake.calls
     expect(fake.calls).toHaveLength(1)
-    expect(call?.played).toBeLessThan(toolResultAt)
+    expect(call?.played).toBe(steerHeldAt)
     expect(call?.prompts).toHaveLength(2)
     expect(textOf(call?.prompts[1])).toBe("Then say bye.")
     expect(call?.prompts[1]?.priority).toBe("next")
     fake.release()
-    expect((await record.ended("turn-1")).result.status).toBe("success")
+    const outcome = await record.ended("turn-1")
+    expect(outcome.result.status).toBe("success")
+    expect(call?.interrupts).toBe(0)
   })
 
   // Bug: a tool call that the owner denied runs all the same, or an abort
@@ -172,7 +182,7 @@ describe("the Claude driver", () => {
     const record = recordingSink(
       () => new Promise((resolve) => answers.push(resolve)),
     )
-    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    const { fake, driver } = make([heldTool], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Read the note." })
     await fake.held()
     const canUseTool = fake.calls[0]?.options.canUseTool
@@ -225,7 +235,7 @@ describe("the Claude driver", () => {
       undefined,
       () => new Promise((resolve) => replies.push(resolve)),
     )
-    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    const { fake, driver } = make([heldTool], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Read the note." })
     await fake.held()
     const canUseTool = fake.calls[0]?.options.canUseTool
@@ -286,7 +296,7 @@ describe("the Claude driver", () => {
         answers: [{ skipped: true as const }, { labels: ["Tests"] }],
       }),
     )
-    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    const { fake, driver } = make([heldTool], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Read the note." })
     await fake.held()
     const canUseTool = fake.calls[0]?.options.canUseTool
@@ -449,36 +459,131 @@ describe("the Claude driver", () => {
     ) {
       await tick()
     }
-    expect(call?.interrupts).toBe(1)
     expect(call?.options.abortController?.signal.aborted).toBe(true)
     // Nothing after the notice played: no model call.
     expect(call?.played).toBe(text.length + 1)
     expect(record.endsOf("turn-1")).toHaveLength(1)
   })
 
-  // Bug: a steer went into the input as Claude Code gave its result, with
-  // no queued turn. The turn ended at that result, and the steer was lost.
-  test("a steer as the result comes keeps the turn for its answer", async () => {
-    const text = load("text")
-    const resultAt = text.findIndex((message) => message.type === "result")
+  // Bug: a steer went into the input as Claude Code gave its answer.
+  // Claude Code queued it, but gave its result with no queued turn, and the
+  // stream events after the steer counted it as read. The turn ended at
+  // that result, and the driver stopped the turn of the steer, so the steer
+  // got no answer (steer-late, measured on claude 2.1.332).
+  test("a steer as the answer ends keeps the turn for its answer", async () => {
+    const messages = load("steer-late")
+    // The steer went in when the driver read the first assistant message.
+    const sentAt = messages.findIndex((m) => m.type === "assistant") + 1
     const record = recordingSink()
-    const { fake, driver } = make(
-      [
-        {
-          messages: [...text, ...withAnswer(text, { result: "Bye." })],
-          holdAt: resultAt,
-        },
-      ],
-      record.sink,
-    )
-    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    const { fake, driver } = make([{ messages, holdAt: sentAt }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Write about the sea." })
     await fake.held()
     await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
     fake.release()
     const outcome = await record.ended("turn-1")
 
-    expect(outcome.result.text).toBe("Bye.")
-    expect(fake.calls[0]?.prompts).toHaveLength(2)
+    expect(outcome.result.text).toBe("Goodbye!")
+    expect(fake.calls[0]?.interrupts).toBe(0)
+  })
+
+  // Bug: the deadline for reading a steer cut off a slow answer even
+  // after Claude Code read the steer.
+  test("a steer can take longer to answer than to read", async () => {
+    const messages = load("steer-late")
+    // Hold the answer after the second read-back.
+    const holdAt = messages.findLastIndex((m) => m.type === "assistant")
+    const record = recordingSink()
+    const { fake, driver } = make([{ messages, holdAt }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Write about the sea." })
+    await Bun.sleep(20)
+    await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
+    await fake.held()
+    await Bun.sleep(200)
+    fake.release()
+
+    const { result } = await record.ended("turn-1")
+    expect(result.status).toBe("success")
+    expect(result.text).toBe("Goodbye!")
+  })
+
+  // A steer that Claude Code never reads leaves the turn stuck, or the
+  // answer to the first message passes for the answer to the steer.
+  test.each(["stays open", "exits"])(
+    "an unread steer fails the turn when Claude Code %s",
+    async (state) => {
+      const recorded = load("steer-late")
+      const messages = recorded.slice(
+        0,
+        recorded.findIndex((m) => m.type === "result") + 1,
+      )
+      const record = recordingSink()
+      const { fake, driver } = make(
+        [{ messages, holdAt: messages.length - 1, exit: state === "exits" }],
+        record.sink,
+      )
+      await driver.start("turn-1", { id: "d1", text: "Write about the sea." })
+      await fake.held()
+      await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
+      fake.release()
+      const { result } = await record.ended("turn-1")
+      expect(result.subtype).toBe("driver_failed")
+      expect(result.errors.join(" ")).toContain("d2")
+    },
+  )
+
+  // Built by hand from task_updated onward to model a resumed query
+  // that starts with the notice.
+  const recordedNotice = load("notice-prompt")
+  const noticeStream = recordedNotice.slice(
+    recordedNotice.findIndex(
+      (m) => m.type === "system" && m.subtype === "task_updated",
+    ),
+  )
+
+  // A notice result used to pass for the answer if Claude Code exited
+  // just after it took the prompt.
+  test("a prompt read after a notice needs its own answer", async () => {
+    const messages = noticeStream.slice(
+      0,
+      noticeStream.findLastIndex(isReadBack) + 1,
+    )
+    const record = recordingSink()
+    const { driver } = make([{ messages, exit: true }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Reply with ok." })
+    expect((await record.ended("turn-1")).result.subtype).toBe("driver_failed")
+  })
+
+  // Bug: a shell in the background ended as the prompt went in. Claude Code
+  // gave a turn of its own for the notice, with a model call and no queued
+  // turn, before it took the prompt. The turn ended at the result of that
+  // notice turn, with no answer to the prompt (notice-prompt, measured on
+  // claude 2.1.332).
+  test("a notice turn before the prompt was read does not end the turn", async () => {
+    const messages = noticeStream
+    const record = recordingSink()
+    const { fake, driver } = make([{ messages }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Reply with ok." })
+    const outcome = await record.ended("turn-1")
+
+    expect(outcome.result.text).toBe("ok")
+    expect(fake.calls[0]?.interrupts).toBe(0)
+  })
+
+  // Bug: a model call for a notice before the prompt made a second,
+  // empty notice pass for the answer to the prompt.
+  test("an empty notice after the prompt cannot reuse an earlier model call", async () => {
+    const notice = noticeStream.find((m) => m.type === "result")
+    if (notice?.subtype !== "success") throw new Error("Missing notice result.")
+    const afterPrompt = noticeStream.findLastIndex(isReadBack) + 1
+    const messages = [
+      ...noticeStream.slice(0, afterPrompt),
+      { ...notice, result: "" },
+      ...noticeStream.slice(afterPrompt),
+    ]
+    const record = recordingSink()
+    const { driver } = make([{ messages }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Reply with ok." })
+    expect((await record.ended("turn-1")).result.text).toBe("ok")
   })
 
   // Bug: the driver skipped each first result with the origin
@@ -631,8 +736,15 @@ describe("the Claude driver", () => {
     "the events of the recording %s pass the schemas of the protocol",
     async (name) => {
       const record = recordingSink()
-      const { driver } = make([{ messages: load(name) }], record.sink)
+      const messages = load(name)
+      const { driver } = make([{ messages }], record.sink)
       await driver.start("turn-1", { id: "d1", text: "Go." })
+      // A steer for each read-back after the first, so the whole recording
+      // plays.
+      const reads = messages.filter(isReadBack).length
+      for (let index = 1; index < reads; index += 1) {
+        await driver.steer("turn-1", { id: `s${index}`, text: "And this." })
+      }
       const outcome = await record.ended("turn-1")
 
       expect(resultEventSchema.safeParse(outcome.result).success).toBe(true)
