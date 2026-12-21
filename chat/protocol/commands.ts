@@ -41,6 +41,11 @@ export const threadCreateSchema = z.looseObject({
   // A free string: the permission mode is an open question of the runner spec.
   permissionMode: z.string(),
   message: draftSchema,
+  /**
+   * The title. The runner copies it to `thread.start`. With none, the
+   * thread takes its title as today.
+   */
+  title: z.string().trim().min(1).optional(),
   /** The id of the parent thread, for a child thread. */
   parent: z.uuid().optional(),
   /**

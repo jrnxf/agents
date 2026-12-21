@@ -146,7 +146,7 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 
 | Command | What it holds | The function of today |
 |---|---|---|
-| `thread.create` | The runner, the place, the provider, the model, the permission mode, and a first message. Optional: `parent`, the id of the parent thread, and `from` (section 5.2) | New |
+| `thread.create` | The runner, the place, the provider, the model, the permission mode, and a first message. Optional: `parent`, the id of the parent thread, `from` (section 5.2), and `title`, which the runner copies to `thread.start` | New |
 | `message.send` | A draft with its id, text, attachments and notes, and `how`: `auto`, `steer` or `interrupt`. Optional: `from` (section 5.2) | `send` |
 | `queue.remove` | The id of a queued message | `removeQueued` |
 | `turn.cancel` | The id of the turn | `cancel` |
