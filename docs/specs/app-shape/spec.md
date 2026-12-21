@@ -21,7 +21,7 @@ The change is a success when all of these are true:
 | Fact | Where |
 |---|---|
 | The sidebar is one component. It holds the logo with a "Start a run" button, the Search row, the six screens, the Agents list and the Settings row. A narrow window shows the same component in a sheet | `web/src/components/shell.tsx` (`Sidebar`, `ShellBody`) |
-| The six screens are Home, Runs, Known issues, Schedule, Machine and Usage. The sidebar and the "Go to" group of the command menu read one list | `web/src/components/nav.ts` (`screens`), `web/src/components/command-menu.tsx` |
+| The six screens are Home, Runs, Known issues, Schedule, Machine and Usage. The "Go to" group of the palette reads one list | `web/src/components/nav.ts` (`screens`), `web/src/components/palette-view.ts` (`goToTable`) |
 | Home is at `/`. The other screens are at `/runs`, `/known-issues`, `/schedule`, `/machine` and `/usage`. An agent is at `/agents/$agentId`, a thread at `/threads/$threadId`, a run at `/runs/$runId`, the settings at `/settings` | `web/src/router.tsx` |
 | A thread exists in the data model: a first run and its follow-ups and retries, which share `chain`. The thread link is the id of the first run. The run page and the thread page draw the same thread view | `platform/http/api-types.ts` (`ApiThread`), `web/src/routes/run.tsx` |
 | `GET /api/threads` pages the threads, 50 for each page, in the order of the feed. It groups by status, day, agent or nothing. It has no group for a repository, and `ApiThread` names a repository only through its pull request | `web/src/api/queries.ts` (`threadFeedQuery`), `platform/db/threads.ts` |

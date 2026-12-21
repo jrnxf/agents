@@ -17,6 +17,9 @@ export function useMediaQuery(query: string): boolean {
   )
 }
 
+/** The `md` breakpoint of Tailwind: the sidebar shows, not the sheet. */
+export const WIDE_QUERY = "(min-width: 48rem)"
+
 /** True below the `md` breakpoint of Tailwind (48rem). */
 export function useIsPhone(): boolean {
   return useMediaQuery("(max-width: 47.99rem)")

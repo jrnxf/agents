@@ -34,6 +34,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Toaster } from "@/components/ui/toast"
+import { WIDE_QUERY } from "@/hooks/use-media-query"
 import { keyRow, matchesChord } from "@/lib/keys"
 import { shell } from "@/lib/shell"
 import { shortcutKey } from "@/lib/shortcut"
@@ -124,6 +125,14 @@ function useMarkSeen(thread: string | undefined) {
   }, [list, local, seq, thread])
 }
 
+/** The "Needs you" row that shows: the one of the sidebar or of the sheet. */
+function visibleNeedsYouRow(): HTMLElement | null {
+  const rows = document.querySelectorAll<HTMLElement>(
+    '[data-slot="needs-you-row"]',
+  )
+  return [...rows].find((row) => row.checkVisibility()) ?? null
+}
+
 function ShellBody() {
   // This browser posts its push subscription again on each page load, so
   // the row of the service stays the one of this browser.
@@ -193,7 +202,7 @@ function ShellBody() {
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {
-    const wide = window.matchMedia("(min-width: 48rem)")
+    const wide = window.matchMedia(WIDE_QUERY)
     const onChange = () => {
       if (wide.matches) setSheetOpen(false)
     }
@@ -208,9 +217,12 @@ function ShellBody() {
       "needs-you": () => {
         setNeedsOnly(true)
         // The filter shows in the sidebar, or in the sheet on a narrow window.
-        if (window.matchMedia("(min-width: 48rem)").matches) {
+        if (window.matchMedia(WIDE_QUERY).matches) {
           setSidebarHidden(false)
         } else setSheetOpen(true)
+        // The row of the filter takes the focus, so it does not stay behind
+        // the sheet.
+        return () => visibleNeedsYouRow()
       },
     }),
     [setSidebarHidden],

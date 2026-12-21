@@ -5,13 +5,14 @@
 import { Autocomplete as AutocompletePrimitive } from "@base-ui/react/autocomplete"
 import { Dialog } from "@base-ui/react/dialog"
 import { useQuery } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
+import { useNavigate, useRouter } from "@tanstack/react-router"
 import { BotIcon } from "lucide-react"
 import * as React from "react"
 
 import { agentsQuery } from "@/api/queries"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
 import {
+  moreLabel,
   paletteGroups,
   type PaletteAction,
   type PaletteAgent,
@@ -22,39 +23,40 @@ import { RepoMark } from "@/components/repo-mark"
 import { Command, CommandDialog } from "@/components/ui/command"
 import { keyLabel, keyRow } from "@/lib/keys"
 
-/** The handlers of the "Go to" items that are not a route. */
-export type PaletteActions = Partial<Record<PaletteAction, () => void>>
+/**
+ * The handlers of the "Go to" items that are not a route. A handler that
+ * opens a layer or shows a row returns the element that takes the focus
+ * when the palette closes. With none, the focus goes back where it was.
+ */
+export type PaletteActions = Partial<
+  Record<PaletteAction, () => (() => HTMLElement | null) | void>
+>
 
 const NO_AGENTS: readonly PaletteAgent[] = []
 
 function ItemBody({ item }: { item: PaletteItem }) {
   let lead: React.ReactNode
-  let label: string
   let hint = item.hint
   if (item.kind === "go") {
     lead = <item.goTo.icon aria-hidden />
-    label = item.goTo.label
     if (hint === null && item.goTo.key !== undefined) {
       hint = keyLabel(keyRow(item.goTo.key).chord)
     }
   } else if (item.kind === "thread") {
-    const place = item.hint ?? "No folder"
     lead = (
       <RepoMark
-        label={place}
+        label={item.place ?? "No folder"}
         repository={item.thread.summary.place.repository}
       />
     )
-    label = item.title
   } else {
     lead = <BotIcon aria-hidden />
-    label = item.agentId
   }
   return (
     <>
       {lead}
       <span data-slot="palette-label" className="min-w-0 truncate">
-        {label}
+        {item.label}
       </span>
       {hint !== null && (
         <span className="ml-auto max-w-60 shrink-0 truncate text-xs text-muted-foreground">
@@ -78,6 +80,8 @@ function PaletteBody({
   // Only a hub has agents. With no hub, no request.
   const agents = useQuery({ ...agentsQuery, enabled: hub }).data
   const [query, setQuery] = React.useState("")
+  // The palette mounts on each open, so the ages count from then.
+  const [now] = React.useState(() => Date.now())
   const handled = React.useMemo(
     () =>
       new Set(
@@ -91,18 +95,21 @@ function PaletteBody({
     () =>
       paletteGroups({
         query,
-        threads: snapshot.threads,
+        threads: snapshot.all,
         agents: hub ? (agents ?? NO_AGENTS) : NO_AGENTS,
         needsCount: snapshot.needsYou.size,
         actions: handled,
+        now,
       }),
-    [query, snapshot.threads, snapshot.needsYou, agents, hub, handled],
+    [query, snapshot.all, snapshot.needsYou, agents, hub, handled, now],
   )
   return (
     <Command
       items={groups}
       mode="none"
-      itemToStringValue={(item) => (item as PaletteItem).value}
+      // A pick fills the field with the label while the palette fades out,
+      // so the list keeps the picked row (the value stays the React key).
+      itemToStringValue={(item) => (item as PaletteItem).label}
       value={query}
       onValueChange={(value) => setQuery(value)}
     >
@@ -142,6 +149,14 @@ function PaletteBody({
                 </AutocompletePrimitive.Item>
               )}
             </AutocompletePrimitive.Collection>
+            {group.more > 0 && (
+              <div
+                data-slot="palette-more"
+                className="flex h-8.5 items-center px-2.5 text-xs text-muted-foreground"
+              >
+                {moreLabel(group.more)}
+              </div>
+            )}
           </AutocompletePrimitive.Group>
         )}
       </AutocompletePrimitive.List>
@@ -160,39 +175,60 @@ export function Palette({
   actions: PaletteActions
 }) {
   const navigate = useNavigate()
+  const router = useRouter()
   // Nothing in the page is the trigger of the palette, so it keeps the
   // element that had the focus, and gives the focus back when it closes. An
-  // item that moves the page gives nothing back: the new page takes it.
+  // item that moves the page gives nothing back: the new page takes it. An
+  // action that opens a layer or shows a row names the element instead.
   const from = React.useRef<HTMLElement | null>(null)
   const picked = React.useRef(false)
+  const focusTo = React.useRef<(() => HTMLElement | null) | null>(null)
   React.useLayoutEffect(() => {
     if (open && document.activeElement instanceof HTMLElement) {
       from.current = document.activeElement
       picked.current = false
+      focusTo.current = null
     }
   }, [open])
 
+  // A pick of the screen already open moves nothing, so the focus goes back
+  // where it was.
+  const moves = (pathname: string) =>
+    pathname !== router.state.location.pathname
+
   const pick = (item: PaletteItem) => {
-    picked.current = true
     onOpenChange(false)
     if (item.kind === "thread") {
-      void navigate({
+      const to = {
         to: "/threads/$threadId",
         params: { threadId: item.thread.summary.id },
-      })
+      } as const
+      picked.current = moves(router.buildLocation(to).pathname)
+      void navigate(to)
     } else if (item.kind === "agent") {
-      void navigate({
+      const to = {
         to: "/agents/$agentId",
         params: { agentId: item.agentId },
-      })
+      } as const
+      picked.current = moves(router.buildLocation(to).pathname)
+      void navigate(to)
     } else if ("action" in item.goTo) {
-      picked.current = false
-      actions[item.goTo.action]?.()
-    } else if (item.goTo.to === "/") {
-      void navigate({ to: "/", state: { startFocus: true } })
+      focusTo.current = actions[item.goTo.action]?.() ?? null
     } else {
-      void navigate({ to: item.goTo.to })
+      picked.current = moves(item.goTo.to)
+      if (item.goTo.to === "/") {
+        void navigate({ to: "/", state: { startFocus: true } })
+      } else void navigate({ to: item.goTo.to })
     }
+  }
+
+  const finalFocus = () => {
+    const named = focusTo.current?.()
+    if (named) return named
+    if (picked.current) return false
+    return from.current?.isConnected && from.current !== document.body
+      ? from.current
+      : true
   }
 
   return (
@@ -206,13 +242,7 @@ export function Palette({
           <Dialog.Popup
             aria-label="Palette"
             data-slot="palette"
-            finalFocus={() =>
-              picked.current
-                ? false
-                : from.current?.isConnected && from.current !== document.body
-                  ? from.current
-                  : true
-            }
+            finalFocus={finalFocus}
             className="flex max-h-full w-full max-w-140 min-w-0 flex-col overflow-hidden rounded-(--r-lg) border bg-card text-card-foreground shadow-(--float-shadow) transition duration-150 ease-out outline-none data-ending-style:scale-98 data-ending-style:opacity-0 data-starting-style:scale-98 data-starting-style:opacity-0 motion-reduce:transition-none"
           >
             <PaletteBody actions={actions} onPick={pick} />

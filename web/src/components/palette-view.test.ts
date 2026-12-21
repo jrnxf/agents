@@ -4,7 +4,14 @@ import { paletteGroups, type PaletteAction } from "./palette-view"
 
 import type { ListThread } from "@jrnxf/agents/chat/client"
 
-function thread(id: string, title: string, branch: string): ListThread {
+const DAY = 86_400_000
+
+function thread(
+  id: string,
+  title: string,
+  branch: string,
+  more: Partial<ListThread["summary"]> = {},
+): ListThread {
   return {
     source: "runner",
     sourceKind: "runner",
@@ -22,6 +29,7 @@ function thread(id: string, title: string, branch: string): ListThread {
       lastAt: 0,
       seq: 1,
       archived: false,
+      ...more,
     },
   }
 }
@@ -37,6 +45,7 @@ function groups(
     agents: [{ id: "pr-agent", description: "Opens a pull request" }],
     needsCount: 0,
     actions: new Set(actions),
+    now: 2 * DAY,
   })
 }
 
@@ -82,5 +91,22 @@ describe("palette", () => {
         item.kind === "thread" ? item.thread.summary.id : item.kind,
       ),
     ).toEqual(["b", "a"])
+  })
+
+  // The bug: the palette read the list, which drops ended threads, so an
+  // ended thread had no way in (spec 5.9 state table). Archived ones stay
+  // out: the Archived view lists them.
+  test("an ended thread shows with its age, an archived one does not", () => {
+    const ended = thread("e", "Old fix", "main", {
+      state: "ended",
+      stateSince: 0,
+    })
+    const archived = thread("a", "Gone fix", "main", { archived: true })
+    const found = groups("fix", [ended, archived]).find(
+      (group) => group.value === "Threads",
+    )
+    expect(found?.items.map((item) => [item.label, item.hint])).toEqual([
+      ["Old fix", "Ended 2d"],
+    ])
   })
 })
