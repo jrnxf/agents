@@ -24,7 +24,9 @@ function haystackOf(summary: ThreadRow): string {
 }
 
 /**
- * The threads whose fields hold each word of the query, in their order. An
+ * The threads whose fields hold each word of the query. The threads whose
+ * title holds each word come first, so a word of a title finds its thread
+ * at the top (desktop shell issue 08). Each part keeps the list order. An
  * empty query keeps each thread.
  */
 export function searchThreads(
@@ -33,8 +35,14 @@ export function searchThreads(
 ): ListThread[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   if (words.length === 0) return [...threads]
-  return threads.filter((thread) => {
+  const byTitle: ListThread[] = []
+  const byOther: ListThread[] = []
+  for (const thread of threads) {
     const haystack = haystackOf(thread.summary)
-    return words.every((word) => haystack.includes(word))
-  })
+    if (!words.every((word) => haystack.includes(word))) continue
+    const title = titleOf(thread.summary).toLowerCase()
+    if (words.every((word) => title.includes(word))) byTitle.push(thread)
+    else byOther.push(thread)
+  }
+  return [...byTitle, ...byOther]
 }
