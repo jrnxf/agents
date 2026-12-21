@@ -17,7 +17,11 @@ export function revealAt(call: OutlineCall): number {
   // place of the card in the frame of the answer, with the header and the
   // composer. A wait for its reveal left a gap for the frames up to the
   // result, when the owner answered soon after the call opened.
-  if (step.approval !== null) return -Infinity
+  // A pending one still shows as its card, so it keeps the wait: the caller
+  // need not filter it out.
+  if (step.approval !== null && step.approval.state !== "pending") {
+    return -Infinity
+  }
   const opened = step.openedAt ?? step.startedAt
   // A Bash call shows once its command has text (`writesUnseen`): from the
   // first text of the command, or from its whole input. The first is the
@@ -109,7 +113,8 @@ function sameTimes(
  * `MIN_DISPLAY_MS`:
  *
  * - A row shows `REVEAL_MS` after its call starts. A call that ends sooner
- *   never draws: its count goes into the fold line at once.
+ *   never draws: its count goes into the fold line at once. A call that
+ *   waited for the owner can show at once (`revealAt`).
  * - What took the slot, a call or thinking, keeps it for `MIN_DISPLAY_MS`. A
  *   call that is ready in that time waits, hidden, and never draws if it ends
  *   first.
