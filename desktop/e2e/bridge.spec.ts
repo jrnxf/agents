@@ -45,6 +45,16 @@ test.afterAll(async () => {
 test.beforeEach(async () => {
   await page.goto("app://app/settings")
   await page.waitForLoadState("load")
+  // The thread list of the sidebar reads the runner too: the info, the
+  // list, then the event stream, which stays open. Each check counts only
+  // its own requests, so it starts once the stream of the app is open.
+  await expect
+    .poll(() =>
+      runner.requests.some(
+        ({ method, path }) => method === "GET" && path === "/v1/threads/events",
+      ),
+    )
+    .toBe(true)
   runner.requests.length = 0
   runner.closed.length = 0
   consoleLines.length = 0
