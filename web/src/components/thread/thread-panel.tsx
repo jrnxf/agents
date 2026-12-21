@@ -570,7 +570,7 @@ function Changes({
         Changes
       </SectionLabel>
       {changes.files.length === 0 ? (
-        <p className="p-0.5 text-muted-foreground">No changes yet.</p>
+        <p className="py-0.5 text-muted-foreground">No changes yet.</p>
       ) : (
         <ul className="flex flex-col">
           {changes.files.map((file) => (

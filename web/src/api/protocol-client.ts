@@ -189,8 +189,9 @@ export function makeProtocolClient(
           )
           if (!response.ok) {
             const error = await failure(response)
-            // The thread is gone, so a new try will not change that.
-            if (response.status === 404)
+            // The thread is gone, so a new try will not change that. Any
+            // other 404 (a wrong path, a proxy) may pass, so read `code` first.
+            if (error.code === "thread_unknown")
               throw new SessionGoneError(error.message)
             throw error
           }

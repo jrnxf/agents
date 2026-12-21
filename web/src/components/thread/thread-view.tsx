@@ -230,7 +230,8 @@ function PlaceMark({
             role="img"
             aria-label={label}
             data-slot="thread-place-mark"
-            className="inline-flex shrink-0"
+            tabIndex={0}
+            className="inline-flex shrink-0 rounded-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           />
         }
       >
