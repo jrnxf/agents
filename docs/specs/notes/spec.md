@@ -1,6 +1,6 @@
 # Spec: notes on any output
 
-Status: draft. The five questions of section 7 are open: the owner picks. Section 6 holds the reversible picks of the spec. No issue files yet.
+Status: approved. The owner decided the five choices of section 7 on 2026-12-21. Section 6 holds the reversible choices of this spec. Nothing in it is built. No issue files exist yet.
 Date: 2026-12-21.
 
 This is the eighth of eight specs for threads that a person drives (decision [0014](../../decisions/0014-thread-system-plan.md), decision 1). It builds on [the thread protocol](../thread-protocol/spec.md), [the runner](../runner/spec.md), [the desktop shell](../desktop-shell/spec.md) and [the screens of a thread](../thread-screens/spec.md). Each of those specs names this spec as the owner of the shape of a note. The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -186,9 +186,11 @@ type DiffAnchor = {
   kind: "diff"
   /** The path of the file, from the root of the place of the thread. */
   file: string
-  /** The old or the new file. */
+  /** The side of the end line: the old or the new file. */
   side: "old" | "new"
-  /** Line numbers in that file. `end` is at least `start`. */
+  /** The side of the start line. Set only when it differs from `side`. */
+  startSide?: "old" | "new"
+  /** `start` is a line of the `startSide` file (or of `side` when unset). `end` is a line of the `side` file. */
   start: number
   end: number
   /** Where the diff came from. */
@@ -198,11 +200,15 @@ type DiffAnchor = {
 }
 ```
 
-A note names lines in a file, with a side, as GitHub does (question 7.5). `source` names the tool entry of the diff, or the commit of a branch diff for the review screen. Line numbers let the agent open the file. They also stay true when the view changes from unified to split.
+A note names lines in a file, with a side for each end of the range, as GitHub and GitLab do (question 7.5). `source` names the tool entry of the diff, or the commit of a branch diff for the review screen. Line numbers let the agent open the file. They also stay true when the view changes from unified to split.
 
-A range that holds both removed and added lines takes the side of its last line, and the copy shows both. GitHub does the same with `start_side` and `side`. This spec keeps one side for the whole range, since the copy holds the rest.
+A range can start on a removed line and end on an added line. Then `startSide` is `"old"` and `side` is `"new"`, so each number is a true line of its file. GitHub stores `start_side` and `side`, and GitLab stores a `type` for the start and for the end. The log keeps the numbers for good, so the anchor never stores a number that is not a line of its file. When both ends are on one side, `startSide` is left out.
 
-`DiffLine` needs the old line number. The diff issue adds `oldLine` to each `same` and `removed` line in `chat/client/steps.ts`. A line after a cut keeps `null`. A selection that holds a line with no number takes the nearest known number, and the copy shows the lines.
+`file` is the path on the side of the end line. A renamed file keeps its new path when the range ends on an added line, and its old path when the range ends on a removed line. GitLab keeps both paths. The copy shows both when they differ.
+
+A note on a whole file needs no field today. GitHub has `subject_type: file`, and Gerrit makes a file comment when no line is set. The shape can grow to take it later (rule 3).
+
+`DiffLine` needs the old line number. The diff issue adds `oldLine` to each `same` and `removed` line in `chat/client/steps.ts`. A line after a cut keeps `null`. A selection whose end has no number on its side takes the nearest known number of that side, and the copy shows the lines.
 
 ### 5.5 A part of a page or a diagram
 
@@ -228,12 +234,18 @@ type PageAnchor = {
 }
 ```
 
-- `page.attachment` names the attachment id of an agent page.
+- `page.attachment` names the attachment id of an agent page. An attachment id never names new bytes: a changed page is a new attachment with a new id. So the id pins the version of the page that the note saw, as a W3C "State" does.
 - `page.seq` and `page.block` name a diagram: the fenced block number `block` (from 0) in the text of entry `seq`. The diagram renderer is out of scope (section 10). This anchor lets a note name a diagram once one renders.
-- A text pick keeps a quote of at most 500 characters, with 30 characters of context, as the page layer does (section 2.2).
+- A text pick keeps a quote of at most 500 characters, as the page layer does (section 2.2), with 32 characters of context before and after. The page layer keeps 30. The app asks it for 32, so one matcher serves the text anchor (section 5.3) and the page anchor, as T3 Code and Hypothesis use 32.
 - An element pick keeps the label. A diagram node is an element of its SVG, so a pick of a node works the same way.
 
 The selector comes from the page layer: an `id` or a stable `data-*` attribute first, then a path. The selector may break when the agent changes the page. The quote and the label still name the part (rule 1).
+
+**The page frame boundary.** These three notes come from the review of question 7.4. The page issue builds each one and tests it.
+
+1. **The opaque origin is the boundary, not the inherited `'self'`.** A `srcdoc` frame inherits `script-src 'self'`, and `'self'` passes any script file that the app origin serves. An agent attachment may later be one of those files. So the app puts a CSP `meta` element with a fresh nonce at the top of each `srcdoc`, and gives that nonce only to the `<script>` tag of the page layer. A script must then pass two policies: the inherited one and the nonce one.
+2. **The scripts of the page do not run.** The nonce blocks them. A chart or a diagram that draws with a script shows nothing. T3 Code and MCP Apps run the scripts of a page. Whether this app runs them is a product choice of its own, and this spec does not make it.
+3. **A message from the frame may add a note to the tray. It never sends one.** Only the owner's own action in the app sends a message. The app checks each message from the frame (rule 4).
 
 ### 5.6 The selection and the popover
 
@@ -251,13 +263,13 @@ On the phone, a long press selects text, and the menu gains "Add note". A diff l
 
 ### 5.7 The tray and the bubble
 
-**Before the send.** The tray is a row of chips above the field. A chip shows an icon of its kind, the place (`main.ts:12-18`, "Answer, turn 3", `#pricing h2`), and the first words of the comment, or of the copy when the comment is empty. A click on the chip opens its popover to edit. An × removes it. The tray wraps to a second row, then scrolls. Notes do not go in the text (question 7.3).
+**Before the send.** The tray is a row of chips above the field. A chip shows its note number, an icon of its kind, the place (`main.ts:12-18`, "Answer, turn 3", `#pricing h2`), and the first words of the comment, or of the copy when the comment is empty. A click on the chip opens its popover to edit. An × removes it. The tray wraps to a second row, then scrolls. Notes do not go in the text (question 7.3).
 
 The notes stay with the draft. The drafts store moves to `agents.thread.drafts.v2`, with `{ text, notes }` for each thread, and reads a v1 entry as text with no notes. A draft with notes and no text can send.
 
 **In the queue.** A queued draft carries its notes. The queue row shows "+ 2 notes" after its text.
 
-**After the send.** The bubble shows the text, then the attachments, then a list of the notes. Each note shows the place, the copy in two lines at most, and the comment. A click on a note scrolls to the target and marks it for 2s. When the target is gone (an entry outside the loaded range, a page that was not served), the note shows its full copy in place.
+**After the send.** The bubble shows the text, then the attachments, then a list of the notes. Each note shows its number, the place, the copy in two lines at most, and the comment. The number is the `n` of the prompt text (section 5.8), so the owner can write "do note 2 first" in plain text, as Cursor shows numbered pins. A click on a note scrolls to the target and marks it for 2s. When the target is gone (an entry outside the loaded range, a page that was not served), the note shows its full copy in place.
 
 ### 5.8 What the agent gets
 
@@ -281,7 +293,7 @@ The runner makes the prompt text at the hand-off to the driver, in the same plac
 </notes>
 ```
 
-- A `diff` note gives the file, the side and the lines. The agent can open the file.
+- A `diff` note gives the file, the side and the lines. When the two ends differ, it also gives `start-side`. The agent can open the file.
 - A `text` note gives the turn and the kind of entry (`answer`, `thinking` or `tool output`, with the tool name).
 - A `page` note gives the page name, the selector, and the quote or the label. A group pick lists its other selectors.
 - A note with no comment gives `<comment/>`. The selected part is then the message.
@@ -318,53 +330,68 @@ These do not change a wire, a stored format or a security boundary. Each one can
 11. **Old line numbers join `DiffLine`.** A note on a removed line needs one. The other screens can ignore the field.
 12. **A marked target flashes for 2s after a click on its note.** T3 Code scrolls to a cited source. The time can change with no other effect.
 
-## 7. Open questions
+## 7. Decided by the owner
 
-Open: the owner picks. Each question changes what gets built. The review page of this round holds the same five questions with a visual for each. "Who does this" names the products that do each option, from the sources of section 2.
+The owner decided these five choices on 2026-12-21, after a review that opened each source again. Each one changes a wire, a stored format or a security boundary. "Who does this" names the products that do each option.
 
 ### 7.1 Where notes live on the wire
 
+Decided: a `notes` list on the draft and on `user.message`.
+
 | | Option | The data | Who does this |
 |---|---|---|---|
-| **Pick** | **A `notes` list on the draft and on `user.message`** | Typed fields, checked by the schema. Attachments already have their own field (thread protocol 5.9). The protocol spec names a `notes` field (5.2). An unknown anchor kind is kept (rule 3) | The owner's page layer (a notes list, text made at read time). GitHub reviews (each comment a record) |
-| Lost | The notes as tags inside the text of the message | No schema change. But the text is the log for good. T3 Code moved off this form and keeps a 439-line parser to read old logs | T3 Code, before its context records |
-| Lost | One general `context` list for notes, files and thread links | One list for all kinds. But attachments have a field and thread links stay in the text (thread tools 7.5, owner picked). A second path for each would follow | T3 Code now (11 kinds) |
+| **Decided** | **A `notes` list on the draft and on `user.message`** | Typed fields, checked by the schema. Attachments already have their own field (thread protocol 5.9). The protocol spec names a `notes` field (5.2). A new kind of target fits as a new `on.kind`. An unknown anchor kind is kept (rule 3) | The owner's page layer (a notes list, text made at read time). [GitHub reviews](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) (one `body` plus a `comments` list). [W3C Web Annotation](https://www.w3.org/TR/annotation-model/) and Hypothesis (each note a record with a body and a target) |
+| Not taken | The notes as tags inside the text of the message | No schema change. But the text is the log for good, and an app cannot read the notes back to show them | T3 Code before its context records: it keeps a 439-line parser to read old logs. [Vibe Kanban](https://github.com/BloopAI/vibe-kanban/blob/main/packages/web-core/src/shared/hooks/ReviewProvider.tsx) (a "Review Comments" Markdown block in the message) |
+| Not taken | One general `context` list for notes, files and thread links | One list for all kinds. But attachments have a field and thread links stay in the text (thread tools 7.5). A second path for each would follow | [T3 Code now](https://github.com/pingdotgg/t3code/blob/main/packages/contracts/src/composerContext.ts) (11 kinds) |
 
 ### 7.2 What a note keeps of its target
 
+Decided: the anchor, plus a capped copy of the selected part.
+
 | | Option | The data | Who does this |
 |---|---|---|---|
-| **Pick** | **The anchor, plus a capped copy of the selected part** | A diff and a page change after the note. The log never changes. A hub copy may lack the target. The copy keeps the note readable in each case (rule 1) | T3 Code (diff copy up to 32,000, quote up to 8,000). The owner's page layer (quote up to 500, element text up to 120). GitHub (`commit_id` pins the lines) |
-| Lost | The anchor only | Smaller entries. A note on a changed page or a later diff then points at the wrong part, and the agent gets no selected text | T3 Code for a whole answer (the response record keeps its id and opening only) |
-| Lost | The copy only | The agent gets the text, but the bubble cannot scroll to the target, and the agent gets no file or line | Zed "add selection to thread" (not opened again) |
+| **Decided** | **The anchor, plus a capped copy of the selected part** | A diff and a page change after the note. The log never changes. A hub copy may lack the target. The copy keeps the note readable in each case (rule 1) | [T3 Code](https://github.com/pingdotgg/t3code/blob/main/packages/contracts/src/assistantCitations.ts) (offsets plus a quote up to 8,000, 32 characters each side, diff copy up to 32,000). The owner's page layer (quote up to 500, element text up to 120). [Hypothesis](https://web.hypothes.is/blog/fuzzy-anchoring/) (a range, a position and a quote with 32 characters each side). [GitHub](https://docs.github.com/en/rest/pulls/comments) (`commit_id` plus `diff_hunk`). [Vibe Kanban](https://github.com/BloopAI/vibe-kanban/blob/main/packages/web-core/src/shared/hooks/useReview.ts) (line plus `codeLine`). [Cursor Design Mode](https://cursor.com/docs/agent/design-mode) (selector plus the first 200 characters) |
+| Not taken | The anchor only | Smaller entries. A note on a changed page or a later diff then points at the wrong part, and the agent gets no selected text. The W3C standard calls a text position alone "very brittle" | T3 Code for a whole answer (id and opening only) |
+| Not taken | The copy only | The agent gets the text, but the bubble cannot scroll to the target, and the agent gets no file or line | [Zed](https://zed.dev/docs/ai/agent-panel) "add selection to thread" (its docs do not say what the thread stores) |
 
 ### 7.3 Does the text mark where each note goes
 
+Decided: no marker. The notes are a list after the text. Each chip and each note in the bubble shows its number (section 5.7).
+
 | | Option | The data | Who does this |
 |---|---|---|---|
-| **Pick** | **No. The notes are a list after the text** | Each note holds its own comment. A marker would be a text format in the log for good. The phone composer is a plain text field (decision 0013, item 5) | Claude Code desktop (all comments at once). The owner's page layer (notes plus one message). GitHub (comments plus a summary body) |
-| Lost | A token at the cursor in the text, shown as a chip | The owner can write "fix [note 1] like [note 2]". The token form stays in each log, and each reader must parse it | T3 Code (chips in the text). Thread references here (thread tools 7.5) |
+| **Decided** | **No. The notes are a list after the text** | Each note holds its own comment. A marker would be a text format in the log for good. The phone composer is a plain text field (decision 0013, item 5) | [Claude Code desktop](https://code.claude.com/docs/en/desktop) (all comments at once). The owner's page layer. GitHub (comments plus a summary body). [Codex app](https://learn.chatgpt.com/docs/code-review?surface=app). [Cursor Design Mode](https://cursor.com/docs/agent/design-mode) (numbered pins, one send). [Warp](https://docs.warp.dev/code/code-review/). [Vibe Kanban](https://vibekanban.com/docs/workspaces/changes) |
+| Not taken | A token at the cursor in the text, shown as a chip | The owner can write "fix [note 1] like [note 2]". The token form stays in each log, and each reader must parse it | [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/composer.md) (context chips in the text). Thread references here (thread tools 7.5) |
+| Not taken | Ordered parts: the message is a list of text parts and note parts | A place with no token to parse. But `text` changes on every message, for a need that no review product shows | No review product checked. The form is common one layer down: Agent Client Protocol prompts and the Claude Messages API content blocks |
 
 ### 7.4 How the page layer reaches a part of a page
 
 This is a security boundary. Today an agent page renders with no scripts at all (section 2.1).
 
+Decided: the page layer runs inside the page frame, with `allow-scripts` and no `allow-same-origin`. Section 5.5 holds the three notes of the frame boundary: a nonce policy, no page scripts, and no send from the frame.
+
 | | Option | The data | Who does this |
 |---|---|---|---|
-| **Pick** | **The page layer runs inside the page frame. The frame gets `allow-scripts` and still no `allow-same-origin`. The app adds the layer as a build file (`<script src>`). It talks only by `postMessage`** | The frame keeps an opaque origin, so no script in it reads the app or its storage. The inherited `script-src 'self'` should still block the inline scripts of the page. Not checked: whether `'self'` matches the app files from an opaque-origin `srcdoc` frame. The page issue checks it with a browser test first | The owner's page layer (`allow-scripts`, layer inside, `postMessage`). T3 Code (pages run their scripts, no `allow-same-origin`) |
-| Lost | Clean the page and render it in a shadow root of the app | No frame. But the page's CSS can cover the app (a fixed element), and a cleaner is one more security part to keep | Not seen in the products checked |
-| Lost | No notes inside a page. A note takes the whole page | No new script in a frame. Decision 0013 item 4 asks for a part of a page | T3 Code for its HTML renders (no part notes) |
+| **Decided** | **The page layer runs inside the page frame. The frame gets `allow-scripts` and still no `allow-same-origin`. The app adds the layer as a build file with a nonce. It talks only by `postMessage`** | The frame keeps an opaque origin, so no script in it has storage, cookies or a path to the app. The [CSP standard](https://www.w3.org/TR/CSP3/#csp-list) says an inherited policy keeps a "self-origin" for an opaque-origin document, so the layer file should load. No browser was tested: the page issue proves it first, in Chromium and in WebKit | The owner's page layer (`allow-scripts`, layer inside, `postMessage`). T3 Code HTML renders (`allow-scripts`, no `allow-same-origin`, [its docs](https://github.com/pingdotgg/t3code/blob/main/docs/user/html-renders.md)) |
+| Not taken | Serve the page from a second origin that the host controls, with its own CSP headers | Suits pages that need storage or their own network rules. Each self-hosted install then needs a second hostname. A move to it makes sense only if this app hosts MCP Apps | The [MCP Apps standard](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/draft/apps.mdx) ("The Host and the iframe MUST have different origins"). T3 Code renders MCP Apps under it |
+| Not taken | Clean the page and render it in a shadow root of the app | No frame. But the page's CSS can cover the app (a fixed element), and a cleaner is one more security part to keep | Not seen in the products checked |
+| Not taken | No notes inside a page. A note takes the whole page | No new script in a frame. Decision 0013 item 4 asks for a part of a page | T3 Code for its HTML renders (no part notes) |
 
 ### 7.5 How a diff note names its lines
 
+Decided: the file path and a line range, with a side for each end of the range, plus the source of the diff. Section 5.4 holds the optional `startSide`, the path of a renamed file, and the note on a whole file.
+
 | | Option | The data | Who does this |
 |---|---|---|---|
-| **Pick** | **The file path, the side (old or new) and a line range in that file, plus the source of the diff** | The agent can open the file at those lines. The numbers do not change when the view goes from unified to split. It needs old line numbers in `DiffLine` (section 5.4) | GitHub (`path`, `side`, `line`, `start_line`, `commit_id`). Claude Code desktop (the + beside a line number). Codex app, Conductor and Vibe Kanban: notes on lines (not opened again) |
-| Lost | The row numbers of the diff view, with a section id | No old line numbers needed. But the rows change with the view, and the agent gets no line in the file | T3 Code (`startIndex`, `endIndex`) |
+| **Decided** | **The file path and a line range, with a side for each end, plus the source of the diff** | Each number is a true line of its file, so the agent can open it there. The numbers do not change when the view goes from unified to split. It needs old line numbers in `DiffLine` (section 5.4) | [GitHub](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) (`path`, `start_line` with `start_side`, `line` with `side`, `commit_id`). [GitLab](https://docs.gitlab.com/api/discussions/) (`line_range` with a `start` and an `end`, each with a `type` of old or new) |
+| Not taken | The file path, one side and a line range | Simpler. But a range from a removed line to an added line stores a start number that is not a line of that file, and the log keeps it for good | [Gerrit](https://gerrit-review.googlesource.com/Documentation/rest-api-changes.html#comment-input) (one `side`, a `line` or a `range`). [Vibe Kanban](https://github.com/BloopAI/vibe-kanban/blob/main/packages/web-core/src/shared/hooks/useReview.ts) (one line and one side) |
+| Not taken | The row numbers of the diff view, with a section id | No old line numbers needed. But the rows change with the view, and the agent gets no line in the file | [T3 Code](https://github.com/pingdotgg/t3code/blob/main/packages/contracts/src/composerContext.ts) (`sectionId`, `startIndex`, `endIndex`). GitHub's old `position`, now closing down |
+
+Claude Code desktop, the Codex app, Conductor and Warp take a note on a line of a diff too. They publish no record shape.
 
 ## 8. Waves
 
-The issue files come after the owner's picks. This is the order that they will follow:
+The waves below follow the decisions of section 7. The issue files come next, in this order:
 
 | Wave | Issues |
 |---|---|
@@ -379,9 +406,10 @@ Wave 3 waits for the runner to serve attachments (runner issue 08), so a page ca
 1. Each item of section 1 passes in a test against the fake driver.
 2. A test sends a message with one note of each kind, kills the runner, and reads the same notes back from the log after the restart.
 3. A test reads a log with an anchor kind of `"shape"`, and the bubble shows the note text and its copy.
-4. A browser test shows that an inline script of an agent page does not run, that the page layer does, and that the page cannot read `parent.document`.
-5. A test sends a note whose comment holds `</note>`, and the agent text holds it escaped.
-6. `bun preflight` passes.
+4. A browser test in Chromium and in WebKit shows that the page layer runs, and that an inline script of an agent page, a script file of the app origin with no nonce, and a read of `parent.document` all fail.
+5. A test posts a send request from a page frame. The note goes to the tray, and no message is sent.
+6. A test sends a note whose comment holds `</note>`, and the agent text holds it escaped.
+7. `bun preflight` passes.
 
 ## 10. Out of scope
 
