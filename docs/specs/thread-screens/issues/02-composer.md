@@ -1,5 +1,9 @@
 # The composer
 
+Status: built in PR 464.
+
+The runner still refuses attachments. The effort picker and model lists from drivers are pending.
+
 Wave 2. Spec: [the screens of a thread](../spec.md), sections 5.6 and 5.14.
 
 ## What

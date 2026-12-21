@@ -597,27 +597,30 @@ function ViewSwitch({
 }
 
 /**
- * The list before the first read of the place: the switch and three rows,
- * in their sizes, so the list that comes moves nothing above it.
+ * Reserve the switch and three rows until the first read succeeds. Only
+ * a "reading" frame starts the retry clock. The notice fits in the switch
+ * slot so the rows and the sections below stay in place.
  */
-function PendingChanges() {
-  // Allow two 2s reads and the first 10s retry wait. The runner continues
-  // to retry, so a successful read still replaces the message immediately.
+function PendingChanges({ reading }: { reading: boolean }) {
+  // Allow two 2s reads and the first 10s retry wait.
   const [delayed, setDelayed] = React.useState(false)
   React.useEffect(() => {
+    if (!reading) return
     const timer = setTimeout(() => setDelayed(true), 15_000)
     return () => clearTimeout(timer)
-  }, [])
-  if (delayed) {
-    return (
-      <p role="status" className="py-0.5 text-muted-foreground">
-        Couldn’t read changes yet. Retrying…
-      </p>
-    )
-  }
+  }, [reading])
   return (
-    <div aria-hidden data-slot="thread-panel-changes-skeleton">
-      <Skeleton className="mb-1.5 h-7 w-[172px]" />
+    <div data-slot="thread-panel-changes-skeleton">
+      {delayed ? (
+        <p
+          role="status"
+          className="mb-1.5 flex h-7 items-center text-muted-foreground"
+        >
+          Couldn’t read changes yet. Retrying…
+        </p>
+      ) : (
+        <Skeleton className="mb-1.5 h-7 w-[172px]" />
+      )}
       {[0, 1, 2].map((row) => (
         <div key={row} className="flex h-7 items-center gap-1.5">
           <Skeleton className="h-3 w-24" />
@@ -633,11 +636,11 @@ function Changes({
   changes,
   reviewUrl,
 }: {
-  changes: PlaceChanges | "reading" | undefined
+  changes: PlaceChanges | "reading" | undefined | null
   reviewUrl: string | null
 }) {
   const [picked, setPicked] = React.useState<ChangesView | null>(null)
-  const panel = changesPanel(changes, picked)
+  const panel = changesPanel(changes === null ? "reading" : changes, picked)
   const list = panel.reading ? null : panel.list
   const sum = list === null ? null : changesSum(list)
   const hasFiles = list !== null && list.files.length > 0
@@ -673,7 +676,10 @@ function Changes({
         Changes
       </SectionLabel>
       {panel.reading ? (
-        <PendingChanges />
+        <PendingChanges
+          key={changes === null ? "waiting" : "reading"}
+          reading={changes === "reading"}
+        />
       ) : (
         <>
           {panel.base !== null && (
@@ -1032,8 +1038,8 @@ export function ThreadPanel({
       )}
       <Changes
         key={threadId}
-        // No state yet: the first frame has not come, so the list is read.
-        changes={log.state === null ? "reading" : log.state.changes}
+        // null until the first session frame, undefined for a non-git folder.
+        changes={log.state === null ? null : log.state.changes}
         reviewUrl={reviewUrl}
       />
       <ChildThreads threads={children} model={model} now={now} />

@@ -1,5 +1,9 @@
 # The menu bar item
 
+Status: built in PR 493.
+
+Opening a thread from the menu bar and using ⌘C, ⌘V and ⌘Q in menu bar mode still need a check on screen.
+
 Wave 8. Spec: [the desktop shell](../spec.md), sections 5.2, 5.14 and 5.17. The owner's answer of 2026-12-20 (spec section 7).
 
 ## What

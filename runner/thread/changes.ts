@@ -9,8 +9,8 @@
 // reader has the stream open: when a reader opens it, after a tool result
 // (at most once in 500ms), at each turn end, at a change in the work tree,
 // `HEAD`, the index or a ref that matters (a file watcher, about 200ms
-// after the last change), and every 5s as a safety net. With no reader
-// open, no watcher and no timer runs, and the list is cleared.
+// after the last change), and 5s after a read ends as a safety net. With
+// no reader open, no watcher or timer runs, and the list is cleared.
 //
 // The watcher is `fs.watch` of Node, as Bun gives it, in recursive mode: on
 // macOS one FSEvents stream covers the whole tree, with no handle per
@@ -30,7 +30,7 @@ import { join, resolve } from "node:path"
 /** The time limit of one read, in ms. */
 export const CHANGES_LIMIT_MS = 2_000
 
-/** A new file larger than this gets no line counts, in bytes. */
+/** Skip line counts if the new file or its old blob exceeds this size. */
 const COUNT_LIMIT_BYTES = 8 * 1024 * 1024
 
 /**
@@ -304,6 +304,11 @@ async function countAgainstBlob(
   before: string,
   signal: AbortSignal,
 ): Promise<Count> {
+  const size = ok(
+    await git(top, ["cat-file", "-s", before], signal),
+    "cat-file",
+  )
+  if (Number(size) > COUNT_LIMIT_BYTES) return { uncounted: true }
   if (signal.aborted) throw new ChangesTimeout()
   const blob = Bun.spawn(["git", "cat-file", "blob", before], {
     cwd: top,
@@ -383,12 +388,18 @@ async function countAll(
         continue
       }
       budget -= info.size
-      const count =
-        before !== undefined
-          ? await countAgainstBlob(top, path, before, signal)
-          : await countFile(full, info.size).catch((): Count => ({
-              uncounted: true,
-            }))
+      let count: Count
+      try {
+        count =
+          before !== undefined
+            ? await countAgainstBlob(top, path, before, signal)
+            : await countFile(full, info.size)
+      } catch (error) {
+        if (error instanceof ChangesTimeout) throw error
+        // Retry transient failures on the next read, even if the file is unchanged.
+        counts.set(key, { uncounted: true })
+        continue
+      }
       counts.set(key, count)
       kept.set(key, { size: info.size, mtimeMs: info.mtimeMs, count })
     }

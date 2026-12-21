@@ -38,6 +38,7 @@ function git(cwd: string, ...args: string[]) {
   if (run.exitCode !== 0) {
     throw new Error(`git ${args.join(" ")}: ${run.stderr.toString()}`)
   }
+  return run.stdout.toString().trim()
 }
 
 /** A repository on main with one commit of `a.txt` (2 lines) and `b.txt`. */
@@ -154,6 +155,24 @@ describe("readChanges", () => {
     ])
   })
 
+  test("a file replacing a submodule with no local blob leaves other counts intact", async () => {
+    const folder = repository()
+    // A gitlink names a commit in another repository, not a local blob.
+    const missing = "1".repeat(git(folder, "rev-parse", "HEAD").length)
+    git(folder, "update-index", "--add", "--cacheinfo", `160000,${missing},lib`)
+    git(folder, "commit", "-q", "-m", "add submodule")
+    git(folder, "rm", "-q", "--cached", "lib")
+    writeFileSync(join(folder, "lib"), "replacement\n")
+    writeFileSync(join(folder, "a.txt"), "one\n")
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "a.txt", added: 0, removed: 1 },
+      { path: "lib", added: 0, removed: 0, uncounted: true },
+    ])
+  })
+
   // Review of PR 505: 20 untracked files of 8MB took 2.2s and 447MB, in a
   // loop that held the event loop, past the 2s limit.
   test("large untracked files keep the limit and the event loop free", async () => {
@@ -225,6 +244,22 @@ describe("readChanges", () => {
       ChangesTimeout,
     )
     await expect(readChanges(join(folder, "gone"))).rejects.toThrow()
+  })
+
+  test("a corrupt HEAD fails the read instead of listing every file as new", async () => {
+    const folder = repository()
+    const head = git(folder, "rev-parse", "HEAD")
+    const object = join(
+      folder,
+      ".git",
+      "objects",
+      head.slice(0, 2),
+      head.slice(2),
+    )
+    unlinkSync(object)
+    writeFileSync(object, "corrupt")
+
+    await expect(readChanges(folder)).rejects.toThrow()
   })
 
   test("a folder with no git gives no changes", async () => {

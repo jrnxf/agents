@@ -1,5 +1,9 @@
 # The schemas and the version
 
+Status: built in PR 427.
+
+The runner now serves `/v1/info`. The hub still needs sign-in and pairing.
+
 Wave 1. Spec: [thread protocol](../spec.md), sections 5.10 and 9.
 
 ## What

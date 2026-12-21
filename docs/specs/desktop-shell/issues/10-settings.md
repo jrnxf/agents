@@ -1,5 +1,9 @@
 # The settings screens
 
+Status: built in PR 490.
+
+The runner has no settings path for keeping the Mac awake or resuming a cut turn. Both use their defaults.
+
 Wave 7. Spec: [the desktop shell](../spec.md), section 5.14. The owner's answers of 2026-12-20 set the runner settings home and the global shortcut (spec section 7).
 
 ## What

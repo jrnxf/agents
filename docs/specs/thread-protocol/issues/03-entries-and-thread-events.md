@@ -1,5 +1,9 @@
 # The entry and the thread events
 
+Status: built in PR 430.
+
+The runner still has no history pages, `tail=` read or mid-step `snapshot`.
+
 Wave 2. Spec: [thread protocol](../spec.md), sections 5.1 to 5.3.
 
 ## What

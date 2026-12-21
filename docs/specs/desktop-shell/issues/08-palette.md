@@ -1,5 +1,9 @@
 # The palette and the search
 
+Status: built in PR 477.
+
+Search covers thread details. It cannot search the text of the log yet.
+
 Wave 5. Spec: [the desktop shell](../spec.md), sections 5.11 and 5.15.
 
 ## What

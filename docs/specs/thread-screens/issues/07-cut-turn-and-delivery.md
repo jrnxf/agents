@@ -1,5 +1,9 @@
 # The cut turn line and the delivery line
 
+Status: built in PR 473.
+
+Delivery through a real mailbox waits for the hub copy. The runner still has no setting for automatic resume.
+
 Wave 3. Spec: [the screens of a thread](../spec.md), sections 5.9 and 5.10. Question 7.2 is settled in the owner's answers of 2026-12-20: no button, the owner types.
 
 ## What

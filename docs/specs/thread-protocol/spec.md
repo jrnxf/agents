@@ -134,7 +134,7 @@ The `session` frame of a thread whose place has a folder has an optional `change
 | Form | Meaning | What the panel shows |
 |---|---|---|
 | Left out | No list: the place has no folder or no git, or the source does not read changes | "No changes yet." |
-| `"reading"` | No read has succeeded since the first reader opened the stream | A skeleton in the shape of the list, then a retry notice after 15s |
+| `"reading"` | No read has succeeded since the first reader opened the stream | A skeleton of the switch and three rows. After 15s in `"reading"`, a retry notice fills the switch slot and the rows stay in place. |
 | An object | The lists below, possibly empty | The list |
 
 An app tells "not read yet" (`"reading"`) from "read, and empty" (an object with empty lists) by the form. A failed first read keeps `"reading"` through retries. Only a successful read that finds no git clears the field.

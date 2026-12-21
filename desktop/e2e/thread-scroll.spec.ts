@@ -234,17 +234,16 @@ test("a thread opens at the message the owner left at the top", async () => {
   await expect.poll(topMessage).not.toBe("t0")
   await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused()
 
-  // The owner scrolls up with the wheel, to the middle of the thread. The
-  // wheel scrolls smooth, so the place counts once the scroll ends.
+  // Wait for the listener to be in place before sending the wheel. The
+  // whole scroll can finish while Playwright is still resolving the locator.
   await view.hover()
-  const ended = view.evaluate(
-    (element) =>
-      new Promise((done) =>
-        element.addEventListener("scrollend", done, { once: true }),
-      ),
-  )
+  await using scroll = await view.evaluateHandle((element) => ({
+    ended: new Promise<void>((resolve) => {
+      element.addEventListener("scrollend", () => resolve(), { once: true })
+    }),
+  }))
   await page.mouse.wheel(0, -2000)
-  await ended
+  await scroll.evaluate(({ ended }) => ended)
   const left = await topMessage()
   expect(left).not.toBeNull()
   expect(left).not.toBe("t0")

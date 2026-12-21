@@ -1,5 +1,9 @@
 # The Electron shell
 
+Status: built in PR 458.
+
+The app name and bundle ID are temporary. The first launch through Gatekeeper still needs a check.
+
 Wave 1. Spec: [the desktop shell](../spec.md), sections 5.1, 5.2, 5.3 and 5.20. Decision: [0010](../../../decisions/0010-a-thin-electron-shell.md).
 
 ## What

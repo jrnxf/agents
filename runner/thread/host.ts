@@ -38,6 +38,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 
 import { makeQueue } from "../queue/queue"
+import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
@@ -404,22 +405,6 @@ function hasAttachments(draft: Draft): boolean {
   return (draft.attachments?.length ?? 0) > 0
 }
 
-/**
- * The result of a turn that the owner cancelled. A success result came after
- * the cancel, and ends the turn as an interrupt would, as the Claude driver
- * does for a stop before its result.
- */
-function cancelledResult(result: ResultEvent): ResultEvent {
-  if (result.status !== "success") return result
-  return {
-    ...result,
-    status: "error",
-    subtype: "error_during_execution",
-    stopReason: null,
-    terminalReason: "aborted_tools",
-  }
-}
-
 function refused(command: Command, reason: Refusal): Receipt {
   return { command: command.id, state: "refused", reason }
 }
@@ -519,7 +504,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       void serial(() => keepProcess(pid, turn)).catch(() => undefined)
     },
     exited(_turn, pid, end) {
-      if (closed) return
+      // The stop of halt() waits for this exit. The host writes nothing
+      // after it closed, but the exit still bounds the end of the group.
+      if (closed) return exitedWhileHalting(pid, end)
       void serial(async () => processExited(pid, end)).catch(() => undefined)
     },
   }
@@ -692,6 +679,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * runs, then the kept process group when `group` is true or when no turn
    * runs. The turn comes
    * from the queue, which knows a turn that a failed commit did not write.
+   * The sink takes no call from here on, except the exit of the agent
+   * (`exitedWhileHalting`), which the end of its group reads.
    */
   function halt({ group }: { group: boolean }): Promise<void> {
     closed = true
@@ -839,7 +828,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // log says that the owner stopped the turn, so the result says it too,
     // with the spend that it shows (runner spec 5.3).
     const result = facts.cancelled.has(turn)
-      ? cancelledResult(outcome.result)
+      ? stoppedResult(outcome.result)
       : outcome.result
     staged.push(append(turn, result))
     // The agent process stays kept after its turn: a shell that it started
@@ -934,6 +923,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       own.process,
       own.exitedAt === null ? {} : { until: own.exitedAt },
     )
+  }
+
+  /**
+   * The exit of the agent process while the host halts. The host writes
+   * nothing now, so the row of the driver table stays for the restart
+   * check. halt() ends what the group left, bounded by the exit, and a group
+   * that is gone needs no end.
+   */
+  function exitedWhileHalting(pid: number, end: { at: number; gone: boolean }) {
+    if (agent === null || agent.process.group !== pid) return
+    agent = end.gone ? null : { ...agent, exitedAt: end.at }
   }
 
   /**

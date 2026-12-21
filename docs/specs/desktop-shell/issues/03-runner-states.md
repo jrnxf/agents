@@ -1,5 +1,9 @@
 # The runner states
 
+Status: built in PR 478.
+
+PR 497 fixed the states during a stop, removal or update. A reader that reconnects mid-step still gets no snapshot.
+
 Wave 5. Spec: [the desktop shell](../spec.md), section 5.5.
 
 ## What
