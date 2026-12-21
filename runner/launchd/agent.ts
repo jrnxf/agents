@@ -159,6 +159,18 @@ export class LaunchError extends Error {
   }
 }
 
+/**
+ * A remove that took the runner down but could not delete all its files.
+ * The runner is down: only files are left.
+ */
+export class FilesLeftError extends LaunchError {
+  constructor(cause: unknown) {
+    super("The runner is down, but its files could not all be removed.")
+    this.name = "FilesLeftError"
+    this.cause = cause
+  }
+}
+
 export const systemLaunchctl: Launchctl = (args) =>
   new Promise((resolve) => {
     execFile("/bin/launchctl", [...args], (error) => {
@@ -442,9 +454,14 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     await claim("stopping")
     try {
       await takeDown()
-      await rm(plistPath, { force: true })
-      await rm(binPath, { force: true })
-      await rm(markerPath, { force: true })
+      try {
+        await rm(plistPath, { force: true })
+        await rm(binPath, { force: true })
+        await rm(markerPath, { force: true })
+      } catch (error) {
+        report("down")
+        throw new FilesLeftError(error)
+      }
       report("down")
     } finally {
       release()

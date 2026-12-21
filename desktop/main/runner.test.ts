@@ -5,6 +5,7 @@
 // fake `launchctl`. The fake runner of issue 02 plays the socket.
 
 import {
+  FilesLeftError,
   makeLaunchAgent,
   type LaunchAgent,
   type RemovedFlag,
@@ -414,7 +415,7 @@ test("a remove that fails after the runner went down shows it running", async ()
   fake.agent.uninstall = async () => {
     removed.set(true)
     await runner.down()
-    throw new Error("EACCES: the plist could not be removed.")
+    throw new FilesLeftError(new Error("EACCES: the plist is locked."))
   }
   const { watch } = recordingWatch()
   const shell = runnerControl({
@@ -426,4 +427,27 @@ test("a remove that fails after the runner went down shows it running", async ()
   await shell.boot()
   await shell.remove()
   expect(watch.reason()).toBe("removed")
+})
+
+// The re-check of PR 497: a remove that fails before the runner goes down
+// (a failed `disable`) set the flag first, and showed "removed" while the
+// runner still served.
+test("a remove that fails before the runner goes down shows it running", async () => {
+  const removed = removedFlag(await folder())
+  const fake = fakeAgent(removed)
+  fake.agent.uninstall = async () => {
+    removed.set(true)
+    throw new Error("launchctl disable failed with status 5.")
+  }
+  const { watch, set } = recordingWatch()
+  const shell = runnerControl({
+    agent: fake.agent,
+    removed,
+    watch,
+    onUpdate: () => undefined,
+  })
+  await shell.boot()
+  await shell.remove()
+  // Null: the agent last said that the runner is up, so the socket decides.
+  expect(set.at(-1)).toBeNull()
 })

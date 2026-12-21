@@ -12,6 +12,7 @@
 
 import {
   defaultLogFolder,
+  FilesLeftError,
   LOG_FILE,
   makeLaunchAgent,
   type AgentStatus,
@@ -103,11 +104,11 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
       last = "down"
     } catch (error) {
       console.error(`[runner] could not ${what} the runner.`, error)
-      // A failed stop: the runner can still run, so the last status of the
-      // agent stands. A remove sets the flag and ends the watch first, so
-      // the watch never corrects a status that it left behind: with the
-      // flag set, the remove shows "removed".
-      if (what === "remove" && removed.get()) last = "down"
+      // A failed stop or remove: the runner can still run, so the last
+      // status of the agent stands. A remove that took the runner down and
+      // left only files behind shows it down: its watch has ended, so
+      // nothing else corrects the status.
+      if (error instanceof FilesLeftError) last = "down"
     } finally {
       stops -= 1
       if (stops === 0) show(last ?? "down")

@@ -6,6 +6,7 @@
 // `@jrnxf/agents/chat/protocol`, so it runs in that process with no other
 // part of the runner.
 export {
+  FilesLeftError,
   makeLaunchAgent,
   type AgentStatus,
   type LaunchAgent,
