@@ -6,8 +6,8 @@
 // can send the `Protocol-Version` header and read the status of a refusal.
 import {
   PROTOCOL_VERSION,
+  commandAnswerSchema,
   PROTOCOL_VERSION_HEADER,
-  receiptSchema,
   runnerReasonOf,
   sourceInfoSchema,
   threadSummarySchema,
@@ -250,7 +250,9 @@ export type RowCommand =
 
 /**
  * Sends one command to a thread: `POST /v1/threads/:thread/commands`, with a
- * new command id. A refused receipt throws, with the words of the runner.
+ * new command id. A hub answers `waiting` for a Mac that sleeps: it holds the
+ * command and sends it on later, so the app counts it as accepted and never
+ * sends it again. A refused receipt throws, with the words of the runner.
  */
 export async function sendRowCommand(
   fetch: Fetch,
@@ -267,15 +269,15 @@ export async function sendRowCommand(
     },
   )
   if (!response.ok) throw await refusal(response)
-  const receipt = receiptSchema.safeParse(await response.json())
-  if (!receipt.success) {
+  const answer = commandAnswerSchema.safeParse(await response.json())
+  if (!answer.success) {
     throw new SourceError(200, "receipt_invalid", "The source gave no receipt.")
   }
-  if (receipt.data.state === "refused") {
+  if (answer.data.state === "refused") {
     throw new SourceError(
       200,
-      receipt.data.reason.code,
-      receipt.data.reason.message,
+      answer.data.reason.code,
+      answer.data.reason.message,
     )
   }
 }

@@ -107,6 +107,15 @@ function fakeRunner(threads: readonly ThreadRow[]) {
     if (path === "/v1/threads") {
       return Response.json({ threads: rows(), next: null })
     }
+    if (path.endsWith("/commands") && init?.method === "POST") {
+      // A hub holds the command of a Mac that sleeps: no receipt yet.
+      const body: unknown = JSON.parse(String(init.body))
+      const id =
+        typeof body === "object" && body !== null && "id" in body
+          ? body.id
+          : null
+      return Response.json({ command: id, state: "waiting" })
+    }
     if (path === "/v1/threads/events") {
       const plan = nextStream
       nextStream = null
@@ -486,4 +495,62 @@ test("a list stream cut before live leaves no deleted thread behind", async () =
   const { list } = startList(runner)
   const live = await until(list, (s) => runner.streams() === 2 && isLive(s))
   expect(idsOf(live, threads)).toEqual([kept.id])
+})
+
+// Bug: the row menu threw "no receipt" at the `waiting` answer of a hub that
+// holds the command of a Mac that sleeps, so the row did not change.
+test("a command that the hub holds changes the row and goes out once", async () => {
+  const kept = summary()
+  const { list, runner } = await liveList([kept])
+  await list.archive(kept.id, true)
+  const row = list.snapshot().all.find((item) => item.summary.id === kept.id)
+  expect(row?.summary.archived).toBe(true)
+  expect(
+    runner.calls.filter((call) => call.path.endsWith("/commands")),
+  ).toHaveLength(1)
+})
+
+// Bug: a host Dismiss that the host did showed "Could not dismiss" when
+// the read of the list after it failed.
+test("a host Dismiss resolves and clears the row when the read after it fails", async () => {
+  const failed = hostThread("chain-failed", {
+    needsYou: true,
+    need: { kind: "failed", since: "2026-12-20T09:10:00.000Z" },
+    run: { ...hostThread("x").run, state: "failed" },
+  })
+  let reads = 0
+  const settles: string[] = []
+  const fetch: Fetch = async (input, init) => {
+    const { pathname } = new URL(input)
+    if (init?.method === "POST") {
+      settles.push(pathname)
+      return new Response(null, { status: 204 })
+    }
+    if (pathname === "/api/threads/sidebar") {
+      reads += 1
+      if (reads > 1) return new Response(null, { status: 502 })
+      return Response.json({
+        needsYou: [failed],
+        working: [],
+        snoozed: [],
+        settled: [],
+        settledCursor: null,
+      })
+    }
+    return Response.json({ threads: [], nextCursor: null })
+  }
+  const list = createThreadList({
+    sources: [{ key: "host", kind: "host", baseUrl: "http://host.test" }],
+    storage: memoryStorage(),
+    fetch,
+    now: () => NOW,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  await until(list, (s) => s.needsYou.size === 1)
+
+  await list.dismiss("chain-failed")
+  expect(settles).toEqual(["/api/threads/chain-failed/settle"])
+  expect(list.snapshot().needsYou.size).toBe(0)
 })

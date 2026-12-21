@@ -7,14 +7,14 @@ import {
   attachmentRefSchema,
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
-  receiptSchema,
+  commandAnswerSchema,
   SessionGoneError,
   sourceInfoSchema,
   threadSummarySchema,
   type AttachmentRef,
   type Command,
+  type CommandAnswer,
   type Cursor,
-  type Receipt,
   type SessionFrame,
   type SessionSource,
   type SourceInfo,
@@ -49,17 +49,6 @@ export type ProtocolClient = {
    */
   upload(file: Blob, name: string, signal?: AbortSignal): Promise<AttachmentRef>
 }
-
-/** The answer of the hub to a command that it keeps in its mailbox. */
-export type HeldAnswer = { command: string; state: "waiting" }
-
-/** The answer to a command: a receipt, or the `waiting` of the hub. */
-export type CommandAnswer = Receipt | HeldAnswer
-
-const heldAnswerSchema = z.looseObject({
-  command: z.uuid(),
-  state: z.literal("waiting"),
-})
 
 /** An error answer of the source: `{code, message}`. */
 export class ProtocolError extends Error {
@@ -163,8 +152,7 @@ export function makeProtocolClient(
           body: JSON.stringify(command),
         },
       )
-      const held = heldAnswerSchema.safeParse(answer)
-      return held.success ? held.data : receiptSchema.parse(answer)
+      return commandAnswerSchema.parse(answer)
     },
     async takeBack(thread, command) {
       const response = await request(

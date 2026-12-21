@@ -604,6 +604,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       await sendRowCommand(fetch, found.config.baseUrl, thread, {
         type: "thread.delete",
       })
+      // A hub may hold the delete until the Mac wakes: the row goes now.
+      listOf(found.config.key).delete(thread)
+      changed()
     },
 
     async dismiss(thread) {
@@ -611,8 +614,14 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       if (found === null) return
       if (found.list.place === "host") {
         await writeHostSettle(fetch, found.config.baseUrl, thread)
-        await readHost(found.config)
+        // The host settled it: the row changes now. The read after it only
+        // catches up, so its failure is no failure of the Dismiss.
+        patchRow(found.config.key, thread, {
+          needsYou: false,
+          seenSeq: found.list.summary.seq,
+        })
         changed()
+        void readHost(found.config).catch(() => undefined)
         return
       }
       await sendRowCommand(fetch, found.config.baseUrl, thread, {

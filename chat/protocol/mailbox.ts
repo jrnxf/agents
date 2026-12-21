@@ -11,6 +11,7 @@ import {
   commandSchema,
   type Receipt,
   type Refusal,
+  receiptSchema,
   refusalSchema,
 } from "./commands"
 
@@ -107,6 +108,20 @@ export const MAILBOX_REFUSAL = {
   /** The hub has sent the command, so the mailbox cannot take it back. */
   sent: "mailbox_sent",
 } as const
+
+/**
+ * The answer of the hub to a command that it keeps in its mailbox, because
+ * the line of the runner is closed. The receipt comes later.
+ */
+export const heldAnswerSchema = z.looseObject({
+  command: z.uuid(),
+  state: z.literal("waiting"),
+})
+export type HeldAnswer = { command: string; state: "waiting" }
+
+/** The answer to `POST /v1/threads/:thread/commands`: a receipt, or held. */
+export const commandAnswerSchema = z.union([heldAnswerSchema, receiptSchema])
+export type CommandAnswer = Receipt | HeldAnswer
 
 /** A command that changed state, with its new state. */
 export type MailboxChange = { command: string; state: MailboxState }
@@ -248,4 +263,6 @@ function unknown(mailbox: Mailbox): MailboxMove {
 export type MailboxProofs = [
   Expect<Proof<MailboxState, typeof mailboxStateSchema>>,
   Expect<Proof<MailboxCommand, typeof mailboxCommandSchema>>,
+  Expect<Proof<HeldAnswer, typeof heldAnswerSchema>>,
+  Expect<Proof<CommandAnswer, typeof commandAnswerSchema>>,
 ]
