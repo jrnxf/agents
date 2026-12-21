@@ -22,10 +22,19 @@ export type DraftStore = {
   write(thread: string, text: string): void
 }
 
-function load(storage: StoragePort): Record<string, string> {
+/**
+ * The drafts in storage. Null when the port throws (a private window). A
+ * value that does not parse counts as no drafts.
+ */
+function load(storage: StoragePort): Record<string, string> | null {
+  let text: string | null
   try {
-    const text = storage.get(DRAFTS_KEY)
-    if (text === null) return {}
+    text = storage.get(DRAFTS_KEY)
+  } catch {
+    return null
+  }
+  if (text === null) return {}
+  try {
     const parsed = draftsSchema.safeParse(JSON.parse(text))
     return parsed.success ? parsed.data : {}
   } catch {
@@ -34,27 +43,41 @@ function load(storage: StoragePort): Record<string, string> {
 }
 
 /**
- * The drafts in a storage port. A port that throws (a private window, a full
- * store) keeps the drafts of this page only.
+ * The drafts in a storage port. Storage holds the truth, so a second window
+ * sees each write, and a write changes the draft of its own thread only. A
+ * port that throws (a private window, a full store) keeps the drafts that
+ * it refused in the memory of this page.
  */
 export function draftStore(storage: StoragePort): DraftStore {
-  // The drafts of this page, in the order of their last write. A port that
-  // refuses a write still gives them back.
-  let drafts = load(storage)
+  // The drafts that storage refused, by thread. A later write that storage
+  // takes removes the thread from here.
+  const unsaved = new Map<string, string>()
   return {
-    read: (thread) => drafts[thread] ?? "",
+    read(thread) {
+      const kept = unsaved.get(thread)
+      if (kept !== undefined) return kept
+      return load(storage)?.[thread] ?? ""
+    },
     write(thread, text) {
-      // The drafts of another window count too. The newest write goes
-      // last, so the oldest drafts drop first.
-      const kept = new Map(Object.entries({ ...drafts, ...load(storage) }))
-      kept.delete(thread)
-      if (text !== "") kept.set(thread, text)
-      drafts = Object.fromEntries([...kept].slice(-KEEP))
-      try {
-        storage.set(DRAFTS_KEY, JSON.stringify(drafts))
-      } catch {
-        // The draft stays in memory until the page closes.
+      // The newest copy, so the drafts of another window stay as they are.
+      // The newest write goes last, so the oldest drafts drop first.
+      const stored = load(storage)
+      if (stored !== null) {
+        const kept = new Map(Object.entries(stored))
+        kept.delete(thread)
+        if (text !== "") kept.set(thread, text)
+        try {
+          storage.set(
+            DRAFTS_KEY,
+            JSON.stringify(Object.fromEntries([...kept].slice(-KEEP))),
+          )
+          unsaved.delete(thread)
+          return
+        } catch {
+          // The store is full: the draft stays in memory below.
+        }
       }
+      unsaved.set(thread, text)
     },
   }
 }
