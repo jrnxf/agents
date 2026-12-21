@@ -21,6 +21,7 @@ import { join } from "node:path"
 import { Readable } from "node:stream"
 
 import { APP_ORIGIN } from "../contract"
+import { runnerWatch, type RunnerWatch } from "./runner-watch"
 
 /**
  * The socket of the runner in its data folder (runner spec, section 5.7).
@@ -92,8 +93,13 @@ const NO_BODY = new Set([204, 205, 304])
 /** The request of `protocol.handle`. Electron adds `initiatorOrigin`. */
 type SchemeRequest = Request & { initiatorOrigin?: string }
 
-function problem(status: number, code: string, message: string): Response {
-  return new Response(JSON.stringify({ code, message }), {
+function problem(
+  status: number,
+  code: string,
+  message: string,
+  more: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify({ code, message, ...more }), {
     status,
     headers: { "Content-Type": "application/json", ...RUNNER_ANSWER_HEADERS },
   })
@@ -202,6 +208,7 @@ function forward(
   request: Request,
   path: string,
   timeoutMs: number,
+  watch: RunnerWatch,
 ): Promise<Response> {
   return new Promise((resolve) => {
     const upstream = httpRequest({
@@ -227,7 +234,11 @@ function forward(
     timer = setTimeout(() => {
       console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
       resolve(
-        problem(504, "runner_timeout", "The runner did not answer in time."),
+        problem(504, "runner_timeout", "The runner did not answer in time.", {
+          // A hung runner gets the grace timers too, so the window ends at
+          // the banner and not at "Starting the runner…" for good.
+          reason: watch.reason(),
+        }),
       )
       close()
     }, timeoutMs)
@@ -235,22 +246,31 @@ function forward(
     // Before an answer: the socket is missing or refused the connect, or
     // the window left first. After an answer, the body stream ends it.
     upstream.on("error", (error: NodeJS.ErrnoException) => {
-      if (!closed) {
-        console.warn(
-          `[bridge] the runner did not answer: ${error.code ?? error.message}`,
-        )
+      // Our own close (the window left, or the timeout above) destroys the
+      // request, and Node then sends this event. That is no failure of the
+      // runner, so it must not start the restart grace of the watch.
+      if (closed) {
+        resolve(problem(499, "request_closed", "The request closed first."))
+        return
       }
+      console.warn(
+        `[bridge] the runner did not answer: ${error.code ?? error.message}`,
+      )
       close()
+      // The window reads the state of the runner from the reason (spec
+      // 5.5). Each 503 has one, so a stream that drops gets it too.
       resolve(
         problem(
           503,
           "runner_unreachable",
           "The runner does not answer on its socket.",
+          { reason: watch.reason() },
         ),
       )
     })
     upstream.on("response", (answer) => {
       clearTimeout(timer)
+      watch.answered()
       const status = answer.statusCode ?? 502
       const headers = answerHeaders(answer)
       if (NO_BODY.has(status)) {
@@ -279,9 +299,10 @@ function forward(
  */
 export function runnerBridge(
   socketPath: string,
-  options: { answerTimeoutMs?: number } = {},
+  options: { answerTimeoutMs?: number; watch?: RunnerWatch } = {},
 ) {
   const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
+  const watch = options.watch ?? runnerWatch()
   return async (raw: Request): Promise<Response> => {
     const request = raw as SchemeRequest
     const why = refusal(request)
@@ -291,6 +312,6 @@ export function runnerBridge(
     }
     const path = runnerPath(new URL(request.url))
     if (path === null) return problem(404, "path_unknown", "No such path.")
-    return forward(socketPath, request, path, timeoutMs)
+    return forward(socketPath, request, path, timeoutMs, watch)
   }
 }

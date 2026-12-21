@@ -9,11 +9,14 @@
 // through the schema of chat/protocol, so the fake cannot drift from it.
 
 import {
+  formatCursor,
+  parseCursor,
   PROTOCOL_VERSION,
   readRequestVersion,
   receiptSchema,
   sourceInfoSchema,
   threadSummarySchema,
+  type RunnerReason,
   type ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 import { chmod, mkdtemp, rm } from "node:fs/promises"
@@ -71,6 +74,13 @@ export type FakeRunner = {
   readonly closed: FakeClose[]
   /** The threads of `GET /v1/threads`. A check may change them. */
   threads: ThreadSummary[]
+  /** The versions that `GET /v1/info` gives. A check may change them. */
+  versions: { min: number; max: number }
+  /**
+   * The cursor of each list frame that the summary script wrote, in order.
+   * The last one is the cursor that a reconnect must send.
+   */
+  readonly written: string[]
   /**
    * The summary script (issue 12, item 8), with the `script` option: puts
    * the summary in `threads`, in place of the one with its id, and writes
@@ -82,6 +92,19 @@ export type FakeRunner = {
    * the same threads. A stream that comes back gets the last set again.
    */
   restart(): Promise<void>
+  /**
+   * The runner goes away: it ends each open connection and stops listening,
+   * and the socket file goes. The threads and the log stay for `up()`.
+   */
+  down(): Promise<void>
+  /** Listens again on the same socket, after `down()`. */
+  up(): Promise<void>
+  /**
+   * A fake reason of the bridge (spec 5.5), for the reasons that the main
+   * process gives only from issue 15: each request answers 503 with it, as
+   * the bridge does, and each open stream ends. Null serves again.
+   */
+  setReason(reason: RunnerReason | null): void
   /** Stops the server, ends each open connection and removes the folder. */
   stop(): Promise<void>
 }
@@ -200,12 +223,48 @@ function everyGap(
   response.on("close", () => clearInterval(timer))
 }
 
+/**
+ * The cursor of a stream, as the runner reads it (runner issue 08, item
+ * 3): `after=`, else the `Last-Event-ID` header. Never a `lastEventId`
+ * query parameter.
+ */
+export function cursorOf(request: FakeRequest): string | null {
+  const url = new URL(request.path, "http://runner")
+  const header = request.headers["last-event-id"]
+  return (
+    url.searchParams.get("after") ??
+    (typeof header === "string" ? header : null)
+  )
+}
+
+/** The log id of the thread stream of the fake runner. */
+const THREAD_LOG = "log-fake"
+
+/**
+ * The entries of a thread of the fake runner: its start, with its title,
+ * and one message of the owner.
+ */
+function threadEntries(summary: ThreadSummary): Record<string, unknown>[] {
+  return [
+    {
+      type: "thread.start",
+      title: summary.title,
+      runner: summary.runner,
+      place: summary.place,
+      provider: summary.provider,
+      model: summary.model,
+      permissionMode: "default",
+    },
+    { type: "user.message", text: "Fix the login form." },
+  ]
+}
+
 /** The paths of the fake runner. Add a path here. */
 export const ROUTES: FakeRoute[] = [
   {
     method: "GET",
     path: /^\/v1\/info$/,
-    handle: ({ response }) =>
+    handle: ({ response, runner }) =>
       json(
         response,
         200,
@@ -213,9 +272,57 @@ export const ROUTES: FakeRoute[] = [
           kind: "runner",
           id: FAKE_RUNNER_ID,
           name: "Fake Mac",
-          versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+          versions: runner.versions,
         }),
       ),
+  },
+  {
+    // The log of a thread of `threads`, from its cursor, then `live`. The
+    // stream stays open.
+    method: "GET",
+    path: /^\/v1\/threads\/([^/]+)\/events$/,
+    handle: ({ request, response, match, runner }) => {
+      const summary = runner.threads.find(({ id }) => id === match[1])
+      if (summary === undefined) {
+        problem(response, 404, "thread_unknown", "No such thread.")
+        return
+      }
+      const text = cursorOf(request)
+      const cursor = text === null ? null : parseCursor(text)
+      const from = cursor?.log === THREAD_LOG ? cursor.seq : 0
+      const at = summary.firstAt ?? 0
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-store",
+      })
+      response.write(sse("clock", { type: "clock", now: Date.now() }))
+      response.write(
+        sse("session", {
+          type: "session",
+          state: summary.state,
+          can: {
+            send: { whileBusy: "queue", interrupt: true },
+            cancel: false,
+            approvals: true,
+            attachments: false,
+          },
+          options: [],
+          queued: [],
+        }),
+      )
+      for (const [index, event] of threadEntries(summary).entries()) {
+        const seq = index + 1
+        if (seq <= from) continue
+        response.write(
+          sse(
+            String(event.type),
+            { ...event, seq, loggedAt: at + seq, turnId: "t1" },
+            formatCursor({ log: THREAD_LOG, seq }),
+          ),
+        )
+      }
+      response.write(sse("live", { type: "live" }))
+    },
   },
   {
     method: "GET",
@@ -272,22 +379,52 @@ export const ROUTES: FakeRoute[] = [
   },
 ]
 
+/** One change of the summary script, with its number in the log. */
+type ScriptChange = { n: number; summary: ThreadSummary }
+
 /**
- * `GET /v1/threads/events` of the summary script: each thread of `threads`
- * as a `thread` frame, then `live`, then each `write()`. As the real runner
- * does with no cursor, it gives the whole set again on each connection.
+ * `GET /v1/threads/events` of the summary script, with the cursor rules of
+ * the runner list (`runner/core/list.ts`). Each `write()` gets the next
+ * number, and its frame the cursor `script:<n>`. With no cursor, or one it
+ * does not know, it gives each thread of `threads`; from a cursor, each
+ * change after it. Then `live`, then each `write()`.
  */
-function scriptRoute(streams: Set<ServerResponse>): FakeRoute {
+function scriptRoute(
+  streams: Set<ServerResponse>,
+  log: ScriptChange[],
+): FakeRoute {
   return {
     method: "GET",
     path: /^\/v1\/threads\/events$/,
-    handle: ({ response, runner }) => {
+    handle: ({ request, response, runner }) => {
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-store",
       })
-      for (const thread of runner.threads) {
-        response.write(sse("thread", { type: "thread", summary: thread }))
+      const text = cursorOf(request)
+      const after = /^script:(\d+)$/.exec(text ?? "")?.[1]
+      const n = after === undefined ? null : Number(after)
+      if (n === null || n > log.length) {
+        for (const thread of runner.threads) {
+          const last = log.findLast(({ summary }) => summary.id === thread.id)
+          response.write(
+            sse(
+              "thread",
+              { type: "thread", summary: thread },
+              last === undefined ? undefined : `script:${last.n}`,
+            ),
+          )
+        }
+      } else {
+        for (const change of log.slice(n)) {
+          response.write(
+            sse(
+              "thread",
+              { type: "thread", summary: change.summary },
+              `script:${change.n}`,
+            ),
+          )
+        }
       }
       response.write(sse("live", { type: "live" }))
       streams.add(response)
@@ -329,9 +466,10 @@ export async function startFakeRunner(
   } = {},
 ): Promise<FakeRunner> {
   const streams = new Set<ServerResponse>()
+  const log: ScriptChange[] = []
   const routes = [
     ...(options.routes ?? []),
-    ...(options.script === true ? [scriptRoute(streams)] : []),
+    ...(options.script === true ? [scriptRoute(streams, log)] : []),
     ...ROUTES,
   ]
   // mkdtemp makes the folder with mode 0700.
@@ -339,23 +477,39 @@ export async function startFakeRunner(
   const path = join(folder, "runner.sock")
 
   const sockets = new Set<Socket>()
+  let reason: RunnerReason | null = null
   const runner: FakeRunner = {
     path,
     requests: [],
     closed: [],
     threads: options.threads ?? [fakeSummary()],
+    versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+    written: [],
     write(summary) {
       const parsed = threadSummarySchema.parse(summary)
       const at = runner.threads.findIndex(({ id }) => id === parsed.id)
       if (at === -1) runner.threads.push(parsed)
       else runner.threads[at] = parsed
-      const frame = sse("thread", { type: "thread", summary: parsed })
+      const change = { n: log.length + 1, summary: parsed }
+      log.push(change)
+      const cursor = `script:${change.n}`
+      const frame = sse("thread", { type: "thread", summary: parsed }, cursor)
       for (const stream of streams) stream.write(frame)
+      if (streams.size > 0) runner.written.push(cursor)
     },
     async restart() {
       await close()
       await listen(server, path)
       await chmod(path, 0o600)
+    },
+    down: () => close(),
+    async up() {
+      await listen(server, path)
+      await chmod(path, 0o600)
+    },
+    setReason(next) {
+      reason = next
+      if (next !== null) for (const socket of sockets) socket.destroy()
     },
     async stop() {
       await close()
@@ -388,10 +542,20 @@ export async function startFakeRunner(
     runner.requests.push(request)
 
     const pathname = new URL(target, "http://runner").pathname
+    // As the bridge answers when the socket does not (bridge.ts).
+    if (reason !== null) {
+      json(response, 503, {
+        code: "runner_unreachable",
+        message: "The runner does not answer on its socket.",
+        reason,
+      })
+      return
+    }
     // As the real runner: `/v1/info` takes any version.
     if (pathname !== "/v1/info") {
       const version = readRequestVersion(
         (incoming.headers["protocol-version"] as string | undefined) ?? null,
+        runner.versions,
       )
       if (!version.ok) {
         problem(response, 400, `version_${version.update}`, version.message)
