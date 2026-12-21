@@ -51,3 +51,4 @@ None.
 - Owner pick 4 of the build plan: `by` of `pr.link` is `open`, `link` or `branch`, not `tool` or `branch`. So the log tells a pull request that the thread opened from one that it only linked.
 - Owner pick 5 of the build plan: `PullRequestView` gets an optional `mergeWhenGreenBy`, `github` or `runner`, beside the boolean `mergeWhenGreen`. So the card says "Merges when green on this Mac" only when the runner holds the mark.
 - Owner pick 6 of the build plan: `PullRequestView` gets optional `merge` (`clean`, `blocked`, `conflicts` or `unknown`), `review` (`approved`, `changes_requested`, `required`, or null) and `head` (the commit). `pr.merge` gets an optional `head`. A commit is 40 or 64 hex digits (`commitShaSchema`).
+- Owner pick 7 of the build plan: `github` of `GET /v1/info` gets a third value, `missing`: the runner finds no `gh`. So the panel does not ask the owner to sign in with a tool that is not there.

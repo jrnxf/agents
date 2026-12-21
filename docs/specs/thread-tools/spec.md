@@ -270,7 +270,7 @@ A message that an agent or the runner sends must never read as the owner's words
 
 ### 5.9 Pull requests
 
-**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status`. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence.
+**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status`. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence. With no `gh` in the `PATH`, `GET /v1/info` carries `github: "missing"`, and the panel says to install the GitHub CLI.
 
 **Link.** A thread has a pull request in three cases:
 
@@ -362,7 +362,7 @@ All changes are additive under protocol rule 7.
 | A new event `pr.link` | `chat/protocol/schema.ts`, `chat/protocol/events.ts` |
 | New commands `pr.merge`, `pr.ready`, `pr.fix` | `chat/protocol/commands.ts` |
 | The summary gets optional `pullRequests`, in the shape of `PullRequestView`, plus `url`, `draft`, `repository` and `autoFix` | `chat/protocol/thread.ts`. `PullRequestView` moves from `chat/client/owner-label.ts` to the protocol |
-| `GET /v1/info` gets optional `github`: `signed_in` or `signed_out` | `chat/protocol/`, `runner/server/server.ts` |
+| `GET /v1/info` gets optional `github`: `signed_in`, `signed_out` or `missing` (no `gh` on the Mac, owner pick 7 of the build plan). A reader treats a value that it does not know as not known | `chat/protocol/`, `runner/server/server.ts` |
 | A new settings path of the runner: `GET /v1/settings` and `PATCH /v1/settings`, with one field now, `autoFix` (a boolean, default false) | `chat/protocol/`, `runner/server/server.ts`. It closes the settings path gap of desktop shell 5.24 for this field. The other fields of `chat/client/runner-settings.ts` keep their gap |
 
 The gaps of thread screens 5.14 that this spec closes:

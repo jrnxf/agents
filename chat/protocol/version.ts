@@ -31,8 +31,11 @@ export const sourceInfoSchema = z.looseObject({
 
 export type SourceInfo = z.infer<typeof sourceInfoSchema>
 
-/** The values of `github` of `GET /v1/info` that this reader knows. */
-export const GITHUB_SIGN_INS = ["signed_in", "signed_out"] as const
+/**
+ * The values of `github` of `GET /v1/info` that this reader knows.
+ * `missing`: the runner finds no `gh` in the `PATH` of the owner's shell.
+ */
+export const GITHUB_SIGN_INS = ["signed_in", "signed_out", "missing"] as const
 export type GithubSignIn = (typeof GITHUB_SIGN_INS)[number]
 
 /**
