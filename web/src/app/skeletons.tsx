@@ -16,6 +16,7 @@ import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
 import { recall } from "@/lib/remember"
+import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 import { FindingViews, issuesBody } from "@/routes/known-issues"
 import { NewThreadHero, newThreadColumn } from "@/routes/new-thread"
@@ -225,7 +226,7 @@ const WORDS = ["w-44", "w-56", "w-40"]
  * agent with none. Before the agents are in, it has three rows.
  */
 export function ScheduleSkeleton() {
-  const { data: agents } = useAgents()
+  const { data: agents } = useAgents(readsHost)
   const known = agents?.filter((agent) => agent.kind === "agent")
   const schedules = known?.reduce(
     (sum, agent) =>
