@@ -71,7 +71,10 @@ export type GitPlace = { top: string; gitDir: string; commonDir: string }
 type Base = { ref: string; name: string }
 
 /** The lines of one new file, or why it has none. */
-type Count = { lines: number } | { binary: true } | { uncounted: true }
+type Count =
+  | { added: number; removed: number }
+  | { binary: true }
+  | { uncounted: true }
 
 /**
  * What a watch keeps from one read to the next. `refs` holds only while
@@ -105,13 +108,13 @@ async function git(
   cwd: string,
   args: readonly string[],
   signal: AbortSignal,
-  input?: string,
+  input?: string | ReadableStream<Uint8Array>,
 ): Promise<{ code: number; out: string; err: string }> {
   if (signal.aborted) throw new ChangesTimeout()
   const child = Bun.spawn(["git", ...args], {
     cwd,
     signal,
-    stdin: input === undefined ? "ignore" : "pipe",
+    stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
     stdout: "pipe",
     stderr: "pipe",
     env: {
@@ -122,7 +125,7 @@ async function git(
       LC_ALL: "C",
     },
   })
-  if (input !== undefined && child.stdin !== undefined) {
+  if (typeof input === "string" && child.stdin !== undefined) {
     void child.stdin.write(input)
     void child.stdin.end()
   }
@@ -285,10 +288,57 @@ async function countFile(path: string, size: number): Promise<Count> {
       lines++
     }
     if (data.length > 0 && data.at(-1) !== 10) lines++
-    return { lines }
+    return { added: lines, removed: 0 }
   } finally {
     await handle.close()
   }
+}
+
+/**
+ * A path removed from the index can still share lines with the old blob.
+ * Pipe the blob to git so binary data stays intact and no temp file is needed.
+ */
+async function countAgainstBlob(
+  top: string,
+  path: string,
+  before: string,
+  signal: AbortSignal,
+): Promise<Count> {
+  if (signal.aborted) throw new ChangesTimeout()
+  const blob = Bun.spawn(["git", "cat-file", "blob", before], {
+    cwd: top,
+    signal,
+    stdout: "pipe",
+    stderr: "ignore",
+  })
+  const [code, diff] = await Promise.all([
+    blob.exited,
+    git(
+      top,
+      [
+        "diff",
+        "--no-index",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--numstat",
+        "--",
+        "-",
+        `./${path}`,
+      ],
+      signal,
+      blob.stdout,
+    ),
+  ])
+  if (code !== 0) throw new Error(`git cat-file ended with code ${code}.`)
+  if (diff.code === 0) return { added: 0, removed: 0 }
+  // With --no-index, 1 means the files differ.
+  if (diff.code !== 1) ok(diff, "diff")
+  // A file that vanished between lstat and diff can also give code 1,
+  // but no numstat record. Never publish invalid counts.
+  const [added, removed] = diff.out.split("\t", 2)
+  if (removed === undefined) throw new Error("git diff gave no line counts.")
+  if (added === "-" || removed === "-") return { binary: true }
+  return { added: Number(added), removed: Number(removed) }
 }
 
 /**
@@ -299,45 +349,48 @@ async function countFile(path: string, size: number): Promise<Count> {
  */
 async function countAll(
   top: string,
-  paths: readonly string[],
+  rows: readonly Row[],
   memo: ChangesMemo,
   signal: AbortSignal,
 ): Promise<Map<string, Count>> {
   const counts = new Map<string, Count>()
   const kept: ChangesMemo["counts"] = new Map()
-  const queue = [...paths]
+  const queue = new Map(rows.map((row) => [countKey(row), row])).entries()
   let budget = COUNT_BUDGET_BYTES
   async function worker() {
-    for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+    for (const [key, { path, before }] of queue) {
       if (signal.aborted) throw new ChangesTimeout()
       const full = join(top, path)
       const info = await lstat(full).catch(() => null)
       // A link is one line: the path that it points to.
-      if (info?.isSymbolicLink() === true) {
-        counts.set(path, { lines: 1 })
+      if (info?.isSymbolicLink() === true && before === undefined) {
+        counts.set(key, { added: 1, removed: 0 })
         continue
       }
       // Gone since git listed it, or no plain file.
-      if (info === null || !info.isFile()) {
-        counts.set(path, { uncounted: true })
+      if (info === null || (!info.isFile() && !info.isSymbolicLink())) {
+        counts.set(key, { uncounted: true })
         continue
       }
-      const known = memo.counts.get(path)
+      const known = memo.counts.get(key)
       if (known?.size === info.size && known.mtimeMs === info.mtimeMs) {
-        counts.set(path, known.count)
-        kept.set(path, known)
+        counts.set(key, known.count)
+        kept.set(key, known)
         continue
       }
       if (info.size > COUNT_LIMIT_BYTES || info.size > budget) {
-        counts.set(path, { uncounted: true })
+        counts.set(key, { uncounted: true })
         continue
       }
       budget -= info.size
-      const count = await countFile(full, info.size).catch((): Count => ({
-        uncounted: true,
-      }))
-      counts.set(path, count)
-      kept.set(path, { size: info.size, mtimeMs: info.mtimeMs, count })
+      const count =
+        before !== undefined
+          ? await countAgainstBlob(top, path, before, signal)
+          : await countFile(full, info.size).catch((): Count => ({
+              uncounted: true,
+            }))
+      counts.set(key, count)
+      kept.set(key, { size: info.size, mtimeMs: info.mtimeMs, count })
     }
   }
   await Promise.all(Array.from({ length: COUNT_AT_ONCE }, worker))
@@ -358,15 +411,14 @@ function capped<T extends PlaceFile>(files: Iterable<T>) {
 
 /** One row of a view before its counts: the path is in the work tree only. */
 type Row = DiffFile & {
-  /** An untracked file: its lines are the added ones. */
+  /** The file is untracked, so the diff lacks its work tree contents. */
   fresh?: true
 }
 
 /**
  * The rows of one view: the diff, and the untracked files. A path is one
  * row. An untracked file that the diff deletes was removed from the index
- * (`git rm --cached`): its row loses the delete mark, and its added lines
- * are the lines of the work tree.
+ * (`git rm --cached`): compare the work tree with the blob of each view.
  */
 function rowsOf(diff: Map<string, DiffFile>, untracked: readonly string[]) {
   const rows = new Map<string, Row>(diff)
@@ -382,20 +434,16 @@ function rowsOf(diff: Map<string, DiffFile>, untracked: readonly string[]) {
   return rows
 }
 
-/** The key of an untracked file that the index lost, with its old blob. */
-function copyKey(row: Row): string {
+/** The count depends on the path and the old blob, if any. */
+function countKey(row: Row): string {
   return `${row.path}\0${row.before ?? ""}`
 }
 
 /** A row with its counts: the marks and fields of the wire only. */
-function finish(
-  row: Row,
-  counts: Map<string, Count>,
-  same: Set<string>,
-): PlaceFile {
+function finish(row: Row, counts: Map<string, Count>): PlaceFile {
   const { before: _before, fresh, ...file } = row
   if (fresh !== true) return file
-  const count = counts.get(row.path)
+  const count = counts.get(countKey(row))
   if (count === undefined) return file
   if ("binary" in count || file.binary === true) {
     return { ...file, added: 0, removed: 0, binary: true }
@@ -403,9 +451,7 @@ function finish(
   if ("uncounted" in count) {
     return { ...file, added: 0, removed: 0, uncounted: true }
   }
-  // An untracked copy of the deleted blob: nothing changed in its lines.
-  if (same.has(copyKey(row))) return { ...file, added: 0, removed: 0 }
-  return { ...file, added: count.lines }
+  return { ...file, ...count }
 }
 
 /**
@@ -437,6 +483,7 @@ export async function readChanges(
     ["rev-parse", "-q", "--verify", "HEAD^{commit}"],
     signal,
   )
+  if (head.code > 1) ok(head, "rev-parse")
   // A repository with no commit compares against the tree of no file.
   const from =
     head.code === 0
@@ -495,35 +542,17 @@ export async function readChanges(
           ),
   }
 
-  // Counts the lines of the untracked files that a view shows, once each.
+  // The same path may have a different old blob in each view.
   const shown = [...views.uncommitted.files, ...(views.branch?.files ?? [])]
-  const fresh = [
-    ...new Set(
-      shown.filter((row) => row.fresh === true).map((row) => row.path),
-    ),
-  ]
-  const counts = await countAll(top, fresh, memo, signal)
-  // The untracked files that the index lost: the same blob is no change.
-  const copies = shown.filter((row) => row.fresh === true && row.new !== true)
-  const same = new Set<string>()
-  if (copies.length > 0) {
-    const paths = [...new Set(copies.map((row) => row.path))]
-    const hashes = ok(
-      await git(
-        top,
-        ["hash-object", "--stdin-paths"],
-        signal,
-        `${paths.join("\n")}\n`,
-      ),
-      "hash-object",
-    ).split("\n")
-    for (const row of copies) {
-      if (hashes[paths.indexOf(row.path)] === row.before) same.add(copyKey(row))
-    }
-  }
+  const counts = await countAll(
+    top,
+    shown.filter((row) => row.fresh === true),
+    memo,
+    signal,
+  )
   if (signal.aborted) throw new ChangesTimeout()
   const listOf = (view: { files: Row[]; more: number }) => ({
-    files: view.files.map((row) => finish(row, counts, same)),
+    files: view.files.map((row) => finish(row, counts)),
     more: view.more,
   })
   return {
@@ -642,18 +671,16 @@ export function makeChangesWatch(options: {
     let next: PlaceChanges | null
     try {
       next = await read(folder, memo)
-      safetyMs = timing.safetyMs
     } catch (error) {
-      // A slow read waits longer for the next safety read.
+      if (!active() || own !== generation) return
       if (error instanceof ChangesTimeout) {
         safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
       }
-      // A failed read keeps the last list. With none, the reader gets no
-      // list in place of a wait with no end.
-      if (landed) return
-      next = null
+      // Keep the last list, or "reading" until the first successful read.
+      return
     }
     if (!active() || own !== generation) return
+    safetyMs = timing.safetyMs
     const text = JSON.stringify(next)
     if (landed && text === shown) return
     landed = true
@@ -668,6 +695,8 @@ export function makeChangesWatch(options: {
       again = true
       return
     }
+    if (safety !== null) clearTimeout(safety)
+    safety = null
     reading = (async () => {
       do {
         again = false
@@ -675,17 +704,16 @@ export function makeChangesWatch(options: {
       } while (again && active())
     })().finally(() => {
       reading = null
+      // Only a completed read knows the delay for the next safety check.
+      if (
+        active() &&
+        options.folder() !== undefined &&
+        (!landed || current !== null)
+      ) {
+        safety = setTimeout(request, safetyMs)
+        safety.unref()
+      }
     })
-  }
-
-  function scheduleSafety() {
-    if (!active()) return
-    safety = setTimeout(() => {
-      safety = null
-      request()
-      scheduleSafety()
-    }, safetyMs)
-    safety.unref()
   }
 
   function clearTimers() {
@@ -777,12 +805,7 @@ export function makeChangesWatch(options: {
     const folder = options.folder()
     if (folder === undefined) return
     const place = await locate(folder).catch(() => undefined)
-    if (own !== generation || !active() || place === null) return
-    // A failed look keeps the safety read, with no watcher.
-    if (place === undefined) {
-      scheduleSafety()
-      return
-    }
+    if (own !== generation || !active() || !place) return
     const { top, gitDir, commonDir } = place
     let refsWatched = false
     try {
@@ -833,7 +856,6 @@ export function makeChangesWatch(options: {
     memo.keepRefs = refsWatched
     memo.epoch++
     memo.refs = null
-    scheduleSafety()
   }
 
   return {

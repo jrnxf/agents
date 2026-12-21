@@ -600,7 +600,21 @@ function ViewSwitch({
  * The list before the first read of the place: the switch and three rows,
  * in their sizes, so the list that comes moves nothing above it.
  */
-function ChangesSkeleton() {
+function PendingChanges() {
+  // Allow two 2s reads and the first 10s retry wait. The runner continues
+  // to retry, so a successful read still replaces the message immediately.
+  const [delayed, setDelayed] = React.useState(false)
+  React.useEffect(() => {
+    const timer = setTimeout(() => setDelayed(true), 15_000)
+    return () => clearTimeout(timer)
+  }, [])
+  if (delayed) {
+    return (
+      <p role="status" className="py-0.5 text-muted-foreground">
+        Couldn’t read changes yet. Retrying…
+      </p>
+    )
+  }
   return (
     <div aria-hidden data-slot="thread-panel-changes-skeleton">
       <Skeleton className="mb-1.5 h-7 w-[172px]" />
@@ -659,7 +673,7 @@ function Changes({
         Changes
       </SectionLabel>
       {panel.reading ? (
-        <ChangesSkeleton />
+        <PendingChanges />
       ) : (
         <>
           {panel.base !== null && (
@@ -1017,6 +1031,7 @@ export function ThreadPanel({
         </p>
       )}
       <Changes
+        key={threadId}
         // No state yet: the first frame has not come, so the list is read.
         changes={log.state === null ? "reading" : log.state.changes}
         reviewUrl={reviewUrl}
