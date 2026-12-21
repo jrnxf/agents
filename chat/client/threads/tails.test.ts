@@ -218,6 +218,32 @@ test("more than 5 tail streams open at once", async () => {
   expect(runner.reads.every((read) => read.endsWith("?tail=0"))).toBe(true)
 })
 
+// Bug: an archived open thread has its page stream but no row, so 5 tails
+// and the page stream block the list stream in a browser.
+test("an open thread that the list hides takes no place", async () => {
+  const archived = summary({ title: "Archived", archived: true })
+  const threads = waitingThreads()
+  const ids = threads.map((row) => row.id)
+  const { list, runner } = await liveList([archived, ...threads])
+  await eventually(() => same(runner.tails(), ids.slice(0, TAIL_CAP)))
+
+  list.setOpenThread(archived.id)
+  await eventually(() => same(runner.tails(), ids.slice(0, TAIL_CAP - 1)))
+})
+
+// Bug: opening a waiting thread closed its tail stream at once, so the row
+// showed the label of its summary until the page gave its card.
+test("a row keeps its card while its thread moves to the page stream", async () => {
+  const row = summary({ state: "waiting", needsYou: true })
+  const { list, runner } = await liveList([row])
+  const card = await until(list, (s) => s.openCards.has(row.id))
+  const shown = card.openCards.get(row.id)
+
+  list.setOpenThread(row.id)
+  await eventually(() => runner.tails().size === 0)
+  expect(list.snapshot().openCards.get(row.id)).toEqual(shown)
+})
+
 // Bug: a thread that moved on kept a stream, and its row kept a card that
 // was answered.
 test("a stream stays open for a thread that no longer waits", async () => {

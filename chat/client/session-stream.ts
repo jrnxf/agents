@@ -28,6 +28,7 @@ import {
   type RunView,
   type StoredFrame,
 } from "./run-stream"
+import { sleep } from "./sleep"
 import { isGoneStatus } from "./status"
 
 export { isGoneStatus } from "./status"
@@ -675,18 +676,6 @@ const firstRetryMs = 1_000
 // A thread of the runner must come back within seconds of a restart of the
 // runner (desktop shell spec 5.5), so the tries stay close.
 const maxRetryMs = 5_000
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer)
-      signal.removeEventListener("abort", done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal.addEventListener("abort", done, { once: true })
-  })
-}
 
 /**
  * Follows a session until `signal` aborts: it subscribes, and subscribes

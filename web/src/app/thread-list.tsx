@@ -111,6 +111,9 @@ export function useReportOpenCard(thread: string, card: OpenCard | null) {
   React.useEffect(() => () => report?.(thread, null), [report, thread])
 }
 
+/** How long the rows in view stay the same before the list hears of them. */
+const IN_VIEW_SETTLE_MS = 200
+
 /**
  * Gives the list the ids of the rows in view of the list in `root`: each
  * `[data-thread]` row that shows in it. A row in view gets its tail stream
@@ -130,7 +133,15 @@ export function useReportInView(
   React.useEffect(() => {
     const element = root.current
     if (report === undefined || element === null) return
+    // No rows: none is in view, and no observer reports it.
+    if (rowsKey === "") {
+      report(view, [])
+      return
+    }
     const shown = new Set<string>()
+    // A scroll passes many rows: the list hears of the rows where it stops,
+    // not of each row on the way, so the streams do not open and close.
+    let timer: ReturnType<typeof setTimeout> | null = null
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -139,7 +150,11 @@ export function useReportInView(
           if (entry.isIntersecting) shown.add(id)
           else shown.delete(id)
         }
-        report(view, [...shown])
+        if (timer !== null) clearTimeout(timer)
+        timer = setTimeout(() => {
+          timer = null
+          report(view, [...shown])
+        }, IN_VIEW_SETTLE_MS)
       },
       { root: element },
     )
@@ -147,7 +162,10 @@ export function useReportInView(
     for (const row of element.querySelectorAll<HTMLElement>("[data-thread]")) {
       if (ids.has(row.dataset.thread ?? "")) observer.observe(row)
     }
-    return () => observer.disconnect()
+    return () => {
+      if (timer !== null) clearTimeout(timer)
+      observer.disconnect()
+    }
   }, [report, root, rowsKey, view])
   React.useEffect(() => () => report?.(view, null), [report, view])
 }

@@ -4,6 +4,7 @@
 // and holds the local marks. A screen reads `snapshot()` and listens with
 // `subscribe()`, so React can use it through `useSyncExternalStore`. No DOM
 // and no `EventSource` (desktop shell rule 5).
+import { sleep } from "../sleep"
 import { isGoneStatus } from "../status"
 import { bandOf, type Band } from "./band"
 import { groupByPlace, type ThreadGroup } from "./groups"
@@ -139,18 +140,6 @@ const MAX_RUNNER_RETRY_MS = 2000
 /** The longest delay of `setTimeout`: a longer one fires at once. */
 const MAX_TIMEOUT_MS = 2_147_483_647
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer)
-      signal.removeEventListener("abort", done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal.addEventListener("abort", done, { once: true })
-  })
-}
-
 /**
  * A source gave its list once, or failed once: it holds no skeleton. A
  * runner that starts before its first answer holds the skeleton (spec 5.5).
@@ -199,6 +188,12 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   let marks = readMarks(storage)
   /** The cards that the page reports for the threads it follows. */
   let pageCards: ReadonlyMap<string, OpenCard> = new Map()
+  /**
+   * The last card of a thread that moves from its tail stream to its page
+   * stream, or back: the row keeps it until the new stream gives its own,
+   * so it does not flash the label of its summary.
+   */
+  const heldCards = new Map<string, OpenCard>()
   let openThread: string | null = null
   let inView: ReadonlySet<string> = new Set()
   /** The tail streams follow only while the list runs. */
@@ -223,7 +218,11 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       ownRunner,
     )
     const threads = all.filter(isVisible)
-    const openCards = new Map([...tailStreams.cards(), ...pageCards])
+    const openCards = new Map([
+      ...heldCards,
+      ...tailStreams.cards(),
+      ...pageCards,
+    ])
     const needsYou = needsYouSet(threads, { marks, openCards, now: at })
     return {
       sources,
@@ -257,6 +256,38 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     wakeTimer = setTimeout(changed, Math.min(delay, MAX_TIMEOUT_MS))
   }
 
+  /** The source of a thread, from all its rows (an archived one too). */
+  function sourceOf(thread: string): string | null {
+    for (const [source, rows] of lists) {
+      if (rows.has(thread)) return source
+    }
+    return null
+  }
+
+  /** True when a row of the thread has the state `waiting`. */
+  function waits(thread: string): boolean {
+    for (const rows of lists.values()) {
+      if (rows.get(thread)?.state === "waiting") return true
+    }
+    return false
+  }
+
+  /**
+   * Keeps a held card only while its thread waits, its new stream has no
+   * card yet, and it is the open thread or has a tail stream.
+   */
+  function pruneHeld(): boolean {
+    const before = heldCards.size
+    const tailCards = tailStreams.cards()
+    for (const id of heldCards.keys()) {
+      const follows = id === openThread || tailPlan.has(id)
+      if (!follows || !waits(id) || tailCards.has(id) || pageCards.has(id)) {
+        heldCards.delete(id)
+      }
+    }
+    return heldCards.size !== before
+  }
+
   /**
    * Opens and closes the tail streams by the plan of spec 5.10: each
    * thread of a protocol source in the state `waiting`, at most 5 for each
@@ -264,13 +295,14 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
    */
   let syncing = false
   let syncAgain = false
-  function syncTails() {
-    if (!running) return
+  function syncTails(): boolean {
+    if (!running) return false
     if (syncing) {
       syncAgain = true
-      return
+      return false
     }
     syncing = true
+    let held = false
     try {
       do {
         syncAgain = false
@@ -283,6 +315,11 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         const candidates = snap.threads.filter((thread) =>
           bases.has(thread.source),
         )
+        const openAt = openThread === null ? null : sourceOf(openThread)
+        const openSource =
+          openThread === null || openAt === null
+            ? null
+            : { id: openThread, source: openAt }
         const plan = planTails({
           threads: candidates.map((thread) => ({
             id: thread.summary.id,
@@ -291,7 +328,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
             lastAt: thread.summary.lastAt,
             seq: thread.summary.seq,
           })),
-          open: openThread,
+          open: openSource,
           inView,
         })
         tailPlan = plan
@@ -302,11 +339,29 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
             targets.push({ id: thread.summary.id, base })
           }
         }
+        // The open thread leaves its tail stream: its row keeps the card
+        // until the page gives its own.
+        const tailCards = tailStreams.cards()
+        const closing =
+          openThread === null ? undefined : tailCards.get(openThread)
+        if (
+          openThread !== null &&
+          closing !== undefined &&
+          !plan.has(openThread) &&
+          !pageCards.has(openThread)
+        ) {
+          heldCards.set(openThread, closing)
+          held = true
+        }
         tailStreams.sync(targets)
+        if (pruneHeld()) held = true
       } while (syncAgain)
     } finally {
       syncing = false
     }
+    // The snapshot of the plan has the held cards of before.
+    if (held) cached = null
+    return held
   }
 
   function changed() {
@@ -612,6 +667,11 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     },
 
     setOpenCards(cards) {
+      // A page that leaves a thread that still waits: its row keeps the
+      // card until the tail stream gives its own.
+      for (const [id, card] of pageCards) {
+        if (!cards.has(id) && waits(id)) heldCards.set(id, card)
+      }
       pageCards = cards
       changed()
     },
@@ -619,8 +679,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     setOpenThread(thread) {
       if (thread === openThread) return
       openThread = thread
-      // The rows show nothing new: only the streams change.
-      syncTails()
+      // Only the streams change, unless a row keeps or drops a held card.
+      if (syncTails()) changed()
     },
 
     setInView(ids) {
@@ -632,7 +692,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         return
       }
       inView = next
-      syncTails()
+      if (syncTails()) changed()
     },
 
     tails: () => tailPlan,

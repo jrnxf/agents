@@ -10,7 +10,9 @@
 // the newest last entry. No DOM: the web layer passes the ids of the rows in
 // view.
 import { PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "../../protocol"
+import { seqOf, turnOf } from "../entry-frame"
 import { openCardOf, type OpenCard, type OpenCardEntry } from "../open-card"
+import { sleep } from "../sleep"
 import { sseMessages } from "./sse"
 import { sourceUrl, type Fetch } from "./wire"
 
@@ -36,8 +38,11 @@ export type TailCandidate = {
  */
 export function planTails(input: {
   threads: readonly TailCandidate[]
-  /** The thread that the page follows, or null. */
-  open: string | null
+  /**
+   * The thread that the page follows, with its source, or null. It counts
+   * when the list hides it too (archived, ended): its page stream is open.
+   */
+  open: { id: string; source: string } | null
   /** The ids of the rows in view. */
   inView: ReadonlySet<string>
   cap?: number
@@ -50,12 +55,12 @@ export function planTails(input: {
     bySource.set(thread.source, list)
   }
   const plan = new Set<string>()
-  for (const threads of bySource.values()) {
-    const opensOne = threads.some((thread) => thread.id === input.open)
-    const room = cap - (opensOne ? 1 : 0)
+  const open = input.open
+  for (const [source, threads] of bySource) {
+    const room = cap - (open?.source === source ? 1 : 0)
     const waiting = threads
       .filter((thread) => thread.state === "waiting")
-      .filter((thread) => thread.id !== input.open)
+      .filter((thread) => thread.id !== open?.id)
       .toSorted((a, b) => {
         const view =
           Number(input.inView.has(b.id)) - Number(input.inView.has(a.id))
@@ -79,36 +84,27 @@ const CARD_TYPES = new Set([
   "question.update",
 ])
 
-/** One entry of a thread stream, from its SSE message, or null. */
-function entryOf(data: unknown): OpenCardEntry | null {
+/**
+ * One entry of a thread stream, from its SSE message, or null. It reads the
+ * seq and the turn as the log of a thread page does (`thread-log.ts`).
+ */
+function entryOf(data: unknown, cursor: string | null): OpenCardEntry | null {
   if (typeof data !== "object" || data === null) return null
   const record = data as Record<string, unknown>
-  if (typeof record.type !== "string" || typeof record.seq !== "number") {
+  if (typeof record.type !== "string" || !CARD_TYPES.has(record.type)) {
     return null
   }
-  if (!CARD_TYPES.has(record.type)) return null
-  const turn = typeof record.turnId === "string" ? record.turnId : null
+  const seq = seqOf(record, cursor)
+  if (seq === null) return null
   return {
-    seq: record.seq,
-    turn,
+    seq,
+    turn: turnOf(record),
     event: record as unknown as OpenCardEntry["event"],
   }
 }
 
 const FIRST_RETRY_MS = 1000
 const MAX_RETRY_MS = 5000
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer)
-      signal.removeEventListener("abort", done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal.addEventListener("abort", done, { once: true })
-  })
-}
 
 /**
  * The open card of a thread from its tail stream, until `signal` aborts. A
@@ -142,8 +138,12 @@ export async function followTail(options: {
       })
       if (!response.ok || response.body === null) {
         await response.body?.cancel().catch(() => undefined)
-        // A 4xx does not change with a new try: the row keeps the summary.
-        if (response.status >= 400 && response.status < 500) return
+        // A 4xx does not change soon: the row keeps the summary, and the
+        // stream tries again at the slowest pace, so it does not hold its
+        // place in the cap with no stream for ever.
+        if (response.status >= 400 && response.status < 500) {
+          delay = MAX_RETRY_MS
+        }
       } else {
         let entries: OpenCardEntry[] = []
         let live = false
@@ -160,13 +160,16 @@ export async function followTail(options: {
             onCard(openCardOf(entries))
             continue
           }
+          // The event name is the type of the entry (protocol 5.4): most
+          // entries open or close no card, and need no parse.
+          if (!CARD_TYPES.has(message.event)) continue
           let data: unknown
           try {
             data = JSON.parse(message.data)
           } catch {
             continue
           }
-          const entry = entryOf(data)
+          const entry = entryOf(data, message.id)
           if (entry === null) continue
           entries.push(entry)
           if (live) onCard(openCardOf(entries))
