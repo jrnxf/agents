@@ -901,6 +901,13 @@
     background-color 200ms ease-out,
     box-shadow 200ms ease-out;
 }
+/* Part 1 keeps the width of its column in the wide list while the list
+   grows, so its text does not wrap again as the width moves. The list is
+   the width of the window, less the 8px sides of the nav; the card leaves
+   57% of that to the right parts and 14px at its left. */
+[data-slot="sidebar"][data-grows] {
+  --band-lead-min: calc((100vw - 16px) * 0.43 - 14px);
+}
 [data-slot="sidebar"][data-full] [data-slot="thin-row"] {
   padding: 12px 57% 12px 14px;
   border-radius: 6px;
@@ -951,7 +958,17 @@
 }
 @media (prefers-reduced-motion: reduce) {
   [data-slot="sidebar"][data-grows],
-  [data-slot="sidebar"][data-grows] * {
+  [data-slot="sidebar"][data-grows]
+    :is(
+      [data-slot="count-line"],
+      [data-slot="full-list-keys"],
+      [data-slot="band-fade"],
+      [data-slot="row-status"],
+      [data-slot="thread-row"],
+      [data-slot="thin-row"],
+      [data-slot="band-lead"],
+      [data-slot="band-side"]
+    ) {
     transition: none !important;
   }
 }

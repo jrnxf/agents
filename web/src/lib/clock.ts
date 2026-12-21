@@ -27,7 +27,16 @@ const clock = (() => {
   }
 })()
 
-/** The time now, in ms. It changes once a second. */
-export function useClock(): number {
-  return React.useSyncExternalStore(clock.subscribe, clock.now, clock.now)
+const still = () => () => {}
+
+/**
+ * The time now, in ms. It changes once a second, or not at all while
+ * `ticks` is false.
+ */
+export function useClock(ticks = true): number {
+  return React.useSyncExternalStore(
+    ticks ? clock.subscribe : still,
+    clock.now,
+    clock.now,
+  )
 }

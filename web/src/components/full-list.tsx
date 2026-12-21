@@ -9,6 +9,7 @@ import {
   type Band,
   type ListThread,
   type OwnerAction,
+  type OwnerCommand,
   type OwnerLabel,
   type PullRequestChip,
   type ThreadListSnapshot,
@@ -17,6 +18,7 @@ import {
 import {
   ArrowUpIcon,
   CircleCheckIcon,
+  ClockIcon,
   CircleHelpIcon,
   CircleXIcon,
   FileIcon,
@@ -45,7 +47,7 @@ export function bandsOpenMs(): number {
   return reducedMotion() ? 0 : BANDS_MS
 }
 
-function reducedMotion(): boolean {
+export function reducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
@@ -59,7 +61,8 @@ export type FullList = {
   mounted: boolean
   full: boolean
   grow: () => void
-  shrink: () => void
+  /** `then` runs when the shrink ends. A grow before that cancels it. */
+  shrink: (then?: () => void) => void
   toggle: () => void
   /** The width of the sidebar stopped: a shrink that ended takes the bands out. */
   settle: () => void
@@ -69,6 +72,11 @@ export function useFullList(): FullList {
   const [mounted, setMounted] = React.useState(false)
   const [full, setFull] = React.useState(false)
   const [growing, setGrowing] = React.useState(false)
+  const afterShrink = React.useRef<(() => void) | null>(null)
+  // The element that had the focus at the grow: it gets it back at the
+  // shrink, as a dialog gives it back when it closes.
+  const returnFocus = React.useRef<HTMLElement | null>(null)
+  const wasFull = React.useRef(false)
 
   // The bands mount closed. Once their closed style is computed, `full`
   // opens them, so each part moves from its closed place.
@@ -91,7 +99,45 @@ export function useFullList(): FullList {
     return () => clearTimeout(timer)
   }, [mounted, full, growing])
 
+  React.useEffect(() => {
+    if (mounted) return
+    const then = afterShrink.current
+    afterShrink.current = null
+    then?.()
+  }, [mounted])
+
+  // The focus goes back after the page lost its `inert`. It stays where it
+  // is when the owner put it on another control of the sidebar.
+  React.useEffect(() => {
+    if (full) {
+      wasFull.current = true
+      return
+    }
+    if (!wasFull.current) return
+    wasFull.current = false
+    const back = returnFocus.current
+    returnFocus.current = null
+    const active = document.activeElement
+    const inList =
+      active === null ||
+      active === document.body ||
+      (active instanceof HTMLElement &&
+        active.closest('[data-slot="sidebar"] nav') !== null)
+    if (back !== null && back.isConnected && inList) {
+      back.focus({ preventScroll: true })
+    }
+  }, [full])
+
   const grow = React.useCallback(() => {
+    afterShrink.current = null
+    const active = document.activeElement
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active.closest('[data-slot="sidebar"] nav') === null
+    ) {
+      returnFocus.current = active
+    }
     if (mounted) {
       setFull(true)
       return
@@ -99,7 +145,8 @@ export function useFullList(): FullList {
     setMounted(true)
     setGrowing(true)
   }, [mounted])
-  const shrink = React.useCallback(() => {
+  const shrink = React.useCallback((then?: () => void) => {
+    afterShrink.current = then ?? null
     setGrowing(false)
     setFull(false)
   }, [])
@@ -122,7 +169,9 @@ export function useFullList(): FullList {
 /**
  * ↑ and ↓ (or k and j) move the keyboard mark, Enter opens the marked row,
  * and Esc shrinks the list (spec 5.8). The keys work only while the list is
- * wide, outside a field and with no open layer.
+ * wide, outside a field and with no open layer. The list covers the page,
+ * so it takes each one-key shortcut first (capture) and the page under it
+ * does not get it: a question card does not take Esc or a number.
  */
 export function useFullListKeys({
   active,
@@ -145,6 +194,7 @@ export function useFullListKeys({
     const onKey = (event: KeyboardEvent) => {
       const key = shortcutKey(event)
       if (key === null) return
+      event.stopImmediatePropagation()
       if (key === "escape") {
         event.preventDefault()
         shrink()
@@ -179,8 +229,8 @@ export function useFullListKeys({
         open(mark)
       }
     }
-    window.addEventListener("keydown", onKey)
-    return () => window.removeEventListener("keydown", onKey)
+    window.addEventListener("keydown", onKey, { capture: true })
+    return () => window.removeEventListener("keydown", onKey, { capture: true })
   }, [active, rows, mark, setMark, open, shrink])
 }
 
@@ -289,10 +339,17 @@ function leadLook(
   }
 }
 
-/** The band of a row, at the time of the clock. */
-function useBand(thread: ListThread, snapshot: ThreadListSnapshot): Band {
-  const now = useClock()
-  return bandIn(snapshot, thread, now)
+/**
+ * The band of a row at the time of the clock, while the bands are in the
+ * page (`on`). Else null, and the row does not follow the clock.
+ */
+export function useRowBand(
+  thread: ListThread,
+  snapshot: ThreadListSnapshot,
+  on: boolean,
+): Band | null {
+  const now = useClock(on)
+  return on ? bandIn(snapshot, thread, now) : null
 }
 
 /**
@@ -302,18 +359,19 @@ function useBand(thread: ListThread, snapshot: ThreadListSnapshot): Band {
 export function BandLead({
   thread,
   snapshot,
+  band,
 }: {
   thread: ListThread
   snapshot: ThreadListSnapshot
+  band: Band
 }) {
-  const band = useBand(thread, snapshot)
   const look = leadLook(band, thread, snapshot)
   return (
     <span data-slot="band-lead" className="grid">
       <span className="min-h-0 overflow-hidden">
         <span
           data-slot="band-fade"
-          className="flex min-w-110 items-start gap-1.75 pt-1.5 text-ui leading-4.5 [&>span:first-child]:mt-0.5 [&>svg]:mt-0.5 [&>svg]:size-3.5 [&>svg]:shrink-0"
+          className="flex min-w-(--band-lead-min) items-start gap-1.75 pt-1.5 text-ui leading-4.5 [&>span:first-child]:mt-0.5 [&>svg]:mt-0.5 [&>svg]:size-3.5 [&>svg]:shrink-0"
         >
           {look.icon}
           <span className="line-clamp-2 min-w-0 text-soft-foreground">
@@ -491,46 +549,34 @@ function OwnerMark({ who }: { who: OwnerLabel["who"] }) {
 }
 
 /**
- * Sends the command of an action to the runner of the thread. Each other
- * action opens the thread: one with no command, a message (it needs a draft)
- * or a stop (it needs the id of the turn), and each action of a host thread,
- * which has no command path in the app yet.
+ * The command that an action sends from the list: only a retry and the
+ * answer of an approval, which need nothing more. Every other action opens
+ * the thread: one with no command, a message (it needs a draft), a stop (it
+ * needs the id of the turn), and each action of a host thread, which has no
+ * command path in the app yet.
  */
-async function runAction(
+type ListCommand = Extract<
+  OwnerCommand,
+  { type: "turn.retry" | "approval.answer" }
+>
+
+function listCommand(
   thread: ListThread,
   action: OwnerAction,
-  open: () => void,
-) {
-  const command = action.command
-  if (
-    command === null ||
-    command.type === "message.send" ||
-    command.type === "turn.cancel" ||
-    thread.sourceKind !== "runner"
-  ) {
-    open()
-    return
+): ListCommand | null {
+  const { command } = action
+  if (command === null || thread.sourceKind !== "runner") return null
+  if (command.type === "turn.retry" || command.type === "approval.answer") {
+    return command
   }
-  try {
-    const client = await protocolClient()
-    if (client === null) {
-      open()
-      return
-    }
-    const receipt = await client.command({
-      ...command,
-      id: crypto.randomUUID(),
-      thread: thread.summary.id,
-    })
-    if (receipt.state === "refused") {
-      toast.add({ title: receipt.reason.message, timeout: 8_000 })
-    }
-  } catch (error) {
-    toast.add({
-      title: error instanceof Error ? error.message : "The command did not go.",
-      timeout: 8_000,
-    })
-  }
+  return null
+}
+
+/** The reason of a failed command, for the owner. */
+function failure(cause: unknown): string {
+  return cause instanceof Error && cause.message !== ""
+    ? cause.message
+    : "The command did not go."
 }
 
 // --- The side column ----------------------------------------------------------
@@ -542,17 +588,59 @@ async function runAction(
  */
 export function BandSide({
   thread,
-  snapshot,
+  band,
   onOpen,
 }: {
   thread: ListThread
-  snapshot: ThreadListSnapshot
+  band: Band
   /** Opens the thread, as a click on the card does. */
   onOpen: () => void
 }) {
-  const band = useBand(thread, snapshot)
   const { owner } = band
   const actions = owner.actions.slice(0, 2)
+  // A sent command keeps the buttons of the row off until its receipt. An
+  // accepted one keeps them off until the actions change: the thread moved
+  // on. A waiting one waits in the mailbox of the hub: the Mac sleeps. The
+  // thread view does the same (`thread-lines.tsx`, `thread-cards.tsx`).
+  const shown = actions.map((action) => `${action.kind}:${action.label}`)
+  const shownKey = shown.join("|")
+  const [sent, setSent] = React.useState<{
+    key: string
+    state: "pending" | "waiting"
+  } | null>(null)
+  const current = sent !== null && sent.key === shownKey ? sent : null
+
+  const run = async (action: OwnerAction) => {
+    const command = listCommand(thread, action)
+    if (command === null) {
+      onOpen()
+      return
+    }
+    setSent({ key: shownKey, state: "pending" })
+    try {
+      const client = await protocolClient()
+      if (client === null) {
+        setSent(null)
+        onOpen()
+        return
+      }
+      const receipt = await client.command({
+        ...command,
+        id: crypto.randomUUID(),
+        thread: thread.summary.id,
+      })
+      if (receipt.state === "refused") {
+        setSent(null)
+        toast.add({ title: receipt.reason.message, timeout: 8_000 })
+      } else if (receipt.state === "waiting") {
+        setSent({ key: shownKey, state: "waiting" })
+      }
+    } catch (cause) {
+      setSent(null)
+      toast.add({ title: failure(cause), timeout: 8_000 })
+    }
+  }
+
   return (
     <div
       data-slot="band-side"
@@ -590,17 +678,27 @@ export function BandSide({
             </div>
             {actions.length > 0 && (
               <div className="pointer-events-auto flex gap-1.5">
-                {actions.map((action) => (
+                {actions.map((action, at) => (
                   <Button
-                    key={`${action.kind}:${action.label}`}
+                    key={shown[at]}
                     size="xs"
                     variant={action.primary ? "default" : "outline"}
-                    onClick={() => void runAction(thread, action, onOpen)}
+                    disabled={current?.state === "pending"}
+                    onClick={() => void run(action)}
                   >
                     {action.label}
                   </Button>
                 ))}
               </div>
+            )}
+            {current?.state === "waiting" && (
+              <span
+                data-slot="band-waiting"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                <ClockIcon aria-hidden className="size-3 shrink-0" />
+                Waiting for the Mac
+              </span>
             )}
           </div>
         </div>

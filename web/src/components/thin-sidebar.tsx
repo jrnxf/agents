@@ -42,7 +42,9 @@ import {
   BandSide,
   CountLine,
   KeyHint,
+  reducedMotion,
   useFullListKeys,
+  useRowBand,
   type FullList,
 } from "@/components/full-list"
 import { newThreadPage, type WorkspacePath } from "@/components/nav"
@@ -150,10 +152,12 @@ function ThinRow({
   snapshot,
   selected,
   marked,
-  band,
+  banded,
+  full,
   kids,
   actions,
   onNavigate,
+  onOpen,
 }: {
   thread: ListThread
   snapshot: ThreadListSnapshot
@@ -161,13 +165,17 @@ function ThinRow({
   /** The keyboard mark of the full list is on this row. */
   marked: boolean
   /** The band of the full list is in the page (`FullList.mounted`). */
-  band: boolean
+  banded: boolean
+  /** The list is wide, or grows (`FullList.full`). */
+  full: boolean
   kids: number
   actions: React.ReactNode
   onNavigate?: () => void
+  /** Opens a thread from the full list: the list shrinks first. */
+  onOpen: (id: string) => void
 }) {
   const { summary } = thread
-  const navigate = useNavigate()
+  const band = useRowBand(thread, snapshot, banded)
   const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
   const place =
     thread.place === "mac" ? "Mac" : thread.place === "host" ? "Host" : "Remote"
@@ -176,7 +184,22 @@ function ThinRow({
       <Link
         to="/threads/$threadId"
         params={{ threadId: summary.id }}
-        onClick={onNavigate}
+        onClick={(event) => {
+          // A plain click on a card opens the thread after the shrink. A
+          // click with a modifier keeps its own meaning (a new window).
+          const plain =
+            event.button === 0 &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.shiftKey &&
+            !event.altKey
+          if (full && plain) {
+            event.preventDefault()
+            onOpen(summary.id)
+            return
+          }
+          onNavigate?.()
+        }}
         data-slot="thin-row"
         data-thread={summary.id}
         data-selected={selected || undefined}
@@ -224,19 +247,15 @@ function ThinRow({
             </span>
           )}
         </span>
-        {band && <BandLead thread={thread} snapshot={snapshot} />}
+        {band !== null && (
+          <BandLead thread={thread} snapshot={snapshot} band={band} />
+        )}
       </Link>
-      {band && (
+      {band !== null && (
         <BandSide
           thread={thread}
-          snapshot={snapshot}
-          onOpen={() => {
-            onNavigate?.()
-            void navigate({
-              to: "/threads/$threadId",
-              params: { threadId: summary.id },
-            })
-          }}
+          band={band}
+          onOpen={() => onOpen(summary.id)}
         />
       )}
       {actions !== null && actions !== undefined && (
@@ -408,8 +427,29 @@ export function ThinSidebar({
       return
     }
     scrolledFull.current = true
-    const timer = setTimeout(scroll, bandsOpenMs())
-    return () => clearTimeout(timer)
+    const nav = navRef.current
+    if (nav === null || bandsOpenMs() === 0) {
+      scroll()
+      return
+    }
+    // The bands open on the next frame, so a timer of their time ends a
+    // frame early. The end of their transition is the true end; the timer
+    // is for a transition that does not run.
+    const onEnd = (event: TransitionEvent) => {
+      if (event.propertyName !== "grid-template-rows") return
+      done()
+    }
+    const timer = setTimeout(() => done(), bandsOpenMs() + 100)
+    const done = () => {
+      clearTimeout(timer)
+      nav.removeEventListener("transitionend", onEnd)
+      scroll()
+    }
+    nav.addEventListener("transitionend", onEnd)
+    return () => {
+      clearTimeout(timer)
+      nav.removeEventListener("transitionend", onEnd)
+    }
   }, [full, mark])
   const rowIds = React.useMemo(
     () =>
@@ -418,26 +458,42 @@ export function ThinSidebar({
         .flatMap((group) => group.threads.map((thread) => thread.summary.id)),
     [groups, folds],
   )
-  // A click on a card shrinks the list, and the thread opens under it.
+  // A link of the sidebar shrinks the list, and its page opens under it.
   const onRowNavigate = React.useCallback(() => {
     shrink?.()
     onNavigate?.()
   }, [shrink, onNavigate])
+  // A card first shrinks the list, then opens its thread (spec 5.8). With
+  // reduced motion the shrink takes one frame, so the thread opens at once.
   const openRow = React.useCallback(
     (id: string) => {
-      onRowNavigate()
-      void navigate({ to: "/threads/$threadId", params: { threadId: id } })
+      onNavigate?.()
+      const go = () =>
+        void navigate({ to: "/threads/$threadId", params: { threadId: id } })
+      if (full && shrink !== undefined && !reducedMotion()) {
+        shrink(go)
+        return
+      }
+      shrink?.()
+      go()
     },
-    [navigate, onRowNavigate],
+    [full, navigate, onNavigate, shrink],
   )
+  const close = React.useCallback(() => shrink?.(), [shrink])
   useFullListKeys({
     active: full,
     rows: rowIds,
     mark,
     setMark,
     open: openRow,
-    shrink: onRowNavigate,
+    shrink: close,
   })
+  // The keys of the list go to the list: at the grow the focus moves to it
+  // from the page, which turns inert. At the shrink `useFullList` gives it
+  // back.
+  React.useEffect(() => {
+    if (full) navRef.current?.focus({ preventScroll: true })
+  }, [full])
 
   return (
     <div
@@ -531,8 +587,9 @@ export function ThinSidebar({
       {slots.banner}
       <nav
         ref={navRef}
+        tabIndex={-1}
         aria-label="Threads"
-        className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3"
+        className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3 outline-none"
       >
         <button
           type="button"
@@ -585,7 +642,9 @@ export function ThinSidebar({
                       snapshot={snapshot}
                       selected={thread.summary.id === selectedThread}
                       marked={full && thread.summary.id === mark}
-                      band={banded}
+                      banded={banded}
+                      full={full}
+                      onOpen={openRow}
                       kids={kids.get(thread.summary.id) ?? 0}
                       actions={slots.rowActions?.(thread)}
                       onNavigate={onRowNavigate}

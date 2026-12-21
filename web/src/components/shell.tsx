@@ -257,7 +257,12 @@ function ShellBody() {
                 className="w-full"
               />
             </aside>
-            <div className="flex min-w-0 flex-1 flex-col">
+            {/* The full list covers the page: no focus, no click, no key. */}
+            <div
+              data-slot="main-column"
+              inert={fullList.full}
+              className="flex min-w-0 flex-1 flex-col"
+            >
               <CredentialBanner />
               <main data-slot="main" className="min-h-0 min-w-0 flex-1">
                 <Outlet />
