@@ -3,6 +3,7 @@
 // and the details (spent and context). Pure: no React, no DOM, no clock.
 // The panel in the web app draws what these functions give.
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
+import { byStart } from "./threads/tree"
 
 import type { CostEvent, StepStartEvent, StepUsageEvent } from "../protocol"
 import type { ThreadRow } from "./threads/gaps"
@@ -259,8 +260,8 @@ export function splitPath(path: string): { name: string; folder: string } {
 
 /**
  * The child threads of a thread: the summaries whose `parent` is it, the
- * newest first. `GET /v1/threads` has no filter by parent, so this reads
- * the joined list.
+ * oldest start first, as in the sidebar (thread tools spec 5.7). `GET
+ * /v1/threads` has no filter by parent, so this reads the joined list.
  */
 export function childThreadsOf(
   summaries: Iterable<ThreadRow>,
@@ -268,11 +269,7 @@ export function childThreadsOf(
 ): ThreadRow[] {
   return [...summaries]
     .filter((summary) => summary.parent === thread)
-    .toSorted(
-      (a, b) =>
-        (b.lastAt ?? Number.NEGATIVE_INFINITY) -
-        (a.lastAt ?? Number.NEGATIVE_INFINITY),
-    )
+    .toSorted(byStart)
 }
 
 // --- Spent --------------------------------------------------------------------

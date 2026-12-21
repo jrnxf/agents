@@ -14,16 +14,19 @@
 // - `quiet`: the banner says why the list is empty, so "No threads yet."
 //   does not show (5.5).
 import {
-  childCounts,
+  foldedAncestor,
   modelLabel,
   needsYouGroups,
   type OwnerLabel,
   repositoryLabel,
   thinStatusOf,
+  threadTree,
   titleOf,
+  treeRowIds,
   type ListThread,
   type ThreadGroup,
   type ThreadListSnapshot,
+  type TreeNode,
 } from "@jrnxf/agents/chat/client"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {
@@ -81,9 +84,18 @@ export type SidebarSlots = {
 /** The key of the folded groups of this device. */
 const FOLDS_KEY = "agents:sidebar-folds"
 
-function readFolds(): ReadonlySet<string> {
+/**
+ * The key of the folded parents of this device (thread tools spec 5.7). A
+ * parent is open by default, so the list holds the folded ones.
+ */
+const CHILD_FOLDS_KEY = "agents:sidebar-child-folds"
+
+/** The most folded parents the device keeps: the oldest fold goes first. */
+const CHILD_FOLDS_MAX = 200
+
+function readFolds(key: string): ReadonlySet<string> {
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? "[]")
+    const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "[]")
     return new Set(
       Array.isArray(kept)
         ? kept.filter((key): key is string => typeof key === "string")
@@ -94,21 +106,30 @@ function readFolds(): ReadonlySet<string> {
   }
 }
 
-/** The folded groups, kept on this device (spec 5.7, issue 05 item 6). */
-function useFolds() {
-  const [folds, setFolds] = React.useState(readFolds)
-  const toggle = React.useCallback((key: string) => {
-    setFolds((before) => {
-      const next = new Set(before)
-      if (!next.delete(key)) next.add(key)
-      try {
-        localStorage.setItem(FOLDS_KEY, JSON.stringify([...next]))
-      } catch {
-        // No storage: the fold lasts until a reload.
-      }
-      return next
-    })
-  }, [])
+/**
+ * The folds kept on this device under `storageKey`: the folded groups (spec
+ * 5.7, issue 05 item 6) or the folded parents (thread tools issue 09).
+ */
+function useFolds(storageKey: string, max = Number.POSITIVE_INFINITY) {
+  const [folds, setFolds] = React.useState(() => readFolds(storageKey))
+  const toggle = React.useCallback(
+    (key: string) => {
+      setFolds((before) => {
+        const next = new Set(before)
+        if (!next.delete(key)) next.add(key)
+        try {
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify([...next].slice(-max)),
+          )
+        } catch {
+          // No storage: the fold lasts until a reload.
+        }
+        return next
+      })
+    },
+    [storageKey, max],
+  )
   return { folds, toggle }
 }
 
@@ -212,6 +233,24 @@ function ThinOwnerActions({
   )
 }
 
+/** "2 child threads". */
+function kidsLabel(kids: number): string {
+  return `${kids} child ${kids === 1 ? "thread" : "threads"}`
+}
+
+/** The child count of a row: a chip at the start of its title line. */
+const kidsChip =
+  "inline-flex h-4 shrink-0 items-center gap-0.75 rounded-xs bg-fg7 px-1 meta-size font-medium text-muted-foreground num"
+
+function KidsCount({ kids }: { kids: number }) {
+  return (
+    <>
+      <GitForkIcon aria-hidden data-slot="kids-icon" className="size-[11px]" />
+      {kids}
+    </>
+  )
+}
+
 function ThinRow({
   thread,
   snapshot,
@@ -220,7 +259,9 @@ function ThinRow({
   banded,
   filtered,
   full,
+  holds,
   kids,
+  fold,
   actions,
   muted,
   onNavigate,
@@ -237,7 +278,16 @@ function ThinRow({
   filtered: boolean
   /** The list is wide, or grows (`FullList.full`). */
   full: boolean
+  /** The open thread sits under this row, and the fold hides it. */
+  holds: boolean
+  /** The children that the fold opens: the ones in the tree under the row. */
   kids: number
+  /**
+   * The fold of the children under the row (thread tools spec 5.7). With
+   * it, the child count is the button that opens and closes the fold.
+   * Without it (the "Needs you" filter), the rows are flat and no count shows.
+   */
+  fold?: { open: boolean; controls: string; onToggle: () => void }
   actions: React.ReactNode
   muted: boolean
   onNavigate?: () => void
@@ -281,13 +331,14 @@ function ThinRow({
         data-thread={summary.id}
         data-selected={selected || undefined}
         data-marked={marked || undefined}
+        data-holds={holds || undefined}
         data-muted={muted || undefined}
         aria-current={selected ? "page" : undefined}
         title={muted ? "The last state the runner gave" : undefined}
         className={cn(
           "col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55",
           owner === null
-            ? "hover:bg-sidebar-accent/60 data-selected:bg-sidebar-accent"
+            ? "group-hover/row:not-data-holds:not-data-selected:bg-sidebar-accent/60 data-holds:bg-sidebar-accent/40 data-selected:bg-sidebar-accent"
             : "pb-1",
         )}
       >
@@ -311,6 +362,13 @@ function ThinRow({
           <RowStatus thread={thread} snapshot={snapshot} />
         </span>
         <span className="flex h-5 min-w-0 items-center gap-1.5">
+          {kids > 0 && (
+            // The room of the fold button, which sits over it: a button
+            // cannot live inside a link.
+            <span aria-hidden className={cn(kidsChip, "invisible")}>
+              <KidsCount kids={kids} />
+            </span>
+          )}
           <span
             data-slot="row-title"
             className={cn(
@@ -320,22 +378,29 @@ function ThinRow({
           >
             {titleOf(summary)}
           </span>
-          {kids > 0 && (
-            <span
-              data-slot="row-kids"
-              title={`${kids} child ${kids === 1 ? "thread" : "threads"}`}
-              className="inline-flex h-4 shrink-0 items-center gap-0.75 rounded-xs bg-fg7 px-1 meta-size font-medium text-muted-foreground num"
-            >
-              <GitForkIcon aria-hidden className="size-[11px]" />
-              {kids}
-            </span>
-          )}
         </span>
         {owner !== null && <OwnerLine owner={owner} />}
         {band !== null && (
           <BandLead thread={thread} snapshot={snapshot} band={band} />
         )}
       </Link>
+      {kids > 0 && fold !== undefined && (
+        <button
+          type="button"
+          data-slot="row-kids"
+          aria-expanded={fold.open}
+          aria-controls={fold.open ? fold.controls : undefined}
+          aria-label={kidsLabel(kids)}
+          title={`${fold.open ? "Hide" : "Show"} ${kidsLabel(kids)}`}
+          onClick={fold.onToggle}
+          className={cn(
+            kidsChip,
+            "absolute top-[26px] left-2 outline-none group-has-data-muted/row:opacity-55 before:absolute before:-inset-1 hover:bg-fg10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+          )}
+        >
+          <KidsCount kids={kids} />
+        </button>
+      )}
       {owner !== null && (
         <ThinOwnerActions
           thread={thread}
@@ -359,6 +424,78 @@ function ThinRow({
         </div>
       )}
     </div>
+  )
+}
+
+type RowFold = React.ComponentProps<typeof ThinRow>["fold"]
+
+/**
+ * A row and, under it, its children with the tree lines (thread tools spec
+ * 5.7): one vertical line down the left edge of the children, at the center
+ * of the fork icon of the parent, and an elbow to each child. The line ends
+ * at the elbow of the last child. With `folds` null (the filter), the rows
+ * have no fold.
+ */
+function TreeRows({
+  node,
+  folds,
+  renderRow,
+}: {
+  node: TreeNode
+  folds: { folds: ReadonlySet<string>; toggle: (key: string) => void } | null
+  renderRow: (
+    thread: ListThread,
+    fold: RowFold,
+    kids: number,
+  ) => React.ReactNode
+}) {
+  const id = node.thread.summary.id
+  const childrenId = `thread-children-${id}`
+  const open = folds !== null && !folds.folds.has(id)
+  const fold: RowFold =
+    folds === null || node.children.length === 0
+      ? undefined
+      : { open, controls: childrenId, onToggle: () => folds.toggle(id) }
+  return (
+    <>
+      {renderRow(node.thread, fold, node.children.length)}
+      {open && node.children.length > 0 && (
+        <div
+          id={childrenId}
+          role="group"
+          aria-label={`Child threads of ${titleOf(node.thread.summary)}`}
+          data-slot="thread-children"
+          className="flex flex-col gap-0.5"
+        >
+          {node.children.map((child, index) => {
+            const last = index === node.children.length - 1
+            return (
+              <div
+                key={`${child.thread.source}:${child.thread.summary.id}`}
+                data-slot="tree-child"
+                className="relative flex flex-col gap-0.5 pl-7"
+              >
+                {/* The center of the fork icon: 8px of row, 4px of chip, half of 11px. */}
+                <span
+                  aria-hidden
+                  data-slot="tree-line"
+                  className={cn(
+                    "absolute -top-0.5 left-[17px] w-px bg-border-strong",
+                    last ? "h-[27px]" : "bottom-0",
+                  )}
+                />
+                <span
+                  aria-hidden
+                  data-slot="tree-elbow"
+                  className="absolute top-6 left-[17px] h-px w-[11px] bg-border-strong"
+                />
+                <TreeRows node={child} folds={folds} renderRow={renderRow} />
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -474,11 +611,8 @@ export function ThinSidebar({
   // The phone opens the new thread above its home list (issue 09).
   const phone = useIsPhone()
   const snapshot = useThreadListSnapshot()
-  const { folds, toggle } = useFolds()
-  const kids = React.useMemo(
-    () => childCounts(snapshot.threads),
-    [snapshot.threads],
-  )
+  const { folds, toggle } = useFolds(FOLDS_KEY)
+  const childFolds = useFolds(CHILD_FOLDS_KEY, CHILD_FOLDS_MAX)
   // The filter shows the threads of the one count (spec 5.10).
   const groups = React.useMemo(
     () =>
@@ -546,13 +680,60 @@ export function ThinSidebar({
       nav.removeEventListener("transitionend", onEnd)
     }
   }, [full, mark])
+  // Each group as a tree of parents and children (thread tools spec 5.7).
+  // The filter is a flat list: each thread that needs the owner is its own
+  // row, and no fold can hide one.
+  const trees = React.useMemo(
+    () =>
+      new Map(
+        groups.map((group) => [
+          group.key,
+          needsOnly
+            ? group.threads.map((thread) => ({ thread, children: [] }))
+            : threadTree(group.threads),
+        ]),
+      ),
+    [groups, needsOnly],
+  )
   const rowIds = React.useMemo(
     () =>
       groups
         .filter((group) => !folds.has(group.key))
-        .flatMap((group) => group.threads.map((thread) => thread.summary.id)),
-    [groups, folds],
+        .flatMap((group) =>
+          treeRowIds(trees.get(group.key) ?? [], childFolds.folds),
+        ),
+    [groups, folds, trees, childFolds.folds],
   )
+  // A fold that hides the marked row moves the mark to the folded parent, so
+  // the keys never act on a row that is not in view.
+  const markHidden = React.useMemo(() => {
+    if (mark === null || rowIds.includes(mark)) return null
+    for (const group of groups) {
+      if (folds.has(group.key)) continue
+      const parent = foldedAncestor(
+        trees.get(group.key) ?? [],
+        childFolds.folds,
+        mark,
+      )
+      if (parent !== null) return parent
+    }
+    return null
+  }, [mark, rowIds, groups, folds, trees, childFolds.folds])
+  if (markHidden !== null) setMark(markHidden)
+  // The folded parent that holds the open thread gets a quiet mark.
+  const holdsSelected = React.useMemo(() => {
+    if (selectedThread === undefined) return null
+    for (const group of groups) {
+      if (folds.has(group.key)) continue
+      const parent = foldedAncestor(
+        trees.get(group.key) ?? [],
+        childFolds.folds,
+        selectedThread,
+      )
+      if (parent !== null) return parent
+    }
+    return null
+  }, [selectedThread, groups, folds, trees, childFolds.folds])
   // The rows in view get their tail streams first (spec 5.10).
   useReportInView(navRef, snapshot.loaded ? rowIds : [])
   // A link of the sidebar shrinks the list, and its page opens under it.
@@ -745,21 +926,29 @@ export function ThinSidebar({
                   onToggle={() => toggle(group.key)}
                 />
                 {!folded &&
-                  group.threads.map((thread) => (
-                    <ThinRow
-                      key={`${thread.source}:${thread.summary.id}`}
-                      thread={thread}
-                      snapshot={snapshot}
-                      selected={thread.summary.id === selectedThread}
-                      marked={full && thread.summary.id === mark}
-                      banded={banded}
-                      filtered={needsOnly}
-                      full={full}
-                      onOpen={openRow}
-                      kids={kids.get(thread.summary.id) ?? 0}
-                      actions={slots.rowActions?.(thread)}
-                      muted={slots.muted?.(thread) ?? false}
-                      onNavigate={onRowNavigate}
+                  (trees.get(group.key) ?? []).map((node) => (
+                    <TreeRows
+                      key={`${node.thread.source}:${node.thread.summary.id}`}
+                      node={node}
+                      folds={needsOnly ? null : childFolds}
+                      renderRow={(thread, fold, kids) => (
+                        <ThinRow
+                          thread={thread}
+                          snapshot={snapshot}
+                          selected={thread.summary.id === selectedThread}
+                          marked={full && thread.summary.id === mark}
+                          banded={banded}
+                          filtered={needsOnly}
+                          full={full}
+                          holds={thread.summary.id === holdsSelected}
+                          onOpen={openRow}
+                          kids={kids}
+                          fold={fold}
+                          actions={slots.rowActions?.(thread)}
+                          muted={slots.muted?.(thread) ?? false}
+                          onNavigate={onRowNavigate}
+                        />
+                      )}
                     />
                   ))}
               </div>

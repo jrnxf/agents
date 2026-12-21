@@ -23,3 +23,5 @@ export * from "./tails"
 export * from "./answers"
 // The groups of the phone home list (thread screens issue 09).
 export * from "./phone"
+// The list as a tree of parents and children (thread tools issue 09).
+export * from "./tree"
