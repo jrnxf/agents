@@ -1,0 +1,69 @@
+# The "needs you" mark of the summary
+
+Status: not built.
+
+Wave 6. Spec: [thread protocol](../spec.md), section 5.18, and the owner's picks of 2026-12-21, second round (question 7.8).
+
+## What
+
+1. `needsYouOf(summary)`, a pure function in a new file `chat/protocol/needs-you.ts`. It is true when one of these holds:
+   - the state is `waiting`,
+   - a cut turn waits: the `subtype` of `lastResult` is `runner_restart_approval`, `runner_restart_limit` or `runner_restart_setting`, and no turn runs,
+   - a limit stopped the last turn: `limit` is not null, and no turn runs,
+   - the last turn failed (`turnFailed` of `chat/protocol/failed-turn.ts`), and `seq` is past `seenSeq`,
+   - an open pull request has a failed check that no agent fixes.
+2. The part of the "who" rule of `ownerOf` (`chat/client/owner-label.ts`) that reads only the summary moves into `needsYouOf`. `ownerOf` calls it, so the row label and the mark on the wire never differ. The set of cut subtypes (`CUT_WAITS`) moves with it.
+3. `summaryOf` in `runner/core/core.ts` sets `needsYou` with `needsYouOf`, in place of `state === "waiting" || state === "failed"`. A seen write that raises the mark (issue 09) sends the summary again, so `needsYou` turns false once the owner sees a failure.
+4. Fixtures, in `chat/client/owner-label.fixtures.ts` and `chat/client/threads/summaries.fixtures.ts`: a cut turn that waits, a limit, a failure that the owner saw and a failure that the owner did not see. The summary fixtures in `tests/fixtures/protocol/` get the same four.
+
+## The fields it reads
+
+From issue 10, the summary facts of section 5.17:
+
+- `lastResult`: its `status`, its `subtype` and `cancelled`.
+- `limit`: whether it is null.
+- `lastCardAnswer`: its `answer`, which `turnFailed` reads for a denied card.
+
+From issue 09: `seenSeq`.
+
+From the summary of today: `state`, `seq` and `pullRequests` (the state of each, its checks and its fixer).
+
+If the owner's pick of question 7.7 gives the facts another form, `needsYouOf` reads the same facts from that form. The rule does not change.
+
+## Why
+
+The owner picked the rule of the screens, on the summary alone (spec section 6, question 7.8). Today the runner marks each failed thread as needing the owner, even after the owner saw it. It marks no cut turn and no limit. The push of the hub and a list on the hub run no `ownerOf`, so they need the mark on the wire to agree with the row. T3 Code derives its status from the same facts in one function (`resolveThreadStatusPill`).
+
+## Acceptance check
+
+- For each fixture summary, `needsYouOf(summary)` equals the "you" of `ownerOf(summary)` with no stream (spec section 5.24, item 6).
+- A runner test fails a turn. `needsYou` is true. A seen write at the `seq` of the failure makes it false, and the list stream sends the new summary.
+- A runner test ends a turn with a rejected limit. `needsYou` is true until a new turn runs.
+- A row with no stream shows "A cut turn waits", "Stopped" and "A limit stopped the turn" from the summary alone (spec section 5.24, item 5).
+- `bun preflight` passes.
+
+## Tests
+
+1. "the hub pushes for a failure that the owner saw on the Mac"
+2. "the needs-you mark of the wire and the row label differ"
+
+## Files
+
+New: `chat/protocol/needs-you.ts`. Changed: `chat/protocol/index.ts`, `chat/client/owner-label.ts`, `chat/client/owner-label.fixtures.ts`, `chat/client/threads/summaries.fixtures.ts`, `runner/core/core.ts`, and the summary fixtures in `tests/fixtures/protocol/`.
+
+## Dependencies
+
+Inside this spec:
+
+- Issue 10, the summary facts. It waits for question 7.7 and has no file yet. This issue starts when it lands.
+- Issue 09, the seen mark: `seenSeq`, and the summary that a seen write sends again.
+
+Across specs:
+
+- The thread screens spec, section 5.8: `ownerOf` stays its rule. Only its summary part moves.
+- The hub copy spec, section 5.11: its push reads `needsYou` by this rule. That is a change to a hub copy issue that is not built yet.
+
+## What it does not do
+
+- The snooze of a thread. The app takes a snoozed thread out of its count (spec section 5.18).
+- The parts of `ownerOf` that read the stream. They stay in `chat/client`.
