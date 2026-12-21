@@ -148,9 +148,11 @@ export function RunnerDownNotice({ view }: { view: RunnerView }) {
       className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
     >
       <p className="text-sm text-foreground">{words.text}</p>
-      <p className="max-w-80 text-xs text-muted-foreground">
-        The thread shows again when the runner answers.
-      </p>
+      {view.state !== "version" && (
+        <p className="max-w-80 text-xs text-muted-foreground">
+          The thread shows again when the runner answers.
+        </p>
+      )}
       {words.kind === "banner" && words.button !== null && (
         <Button variant="outline" size="sm" onClick={startRunner}>
           {words.button}

@@ -146,7 +146,8 @@ function isSettled(state: SourceState): boolean {
 
 /** The side that must update, from the code of a version refusal. */
 function updateOfCode(code: string): "app" | "source" {
-  return code === "version_app" ? "app" : "source"
+  // A bad version header is the fault of the app, not of the runner.
+  return code === "version_app" || code === "version_header" ? "app" : "source"
 }
 
 function messageOf(error: unknown): string {

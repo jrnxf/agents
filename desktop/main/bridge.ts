@@ -234,7 +234,11 @@ function forward(
     timer = setTimeout(() => {
       console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
       resolve(
-        problem(504, "runner_timeout", "The runner did not answer in time."),
+        problem(504, "runner_timeout", "The runner did not answer in time.", {
+          // A hung runner gets the grace timers too, so the window ends at
+          // the banner and not at "Starting the runner…" for good.
+          reason: watch.reason(),
+        }),
       )
       close()
     }, timeoutMs)
@@ -242,11 +246,16 @@ function forward(
     // Before an answer: the socket is missing or refused the connect, or
     // the window left first. After an answer, the body stream ends it.
     upstream.on("error", (error: NodeJS.ErrnoException) => {
-      if (!closed) {
-        console.warn(
-          `[bridge] the runner did not answer: ${error.code ?? error.message}`,
-        )
+      // Our own close (the window left, or the timeout above) destroys the
+      // request, and Node then sends this event. That is no failure of the
+      // runner, so it must not start the restart grace of the watch.
+      if (closed) {
+        resolve(problem(499, "request_closed", "The request closed first."))
+        return
       }
+      console.warn(
+        `[bridge] the runner did not answer: ${error.code ?? error.message}`,
+      )
       close()
       // The window reads the state of the runner from the reason (spec
       // 5.5). Each 503 has one, so a stream that drops gets it too.

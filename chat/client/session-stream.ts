@@ -612,8 +612,8 @@ export function parseSseFrame(
 
 /**
  * The frames of one SSE request of a chat server stream. The cursor goes in
- * the `Last-Event-ID` header, as the runner and `chat/server/stream.ts` read
- * it (desktop shell spec 5.3, item 11). The frames end with the body. A
+ * the `Last-Event-ID` header, as `chat/server/stream.ts` reads it (desktop
+ * shell spec 5.3, item 11). The frames end with the body. A
  * status that a new try will not change throws `SessionGoneError`.
  */
 export async function* sseFrames(
