@@ -389,7 +389,7 @@ describe("threadTurns", () => {
     ])
   })
 
-  test("a stopped turn counts its work to the result, not to the stop", () => {
+  test("a stopped turn counts its work to the stop, not to the result", () => {
     // The stop comes at 30s. The driver writes the result at 90s, after
     // its process ended.
     const log = play([
@@ -410,7 +410,7 @@ describe("threadTurns", () => {
 })
 
 describe("threadStatus", () => {
-  test("the state pill says done while the session state runs", () => {
+  test("the state pill follows the session state", () => {
     // A turn ended, and the state says the next one runs before its
     // message comes.
     const entries = play([
@@ -435,10 +435,11 @@ describe("threadStatus", () => {
           queued: [],
         },
       })
-      return threadStatus(log, threadTurns({ log, now: 3 * s, clock })).kind
+      return threadStatus(log, threadTurns({ log, now: 3 * s, clock }))
     }
-    expect(status("running")).toBe("working")
-    expect(status("waiting")).toBe("working")
-    expect(status("idle")).toBe("done")
+    // No turn is live, so the pill shows no time, not a false "0s".
+    expect(status("running")).toEqual({ kind: "working", ms: null })
+    expect(status("waiting")).toEqual({ kind: "working", ms: null })
+    expect(status("idle")).toEqual({ kind: "done" })
   })
 })

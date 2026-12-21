@@ -499,7 +499,7 @@ export function repositoryLabel(place: ThreadPlace | undefined): string | null {
 
 /** The state pill of the top bar (spec 5.2). */
 export type ThreadStatus =
-  | { kind: "working"; ms: number }
+  | { kind: "working"; ms: number | null }
   | { kind: "approval" }
   | { kind: "question" }
   | { kind: "done" }
@@ -533,7 +533,9 @@ export function threadStatus(
     state === undefined
       ? running !== undefined
       : state === "running" || state === "waiting"
-  if (working) return { kind: "working", ms: running?.workMs ?? 0 }
+  // With no live turn (the state runs before the entry of the turn, or after
+  // its `result`), the pill shows no time: a "0s" would be false.
+  if (working) return { kind: "working", ms: running?.workMs ?? null }
   if (state === "failed") return { kind: "failed" }
   return { kind: "done" }
 }
