@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test"
 
 import { initialThreadLog, reduceThreadLog, type ThreadLog } from "./thread-log"
-import { threadTurns } from "./thread-turns"
+import { threadStatus, threadTurns } from "./thread-turns"
 
 type Body = { type: string } & Record<string, unknown>
 
@@ -387,5 +387,58 @@ describe("threadTurns", () => {
     expect(turn?.lines).toEqual([
       { kind: "limit", text: "You hit the 5h limit. It resets at 18:00." },
     ])
+  })
+
+  test("a stopped turn counts its work to the result, not to the stop", () => {
+    // The stop comes at 30s. The driver writes the result at 90s, after
+    // its process ended.
+    const log = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "bun test", 10 * s),
+      {
+        turn: "a",
+        at: 30 * s,
+        body: { type: "run.cancel", from: "running", step: 1 },
+      },
+      { turn: "a", at: 90 * s, body: result("error") },
+    ])
+    const [turn] = threadTurns({ log, now: 100 * s, clock })
+    expect(turn?.fold).toEqual({ workMs: 30 * s, steps: 1 })
+    expect(turn?.steps.map((step) => step.ms)).toEqual([20 * s])
+  })
+})
+
+describe("threadStatus", () => {
+  test("the state pill says done while the session state runs", () => {
+    // A turn ended, and the state says the next one runs before its
+    // message comes.
+    const entries = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "Done.", 1 * s),
+      { turn: "a", at: 2 * s, body: result("success") },
+    ])
+    const status = (state: "idle" | "running" | "waiting") => {
+      const log = reduceThreadLog(entries, {
+        type: "frame",
+        frame: {
+          type: "session",
+          state,
+          can: {
+            send: { whileBusy: "queue", interrupt: true },
+            cancel: state !== "idle",
+            approvals: true,
+            attachments: false,
+          },
+          options: [],
+          queued: [],
+        },
+      })
+      return threadStatus(log, threadTurns({ log, now: 3 * s, clock })).kind
+    }
+    expect(status("running")).toBe("working")
+    expect(status("waiting")).toBe("working")
+    expect(status("idle")).toBe("done")
   })
 })
