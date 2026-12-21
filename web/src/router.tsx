@@ -58,6 +58,7 @@ import { useOpenHandoffOnce } from "@/components/handoff-dialog"
 import { PageHeader, ScreenError } from "@/components/page"
 import { Shell } from "@/components/shell"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
+import { shell } from "@/lib/shell"
 import {
   AgentScreen,
   AgentSkeleton,
@@ -399,7 +400,13 @@ const threadRoute = createRoute({
       <ScreenError
         error={error}
         what="this thread"
-        missing="No thread has this id."
+        // A link into a thread opens the app on this route (desktop shell
+        // spec 5.19). In the shell, the thread list stays beside the line.
+        missing={
+          shell
+            ? "No such thread on this Mac or the hub."
+            : "No thread has this id."
+        }
       />
     </div>
   ),

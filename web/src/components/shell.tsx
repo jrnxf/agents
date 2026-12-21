@@ -12,7 +12,6 @@ import {
   useThreadList,
   useThreadListSnapshot,
 } from "@/app/thread-list"
-import { CommandMenu } from "@/components/command-menu"
 import { CredentialBanner } from "@/components/credential-banner"
 import { useFullList } from "@/components/full-list"
 import { HandoffDialog } from "@/components/handoff-dialog"
@@ -25,6 +24,7 @@ import {
 } from "@/components/nav"
 import { usePushState } from "@/components/notifications-setting"
 import { SidebarHiddenContext, SidebarSheetContext } from "@/components/page"
+import { Palette, type PaletteActions } from "@/components/palette"
 import { MarkHubContext } from "@/components/repo-mark"
 import { useRunnerSlots } from "@/components/runner-state"
 import { StartDialog } from "@/components/start-dialog"
@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/sheet"
 import { Toaster } from "@/components/ui/toast"
 import { UpdateRow } from "@/components/update-row"
+import { WIDE_QUERY } from "@/hooks/use-media-query"
 import { keyRow, matchesChord } from "@/lib/keys"
 import { shell } from "@/lib/shell"
 import { shortcutKey } from "@/lib/shortcut"
@@ -127,6 +128,14 @@ function useMarkSeen(thread: string | undefined) {
   }, [list, local, seq, thread])
 }
 
+/** The "Needs you" row that shows: the one of the sidebar or of the sheet. */
+function visibleNeedsYouRow(): HTMLElement | null {
+  const rows = document.querySelectorAll<HTMLElement>(
+    '[data-slot="needs-you-row"]',
+  )
+  return [...rows].find((row) => row.checkVisibility()) ?? null
+}
+
 function ShellBody() {
   // This browser posts its push subscription again on each page load, so
   // the row of the service stays the one of this browser.
@@ -140,6 +149,9 @@ function ShellBody() {
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  // The "Needs you" filter of the sidebar and of the sheet: one state, so
+  // the palette item sets it for both.
+  const [needsOnly, setNeedsOnly] = React.useState(false)
   const openSheet = React.useCallback(() => setSheetOpen(true), [])
   useMarkSeen(open.thread)
   const fullList = useFullList()
@@ -216,7 +228,7 @@ function ShellBody() {
 
   // The sheet is for a narrow window. It closes when the window gets wide.
   React.useEffect(() => {
-    const wide = window.matchMedia("(min-width: 48rem)")
+    const wide = window.matchMedia(WIDE_QUERY)
     const onChange = () => {
       if (wide.matches) setSheetOpen(false)
       else shrinkFullList()
@@ -226,9 +238,27 @@ function ShellBody() {
   }, [shrinkFullList])
 
   const openMenu = () => setMenuOpen(true)
+  const setSidebarHidden = sidebar.set
+  const paletteActions = React.useMemo<PaletteActions>(
+    () => ({
+      "needs-you": () => {
+        setNeedsOnly(true)
+        // The filter shows in the sidebar, or in the sheet on a narrow window.
+        if (window.matchMedia(WIDE_QUERY).matches) {
+          setSidebarHidden(false)
+        } else setSheetOpen(true)
+        // The row of the filter takes the focus, so it does not stay behind
+        // the sheet.
+        return () => visibleNeedsYouRow()
+      },
+    }),
+    [setSidebarHidden],
+  )
   // The runner states (desktop shell spec 5.5). The browser build shows none.
   const runnerSlots = useRunnerSlots()
   const sidebarProps = {
+    needsOnly,
+    onNeedsOnly: setNeedsOnly,
     selectedThread: open.thread,
     agent: open.agent,
     workspace,
@@ -295,7 +325,11 @@ function ShellBody() {
               />
             </SheetContent>
           </Sheet>
-          <CommandMenu open={menuOpen} onOpenChange={setMenuOpen} />
+          <Palette
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
+            actions={paletteActions}
+          />
           <StartDialog />
           <HandoffDialog />
         </SidebarHiddenContext.Provider>

@@ -10,9 +10,9 @@ export function titleOf(summary: ThreadRow): string {
   return title === "" ? "New thread" : title
 }
 
-function haystackOf(summary: ThreadRow): string {
+/** The fields of a summary after its title, lowercase. */
+function restOf(summary: ThreadRow): string {
   return [
-    titleOf(summary),
     summary.place.repository ?? "",
     summary.place.folder ?? "",
     summary.place.branch ?? "",
@@ -23,18 +23,33 @@ function haystackOf(summary: ThreadRow): string {
     .toLowerCase()
 }
 
+/** The words of a query, lowercase. The palette splits its query with it too. */
+export function wordsOf(query: string): string[] {
+  return query.toLowerCase().split(/\s+/).filter(Boolean)
+}
+
 /**
- * The threads whose fields hold each word of the query, in their order. An
+ * The threads whose fields hold each word of the query. The threads whose
+ * title holds each word come first, so a word of a title finds its thread
+ * at the top (desktop shell issue 08). Each part keeps the list order. An
  * empty query keeps each thread.
  */
 export function searchThreads(
   threads: readonly ListThread[],
   query: string,
 ): ListThread[] {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const words = wordsOf(query)
   if (words.length === 0) return [...threads]
-  return threads.filter((thread) => {
-    const haystack = haystackOf(thread.summary)
-    return words.every((word) => haystack.includes(word))
-  })
+  const byTitle: ListThread[] = []
+  const byOther: ListThread[] = []
+  for (const thread of threads) {
+    const title = titleOf(thread.summary).toLowerCase()
+    if (words.every((word) => title.includes(word))) {
+      byTitle.push(thread)
+      continue
+    }
+    const haystack = `${title}\n${restOf(thread.summary)}`
+    if (words.every((word) => haystack.includes(word))) byOther.push(thread)
+  }
+  return [...byTitle, ...byOther]
 }

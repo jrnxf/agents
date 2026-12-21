@@ -13,7 +13,9 @@ import { app } from "electron"
 import { join } from "node:path"
 
 import { APP_NAME } from "../identity"
+import { firstPath } from "./go"
 import { registerScheme, start } from "./shell"
+import { listenForLinks } from "./thread-links"
 
 // The name of the menu, the Dock and the data folder. Without it, Electron
 // takes the name of desktop/package.json ("@jrnxf/agents-desktop"). It
@@ -41,6 +43,7 @@ if (hidden && process.platform === "darwin") {
 }
 
 registerScheme()
+listenForLinks({ hidden })
 
 const root = app.getAppPath()
 start({
@@ -52,6 +55,7 @@ start({
   preload: join(root, "dist", "preload.cjs"),
   dataDir: app.getPath("userData"),
   hidden,
+  firstPath,
 }).catch((error: unknown) => {
   console.error(`[shell] could not start: ${String(error)}`)
   app.exit(1)

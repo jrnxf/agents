@@ -5,7 +5,6 @@ import {
   averageSeconds,
   homeAgentRow,
   inWords,
-  newestRuns,
   slotLabel,
   todayStats,
   waitingRows,
@@ -305,24 +304,6 @@ describe("homeAgentRow", () => {
       live: [liveRun({ state: "waiting" })],
     })
     expect(waiting.next).toBe("Waiting for you")
-  })
-})
-
-describe("newestRuns", () => {
-  test("it sorts by the start and can leave live runs out", () => {
-    const runs = [
-      apiRun({ id: "old", number: 1, startedAt: iso(at(26, 9)) }),
-      apiRun({ id: "live", number: 3, state: "running", endedAt: null }),
-      apiRun({ id: "new", number: 2, startedAt: iso(at(27, 13)) }),
-    ]
-    expect(newestRuns(runs, 5, "all", now).map((r) => r.id)).toEqual([
-      "live",
-      "new",
-      "old",
-    ])
-    const finished = newestRuns(runs, 1, "finished", now)
-    expect(finished.map((r) => r.id)).toEqual(["new"])
-    expect(finished[0]?.started).toBe("13:00")
   })
 })
 
