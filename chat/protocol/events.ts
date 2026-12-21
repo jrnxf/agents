@@ -433,6 +433,91 @@ export type ApprovalUpdateEvent = {
 }
 
 /**
+ * One choice of a question. The shape of an option of the Agent SDK's
+ * AskUserQuestion input. `preview` is content to show when the owner looks
+ * at the option, such as a code snippet.
+ */
+export type QuestionOption = {
+  label: string
+  description: string
+  preview?: string
+}
+
+/**
+ * One question of a `question` event, in the shape of the Agent SDK's
+ * AskUserQuestion input. The agent is told to keep `header` at 12
+ * characters or fewer, but Claude Code does not check it, so a reader cuts
+ * a longer one. The labels of a question are unique, and so are the
+ * question texts of one event (Claude Code checks both).
+ */
+export type QuestionItem = {
+  question: string
+  /** A short label for a chip, as "Library". */
+  header: string
+  /** 2 to 4 choices. The owner may also give a text of their own. */
+  options: QuestionOption[]
+  /** The owner may pick more than one option. */
+  multiSelect: boolean
+}
+
+/**
+ * The answer of the owner to one question: the labels of the options that
+ * they picked, a text of their own (the "Other" of Claude Code), or a skip
+ * of that one question. Each reply holds exactly one of these fields.
+ */
+export type QuestionReply =
+  | { labels: string[] }
+  | { text: string }
+  | { skipped: true }
+
+/** The states of a question of the agent. */
+export type QuestionState =
+  | "pending"
+  | "answered"
+  /** The owner skipped it, so the agent goes on with no answer. */
+  | "skipped"
+  /** The turn ended before the owner answered. */
+  | "cancelled"
+
+/**
+ * The agent asks the owner one to four questions, and its turn waits for
+ * the answer (thread protocol question 7.6). The runner writes it when the
+ * agent calls its question tool (AskUserQuestion for Claude). A
+ * `question.update` closes it.
+ */
+export type QuestionEvent = {
+  type: "question"
+  id: string
+  /** The step of the call, or null when no step was stored. */
+  step: number | null
+  /** The id of the tool call of the question. */
+  toolUseId: string
+  /** 1 to 4 questions, in order. */
+  questions: QuestionItem[]
+  state: "pending"
+}
+
+/**
+ * A question got an answer or a skip, or the end of its turn closed it. It
+ * holds the answers, so a reader of the log shows the card in its final
+ * state. A reader that meets a state it does not know closes the card.
+ */
+export type QuestionUpdateEvent =
+  | {
+      type: "question.update"
+      id: string
+      state: "answered"
+      /** One reply for each question, in the order of the questions. */
+      answers: QuestionReply[]
+    }
+  | {
+      type: "question.update"
+      id: string
+      state: "skipped" | "cancelled"
+      answers: null
+    }
+
+/**
  * The model proxy of the run refused a request of `claude` in the sandbox
  * (M4 6.11, the Log rule). The service writes it from the host, so it is
  * not a claim of the sandbox. It holds no credential and no request body.
@@ -585,6 +670,8 @@ export type StoredEventBody =
   | ApprovalRequestEvent
   | ApprovalEvent
   | ApprovalUpdateEvent
+  | QuestionEvent
+  | QuestionUpdateEvent
   | StepUsageEvent
   | CostEvent
   | RateLimitSampleEvent

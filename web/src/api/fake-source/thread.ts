@@ -329,6 +329,7 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
     case "thread.create":
     case "turn.retry":
     case "thread.delete":
+    case "question.answer":
       return notYet(command)
   }
 }
