@@ -486,6 +486,26 @@ describe("the Claude driver", () => {
     expect(fake.calls[0]?.interrupts).toBe(0)
   })
 
+  // Bug: the deadline for reading a steer cut off a slow answer even
+  // after Claude Code read the steer.
+  test("a steer can take longer to answer than to read", async () => {
+    const messages = load("steer-late")
+    // Hold the answer after the second read-back.
+    const holdAt = messages.findLastIndex((m) => m.type === "assistant")
+    const record = recordingSink()
+    const { fake, driver } = make([{ messages, holdAt }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Write about the sea." })
+    await Bun.sleep(20)
+    await driver.steer("turn-1", { id: "d2", text: "Then say bye." })
+    await fake.held()
+    await Bun.sleep(200)
+    fake.release()
+
+    const { result } = await record.ended("turn-1")
+    expect(result.status).toBe("success")
+    expect(result.text).toBe("Goodbye!")
+  })
+
   // A steer that Claude Code never reads leaves the turn stuck, or the
   // answer to the first message passes for the answer to the steer.
   test.each(["stays open", "exits"])(
@@ -547,6 +567,23 @@ describe("the Claude driver", () => {
 
     expect(outcome.result.text).toBe("ok")
     expect(fake.calls[0]?.interrupts).toBe(0)
+  })
+
+  // Bug: a model call for a notice before the prompt made a second,
+  // empty notice pass for the answer to the prompt.
+  test("an empty notice after the prompt cannot reuse an earlier model call", async () => {
+    const notice = noticeStream.find((m) => m.type === "result")
+    if (notice?.subtype !== "success") throw new Error("Missing notice result.")
+    const afterPrompt = noticeStream.findLastIndex(isReadBack) + 1
+    const messages = [
+      ...noticeStream.slice(0, afterPrompt),
+      { ...notice, result: "" },
+      ...noticeStream.slice(afterPrompt),
+    ]
+    const record = recordingSink()
+    const { driver } = make([{ messages }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Reply with ok." })
+    expect((await record.ended("turn-1")).result.text).toBe("ok")
   })
 
   // Bug: the driver skipped each first result with the origin
