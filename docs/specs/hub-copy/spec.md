@@ -142,7 +142,7 @@ The terms of the [protocol spec](../thread-protocol/spec.md) section 3 hold. Thi
 
 - The hub checks the credential before the upgrade. A bad one gets a 401 and no upgrade.
 - Each frame is one text message of JSON. No binary message. One message holds one frame of `chat/protocol/line.ts`.
-- The hub sets `maxPayloadLength` to 4 MB. A batch is at most 1 MB, and a `state` or a `snapshot` fits in the rest. A larger message closes the line with 1009 (Bun). The protocol question of the entry size limit (its 7.4) can lower it.
+- The hub sets `maxPayloadLength` to 4 MB. A batch is at most 1 MB, and a `state` or a `snapshot` fits in the rest. A larger message closes the line with 1009 (Bun). The entry limit of 64 KiB (protocol section 5.15) does not change it.
 - The runner sends `hello` first. The hub answers `welcome` or closes the line. Each other frame before `welcome` closes the line with 4400.
 - The hub keeps the line of each runner in a map by runner id. A new line of the same runner closes the old one with 4409 (rule 2).
 - The hub reads frames of one line in order, one at a time. Each frame that changes the store is one transaction.
@@ -437,5 +437,5 @@ The protocol change of section 5.13 lands before wave 2.
 - A native push to the Mac app, which needs a signed app: after the final name (decision 0014, item 7).
 - The Expo phone app: the later spec of the phone app. It reads the same routes.
 - "Pause new runs" on a machine: the runner spec, through the protocol spec.
-- The size limit of an entry: protocol question 7.4.
+- The size limit of an entry: protocol section 5.15 and its issue 08.
 - A relay or access from outside the private network: decision 0013, item 6.

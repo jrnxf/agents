@@ -543,8 +543,8 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | The owner label | The open card, the `session` state, the seen mark, the last `seq`, the last `result` and the `run.cancel` of its turn, the last `rate_limit.sample` with the status `rejected` in that turn, the last card answer, and the pull requests | On the wire, except the pull request cases. For a source that sets no `failed`, `ownerOf` derives it from the last `result` (section 5.8). A row with only a summary uses the fallback of section 5.8 |
 | The last `result` of a thread, with the `run.cancel` of its turn, in the summary | — | Gap: a summary holds no last `result`. A row with no stream needs it to show a cut turn that waits (section 5.8). Until it closes, the row shows it as "Done". The desktop shell spec lists the same gap (its section 5.24) |
 | The last answer of the owner to a card, in the summary | — | Gap: a row with no stream needs it, with the last `result`, to show "Stopped". Until it closes, the row gives the next case that holds. The desktop shell spec carries it in its gap row of the last `result` (its section 5.24), so one summary gap gives both |
-| The "needs you" count | `ownerOf` gives `you`: the state `waiting`, or the state `failed` with entries past the seen mark. A snoozed thread does not count (section 5.8) | Gap: the protocol does not say when the "needs you" mark of a summary is set. Until it does, `ownerOf` derives it |
-| Seen and unseen | `PUT /v1/threads/:thread/seen` | The desktop shell spec owns the write (its issue 04). Protocol question 7.5 |
+| The "needs you" count | `ownerOf` gives `you`: the state `waiting`, or the state `failed` with entries past the seen mark. A snoozed thread does not count (section 5.8) | Gap: the runner does not set the "needs you" mark of a summary by this rule yet. Protocol section 5.18 gives the rule, and protocol issue 11 builds it. Until it lands, `ownerOf` derives it |
+| Seen and unseen | `PUT /v1/threads/:thread/seen` | The desktop shell spec owns the write (its issue 04). Protocol section 5.16, issue 09 |
 | The home list groups | `GET /v1/threads`, `GET /v1/threads/events` (state, last `seq`, last entry time), the seen mark | On the wire. No schema of a summary exists yet |
 | An answer in place on the home list | The open card of the thread, from the tail streams of the shared core of the desktop shell (`tail=0`, at most 5 thread streams for each source with the stream of the open thread counted, for the threads in the state `waiting`, its section 5.10) | On the wire with the whole log. The tail read is protocol question 7.3. A summary holds no card |
 | The usage limit in Usage and on the home list | `GET /api/usage` of the host, as the desktop shell reads it | Host API, not the protocol |
@@ -579,8 +579,8 @@ The gaps, by the spec that can close them:
 | The repository list, the trust mark | The runner spec |
 | The note of an approve, given to the agent | The drivers spec (the options work, as the comment over `permission()` in `runner/drivers/claude/driver.ts` says) |
 | The notes of a message | The notes spec |
-| The tail read, the seen mark | The protocol spec (questions 7.3 and 7.5) |
-| When the "needs you" mark of a summary is set | The protocol spec (section 5.8). Until then, the rule of section 5.8 here |
+| The tail read, the seen mark | The protocol spec: question 7.3 for the tail read, and issue 09 (section 5.16) for the seen mark |
+| When the "needs you" mark of a summary is set | Protocol section 5.18 and its issue 11. Until it lands, the rule of section 5.8 here |
 
 Each gap is additive under protocol rule 7. Each issue file builds its part on a view model in `chat/client`, so a gap that closes later fills the part with no change to the screen.
 

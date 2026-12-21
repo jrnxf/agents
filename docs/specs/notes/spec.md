@@ -39,7 +39,7 @@ The spec is a success when all of these are true:
 | The thread protocol already has a `note` event: a steer that the host gives the agent with the next tool result. It is not a note of this spec | `chat/protocol/events.ts` (`NoteEvent`, line 298) |
 | An attachment is a reference: `id`, `name`, `kind` (`image` or `file`) and `bytes`. The bytes live with the source that the app talks to | `chat/protocol/events.ts` (`AttachmentRef`), thread protocol 5.9 |
 | A text step keeps its whole text in `step.end.text`. A tool step keeps its output text in `tool.result.output`. Deltas are not stored | `chat/protocol/events.ts` (`StepEndEvent`, `ToolResultEvent`) |
-| The runner sends the hub at most 500 entries and at most 1 MB in one `entries` frame. The size limit of one entry is an open question of the protocol | Thread protocol 5.7 and question 7.4 |
+| The runner sends the hub at most 500 entries and at most 1 MB in one `entries` frame. The size limit of one entry is 64 KiB, and the runner refuses a `user.message` over it | Thread protocol 5.7 and 5.15 |
 | The drafts store keeps the text of each draft only, under the key `agents.thread.drafts.v1`, for 50 threads | `chat/client/drafts.ts` |
 | A diff line has the number of the line in the new file only. A removed line has `null` | `chat/client/steps.ts` lines 226 to 237 (`DiffLine`) |
 | Messages render with streamdown. Raw HTML stays text, because rehype-raw is out of the plugins. Diagrams do not render in a message today | `web/src/components/ai/markdown.tsx` (lines 25 and 78 to 79) |
@@ -147,7 +147,7 @@ The limits:
 - At most 200 notes on one message, as T3 Code (section 2.3).
 - At most 8,000 characters of comment, as T3 Code.
 - The copy caps of each kind, in sections 5.3 to 5.5.
-- The `notes` of one message serialize to at most 512 KB, so one `user.message` fits in one `entries` frame of 1 MB with its text (thread protocol 5.7). The protocol question 7.4 may set a lower entry limit. Then this cap follows it.
+- The whole `user.message`, with its text and its `notes`, fits in the entry limit of 64 KiB (thread protocol 5.15). This cap follows that limit: the runner refuses a larger message with `message_too_large`. The cap of 512 KB of the first draft no longer holds.
 
 The app checks the limits before the send. The runner checks them again when it takes `message.send`, and refuses the command with a reason when one fails. The composer shows the reason.
 
@@ -326,7 +326,7 @@ These do not change a wire, a stored format or a security boundary. Each one can
 7. **One "Add note" button for all three kinds.** T3 Code and the page layer show one button at a selection. One flow is one thing to learn.
 8. **The tray shows chips above the field.** T3 Code shows context as chips. The field stays plain text (question 7.3).
 9. **The runner checks the limits again.** A second app or the phone may send a bad draft. A refusal with a reason costs one round trip. A log entry over the frame limit costs the hub copy.
-10. **The cap of the serialized notes is 512 KB.** Half of the 1 MB `entries` frame leaves room for the text and other entries. It follows protocol question 7.4 when that question sets an entry limit.
+10. **The cap of the serialized notes follows the entry limit.** The first draft took 512 KB, half of the 1 MB `entries` frame. The protocol then set an entry limit of 64 KiB (its section 5.15, the owner's pick of 2026-12-21). So the whole `user.message` fits in 64 KiB.
 11. **Old line numbers join `DiffLine`.** A note on a removed line needs one. The other screens can ignore the field.
 12. **A marked target flashes for 2s after a click on its note.** T3 Code scrolls to a cited source. The time can change with no other effect.
 

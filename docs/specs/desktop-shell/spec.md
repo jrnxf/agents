@@ -36,7 +36,7 @@ The facts of other products were read on 2026-12-20. "No primary source found" m
 | The protocol names the "needs you" mark and gives no rule for when a source sets it. The runner spec does not say either. No schema of a summary exists in code. Runner issue 08 proposes `threadSummarySchema` in `chat/protocol`, in a protocol change before its two list paths | Protocol section 5.8. `chat/protocol/line.ts` has `summary: z.looseObject({})`. Runner issue 08, open question 2 |
 | The state name is one of five: `idle`, `running`, `waiting`, `ended`, `failed` | `chat/protocol/session.ts` (`SessionState`) |
 | The thread host of the runner sets `idle`, `waiting`, `running` or `failed`. It sets `failed` for a failed turn only. A stopped turn, a turn that a limit stopped, a turn with a denied card and a cut turn that waits end as `idle`. Here a cut turn is a turn that a runner restart cut, and a stopped turn is one that a stop or "Send now" ended (thread screens spec, section 5.8). The runner spec names no rule for `ended` | `runner/thread/host.ts` (`state`). The thread screens spec has the same fact row (its section 2.1) |
-| The seen mark is a `seq` that only grows. Each source stores it with `PUT /v1/threads/:thread/seen`. The summary does not carry it. The path waits on protocol question 7.5 | Protocol section 5.8, and "These parts wait" of the protocol spec |
+| The seen mark is a `seq` that only grows. Each source stores it with `PUT /v1/threads/:thread/seen`. The summary does not carry it yet. The owner picked the design on 2026-12-21: protocol section 5.16, built by protocol issue 09 | Protocol sections 5.8 and 5.16 |
 | `GET /v1/info` gives the kind of a source, its id, its name, and the lowest and highest version it speaks. A source that does not speak the version of the app answers "update the app" or "update the server". The app sends its version with each request, and the protocol does not say how. Runner issue 08 proposes a header `Protocol-Version` | Protocol section 5.10. Runner issue 08, open question 3 |
 | The cursor of a stream comes from `after=` or from the `Last-Event-ID` header. Runner issue 08 reads both. `chat/server/stream.ts` reads the header first, then a `lastEventId` query parameter. The fetch reader of `chat/client/session-stream.ts` (`sseFrames`) sends the query parameter today | Protocol section 5.4. Runner issue 08, item 3 and test 6. `chat/server/stream.ts` (`lastEventId`) |
 | `tail=<n>` reads the log from the start of the turn that is `n` turns before the last one. So `tail=0` reads the last turn. The tail read waits on protocol question 7.3 | Protocol section 5.4, and "These parts wait" of the protocol spec |
@@ -590,8 +590,8 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Part 3: "Retry" on a failed turn | `turn.retry` (wire) |
 | Part 3: a question and its buttons | Gap |
 | Part 3: "Agent fixing", "Ready for you", "Waiting for CI", "Merge #n", "Merge when green", "Ask to fix #n" | Gap |
-| Needs you count, filter, Dock badge, Dock menu, menu bar item | `ownerOf` in the shared core (local). The protocol rule of the mark: gap |
-| Seen: a row is no longer new | `PUT /v1/threads/:thread/seen` when the thread opens. A gap until protocol question 7.5. Fallback: a local mark for each device, and no seen write |
+| Needs you count, filter, Dock badge, Dock menu, menu bar item | `ownerOf` in the shared core (local). The protocol rule of the mark: gap until protocol issue 11 |
+| Seen: a row is no longer new | `PUT /v1/threads/:thread/seen` when the thread opens. A gap until protocol issue 09 (section 5.16). Fallback: a local mark for each device, and no seen write |
 | Search | The summaries in the shared core (local). Log text: gap |
 | Row menu: rename, archive, unarchive, delete | `thread.update`, `thread.delete` (wire) |
 | Row menu: snooze, dismiss | Host API for a host thread. For a Mac thread: snooze is a state of the shared core (local), and dismiss is `thread.update` with `archived` (wire) |
@@ -620,9 +620,9 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 
 | Gap | Parts | Fallback in the first build | Where it could come from |
 |---|---|---|---|
-| The rule of the "needs you" mark | The needs-you count, the filter, the badge, the Dock menu, the menu bar item, the alerts | `ownerOf` works it out in the shared core (thread screens spec, its issue `04-owner-label.md`) | The protocol spec |
+| The rule of the "needs you" mark | The needs-you count, the filter, the badge, the Dock menu, the menu bar item, the alerts | `ownerOf` works it out in the shared core (thread screens spec, its issue `04-owner-label.md`) | Protocol section 5.18, issue 11 |
 | The tail read (`tail=<n>`) | Part 3 answers in place | A read with no cursor, which gives the whole log | Protocol question 7.3 |
-| The seen path (`PUT /v1/threads/:thread/seen`) | "New", the needs-you rule | A local seen mark for each device. No seen write | Protocol question 7.5 |
+| The seen path (`PUT /v1/threads/:thread/seen`) | "New", the needs-you rule | A local seen mark for each device. No seen write | Protocol section 5.16, issue 09 |
 | The seen mark in the summary | "New" count, bold rows | No "new" count. Bold only after a seen mark in this session | A field of the summary, through the protocol spec |
 | The latest event as one line in the summary | Part 1 | The title on 2 lines | A field of the summary, through the protocol spec |
 | The time the state began | Part 1 age, thin row status | The time of the last entry | A field of the summary, through the protocol spec |
@@ -637,8 +637,8 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | The list of runners on the hub, and the numbers of a Mac | Machines | This Mac and Host only | The spec of the hub copy |
 | Pause new runs on a machine ("Pause new runs", "Take new runs") | Machines | Hidden | The runner spec, through the protocol spec (This Mac). The host API (Host) |
 | The pairing of a machine, and "Pair a machine" | Machines | Hidden | The sign-in spec (section 10) |
-| A search of log text | Search | Titles, repositories, branches, providers and models only | A path of a source, through the protocol spec |
-| Whether `GET /v1/threads` lists archived threads | The Archived view | The archived threads that the list gives, and the threads archived in this session | The protocol spec |
+| A search of log text | Search | Titles, repositories, branches, providers and models only | Protocol section 5.22, issue 14 |
+| Whether `GET /v1/threads` lists archived threads | The Archived view | The archived threads that the list gives, and the threads archived in this session | Protocol section 5.21, issue 12: the list leaves them out, and `archived=only` gives them |
 | A settings path on the runner: keep-awake, resume a cut turn and its override for each repository | Settings | The screens show, and their switches are off and read "Needs a newer runner" | The protocol spec must add the path (the owner's answers of 2026-12-20) |
 | The list of modes of a driver | The default mode of a repository | Only the fixed provider list of the thread screens (its issue 02). The app sends the provider's default mode by name | The drivers spec, through the protocol spec |
 | The image state of a repository (Ready, Building, and its age) | The Image column of Repositories | The state of the run profile of the host: "Run profile", or "Waits for you" from the profile needs of the sidebar read. The shell shows "Pair a hub to see this." | The host API: a field of the image build in the repository marks or the profile read |
@@ -721,9 +721,9 @@ These parts wait:
 | The socket server of the runner | Runner [issue 08](../runner/issues/08-socket-server.md) and the owner's answers to its open questions. Its two list paths also wait for the schema of a thread summary (its open question 2, `threadSummarySchema`). Until both land, done-when item 1 passes with the fake runner of issue 02 |
 | The launch agent of the runner: its install, start, stop, remove and update | Runner [issue 07](../runner/issues/07-launch-agent.md) and the owner's answer to its open question 1. Issue 15 needs it on a real Mac. Until then, a runner runs by hand with `bun runner/main.ts` (runner issue 08, item 5) |
 | The runner group of Settings, wired to the runner | The settings path of the runner, through the protocol spec (the owner's answers of 2026-12-20) |
-| The protocol rule of the "needs you" mark | The protocol spec. Until then, `ownerOf` works it out in the shared core |
+| The protocol rule of the "needs you" mark | Protocol issue 11 (section 5.18). Until then, `ownerOf` works it out in the shared core |
 | The tail read | Protocol question 7.3. Until then, a read with no cursor |
-| The seen path | Protocol question 7.5. Until then, a local seen mark |
+| The seen path | Protocol issue 09 (section 5.16). Until then, a local seen mark |
 | The host threads in the shell, and the browser build on `/v1/threads` | The sign-in spec and the spec of the hub copy |
 | HTTP/2 on the hub, so the streams of section 5.10 leave a connection for other requests | The sign-in spec or the spec of the hub copy |
 | The Mac alerts and "Open the app at login", if issue 12, 14 or 10 records that one fails from an unsigned build | The signature (the Apple Developer account of the owner, decision [0009](../../decisions/0009-the-phone-app.md)) |
