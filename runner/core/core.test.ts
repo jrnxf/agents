@@ -526,6 +526,44 @@ describe("the thread host", () => {
     await waitFor(() => runner.state(h.thread)?.state === "idle", "c ends")
   })
 
+  // Bug: the host closed before the stop of a delete, and dropped the exit
+  // that the driver told during that stop. The end of the group that the
+  // agent left then spanned the restart margin, not up to the exit.
+  test("a delete during a turn ends the group up to the exit of the agent", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+    }
+    h.make = ({ sink }) => {
+      const made = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(made)
+      // Claude Code exits at the stop, and a shell of it still runs.
+      return {
+        ...made,
+        async stop(turn) {
+          fake.alive.delete(4242)
+          sink.exited(turn, 4242, { at: 5_000, gone: false })
+          await made.stop(turn)
+        },
+      }
+    }
+    fake.alive.set(4242, 1_000)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await settle(h)
+
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "thread.delete",
+    })
+    expect(fake.ended).toEqual([4242])
+    expect(fake.bounds).toEqual([5_000])
+  })
+
   // Bug: the driver table kept the group of an ended turn after the driver
   // ended it, so the restart check of a later start could end a process of
   // the owner that took the id.

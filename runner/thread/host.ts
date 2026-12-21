@@ -500,7 +500,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       void serial(() => keepProcess(pid, turn)).catch(() => undefined)
     },
     exited(_turn, pid, end) {
-      if (closed) return
+      // The stop of halt() waits for this exit. The host writes nothing
+      // after it closed, but the exit still bounds the end of the group.
+      if (closed) return exitedWhileHalting(pid, end)
       void serial(async () => processExited(pid, end)).catch(() => undefined)
     },
   }
@@ -652,6 +654,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * runs, then the kept process group when `group` is true or when no turn
    * runs. The turn comes
    * from the queue, which knows a turn that a failed commit did not write.
+   * The sink takes no call from here on, except the exit of the agent
+   * (`exitedWhileHalting`), which the end of its group reads.
    */
   function halt({ group }: { group: boolean }): Promise<void> {
     closed = true
@@ -897,6 +901,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * restart check, spans the time after it. A group with a process left
    * stays kept, with the exit as its bound.
    */
+  /**
+   * The exit of the agent process while the host halts. The host writes
+   * nothing now, so the row of the driver table stays for the restart
+   * check. halt() ends what the group left, bounded by the exit, and a group
+   * that is gone needs no end.
+   */
+  function exitedWhileHalting(pid: number, end: { at: number; gone: boolean }) {
+    if (agent === null || agent.process.group !== pid) return
+    agent = end.gone ? null : { ...agent, exitedAt: end.at }
+  }
+
   function processExited(pid: number, end: { at: number; gone: boolean }) {
     if (agent === null || agent.process.group !== pid) return
     if (!end.gone) {
