@@ -79,7 +79,7 @@ export async function threadSourceChoice(): Promise<ThreadSourceChoice> {
 }
 
 /** The local marks live in `localStorage`. A refusal loses this session's. */
-const windowStorage: StoragePort = {
+export const windowStorage: StoragePort = {
   get(key) {
     try {
       return window.localStorage.getItem(key)
