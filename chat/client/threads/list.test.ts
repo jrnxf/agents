@@ -651,3 +651,75 @@ test("a host Dismiss resolves and clears the row when the read after it fails", 
   expect(settles).toEqual(["/api/threads/chain-failed/settle"])
   expect(list.snapshot().needsYou.size).toBe(0)
 })
+
+test("a sign-in change while the list stream is down reaches the panel", async () => {
+  const encoder = new TextEncoder()
+  let github: string | undefined
+  const row = summary()
+  const open = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  const fetch: Fetch = async (input, init) => {
+    const path = new URL(input).pathname.replace("/runner", "")
+    if (path === "/v1/info") {
+      return Response.json({
+        kind: "runner",
+        id: RUNNER_ID,
+        name: "Mac",
+        versions: { min: 1, max: 1 },
+        ...(github === undefined ? {} : { github }),
+      })
+    }
+    if (path === "/v1/threads") {
+      return Response.json({ threads: [row], next: null })
+    }
+    if (path === "/v1/threads/events") {
+      const cursor = new Headers(init?.headers).get("last-event-id")
+      const text =
+        cursor === null
+          ? `event: thread\nid: start:1\ndata: ${JSON.stringify({ summary: row })}\n\nevent: live\ndata: {}\n\n`
+          : `event: live\ndata: {}\n\n`
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(text))
+          open.add(controller)
+        },
+      })
+      return new Response(body, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    }
+    return Response.json({ code: "not_found" }, { status: 404 })
+  }
+  const list = createThreadList({
+    sources: [
+      { key: "runner", kind: "runner", baseUrl: "http://app.test/runner" },
+    ],
+    storage: memoryStorage(),
+    fetch,
+    now: () => NOW,
+  })
+  const abort = new AbortController()
+  void list.start(abort.signal)
+  try {
+    const live = () => list.snapshot().sources[0]?.connection === "open"
+    const deadline = (ms: number) => Date.now() + ms
+    let until = deadline(3_000)
+    while (!live() && Date.now() < until) await Bun.sleep(10)
+    expect(live()).toBe(true)
+
+    // The network drops. The runner's first sign-in check ends while no
+    // stream is open, so its `info` frame reaches no reader.
+    for (const stream of open) stream.close()
+    open.clear()
+    github = "signed_out"
+
+    until = deadline(4_000)
+    const githubOf = () =>
+      (list.snapshot().sources[0]?.info as { github?: string } | null)?.github
+    while (githubOf() !== "signed_out" && Date.now() < until) {
+      await Bun.sleep(20)
+    }
+    expect(githubOf()).toBe("signed_out")
+  } finally {
+    abort.abort()
+  }
+})

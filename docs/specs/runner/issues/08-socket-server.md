@@ -72,9 +72,9 @@ Issue 06 (the runner core), and the protocol change that adds `threadSummarySche
 
 ## What it does not do
 
-- `GET /v1/threads/:thread/history` and `tail=`: they wait for protocol question 7.3.
-- `PUT /v1/threads/:thread/seen`: it waits for protocol question 7.5.
-- `POST /v1/attachments` and `GET /v1/attachments/:id`: the thread host refuses a draft with attachments today (issue 06, item 2).
+- `GET /v1/threads/:thread/history` and `tail=`: protocol issue 07 (sections 5.13 and 5.14).
+- `PUT /v1/threads/:thread/seen`: protocol issue 09 (section 5.16).
+- `POST /v1/attachments` and `GET /v1/attachments/:id`: [issue 09](09-attachment-store.md).
 - The pass of requests from the renderer of Electron to the socket. The main process of the shell does it (decision 0010). The desktop shell spec owns it, and it decides which paths it passes on.
 - The sign-in of a request. On the socket, the file mode is the check. The sign-in spec covers the hub.
 - The launch agent, the stop on `SIGTERM` and the binary: issue 07.

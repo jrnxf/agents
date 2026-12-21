@@ -9,6 +9,7 @@ import {
   changesPanel,
   changesSum,
   checkLine,
+  childStopTurn,
   childThreadsOf,
   contextUse,
   fixBox,
@@ -37,6 +38,7 @@ import {
   modelLabelOf,
   type TonedPart,
 } from "@jrnxf/agents/chat/client"
+import { githubSignInOf } from "@jrnxf/agents/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   CheckIcon,
@@ -46,10 +48,10 @@ import {
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
-  MinusIcon,
 } from "lucide-react"
 import * as React from "react"
 
+import { ChildMark, childStateWords } from "./child-mark"
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
 import { Counts } from "@/components/review/parts"
@@ -63,7 +65,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
-import type { Command, PlaceChanges } from "@jrnxf/agents/chat/protocol"
+import type {
+  Command,
+  PlaceChanges,
+  SourceInfo,
+} from "@jrnxf/agents/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 
@@ -714,79 +720,81 @@ function Changes({
 
 // --- Child threads ------------------------------------------------------------
 
-/** The state mark of a child row: live, waits on the owner, failed or done. */
-function ChildMark({ state }: { state: ThreadRow["state"] }) {
-  if (state === "running") return <Ring className="text-live" />
-  if (state === "waiting") return <Ring className="text-attn" />
-  if (state === "failed") {
-    return <CircleXIcon aria-hidden className="size-3.5 text-fail" />
-  }
-  // An ended thread is not a success: a neutral mark, not the green check.
-  if (state === "ended") {
-    return <MinusIcon aria-hidden className="size-3.5 text-muted-foreground" />
-  }
-  return <CheckIcon aria-hidden className="size-3.5 text-pass" />
-}
-
-/** The words of the state of a child, for a screen reader. */
-const childStateWords: Record<ThreadRow["state"], string> = {
-  running: "runs",
-  waiting: "waits on you",
-  failed: "failed",
-  idle: "done",
-  ended: "ended",
-}
-
 /**
  * The child threads, oldest start first. A row opens its child. "Stop"
- * comes with the child steps (thread tools issue 08): `turn.cancel` names
- * a turn, and the summary of a child holds none yet.
+ * sends `turn.cancel` with the turn of the summary of the child (spec 5.7),
+ * so a late click cannot stop the next turn. A child with no turn in its
+ * summary shows no Stop.
  */
 function ChildThreads({
   threads,
   model,
   now,
+  onStop,
+  stopping,
 }: {
   threads: readonly ThreadRow[]
   model: string | null
   now: number
+  onStop: (child: ThreadRow, turn: string) => void
+  /** The id of the child whose stop is on its way, or null. */
+  stopping: string | null
 }) {
   if (threads.length === 0) return null
   return (
     <section aria-label="Child threads" className="flex flex-col">
       <SectionLabel count={threads.length}>Child threads</SectionLabel>
       {threads.map((child) => {
+        const turn = childStopTurn(child)
         return (
-          <Link
+          <div
             key={child.id}
-            to="/threads/$threadId"
-            params={{ threadId: child.id }}
             data-slot="child-row"
             data-state={child.state}
-            className="-mx-1.5 flex h-[30px] items-center gap-2 rounded-md px-1.5 hover:bg-muted"
+            className="-mx-1.5 flex h-[30px] items-center rounded-md hover:bg-muted"
           >
-            <span className="inline-flex w-4 shrink-0 justify-center">
-              <ChildMark state={child.state} />
-            </span>
-            <span className="min-w-0 flex-1 truncate">
-              {child.title ?? "New thread"}
-              <span className="sr-only">, {childStateWords[child.state]}</span>
-            </span>
-            <span
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 meta-size text-muted-foreground",
-                child.state === "running" && "text-live",
-                child.state === "waiting" && "text-attn",
-              )}
+            <Link
+              to="/threads/$threadId"
+              params={{ threadId: child.id }}
+              className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              {child.model !== model && (
-                <span className="rounded bg-muted px-1 text-muted-foreground">
-                  {modelLabelOf(child.model)}
+              <span className="inline-flex w-4 shrink-0 justify-center">
+                <ChildMark state={child.state} />
+              </span>
+              <span className="min-w-0 flex-1 truncate">
+                {child.title ?? "New thread"}
+                <span className="sr-only">
+                  , {childStateWords[child.state]}
                 </span>
-              )}
-              {child.lastAt === null ? "" : shortAge(now - child.lastAt)}
-            </span>
-          </Link>
+              </span>
+              <span
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 meta-size text-muted-foreground",
+                  child.state === "running" && "text-live",
+                  child.state === "waiting" && "text-attn",
+                )}
+              >
+                {child.model !== model && (
+                  <span className="rounded bg-muted px-1 text-muted-foreground">
+                    {modelLabelOf(child.model)}
+                  </span>
+                )}
+                {child.lastAt === null ? "" : shortAge(now - child.lastAt)}
+              </span>
+            </Link>
+            {turn !== null && (
+              <Button
+                variant="ghost"
+                size="xs"
+                className="mr-0.5 shrink-0"
+                aria-label={`Stop ${child.title ?? "New thread"}`}
+                disabled={stopping !== null}
+                onClick={() => onStop(child, turn)}
+              >
+                Stop
+              </Button>
+            )}
+          </div>
         )
       })}
     </section>
@@ -895,8 +903,19 @@ function Details({
 
 // --- The panel ----------------------------------------------------------------
 
-/** Why a thread has no pull request yet, by its open card and its state. */
-function noPullRequestWhy(log: ThreadLog, turns: readonly ThreadTurn[]) {
+/**
+ * Why a thread has no pull request yet: the GitHub sign-in of the runner
+ * first (tools for threads spec 5.9), then its open card and its state.
+ */
+function noPullRequestWhy(
+  log: ThreadLog,
+  turns: readonly ThreadTurn[],
+  info: SourceInfo | null,
+) {
+  const github = info === null ? "unknown" : githubSignInOf(info)
+  if (github === "signed_out")
+    return "Sign in to GitHub with gh auth login on this Mac."
+  if (github === "missing") return "Install the GitHub CLI (gh) on this Mac."
   switch (threadStatus(log, turns).kind) {
     case "approval":
       return "Waits for your approval to open one."
@@ -928,6 +947,7 @@ export function ThreadPanel({
   const [picked, setPicked] = React.useState<number | null>(null)
   const [failure, setFailure] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
+  const [stopping, setStopping] = React.useState<string | null>(null)
   // The state turns the buttons off on the next render. The ref stops a
   // second click that comes before it, so a double click sends one command.
   const inFlight = React.useRef(false)
@@ -994,6 +1014,28 @@ export function ThreadPanel({
     },
     [client, threadId, turn],
   )
+  const stopChild = React.useCallback(
+    (child: ThreadRow, turn: string) => {
+      setFailure(null)
+      setStopping(child.id)
+      client
+        .command({
+          id: crypto.randomUUID(),
+          thread: child.id,
+          type: "turn.cancel",
+          turn,
+        })
+        .then(
+          (answer) => {
+            if (answer.state === "refused") setFailure(answer.reason.message)
+          },
+          (error: unknown) =>
+            setFailure(error instanceof Error ? error.message : String(error)),
+        )
+        .finally(() => setStopping(null))
+    },
+    [client],
+  )
   if (view === null) return null
   const { log, info, now, turns } = view
   const repository = start?.place.repository
@@ -1031,7 +1073,7 @@ export function ThreadPanel({
         onCommand={send}
         canStop={turn !== null && log.state?.can.cancel === true}
         pending={pending}
-        why={noPullRequestWhy(log, turns)}
+        why={noPullRequestWhy(log, turns, info)}
       />
       {failure !== null && (
         <p role="alert" className="-mt-3 text-xs text-fail">
@@ -1044,7 +1086,13 @@ export function ThreadPanel({
         changes={log.state === null ? null : log.state.changes}
         reviewUrl={reviewUrl}
       />
-      <ChildThreads threads={children} model={model} now={now} />
+      <ChildThreads
+        threads={children}
+        model={model}
+        now={now}
+        onStop={stopChild}
+        stopping={stopping}
+      />
       <Details
         log={log}
         turns={turns}

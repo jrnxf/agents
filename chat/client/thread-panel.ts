@@ -379,6 +379,18 @@ export function childThreadsOf(
     .toSorted(byStart)
 }
 
+/**
+ * The turn that "Stop" of a child row cancels: the active turn of the
+ * summary of the child (spec 5.7), while the child runs or waits. Null when
+ * the summary names no turn: then the panel cannot send Stop.
+ */
+export function childStopTurn(
+  child: Pick<ThreadRow, "state" | "turn">,
+): string | null {
+  if (child.state !== "running" && child.state !== "waiting") return null
+  return child.turn === undefined || child.turn === "" ? null : child.turn
+}
+
 // --- Spent --------------------------------------------------------------------
 
 /** The parts of a log entry that the details read. */

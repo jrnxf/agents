@@ -1,9 +1,15 @@
 // Each test name is the bug that it guards, as docs/testing.md asks. The
 // names come from the thread view issue (thread screens, issue 01).
 import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
+import { isStored } from "../protocol"
+import { createEventMapper } from "../server"
 import { initialThreadLog, reduceThreadLog, type ThreadLog } from "./thread-log"
 import { threadStatus, threadTurns } from "./thread-turns"
+
+import type { SDKMessage as SdkMessage } from "@anthropic-ai/claude-agent-sdk"
 
 type Body = { type: string } & Record<string, unknown>
 
@@ -188,7 +194,7 @@ describe("threadTurns", () => {
       { turn: "a", at: 80 * s, body: result("success") },
     ])
     const [turn] = threadTurns({ log, now: 90 * s, clock })
-    expect(turn?.fold).toEqual({ workMs: 20 * s, steps: 1 })
+    expect(turn?.fold).toEqual({ workMs: 20 * s, steps: 1, children: 0 })
     // The row of the call leaves the wait out too: 70s less 60s.
     expect(turn?.steps[0]?.ms).toBe(10 * s)
   })
@@ -853,7 +859,7 @@ describe("the stop time", () => {
       { turn: "a", at: 90 * s, body: result("error") },
     ])
     const [turn] = threadTurns({ log, now: 100 * s, clock })
-    expect(turn?.fold).toEqual({ workMs: 30 * s, steps: 1 })
+    expect(turn?.fold).toEqual({ workMs: 30 * s, steps: 1, children: 0 })
     expect(turn?.steps.map((step) => step.ms)).toEqual([20 * s])
   })
 })
@@ -890,5 +896,194 @@ describe("threadStatus", () => {
     expect(status("running")).toEqual({ kind: "working", ms: null })
     expect(status("waiting")).toEqual({ kind: "working", ms: null })
     expect(status("idle")).toEqual({ kind: "done" })
+  })
+})
+
+// The child steps of a turn (tools for threads, issue 08).
+describe("the child steps", () => {
+  /**
+   * The recorded run of the child thread tools (`child-threads`): the turn
+   * of a parent that starts two children and waits for both. The event
+   * mapper of the runner's Claude driver turns it into log entries.
+   */
+  function recordedParent(
+    edit: (sdk: SdkMessage) => SdkMessage = (sdk) => sdk,
+  ): ThreadLog {
+    const recording = readFileSync(
+      join(
+        import.meta.dir,
+        "..",
+        "..",
+        "tests",
+        "fixtures",
+        "sdk",
+        "child-threads.jsonl",
+      ),
+      "utf8",
+    )
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => edit(JSON.parse(line) as SdkMessage))
+    let at = 0
+    const mapper = createEventMapper({ now: () => (at += 100) })
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("Find the login bug and test it") },
+    ]
+    for (const sdk of recording) {
+      for (const event of mapper.map(sdk)) {
+        if (!isStored(event)) continue
+        const { seq: _seq, ...body } = event
+        lines.push({ turn: "a", at, body })
+      }
+    }
+    return play(lines)
+  }
+
+  test("a turn with two thread.start steps counts one child thread", () => {
+    const [turn] = threadTurns({ log: recordedParent(), now: 60 * s, clock })
+    expect(turn?.running).toBe(false)
+    // Each start is a child card with the child id from its result, and the
+    // wait is one line for both children.
+    const children = turn?.steps.flatMap((step) =>
+      step.child === null ? [] : [step.child],
+    )
+    expect(children).toEqual([
+      {
+        kind: "start",
+        title: "Find the bug",
+        thread: "00000000-0000-4000-8000-000000000016",
+        failed: false,
+      },
+      {
+        kind: "start",
+        title: "Run the tests",
+        thread: "00000000-0000-4000-8000-000000000026",
+        failed: false,
+      },
+      {
+        kind: "wait",
+        threads: [
+          "00000000-0000-4000-8000-000000000016",
+          "00000000-0000-4000-8000-000000000026",
+        ],
+      },
+    ])
+    // "· 2 child threads" in the fold.
+    expect(turn?.fold?.children).toBe(2)
+  })
+
+  test("a failed thread.start shows a child that starts and counts it", () => {
+    // The second start fails: the tool result is an error, with no child id.
+    const log = recordedParent((sdk) => {
+      if (!JSON.stringify(sdk).includes('"tool_use_id":"toolu_fixture_02"')) {
+        return sdk
+      }
+      const user = structuredClone(sdk) as unknown as {
+        message: { content: Record<string, unknown>[] }
+      }
+      for (const block of user.message.content) {
+        block["is_error"] = true
+        block["content"] = [
+          { type: "text", text: "The runner refused the start." },
+        ]
+      }
+      return user as unknown as SdkMessage
+    })
+    const [turn] = threadTurns({ log, now: 60 * s, clock })
+    const starts = turn?.steps.flatMap((step) =>
+      step.child?.kind === "start" ? [step.child] : [],
+    )
+    expect(starts?.[1]).toEqual({
+      kind: "start",
+      title: "Run the tests",
+      thread: null,
+      failed: true,
+    })
+    expect(turn?.fold?.children).toBe(1)
+  })
+
+  test("a stopped fix of the watch says you stopped this turn", () => {
+    const log = play([
+      {
+        turn: "a",
+        at: 0,
+        body: message("The check test failed on #421.", {
+          from: { kind: "watch", repository: "acme/widgets", number: 421 },
+        }),
+      },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 5 * s,
+        body: { type: "run.cancel", from: "running", step: null },
+      },
+    ])
+    expect(threadTurns({ log, now: 7 * s, clock })[0]?.lines).toEqual([
+      { kind: "stopped", text: "You stopped the fix of #421." },
+    ])
+  })
+
+  test("a pr.link with a javascript: url gives a link to click", () => {
+    const link = (number: number, url: string): Line => ({
+      turn: "a",
+      at: 2 * s,
+      body: {
+        type: "pr.link",
+        repository: "acme/widgets",
+        number,
+        url,
+        title: "Fix",
+        by: "open",
+      },
+    })
+    const log = play([
+      { turn: "a", at: 0, body: message("Open the pull request") },
+      { turn: "a", at: 0, body: runStart() },
+      link(1, "https://github.com/acme/widgets/pull/1"),
+      link(2, "javascript:alert(1)"),
+      link(3, "JavaScript:alert(1)"),
+      link(4, "data:text/html,x"),
+      link(5, "http://github.com/acme/widgets/pull/5"),
+      link(6, "not a url"),
+      { turn: "a", at: 3 * s, body: result("success") },
+    ])
+    const [turn] = threadTurns({ log, now: 5 * s, clock })
+    expect(turn?.pullRequests.map((line) => line.url)).toEqual([
+      "https://github.com/acme/widgets/pull/1",
+      null,
+      null,
+      null,
+      null,
+      null,
+    ])
+  })
+
+  test("a notice from a child shows as a message of the owner", () => {
+    const child = "3b8e2c61-4f07-4d9a-a5e1-9d2c7b4f0a56"
+    const log = play([
+      { turn: "a", at: 0, body: message("Find the login bug") },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "I started a child thread.", 1 * s),
+      { turn: "a", at: 3 * s, body: result("success") },
+      {
+        turn: "b",
+        at: 9 * s,
+        body: message("Child thread Find the bug finished: it is fixed.", {
+          from: { kind: "thread", thread: child, toolUseId: "toolu_1" },
+        }),
+      },
+      { turn: "b", at: 9 * s, body: runStart(true) },
+      ...say("b", 2, "The child fixed it.", 10 * s),
+      { turn: "b", at: 12 * s, body: result("success") },
+    ])
+    const [, notified] = threadTurns({ log, now: 20 * s, clock })
+    // The text shows as it is stored, from the child: not as the owner's.
+    expect(notified?.messages).toEqual([])
+    expect(notified?.notices).toEqual([
+      {
+        from: { kind: "thread", thread: child },
+        text: "Child thread Find the bug finished: it is fixed.",
+      },
+    ])
   })
 })

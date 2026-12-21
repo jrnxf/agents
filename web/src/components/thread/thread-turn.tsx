@@ -1,6 +1,9 @@
 // One turn of a protocol thread, as round 12 draws it (thread screens spec
 // 5.3): the message of the owner, the fold of the steps or the live step,
-// the answer, and the system lines. The view model (`threadTurns` of
+// the answer, and the system lines. The child steps (tools for threads
+// spec 5.6 and 5.8) add the child cards, the wait line, the notice row of a
+// message that an agent or the watch sent, and the row of a linked pull
+// request. The view model (`threadTurns` of
 // `chat/client`) gives the data. This file only draws it.
 import {
   deliveryOf,
@@ -8,10 +11,15 @@ import {
   formatLiveDuration,
   formatStepDuration,
   stepsText,
+  type ChildStep,
+  type NoticeFrom,
   type ThreadLine,
+  type ThreadNotice,
+  type ThreadRow,
   type ThreadStep,
   type ThreadTurn,
 } from "@jrnxf/agents/chat/client"
+import { Link } from "@tanstack/react-router"
 import {
   BanIcon,
   BrainIcon,
@@ -24,6 +32,9 @@ import {
   FileTextIcon,
   FolderIcon,
   GaugeIcon,
+  GitForkIcon,
+  GitPullRequestIcon,
+  HourglassIcon,
   ListChecksIcon,
   Loader2Icon,
   MessageSquareTextIcon,
@@ -37,12 +48,16 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
+import { ChildMark } from "./child-mark"
+import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
+import { ChildCard } from "./thread-cards"
 import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
 import { useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
+import { useThreadListSnapshot } from "@/app/thread-list"
 import { MarkdownText } from "@/components/ai/markdown"
 import { CodeSpans } from "@/components/chat/code-spans"
 import {
@@ -63,6 +78,8 @@ const verbIcons: Record<string, LucideIcon> = {
   Run: TerminalIcon,
   Plan: ListChecksIcon,
   Skill: SparklesIcon,
+  Start: GitForkIcon,
+  Wait: HourglassIcon,
 }
 
 /** The steps whose argument is prose, not a path or a command. */
@@ -177,6 +194,18 @@ function Fold({
             <span>{count}</span>
           </>
         )}
+        {fold.children > 0 && (
+          <>
+            <span
+              aria-hidden
+              className="size-[3px] rounded-full bg-current/50"
+            />
+            <span>
+              {fold.children}{" "}
+              {fold.children === 1 ? "child thread" : "child threads"}
+            </span>
+          </>
+        )}
       </CollapsibleTrigger>
       <CollapsibleContent className="-mx-2">
         <div className="flex flex-col gap-px pt-1.5">
@@ -254,9 +283,185 @@ function TakenLine({ draft }: { draft: string | undefined }) {
   )
 }
 
+/** The summaries of the thread list by id, for the live marks of children. */
+function useSummaries(): ReadonlyMap<string, ThreadRow> {
+  const { all } = useThreadListSnapshot()
+  return React.useMemo(
+    () => new Map(all.map(({ summary }) => [summary.id, summary])),
+    [all],
+  )
+}
+
+/**
+ * "From <thread title>" with a link, or "From the watch of #421", over the
+ * stored text (spec 5.8). It sits on the left with a rule, not in the
+ * bubble of the owner, so it never reads as the owner's words.
+ */
+function NoticeRow({
+  notice,
+  summaries,
+}: {
+  notice: ThreadNotice
+  summaries: ReadonlyMap<string, ThreadRow>
+}) {
+  return (
+    <div
+      data-slot="thread-notice"
+      data-from={notice.from.kind}
+      className="flex flex-col gap-1 border-l-2 border-border pl-3"
+    >
+      <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <NoticeHead from={notice.from} summaries={summaries} />
+      </p>
+      <p
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+        className="text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap text-soft-foreground"
+      >
+        {notice.text}
+      </p>
+    </div>
+  )
+}
+
+function NoticeHead({
+  from,
+  summaries,
+}: {
+  from: NoticeFrom
+  summaries: ReadonlyMap<string, ThreadRow>
+}) {
+  if (from.kind === "watch") {
+    return (
+      <>
+        <GitPullRequestIcon aria-hidden className="size-3.5 shrink-0" />
+        <span className="truncate">From the watch of #{from.number}</span>
+      </>
+    )
+  }
+  if (from.kind === "thread") {
+    const title = summaries.get(from.thread)?.title ?? "a thread"
+    return (
+      <>
+        <GitForkIcon aria-hidden className="size-3.5 shrink-0" />
+        <span className="shrink-0">From</span>
+        <Link
+          to="/threads/$threadId"
+          params={{ threadId: from.thread }}
+          className="min-w-0 truncate font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+        >
+          {title}
+        </Link>
+      </>
+    )
+  }
+  return (
+    <>
+      <WrenchIcon aria-hidden className="size-3.5 shrink-0" />
+      <span className="truncate">From another sender, not you</span>
+    </>
+  )
+}
+
+/**
+ * The wait line of a `thread.wait` step (spec 5.6): one row with a live
+ * mark for each child, in the rhythm of a step row.
+ */
+function WaitLine({
+  step,
+  wait,
+  summaries,
+}: {
+  step: ThreadStep
+  wait: Extract<ChildStep, { kind: "wait" }>
+  summaries: ReadonlyMap<string, ThreadRow>
+}) {
+  const live = step.step.status === "running"
+  return (
+    <div
+      data-slot="thread-wait"
+      data-live={live || undefined}
+      className="-mx-2 grid h-[30px] grid-cols-[20px_minmax(0,1fr)] items-center gap-2 rounded-lg px-2 text-ui"
+    >
+      <HourglassIcon
+        aria-hidden
+        className="size-3.5 justify-self-center text-muted-foreground"
+      />
+      <span className="flex min-w-0 items-center gap-2.5 text-muted-foreground">
+        <b className="shrink-0 font-medium text-foreground">
+          {live ? "Waits for" : "Waited for"}
+        </b>
+        {wait.threads.map((id) => {
+          const child = summaries.get(id) ?? null
+          return (
+            <span
+              key={id}
+              data-slot="thread-wait-child"
+              className="inline-flex min-w-0 items-center gap-1.5"
+            >
+              <ChildMark state={child?.state ?? null} />
+              <span className="truncate text-foreground/80">
+                {child?.title ?? "A child thread"}
+              </span>
+            </span>
+          )
+        })}
+      </span>
+    </div>
+  )
+}
+
+/** The child cards and the wait lines of a turn, in step order. */
+function ChildSteps({
+  steps,
+  summaries,
+}: {
+  steps: readonly ThreadStep[]
+  summaries: ReadonlyMap<string, ThreadRow>
+}) {
+  const own = steps.filter((step) => step.child !== null)
+  if (own.length === 0) return null
+  return (
+    <div data-slot="thread-children" className="flex flex-col gap-1.5">
+      {own.map((step) => {
+        const child = step.child
+        if (child === null) return null
+        return child.kind === "start" ? (
+          <ChildCard
+            key={step.step.step}
+            title={child.title}
+            thread={child.thread}
+            failed={child.failed}
+            summary={
+              child.thread === null
+                ? null
+                : (summaries.get(child.thread) ?? null)
+            }
+          />
+        ) : (
+          <WaitLine
+            key={step.step.step}
+            step={step}
+            wait={child}
+            summaries={summaries}
+          />
+        )
+      })}
+    </div>
+  )
+}
+
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
+  const summaries = useSummaries()
   return (
     <div data-slot="thread-turn" className="flex flex-col gap-3">
+      {turn.notices.map((notice, index) => (
+        <NoticeRow
+          // A notice has no id of its own, and the notices never reorder.
+          key={index}
+          notice={notice}
+          summaries={summaries}
+        />
+      ))}
       {turn.messages.map((message, index) => (
         <React.Fragment
           // A message has no id of its own, and the messages never reorder.
@@ -274,6 +479,10 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
       {turn.fold !== null && <Fold fold={turn.fold} steps={turn.steps} />}
+      <ChildSteps steps={turn.steps} summaries={summaries} />
+      {turn.pullRequests.map((line) => (
+        <PullRequestRow key={`${line.repository}#${line.number}`} line={line} />
+      ))}
       {/* The answer to a card: above the live step while the turn runs, below the fold once it ends. */}
       {turn.answers.map((line, index) =>
         line.kind === "question" ? (

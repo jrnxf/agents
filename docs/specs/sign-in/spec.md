@@ -46,9 +46,9 @@ The spec is a success when all of these are true:
 
 | Fact | Where |
 |---|---|
-| The app reaches the runner over a Unix socket of mode `0600`, in a folder of mode `0700`. "The file mode is the check of the owner." It is a security boundary: a person who can send a command to the runner can run code on the Mac | `runner/server/server.ts`, [runner spec](../runner/spec.md) section 5.11 |
+| The app reaches the runner over a Unix socket of mode `0600`, in a folder of mode `0700`. "The file mode is the check of the owner." It is a security boundary: a person who can send a command to the runner can run code on the Mac | `runner/server/server.ts`, [runner spec](../runner/spec.md) section 5.7 |
 | The id of the runner is a UUID that it makes at its first start and keeps in its store. "The hub pairs with this id (the sign-in spec), so a new id breaks the pairing." The name is the computer name, read at each start | Runner spec section 5.2, `runner/identity.ts` |
-| The runner opens the line to the hub. The pairing is the sign-in spec. The hub side is the spec of the hub copy. A runner with no hub works alone | Runner spec section 5.12 |
+| The runner opens the line to the hub. The pairing is the sign-in spec. The hub side is the spec of the hub copy. A runner with no hub works alone | Runner spec section 5.8 |
 | The window of the shell cannot open a Unix socket. The main process serves the runner on `app://app/runner/` and passes each request to the socket. It refuses each request whose `initiatorOrigin` is not `app://app` | [Desktop shell spec](../desktop-shell/spec.md) section 5.3 |
 | "The pairing, the sign-in and the request headers of the hub are the sign-in spec." The shell sends nothing to the hub before this spec exists. "The sign-in spec adds the hub origin to `connect-src` and to `img-src` when it pairs a hub" | Desktop shell spec sections 5.3 and 5.4 |
 | Over HTTP/1.1, 5 thread streams and the list stream use all 6 connections that Chromium gives one host, "so a hub must serve HTTP/2" | Desktop shell spec section 5.10 |

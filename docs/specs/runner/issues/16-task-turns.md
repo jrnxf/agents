@@ -1,0 +1,56 @@
+# A background shell across turns: the task turn and its stop
+
+Status: not built.
+
+Wave 7. Spec: [the runner](../spec.md), sections 5.13 and 5.15, and the owner's pick of question 7.6 (section 6, the picks of the second round).
+
+## What
+
+1. The protocol additions of spec section 5.15 that this issue needs, in `chat/protocol/`:
+   - `run.start` gets optional `origin`, with the value `task`. A reader treats a value that it does not know as no origin.
+   - The summary gets optional `tasks`: for each task, its id, its kind (`shell` or `agent`), its description and its start time.
+   - A new command `task.stop`, with `thread` and `task`.
+2. A task turn is a turn of the thread:
+   - At the first message of a turn that Claude Code starts by itself (a `task_notification` with a model call), the driver calls a new sink call `begin(turn)` (`DriverSink` in `runner/queue/types.ts`). The interrupt of issue 15, item 5, goes.
+   - The thread host gives it a turn id through the lane of the queue. The queue gets an entry point for a turn that the driver starts, as `resume` of issue 06 does. It sets the turn that runs, and gives back a `run.start` with `origin: "task"`.
+   - The turn runs in the mode of the thread. Its approvals ask the owner as in any turn.
+   - A message of the owner that comes during it waits in the queue, as during any turn.
+   - A notice turn that Claude Code runs before the read-back of a message of the owner belongs to the turn of that message. Its steps show in that turn, and its result does not end the turn (the read-back rule of spec section 5.3).
+3. The list in the summary. The thread host gives the last list of the driver (issue 15, item 3) to the summary as `tasks`.
+4. `task.stop` calls `Query.stopTask` of the live query. A task that the list no longer holds gets a receipt with no effect.
+5. A new recording in `tests/fixtures/sdk`, made as its `README.md` says, on Haiku: a shell that ends after a few seconds, and the task turn that follows.
+
+## Why
+
+With issue 15, a shell lives across turns, but the agent does not react to its end. Claude Code reacts to the end of a shell. With this issue, the agent sees the end of a long build, because the task turn is a turn of the thread. The owner also gets a list of the live tasks and a stop for each one.
+
+## Acceptance check
+
+- The new recording shows a task turn with `origin: "task"` (spec section 9, item 14).
+- The summary lists a live task with its kind, description and start time, and drops it when the task ends.
+- `task.stop` ends the task, and the summary drops it.
+- A message that comes during a task turn waits in the queue, and starts after the task turn ends.
+- A task turn with an approval waits for the owner's answer.
+- `bun preflight` passes.
+
+## Tests
+
+1. "the end of a shell starts a turn that the log does not show"
+2. "a message during a task turn runs at the same time as it"
+3. "a task turn runs a tool with no approval in a guarded mode"
+4. "a stop of one task stops the whole thread"
+
+## Files
+
+Changed: `runner/drivers/claude/driver.ts`, `runner/drivers/contract.ts`, `runner/drivers/fake.ts`, `runner/queue/types.ts`, `runner/queue/queue.ts`, `runner/thread/host.ts`, `runner/core/core.ts`, `runner/core/list.ts`, `chat/protocol/commands.ts`, `chat/protocol/schema.ts`, `chat/protocol/thread.ts`. New: one recording in `tests/fixtures/sdk/`.
+
+## Dependencies
+
+Inside this spec: issue 15 (the live query and the list of tasks). If issue 17 lands first, "Pause new runs" does not hold a task turn (spec section 5.14).
+
+Across specs: none. The task list and its stop button belong to the thread screens spec.
+
+## What it does not do
+
+- A time limit for a task (spec section 2).
+- A shell tool of the runner outside Claude Code. The owner did not pick it (section 6, question 7.6).
