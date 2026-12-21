@@ -1,5 +1,3 @@
-import { Radio } from "@base-ui/react/radio"
-import { RadioGroup } from "@base-ui/react/radio-group"
 // The thread panel (thread screens spec 5.7 and 5.11, issue 05): the right
 // column of the thread view. It answers "can I leave the rest running"
 // without a scroll through the conversation: the pull requests with the one
@@ -53,16 +51,14 @@ import * as React from "react"
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
 import { Counts } from "@/components/review/parts"
+import { ChoiceControl } from "@/components/settings-row"
 import { Button } from "@/components/ui/button"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@/components/ui/segmented-control"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
 import type { Command, PlaceChanges } from "@jrnxf/agents/chat/protocol"
@@ -544,6 +540,7 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       </span>
       {open && (
         <span
+          role="img"
           aria-label="not committed"
           data-slot="thread-panel-uncommitted"
           className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
@@ -554,18 +551,15 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
         {folder}
       </span>
-      {file.binary ? (
-        <span className="shrink-0 meta-size text-muted-foreground">binary</span>
+      {file.binary || file.uncounted ? (
+        <span className="shrink-0 meta-size text-muted-foreground">
+          {file.binary ? "binary" : "not counted"}
+        </span>
       ) : (
         <Counts added={file.added} removed={file.removed} className={COUNTS} />
       )}
     </li>
   )
-}
-
-const VIEW_LABEL: Record<ChangesView, string> = {
-  branch: "Branch",
-  uncommitted: "Uncommitted",
 }
 
 /** The switch of the two views, under the label, as in the Codex app. */
@@ -575,34 +569,48 @@ function ViewSwitch({
   onPick,
 }: {
   view: ChangesView
-  base: string | null
+  base: string
   onPick: (view: ChangesView) => void
 }) {
   return (
-    <RadioGroup
-      aria-label="Changes to show"
-      value={view}
-      onValueChange={(next) => {
-        if (next === "branch" || next === "uncommitted") onPick(next)
-      }}
-      render={<SegmentedControl size="sm" className="mb-1.5" />}
-    >
-      {(["branch", "uncommitted"] as const).map((one) => (
-        <Radio.Root
-          key={one}
-          value={one}
-          data-view={one}
-          title={
-            one === "branch" && base !== null
-              ? `Each change since the branch left ${base}`
-              : "The changes that are not committed"
-          }
-          render={<SegmentedControlItem />}
-        >
-          {VIEW_LABEL[one]}
-        </Radio.Root>
+    <div className="mb-1.5">
+      <ChoiceControl
+        label="Changes to show"
+        value={view}
+        choices={[
+          {
+            value: "branch",
+            label: "Branch",
+            title: `Each change since the branch left ${base}`,
+          },
+          {
+            value: "uncommitted",
+            label: "Uncommitted",
+            title: "The changes that are not committed",
+          },
+        ]}
+        onChange={onPick}
+      />
+    </div>
+  )
+}
+
+/**
+ * The list before the first read of the place: the switch and three rows,
+ * in their sizes, so the list that comes moves nothing above it.
+ */
+function ChangesSkeleton() {
+  return (
+    <div aria-hidden data-slot="thread-panel-changes-skeleton">
+      <Skeleton className="mb-1.5 h-7 w-[172px]" />
+      {[0, 1, 2].map((row) => (
+        <div key={row} className="flex h-7 items-center gap-1.5">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-3 w-14" />
+          <Skeleton className="ml-auto h-3 w-10" />
+        </div>
       ))}
-    </RadioGroup>
+    </div>
   )
 }
 
@@ -610,20 +618,21 @@ function Changes({
   changes,
   reviewUrl,
 }: {
-  changes: PlaceChanges | undefined
+  changes: PlaceChanges | "reading" | undefined
   reviewUrl: string | null
 }) {
   const [picked, setPicked] = React.useState<ChangesView | null>(null)
   const panel = changesPanel(changes, picked)
-  const { list } = panel
-  const sum = changesSum(list)
+  const list = panel.reading ? null : panel.list
+  const sum = list === null ? null : changesSum(list)
+  const hasFiles = list !== null && list.files.length > 0
   return (
     <section aria-label="Changes" className="flex flex-col">
       <SectionLabel
         end={
-          list.files.length === 0 && reviewUrl === null ? undefined : (
+          !hasFiles && reviewUrl === null ? undefined : (
             <>
-              {list.files.length > 0 && (
+              {hasFiles && sum !== null && (
                 <Counts
                   added={sum.added}
                   removed={sum.removed}
@@ -648,26 +657,34 @@ function Changes({
       >
         Changes
       </SectionLabel>
-      {panel.views.length > 1 && (
-        <ViewSwitch view={panel.view} base={panel.base} onPick={setPicked} />
-      )}
-      {list.files.length === 0 ? (
-        <p className="py-0.5 text-muted-foreground">
-          {panel.view === "uncommitted" && panel.views.length > 1
-            ? "Each change is committed."
-            : "No changes yet."}
-        </p>
+      {panel.reading ? (
+        <ChangesSkeleton />
       ) : (
-        <ul className="flex flex-col">
-          {list.files.map((file) => (
-            <FileRow key={file.path} file={file} view={panel.view} />
-          ))}
-        </ul>
-      )}
-      {list.more > 0 && (
-        <p className="py-0.5 meta-size text-muted-foreground">
-          {list.more === 1 ? "1 more file" : `${list.more} more files`}
-        </p>
+        <>
+          {panel.base !== null && (
+            <ViewSwitch
+              view={panel.view}
+              base={panel.base}
+              onPick={setPicked}
+            />
+          )}
+          {panel.list.files.length === 0 ? (
+            <p className="py-0.5 text-muted-foreground">{panel.empty}</p>
+          ) : (
+            <ul className="flex flex-col">
+              {panel.list.files.map((file) => (
+                <FileRow key={file.path} file={file} view={panel.view} />
+              ))}
+            </ul>
+          )}
+          {panel.list.more > 0 && (
+            <p className="py-0.5 meta-size text-muted-foreground">
+              {panel.list.more === 1
+                ? "1 more file"
+                : `${panel.list.more} more files`}
+            </p>
+          )}
+        </>
       )}
     </section>
   )
@@ -971,7 +988,11 @@ export function ThreadPanel({
           {failure}
         </p>
       )}
-      <Changes changes={log.state?.changes} reviewUrl={reviewUrl} />
+      <Changes
+        // No state yet: the first frame has not come, so the list is read.
+        changes={log.state === null ? "reading" : log.state.changes}
+        reviewUrl={reviewUrl}
+      />
       <ChildThreads threads={children} model={model} now={now} />
       <Details
         log={log}

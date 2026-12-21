@@ -108,15 +108,20 @@ export type UserMessageEvent = {
 export type PlaceFile = {
   /** The path from the root of the work tree, with `/`. */
   path: string
-  /** Lines added and removed. 0 and 0 for a file with `binary`. */
+  /** Lines added and removed. 0 and 0 for a file with `binary` or `uncounted`. */
   added: number
   removed: number
   /** The file is not in the commit that the list compares against. */
   new?: true
   /** The file is gone from the work tree. */
   deleted?: true
-  /** No line counts: a binary file, or a new file too large to count. */
+  /** A binary file: git counts no lines in it. */
   binary?: true
+  /**
+   * A new text file that the runner did not count: over 8MB, or past the
+   * byte budget of one read. A later read may count it.
+   */
+  uncounted?: true
   /**
    * The branch view only: the work tree differs from `HEAD` for this file.
    * A file of the branch view with no mark is all committed.
@@ -156,10 +161,12 @@ export type SessionInfo = {
   options: SessionOption[]
   queued: QueuedDraft[]
   /**
-   * The changes of the place of the thread. Only a runner whose place is a
-   * git work tree gives it. It is not in the log.
+   * The changes of the place of the thread, read from git. It is not in the
+   * log. `"reading"`: the place has a folder, and the first read has not
+   * come yet. Left out for a place with no folder or no git, and by a
+   * source that does not read changes.
    */
-  changes?: PlaceChanges
+  changes?: PlaceChanges | "reading"
 }
 
 /** The block of text or thinking that is open now. */

@@ -8,16 +8,16 @@
 // sends a new frame only when the list changed. It reads only while a
 // reader has the stream open: when a reader opens it, after a tool result
 // (at most once in 500ms), at each turn end, at a change in the work tree,
-// `HEAD` or the index (a file watcher, about 200ms after the last change),
-// and every 5s as a safety net. With no reader open, no watcher and no
-// timer runs.
+// `HEAD`, the index or a ref that matters (a file watcher, about 200ms
+// after the last change), and every 5s as a safety net. With no reader
+// open, no watcher and no timer runs, and the list is cleared.
 //
 // The watcher is `fs.watch` of Node, as Bun gives it, in recursive mode: on
 // macOS one FSEvents stream covers the whole tree, with no handle per
 // folder, and it needs no native module in the compiled runner. Paths that
 // git ignores (`node_modules`, build output) and the inside of `.git` start
-// no read: `HEAD` and the index start one through a watcher of the git
-// folder, which is outside the work tree in a linked worktree.
+// no read: `HEAD`, the index and the refs start one through watchers of the
+// git folders, which are outside the work tree in a linked worktree.
 import {
   PLACE_FILES_CAP,
   type PlaceChanges,
@@ -25,7 +25,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 import { watch, type FSWatcher } from "node:fs"
 import { lstat, open } from "node:fs/promises"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 
 /** The time limit of one read, in ms. */
 export const CHANGES_LIMIT_MS = 2_000
@@ -33,25 +33,87 @@ export const CHANGES_LIMIT_MS = 2_000
 /** A new file larger than this gets no line counts, in bytes. */
 const COUNT_LIMIT_BYTES = 8 * 1024 * 1024
 
+/**
+ * The most bytes that one read reads to count the lines of new files. The
+ * files past it are `uncounted` in this read. A later read counts them, as
+ * the counted ones come from the memo.
+ */
+const COUNT_BUDGET_BYTES = 32 * 1024 * 1024
+
+/** The new files that one read counts at the same time. */
+const COUNT_AT_ONCE = 4
+
 /** The tree of no file: what a repository with no commit compares against. */
 const EMPTY_TREE_ARGS = ["hash-object", "-t", "tree", "/dev/null"]
 
-/** The work tree of a place, and the folder of its git data. */
-export type GitPlace = { top: string; gitDir: string }
+/** The refs that can be the base branch, after the target of `origin/HEAD`. */
+const BASE_REFS = [
+  "refs/remotes/origin/main",
+  "refs/remotes/origin/master",
+  "refs/heads/main",
+  "refs/heads/master",
+]
 
-/** Runs git, and gives its output. A failure gives a code that is not 0. */
+/** A read that took longer than its limit. */
+export class ChangesTimeout extends Error {
+  constructor() {
+    super("The read of the changes took too long.")
+  }
+}
+
+/**
+ * The work tree of a place, its git folder, and the git folder that its
+ * worktrees share (the same folder outside a linked worktree).
+ */
+export type GitPlace = { top: string; gitDir: string; commonDir: string }
+
+/** The base branch of a place, as a full ref and as the panel names it. */
+type Base = { ref: string; name: string }
+
+/** The lines of one new file, or why it has none. */
+type Count = { lines: number } | { binary: true } | { uncounted: true }
+
+/**
+ * What a watch keeps from one read to the next. `refs` holds only while
+ * the watchers of the git folders run (`keepRefs`): a change of `HEAD` or
+ * a ref clears it. The counts hold while the size and the time of the file
+ * stay the same.
+ */
+export type ChangesMemo = {
+  keepRefs: boolean
+  /** Counts each clear, so a read that a clear overtook keeps nothing. */
+  epoch: number
+  refs: {
+    folder: string
+    place: GitPlace
+    base: Base | null
+    current: string | null
+  } | null
+  counts: Map<string, { size: number; mtimeMs: number; count: Count }>
+}
+
+export function newChangesMemo(): ChangesMemo {
+  return { keepRefs: false, epoch: 0, refs: null, counts: new Map() }
+}
+
+/**
+ * Runs git, and gives its output. A code that is not 0 is for the caller.
+ * It throws when git cannot start, and `ChangesTimeout` when `signal`
+ * aborts.
+ */
 async function git(
   cwd: string,
   args: readonly string[],
   signal: AbortSignal,
   input?: string,
-): Promise<{ code: number; out: string }> {
+): Promise<{ code: number; out: string; err: string }> {
+  if (signal.aborted) throw new ChangesTimeout()
   const child = Bun.spawn(["git", ...args], {
     cwd,
     signal,
     stdin: input === undefined ? "ignore" : "pipe",
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
     env: {
       ...process.env,
       // A read takes no lock of the index, so it never stops a git command
@@ -64,32 +126,103 @@ async function git(
     void child.stdin.write(input)
     void child.stdin.end()
   }
-  const [out, code] = await Promise.all([
+  const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
     child.exited,
   ])
-  if (signal.aborted) throw new Error("The read of the changes took too long.")
-  return { code, out }
+  if (signal.aborted) throw new ChangesTimeout()
+  return { code, out, err }
 }
 
-/** The work tree and the git folder of a folder, or null for no git. */
+/** Throws when a git command ended with a code that is not 0. */
+function ok(run: { code: number; out: string }, what: string): string {
+  if (run.code !== 0)
+    throw new Error(`git ${what} ended with code ${run.code}.`)
+  return run.out
+}
+
+/**
+ * The work tree and the git folders of a folder. Null only when git says
+ * that the folder is in no work tree. Any other failure throws, so the
+ * watch keeps the last list.
+ */
 export async function locate(
   folder: string,
   signal: AbortSignal = AbortSignal.timeout(CHANGES_LIMIT_MS),
 ): Promise<GitPlace | null> {
   const found = await git(
     folder,
-    ["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+    [
+      "rev-parse",
+      "--path-format=absolute",
+      "--show-toplevel",
+      "--absolute-git-dir",
+      "--git-common-dir",
+    ],
     signal,
-  ).catch(() => null)
-  if (found === null || found.code !== 0) return null
-  const [top, gitDir] = found.out.split("\n")
-  if (top === undefined || top === "" || gitDir === undefined) return null
-  return { top, gitDir }
+  )
+  if (found.code !== 0) {
+    // A folder in no repository, or in the git folder or a bare one.
+    if (/not a git repository|must be run in a work tree/i.test(found.err)) {
+      return null
+    }
+    ok(found, "rev-parse")
+  }
+  const [top = "", gitDir = "", commonDir = ""] = found.out.split("\n")
+  if (top === "" || gitDir === "" || commonDir === "") {
+    throw new Error("git rev-parse gave no work tree.")
+  }
+  return { top, gitDir, commonDir: resolve(folder, commonDir) }
+}
+
+/**
+ * The base branch of a place and its current branch. The base is the
+ * target of `origin/HEAD`, else `origin/main`, `origin/master`, `main`,
+ * `master`: the remote first, so a stale local `main` never wins. Never the
+ * current branch.
+ */
+async function refsOf(
+  top: string,
+  signal: AbortSignal,
+): Promise<{ base: Base | null; current: string | null }> {
+  const [refs, head] = await Promise.all([
+    git(
+      top,
+      [
+        "for-each-ref",
+        "--format=%(refname)%09%(symref)",
+        "refs/remotes/origin/HEAD",
+        ...BASE_REFS,
+      ],
+      signal,
+    ),
+    git(top, ["symbolic-ref", "-q", "HEAD"], signal),
+  ])
+  ok(refs, "for-each-ref")
+  // 1: `HEAD` is detached, so no branch is current.
+  if (head.code > 1) ok(head, "symbolic-ref")
+  const current = head.code === 0 ? head.out.trim() : null
+  const found = new Map<string, string>()
+  for (const line of refs.out.split("\n")) {
+    const [ref = "", symref = ""] = line.split("\t")
+    if (ref !== "") found.set(ref, symref)
+  }
+  const target = found.get("refs/remotes/origin/HEAD") ?? ""
+  for (const ref of [target, ...BASE_REFS]) {
+    if (ref === "" || ref === current) continue
+    if (ref !== target && !found.has(ref)) continue
+    const name = ref.replace(/^refs\/(heads|remotes)\//, "")
+    return { base: { ref, name }, current }
+  }
+  return { base: null, current }
 }
 
 /** One record of `git diff --raw --numstat -z`, by path. */
-type DiffFile = Omit<PlaceFile, "uncommitted">
+type DiffFile = Omit<PlaceFile, "uncommitted"> & {
+  /** The blob of a deleted file, to tell an untracked copy that is the same. */
+  before?: string
+}
 
 /**
  * Reads the output of `git diff --raw --numstat -z --no-renames`: the raw
@@ -104,10 +237,14 @@ export function parseDiff(out: string): Map<string, DiffFile> {
     if (part === "") continue
     if (part.startsWith(":")) {
       const path = parts[++i] ?? ""
-      const status = part.slice(part.lastIndexOf(" ") + 1)
+      const fields = part.split(" ")
+      const status = fields.at(-1) ?? ""
       const file = files.get(path) ?? { path, added: 0, removed: 0 }
       if (status === "A") file.new = true
-      if (status === "D") file.deleted = true
+      if (status === "D") {
+        file.deleted = true
+        file.before = fields[2] ?? ""
+      }
       files.set(path, file)
       continue
     }
@@ -126,66 +263,86 @@ export function parseDiff(out: string): Map<string, DiffFile> {
 }
 
 /**
- * The lines of a new file, as git counts them, or null for a binary file
- * (a NUL byte in its first 8000 bytes, as git checks) or one too large.
+ * The lines of a text file as git counts them: each `\n`, and one more for
+ * a last line with no `\n`. A NUL byte in the first 8000 bytes makes it
+ * binary, as git checks. `Buffer.indexOf` finds each `\n` in native code,
+ * so an 8MB file takes about a millisecond and never blocks the runner.
  */
-async function countLines(path: string): Promise<number | null> {
-  const info = await lstat(path)
-  // A link is one line: the path that it points to.
-  if (info.isSymbolicLink()) return 1
-  if (!info.isFile()) return null
-  if (info.size > COUNT_LIMIT_BYTES) return null
+async function countFile(path: string, size: number): Promise<Count> {
   const handle = await open(path, "r")
   try {
-    const bytes = new Uint8Array(info.size)
-    await handle.read(bytes, 0, info.size, 0)
-    if (bytes.subarray(0, 8000).includes(0)) return null
+    const bytes = Buffer.allocUnsafe(size)
+    let got = 0
+    while (got < size) {
+      const { bytesRead } = await handle.read(bytes, got, size - got, got)
+      if (bytesRead === 0) break
+      got += bytesRead
+    }
+    const data = bytes.subarray(0, got)
+    if (data.subarray(0, 8000).includes(0)) return { binary: true }
     let lines = 0
-    for (const byte of bytes) if (byte === 10) lines++
-    if (bytes.length > 0 && bytes.at(-1) !== 10) lines++
-    return lines
+    for (let at = data.indexOf(10); at !== -1; at = data.indexOf(10, at + 1)) {
+      lines++
+    }
+    if (data.length > 0 && data.at(-1) !== 10) lines++
+    return { lines }
   } finally {
     await handle.close()
   }
 }
 
-/** The base branch of a place: the default branch of `origin`, else main or master. */
-async function baseOf(
+/**
+ * Counts the lines of the new files of a read: a few at a time, within the
+ * byte budget, with a check of the time limit between files. A file that
+ * has the size and the time of the memo takes its count from it. The memo
+ * then holds the files of this read only.
+ */
+async function countAll(
   top: string,
+  paths: readonly string[],
+  memo: ChangesMemo,
   signal: AbortSignal,
-): Promise<{ ref: string; name: string } | null> {
-  const [refs, head] = await Promise.all([
-    git(
-      top,
-      [
-        "for-each-ref",
-        "--format=%(refname)%09%(symref)",
-        "refs/remotes/origin/HEAD",
-        "refs/heads/main",
-        "refs/heads/master",
-      ],
-      signal,
-    ),
-    git(top, ["symbolic-ref", "-q", "HEAD"], signal),
-  ])
-  const current = head.code === 0 ? head.out.trim() : null
-  const found = new Map<string, string>()
-  for (const line of refs.out.split("\n")) {
-    const [ref = "", symref = ""] = line.split("\t")
-    if (ref !== "") found.set(ref, symref)
+): Promise<Map<string, Count>> {
+  const counts = new Map<string, Count>()
+  const kept: ChangesMemo["counts"] = new Map()
+  const queue = [...paths]
+  let budget = COUNT_BUDGET_BYTES
+  async function worker() {
+    for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+      if (signal.aborted) throw new ChangesTimeout()
+      const full = join(top, path)
+      const info = await lstat(full).catch(() => null)
+      // A link is one line: the path that it points to.
+      if (info?.isSymbolicLink() === true) {
+        counts.set(path, { lines: 1 })
+        continue
+      }
+      // Gone since git listed it, or no plain file.
+      if (info === null || !info.isFile()) {
+        counts.set(path, { uncounted: true })
+        continue
+      }
+      const known = memo.counts.get(path)
+      if (known?.size === info.size && known.mtimeMs === info.mtimeMs) {
+        counts.set(path, known.count)
+        kept.set(path, known)
+        continue
+      }
+      if (info.size > COUNT_LIMIT_BYTES || info.size > budget) {
+        counts.set(path, { uncounted: true })
+        continue
+      }
+      budget -= info.size
+      const count = await countFile(full, info.size).catch((): Count => ({
+        uncounted: true,
+      }))
+      counts.set(path, count)
+      kept.set(path, { size: info.size, mtimeMs: info.mtimeMs, count })
+    }
   }
-  const candidates = [
-    found.get("refs/remotes/origin/HEAD") ?? "",
-    "refs/heads/main",
-    "refs/heads/master",
-  ]
-  for (const ref of candidates) {
-    if (ref === "" || ref === current) continue
-    if (ref !== candidates[0] && !found.has(ref)) continue
-    const name = ref.replace(/^refs\/(heads|remotes)\//, "")
-    return { ref, name }
-  }
-  return null
+  await Promise.all(Array.from({ length: COUNT_AT_ONCE }, worker))
+  memo.counts = kept
+  return counts
 }
 
 /** Sorts the files by path, and cuts the list at the cap. */
@@ -199,31 +356,97 @@ function capped<T extends PlaceFile>(files: Iterable<T>) {
   }
 }
 
+/** One row of a view before its counts: the path is in the work tree only. */
+type Row = DiffFile & {
+  /** An untracked file: its lines are the added ones. */
+  fresh?: true
+}
+
 /**
- * Reads the changes of a place: null when the folder is no git work tree.
- * It throws when a git command fails or the read takes longer than the
- * limit.
+ * The rows of one view: the diff, and the untracked files. A path is one
+ * row. An untracked file that the diff deletes was removed from the index
+ * (`git rm --cached`): its row loses the delete mark, and its added lines
+ * are the lines of the work tree.
+ */
+function rowsOf(diff: Map<string, DiffFile>, untracked: readonly string[]) {
+  const rows = new Map<string, Row>(diff)
+  for (const path of untracked) {
+    const known = rows.get(path)
+    if (known === undefined) {
+      rows.set(path, { path, added: 0, removed: 0, new: true, fresh: true })
+    } else if (known.deleted === true) {
+      const { deleted: _deleted, ...rest } = known
+      rows.set(path, { ...rest, fresh: true })
+    }
+  }
+  return rows
+}
+
+/** The key of an untracked file that the index lost, with its old blob. */
+function copyKey(row: Row): string {
+  return `${row.path}\0${row.before ?? ""}`
+}
+
+/** A row with its counts: the marks and fields of the wire only. */
+function finish(
+  row: Row,
+  counts: Map<string, Count>,
+  same: Set<string>,
+): PlaceFile {
+  const { before: _before, fresh, ...file } = row
+  if (fresh !== true) return file
+  const count = counts.get(row.path)
+  if (count === undefined) return file
+  if ("binary" in count || file.binary === true) {
+    return { ...file, added: 0, removed: 0, binary: true }
+  }
+  if ("uncounted" in count) {
+    return { ...file, added: 0, removed: 0, uncounted: true }
+  }
+  // An untracked copy of the deleted blob: nothing changed in its lines.
+  if (same.has(copyKey(row))) return { ...file, added: 0, removed: 0 }
+  return { ...file, added: count.lines }
+}
+
+/**
+ * Reads the changes of a place: null when the folder is in no git work
+ * tree. It throws when git fails, and `ChangesTimeout` when the read takes
+ * longer than the limit. `memo` keeps the refs and the counts of a watch.
  */
 export async function readChanges(
   folder: string,
-  { limitMs = CHANGES_LIMIT_MS }: { limitMs?: number } = {},
+  {
+    limitMs = CHANGES_LIMIT_MS,
+    memo = newChangesMemo(),
+  }: { limitMs?: number; memo?: ChangesMemo } = {},
 ): Promise<PlaceChanges | null> {
   const signal = AbortSignal.timeout(limitMs)
-  const place = await locate(folder, signal)
-  if (place === null) return null
-  const { top } = place
-  const [head, base] = await Promise.all([
-    git(top, ["rev-parse", "-q", "--verify", "HEAD^{commit}"], signal),
-    baseOf(top, signal),
-  ])
+  const epoch = memo.epoch
+  let known = memo.keepRefs && memo.refs?.folder === folder ? memo.refs : null
+  if (known === null) {
+    const place = await locate(folder, signal)
+    if (place === null) return null
+    const { base, current } = await refsOf(place.top, signal)
+    known = { folder, place, base, current }
+    if (memo.keepRefs && memo.epoch === epoch) memo.refs = known
+  }
+  const { top } = known.place
+  const { base } = known
+  const head = await git(
+    top,
+    ["rev-parse", "-q", "--verify", "HEAD^{commit}"],
+    signal,
+  )
   // A repository with no commit compares against the tree of no file.
   const from =
     head.code === 0
       ? head.out.trim()
-      : (await git(top, EMPTY_TREE_ARGS, signal)).out.trim()
+      : ok(await git(top, EMPTY_TREE_ARGS, signal), "hash-object").trim()
   let mergeBase: string | null = null
   if (base !== null && head.code === 0) {
     const found = await git(top, ["merge-base", "HEAD", base.ref], signal)
+    // 1: no common commit, so no branch view.
+    if (found.code > 1) ok(found, "merge-base")
     if (found.code === 0) mergeBase = found.out.trim()
   }
   const diff = (rev: string) =>
@@ -232,6 +455,7 @@ export async function readChanges(
       [
         "diff",
         "--raw",
+        "--no-abbrev",
         "--numstat",
         "-z",
         "--no-renames",
@@ -246,70 +470,67 @@ export async function readChanges(
     mergeBase === null ? null : diff(mergeBase),
     git(top, ["ls-files", "--others", "--exclude-standard", "-z"], signal),
   ])
-  for (const run of [againstHead, againstBase, others]) {
-    if (run !== null && run.code !== 0) {
-      throw new Error(`git ended with code ${run.code}.`)
-    }
-  }
 
-  // The untracked files are new in both views. A nested repository shows
-  // as its folder, with a `/` at the end: it is not a file.
-  const untracked = others.out
+  // The untracked files are in the work tree of both views. A nested
+  // repository shows as its folder, with a `/` at the end: it is not a file.
+  const untracked = ok(others, "ls-files")
     .split("\0")
     .filter((path) => path !== "" && !path.endsWith("/"))
-  const uncommitted = parseDiff(againstHead.out)
-  const branch = againstBase === null ? null : parseDiff(againstBase.out)
-  const fresh = new Map<string, DiffFile>(
-    untracked.map((path) => [path, { path, added: 0, removed: 0, new: true }]),
-  )
+  const uncommitted = rowsOf(parseDiff(ok(againstHead, "diff")), untracked)
+  const branch =
+    againstBase === null
+      ? null
+      : rowsOf(parseDiff(ok(againstBase, "diff")), untracked)
   const views = {
-    uncommitted: capped([...uncommitted.values(), ...fresh.values()]),
+    uncommitted: capped(uncommitted.values()),
     branch:
       branch === null
         ? null
         : capped(
-            [...branch.values(), ...fresh.values()].map((file) =>
-              uncommitted.has(file.path) || fresh.has(file.path)
-                ? { ...file, uncommitted: true as const }
-                : file,
+            [...branch.values()].map((row) =>
+              uncommitted.has(row.path)
+                ? { ...row, uncommitted: true as const }
+                : row,
             ),
           ),
   }
-  // Counts the lines of the new files that a view shows, once each.
-  const shown = new Set(
-    [...views.uncommitted.files, ...(views.branch?.files ?? [])]
-      .map((file) => file.path)
-      .filter((path) => fresh.has(path)),
-  )
-  const counts = new Map<string, number | null>()
-  await Promise.all(
-    [...shown].map(async (path) => {
-      counts.set(path, await countLines(join(top, path)).catch(() => null))
-    }),
-  )
-  if (signal.aborted) throw new Error("The read of the changes took too long.")
-  const withCounts = (files: PlaceFile[]): PlaceFile[] =>
-    files.map((file) => {
-      if (!counts.has(file.path)) return file
-      const lines = counts.get(file.path) ?? null
-      return lines === null
-        ? { ...file, binary: true }
-        : { ...file, added: lines }
-    })
+
+  // Counts the lines of the untracked files that a view shows, once each.
+  const shown = [...views.uncommitted.files, ...(views.branch?.files ?? [])]
+  const fresh = [
+    ...new Set(
+      shown.filter((row) => row.fresh === true).map((row) => row.path),
+    ),
+  ]
+  const counts = await countAll(top, fresh, memo, signal)
+  // The untracked files that the index lost: the same blob is no change.
+  const copies = shown.filter((row) => row.fresh === true && row.new !== true)
+  const same = new Set<string>()
+  if (copies.length > 0) {
+    const paths = [...new Set(copies.map((row) => row.path))]
+    const hashes = ok(
+      await git(
+        top,
+        ["hash-object", "--stdin-paths"],
+        signal,
+        `${paths.join("\n")}\n`,
+      ),
+      "hash-object",
+    ).split("\n")
+    for (const row of copies) {
+      if (hashes[paths.indexOf(row.path)] === row.before) same.add(copyKey(row))
+    }
+  }
+  if (signal.aborted) throw new ChangesTimeout()
+  const listOf = (view: { files: Row[]; more: number }) => ({
+    files: view.files.map((row) => finish(row, counts, same)),
+    more: view.more,
+  })
   return {
-    uncommitted: {
-      files: withCounts(views.uncommitted.files),
-      more: views.uncommitted.more,
-    },
+    uncommitted: listOf(views.uncommitted),
     ...(views.branch === null || base === null
       ? {}
-      : {
-          branch: {
-            files: withCounts(views.branch.files),
-            more: views.branch.more,
-            base: base.name,
-          },
-        }),
+      : { branch: { ...listOf(views.branch), base: base.name } }),
   }
 }
 
@@ -321,6 +542,8 @@ export type ChangesTiming = {
   maxWaitMs: number
   /** The safety read while a reader is open. */
   safetyMs: number
+  /** The longest safety wait: each read that times out doubles the wait. */
+  safetyMaxMs: number
   /** The shortest time between two reads after tool results. */
   toolMs: number
   /** The time limit of one read. */
@@ -331,16 +554,23 @@ export const CHANGES_TIMING: ChangesTiming = {
   debounceMs: 200,
   maxWaitMs: 1_000,
   safetyMs: 5_000,
+  safetyMaxMs: 60_000,
   toolMs: 500,
   limitMs: CHANGES_LIMIT_MS,
 }
 
 export type ChangesWatch = {
-  /** The last list read, or null before the first read and for no git. */
-  current(): PlaceChanges | null
+  /**
+   * The last list read. `"reading"` while a place with a folder has no
+   * read yet, and null for no folder and no git.
+   */
+  current(): PlaceChanges | "reading" | null
   /** A reader opened the stream: a read now. The first starts the watchers. */
   open(): void
-  /** A reader left. The last one stops the watchers and the timer. */
+  /**
+   * A reader left. The last one stops the watchers and the timer, and
+   * clears the list, so a later reader never sees an old one.
+   */
   leave(): void
   /** A tool result came: a read, at most once in `toolMs`. */
   toolResult(): void
@@ -365,28 +595,34 @@ function ignoreError() {
 /**
  * The watch of the changes of one place. `folder` gives the folder of the
  * place, or undefined for none. `changed` is called after each read whose
- * list differs from the one before.
+ * list differs from the one before, and after the first read of each time
+ * a reader opens the stream.
  */
 export function makeChangesWatch(options: {
   folder: () => string | undefined
   changed: () => void
   timing?: Partial<ChangesTiming>
-  read?: (folder: string) => Promise<PlaceChanges | null>
+  read?: (folder: string, memo: ChangesMemo) => Promise<PlaceChanges | null>
 }): ChangesWatch {
   const timing = { ...CHANGES_TIMING, ...options.timing }
   const read =
     options.read ??
-    ((folder: string) => readChanges(folder, { limitMs: timing.limitMs }))
+    ((folder: string, memo: ChangesMemo) =>
+      readChanges(folder, { limitMs: timing.limitMs, memo }))
+  let memo = newChangesMemo()
   let current: PlaceChanges | null = null
-  let shown = "null"
+  /** A read landed since the first reader opened the stream. */
+  let landed = false
+  let shown = ""
   let readers = 0
   let stopped = false
   let reading: Promise<void> | null = null
   let again = false
-  /** Counts each start, so a start that a leave overtook does nothing. */
+  /** Counts each start and stop, so work that one overtook does nothing. */
   let generation = 0
   let watchers: FSWatcher[] = []
-  let safety: ReturnType<typeof setInterval> | null = null
+  let safety: ReturnType<typeof setTimeout> | null = null
+  let safetyMs = timing.safetyMs
   let toolTimer: ReturnType<typeof setTimeout> | null = null
   let lastToolRead = Number.NEGATIVE_INFINITY
   // The paths that changed since the last read, for the ignore check.
@@ -402,18 +638,28 @@ export function makeChangesWatch(options: {
   async function readOnce() {
     const folder = options.folder()
     if (folder === undefined) return
+    const own = generation
     let next: PlaceChanges | null
     try {
-      next = await read(folder)
-    } catch {
-      // A failed or slow read keeps the last list.
-      return
+      next = await read(folder, memo)
+      safetyMs = timing.safetyMs
+    } catch (error) {
+      // A slow read waits longer for the next safety read.
+      if (error instanceof ChangesTimeout) {
+        safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
+      }
+      // A failed read keeps the last list. With none, the reader gets no
+      // list in place of a wait with no end.
+      if (landed) return
+      next = null
     }
+    if (!active() || own !== generation) return
     const text = JSON.stringify(next)
-    if (text === shown) return
+    if (landed && text === shown) return
+    landed = true
     current = next
     shown = text
-    if (!stopped) options.changed()
+    options.changed()
   }
 
   function request() {
@@ -432,24 +678,39 @@ export function makeChangesWatch(options: {
     })
   }
 
+  function scheduleSafety() {
+    if (!active()) return
+    safety = setTimeout(() => {
+      safety = null
+      request()
+      scheduleSafety()
+    }, safetyMs)
+    safety.unref()
+  }
+
   function clearTimers() {
-    for (const timer of [quiet, longest, toolTimer]) {
+    for (const timer of [quiet, longest, toolTimer, safety]) {
       if (timer !== null) clearTimeout(timer)
     }
-    if (safety !== null) clearInterval(safety)
     quiet = null
     longest = null
     toolTimer = null
     safety = null
+    safetyMs = timing.safetyMs
     pending = new Set()
     pendingGit = false
   }
 
+  /** Ends the watch session: the watchers, the timers, the list and the memo. */
   function closeWatchers() {
     generation++
     for (const watcher of watchers) watcher.close()
     watchers = []
     clearTimers()
+    memo = newChangesMemo()
+    current = null
+    landed = false
+    shown = ""
   }
 
   /** The changes since the last read start one, unless git ignores each path. */
@@ -490,40 +751,96 @@ export function makeChangesWatch(options: {
     longest ??= setTimeout(() => void settle(top), timing.maxWaitMs)
   }
 
+  /** `HEAD`, a ref or `packed-refs` moved: the kept refs are old. */
+  function refsMoved(top: string) {
+    memo.epoch++
+    memo.refs = null
+    changedPath(top, null)
+  }
+
+  /** A ref under `refs/` that the list depends on, or any with no read yet. */
+  function refMatters(name: string | null) {
+    if (name === null) return true
+    const ref = `refs/${name}`
+    const known = memo.refs
+    if (known === null) return true
+    return (
+      ref === known.current ||
+      ref === known.base?.ref ||
+      ref === "refs/remotes/origin/HEAD" ||
+      BASE_REFS.includes(ref)
+    )
+  }
+
   async function startWatchers() {
     const own = ++generation
     const folder = options.folder()
     if (folder === undefined) return
-    const place = await locate(folder)
-    if (place === null || own !== generation || !active()) return
-    const { top, gitDir } = place
+    const place = await locate(folder).catch(() => undefined)
+    if (own !== generation || !active() || place === null) return
+    // A failed look keeps the safety read, with no watcher.
+    if (place === undefined) {
+      scheduleSafety()
+      return
+    }
+    const { top, gitDir, commonDir } = place
+    let refsWatched = false
     try {
       const tree = watch(top, { recursive: true }, (_event, name) => {
         const path = name === null ? null : String(name)
-        // The inside of `.git`: its `HEAD` and index come through the
-        // watcher of the git folder below.
+        // The inside of `.git` comes through the watchers below. In a
+        // linked worktree, `.git` is a file that names the git folder.
         if (path === ".git" || path?.startsWith(".git/")) return
         changedPath(top, path)
       })
       tree.on("error", ignoreError)
       watchers.push(tree)
+      // `HEAD` and the index of this work tree, and `packed-refs` when the
+      // git folder is the shared one.
       const data = watch(gitDir, (_event, name) => {
         const file = name === null ? null : String(name)
-        if (file === null || file === "HEAD" || file === "index") {
-          changedPath(top, null)
+        if (file === "index") changedPath(top, null)
+        if (file === null || file === "HEAD" || file === "packed-refs") {
+          refsMoved(top)
         }
       })
       data.on("error", ignoreError)
       watchers.push(data)
+      if (commonDir !== gitDir) {
+        const shared = watch(commonDir, (_event, name) => {
+          if (name === null || String(name) === "packed-refs") refsMoved(top)
+        })
+        shared.on("error", ignoreError)
+        watchers.push(shared)
+      }
+      // The current branch and the base: a `reset --soft`, an
+      // `update-ref` or a fetch that moves the base reads at once.
+      const refs = watch(
+        join(commonDir, "refs"),
+        { recursive: true },
+        (_event, name) => {
+          if (refMatters(name === null ? null : String(name))) refsMoved(top)
+        },
+      )
+      refs.on("error", ignoreError)
+      watchers.push(refs)
+      refsWatched = true
     } catch {
       // A tree that cannot be watched still gets the other reads.
     }
-    safety = setInterval(request, timing.safetyMs)
-    safety.unref()
+    // The refs and the place keep from read to read only while the
+    // watchers see each change of them.
+    memo.keepRefs = refsWatched
+    memo.epoch++
+    memo.refs = null
+    scheduleSafety()
   }
 
   return {
-    current: () => current,
+    current: () => {
+      if (landed || stopped) return current
+      return options.folder() === undefined ? null : "reading"
+    },
     open() {
       if (stopped) return
       readers++

@@ -6,9 +6,18 @@ import { mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { makeChangesWatch, readChanges, type ChangesWatch } from "./changes"
+import {
+  ChangesTimeout,
+  makeChangesWatch,
+  newChangesMemo,
+  readChanges,
+  type ChangesWatch,
+} from "./changes"
 
 import type { PlaceChanges } from "@jrnxf/agents/chat/protocol"
+
+/** The work tree, the git folder and its refs. */
+const WATCHERS = 3
 
 const folders: string[] = []
 const watches: ChangesWatch[] = []
@@ -121,6 +130,100 @@ describe("readChanges", () => {
     })
   })
 
+  // Review of PR 505: `git rm --cached` gave a "deleted" row with the
+  // counts of the new file, and a "new" row of the same path.
+  test("an untracked file that the index lost is one row in each view", async () => {
+    const folder = repository()
+    git(folder, "switch", "-q", "-c", "feature")
+    git(folder, "rm", "-q", "--cached", "a.txt", "b.txt")
+    writeFileSync(join(folder, "b.txt"), "gone\nback\nagain\n")
+
+    const changes = await readChanges(folder)
+
+    // a.txt has the lines of HEAD: no line changed. b.txt is a rewrite.
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "a.txt", added: 0, removed: 0 },
+      { path: "b.txt", added: 3, removed: 1 },
+    ])
+    expect(changes?.branch?.files).toEqual([
+      { path: "a.txt", added: 0, removed: 0, uncommitted: true },
+      { path: "b.txt", added: 3, removed: 1, uncommitted: true },
+    ])
+  })
+
+  // Review of PR 505: 20 untracked files of 8MB took 2.2s and 447MB, in a
+  // loop that held the event loop, past the 2s limit.
+  test("large untracked files keep the limit and the event loop free", async () => {
+    const folder = repository()
+    // Six files of 7MB (42MB, past the 32MB budget) and one of 9MB.
+    const line = "x".repeat(99) + "\n"
+    const seven = Buffer.from(line.repeat(70_000))
+    for (let i = 0; i < 6; i++)
+      writeFileSync(join(folder, `big-${i}.txt`), seven)
+    writeFileSync(join(folder, "huge.txt"), Buffer.alloc(9 * 1024 * 1024, 120))
+    let gap = 0
+    let last = performance.now()
+    const tick = setInterval(() => {
+      gap = Math.max(gap, performance.now() - last)
+      last = performance.now()
+    }, 2)
+    const memo = newChangesMemo()
+
+    const started = performance.now()
+    const first = await readChanges(folder, { memo })
+    const took = performance.now() - started
+    const second = await readChanges(folder, { memo })
+    clearInterval(tick)
+
+    expect(took).toBeLessThan(2_000)
+    expect(gap).toBeLessThan(150)
+    const counted = (changes: typeof first) =>
+      (changes?.uncommitted.files ?? []).filter((file) => file.added > 0)
+    // The budget counts four files of 7MB in one read, the memo the rest
+    // in the next. The 9MB file is never counted, and is not binary.
+    expect(counted(first)).toHaveLength(4)
+    expect(counted(second)).toHaveLength(6)
+    expect(counted(second)[0]?.added).toBe(70_000)
+    expect(
+      second?.uncommitted.files.find((file) => file.path === "huge.txt"),
+    ).toEqual({
+      path: "huge.txt",
+      added: 0,
+      removed: 0,
+      new: true,
+      uncounted: true,
+    })
+  })
+
+  // Review of PR 505: a stale local main won over origin/main, so the
+  // branch view showed the commits that main had not pulled.
+  test("the base is origin/main before a stale local main", async () => {
+    const folder = repository()
+    git(folder, "switch", "-q", "-c", "upstream")
+    writeFileSync(join(folder, "up.txt"), "up\n")
+    git(folder, "add", "up.txt")
+    git(folder, "commit", "-q", "-m", "up")
+    git(folder, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(folder, "switch", "-q", "-c", "feature")
+    writeFileSync(join(folder, "c.txt"), "c\n")
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.branch?.base).toBe("origin/main")
+    expect(changes?.branch?.files.map((file) => file.path)).toEqual(["c.txt"])
+  })
+
+  // Review of PR 505: a slow or failed read gave "no git", so the panel
+  // lost its list. It must throw, and the watch keeps the last list.
+  test("a read that fails or takes too long throws", async () => {
+    const folder = repository()
+
+    await expect(readChanges(folder, { limitMs: 1 })).rejects.toBeInstanceOf(
+      ChangesTimeout,
+    )
+    await expect(readChanges(join(folder, "gone"))).rejects.toThrow()
+  })
+
   test("a folder with no git gives no changes", async () => {
     const folder = mkdtempSync(join(tmpdir(), "runner-changes-none-"))
     folders.push(folder)
@@ -150,8 +253,12 @@ describe("the watch", () => {
       watch,
       reads: () => reads,
       changed: () => changed,
-      paths: () =>
-        (watch.current()?.uncommitted.files ?? []).map((file) => file.path),
+      paths: () => {
+        const now = watch.current()
+        return now === null || now === "reading"
+          ? []
+          : now.uncommitted.files.map((file) => file.path)
+      },
     }
   }
 
@@ -159,7 +266,7 @@ describe("the watch", () => {
     const folder = repository()
     const w = watchOf(folder)
     w.watch.open()
-    await waitFor(() => w.watch.watching === 2, "the watchers")
+    await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
     await w.watch.idle()
     expect(w.paths()).toEqual([])
 
@@ -181,11 +288,29 @@ describe("the watch", () => {
     const w = watchOf(folder)
     w.watch.open()
     await waitFor(() => w.paths().includes("a.txt"), "the edit")
-    await waitFor(() => w.watch.watching === 2, "the watchers")
+    await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
 
     git(folder, "commit", "-q", "-am", "edit")
 
     await waitFor(() => w.paths().length === 0, "the list after the commit")
+  })
+
+  test("a reset --soft reads at once through the refs", async () => {
+    const folder = repository()
+    git(folder, "switch", "-q", "-c", "feature")
+    writeFileSync(join(folder, "c.txt"), "c\n")
+    git(folder, "add", "c.txt")
+    git(folder, "commit", "-q", "-m", "c")
+    const w = watchOf(folder)
+    w.watch.open()
+    await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
+    await w.watch.idle()
+    expect(w.paths()).toEqual([])
+
+    // It moves the branch ref only: no file of the tree, no index.
+    git(folder, "reset", "-q", "--soft", "HEAD~1")
+
+    await waitFor(() => w.paths().includes("c.txt"), "the list after the reset")
   })
 
   test("the last reader that leaves closes the watchers", async () => {
@@ -193,12 +318,14 @@ describe("the watch", () => {
     const w = watchOf(folder)
     w.watch.open()
     w.watch.open()
-    await waitFor(() => w.watch.watching === 2, "the watchers")
+    await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
 
     w.watch.leave()
-    expect(w.watch.watching).toBe(2)
+    expect(w.watch.watching).toBe(WATCHERS)
     w.watch.leave()
     expect(w.watch.watching).toBe(0)
+    // The list is cleared: the next reader waits for a new read.
+    expect(w.watch.current()).toBe("reading")
 
     await w.watch.idle()
     const reads = w.reads()

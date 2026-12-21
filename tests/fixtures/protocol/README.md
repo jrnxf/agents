@@ -28,5 +28,5 @@ Rules of the files:
 - Some `invalid` frames are valid frames on the wrong line: lines 8 and 9 of `frames-hub.invalid.jsonl` are runner frames, and lines 11 and 12 of `frames-runner.invalid.jsonl` are hub frames.
 - Line 2 of `summaries.valid.jsonl` is a summary of the hub, with `owner` and `waiting`. The other lines are summaries of a runner.
 - The `delta` frame on line 8 of `frames-runner.invalid.jsonl` fails because it lacks `stored: false`.
-- The `state` frame on line 12 of `frames-runner.valid.jsonl` carries the changes of its place (spec 5.3). Line 17 of `frames-runner.invalid.jsonl` fails because a count is negative.
+- The `state` frame on line 12 of `frames-runner.valid.jsonl` carries the changes of its place (spec 5.3), and line 13 says `"reading"`: no read yet. Line 17 of `frames-runner.invalid.jsonl` fails because a count is negative, and line 18 because `changes` is a word that the protocol does not know.
 - A fixture holds no real host name, path or address.

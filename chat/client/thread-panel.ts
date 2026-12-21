@@ -233,8 +233,10 @@ export type ChangedFile = {
   isNew: boolean
   /** The file is gone. */
   isDeleted: boolean
-  /** No line counts: a binary file, or a new file too large to count. */
+  /** A binary file: no line counts. */
   binary: boolean
+  /** A new file that the runner did not count: no line counts. */
+  uncounted: boolean
   /** The branch view only: the file has changes that are not committed. */
   uncommitted: boolean
 }
@@ -252,18 +254,29 @@ export type ThreadChanges = {
   more: number
 }
 
-/** The changes of the place of a thread, with the views that it has. */
-export type ChangesPanel = {
-  /** The view that the list shows. */
-  view: ChangesView
-  /** The views that the switch offers: none when the place has one view. */
-  views: readonly ChangesView[]
-  /** The base branch of the branch view, or null with no branch view. */
-  base: string | null
-  list: ThreadChanges
-}
+/**
+ * The changes of the place of a thread, with the views that it has. `reading`:
+ * the source reads the place and has no list yet, so the panel shows a
+ * skeleton in the shape of the list, not the empty text.
+ */
+export type ChangesPanel =
+  | { reading: true }
+  | {
+      reading: false
+      /** The view that the list shows. */
+      view: ChangesView
+      /** The views that the switch offers: none when the place has one view. */
+      views: readonly ChangesView[]
+      /** The base branch of the branch view, or null with no branch view. */
+      base: string | null
+      list: ThreadChanges
+      /** The text of an empty list. */
+      empty: string
+    }
 
 const NO_FILES: ThreadChanges = { files: [], more: 0 }
+
+const NO_CHANGES = "No changes yet."
 
 function fileOf(file: PlaceFile): ChangedFile {
   return {
@@ -273,6 +286,7 @@ function fileOf(file: PlaceFile): ChangedFile {
     isNew: file.new === true,
     isDeleted: file.deleted === true,
     binary: file.binary === true,
+    uncounted: file.uncounted === true,
     uncommitted: file.uncommitted === true,
   }
 }
@@ -281,33 +295,49 @@ function fileOf(file: PlaceFile): ChangedFile {
  * The changes of a thread from the `changes` field of its state. The
  * branch view shows first (as Vibe Kanban, Claude Code desktop and Cursor
  * do, so a commit does not empty it). `picked` is the view that the owner
- * picked; a place with no base branch has the uncommitted view only. A
- * source that gives no field (no git, or a runner from before the field)
- * gives an empty list.
+ * picked; a place with no base branch has the uncommitted view only. No
+ * state yet, or `"reading"`, gives the skeleton. A state with no field (no
+ * git, or a source that does not read changes) gives an empty list.
  */
 export function changesPanel(
-  changes: PlaceChanges | undefined,
+  changes: PlaceChanges | "reading" | undefined,
   picked: ChangesView | null = null,
 ): ChangesPanel {
+  if (changes === "reading") return { reading: true }
   if (changes === undefined) {
-    return { view: "uncommitted", views: [], base: null, list: NO_FILES }
+    return {
+      reading: false,
+      view: "uncommitted",
+      views: [],
+      base: null,
+      list: NO_FILES,
+      empty: NO_CHANGES,
+    }
   }
   const { branch, uncommitted } = changes
   if (branch === undefined) {
     return {
+      reading: false,
       view: "uncommitted",
       views: [],
       base: null,
       list: { files: uncommitted.files.map(fileOf), more: uncommitted.more },
+      empty: NO_CHANGES,
     }
   }
   const view = picked ?? "branch"
   const shown = view === "branch" ? branch : uncommitted
   return {
+    reading: false,
     view,
     views: ["branch", "uncommitted"],
     base: branch.base,
     list: { files: shown.files.map(fileOf), more: shown.more },
+    // "Each change is committed" only when the branch has changes.
+    empty:
+      view === "uncommitted" && branch.files.length > 0
+        ? "Each change is committed."
+        : NO_CHANGES,
   }
 }
 

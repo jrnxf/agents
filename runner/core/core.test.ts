@@ -911,7 +911,9 @@ describe("the runner core", () => {
     writeFileSync(join(place, "a.txt"), "b\n")
     for await (const frame of follow.frames) {
       if (frame.type !== "state") continue
-      const files = frame.state.changes?.uncommitted.files ?? []
+      const changes = frame.state.changes
+      if (changes === undefined || changes === "reading") continue
+      const files = changes.uncommitted.files
       if (files.some((file) => file.path === "a.txt")) break
     }
     follow.close()

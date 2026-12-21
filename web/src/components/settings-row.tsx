@@ -75,7 +75,12 @@ export function PlainValue({ children }: { children: React.ReactNode }) {
   )
 }
 
-export type Choice<T extends string> = { value: T; label: string }
+/** One value of a pick. `title` is the tooltip of its item. */
+export type Choice<T extends string> = {
+  value: T
+  label: string
+  title?: string
+}
 
 /** A pick of one value, as a segmented control. */
 export function ChoiceControl<T extends string>({
@@ -107,6 +112,7 @@ export function ChoiceControl<T extends string>({
           key={choice.value}
           value={choice.value}
           data-choice={choice.value}
+          {...(choice.title === undefined ? {} : { title: choice.title })}
           // 24px items in a 2px frame: 28px, as the buttons and selects of
           // the rows.
           render={<SegmentedControlItem className="h-6 sm:h-6" />}

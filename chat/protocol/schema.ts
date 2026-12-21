@@ -753,6 +753,7 @@ export const placeFileSchema = z.looseObject({
   new: z.literal(true).optional(),
   deleted: z.literal(true).optional(),
   binary: z.literal(true).optional(),
+  uncounted: z.literal(true).optional(),
   uncommitted: z.literal(true).optional(),
 })
 
@@ -774,7 +775,7 @@ export const sessionInfoSchema = z.looseObject({
   can: capabilitiesSchema,
   options: z.array(sessionOptionSchema),
   queued: z.array(queuedDraftSchema),
-  changes: placeChangesSchema.optional(),
+  changes: z.union([placeChangesSchema, z.literal("reading")]).optional(),
 })
 
 export const openBlockSchema = z.looseObject({
