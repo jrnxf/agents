@@ -94,7 +94,7 @@ test("each menu item shows the key of the key list, and a click does its action"
     )
   await expect.poll(() => accelerator("full-list")).toBe("CmdOrCtrl+Shift+L")
 
-  await page.keyboard.press("Meta+/")
+  await page.keyboard.press("ControlOrMeta+/")
   const list = page.locator('[data-slot="key-list"]')
   await expect(list).toBeVisible()
   const rows = await list
@@ -107,9 +107,10 @@ test("each menu item shows the key of the key list, and a click does its action"
     )
   expect(rows.length).toBe(8)
   for (const { id, aria } of rows) {
-    // ⌘⇧L is "Meta+Shift+L" in the list and "CmdOrCtrl+Shift+L" in the menu.
+    // ⌘⇧L is "Meta+Shift+L" in the list on a Mac ("Control+Shift+L" on
+    // Linux, where CI runs) and "CmdOrCtrl+Shift+L" in the menu.
     const fromList = aria
-      .replace("Meta", "CmdOrCtrl")
+      .replace(/^(Meta|Control)/, "CmdOrCtrl")
       .replace("BracketRight", "]")
       .replace("BracketLeft", "[")
       .replace("Comma", ",")
@@ -142,7 +143,7 @@ test("Archive, then Unarchive in the Archived view, sends two thread.update", as
     page.locator('[data-slot="thin-row"]', { hasText: "Thread idle" }),
   ).toHaveCount(0)
 
-  await page.keyboard.press("Meta+k")
+  await page.keyboard.press("ControlOrMeta+k")
   await page.keyboard.type("Archived")
   await page.keyboard.press("Enter")
   const view = page.locator('[data-slot="archived-view"]')
