@@ -22,6 +22,9 @@ import {
   type Repository,
 } from "../github/client"
 import {
+  checkFolderConfig,
+  checkPushUrls,
+  checkRemoteBranch,
   commitsAhead,
   currentBranch,
   GitError,
@@ -41,6 +44,9 @@ import type { PrLinkEvent, ThreadPlace } from "@jrnxf/agents/chat/protocol"
 
 /** The most lines of a log that `check_log` gives. */
 export const LOG_LINES = 300
+
+/** The most characters of one line of a log that `check_log` gives. */
+export const LOG_LINE_CHARS = 2_000
 
 /** The longest body that GitHub takes, in characters. */
 const MAX_BODY = 65_536
@@ -201,6 +207,8 @@ export const prOpen = defineTool({
       if (folder === undefined || folder === "") {
         throw new Refusal("The place of this thread has no folder to push.")
       }
+      // No key of the local config may move the push or run a program.
+      await checkFolderConfig(folder)
       const repository = await repositoryOf(place)
       // The push goes to `origin`, so it must be the repository of the place.
       const origin = await originRepository(folder)
@@ -209,6 +217,8 @@ export const prOpen = defineTool({
           `The origin remote of the folder is not ${formatRepository(repository)}, the repository of this thread. Open the pull request yourself with gh.`,
         )
       }
+      // Each URL that the push goes to, after the rewrites of the config.
+      await checkPushUrls(folder, repository)
       const branch = await currentBranch(folder)
       if (branch === null) {
         throw new Refusal(
@@ -230,21 +240,25 @@ export const prOpen = defineTool({
           `The branch ${branch} is the base too. Make a branch for your work first.`,
         )
       }
-      if (context.signal.aborted) return fail("The calling turn ended.")
-      if ((await commitsAhead(folder, base)) === 0) {
+      const signal = context.signal
+      if ((await commitsAhead(folder, base, signal)) === 0) {
         throw new Refusal(
           `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then call open again.`,
         )
       }
-      if (context.signal.aborted) return fail("The calling turn ended.")
-      await pushBranch(folder, branch)
-      const made = await pulls.github.create(repository, {
-        head: branch,
-        base,
-        title: input.title,
-        body: input.body,
-        draft: input.draft,
-      })
+      await checkRemoteBranch(folder, branch, signal)
+      await pushBranch(folder, branch, signal)
+      const made = await pulls.github.create(
+        repository,
+        {
+          head: branch,
+          base,
+          title: input.title,
+          body: input.body,
+          draft: input.draft,
+        },
+        signal,
+      )
       // The first read of the row. With no answer, what the runner knows.
       const read = await pulls.github
         .read(repository, made.number)
@@ -333,7 +347,7 @@ export const prRead = defineTool({
 
 export const prCheckLog = defineTool({
   name: "check_log",
-  description: `Gives the log of the failed steps of a failed check of a pull request: the last ${LOG_LINES} lines.`,
+  description: `Gives the log of the failed steps of a failed check of a pull request: the last ${LOG_LINES} lines, each cut at ${LOG_LINE_CHARS} characters.`,
   input: z.object({
     number: numberInput,
     check: z
@@ -354,15 +368,33 @@ export const prCheckLog = defineTool({
         input.number,
       )
       const log = await pulls.github.failedLog(repository, number, input.check)
-      const lines = log.replace(/\n$/, "").split("\n")
-      const cut = lines.length > LOG_LINES
+      const lines = log.text.replace(/\n$/, "").split("\n")
+      // The runner kept only the end of a long log: its first line is a
+      // part of a line.
+      if (log.cut) lines.shift()
+      const kept = lines.slice(-LOG_LINES)
+      const longLines = kept.filter((line) => line.length > LOG_LINE_CHARS)
+      const notes = [
+        ...(log.cut || lines.length > LOG_LINES
+          ? ["The start of the log is left out."]
+          : []),
+        ...(longLines.length > 0
+          ? [
+              `${longLines.length} lines are cut at ${LOG_LINE_CHARS} characters.`,
+            ]
+          : []),
+      ]
       return ok({
         check: input.check,
-        lines: Math.min(lines.length, LOG_LINES),
-        ...(cut
-          ? { cut: `The first ${lines.length - LOG_LINES} lines are left out.` }
-          : {}),
-        log: lines.slice(-LOG_LINES).join("\n"),
+        lines: kept.length,
+        ...(notes.length > 0 ? { cut: notes.join(" ") } : {}),
+        log: kept
+          .map((line) =>
+            line.length > LOG_LINE_CHARS
+              ? `${line.slice(0, LOG_LINE_CHARS)}…`
+              : line,
+          )
+          .join("\n"),
       })
     })
   },

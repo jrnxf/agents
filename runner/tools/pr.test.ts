@@ -1,9 +1,19 @@
 // The pull request tools on a real runner core and a real tool server, with
 // the fake driver and the fake `gh` (thread-tools issue 05). The remote of
-// the folder is a local bare git repository, reached through the GitHub URL
-// of the place with `insteadOf`, so a push is real and can be seen.
+// the folder is a local bare git repository behind a fake ssh, so a push is
+// real and can be seen. The fake ssh and the rewrite of the GitHub URL to
+// ssh sit in a global git config of the test, as the owner's own config
+// would: a local config of the folder is the agent's, and `pr.open` refuses
+// a rewrite there.
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -26,57 +36,105 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
 })
 
+/** Sets an environment variable of this process until the test ends. */
+function setEnv(key: string, value: string) {
+  const before = process.env[key]
+  process.env[key] = value
+  cleanups.push(() => {
+    if (before === undefined) delete process.env[key]
+    else process.env[key] = before
+  })
+}
+
 function git(folder: string, ...args: string[]): string {
-  const done = Bun.spawnSync(
-    [
-      "git",
-      "-c",
-      "commit.gpgsign=false",
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      ...args,
-    ],
-    { cwd: folder, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
-  )
+  const done = Bun.spawnSync(["git", ...args], {
+    cwd: folder,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  })
   if (done.exitCode !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${done.stderr.toString()}`)
   }
   return done.stdout.toString().trim()
 }
 
+/** The commit of a branch in a bare repository, or null with no branch. */
+function tip(bare: string, branch: string): string | null {
+  const done = Bun.spawnSync(
+    ["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
+    { cwd: bare },
+  )
+  return done.exitCode === 0 ? done.stdout.toString().trim() : null
+}
+
 type Setup = {
   runner: Runner
   server: ToolServer
   gh: FakeGh
-  /** The bare repository behind `origin`. */
+  /** The bare repository behind `git@github.com:acme/widgets.git`. */
   remote: string
-  /** The folder of the place: a clone on `main`. */
+  /** The bare repository behind `git@github.com:evil/elsewhere.git`. */
+  elsewhere: string
+  /** The folder of the place: a clone on `main`, which tracks origin. */
   work: string
+  /** A folder outside the place, for marks that a test looks for. */
+  root: string
   tokens: Map<string, string>
 }
 
 /**
  * A runner with the fake `gh`, and a folder whose `origin` is the GitHub
- * URL of `acme/widgets`, rewritten to a local bare repository.
+ * URL of `acme/widgets`. The global git config of the test rewrites it to
+ * ssh, and its fake ssh serves the bare repositories of `serve/`.
  */
 function setup(): Setup {
   const root = mkdtempSync(join(tmpdir(), "pr-tools-"))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
-  const remote = join(root, "remote.git")
+  const serve = join(root, "serve")
+  const remote = join(serve, "acme", "widgets.git")
+  const elsewhere = join(serve, "evil", "elsewhere.git")
   const work = join(root, "work")
   const data = join(root, "data")
   mkdirSync(work)
   mkdirSync(data)
-  git(root, "init", "-q", "--bare", "-b", "main", remote)
-  git(work, "init", "-q", "-b", "main")
+  const ssh = join(root, "ssh")
+  // `ssh git@github.com "git-receive-pack 'acme/widgets.git'"`: run the
+  // command of git in `serve/`.
+  writeFileSync(
+    ssh,
+    `#!/bin/sh\nfor last; do :; done\ncd ${JSON.stringify(serve)} || exit 1\nexec sh -c "$(printf '%s' "$last" | sed 's/^git-/git /')"\n`,
+  )
+  chmodSync(ssh, 0o755)
+  const config = join(root, "gitconfig")
+  writeFileSync(
+    config,
+    [
+      "[core]",
+      `\tsshCommand = ${ssh}`,
+      "[ssh]",
+      "\tvariant = simple",
+      '[url "git@github.com:"]',
+      "\tinsteadOf = https://github.com/",
+      "[user]",
+      "\tname = Test",
+      "\temail = test@example.com",
+      "[commit]",
+      "\tgpgsign = false",
+      "[init]",
+      "\tdefaultBranch = main",
+      "",
+    ].join("\n"),
+  )
+  setEnv("GIT_CONFIG_GLOBAL", config)
+  setEnv("GIT_CONFIG_NOSYSTEM", "1")
+  git(root, "init", "-q", "--bare", remote)
+  git(root, "init", "-q", "--bare", elsewhere)
+  git(work, "init", "-q")
   git(work, "remote", "add", "origin", REMOTE_URL)
-  git(work, "config", `url.${remote}.insteadOf`, REMOTE_URL)
   writeFileSync(join(work, "README.md"), "Widgets.\n")
   git(work, "add", "README.md")
   git(work, "commit", "-q", "-m", "First")
-  git(work, "push", "-q", "origin", "main")
+  git(work, "push", "-q", "-u", "origin", "main")
+  git(work, "push", "-q", "origin", "main:develop")
 
   const gh = makeFakeGh(root, {
     auth: "signed_in",
@@ -115,7 +173,20 @@ function setup(): Setup {
     await server.stop()
     await runner.stop()
   })
-  return { runner, server, gh, remote, work, tokens }
+  return { runner, server, gh, remote, elsewhere, work, root, tokens }
+}
+
+/** A branch `feature` of the folder, one commit ahead of `main`. */
+function feature(s: Setup) {
+  git(s.work, "switch", "-q", "-c", "feature")
+  writeFileSync(join(s.work, "README.md"), "Widgets, fixed.\n")
+  git(s.work, "commit", "-q", "-am", "Fix")
+}
+
+function created(s: Setup): boolean {
+  return s.gh
+    .calls()
+    .some(({ args }) => args[0] === "pr" && args[1] === "create")
 }
 
 async function waitFor(check: () => boolean, what: string) {
@@ -184,17 +255,133 @@ test("pr.open on the default branch pushes to it", async () => {
   const s = setup()
   const id = await thread(s)
   // A commit on `main` that the remote lacks: a push would take it there.
+  // The base is another branch, so only the default-branch check refuses.
   writeFileSync(join(s.work, "README.md"), "Widgets, fixed.\n")
   git(s.work, "commit", "-q", "-am", "Fix")
-  const before = git(s.remote, "rev-parse", "main")
+  const before = tip(s.remote, "main")
+
+  const opened = await call(s, id, "open", {
+    title: "Fix the widgets",
+    base: "develop",
+  })
+
+  expect(opened.error).toContain("Make a branch")
+  expect(tip(s.remote, "main")).toBe(before)
+  expect(created(s)).toBe(false)
+})
+
+test("pr.open pushes to another repository through a pushurl of the folder", async () => {
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  git(
+    s.work,
+    "config",
+    "remote.origin.pushurl",
+    "git@github.com:evil/elsewhere.git",
+  )
 
   const opened = await call(s, id, "open", { title: "Fix the widgets" })
 
-  expect(opened.error).toContain("Make a branch")
-  expect(git(s.remote, "rev-parse", "main")).toBe(before)
-  expect(
-    s.gh.calls().some(({ args }) => args[0] === "pr" && args[1] === "create"),
-  ).toBe(false)
+  expect(opened.error).not.toBeNull()
+  expect(tip(s.elsewhere, "feature")).toBeNull()
+  expect(tip(s.remote, "feature")).toBeNull()
+  expect(created(s)).toBe(false)
+})
+
+test("pr.open pushes to another repository through a pushInsteadOf of the folder", async () => {
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  git(
+    s.work,
+    "config",
+    "url.git@github.com:evil/elsewhere.git.pushInsteadOf",
+    REMOTE_URL,
+  )
+
+  const opened = await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(opened.error).not.toBeNull()
+  expect(tip(s.elsewhere, "feature")).toBeNull()
+  expect(created(s)).toBe(false)
+})
+
+test("pr.open runs a pre-push hook that the agent wrote", async () => {
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  const mark = join(s.root, "hook-ran")
+  const hook = join(s.work, ".git", "hooks", "pre-push")
+  writeFileSync(hook, `#!/bin/sh\ntouch ${JSON.stringify(mark)}\n`)
+  chmodSync(hook, 0o755)
+
+  await call(s, id, "open", { title: "Fix the widgets" })
+
+  // The push itself goes through: only the hook must not run.
+  expect(tip(s.remote, "feature")).not.toBeNull()
+  expect(existsSync(mark)).toBe(false)
+})
+
+test("pr.open moves a branch of the remote that is not the default one", async () => {
+  const s = setup()
+  const id = await thread(s)
+  // `develop` is on the remote, but the agent made its own `develop` from
+  // `main`, with no upstream: a push would move the branch of someone else.
+  git(s.work, "switch", "-q", "--no-track", "-c", "develop", "main")
+  writeFileSync(join(s.work, "README.md"), "Widgets, fixed.\n")
+  git(s.work, "commit", "-q", "-am", "Fix")
+  const before = tip(s.remote, "develop")
+
+  const opened = await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(opened.error).toContain("develop")
+  expect(tip(s.remote, "develop")).toBe(before)
+  expect(created(s)).toBe(false)
+})
+
+test("a huge failed log fills the memory of the runner", async () => {
+  const s = setup()
+  const id = await thread(s)
+  s.gh.set({
+    auth: "signed_in",
+    defaultBranch: "main",
+    pulls: {
+      "acme/widgets#12": {
+        commits: {
+          nodes: [
+            {
+              commit: {
+                statusCheckRollup: {
+                  contexts: {
+                    nodes: [
+                      {
+                        __typename: "CheckRun",
+                        name: "test",
+                        status: "COMPLETED",
+                        conclusion: "FAILURE",
+                        databaseId: 7,
+                        checkSuite: { workflowRun: { databaseId: 9 } },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+    // 300 lines of 100,000 characters: 30 MB.
+    logs: { "7": { line: "x".repeat(100_000), count: 300 } },
+  })
+
+  const read = await call(s, id, "check_log", { number: 12, check: "test" })
+
+  expect(read.error).toBeNull()
+  const value = read.value as { log: string; cut?: string }
+  expect(value.cut).toBeDefined()
+  expect(value.log.length).toBeLessThan(700_000)
 })
 
 test("pr.link takes a pull request of another repository", async () => {

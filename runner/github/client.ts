@@ -10,7 +10,12 @@
 // - has a time limit, after which the process group of `gh` is killed;
 // - keeps the output of `gh auth status` out of each log: it holds a masked
 //   token line, so the check reads only the exit code.
-import { runLimited, TimeLimitReached, type LimitedRun } from "./limited"
+import {
+  RunAborted,
+  runLimited,
+  TimeLimitReached,
+  type LimitedRun,
+} from "./limited"
 
 import type {
   GithubSignIn,
@@ -149,7 +154,11 @@ export type GithubClient = {
    * already. It throws a `GithubError`, with a sentence of its own when a
    * pull request of the head is open already or the head has no commit.
    */
-  create(repository: Repository, pr: NewPullRequest): Promise<PullRequestRef>
+  create(
+    repository: Repository,
+    pr: NewPullRequest,
+    signal?: AbortSignal,
+  ): Promise<PullRequestRef>
   /** Edits the title or the body. It throws a `GithubError`. */
   edit(
     repository: Repository,
@@ -160,14 +169,15 @@ export type GithubClient = {
   ready(repository: Repository, number: number): Promise<void>
   /**
    * The log of the failed steps of one failed check of a pull request, from
-   * `gh run view --log-failed`. It throws a `GithubError`, with a sentence
-   * of its own for a check that is not there, did not fail, or has no log.
+   * `gh run view --log-failed`: its last `LOG_TAIL_BYTES`, with `cut` true
+   * when it was longer. It throws a `GithubError`, with a sentence of its
+   * own for a check that is not there, did not fail, or has no log.
    */
   failedLog(
     repository: Repository,
     number: number,
     check: string,
-  ): Promise<string>
+  ): Promise<{ text: string; cut: boolean }>
 }
 
 export type GithubClientOptions = {
@@ -236,6 +246,12 @@ export const CHECKS_QUERY = `query($owner: String!, $name: String!, $number: Int
 
 /** The time limit of a push, a `gh pr create` or a log read, in ms. */
 export const GH_LONG_LIMIT_MS = 120_000
+
+/**
+ * The most bytes of a failed log that the runner holds: the end of it. A
+ * log of a job can be hundreds of MB.
+ */
+export const LOG_TAIL_BYTES = 1_048_576
 
 /** The pull request of a link `https://github.com/owner/name/pull/n`. */
 export function pullRequestOfUrl(
@@ -423,6 +439,18 @@ function checkNumber(number: number) {
   }
 }
 
+/** More for one run of `gh`. */
+type RunMore = {
+  /** Text for stdin. */
+  input?: string
+  /** The long time limit. */
+  long?: boolean
+  /** Keep only the end of the output. */
+  tailBytes?: number
+  /** Stops the run. */
+  signal?: AbortSignal
+}
+
 export function makeGithubClient(
   options: GithubClientOptions = {},
 ): GithubClient {
@@ -438,13 +466,15 @@ export function makeGithubClient(
   async function run(
     args: readonly string[],
     output: "pipe" | "ignore" = "pipe",
-    more: { input?: string; long?: boolean } = {},
+    more: RunMore = {},
   ): Promise<GhRun> {
     try {
       return await runLimited([gh, ...args], {
         limitMs: more.long === true ? longLimitMs : limitMs,
         output,
         ...(more.input === undefined ? {} : { input: more.input }),
+        ...(more.tailBytes === undefined ? {} : { tailBytes: more.tailBytes }),
+        ...(more.signal === undefined ? {} : { signal: more.signal }),
         env: {
           ...process.env,
           ...options.env,
@@ -458,6 +488,9 @@ export function makeGithubClient(
     } catch (error) {
       // At the limit, the group of `gh` is dead, with each child of it.
       if (error instanceof TimeLimitReached) throw new GithubError("timeout")
+      if (error instanceof RunAborted) {
+        throw new GithubError("failed", "The calling turn ended.")
+      }
       throw new GithubError("missing")
     }
   }
@@ -490,7 +523,7 @@ export function makeGithubClient(
   /** Runs a `gh` command that writes, and throws on a failure. */
   async function write(
     args: readonly string[],
-    more: { input?: string; long?: boolean } = {},
+    more: RunMore = {},
   ): Promise<GhRun> {
     const done = await run(args, "pipe", more)
     if (done.code !== 0) throw new GithubError(failureOf(done))
@@ -557,7 +590,7 @@ export function makeGithubClient(
       return name
     },
 
-    async create(repository, pr) {
+    async create(repository, pr, signal) {
       if (!isBranchName(pr.head) || !isBranchName(pr.base)) {
         throw new GithubError("failed", "The branch name is not one git takes.")
       }
@@ -575,7 +608,11 @@ export function makeGithubClient(
           ...(pr.draft ? ["--draft"] : []),
         ],
         "pipe",
-        { input: pr.body, long: true },
+        {
+          input: pr.body,
+          long: true,
+          ...(signal === undefined ? {} : { signal }),
+        },
       )
       if (done.code !== 0) {
         const said = `${done.err}\n${done.out}`
@@ -597,12 +634,14 @@ export function makeGithubClient(
         }
         throw new GithubError(failureOf(done))
       }
-      // `gh pr create` prints the link of the new pull request.
+      // `gh pr create` prints the link of the new pull request. After a
+      // rename of the repository, the link names the new name, and GitHub
+      // sends the old name there. The pull request is in the repository of
+      // `--repo` either way, so only its number counts: the caller reads it
+      // in the repository of the place.
       for (const line of done.out.split("\n").toReversed()) {
         const made = pullRequestOfUrl(line)
-        if (made !== null && sameRepository(made.repository, repository)) {
-          return { number: made.number, url: line.trim() }
-        }
+        if (made !== null) return { number: made.number, url: line.trim() }
       }
       throw new GithubError(
         "failed",
@@ -687,7 +726,7 @@ export function makeGithubClient(
       const done = await run(
         ["run", "view", repoFlag(repository), `--job=${job}`, "--log-failed"],
         "pipe",
-        { long: true },
+        { long: true, tailBytes: LOG_TAIL_BYTES },
       )
       if (done.code !== 0) {
         if (/in progress/i.test(`${done.err}\n${done.out}`)) {
@@ -698,7 +737,7 @@ export function makeGithubClient(
         }
         throw new GithubError(failureOf(done))
       }
-      return done.out
+      return { text: done.out, cut: done.cut }
     },
   }
 }
