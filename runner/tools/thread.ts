@@ -1,0 +1,392 @@
+// The tools that drive threads: `thread.start`, `thread.send`,
+// `thread.wait` and `thread.stop` (tools for threads spec, sections 5.5 and
+// 5.6, rules 4, 5 and 8). Each one acts through `command` of the runner core,
+// in process, so it alone may carry `from`.
+//
+// The command id of each act is a version 5 UUID of its cause, from the id of
+// the tool call (`ids.ts`). So a retry of the same call gets the first
+// receipt, and a restart cannot do the act twice.
+
+import { z } from "zod"
+
+import { HostStopped } from "../thread/host"
+import { causeId } from "./ids"
+import {
+  childLimit,
+  DEFAULT_WAIT_SEC,
+  MAX_CHAIN,
+  MAX_SENDS_PER_TURN,
+  MAX_WAIT_SEC,
+  MAX_WAIT_THREADS,
+  oneLine,
+  WAIT_ANSWER_CHARS,
+} from "./limits"
+import { modeRank } from "./modes"
+import { lastEndedTurn, turnAnswer } from "./read"
+import { defineTool, fail, ok, type ThreadMode, type ToolContext } from "./tool"
+
+import type {
+  Command,
+  MessageFrom,
+  Receipt,
+  ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
+
+const notHere = "This runner holds no such thread."
+
+/** A cause id when the agent gave the id of its call, else a new id. */
+function idOf(cause: string, toolUseId: string | null): string {
+  return toolUseId === null
+    ? crypto.randomUUID()
+    : causeId(`${cause}:${toolUseId}`)
+}
+
+function fromOf({ caller, toolUseId }: ToolContext): MessageFrom {
+  return { kind: "thread", thread: caller.thread, toolUseId: toolUseId ?? "" }
+}
+
+function find(
+  summaries: readonly ThreadSummary[],
+  thread: string,
+): ThreadSummary | undefined {
+  return summaries.find((one) => one.id === thread)
+}
+
+function receiptOf(receipt: Receipt) {
+  return receipt.state === "refused"
+    ? fail(`The runner refused it: ${receipt.reason.message}`)
+    : ok({ command: receipt.command, state: receipt.state })
+}
+
+/** Does a command, and turns a stopped thread into a sentence. */
+async function act(
+  context: ToolContext,
+  command: Command,
+): Promise<Receipt | string> {
+  try {
+    return await context.runner.command(command)
+  } catch (error) {
+    if (error instanceof HostStopped) {
+      return "The thread stopped. It starts again at the next start of the runner."
+    }
+    throw error
+  }
+}
+
+/** The widest of the setting and the mode of the turn that runs. */
+function widest(mode: ThreadMode): number {
+  const setting = modeRank(mode.modes, mode.setting)
+  return mode.running === null
+    ? setting
+    : Math.max(setting, modeRank(mode.modes, mode.running))
+}
+
+/**
+ * The starts of each parent, one after the other. Two calls in parallel
+ * otherwise both pass the limits before either child exists.
+ */
+const starting = new Map<string, Promise<unknown>>()
+
+function inTurn<T>(parent: string, work: () => Promise<T>): Promise<T> {
+  const before = starting.get(parent) ?? Promise.resolve()
+  const next = before.then(work, work)
+  const kept = next.catch(() => undefined)
+  starting.set(parent, kept)
+  void kept.then(() => {
+    if (starting.get(parent) === kept) starting.delete(parent)
+  })
+  return next
+}
+
+export const threadStart = defineTool({
+  name: "start",
+  description:
+    "Starts a child thread in your folder, with the prompt as its first message. It runs on its own: call wait to get its answer, or go on with other work and get a notice when it ends. The child gets your provider, and your model and mode unless you name a narrower mode or another model. A child cannot start threads.",
+  input: z.object({
+    title: z.string().trim().min(1).max(200).describe("A short title."),
+    prompt: z.string().min(1).describe("The first message of the child."),
+    model: z.string().optional().describe("A model of your provider."),
+    mode: z
+      .string()
+      .optional()
+      .describe("A permission mode as narrow as yours, or narrower."),
+  }),
+  changes: true,
+  parentsOnly: true,
+  handler(input, context) {
+    const { caller } = context
+    // The tool server leaves `start` out of the list of a child. This is
+    // the second check.
+    if (caller.parent !== null) {
+      return Promise.resolve(fail("A child thread cannot start a thread."))
+    }
+    return inTurn(caller.thread, () => start(input, context))
+  },
+})
+
+async function start(
+  input: { title: string; prompt: string; model?: string; mode?: string },
+  context: ToolContext,
+) {
+  const { caller, runner, toolUseId, signal } = context
+  if (signal.aborted) return fail("The calling turn ended.")
+  const summaries = runner.threads()
+  const own = find(summaries, caller.thread)
+  const driver = runner.driver(caller.thread)
+  if (own === undefined || driver === null) return fail(notHere)
+  const limit = childLimit(summaries, caller.thread)
+  if (limit !== null) return fail(limit.message)
+
+  const modes = caller.modes ?? driver.modes
+  let mode = caller.mode
+  if (input.mode !== undefined) {
+    if (!Object.hasOwn(modes.ranks, input.mode)) {
+      return fail(
+        `No such mode. The modes: ${Object.keys(modes.ranks).join(", ")}.`,
+      )
+    }
+    if (modeRank(modes, input.mode) > modeRank(modes, caller.mode)) {
+      return fail(
+        `The mode "${input.mode}" is wider than your mode "${caller.mode}". A child gets your mode or a narrower one.`,
+      )
+    }
+    mode = input.mode
+  }
+  const model = input.model ?? own.model
+  if (
+    input.model !== undefined &&
+    !driver.models.some((one) => one.value === input.model)
+  ) {
+    return fail(
+      `No such model. The models: ${driver.models.map((one) => one.value).join(", ")}.`,
+    )
+  }
+
+  const title = oneLine(input.title)
+  const thread = idOf(`start-thread:${caller.thread}`, toolUseId)
+  const command: Command = {
+    id: idOf(`start:${caller.thread}`, toolUseId),
+    thread,
+    type: "thread.create",
+    runner: runner.id,
+    place: own.place,
+    provider: own.provider,
+    model,
+    permissionMode: mode,
+    message: {
+      id: idOf(`start-message:${caller.thread}`, toolUseId),
+      text: input.prompt,
+    },
+    title,
+    parent: caller.thread,
+    from: fromOf(context),
+  }
+  runner.children.chained(
+    command.id,
+    runner.children.chain(caller.thread, caller.turn) + 1,
+  )
+  const receipt = await act(context, command)
+  if (typeof receipt === "string") return fail(receipt)
+  if (receipt.state === "refused") return receiptOf(receipt)
+  const state = find(runner.threads(), thread)?.state ?? "running"
+  return ok({ thread, title, state })
+}
+
+export const threadSend = defineTool({
+  name: "send",
+  description:
+    "Sends a message to another thread of this runner, marked as from you. how auto starts a turn when the thread is idle, and waits in its queue while a turn runs. how interrupt stops the turn that runs first. A thread in a wider permission mode than yours gets it only after the owner says yes.",
+  input: z.object({
+    thread: z.string().describe("The id of the thread."),
+    text: z.string().min(1),
+    how: z.enum(["auto", "interrupt"]).default("auto"),
+  }),
+  changes: true,
+  async handler({ thread, text, how }, context) {
+    const { caller, runner, toolUseId, signal } = context
+    if (thread === caller.thread) {
+      return fail("This is your own thread. Send to another thread.")
+    }
+    const target = find(runner.threads(), thread)
+    const mode = runner.modeOf(thread)
+    if (target === undefined || mode === null) return fail(notHere)
+    if (runner.children.sent(caller.turn) > MAX_SENDS_PER_TURN) {
+      return fail(
+        `This turn sent ${MAX_SENDS_PER_TURN} messages, the limit of a turn.`,
+      )
+    }
+    const place = runner.children.chain(caller.thread, caller.turn) + 1
+    if (place > MAX_CHAIN) {
+      return fail(
+        `${MAX_CHAIN} turns in a row started from a message of an agent. Ask the owner before you send more.`,
+      )
+    }
+
+    // Rule 5: a thread in a wider mode gets the work only after a yes.
+    const asked = widest(mode)
+    if (asked > modeRank(caller.modes, caller.mode)) {
+      const label = mode.running ?? mode.setting
+      try {
+        const reply = await runner.ask(caller.thread, caller.turn, {
+          step: null,
+          toolName: "mcp__thread__send",
+          toolUseId: toolUseId ?? "",
+          input: { thread, text, how },
+          reason: null,
+          question: `Send this message to "${oneLine(target.title ?? "") || "Untitled"}"?`,
+          effect: `That thread runs in the mode "${label}", which is wider than the mode "${caller.mode}" of this thread.`,
+          fields: [
+            { label: "Thread", value: thread },
+            { label: "Its mode", value: label || "(none)" },
+            { label: "This mode", value: caller.mode || "(none)" },
+          ],
+          body: text,
+          calls: 1,
+        })
+        if (reply.answer !== "approve") {
+          return fail("The owner did not say yes. Nothing was sent.")
+        }
+      } catch {
+        return fail("The question closed with no answer. Nothing was sent.")
+      }
+      // The yes holds for the mode that the owner saw, in this turn.
+      const now = runner.modeOf(thread)
+      if (signal.aborted) return fail("The calling turn ended.")
+      if (now === null) return fail(notHere)
+      if (widest(now) > asked) {
+        return fail("The mode of that thread changed. Nothing was sent.")
+      }
+    }
+
+    const id = idOf(`send:${caller.thread}`, toolUseId)
+    runner.children.chained(id, place)
+    const receipt = await act(context, {
+      id,
+      thread,
+      type: "message.send",
+      draft: { id: idOf(`send-message:${caller.thread}`, toolUseId), text },
+      how,
+      from: fromOf(context),
+    })
+    if (typeof receipt === "string") return fail(receipt)
+    return receiptOf(receipt)
+  },
+})
+
+export const threadWait = defineTool({
+  name: "wait",
+  description:
+    "Waits until each thread is not running, or the time ends. A thread that waits for the owner counts as not running. Gives each thread's state and the final answer of its last turn. While you wait for a child, it sends you no notice.",
+  input: z.object({
+    threads: z.array(z.string()).min(1).max(MAX_WAIT_THREADS),
+    timeoutSec: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_WAIT_SEC)
+      .default(DEFAULT_WAIT_SEC),
+  }),
+  changes: false,
+  async handler({ threads, timeoutSec }, { caller, runner, signal }) {
+    const ids = [...new Set(threads)]
+    if (ids.includes(caller.thread)) {
+      return fail("This is your own thread. A thread cannot wait for itself.")
+    }
+    if (caller.parent !== null && ids.includes(caller.parent)) {
+      return fail(
+        "This is your parent. It waits for you, so a wait for it never ends.",
+      )
+    }
+    const unknown = ids.filter((id) => find(runner.threads(), id) === undefined)
+    if (unknown.length > 0) return fail(`${notHere} ${unknown.join(", ")}`)
+
+    const release = runner.children.cover(caller.thread, ids)
+    try {
+      const done = () =>
+        ids.every((id) => find(runner.threads(), id)?.state !== "running")
+      const ended = await new Promise<"done" | "time" | "aborted">(
+        (resolve) => {
+          const timer = setTimeout(() => finish("time"), timeoutSec * 1000)
+          const onAbort = () => finish("aborted")
+          const stop = runner.watch(() => {
+            if (done()) finish("done")
+          })
+          signal.addEventListener("abort", onAbort, { once: true })
+          function finish(how: "done" | "time" | "aborted") {
+            clearTimeout(timer)
+            stop()
+            signal.removeEventListener("abort", onAbort)
+            resolve(how)
+          }
+          if (signal.aborted) finish("aborted")
+          else if (done()) finish("done")
+        },
+      )
+      if (ended === "aborted") return fail("The calling turn ended.")
+      const summaries = runner.threads()
+      return ok({
+        timedOut: ended === "time",
+        threads: ids.map((id) => {
+          const one = find(summaries, id)
+          const entries = runner.log(id) ?? []
+          const turn = lastEndedTurn(entries)
+          const answer = turn === null ? null : turnAnswer(entries, turn)
+          return {
+            thread: id,
+            title: one?.title ?? null,
+            state: one?.state ?? "gone",
+            answer:
+              answer !== null && answer.length > WAIT_ANSWER_CHARS
+                ? `${answer.slice(0, WAIT_ANSWER_CHARS)}… (cut)`
+                : answer,
+          }
+        }),
+      })
+    } finally {
+      // The end of a child turn wakes this wait in the same commit that
+      // tells the core the turn ended, so the wait still covers it there.
+      await Promise.resolve()
+      release()
+    }
+  },
+})
+
+export const threadStop = defineTool({
+  name: "stop",
+  description:
+    "Stops the turn that runs in a child or a grandchild of your thread. The thread stays, and takes new messages.",
+  input: z.object({ thread: z.string().describe("The id of the thread.") }),
+  changes: true,
+  async handler({ thread }, context) {
+    const { caller, runner, toolUseId } = context
+    if (thread === caller.thread) {
+      return fail("This is your own thread. End your turn instead.")
+    }
+    const summaries = runner.threads()
+    const target = find(summaries, thread)
+    if (target === undefined) return fail(notHere)
+    // Rule 8: a stop reaches only the family of the caller.
+    let parent = target.parent
+    for (let hop = 0; parent !== undefined && hop < 2; hop += 1) {
+      if (parent === caller.thread) break
+      parent = find(summaries, parent)?.parent
+    }
+    if (parent !== caller.thread) {
+      return fail("You can stop only a child or a grandchild of your thread.")
+    }
+    if (target.turn === undefined) {
+      return ok({ stopped: false, state: target.state })
+    }
+    const receipt = await act(context, {
+      id: idOf(`stop:${caller.thread}`, toolUseId),
+      thread,
+      type: "turn.cancel",
+      turn: target.turn,
+    })
+    if (typeof receipt === "string") return fail(receipt)
+    return receiptOf(receipt)
+  },
+})
+
+/** The tools that drive threads, in the order of `tools/list`. */
+export const driveTools = [threadStart, threadSend, threadWait, threadStop]

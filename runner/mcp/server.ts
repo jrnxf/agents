@@ -100,6 +100,16 @@ function errorResult(message: string) {
   return { ...text(message), isError: true }
 }
 
+/**
+ * The id of the tool call, which Claude Code puts in the `_meta` of the
+ * request. Text of the caller, so only a plain id passes.
+ */
+function toolUseIdOf(meta: unknown): string | null {
+  if (typeof meta !== "object" || meta === null) return null
+  const id = (meta as Record<string, unknown>)["claudecode/toolUseId"]
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : null
+}
+
 function firstLine(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
   return message.split("\n")[0] ?? message
@@ -128,7 +138,10 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
         ...(instructions === undefined ? {} : { instructions }),
       },
     )
-    const tools = options.tools[name]
+    // A child thread gets no `thread.start` (spec 5.6, the depth limit).
+    const tools = options.tools[name].filter(
+      (tool) => !(tool.parentsOnly === true && original.parent !== null),
+    )
     if (tools.length === 0) {
       mcp.server.setRequestHandler(ListToolsRequestSchema, () => ({
         tools: [],
@@ -138,7 +151,7 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
       mcp.registerTool(
         tool.name,
         { description: tool.description, inputSchema: tool.input },
-        async (input: unknown) => {
+        async (input: unknown, extra: { _meta?: unknown }) => {
           // Parsing and validation can outlive a turn. A later turn of
           // this driver reuses the token but cannot inherit this call.
           const caller =
@@ -164,6 +177,7 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
               caller,
               runner: bound,
               signal: AbortSignal.any([signal, original.signal]),
+              toolUseId: toolUseIdOf(extra._meta),
             })
             return result.ok
               ? text(JSON.stringify(result.value))

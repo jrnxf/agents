@@ -3,6 +3,7 @@ import {
   decide,
   type Draft,
   type KeptCommand,
+  type MessageFrom,
   type Receipt,
   REFUSAL,
   type Refusal,
@@ -24,8 +25,11 @@ import type {
   ThreadQueue,
 } from "./types"
 
-/** A message that waits for its turn, with the command that sent it. */
-type Waiting = { command: string; draft: Draft }
+/**
+ * A message that waits for its turn, with the command that sent it, and who
+ * sent it when that is not the owner (tools for threads spec 5.8).
+ */
+type Waiting = { command: string; draft: Draft; from?: MessageFrom }
 
 /**
  * What one call to the queue did so far. `command` is the id of the command
@@ -91,6 +95,7 @@ export function makeQueue(options: {
       text: queued.text,
       ...(queued.attachments ? { attachments: queued.attachments } : {}),
     },
+    ...(queued.from === undefined ? {} : { from: queued.from }),
   }))
   let last: Promise<unknown> = Promise.resolve()
 
@@ -105,11 +110,12 @@ export function makeQueue(options: {
   function state(): QueueState {
     return {
       turn,
-      queued: waiting.map(({ command, draft }) => ({
+      queued: waiting.map(({ command, draft, from }) => ({
         id: command,
         text: draft.text,
         draftId: draft.id,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
+        ...(from === undefined ? {} : { from }),
       })),
     }
   }
@@ -130,13 +136,14 @@ export function makeQueue(options: {
     await request(doing, () => options.driver.start(id, next.draft))
     turn = id
     waiting = waiting.filter((w) => w !== next)
-    const { draft, command } = next
+    const { draft, command, from } = next
     const event: QueueEvent = {
       type: "user.message",
       text: draft.text,
       draftId: draft.id,
       ...(queued ? { queuedId: command } : {}),
       ...(draft.attachments ? { attachments: draft.attachments } : {}),
+      ...(from === undefined ? {} : { from }),
       command,
     }
     write(doing, id, event, command === doing.command)
@@ -166,8 +173,18 @@ export function makeQueue(options: {
   ): Promise<Refusal | undefined> {
     switch (command.type) {
       case "message.send": {
-        const message: Waiting = { command: command.id, draft: command.draft }
-        const how = sendHow(command.how, turn !== null)
+        const message: Waiting = {
+          command: command.id,
+          draft: command.draft,
+          ...(command.from === undefined ? {} : { from: command.from }),
+        }
+        // A steer has no `from` in the log, so a message of an agent or of
+        // the runner never steers: it waits as `auto` does, and reads as
+        // a notice when its turn starts.
+        const how =
+          command.from !== undefined && command.how === "steer"
+            ? "auto"
+            : sendHow(command.how, turn !== null)
         if (turn === null) {
           if (waiting.length === 0) {
             await start(doing, message, false)

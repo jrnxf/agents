@@ -39,6 +39,7 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { makeChildren } from "../runner/core/children"
 import { claudeModes } from "../runner/drivers/claude/choices"
 import { isReadBack } from "../runner/drivers/claude/input"
 import { makeTokenRegistry } from "../runner/mcp/registry"
@@ -580,6 +581,11 @@ function threadSummary(
 // bearer token of one thread, in the MCP config that the Claude driver gives
 // (tools for threads spec, section 5.4). The runner is a stand-in with two
 // invented threads.
+/** A part of the stand-in runner that this recording never calls. */
+function refused(): Promise<never> {
+  return Promise.reject(new Error("Not in this recording."))
+}
+
 async function recordThreadList(): Promise<void> {
   const caller = inventedUuid(101)
   const threads = [
@@ -595,9 +601,21 @@ async function recordThreadList(): Promise<void> {
   })
   const turn = new AbortController()
   server.bind({
+    id: "runner-1",
     threads: () => threads,
     state: () => null,
     log: () => null,
+    command: refused,
+    driver: () => null,
+    modeOf: () => null,
+    ask: refused,
+    watch: () => () => {},
+    children: makeChildren({
+      threads: () => threads,
+      log: () => null,
+      command: refused,
+      hasReceipt: () => false,
+    }),
     caller: (thread) =>
       !turn.signal.aborted
         ? {
@@ -606,6 +624,7 @@ async function recordThreadList(): Promise<void> {
             turn: "turn-1",
             mode: "default",
             modes: claudeModes,
+            parent: null,
           }
         : null,
   })
