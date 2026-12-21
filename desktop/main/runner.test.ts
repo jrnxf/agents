@@ -209,11 +209,30 @@ test("a removed runner comes back at the next start of the app", async () => {
   const fake = fakeAgent(removed)
   const { shell, bridge } = control(fake.agent, removed)
   await shell.boot()
-  expect(fake.calls).toEqual([])
+  // No `ensure()`: only the end of a remove that the app may not have
+  // finished (a quit before launchd disabled the agent).
+  expect(fake.calls).toEqual(["uninstall"])
   expect(await info(bridge)).toEqual({ status: 503, reason: "removed" })
 
   // "Install the runner" brings it back.
   await shell.start()
-  expect(fake.calls).toEqual(["start", "watch"])
+  expect(fake.calls).toEqual(["uninstall", "start", "watch"])
   expect(await info(bridge)).toMatchObject({ status: 200 })
+})
+
+// The mark is written with no temp file, and any read error meant "not
+// removed": a quit in the write left an empty file, and the next start
+// installed the runner again against the owner's remove.
+test("a damaged removed mark brings the runner back", async () => {
+  const data = await folder()
+  const removed = removedFlag(data)
+  expect(removed.get()).toBe(false)
+  for (const text of ["", '{"remo', "null"]) {
+    await writeFile(join(data, "runner.json"), text)
+    expect(removed.get()).toBe(true)
+  }
+  removed.set(false)
+  expect(removed.get()).toBe(false)
+  removed.set(true)
+  expect(removed.get()).toBe(true)
 })

@@ -20,7 +20,7 @@ import {
   type UpdateResult,
 } from "@jrnxf/agents/runner/launchd"
 import { app, shell } from "electron"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { channelOf, type RunnerUpdateState } from "../contract"
@@ -137,6 +137,14 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
       // until the owner installs it again (runner issue 07, item 4).
       if (removed.get()) {
         watch.set("removed")
+        // A remove that the app did not finish (a quit, or a failed step)
+        // can leave the agent enabled, and launchd then starts the runner
+        // at each login. Each step of `uninstall()` is safe to repeat.
+        try {
+          await agent.uninstall()
+        } catch (error) {
+          console.error("[runner] could not finish the remove.", error)
+        }
         return
       }
       watch.set("starting")
@@ -155,7 +163,9 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
         console.log("[runner] this build carries no runner to start")
         return
       }
-      if (act !== "stopping") watch.set("starting")
+      // A start during a stop keeps "stopping", and during an update keeps
+      // "updating" (issue 15, item 6).
+      if (act === null) watch.set("starting")
       try {
         show(await agent.start())
       } catch (error) {
@@ -204,27 +214,52 @@ export function runnerControl(options: RunnerControlOptions): RunnerControl {
   }
 }
 
-/** "The owner removed the runner", kept in the data folder of the shell. */
+/**
+ * "The owner removed the runner", kept in the data folder of the shell. Only
+ * a missing file means "not removed": a file that cannot be read or parsed
+ * reads as removed. A wrong "removed" costs the owner one click on "Install
+ * the runner". A wrong "not removed" runs the runner at each login again,
+ * against the owner's wish.
+ */
 export function removedFlag(dataDir: string): RemovedFlag {
   const file = join(dataDir, REMOVED_FILE)
   return {
     get() {
+      let text: string
       try {
-        const saved = JSON.parse(readFileSync(file, "utf8")) as unknown
-        return (
-          typeof saved === "object" &&
-          saved !== null &&
-          "removed" in saved &&
-          saved.removed === true
-        )
-      } catch {
-        return false
+        text = readFileSync(file, "utf8")
+      } catch (error) {
+        if (isMissing(error)) return false
+        console.error("[runner] could not read the removed mark.", error)
+        return true
       }
+      try {
+        const saved = JSON.parse(text) as unknown
+        if (typeof saved === "object" && saved !== null && "removed" in saved) {
+          return saved.removed !== false
+        }
+      } catch (error) {
+        console.error("[runner] the removed mark is not valid.", error)
+      }
+      return true
     },
     set(value) {
-      writeFileSync(file, `${JSON.stringify({ removed: value })}\n`)
+      // A temp file and a rename, so a quit in the write never leaves an
+      // empty or a half file.
+      const temp = `${file}.${process.pid}.tmp`
+      writeFileSync(temp, `${JSON.stringify({ removed: value })}\n`)
+      renameSync(temp, file)
     },
   }
+}
+
+function isMissing(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "ENOENT"
+  )
 }
 
 /**
@@ -233,6 +268,10 @@ export function removedFlag(dataDir: string): RemovedFlag {
  */
 function launchAgentOf(removed: RemovedFlag): LaunchAgent | null {
   if (!app.isPackaged || runnerSocket() !== RUNNER_SOCKET) return null
+  // A hidden check, or a run on a data folder of its own, must not drive the
+  // launch agent of the Mac: it would not see the owner's removed mark.
+  if (process.env.AGENTS_DESKTOP_HIDDEN === "1") return null
+  if (process.env.AGENTS_DESKTOP_DATA !== undefined) return null
   const bundled = join(process.resourcesPath, ...BUNDLED_RUNNER)
   if (!existsSync(bundled)) return null
   return makeLaunchAgent({ bundled, removed, bundleId: APP_ID })
@@ -240,6 +279,8 @@ function launchAgentOf(removed: RemovedFlag): LaunchAgent | null {
 
 /** "Show in Finder" of the runner log (runner issue 07, item 6). */
 function showRunnerLog() {
+  // A build with no runner of its own has no log to show.
+  if (!hasAgent) return
   const folder = defaultLogFolder()
   const file = join(folder, LOG_FILE)
   // A runner that never ran has no log yet: then the folder, if it exists.
@@ -248,6 +289,7 @@ function showRunnerLog() {
 }
 
 let control: RunnerControl | null = null
+let hasAgent = false
 
 export const runnerFeature: Feature = {
   name: "runner",
@@ -261,8 +303,10 @@ export const runnerFeature: Feature = {
   },
   start(context) {
     const removed = removedFlag(context.dataDir)
+    const agent = launchAgentOf(removed)
+    hasAgent = agent !== null
     control = runnerControl({
-      agent: launchAgentOf(removed),
+      agent,
       removed,
       watch: shellRunnerWatch,
       onUpdate(state) {
