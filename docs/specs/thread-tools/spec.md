@@ -271,13 +271,13 @@ A message that an agent or the runner sends must never read as the owner's words
 
 ### 5.9 Pull requests
 
-**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status`. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence. With no `gh` in the `PATH`, `GET /v1/info` carries `github: "missing"`, and the panel says to install the GitHub CLI.
+**Sign-in.** The runner runs `gh` with the `PATH` of the owner's shell, and `gh` holds the owner's sign-in (rule 7). At start and every 10m it runs `gh auth status --hostname github.com --active` and reads only the exit code. Its output never goes to a log. With no sign-in, the summary carries no `pullRequests`, `GET /v1/info` carries `github: "signed_out"`, the panel says "Sign in to GitHub with `gh auth login` on this Mac", and each `pr.*` tool returns that sentence. With no `gh` in the `PATH`, `GET /v1/info` carries `github: "missing"`, and the panel says to install the GitHub CLI. The first `GET /v1/info` waits up to 3s for the first check, so an app that starts with the runner reads the sign-in. A later change of the sign-in sends an `info` frame on `GET /v1/threads/events` (protocol 5.8), and the app reads `GET /v1/info` again.
 
 **Link.** A thread has a pull request in three cases:
 
 1. `pr.open` opened it.
 2. `pr.link` linked it.
-3. The watch found an open pull request whose head is the branch of the place of the thread. This covers an agent that ran `gh pr create` in its shell. A child thread gets no pull request this way, because it shares the branch of its parent.
+3. The watch found an open pull request whose head is the branch of the place of the thread. This covers an agent that ran `gh pr create` in its shell. A child thread gets no pull request this way, because it shares the branch of its parent. Two threads can share one folder, as the runner makes no worktree (section 6, item 3). So a link by branch never takes a pull request that a thread holds: the store checks it in the transaction of the link.
 
 Each link writes an entry `pr.link` to the log of the thread: `{ repository, number, url, title, by }`, with `by` of `open`, `link` or `branch` (owner pick 4 of the build plan). So the thread shows "Opened #421" or "Linked #421" at its place in the turn, and a reader of the log knows the pull requests of a thread.
 
@@ -287,12 +287,13 @@ Each link writes an entry `pr.link` to the log of the thread: `{ repository, num
 |---|---|
 | A check runs, or a window shows the thread | 30s |
 | Else, while the pull request is open | 5m |
-| After a merge or a close | One last read, then none |
+| After a merge | One last read, then none |
+| After a close, while the thread is not archived | 5m, because the pull request can open again on github.com |
 | A `pr.*` tool call or a panel button | A read at once |
 
-The watch finds a new branch link (case 3 of the link) at the same pace: 30s while the thread has a live turn or a window shows it, else 5m.
+The watch finds a new branch link (case 3 of the link) only for a thread that works on its branch: every 30s while the thread has a live turn, and once after a turn ends. An idle thread gets no find, because its branch gets no new pull request of its own. A find that gets no answer (a network error) is tried again every 5m until it does. One find of a repository and a branch serves each thread that asks for it in the same tick. A find of a pull request that the thread has as merged or closed reads it once more, so a pull request that opened again shows open.
 
-Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The point cost of this query is not measured yet. The issue of the watch measures it and sets the pace from it.
+Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL limit of the owner's `gh` sign-in is 5,000 points an hour (`gh api rate_limit` on 2026-12-21). The read query costs 1 point, and the find of a branch link costs 1 point (`rateLimit { cost }` on a private scratch repository, 2026-12-21). A read took 0.6s to 0.9s. So ten pull requests at 30s cost 1,200 points an hour, under a quarter of the limit (1,250), and the pace stays. A find costs 120 points an hour for each branch with a live turn, and 1 point for each turn end. A closed pull request costs 12 points an hour, as long as its thread is not archived. Only the 20 newest closed links get this read, so closed rows cost at most 240 points an hour. Ten pull requests at 30s and four branches with a live turn for the whole hour cost 1,200 + 480 = 1,680 points an hour, a third of the limit.
 
 The watch keeps the result in the `pull_requests` table and puts it on the summary of the thread as `pullRequests`, in the shape of `PullRequestView` (section 5.11). The summary goes out on `GET /v1/threads/events`, as each change does.
 
@@ -400,7 +401,7 @@ These do not change a wire, a stored format or a tool name. Each one can change 
 1. **The limits: depth 1, 6 running children, 20 open children.** Codex defaults to depth 1 and 6 threads. T3 Code tells a child to start no subagents. Claude Code allows 3 layers and 20 at once, but its subagents share one session and one context. A child thread is a full session with its own cost, so this spec takes the narrower limits of Codex. A constant can grow later.
 2. **The children run on when the parent's turn stops.** A child is a thread of its own (rule 4). Claude Code background sessions and T3 Code delegate threads go on after their parent stops. A delete of the parent cancels the turns of its children, so no child works for a thread that is gone.
 3. **A child works in the place of its parent.** Claude Code and Codex subagents share the folder of the session. T3 Code can give a child its own worktree, and Conductor gives each workspace one. The runner makes no worktree today: the isolation of a place is a gap of the runner (thread screens 5.14). So a child shares the folder, and the tool instructions say so. A worktree for a child comes with that gap.
-4. **The pace of the watch: 30s while a check runs or a window shows the thread, else 5m.** Ten pull requests at 30s stay under a quarter of the GraphQL limit. No product publishes its pace. The issue of the watch measures the point cost and changes the pace if the cost is higher.
+4. **The pace of the watch: 30s while a check runs or a window shows the thread, else 5m.** Ten pull requests at 30s stay under a quarter of the GraphQL limit. No product publishes its pace. The issue of the watch measured 1 point a query, so the pace stays.
 5. **The merge method: the first that the repository allows, in the order squash, merge, rebase.** The repository's own list decides, so a merge never fails on a method that the repository turned off. Squash first, because the commits of this repository end in `(#n)`, the mark of a squash merge.
 6. **`pr.open` needs no approval of its own.** An agent can run `gh pr create` in its shell in the same mode. An approval on the tool only would push the agent to the shell, and the link would come only from the branch. The merge keeps its approval (rule 6).
 7. **A notice when a child ends, not only a wait.** Claude Code sends a notice when a background subagent ends. A notice lets a parent end its turn and still get the result.

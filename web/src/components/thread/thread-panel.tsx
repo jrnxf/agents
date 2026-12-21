@@ -36,6 +36,7 @@ import {
   modelLabelOf,
   type TonedPart,
 } from "@jrnxf/agents/chat/client"
+import { githubSignInOf } from "@jrnxf/agents/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   CheckIcon,
@@ -62,7 +63,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
-import type { Command, PlaceChanges } from "@jrnxf/agents/chat/protocol"
+import type {
+  Command,
+  PlaceChanges,
+  SourceInfo,
+} from "@jrnxf/agents/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 
@@ -893,8 +898,19 @@ function Details({
 
 // --- The panel ----------------------------------------------------------------
 
-/** Why a thread has no pull request yet, by its open card and its state. */
-function noPullRequestWhy(log: ThreadLog, turns: readonly ThreadTurn[]) {
+/**
+ * Why a thread has no pull request yet: the GitHub sign-in of the runner
+ * first (tools for threads spec 5.9), then its open card and its state.
+ */
+function noPullRequestWhy(
+  log: ThreadLog,
+  turns: readonly ThreadTurn[],
+  info: SourceInfo | null,
+) {
+  const github = info === null ? "unknown" : githubSignInOf(info)
+  if (github === "signed_out")
+    return "Sign in to GitHub with gh auth login on this Mac."
+  if (github === "missing") return "Install the GitHub CLI (gh) on this Mac."
   switch (threadStatus(log, turns).kind) {
     case "approval":
       return "Waits for your approval to open one."
@@ -1029,7 +1045,7 @@ export function ThreadPanel({
         onCommand={send}
         canStop={turn !== null && log.state?.can.cancel === true}
         pending={pending}
-        why={noPullRequestWhy(log, turns)}
+        why={noPullRequestWhy(log, turns, info)}
       />
       {failure !== null && (
         <p role="alert" className="-mt-3 text-xs text-fail">

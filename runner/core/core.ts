@@ -12,6 +12,7 @@ import {
 } from "../thread/host"
 import { makeSystemProcesses, type ProcessTable } from "../thread/process"
 import { callerRank } from "../tools/modes"
+import { startWatch, type Watch, type WatchPace } from "../watch/watch"
 import { makeChildren, type Children } from "./children"
 import { makeThreadList, type ListFollow } from "./list"
 
@@ -22,6 +23,7 @@ import { makeThreadList, type ListFollow } from "./list"
 import type {
   Command,
   Entry,
+  GithubSignIn,
   LogCursor,
   Receipt,
   ThreadPlace,
@@ -29,6 +31,7 @@ import type {
   ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 
+import type { GithubClient } from "../github/client"
 import type {
   ApprovalAsk,
   ApprovalReply,
@@ -59,6 +62,14 @@ export type RunnerOptions = {
    * token of the thread here (tools for threads spec, section 5.3).
    */
   onDeleted?: (thread: string) => void
+  /**
+   * The GitHub client of the watch of pull requests (tools for threads spec
+   * 5.9). With none, the runner has no watch, and each summary leaves out
+   * `pullRequests`.
+   */
+  github?: GithubClient
+  /** The times of the watch. A test makes them short. */
+  watchPace?: Partial<WatchPace>
 }
 
 export type Runner = {
@@ -78,6 +89,13 @@ export type Runner = {
   followThreads(cursor: string | null): ListFollow
   /** The whole log of a thread, archived ones too, or null. */
   log(thread: string): Entry[] | null
+  /**
+   * The GitHub sign-in of the watch, for `GET /v1/info`, or undefined with
+   * no watch or before its first check.
+   */
+  github(): GithubSignIn | undefined
+  /** Resolves when the first sign-in check ends: at once with no watch. */
+  githubChecked(): Promise<void>
   /**
    * What the tool server knows of a thread whose turn runs (tools for
    * threads spec, section 5.3). Null when the thread has no turn that runs,
@@ -173,6 +191,8 @@ export function startRunner(options: RunnerOptions): Runner {
     string,
     { id: string; mode: string; abort: AbortController }
   >()
+  /** The count of turns of each thread that started in this runner. */
+  const started = new Map<string, number>()
 
   // A queued turn can replace its predecessor in the same commit, with
   // no idle state between them. Keep the mode that the driver started in.
@@ -184,6 +204,7 @@ export function startRunner(options: RunnerOptions): Runner {
     turns.delete(thread)
     previous?.abort.abort()
     if (id !== null) {
+      started.set(thread, (started.get(thread) ?? 0) + 1)
       turns.set(thread, {
         id,
         mode: modeOf(host),
@@ -198,6 +219,7 @@ export function startRunner(options: RunnerOptions): Runner {
     hosts.delete(thread)
     turns.get(thread)?.abort.abort()
     turns.delete(thread)
+    started.delete(thread)
     modes.delete(thread)
     models.delete(thread)
     options.onDeleted?.(thread)
@@ -218,6 +240,9 @@ export function startRunner(options: RunnerOptions): Runner {
   const list = makeThreadList()
   let stopped = false
   let stopping: Promise<void> | null = null
+  /** The count of open streams of each thread: a window shows it. */
+  const shown = new Map<string, number>()
+  let watch: Watch | null = null
 
   /**
    * The summary of a thread now. A host that stopped shows as `failed`
@@ -245,7 +270,14 @@ export function startRunner(options: RunnerOptions): Runner {
       lastAt: facts.lastAt,
       seq: facts.seq,
       archived: facts.archived,
+      ...pullRequestsOf(host.thread),
     }
+  }
+
+  /** The pull requests of a thread, while the watch has a sign-in. */
+  function pullRequestsOf(thread: string): Pick<ThreadSummary, "pullRequests"> {
+    const pullRequests = watch?.pullRequests(thread)
+    return pullRequests === undefined ? {} : { pullRequests }
   }
 
   /** Puts the summary of a thread in the list, or takes it out. */
@@ -342,6 +374,45 @@ export function startRunner(options: RunnerOptions): Runner {
       if (group !== undefined) groups.add(group)
     }
     return groups
+  }
+
+  if (options.github !== undefined) {
+    watch = startWatch({
+      github: options.github,
+      store,
+      ...(options.watchPace ? { pace: options.watchPace } : {}),
+      threads: () =>
+        [...hosts.values()].flatMap((host) => {
+          if (host.closed || host.deleting) return []
+          const facts = host.facts()
+          if (facts.seq === 0) return []
+          return [
+            {
+              id: host.thread,
+              place: facts.place,
+              ...(facts.parent === undefined ? {} : { parent: facts.parent }),
+              archived: facts.archived,
+              live: host.turn() !== null,
+              turns: started.get(host.thread) ?? 0,
+              shown: (shown.get(host.thread) ?? 0) > 0,
+            },
+          ]
+        }),
+      async link(thread, event, read) {
+        const host = hosts.get(thread)
+        if (host === undefined || host.closed || host.deleting) return false
+        return host.link(event, read).catch(() => false)
+      },
+      changed(thread) {
+        if (thread !== null) {
+          show(thread)
+          return
+        }
+        // The sign-in changed: each summary, and the info of the runner.
+        for (const one of hosts.keys()) show(one)
+        list.info()
+      },
+    })
   }
 
   // The restart rule ended what the old records name, so a record of a
@@ -451,12 +522,30 @@ export function startRunner(options: RunnerOptions): Runner {
     follow(thread, cursor) {
       const host = hosts.get(thread)
       if (host === undefined) return null
-      return follow({ store, host, cursor })
+      const source = follow({ store, host, cursor })
+      if (source === null) return null
+      // While a window shows the thread, the watch reads at its fast pace.
+      shown.set(thread, (shown.get(thread) ?? 0) + 1)
+      let open = true
+      return {
+        frames: source.frames,
+        close() {
+          if (open) {
+            open = false
+            const left = (shown.get(thread) ?? 1) - 1
+            if (left > 0) shown.set(thread, left)
+            else shown.delete(thread)
+          }
+          source.close()
+        },
+      }
     },
     log(thread) {
       if (stopped) return null
       return store.log(thread)?.entries ?? null
     },
+    github: () => watch?.github(),
+    githubChecked: () => watch?.checked ?? Promise.resolve(),
     caller(thread) {
       if (stopped) return null
       const host = hosts.get(thread)
@@ -500,6 +589,7 @@ export function startRunner(options: RunnerOptions): Runner {
     stop() {
       stopping ??= (async () => {
         stopped = true
+        watch?.stop()
         watchers.clear()
         const open = [...hosts.values()]
         hosts.clear()

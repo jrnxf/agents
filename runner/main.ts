@@ -28,6 +28,7 @@ import { isClaudeMode } from "./drivers/claude/choices"
 import { isClaudeData, makeClaudeDriver } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
+import { makeGithubClient } from "./github/client"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
@@ -270,6 +271,8 @@ async function main() {
     folder,
     makeDriver: driver,
     onDeleted: (thread) => registry.revoke(thread),
+    // The watch runs `gh` with the PATH of the login shell, read above.
+    github: makeGithubClient(),
   })
   tools.bind(core)
   let server: RunnerServer

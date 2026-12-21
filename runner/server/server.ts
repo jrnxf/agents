@@ -152,6 +152,8 @@ function listMessage(frame: ListFrame): string {
       return sse("live", { type: "live" })
     case "reset":
       return sse("reset", { type: "reset" })
+    case "info":
+      return sse("info", { type: "info" })
   }
 }
 
@@ -208,6 +210,13 @@ function problem(status: number, code: string, message: string): Response {
 function cursorOf(request: Request, url: URL): string | null {
   return url.searchParams.get("after") ?? request.headers.get("last-event-id")
 }
+
+/**
+ * How long the first `GET /v1/info` waits for the first GitHub sign-in
+ * check. `gh auth status` took 0.4s to 0.5s on a Mac (2026-12-21). A later
+ * change of the sign-in reaches the app as an `info` frame of the list.
+ */
+const INFO_WAIT_MS = 3_000
 
 const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
 
@@ -304,7 +313,14 @@ export function startServer(options: ServerOptions): RunnerServer {
     const method = request.method
     // The app reads the versions here, so this path takes any version.
     if (url.pathname === "/v1/info" && method === "GET") {
-      return Response.json(info)
+      // The GitHub sign-in of the watch (tools for threads spec 5.9). The
+      // first answer waits a short time for the first check, so the app
+      // that starts with the runner reads it.
+      if (core.github() === undefined) {
+        await Promise.race([core.githubChecked(), Bun.sleep(INFO_WAIT_MS)])
+      }
+      const github = core.github()
+      return Response.json(github === undefined ? info : { ...info, github })
     }
     if (!url.pathname.startsWith("/v1/")) {
       return problem(404, "path_unknown", "No such path.")
