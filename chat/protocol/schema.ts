@@ -80,6 +80,9 @@ import type {
   OpenState,
   OpenToolOutput,
   OtherFrom,
+  PlaceChanges,
+  PlaceFile,
+  PlaceFileList,
   QueuedDraft,
   SegmentEnd,
   SessionEvent,
@@ -787,12 +790,36 @@ export const userMessageEventSchema = z.looseObject({
   from: messageFromSchema.optional(),
 })
 
+export const placeFileSchema = z.looseObject({
+  path: z.string(),
+  added: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+  new: z.literal(true).optional(),
+  deleted: z.literal(true).optional(),
+  binary: z.literal(true).optional(),
+  uncounted: z.literal(true).optional(),
+  uncommitted: z.literal(true).optional(),
+})
+
+export const placeFileListSchema = z.looseObject({
+  files: z.array(placeFileSchema),
+  more: z.number().int().nonnegative(),
+})
+
+export const placeChangesSchema = z.looseObject({
+  uncommitted: placeFileListSchema,
+  branch: z
+    .looseObject({ ...placeFileListSchema.shape, base: z.string() })
+    .optional(),
+})
+
 export const sessionInfoSchema = z.looseObject({
   state: sessionStateSchema,
   reason: z.string().optional(),
   can: capabilitiesSchema,
   options: z.array(sessionOptionSchema),
   queued: z.array(queuedDraftSchema),
+  changes: z.union([placeChangesSchema, z.literal("reading")]).optional(),
 })
 
 export const openBlockSchema = z.looseObject({
@@ -1165,6 +1192,9 @@ export type SchemaProofs = [
   Expect<Proof<OtherFrom, typeof otherFromSchema>>,
   Expect<Proof<MessageFrom, typeof messageFromSchema>>,
   Expect<Proof<UserMessageEvent, typeof userMessageEventSchema>>,
+  Expect<Proof<PlaceFile, typeof placeFileSchema>>,
+  Expect<Proof<PlaceFileList, typeof placeFileListSchema>>,
+  Expect<Proof<PlaceChanges, typeof placeChangesSchema>>,
   Expect<Proof<SessionInfo, typeof sessionInfoSchema>>,
   Expect<Proof<OpenBlock, typeof openBlockSchema>>,
   Expect<Proof<OpenToolOutput, typeof openToolOutputSchema>>,

@@ -127,6 +127,80 @@ So a message from the phone has states that the owner can see, with the fields t
 2. In `queued`, or in the transcript as a `user.message` with its `draftId`: taken by the Mac.
 3. In `mailbox`, as refused, with the reason.
 
+#### The changes of the place
+
+The `session` frame of a thread whose place has a folder has an optional `changes` field. The runner reads it from git. It is not in the log, because git holds it. The field has three forms:
+
+| Form | Meaning | What the panel shows |
+|---|---|---|
+| Left out | No list: the place has no folder or no git, or the source does not read changes | "No changes yet." |
+| `"reading"` | The place has a folder, and the first read since a reader opened the stream has not come | A skeleton in the shape of the list |
+| An object | The lists below, possibly empty | The list |
+
+An app tells "not read yet" (`"reading"`) from "read, and empty" (an object with empty lists) by the form. A runner that read a folder with no git, or whose first read failed, sends the frame again with the field left out.
+
+The object has one field for each view:
+
+- `uncommitted`: each change of the work tree against `HEAD`, with the untracked files that git does not ignore.
+- `branch`: each change since the branch left its base: the work tree against the merge-base of `HEAD` and the base branch. The base is the first of these that exists and is not the current branch: the branch that `origin/HEAD` names, `origin/main`, `origin/master`, `main`, `master`. The remote comes first, so a stale local `main` never wins. With no base, the field is left out.
+
+Each list holds `files` and `more`. A list keeps at most 200 files, in path order. `more` counts the rest. A path is one row in a list. A file has:
+
+| Field | Meaning |
+|---|---|
+| `path` | The path from the top of the work tree |
+| `added`, `removed` | The lines added and removed. 0 and 0 for a file with `binary` or `uncounted` |
+| `new` | `true` for a file that the base of the view does not have |
+| `deleted` | `true` for a file that the work tree does not have |
+| `binary` | `true` for a binary file: git counts no lines in it |
+| `uncounted` | `true` for a new text file that the runner did not count: over 8MB, or past the budget of 32MB that one read counts. A later read may count it |
+| `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
+
+A mark that is not `true` is left out. A rename shows as a delete and a new file. An untracked file that the index lost (`git rm --cached`) is one row with no `new` and no `deleted` mark: its old lines against the lines of the work tree, and 0 and 0 when they are the same.
+
+```json
+{
+  "type": "session",
+  "state": "idle",
+  "changes": {
+    "uncommitted": {
+      "files": [
+        { "path": "src/login.ts", "added": 4, "removed": 1 },
+        { "path": "fixtures/dump.sql", "added": 0, "removed": 0, "new": true, "uncounted": true }
+      ],
+      "more": 0
+    },
+    "branch": {
+      "base": "origin/main",
+      "files": [
+        { "path": "fixtures/dump.sql", "added": 0, "removed": 0, "new": true, "uncounted": true, "uncommitted": true },
+        { "path": "logo.png", "added": 0, "removed": 0, "new": true, "binary": true },
+        { "path": "src/login.test.ts", "added": 12, "removed": 0, "new": true },
+        { "path": "src/login.ts", "added": 4, "removed": 1, "uncommitted": true },
+        { "path": "src/old.ts", "added": 0, "removed": 30, "deleted": true }
+      ],
+      "more": 0
+    }
+  }
+}
+```
+
+Before the first read: `{ "type": "session", "state": "idle", "changes": "reading" }`. The other fields of the frame are left out of the examples.
+
+When the runner reads:
+
+- When a reader opens the stream of the thread.
+- After a tool result, at most once each 500ms.
+- At each turn end.
+- When a file of the work tree changes, or `HEAD`, the index, `packed-refs` or the ref of the current branch or of a base, about 200ms after the last change. A change to a path that git ignores does not count. In a linked worktree, the refs and `packed-refs` are in the shared git folder, and the runner watches them there. So a `reset --soft`, an `update-ref` or a fetch that moves the base reads at once.
+- Each 5s, as a safety net. After a read that runs past its limit, the wait doubles, up to 60s. A read that ends in time sets it back to 5s.
+
+The runner watches and reads only while at least one reader is open. When the last reader leaves, it clears the list, so a new reader never sees an old one: it gets `"reading"` first. A read has a limit of 2s and never overlaps another read. It counts the lines of new files a few at a time, within its budget, and keeps the counts of a file while its size and time stay the same. A failed read keeps the last list. A new `session` frame goes out only when the lists changed.
+
+Each stream of the thread counts as a reader, the tail stream of a waiting row too (section 5.4). The runner cannot tell a stream that shows the panel from one that does not: `tail=` is also how a phone opens a thread.
+
+A later view, such as the changes of the last turn, is one more optional field beside `branch`. An app that does not know a field ignores it (rule 7).
+
 ### 5.4 How an app reads a thread
 
 An app reads a thread from a source with one call, as today: `GET /v1/threads/:thread/events`, an SSE stream. The frames are the session frames of today: `clock`, `session`, each entry as an `event` frame with its cursor, `snapshot`, `live`, the deltas, and `reset`.
