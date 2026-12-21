@@ -7,7 +7,7 @@ Wave 6. Spec: [the runner](../spec.md), rule 8, sections 5.9 and 5.16, and the o
 ## What
 
 1. The protocol additions of spec section 5.15 that this issue needs, in `chat/protocol/`:
-   - A schema of the upload answer, `{attachment}`, with the reference of `attachmentRefSchema` plus optional `mediaType`, `width` and `height`. `upload` of `web/src/api/protocol-client.ts` reads the answer with it, in place of its own `uploadSchema`.
+   - A schema of the upload answer, `{attachment}`, with the reference of `attachmentRefSchema` plus optional `mediaType`, `width` and `height`. It goes next to `attachmentRefSchema` in `chat/protocol/schema.ts`. `upload` of `web/src/api/protocol-client.ts` reads the answer with it, in place of its own `uploadSchema`.
    - The refusal codes `attachment_unknown` and `attachments_too_large` in `REFUSAL` of `chat/protocol/commands.ts`.
 2. The tables `attachments` and `attachment_refs` of spec section 5.16, in `runner/store/schema.ts`, with a new schema version in `runner/store/migrate.ts`. Other issues of this round add tables too. Each one takes the next free version when it lands.
 3. A module `runner/attachments/` that owns the bytes. It reads and writes only `attachments/` of the data folder:
@@ -18,8 +18,8 @@ Wave 6. Spec: [the runner](../spec.md), rule 8, sections 5.9 and 5.16, and the o
    - The limits of spec section 5.9 are constants here: an image up to 10 MiB, another file up to 50 MiB, 100 references and 80 MiB for each message.
 4. The kind from the bytes. `platform/attachments/sniff.ts` is pure. Move it to `chat/server/`, and let the host import it from there. The runner imports nothing from `platform/`. An SVG stays a file.
 5. The two paths on the socket, in `runner/server/server.ts`, as spec section 5.9 says:
-   - `POST /v1/attachments?name=<name>`: 411 with no `Content-Length`, 400 for an empty body, 400 `name_invalid`, 413 `file_too_large` from the header before the body is read, 413 `image_too_large` after the kind is known, and 201 with `{attachment}`. An upload works while "Pause new runs" is on.
-   - `GET /v1/attachments/:id`: 404 for an id that is not 64 lowercase hex characters, and for an unknown hash. The media type of an image, or `application/octet-stream` with `Content-Disposition: attachment` and the first name. Each answer has the three headers of spec section 5.9.
+   - `POST /v1/attachments?name=<name>`: 411 with no `Content-Length`, 400 for an empty body, 400 `name_invalid` (1 to 255 characters, no `/`, no control character and no leading `.`, as the host checks), 413 `file_too_large` from the header before the body is read, 413 `image_too_large` after the kind is known, and 201 with `{attachment}`. An upload works while "Pause new runs" is on.
+   - `GET /v1/attachments/:id`: 404 for an id that is not 64 lowercase hex characters, and for an unknown hash. The media type of an image, or `application/octet-stream` with `Content-Disposition: attachment` and the first name, written as `disposition()` of `platform/http/routes/attachments.ts` writes it. Each answer has the three headers of spec section 5.9.
    - The upload is the one path of the server that reads a large body. It streams the body to `put`, and never holds the whole file in memory.
 6. The limits of a message, in `runner/thread/host.ts`. At `message.send` and `thread.create`, before the queue sees the draft:
    - Each `id` names a row of `attachments`. Otherwise refuse with `attachment_unknown`.
@@ -48,6 +48,8 @@ Checks:
 - An upload of the same bytes two times gives one id and one file (spec section 9, item 7).
 - An image of 11 MiB gets 413 `image_too_large`, and no file or row is left (spec section 9, item 7).
 - A `Content-Length` over 50 MiB gets 413 `file_too_large` before the runner reads the body.
+- An upload whose name holds a control character, such as a line break, gets 400 `name_invalid`.
+- A read of a file named `a"b é.pdf` gives an ASCII `filename` and a UTF-8 `filename*`, as the host does.
 - An SVG with a script uploads as a `file`. Its read gives `application/octet-stream`, `Content-Disposition: attachment`, `nosniff` and the sandbox policy.
 - A read of each id gives its bytes with `nosniff` and the sandbox policy (spec section 9, item 7).
 - `put` with an `expect` that differs from the hash of the bytes writes no file and no row.
@@ -64,10 +66,11 @@ Checks:
 4. "a device file with the wrong hash is stored" (the `expect` of `put`)
 5. "a message over the limits of a message reaches the log"
 6. "the sweep removes a file that a thread still names"
+7. "a file name with a line break shows as two lines"
 
 ## Files
 
-New: `runner/attachments/store.ts`, `runner/attachments/limits.ts`, `chat/server/sniff.ts` (moved from `platform/attachments/sniff.ts`). Changed: `runner/store/schema.ts`, `runner/store/migrate.ts`, `runner/server/server.ts`, `runner/thread/host.ts`, `runner/core/core.ts`, `runner/drivers/fake.ts`, `runner/queue/types.ts` (the driver says whether it takes files), `chat/protocol/commands.ts`, `chat/protocol/session.ts` (the upload answer), `web/src/api/protocol-client.ts`, and the imports of the sniff in `platform/`.
+New: `runner/attachments/store.ts`, `runner/attachments/limits.ts`, `chat/server/sniff.ts` (moved from `platform/attachments/sniff.ts`). Changed: `runner/store/schema.ts`, `runner/store/migrate.ts`, `runner/server/server.ts`, `runner/thread/host.ts`, `runner/core/core.ts`, `runner/drivers/fake.ts`, `runner/queue/types.ts` (the driver says whether it takes files), `chat/protocol/commands.ts`, `chat/protocol/schema.ts` (the upload answer, next to `attachmentRefSchema`), `web/src/api/protocol-client.ts` (its `uploadSchema` goes), and the imports of the sniff in `platform/`.
 
 ## Dependencies
 
@@ -78,8 +81,6 @@ Across specs, these wait on this issue:
 - Notes issue 07 (the page layer) needs `POST /v1/attachments` and `GET /v1/attachments/:id`, so a page can show at all. An agent page on a Mac also needs issue 11 (`chat.show`).
 - Hub copy issue 10, the runner half. Item 2: the line fetches a device file and stores it with `put` and `expect`. Item 4: the line reads the bytes with `open`, and holds each file with `hold("hub", id)` until the hub has it. A wrong hash or a file over a limit refuses the command, with `attachment_unknown` (spec section 5.9, "The hub copy").
 - Hub copy issue 11. The hub serves its own copy of the same two paths, with the same limits (an image up to 10 MiB, another file up to 50 MiB). The client reads the same answer shape from both.
-
-When this issue lands, its pull request updates three lines. They are "Blocked" of hub copy issue 10, the dependency line of notes issue 07, and "What it does not do" of issue 08.
 
 ## What it does not do
 

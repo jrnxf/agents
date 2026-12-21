@@ -10,14 +10,14 @@ Wave 6. Spec: [the runner](../spec.md), rule 9, sections 5.11 and 5.16, and the 
    - The refusal code `folder_untrusted` in `REFUSAL` of `chat/protocol/commands.ts`.
    - The schemas of the four repository paths: an item of the list (`id`, `folder`, `repository` or null, `trusted`, `addedAt`, `trustedAt` or null, `exists`), the body of `POST` (`{folder, trust}`) and the body of `PATCH` (`{trust}`).
 2. The table `repositories` of spec section 5.16, in `runner/store/schema.ts`, with a new schema version in `runner/store/migrate.ts`. The folder is unique.
-3. The marks of the first start of this round, in the same migration step. It adds each folder of the places of the threads in the store to the list, with a mark. The step runs one time, when the store reaches the new version, so it never marks a folder again.
+3. The marks of the first start of this round, in the same migration step. It adds the `realpath` of each folder of the places of the threads in the store to the list, with a mark. It skips the home folder and each folder that holds it, such as `/Users`, because a mark there would trust each folder below it. The step runs one time, when the store reaches the new version, so it never marks a folder again.
 4. A module `runner/repositories/` that owns the list and the rule:
    - `add(folder, trust)`: the folder must exist. Store its `realpath`. Read the repository with `git remote get-url origin`, as `owner/name`, or null. The same folder again changes only the mark.
    - `trusted(folder)`: true when the `realpath` of the folder, or a folder above it, has a mark. A folder above is a whole part of the path: `/a/b` does not cover `/a/bc`.
    - The list, with `exists` from a `stat` of each folder at each read.
 5. The four paths on the socket, in `runner/server/server.ts`: `GET` and `POST /v1/repositories`, `PATCH` and `DELETE /v1/repositories/:id`, as the table of spec section 5.11 says. A `DELETE` keeps the threads of the folder.
-6. The check in `runner/thread/host.ts`. At `thread.create`, before any write, the thread host refuses a folder that is not trusted with `folder_untrusted` ("Trust this folder on the Mac first."). A `thread.create` in a trusted folder that is not on the list adds it, with no mark of its own.
-7. A place with no folder runs in the home folder (`runner/main.ts`). See "Picks".
+6. The check in `runner/thread/host.ts`. At `thread.create`, before any write, the thread host refuses a folder that is not trusted with `folder_untrusted` ("Trust this folder on the Mac first."). A `thread.create` in a trusted folder that is not on the list adds it, with no mark of its own. The thread host stores the `realpath` of the folder in the place, so the check and the run use the same folder.
+7. A thread with no folder (spec section 5.11, "A thread with no folder"). It runs in the home folder (`runner/main.ts`, where it sets `cwd`), and it needs no mark. The Claude driver passes `settingSources: ["user"]` only for such a thread, and `["user", "project", "local"]` for each other thread.
 
 ## Why
 
@@ -40,6 +40,8 @@ Checks:
 - A link to a folder outside a marked folder is checked at its real path, and is refused.
 - A store of the first round, opened by this version, holds a mark for each folder of its threads.
 - A child thread that a tool starts in a folder that is not trusted is refused too.
+- A first-round thread in the home folder gives no mark on the home folder or on a folder that holds it.
+- A thread with no folder does not start an MCP server from `~/.mcp.json`. It does not run a `SessionStart` hook from `~/.claude/settings.local.json`, the local settings of the home folder. The driver test that pins `["user", "project", "local"]` (`runner/drivers/claude/driver.test.ts`) gets a case for `["user"]`.
 - `bun preflight` passes.
 
 ## Tests
@@ -49,10 +51,12 @@ Checks:
 3. "a link inside a trusted folder trusts the folder it points to"
 4. "a folder whose name starts like a trusted folder is trusted"
 5. "an old thread stops at the trust dialog after the update"
+6. "an old thread in the home folder trusts each repository"
+7. "a thread with no folder runs the MCP servers of the home folder"
 
 ## Files
 
-New: `runner/repositories/list.ts`, `chat/protocol/repositories.ts`. Changed: `runner/store/schema.ts`, `runner/store/migrate.ts`, `runner/server/server.ts`, `runner/thread/host.ts`, `runner/core/core.ts`, `chat/protocol/commands.ts`, `chat/protocol/index.ts`.
+New: `runner/repositories/list.ts`, `chat/protocol/repositories.ts`. Changed: `runner/store/schema.ts`, `runner/store/migrate.ts`, `runner/server/server.ts`, `runner/thread/host.ts`, `runner/core/core.ts`, `runner/main.ts` (the `cwd` of a thread with no folder), `runner/drivers/claude/driver.ts` (its `settingSources`), `runner/drivers/claude/driver.test.ts`, `chat/protocol/commands.ts`, `chat/protocol/index.ts`.
 
 ## Dependencies
 
@@ -64,7 +68,7 @@ Across specs: the screens are the desktop shell spec ("Add a repository") and th
 
 This is cheap to undo, so the builder builds it as written.
 
-1. **A place with no folder.** It runs in the home folder, and it needs no mark. A mark on the home folder would trust each folder below it, by the rule of section 5.11. To close the gap of a `.mcp.json` or a `.claude` folder in the home folder, such a thread passes `settingSources: ["user"]` only. So it loads the user settings, as each thread does, and no project or local settings of the home folder. The acceptance check: a thread with no folder does not start an MCP server from a `.mcp.json` in the home folder. The other way is to refuse such a thread until the owner trusts the home folder, which trusts each repository below it too.
+1. **A place with no folder.** Spec section 5.11 and section 6 (reversible pick 12) record it. Such a thread needs no mark and loads only the user settings. A mark on the home folder would trust each folder below it. The other way is to refuse such a thread until the owner trusts the home folder, which trusts each repository below it too.
 
 ## What it does not do
 

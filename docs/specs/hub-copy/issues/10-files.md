@@ -15,9 +15,9 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.10, rule 3, 
 
 ## Blocked
 
-Blocked until the runner spec adds an issue for `POST /v1/attachments` and `GET /v1/attachments/:id` on the runner. Runner issue 08 lists the two paths as not built, and the thread host refuses a draft with attachments today.
+Blocked until [runner issue 09](../../runner/issues/09-attachment-store.md) lands. It builds `POST /v1/attachments` and `GET /v1/attachments/:id` on the runner. It also builds the store that items 2 and 4 use: `put` with `expect`, `open` and `hold`.
 
-The blocked half is the runner side: item 2 (the runner reads a device file before it accepts the command) and item 4 (the runner sends the files that its entries name). The runner must store an attachment first, so neither has a file to move.
+The blocked half is the runner side: item 2 (the runner reads a device file before it accepts the command) and item 4 (the runner sends the files that its entries name). Until runner issue 09 lands, the runner stores no attachment, so neither has a file to move.
 
 The hub half is not blocked. Items 1, 3, 5 and 6 build and test with the fake runner of issue 03: the store, the two runner paths and the sweep.
 
@@ -57,4 +57,4 @@ New: `platform/http/routes/hub-files.ts`, `platform/hub/files.ts` (the store and
 
 ## Dependencies
 
-Issues 02, 03, 04 and 11 (the device upload that item 2 serves). Sign-in issue 04 (the mark of the runner paths). The runner half waits for a runner issue that builds `POST /v1/attachments` and `GET /v1/attachments/:id` (see Blocked).
+Issues 02, 03, 04 and 11 (the device upload that item 2 serves). Sign-in issue 04 (the mark of the runner paths). The runner half waits for [runner issue 09](../../runner/issues/09-attachment-store.md) (see Blocked).

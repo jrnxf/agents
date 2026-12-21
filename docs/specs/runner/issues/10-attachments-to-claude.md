@@ -7,7 +7,7 @@ Wave 7. Spec: [the runner](../spec.md), rule 8, section 5.9 ("What the driver ge
 ## What
 
 1. The copies. Before the thread host gives a draft to the driver, it makes a copy of each attachment in `threads/<thread>/files/<first 12 hex of the id>/<name>` of the data folder. It uses `clonefile` on APFS and a plain copy elsewhere. The same copy for the same id and name is made one time. The driver gets each reference with the path of its copy and its media type.
-2. The message builder. `platform/runtime/message.ts` is pure. Move `messageText` and `messageContent` to `chat/server/`, and let the host import them from there. The Claude driver builds each user message with them, the prompt and each steer:
+2. The message builder. `platform/runtime/message.ts` is pure. Move `messageText` and `messageContent` to `chat/server/`, with the types `ImageBlock` and `MessageAttachments` that they import from `platform/runtime/runner.ts`. The host imports all four from there. The Claude driver builds each user message with them, the prompt and each steer:
    - An image that fits the API (5 MiB and 8,000 px a side) goes as a base64 image block, before the text.
    - Each other file, and each larger image, goes as one line: `Attached: <name> (<size>) at "<path>"`.
    - The text block is last.
@@ -41,7 +41,7 @@ Spec section 1, success item 5: the owner attaches an image and a PDF on the Mac
 
 ## Files
 
-New: `runner/attachments/copies.ts`, `chat/server/message.ts` (moved from `platform/runtime/message.ts`), a recording in `tests/fixtures/sdk/`. Changed: `runner/drivers/claude/driver.ts`, `runner/drivers/claude/input.ts`, `runner/thread/host.ts`, `chat/protocol/session.ts`, `chat/protocol/schema.ts` (the session frame), and the imports of the message builder in `platform/runtime/`.
+New: `runner/attachments/copies.ts`, `chat/server/message.ts` (moved from `platform/runtime/message.ts`, with `ImageBlock` and `MessageAttachments` from `platform/runtime/runner.ts`), a recording in `tests/fixtures/sdk/`. Changed: `runner/drivers/claude/driver.ts`, `runner/drivers/claude/input.ts`, `runner/thread/host.ts`, `chat/protocol/session.ts`, `chat/protocol/schema.ts` (the session frame), `platform/runtime/runner.ts`, and the imports of the message builder and the two types in `platform/`.
 
 ## Dependencies
 

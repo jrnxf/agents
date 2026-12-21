@@ -14,11 +14,11 @@ Wave 7. Spec: [the runner](../spec.md), rule 11, sections 5.14 and 5.16, and the
    - `turn.retry`.
    - A message from another thread (`thread.send`).
    - A fix of auto-fix (tools issue 07).
-4. What goes on while paused (spec rule 11):
-   - A turn that runs goes on to its end.
+4. What runs while paused (spec rule 11):
+   - A turn that runs ends as usual.
    - A steer, an approval answer, a question answer and a cancel work as before. A cancel of a running turn does not start the next queued message.
    - A resume of the restart rule: it is the turn that ran before the stop.
-   - A task turn (issue 15): it belongs to a session that was already live.
+   - A task turn (issue 16): it belongs to a session that was already live.
    - An upload (issue 09).
 5. "Take new runs". When `paused` goes to false, each thread with a queue starts its first message, the oldest queued message first, across threads.
 6. The gate is one function of the runner core, read by each thread host before it starts a turn. The queue (`runner/queue/queue.ts`) gets a way to hold its next start, and to start it later.
@@ -48,7 +48,7 @@ Changed: `chat/protocol/settings.ts`, `runner/store/schema.ts`, `runner/store/mi
 
 ## Dependencies
 
-Inside this spec: none. Issue 09 and issue 15 each add something that goes on while paused. Whichever issue lands second keeps that rule.
+Inside this spec: none. Issue 09 and issue 16 each add something that runs while paused. Whichever issue lands second keeps that rule.
 
 Across specs: tools issue 07 (the settings path `GET` and `PATCH /v1/settings`, the `settings` table, and auto-fix). The toggle, its banner and the Machines card belong to the desktop shell spec (its section 5.13).
 
