@@ -11,8 +11,10 @@
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentsModule } from "./attachments"
+import { asleep } from "./fixtures/asleep"
 import { cards } from "./fixtures/cards"
 import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
+import { cutRetry, cutWaits } from "./fixtures/cut-turns"
 import { folderOnly } from "./fixtures/folder-only"
 import { plans } from "./fixtures/plan"
 import { panelChild, pullRequests } from "./fixtures/pull-requests"
@@ -22,6 +24,7 @@ import { untitled } from "./fixtures/untitled"
 import { problem, type FakeModule } from "./http"
 import { infoModule } from "./info"
 import { listModule } from "./list"
+import { mailboxModule } from "./mailbox"
 import { FAKE_SOURCE_MARK } from "./mark"
 import { makeFakeStore, runnerState, type FakeStore } from "./store"
 import { threadModule } from "./thread"
@@ -34,6 +37,8 @@ export { FAKE_SOURCE_MARK }
 const modules: FakeModule[] = [
   infoModule,
   listModule,
+  // Before the thread module: it takes the commands of a Mac that sleeps.
+  mailboxModule,
   threadModule,
   attachmentsModule,
 ]
@@ -51,6 +56,9 @@ export const fixtures: FakeFixture[] = [
   noCancel,
   takesFiles,
   ...plans,
+  cutWaits,
+  cutRetry,
+  asleep,
 ]
 
 /** The id of the fake runner. */

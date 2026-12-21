@@ -29,8 +29,18 @@ export type ProtocolClient = {
   info(): Promise<SourceInfo>
   /** The summaries of the threads of the source. */
   threads(): Promise<ThreadSummary[]>
-  /** Sends a command, and gives back its receipt. */
-  command(command: Command): Promise<Receipt>
+  /**
+   * Sends a command, and gives back its receipt. A hub answers a command
+   * for a runner whose line is closed with `waiting`: the command waits in
+   * its mailbox, and the receipt comes later (protocol 5.5 and 5.6).
+   */
+  command(command: Command): Promise<CommandAnswer>
+  /**
+   * Takes back a command that waits in the mailbox of the hub, or removes
+   * one that the runner refused (`DELETE /v1/threads/:thread/mailbox/:command`).
+   * A command that the hub sent throws `mailbox_sent`.
+   */
+  takeBack(thread: string, command: string): Promise<void>
   /** The source of one thread for the chat stream. */
   thread(id: string): SessionSource
   /**
@@ -39,6 +49,17 @@ export type ProtocolClient = {
    */
   upload(file: Blob, name: string, signal?: AbortSignal): Promise<AttachmentRef>
 }
+
+/** The answer of the hub to a command that it keeps in its mailbox. */
+export type HeldAnswer = { command: string; state: "waiting" }
+
+/** The answer to a command: a receipt, or the `waiting` of the hub. */
+export type CommandAnswer = Receipt | HeldAnswer
+
+const heldAnswerSchema = z.looseObject({
+  command: z.uuid(),
+  state: z.literal("waiting"),
+})
 
 /** An error answer of the source: `{code, message}`. */
 export class ProtocolError extends Error {
@@ -134,16 +155,23 @@ export function makeProtocolClient(
       return listSchema.parse(await json("/v1/threads")).threads
     },
     async command(command) {
-      return receiptSchema.parse(
-        await json(
-          `/v1/threads/${encodeURIComponent(command.thread)}/commands`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(command),
-          },
-        ),
+      const answer = await json(
+        `/v1/threads/${encodeURIComponent(command.thread)}/commands`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(command),
+        },
       )
+      const held = heldAnswerSchema.safeParse(answer)
+      return held.success ? held.data : receiptSchema.parse(answer)
+    },
+    async takeBack(thread, command) {
+      const response = await request(
+        `/v1/threads/${encodeURIComponent(thread)}/mailbox/${encodeURIComponent(command)}`,
+        { method: "DELETE" },
+      )
+      if (!response.ok) throw await failure(response)
     },
     async upload(file, name, signal) {
       const body = await json(

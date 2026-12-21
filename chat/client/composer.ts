@@ -214,8 +214,12 @@ export function removeCommand(
 export type Outgoing = {
   /** The last command that carried it. */
   command: Command & { type: "message.send" }
-  /** `sending`: no receipt yet. `accepted`: the stream did not return it yet. */
-  state: "sending" | "accepted" | "refused"
+  /**
+   * `sending`: no receipt yet. `accepted`: the stream did not return it yet.
+   * `held`: the hub keeps it in its mailbox, and the delivery line follows
+   * it there (spec 5.10). `refused`: the source refused it.
+   */
+  state: "sending" | "accepted" | "held" | "refused"
   /** The reason of a refusal, for the line under the message. */
   reason: string | null
 }

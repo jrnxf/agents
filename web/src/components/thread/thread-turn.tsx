@@ -3,6 +3,7 @@
 // the answer, and the system lines. The view model (`threadTurns` of
 // `chat/client`) gives the data. This file only draws it.
 import {
+  deliveryOf,
   formatLiveDuration,
   formatStepDuration,
   type ThreadLine,
@@ -31,7 +32,12 @@ import {
   XCircleIcon,
   type LucideIcon,
 } from "lucide-react"
+import * as React from "react"
 
+import { useSentCommands } from "./sent-commands"
+import { useThreadActions } from "./thread-actions"
+import { CutTurnLine, DeliveryLine } from "./thread-lines"
+import { useThreadViewLog } from "./thread-log-context"
 import { MarkdownText } from "@/components/ai/markdown"
 import { CodeSpans } from "@/components/chat/code-spans"
 import {
@@ -205,19 +211,48 @@ function LiveStep({ turn }: { turn: ThreadTurn }) {
   )
 }
 
+/**
+ * The delivery line of a message that this device sent through the hub:
+ * "Taken by the Mac 14:21" (spec 5.10). Another device sent the rest, or
+ * no hub held them, so they show none.
+ */
+function TakenLine({ draft }: { draft: string | undefined }) {
+  const actions = useThreadActions()
+  const sent = useSentCommands(actions?.threadId ?? null)
+  const log = useThreadViewLog()
+  const own =
+    draft === undefined ? undefined : sent.find((s) => s.draft === draft)
+  if (own === undefined || log === null) return null
+  return (
+    <DeliveryLine
+      // Close under the message, as round 12 draws it.
+      className="-mt-2"
+      delivery={deliveryOf(own, {
+        mailbox: [],
+        queued: [],
+        entries: log.entries,
+      })}
+    />
+  )
+}
+
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   return (
     <div data-slot="thread-turn" className="flex flex-col gap-3">
       {turn.messages.map((message, index) => (
-        <div
+        <React.Fragment
           // A message has no id of its own, and the messages never reorder.
           key={index}
-          data-slot="thread-message"
-          // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
-          className="max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
         >
-          {message.text}
-        </div>
+          <div
+            data-slot="thread-message"
+            // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+            className="max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
+          >
+            {message.text}
+          </div>
+          <TakenLine draft={message.draftId} />
+        </React.Fragment>
       ))}
       {!turn.running && turn.fold !== null && (
         <Fold fold={turn.fold} steps={turn.steps} />
@@ -237,6 +272,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           {turn.answer.body !== "" && <MarkdownText text={turn.answer.body} />}
         </div>
       )}
+      {turn.cut !== null && <CutTurnLine turn={turn.id} line={turn.cut} />}
       {turn.lines.map((line, index) => (
         <SystemLine key={index} line={line} />
       ))}
