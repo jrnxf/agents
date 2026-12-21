@@ -205,7 +205,7 @@ Section 6.1.2 holds the costly choice. The pick: one row for each entry, as `run
 The hub runs `followIndex`, `followEntries` and `nextBatch` of `chat/protocol/copy.ts`, as the contract test does. This spec adds what the pure rules leave open:
 
 - **The write.** An `entries` frame is one transaction: insert the entries, set `seq`, set the gap fields, bump `change`. Then the hub sends `ack`.
-- **The gap fields.** At each write, the hub works out from the new entries the fields of `chat/client/threads/gaps.ts` that a log gives: `latestEvent`, `stateSince`, `lastResult`, `lastCardAnswer`, `limit`. It uses the pure functions of `chat/client` that the screens use now. `seenSeq` comes from `thread_seen`. So the phone list shows the same parts as the Mac list.
+- **The gap fields.** At each write, the hub works out from the new entries the fields of `chat/client/threads/gaps.ts` that a log gives: `latestEvent`, `stateSince`, `lastResult`, `lastCardAnswer`, `limit`. It runs `summaryFacts` of `chat/protocol` (protocol section 5.17, issue 10). `seenSeq` comes from `thread_seen`. So the phone list shows the same parts as the Mac list.
 - **The state.** A `state` frame replaces `state` and `state_seq`. A `state` with a `seq` that is lower than the one held is old, and the hub drops it.
 - **The live frames.** The hub sends `watch` with `watched: true` when the first app stream of the thread opens on the hub, and `false` when the last one closes. Deltas and snapshots then pass from the line to the open streams. The hub stores none.
 - **A thread that a runner does not own.** The hub refuses its entries (protocol section 5.7) and logs it once.

@@ -541,12 +541,12 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | Context used | The last `step.usage` with input or cache tokens above 0 and whose `step.start` has no `parentToolUseId` | On the wire |
 | Context window | — | Gap: the drivers spec owns the list of models and their limits. Until it closes: one constant for each model in `chat/client` |
 | The owner label | The open card, the `session` state, the seen mark, the last `seq`, the last `result` and the `run.cancel` of its turn, the last `rate_limit.sample` with the status `rejected` in that turn, the last card answer, and the pull requests | On the wire, except the pull request cases. For a source that sets no `failed`, `ownerOf` derives it from the last `result` (section 5.8). A row with only a summary uses the fallback of section 5.8 |
-| The last `result` of a thread, with the `run.cancel` of its turn, in the summary | — | Gap: a summary holds no last `result`. A row with no stream needs it to show a cut turn that waits (section 5.8). Until it closes, the row shows it as "Done". The desktop shell spec lists the same gap (its section 5.24) |
-| The last answer of the owner to a card, in the summary | — | Gap: a row with no stream needs it, with the last `result`, to show "Stopped". Until it closes, the row gives the next case that holds. The desktop shell spec carries it in its gap row of the last `result` (its section 5.24), so one summary gap gives both |
+| The last `result` of a thread, with the `run.cancel` of its turn, in the summary | — | Gap: a summary holds no last `result`. A row with no stream needs it to show a cut turn that waits (section 5.8). Until it closes, the row shows it as "Done". The desktop shell spec lists the same gap (its section 5.24). Protocol section 5.17 and its issue 10 close it |
+| The last answer of the owner to a card, in the summary | — | Gap: a row with no stream needs it, with the last `result`, to show "Stopped". Until it closes, the row gives the next case that holds. The desktop shell spec carries it in its gap row of the last `result` (its section 5.24), so one summary gap gives both. Protocol section 5.17 and its issue 10 close it |
 | The "needs you" count | `ownerOf` gives `you`: the state `waiting`, or the state `failed` with entries past the seen mark. A snoozed thread does not count (section 5.8) | Gap: the runner does not set the "needs you" mark of a summary by this rule yet. Protocol section 5.18 gives the rule, and protocol issue 11 builds it. Until it lands, `ownerOf` derives it |
 | Seen and unseen | `PUT /v1/threads/:thread/seen` | The desktop shell spec owns the write (its issue 04). Protocol section 5.16, issue 09 |
 | The home list groups | `GET /v1/threads`, `GET /v1/threads/events` (state, last `seq`, last entry time), the seen mark | On the wire. No schema of a summary exists yet |
-| An answer in place on the home list | The open card of the thread, from the tail streams of the shared core of the desktop shell (`tail=0`, at most 5 thread streams for each source with the stream of the open thread counted, for the threads in the state `waiting`, its section 5.10) | On the wire with the whole log. The tail read is protocol question 7.3. A summary holds no card |
+| An answer in place on the home list | The open card of the thread, from the tail streams of the shared core of the desktop shell (`tail=0`, at most 5 thread streams for each source with the stream of the open thread counted, for the threads in the state `waiting`, its section 5.10) | On the wire with the whole log. The tail read is protocol issue 07 (section 5.13). A summary holds no card |
 | The usage limit in Usage and on the home list | `GET /api/usage` of the host, as the desktop shell reads it | Host API, not the protocol |
 | The quota of the Mac account in Usage and on the home list | — | Gap: the runner emits `rate_limit.sample` for each Mac thread, so the samples are on the wire, per thread. No summary carries them, and the host week is not the Mac week. Until it closes: the host week only |
 | The repository list of a new thread | The place of each summary of `GET /v1/threads` (the repository and the folder) | Gap: a runner lists no repository and no folder. Until it closes: each folder of the threads that the runner already lists, labeled by its repository or else by the last part of its path, and "Choose a folder" on the Mac (section 5.13) |
@@ -568,7 +568,7 @@ The gaps, by the spec that can close them:
 | The context window, the cost of a subscription turn | The drivers spec |
 | The quota of the Mac account | The drivers spec, as the desktop shell spec says (its section 5.24) |
 | The effort option of a thread | The drivers spec, or the runner spec |
-| The last `result` of a thread, with the `run.cancel` of its turn, in the summary, and the last answer of the owner to a card | The protocol spec, as optional fields of the summary (rule 7), as the desktop shell spec says (its section 5.24) |
+| The last `result` of a thread, with the `run.cancel` of its turn, in the summary, and the last answer of the owner to a card | The protocol spec: section 5.17 and its issue 10, optional fields of the summary (rule 7) |
 | The agent that started a thread, and the count of agents that run | The tools for threads spec, or the protocol spec as an optional field (rule 7) |
 | The providers, models, efforts and modes of a runner before a thread exists, and an effort in `thread.create` | The drivers spec, or the runner spec |
 | A `thread.create` with no mode | The protocol spec, as an optional field (rule 7) |
@@ -579,7 +579,7 @@ The gaps, by the spec that can close them:
 | The repository list, the trust mark | The runner spec |
 | The note of an approve, given to the agent | The drivers spec (the options work, as the comment over `permission()` in `runner/drivers/claude/driver.ts` says) |
 | The notes of a message | The notes spec |
-| The tail read, the seen mark | The protocol spec: question 7.3 for the tail read, and issue 09 (section 5.16) for the seen mark |
+| The tail read, the seen mark | The protocol spec: issue 07 (sections 5.13 and 5.14) for the tail read, and issue 09 (section 5.16) for the seen mark |
 | When the "needs you" mark of a summary is set | Protocol section 5.18 and its issue 11. Until it lands, the rule of section 5.8 here |
 
 Each gap is additive under protocol rule 7. Each issue file builds its part on a view model in `chat/client`, so a gap that closes later fills the part with no change to the screen.
