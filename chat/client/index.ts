@@ -34,6 +34,9 @@ export * from "./thread-panel"
 export * from "./composer"
 export * from "./providers"
 
+// The question card (thread screens issue 11): the answer of the owner on
+// the open card, and the line that a closed question leaves.
+export * from "./question-card"
 // The new thread (thread screens issue 06): the repository chip, the picks
 // before a thread exists, `thread.create`, the trust marks and the settings
 // port of the app.

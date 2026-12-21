@@ -13,6 +13,7 @@ import {
   mailboxOf,
   modelPick,
   modePick,
+  openCardOf,
   optionCommand,
   outgoingLanded,
   removeCommand,
@@ -135,6 +136,18 @@ export function ThreadComposer({
   // The field of the thread page, so a cut turn that waits can focus it.
   const ownField = React.useRef<HTMLTextAreaElement>(null)
   const field = useThreadActions()?.field ?? ownField
+
+  // A question of the agent takes the place of the composer while it waits
+  // (spec 5.4). When it closes, the field comes back with the focus.
+  const question = React.useMemo(
+    () => openCardOf(log.entries)?.kind === "question",
+    [log.entries],
+  )
+  const hadQuestion = React.useRef(question)
+  React.useEffect(() => {
+    if (hadQuestion.current && !question) field.current?.focus()
+    hadQuestion.current = question
+  }, [question, field])
 
   // The messages on their way, until the stream returns them.
   const [outgoing, setOutgoing] = React.useState<readonly Outgoing[]>(() => {
@@ -449,6 +462,7 @@ export function ThreadComposer({
   return (
     <div
       data-slot="thread-composer"
+      hidden={question}
       className={cn(
         "mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5",
         phone && PHONE_COMPOSER,

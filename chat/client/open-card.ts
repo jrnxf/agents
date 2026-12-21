@@ -2,6 +2,8 @@
 // an approval with no answer yet, or a question. The owner label, the cards
 // in the thread and the rows that answer a card in place all read this one
 // view model. Pure: no React, no DOM, no clock.
+import { replayQuestions } from "../protocol"
+
 import type {
   ApprovalEvent,
   ApprovalField,
@@ -10,6 +12,7 @@ import type {
   ApprovalUpdateEvent,
   ChangeSummary,
   Entry,
+  QuestionItem,
 } from "../protocol"
 
 /** An approval that has no `approval.update` yet. */
@@ -39,17 +42,23 @@ export type OpenApprovalCard = {
 }
 
 /**
- * A question of the agent. The wire has the `question` event (protocol
- * question 7.6), but `ownerOf` does not read it yet: a source that has an
- * open question passes it to `ownerOf` as the open card.
+ * A question of the agent: a `question` event with no `question.update`
+ * yet (protocol question 7.6). It holds one to four questions.
  */
 export type OpenQuestionCard = {
   kind: "question"
+  /** The id of the question event, for `question.answer`. */
   id: string
-  /** The question, in its short form ("Answer: now, or tonight?"). */
+  /** The first question, in its short form ("Answer: now, or tonight?"). */
   question: string
-  /** The choices that the agent gave, in their order. */
+  /** The labels of the options of the first question, in their order. */
   choices: string[]
+  /** Each question of the event, in order. */
+  questions: QuestionItem[]
+  /** The `seq` of the `question` entry. */
+  seq?: number
+  /** The turn of the question, when its entry names one. */
+  turn?: string | null
 }
 
 export type OpenCard = OpenApprovalCard | OpenQuestionCard
@@ -78,13 +87,19 @@ export type OpenCardEntry = Pick<Entry, "seq" | "event"> & {
 /**
  * The card that waits for the owner now, from the entries of a thread in
  * their order, or null. An `approval` with no `approval.update` of its id is
- * open, and the last such one wins. An update in any state closes the card,
- * `cancelled` too: the turn ended before the owner answered.
+ * open, and so is a `question` with no `question.update` of its id. The last
+ * open one wins. An update in any state closes the card, `cancelled` too:
+ * the turn ended before the owner answered.
  */
-export function openCardOf(
-  entries: readonly OpenCardEntry[],
-): OpenApprovalCard | null {
-  const open = new Map<string, OpenApprovalCard>()
+export function openCardOf(entries: readonly OpenCardEntry[]): OpenCard | null {
+  // A question waits by the one rule of the log (`replayQuestions`): no
+  // update of its id yet. Its place in the order is its first entry.
+  const waiting = new Map(
+    replayQuestions(entries.map((entry) => entry.event))
+      .filter((card) => card.state === "pending")
+      .map((card) => [card.event.id, card.event]),
+  )
+  const open = new Map<string, OpenCard>()
   for (const entry of entries) {
     const { event } = entry
     if (isApprovalEvent(event)) {
@@ -105,9 +120,24 @@ export function openCardOf(
       })
     } else if (isApprovalUpdateEvent(event)) {
       open.delete(event.id)
+    } else if (event.type === "question") {
+      const id = (event as { id?: unknown }).id
+      const question = typeof id === "string" ? waiting.get(id) : undefined
+      if (question === undefined || open.has(question.id)) continue
+      const { questions } = question
+      const first = questions[0]
+      open.set(question.id, {
+        kind: "question",
+        id: question.id,
+        question: first?.question ?? "",
+        choices: first?.options.map((option) => option.label) ?? [],
+        questions,
+        seq: entry.seq,
+        turn: entry.turn ?? null,
+      })
     }
   }
-  let last: OpenApprovalCard | null = null
+  let last: OpenCard | null = null
   for (const card of open.values()) last = card
   return last
 }
