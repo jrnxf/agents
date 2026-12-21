@@ -23,8 +23,6 @@ let runner: FakeRunner
 let hidden: HiddenApp
 let page: Page
 
-test.describe.configure({ mode: "serial" })
-
 const NOW = Date.now()
 const MINUTE = 60_000
 
@@ -91,7 +89,14 @@ function row(id: string) {
 
 const needsYou = () => page.locator('[data-slot="needs-you-row"]')
 
-test.beforeAll(async () => {
+/** The ⌘⌥A of the filter: Ctrl+Alt+A off the Mac. */
+const FILTER_KEY = "ControlOrMeta+Alt+KeyA"
+
+/**
+ * Each test has its own runner and app, so it passes alone (`-g`) and in
+ * any order. `tailRead: false` is a runner with no tail read.
+ */
+async function start(options: { tailRead?: boolean } = {}) {
   const logs: Record<string, FakeEntry[]> = {}
   for (const summary of waiting) {
     logs[summary.id] = approvalLog(summary, `approval-${summary.title}`)
@@ -100,20 +105,22 @@ test.beforeAll(async () => {
     script: true,
     threads: [failed, ...waiting, ...idle],
     logs,
+    ...options,
   })
   hidden = await startHiddenApp({
     env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
   })
   ;({ page } = hidden)
-})
+  await expect(row(w0)).toHaveCount(1, { timeout: 10_000 })
+}
 
-test.afterAll(async () => {
+test.afterEach(async () => {
   await hidden?.close()
   await runner?.stop()
 })
 
 test("5 tail streams follow the rows in view, and a failed thread gets none", async () => {
-  await expect(row(w7)).toHaveCount(1, { timeout: 10_000 })
+  await start()
   await expect.poll(tails).toEqual(sorted(waiting.slice(0, 5).map((t) => t.id)))
 
   // A scroll to the oldest row opens its stream and closes one out of view.
@@ -132,6 +139,7 @@ test("5 tail streams follow the rows in view, and a failed thread gets none", as
 })
 
 test("an open thread takes one place: 4 tail streams and its own", async () => {
+  await start()
   await page.goto(`app://app/threads/${w1}`)
   await expect.poll(() => runner.openStreams("page")).toEqual([w1])
   await expect
@@ -139,18 +147,56 @@ test("an open thread takes one place: 4 tail streams and its own", async () => {
     .toEqual(sorted([w0, ...waiting.slice(2, 5).map((t) => t.id)]))
 })
 
-test("with the filter off, the band of the full list answers the approval", async () => {
-  await page.goto("app://app/")
+test("a row answers a second approval and a second failure of its thread", async () => {
+  await start()
   await page.locator('[data-slot="full-list-toggle"]').click()
   const band = row(w0).locator('[data-slot="band-side"]')
-  await expect(band.getByRole("button", { name: "Approve" })).toBeVisible()
-  await expect(band.getByRole("button", { name: "Deny" })).toBeVisible()
-  await page.keyboard.press("Escape")
-  await expect(page.locator('[data-slot="sidebar"][data-full]')).toHaveCount(0)
+  const approve = band.getByRole("button", { name: "Approve" })
+  await expect(approve).toBeEnabled()
+  await expect(band.getByRole("button", { name: "Deny" })).toBeEnabled()
+  await approve.click()
+  await expect.poll(() => commands().length).toBe(1)
+  await expect(approve).toHaveCount(0)
+
+  // The thread asks again, in a new turn, with the same buttons.
+  const summary = runner.threads.find(({ id }) => id === w0)
+  if (summary === undefined) throw new Error("No thread w0.")
+  runner.append(w0, {
+    ...approvalLog(summary, "approval-again").at(-1),
+    type: "approval",
+    turnId: "t3",
+  })
+  runner.write({
+    ...summary,
+    state: "waiting",
+    needsYou: true,
+    seq: summary.seq + 1,
+    lastAt: Date.now(),
+  })
+  await expect(approve).toBeEnabled()
+  await expect(band.getByRole("button", { name: "Deny" })).toBeEnabled()
+  await expect(band.locator('[data-slot="owner-receipt"]')).toHaveCount(0)
+  await approve.click()
+  await expect
+    .poll(() => commands().map((c) => c.body.approval))
+    .toEqual(["approval-Waits 0", "approval-again"])
+
+  // A retry that fails again: Retry is on for the new failure.
+  const failedBand = row(failed.id).locator('[data-slot="band-side"]')
+  const retry = failedBand.getByRole("button", { name: "Retry" })
+  await retry.click()
+  await expect(
+    failedBand.locator('[data-slot="owner-receipt"][data-state="accepted"]'),
+  ).toBeVisible()
+  await expect(retry).toBeDisabled()
+  runner.write({ ...failed, seq: failed.seq + 1, lastAt: Date.now() })
+  await expect(retry).toBeEnabled()
+  await expect(failedBand.locator('[data-slot="owner-receipt"]')).toHaveCount(0)
 })
 
 test("an approval answers once from the filter, and its row leaves it", async () => {
-  await page.keyboard.press("Meta+Alt+KeyA")
+  await start()
+  await page.keyboard.press(FILTER_KEY)
   await expect(needsYou()).toHaveAttribute("aria-pressed", "true")
   const approve = row(w0).getByRole("button", { name: "Approve" })
   await expect(approve).toBeVisible()
@@ -175,6 +221,8 @@ test("an approval answers once from the filter, and its row leaves it", async ()
 })
 
 test("a failed thread shows Retry in the filter, and a click retries once", async () => {
+  await start()
+  await page.keyboard.press(FILTER_KEY)
   const retry = row(failed.id).getByRole("button", { name: "Retry" })
   await expect(retry).toBeVisible()
   await expect(row(failed.id)).toContainText("The run failed")
@@ -197,12 +245,9 @@ test("a failed thread shows Retry in the filter, and a click retries once", asyn
 })
 
 test("a runner with no tail read gets one read with no cursor for each tail", async () => {
-  runner.tailRead = false
-  const before = runner.requests.length
-  await runner.restart()
+  await start({ tailRead: false })
   await expect.poll(tails, { timeout: 15_000 }).toHaveLength(5)
   const reads = runner.requests
-    .slice(before)
     .filter((request) => /^\/v1\/threads\/[^/]+\/events/.test(request.path))
     .filter((request) => request.path.includes("tail=0"))
   for (const read of reads) {
@@ -212,7 +257,7 @@ test("a runner with no tail read gets one read with no cursor for each tail", as
   // Each thread that waits reads once: the whole log gives its card.
   const threads = reads.map((read) => read.path.split("/")[3])
   expect(new Set(threads).size).toBe(threads.length)
-  await page.keyboard.press("Meta+Alt+KeyA")
+  await page.keyboard.press(FILTER_KEY)
   await expect(
     row(waits(2)).getByRole("button", { name: "Approve" }),
   ).toBeVisible()

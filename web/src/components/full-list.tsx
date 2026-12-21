@@ -615,8 +615,21 @@ export function useRowCommands(
 ): RowCommands {
   const actions = owner.actions.slice(0, 2)
   const keys = actions.map((action) => `${action.kind}:${action.label}`)
-  const shownKey = keys.join("|")
+  // The card that the buttons answer, with the buttons: a second approval
+  // of the thread has the same buttons, and a second failure the same
+  // Retry, but not the same card. The approval has its id, and each other
+  // card the `seq` of the summary that shows it.
+  const approval = actions.find(
+    (action) => action.command?.type === "approval.answer",
+  )?.command
+  const card =
+    approval?.type === "approval.answer"
+      ? `approval:${approval.approval}`
+      : `seq:${thread.summary.seq}`
+  const shownKey = `${card}|${keys.join("|")}`
   const [sent, setSent] = React.useState<Sent | null>(null)
+  // A new card starts with no receipt (React: state from a change of props).
+  if (sent !== null && sent.key !== shownKey) setSent(null)
   const current = sent !== null && sent.key === shownKey ? sent : null
 
   const run = (action: OwnerAction) => {
