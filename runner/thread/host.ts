@@ -20,6 +20,7 @@ import {
   type Draft,
   type Entry,
   type KeptCommand,
+  type MessageFrom,
   type QuestionEvent,
   type QuestionUpdateEvent,
   type QuestionView,
@@ -128,6 +129,13 @@ export type ThreadHost = {
   state(): ThreadState
   /** The turn that runs, or null. */
   turn(): string | null
+  /**
+   * Asks the owner about an act of a tool handler of the runner, in this
+   * thread, as the driver asks about a tool call (tools for threads spec,
+   * rule 5). It rejects when the turn ended, and when the card closed with
+   * no answer.
+   */
+  ask(turn: string, request: ApprovalAsk): Promise<ApprovalReply>
   /** Adds a reader. It gives back the call that removes it. */
   subscribe(reader: HostReader): () => void
   /** What the list of threads shows of this thread (protocol 5.8). */
@@ -166,6 +174,15 @@ export type HostOptions = {
   }) => void
   /** The state or the log changed. */
   onChange?: () => void
+  /**
+   * A turn ended with its result, after the commit of that result. It runs
+   * before the readers that `onChange` woke get to run, so a wait of a parent
+   * that reads the end still covers the child here (tools for threads spec
+   * 5.6). A cut turn that the restart rule ends does not call it.
+   */
+  onTurnEnded?: (turn: string, result: ResultEvent) => void
+  /** The title of a thread, for the heading of a message that it sent. */
+  titleOf?: (thread: string) => string | undefined
   /** The times of the reads of the changes of the place. A test makes them short. */
   changesTiming?: Partial<ChangesTiming>
 }
@@ -251,6 +268,11 @@ type Facts = {
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
   lastMessage?: Draft
+  /**
+   * Who sent the last message, when it was not the owner. A retry sends it
+   * again with the same mark, so a notice never reads as the owner's words.
+   */
+  lastFrom?: MessageFrom
 }
 
 function emptyFacts(): Facts {
@@ -308,6 +330,7 @@ function observe(facts: Facts, entry: Entry) {
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
       }
+      facts.lastFrom = event.from
       return
     case "approval":
       if (turn !== undefined) {
@@ -524,6 +547,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       queued: store.queue(thread)?.queued ?? [],
       kept: [...kept.values()],
     },
+    ...(options.titleOf === undefined ? {} : { titleOf: options.titleOf }),
   })
   let queueState: QueueState = {
     turn: null,
@@ -801,6 +825,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     staged.push(...step.entries)
     commit({ queue: step.state, recoveries: 0 }, staged)
     changes.turnEnded()
+    options.onTurnEnded?.(turn, result)
   }
 
   async function ask(
@@ -997,6 +1022,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           type: "message.send",
           draft: { ...message, id: crypto.randomUUID() },
           how: "auto",
+          ...(facts.lastFrom === undefined ? {} : { from: facts.lastFrom }),
         })
       }
       case "approval.answer": {
@@ -1150,11 +1176,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
     const start: ThreadStartEvent = {
       type: "thread.start",
+      ...(command.title === undefined ? {} : { title: command.title }),
       runner: command.runner,
       place: command.place,
       provider: command.provider,
       model: command.model,
       permissionMode: command.permissionMode,
+      ...(command.parent === undefined ? {} : { parent: command.parent }),
     }
     facts.provider = command.provider
     facts.place = command.place
@@ -1179,6 +1207,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       type: "message.send",
       draft: command.message,
       how: "auto",
+      ...(command.from === undefined ? {} : { from: command.from }),
     })
     const first = prelude.entries?.[0]
     prelude = null
@@ -1321,6 +1350,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     create: (command) => serial(() => create(command)),
     state,
     turn: () => queueState.turn,
+    ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({
       ...titleOf(facts),
       archived: facts.archived,

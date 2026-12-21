@@ -48,6 +48,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { resetDb } from "@/platform/testing/reset-db"
 import askAgent from "@/tests/fixtures/agents/ask-agent/agent"
 import writeAgent, {
   hooks,
@@ -77,13 +78,14 @@ import type {
 } from "../runtime/runner"
 
 let postgres: TestPostgres
-// Each test of the executor gets its own database, so recover() finds only
+// Each test of the executor starts with empty tables, so recover() finds only
 // the runs of that test.
 let db: Db
 const opened: Db[] = []
 
 beforeAll(async () => {
   postgres = await startPostgres()
+  await migrate(postgres.url)
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -96,10 +98,9 @@ afterEach(() => {
 })
 
 async function freshDb(): Promise<Db> {
-  const url = await postgres.createDatabase()
-  await migrate(url)
-  db = createDb(url)
+  db = createDb(postgres.url)
   opened.push(db)
+  await resetDb(db)
   return db
 }
 

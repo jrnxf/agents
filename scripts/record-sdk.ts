@@ -39,8 +39,11 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { makeChildren } from "../runner/core/children"
+import { startRunner } from "../runner/core/core"
 import { claudeModes } from "../runner/drivers/claude/choices"
 import { isReadBack } from "../runner/drivers/claude/input"
+import { makeFakeDriver, stoppedResult } from "../runner/drivers/fake"
 import { makeTokenRegistry } from "../runner/mcp/registry"
 import { startToolServer } from "../runner/mcp/server"
 import { threadTools, toolInstructions } from "../runner/tools"
@@ -580,6 +583,11 @@ function threadSummary(
 // bearer token of one thread, in the MCP config that the Claude driver gives
 // (tools for threads spec, section 5.4). The runner is a stand-in with two
 // invented threads.
+/** A part of the stand-in runner that this recording never calls. */
+function refused(): Promise<never> {
+  return Promise.reject(new Error("Not in this recording."))
+}
+
 async function recordThreadList(): Promise<void> {
   const caller = inventedUuid(101)
   const threads = [
@@ -595,9 +603,21 @@ async function recordThreadList(): Promise<void> {
   })
   const turn = new AbortController()
   server.bind({
+    id: "runner-1",
     threads: () => threads,
     state: () => null,
     log: () => null,
+    command: refused,
+    driver: () => null,
+    modeOf: () => null,
+    ask: refused,
+    watch: () => () => {},
+    children: makeChildren({
+      threads: () => threads,
+      log: () => null,
+      command: refused,
+      hasReceipt: () => false,
+    }),
     caller: (thread) =>
       !turn.signal.aborted
         ? {
@@ -606,6 +626,7 @@ async function recordThreadList(): Promise<void> {
             turn: "turn-1",
             mode: "default",
             modes: claudeModes,
+            parent: null,
           }
         : null,
   })
@@ -628,6 +649,136 @@ async function recordThreadList(): Promise<void> {
   } finally {
     turn.abort()
     await server.stop()
+  }
+}
+
+/**
+ * Joins the input deltas of each tool call block into its first delta, and
+ * leaves the others empty. The scrubber maps each whole UUID, and a thread
+ * id that the stream splits across deltas would keep its real parts.
+ */
+function joinInputDeltas(messages: SDKMessage[]): SDKMessage[] {
+  type Delta = { delta: { type: string; partial_json: string } }
+  let first = new Map<number, Delta>()
+  return messages.map((message) => {
+    if (message.type !== "stream_event") return message
+    const event = structuredClone(message.event) as {
+      type: string
+      index?: number
+    } & Partial<Delta>
+    if (event.type === "message_start") first = new Map()
+    if (
+      event.type !== "content_block_delta" ||
+      event.delta?.type !== "input_json_delta" ||
+      event.index === undefined
+    ) {
+      return message
+    }
+    const head = first.get(event.index)
+    if (head === undefined) {
+      first.set(event.index, event as Delta)
+    } else {
+      head.delta.partial_json += event.delta.partial_json
+      event.delta.partial_json = ""
+    }
+    return { ...message, event } as SDKMessage
+  })
+}
+
+// 8. The child thread tools on a real runner core (tools for threads spec,
+// section 5.6). The parent is this query, with the token of a thread of the
+// core whose own fake turn stands still. Each child runs on the fake driver,
+// and ends with a short answer once the wait of the parent watches it.
+async function recordChildThreads(): Promise<void> {
+  const folder = mkdtempSync(join(tmpdir(), "record-runner-"))
+  const registry = makeTokenRegistry()
+  const server = startToolServer({
+    registry,
+    tools: threadTools,
+    instructions: toolInstructions,
+    log: () => {},
+  })
+  const answers = [
+    "The login bug is in the session check.",
+    "All 12 tests pass.",
+  ]
+  const releases: (() => void)[] = []
+  const core = startRunner({
+    folder,
+    keepAwake: { setTurns() {}, stop() {} },
+    processes: {
+      startedAt: async () => null,
+      bootedAt: async () => 0,
+      end: async () => {},
+    },
+    makeDriver({ sink }) {
+      const index = releases.length
+      const fake = makeFakeDriver({
+        sink,
+        script: () => ({
+          steps: [{ kind: "hold" }],
+          result: {
+            ...stoppedResult,
+            status: "success",
+            subtype: "success",
+            text: answers[index - 1] ?? null,
+          },
+        }),
+      })
+      releases.push(() => fake.release())
+      return fake
+    },
+  })
+  // The children end only once the wait watches them, so the wait waits.
+  server.bind({
+    ...core,
+    watch(listener) {
+      const stop = core.watch(listener)
+      setTimeout(() => {
+        for (const release of releases.slice(1)) release()
+      }, 500)
+      return stop
+    },
+  })
+  const parent = randomUUID()
+  await core.ready
+  const created = await core.command({
+    id: randomUUID(),
+    thread: parent,
+    type: "thread.create",
+    runner: core.id,
+    place: { folder: cwd },
+    provider: "claude",
+    model,
+    permissionMode: "default",
+    message: { id: randomUUID(), text: "The query stands in for this turn." },
+  })
+  if (created.state !== "accepted") throw new Error("no parent thread")
+  const access = server.access(parent)
+  const headers = { Authorization: `Bearer ${access.token}` }
+  try {
+    const messages = await run(
+      'Call mcp__thread__start two times: the title "Find the bug" with the prompt "Find the login bug.", and the title "Run the tests" with the prompt "Run the tests.". Then call mcp__thread__wait once with both thread ids. Then reply with the answer of each child, one per line.',
+      options({
+        mcpServers: {
+          thread: { type: "http", url: access.urls.thread, headers },
+          pr: { type: "http", url: access.urls.pr, headers },
+        },
+        mcpServersDelivery: "initialize",
+        allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+      }),
+      [access.token],
+    )
+    write(
+      [{ name: "child-threads", messages: joinInputDeltas(messages) }],
+      cwd,
+      [access.token],
+    )
+  } finally {
+    releases[0]?.()
+    await server.stop()
+    await core.stop()
+    rmSync(folder, { recursive: true, force: true })
   }
 }
 
@@ -663,6 +814,7 @@ const all: Record<string, () => Promise<void>> = {
   "steer-tool": recordSteerTool,
   "notice-prompt": recordNoticePrompt,
   "thread-list": recordThreadList,
+  "child-threads": recordChildThreads,
 }
 
 // The streams of one recording share the part of the name before the dot.

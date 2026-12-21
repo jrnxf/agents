@@ -36,14 +36,19 @@ import {
   useSentCommands,
 } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
+import { ThreadEditor } from "./thread-editor"
 import { DeliveryLine, type DeliveryAction } from "./thread-lines"
 import { PlusSheet, plusSheetHasRows } from "./thread-phone"
+import { ThreadMessage } from "./thread-reference"
 import { useThreadView } from "./thread-view"
 import { attachmentKind, sizeLabel } from "@/api/attachments"
 import { ProtocolError, type ProtocolClient } from "@/api/protocol-client"
 import { appDrafts } from "@/api/thread-drafts"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
-import { ComposerShell } from "@/components/chat/composer"
+import {
+  ComposerShell,
+  type ComposerShellProps,
+} from "@/components/chat/composer"
 import {
   ComposerQueue,
   type QueueEntry,
@@ -135,7 +140,7 @@ export function ThreadComposer({
     [threadId],
   )
   // The field of the thread page, so a cut turn that waits can focus it.
-  const ownField = React.useRef<HTMLTextAreaElement>(null)
+  const ownField = React.useRef<HTMLDivElement>(null)
   const field = useThreadActions()?.field ?? ownField
 
   // A question of the agent takes the place of the composer while it waits
@@ -467,6 +472,20 @@ export function ThreadComposer({
     controls.attachments === false || controls.off ? null : addFiles
   const plusRows = plusSheetHasRows({ mode, model, addFiles: phoneFiles })
 
+  const renderField: NonNullable<ComposerShellProps["field"]> = (shell) => (
+    <ThreadEditor
+      {...shell}
+      fieldRef={field}
+      value={text}
+      onChange={setText}
+      threadId={threadId}
+      phone={phone}
+      addFiles={addFiles}
+      label="Message"
+      placeholder={phone ? "Message" : PLACEHOLDER}
+    />
+  )
+
   return (
     <div
       data-slot="thread-composer"
@@ -506,8 +525,7 @@ export function ThreadComposer({
         )
       })}
       <ComposerShell
-        value={text}
-        onChange={(event) => setText(event.target.value)}
+        field={renderField}
         onSubmit={() => {
           if (primary !== null) submit(primary.how)
         }}
@@ -538,7 +556,6 @@ export function ThreadComposer({
         // Round 12: a 10px corner and a field of two lines, as in the mock.
         // The phone: a one-line field in a rounder box.
         className={phone ? PHONE_BOX : "*:data-[slot=input-group]:rounded-lg"}
-        textarea={{ ref: field, className: phone ? "min-h-0" : "min-h-15.25" }}
         {...(controls.off ? { disabled: controls.reason ?? "" } : {})}
         above={
           queued.length > 0 && (
@@ -718,7 +735,7 @@ function PendingMessage({
           !refused && "opacity-60",
         )}
       >
-        {draft.text}
+        <ThreadMessage text={draft.text} />
         {draft.attachments !== undefined && draft.attachments.length > 0 && (
           <span className="block text-xs text-muted-foreground">
             {draft.attachments.map((a) => a.name).join(", ")}

@@ -6,9 +6,8 @@
 // comment names. That issue adds a feature file in desktop/main/ and in
 // desktop/preload/, registers both, and drops the `?` here.
 //
-// The web app imports this file with `import type` only (the desktop wall
-// of scripts/lint/agents-plugin.ts). So it holds types and plain constants
-// (and one small pure function, channelOf), and imports nothing.
+// The web app also reads this contract. Keep it to types, plain constants
+// and channelOf. The shared link scheme has no dependencies.
 
 /** The theme setting of the web UI (web/src/lib/theme.ts). */
 export type Theme = "system" | "light" | "dark"
@@ -130,12 +129,8 @@ export type MenuCommand = (typeof MENU_COMMANDS)[number]
 /** The accelerator of each menu command that has a key. */
 export type MenuKeys = Partial<Record<MenuCommand, string>>
 
-/**
- * The link scheme of spec 5.19, in the `Info.plist` of the package. It lives
- * here, not in identity.ts, because the web UI reads it too ("Copy link" of
- * the row menu) and may import only this file. identity.ts gives it again.
- */
-export const LINK_SCHEME = "agents"
+// oxlint-disable-next-line agents/chat-wall, agents/desktop-wall -- the sandboxed preload needs just this constant without importing the protocol barrel
+export { LINK_SCHEME } from "../chat/protocol/link-scheme"
 
 /** The name of the preload object on `window`. */
 export const SHELL_GLOBAL = "agentsShell"

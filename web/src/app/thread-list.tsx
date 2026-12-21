@@ -1,3 +1,4 @@
+import { titleOf } from "@jrnxf/agents/chat/client"
 import * as React from "react"
 
 import { appThreadList } from "@/api/thread-sources"
@@ -15,6 +16,7 @@ import type {
 
 const ThreadListContext = React.createContext<{
   list: ThreadList
+  titles: () => ReadonlyMap<string, string>
   /** Reads the host threads again, once at a time. */
   refreshHost: () => void
   /** Sets the open card of a thread that the page follows, or null. */
@@ -76,6 +78,7 @@ export function ThreadListProvider({
     }
     return {
       list,
+      titles: titleReader(list),
       refreshHost: coalesce(() => list.refresh()),
       reportOpenCard,
       reportInView,
@@ -194,4 +197,31 @@ export function useThreadListSnapshot(): ThreadListSnapshot {
     list.snapshot,
     list.snapshot,
   )
+}
+
+// A change to marks or open cards also makes a new snapshot. Share one map
+// across the picker and message chips until the titles or their order change.
+function titleReader(list: ThreadList) {
+  let previous: ThreadListSnapshot["all"] = []
+  let titles = new Map<string, string>()
+  return () => {
+    const { all } = list.snapshot()
+    if (all === previous) return titles
+    if (
+      all.length !== previous.length ||
+      all.some(({ summary }, index) => {
+        const old = previous[index]?.summary
+        return old?.id !== summary.id || old.title !== summary.title
+      })
+    ) {
+      titles = new Map(all.map(({ summary }) => [summary.id, titleOf(summary)]))
+    }
+    previous = all
+    return titles
+  }
+}
+
+export function useThreadTitles() {
+  const { list, titles } = useThreadListContext()
+  return React.useSyncExternalStore(list.subscribe, titles, titles)
 }

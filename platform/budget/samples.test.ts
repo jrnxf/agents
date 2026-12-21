@@ -23,6 +23,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { resetDb } from "@/platform/testing/reset-db"
 import { listRunSamples } from "@/tests/support/samples"
 
 import type { RateLimitSampleEvent } from "@jrnxf/agents/chat/protocol"
@@ -213,16 +214,15 @@ describe("monthPeriod", () => {
 })
 
 describe("readUsage", () => {
-  // Each test gets its own database, so the sums see only its own runs.
+  // The tables are empty at the start, so the sums see only the runs of this block.
   let own: Db
   const now = new Date("2026-11-28T12:00:00Z")
   const resetsAt = new Date("2026-12-01T14:00:00Z")
   const weekStart = new Date(resetsAt.getTime() - 7 * dayMs)
 
   beforeAll(async () => {
-    const url = await postgres.createDatabase()
-    await migrate(url)
-    own = createDb(url)
+    own = createDb(postgres.url)
+    await resetDb(own)
   })
 
   afterAll(async () => {
@@ -443,9 +443,8 @@ describe("readUsage with live streams", () => {
   const now = new Date("2026-11-28T12:00:00Z")
 
   beforeAll(async () => {
-    const url = await postgres.createDatabase()
-    await migrate(url)
-    own = createDb(url)
+    own = createDb(postgres.url)
+    await resetDb(own)
   })
 
   afterAll(async () => {
@@ -523,9 +522,8 @@ describe("the period of the spend", () => {
   }
 
   beforeAll(async () => {
-    const url = await postgres.createDatabase()
-    await migrate(url)
-    own = createDb(url)
+    own = createDb(postgres.url)
+    await resetDb(own)
   })
 
   afterAll(async () => {
@@ -645,40 +643,30 @@ describe("the period of the spend", () => {
 })
 
 describe("the query of the newest samples", () => {
-  // The test makes its own database and runs every migration. On a loaded CI
-  // runner that takes more than 5 s, the default timeout of a test.
-  test(
-    "reads the samples through the window index",
-    async () => {
-      const own = createDb(
-        await postgres.createDatabase().then(async (url) => {
-          await migrate(url)
-          return url
-        }),
+  test("reads the samples through the window index", async () => {
+    const own = createDb(postgres.url)
+    await resetDb(own)
+    const client = await own.pool.connect()
+    try {
+      // A small table prefers a scan, so the test forbids it.
+      await client.query("BEGIN")
+      await client.query("SET LOCAL enable_seqscan = off")
+      await client.query("SET LOCAL enable_sort = off")
+      const { rows } = await client.query<{ "QUERY PLAN": string }>(
+        `EXPLAIN ${latestWindowSamplesSql}`,
+        ["plan"],
       )
-      const client = await own.pool.connect()
-      try {
-        // A small table prefers a scan, so the test forbids it.
-        await client.query("BEGIN")
-        await client.query("SET LOCAL enable_seqscan = off")
-        await client.query("SET LOCAL enable_sort = off")
-        const { rows } = await client.query<{ "QUERY PLAN": string }>(
-          `EXPLAIN ${latestWindowSamplesSql}`,
-          ["plan"],
-        )
-        const plan = rows.map((row) => row["QUERY PLAN"]).join("\n")
-        expect(plan).toContain("run_events_usage_window_idx")
-        // The old index of 0009 is gone.
-        expect(plan).not.toContain("run_events_usage_sample_idx")
-        expect(plan).not.toContain("Seq Scan on run_events")
-      } finally {
-        await client.query("ROLLBACK")
-        client.release()
-        await own.close()
-      }
-    },
-    POSTGRES_START_TIMEOUT_MS,
-  )
+      const plan = rows.map((row) => row["QUERY PLAN"]).join("\n")
+      expect(plan).toContain("run_events_usage_window_idx")
+      // The old index of 0009 is gone.
+      expect(plan).not.toContain("run_events_usage_sample_idx")
+      expect(plan).not.toContain("Seq Scan on run_events")
+    } finally {
+      await client.query("ROLLBACK")
+      client.release()
+      await own.close()
+    }
+  })
 })
 
 describe("GET /api/usage", () => {
@@ -688,9 +676,8 @@ describe("GET /api/usage", () => {
   let server: HttpServer
 
   beforeAll(async () => {
-    const url = await postgres.createDatabase()
-    await migrate(url)
-    own = createDb(url)
+    own = createDb(postgres.url)
+    await resetDb(own)
     const agent = planAgent("usage-route", 5)
     const registry = registryOf([agent])
     executor = createExecutor({
