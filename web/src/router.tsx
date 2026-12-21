@@ -52,11 +52,13 @@ import {
 } from "@/app/skeletons"
 import { useOpenHandoffOnce } from "@/components/handoff-dialog"
 import { PageHeader, ScreenError } from "@/components/page"
+import { PhoneHome, PhoneHomeSkeleton } from "@/components/phone-home"
 import { Shell } from "@/components/shell"
 // The Workspace (desktop shell issue 09): its screens, and the gate that
 // keeps the shell from reading the host API.
 import { hostLoader, hostScreen } from "@/components/workspace/parts"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
+import { isPhoneNow, useIsPhone } from "@/hooks/use-media-query"
 import { shell, readsHost } from "@/lib/shell"
 import {
   AgentScreen,
@@ -94,16 +96,87 @@ const shellRoute = createRoute({
   component: Shell,
 })
 
-// The new thread page (app shape spec 6.2). The app opens on it. An agent in
-// the URL picks that agent in the form, so the N key on an agent page starts
-// a thread of that agent.
+// The new thread: its data and its page, for `/` and for `/threads/new`.
+// A window with a thread source (the shell, or the fake source of a dev
+// build) opens the new thread of that source (thread screens issue 06).
+// That page starts a thread, not a run of an agent, so it reads no
+// `?agent=`: the agent form stays for the browser app on the host. A
+// runner that does not answer still shows the page, with an error line.
+// Else the chips under the composer show the next scheduled run, and the
+// one that ran last comes first. Both load here, so the chips do not move.
+const newThreadLoader = async () => {
+  const client = await protocolClient()
+  if (client !== null) {
+    const down = await Promise.all([
+      queryClient.ensureQueryData(protocolInfoQuery),
+      queryClient.fetchQuery(protocolThreadsQuery),
+    ]).then(
+      () => false,
+      () => true,
+    )
+    return { client, down }
+  }
+  const [agents] = await Promise.all([
+    queryClient.ensureQueryData(agentsQuery),
+    queryClient.prefetchQuery(scheduleQuery),
+  ])
+  await Promise.all(
+    chipAgents(agents.agents).map((agent) =>
+      queryClient.prefetchQuery(recentQuery(agent.id)),
+    ),
+  )
+  return { client: null, down: false }
+}
+
+type NewThreadData = Awaited<ReturnType<typeof newThreadLoader>>
+
+function NewThreadPendingBody() {
+  return hasProtocolSource() ? (
+    <ProtocolNewThreadSkeleton />
+  ) : (
+    <NewThreadSkeleton />
+  )
+}
+
+function NewThreadBody({
+  agent,
+  data: { client, down },
+}: {
+  agent: string | undefined
+  data: NewThreadData
+}) {
+  if (client !== null) {
+    return (
+      <ProtocolNewThreadPage
+        client={client}
+        settings={appSettings}
+        trust={appTrust}
+        chooseFolder={appChooseFolder}
+        down={down}
+      />
+    )
+  }
+  return <NewThreadScreen agent={agent} />
+}
+
+/** `?agent=` of the new thread page: the agent that the form picks. */
+function validateAgentSearch(search: Record<string, unknown>): {
+  agent?: string
+} {
+  return typeof search.agent === "string" && search.agent !== ""
+    ? { agent: search.agent }
+    : {}
+}
+
+// The new thread page (app shape spec 6.2). The app opens on it. The phone
+// opens on its home list here (thread screens issue 09), which reads the
+// shared thread list and needs no loader: the phone skips it, and an error
+// page never hides the home list. An agent in the URL picks that agent in
+// the form, so the N key on an agent page starts a thread of that agent.
 const newThreadRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/",
-  validateSearch: (search: Record<string, unknown>): { agent?: string } =>
-    typeof search.agent === "string" && search.agent !== ""
-      ? { agent: search.agent }
-      : {},
+  validateSearch: validateAgentSearch,
   // A ticket push sent before the Tickets screen links to `/#ticket-…`, the
   // ticket graph of Home then. It goes to the graph.
   beforeLoad: ({ location }) => {
@@ -111,63 +184,39 @@ const newThreadRoute = createRoute({
       throw redirect({ to: "/tickets", hash: location.hash, replace: true })
     }
   },
-  // A window with a thread source (the shell, or the fake source of a dev
-  // build) opens the new thread of that source (thread screens issue 06).
-  // That page starts a thread, not a run of an agent, so it reads no
-  // `?agent=`: the agent form stays for the browser app on the host. A
-  // runner that does not answer still shows the page, with an error line.
-  // Else the chips under the composer show the next scheduled run, and the
-  // one that ran last comes first. Both load here, so the chips do not move.
-  loader: async () => {
-    const client = await protocolClient()
-    if (client !== null) {
-      const down = await Promise.all([
-        queryClient.ensureQueryData(protocolInfoQuery),
-        queryClient.fetchQuery(protocolThreadsQuery),
-      ]).then(
-        () => false,
-        () => true,
-      )
-      return { client, down }
-    }
-    const [agents] = await Promise.all([
-      queryClient.ensureQueryData(agentsQuery),
-      queryClient.prefetchQuery(scheduleQuery),
-    ])
-    await Promise.all(
-      chipAgents(agents.agents).map((agent) =>
-        queryClient.prefetchQuery(recentQuery(agent.id)),
-      ),
-    )
-    return { client: null, down: false }
+  loader: () => (isPhoneNow() ? null : newThreadLoader()),
+  pendingComponent: function NewThreadPending() {
+    return useIsPhone() ? <PhoneHomeSkeleton /> : <NewThreadPendingBody />
   },
-  pendingComponent: () =>
-    hasProtocolSource() ? <ProtocolNewThreadSkeleton /> : <NewThreadSkeleton />,
-  errorComponent: ({ error }) => (
-    <div className="flex h-full min-h-0 flex-col">
-      <PageHeader title="New thread" />
-      <ScreenError
-        error={error}
-        what="the agents"
-        missing="No agents were found."
-      />
-    </div>
-  ),
+  errorComponent: function NewThreadError({ error }) {
+    if (useIsPhone()) return <PhoneHome />
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <PageHeader title="New thread" />
+        <ScreenError
+          error={error}
+          what="the agents"
+          missing="No agents were found."
+        />
+      </div>
+    )
+  },
   component: function NewThreadRoute() {
     const { agent } = newThreadRoute.useSearch()
-    const { client, down } = newThreadRoute.useLoaderData()
-    if (client !== null) {
-      return (
-        <ProtocolNewThreadPage
-          client={client}
-          settings={appSettings}
-          trust={appTrust}
-          chooseFolder={appChooseFolder}
-          down={down}
-        />
-      )
-    }
-    return <NewThreadScreen agent={agent} />
+    const data = newThreadRoute.useLoaderData()
+    const phone = useIsPhone()
+    const router = useRouter()
+    // A window that grows from the phone width has no data yet: it loads.
+    const missing = !phone && data === null
+    React.useEffect(() => {
+      if (!missing) return
+      void router.invalidate({
+        filter: (match) => match.routeId === newThreadRoute.id,
+      })
+    }, [missing, router])
+    if (phone) return <PhoneHome />
+    if (data === null) return <NewThreadPendingBody />
+    return <NewThreadBody agent={agent} data={data} />
   },
 })
 
@@ -650,6 +699,35 @@ const shellTableRoutes = [
 ] as const
 // --- End of the thin sidebar block ------------------------------------------
 
+// --- The phone home list (thread screens issue 09) --------------------------
+// On the phone each new thread entry (compose, the sheet, the palette and
+// the N key) opens the new thread here, so the home list stays under it in
+// the push stack. The deep link `agents://threads/new` opens it too, and a
+// wide window shows the same page as `/`.
+const phoneNewThreadRoute = createRoute({
+  getParentRoute: () => shellRoute,
+  path: "/threads/new",
+  validateSearch: validateAgentSearch,
+  loader: newThreadLoader,
+  pendingComponent: NewThreadPendingBody,
+  errorComponent: ({ error }) => (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title="New thread" />
+      <ScreenError
+        error={error}
+        what="the agents"
+        missing="No agents were found."
+      />
+    </div>
+  ),
+  component: function PhoneNewThreadRoute() {
+    const { agent } = phoneNewThreadRoute.useSearch()
+    const data = phoneNewThreadRoute.useLoaderData()
+    return <NewThreadBody agent={agent} data={data} />
+  },
+})
+// --- End of the phone home list block ---------------------------------------
+
 // --- The settings screens: desktop shell issue 10 ---------------------------
 // The settings of one repository live in the app and on the runner, so the
 // page has nothing to load from the host.
@@ -682,6 +760,8 @@ const routeTree = rootRoute.addChildren([
     repositoryProfileRoute,
     // The thin sidebar: the moved and the new routes of spec 5.15.
     ...shellTableRoutes,
+    // The phone home list: the new thread above it (issue 09).
+    phoneNewThreadRoute,
     // The settings screens of desktop shell issue 10.
     ...settingsScreenRoutes,
   ]),

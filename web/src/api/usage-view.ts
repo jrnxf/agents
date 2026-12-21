@@ -6,12 +6,12 @@ import type { ApiPlanWindow, UsageResponse } from "@platform/http/api-types"
 export function planWindow(
   usage: UsageResponse,
   name: ApiPlanWindow["name"],
-): ApiPlanWindow | null {
+): (ApiPlanWindow & { utilization: number }) | null {
   const window = usage.plan.windows.find((w) => w.name === name)
   if (window === undefined || window.expired || window.utilization === null) {
     return null
   }
-  return window
+  return { ...window, utilization: window.utilization }
 }
 
 export function wholePercent(fraction: number): string {

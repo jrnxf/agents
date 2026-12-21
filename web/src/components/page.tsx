@@ -1,4 +1,5 @@
-import { MenuIcon, PanelLeftIcon } from "lucide-react"
+import { useCanGoBack, useRouter } from "@tanstack/react-router"
+import { ChevronLeftIcon, MenuIcon, PanelLeftIcon } from "lucide-react"
 // The pieces that every screen shares: the header, the label of a section,
 // the look of a row, and the message of a failed load.
 import * as React from "react"
@@ -11,6 +12,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
 
@@ -33,16 +35,47 @@ export const SidebarHiddenContext = React.createContext<{
 } | null>(null)
 
 /**
+ * Back on the phone: the screen before, as a push stack does (thread
+ * screens issue 09). A screen that the owner opened first (a link, a
+ * reload) has none, so back opens the home list.
+ */
+export function useBack(): () => void {
+  const router = useRouter()
+  const canGoBack = useCanGoBack()
+  return () => {
+    if (canGoBack) router.history.back()
+    // In place of the screen, so the back of the browser does not return to it.
+    else void router.navigate({ to: "/", replace: true })
+  }
+}
+
+/**
  * The button that opens the sidebar sheet. It shows only below 768 px. On a
  * wide window with the sidebar hidden, the button that shows it takes its
- * place, after the traffic lights in the desktop shell.
+ * place, after the traffic lights in the desktop shell. On the phone, each
+ * screen is above the home list, so back takes its place: the home list
+ * opens the sheet from its more button.
  */
 export function SidebarButton({ className }: { className?: string }) {
   const open = React.useContext(SidebarSheetContext)
   const sidebar = React.useContext(SidebarHiddenContext)
+  const phone = useIsPhone()
+  const back = useBack()
   return (
     <>
-      {open !== null && (
+      {open !== null && phone && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Back"
+          data-slot="phone-back"
+          onClick={back}
+          className={cn("-ml-1.5 shrink-0 md:hidden", className)}
+        >
+          <ChevronLeftIcon />
+        </Button>
+      )}
+      {open !== null && !phone && (
         <Tooltip>
           <TooltipTrigger
             render={

@@ -55,11 +55,16 @@ import {
   useRowCommands,
   type FullList,
 } from "@/components/full-list"
-import { newThreadPage, type WorkspacePath } from "@/components/nav"
+import {
+  newThreadPage,
+  newThreadTo,
+  type WorkspacePath,
+} from "@/components/nav"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { useClock } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
@@ -124,7 +129,8 @@ const statusTone: Record<string, string> = {
   idle: "text-muted-foreground",
 }
 
-function RowStatus({
+/** The state of a row at its end: live with its ring and age, or failed. */
+export function RowStatus({
   thread,
   snapshot,
 }: {
@@ -454,6 +460,8 @@ export function ThinSidebar({
   fullList?: FullList
   className?: string
 }) {
+  // The phone opens the new thread above its home list (issue 09).
+  const phone = useIsPhone()
   const snapshot = useThreadListSnapshot()
   const { folds, toggle } = useFolds()
   const kids = React.useMemo(
@@ -657,7 +665,7 @@ export function ThinSidebar({
           </Kbd>
         </button>
         <Link
-          to={newThreadPage.to}
+          to={newThreadTo(phone)}
           search={agent === undefined ? {} : { agent }}
           state={{ startFocus: true }}
           onClick={onNavigate}

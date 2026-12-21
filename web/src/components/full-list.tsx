@@ -556,15 +556,16 @@ function OwnerMark({ who }: { who: OwnerLabel["who"] }) {
 }
 
 /**
- * The command that an action sends from the list: only a retry and the
- * answer of an approval, which need nothing more. Every other action opens
+ * The command that an action sends from the list: only a retry, the answer
+ * of an approval and the choice of a one-question card, which need nothing
+ * more. Every other action opens
  * the thread: one with no command, a message (it needs a draft), a stop (it
  * needs the id of the turn), and each action of a host thread, which has no
  * command path in the app yet.
  */
 type ListCommand = Extract<
   OwnerCommand,
-  { type: "turn.retry" | "approval.answer" }
+  { type: "turn.retry" | "approval.answer" | "question.answer" }
 >
 
 function listCommand(
@@ -573,7 +574,11 @@ function listCommand(
 ): ListCommand | null {
   const { command } = action
   if (command === null || thread.sourceKind !== "runner") return null
-  if (command.type === "turn.retry" || command.type === "approval.answer") {
+  if (
+    command.type === "turn.retry" ||
+    command.type === "approval.answer" ||
+    command.type === "question.answer"
+  ) {
     return command
   }
   return null
@@ -606,7 +611,8 @@ export type RowCommands = {
 
 /**
  * The actions of part 3 of a row and what they sent (spec 5.10). A retry
- * and the answer of an approval go from the row. Each other action opens
+ * and the answer of an approval or a question go from the row. Each other
+ * action opens
  * the thread. A sent command keeps the buttons off until its receipt. An
  * accepted one keeps them off until the actions change: the thread moved
  * on. A waiting one waits in the mailbox of the hub: the Mac sleeps. A
@@ -617,20 +623,26 @@ export function useRowCommands(
   thread: ListThread,
   owner: OwnerLabel,
   onOpen: () => void,
+  // The phone card shows each choice of a question (spec 5.12).
+  max = 2,
 ): RowCommands {
-  const actions = owner.actions.slice(0, 2)
+  const actions = owner.actions.slice(0, max)
   const keys = actions.map((action) => `${action.kind}:${action.label}`)
   // The card that the buttons answer, with the buttons: a second approval
   // of the thread has the same buttons, and a second failure the same
   // Retry, but not the same card. The approval has its id, and each other
   // card the `seq` of the summary that shows it.
-  const approval = actions.find(
-    (action) => action.command?.type === "approval.answer",
+  const answer = actions.find(
+    (action) =>
+      action.command?.type === "approval.answer" ||
+      action.command?.type === "question.answer",
   )?.command
   const card =
-    approval?.type === "approval.answer"
-      ? `approval:${approval.approval}`
-      : `seq:${thread.summary.seq}`
+    answer?.type === "approval.answer"
+      ? `approval:${answer.approval}`
+      : answer?.type === "question.answer"
+        ? `question:${answer.question}`
+        : `seq:${thread.summary.seq}`
   const shownKey = `${card}|${keys.join("|")}`
   const [sent, setSent] = React.useState<Sent | null>(null)
   // A new card starts with no receipt (React: state from a change of props).

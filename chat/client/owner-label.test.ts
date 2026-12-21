@@ -316,3 +316,33 @@ test("only a failed check on a pull request gives Ask to fix, and a failed turn 
     without.actions.map((action) => [action.label, action.command]),
   ).toEqual([["Retry", { type: "turn.retry" }]])
 })
+
+test("a choice of a one-question card answers it in place, and a card of more questions opens the thread", () => {
+  const card = OWNER_TABLE_CASES.find(
+    ([name]) => name === "a question card is open",
+  )?.[1].openCard
+  if (card?.kind !== "question") throw new Error("No question case.")
+  const one = ownerOf({ state: "waiting", openCard: card })
+  expect(one.actions.map((action) => action.command)).toEqual([
+    {
+      type: "question.answer",
+      question: "q1",
+      answer: { answers: [{ labels: ["Run it now"] }] },
+    },
+    {
+      type: "question.answer",
+      question: "q1",
+      answer: { answers: [{ labels: ["Wait for tonight"] }] },
+    },
+  ])
+  const [first] = card.questions
+  if (first === undefined) throw new Error("No question.")
+  const two = ownerOf({
+    state: "waiting",
+    openCard: {
+      ...card,
+      questions: [first, { ...first, question: "And where?" }],
+    },
+  })
+  expect(two.actions.map((action) => action.command)).toEqual([null, null])
+})

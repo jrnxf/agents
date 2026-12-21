@@ -62,13 +62,23 @@ export const screens = {
   { id: string; to: string; label: string; icon: LucideIcon }
 >
 
-/** The new thread page (app shape spec 6.2). The app opens on it. */
+/**
+ * The new thread page (app shape spec 6.2). The app opens on it. On the
+ * phone `/` is the home list, so the new thread opens above it at
+ * `phoneTo` (thread screens issue 09): use `newThreadTo`.
+ */
 export const newThreadPage = {
   id: "new-thread",
   to: "/",
+  phoneTo: "/threads/new",
   label: "New thread",
   icon: SquarePenIcon,
 } as const
+
+/** The path of the new thread page, for a phone or a wide window. */
+export function newThreadTo(phone: boolean): "/" | "/threads/new" {
+  return phone ? newThreadPage.phoneTo : newThreadPage.to
+}
 
 /** The settings page: ⌘, and the palette open it. */
 export const settingsScreen = {

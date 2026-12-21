@@ -1,17 +1,19 @@
 // The commands that a row sends in place (desktop shell spec 5.10): the
-// answer of an approval and the retry of a failed turn. A command goes once
+// answer of an approval or a question, and the retry of a failed turn. A command goes once
 // until its receipt: a double click, or a click on Deny after Approve, sends
 // nothing more while the first one is on its way.
 import type { OwnerCommand } from "../owner-label"
 
 /**
- * The key of a command of a row: one approval, or the retry of one thread.
- * Two answers of the same approval share it.
+ * The key of a command of a row: one approval or question, or the retry of
+ * one thread. Two answers of the same card share it.
  */
 export function rowCommandKey(thread: string, command: OwnerCommand): string {
   switch (command.type) {
     case "approval.answer":
       return `${thread}:approval:${command.approval}`
+    case "question.answer":
+      return `${thread}:question:${command.question}`
     default:
       return `${thread}:${command.type}`
   }

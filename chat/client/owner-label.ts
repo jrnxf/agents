@@ -135,14 +135,20 @@ export type OwnerCommand =
       approval: string
       answer: "approve" | "deny" | { option: string }
     }
+  | {
+      type: "question.answer"
+      question: string
+      answer: { answers: [{ labels: [string] }] }
+    }
   | { type: "message.send"; text: string }
   | { type: "turn.retry" }
   | { type: "turn.cancel" }
 
 /**
  * One button of the owner label. `command` is the command of the thread that
- * it sends, or null for an action that opens the thread or acts on GitHub,
- * or answers a question card, which has no command on the wire yet.
+ * it sends, or null for an action that opens the thread or acts on GitHub.
+ * A choice of a card of more than one question opens the thread too: one
+ * choice cannot answer the others.
  */
 export type OwnerAction = {
   kind:
@@ -321,11 +327,20 @@ function stuckText(pr: PullRequestView): string {
 
 function cardActions(card: OpenCard): OwnerAction[] {
   if (card.kind === "question") {
+    // A choice answers the first question (spec 5.12). The question event
+    // needs one reply for each of its questions.
+    const one = card.questions.length <= 1
     return card.choices.map((choice, index) => ({
       kind: "answer",
       label: choice,
       primary: index === 0,
-      command: null,
+      command: one
+        ? {
+            type: "question.answer",
+            question: card.id,
+            answer: { answers: [{ labels: [choice] }] },
+          }
+        : null,
       choice,
     }))
   }
