@@ -1,9 +1,9 @@
 # Spec: the hub copy and the mailbox
 
-Status: a draft. The owner's review of it is open. Section 6.1 holds five choices that are costly to undo, each marked "Open: the owner picks". Section 6.2 holds the choices that this draft takes. No issue files exist yet. They come after the owner's picks.
+Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. No issue files exist yet.
 Date: 2026-12-21.
 
-This is one of the eight specs of decision [0014](../../decisions/0014-thread-system-plan.md), item 1. The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [sign-in draft](../sign-in/spec.md) (branch `docs/sign-in-spec`) and uses its credentials as they are.
+This is one of the eight specs of decision [0014](../../decisions/0014-thread-system-plan.md), item 1. The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [sign-in spec](../sign-in/spec.md) and uses its credentials as they are.
 
 ## 1. Objective
 
@@ -51,7 +51,7 @@ The spec is a success when all of these are true:
 | The pull requests of host runs live in `pull_request_states`, read again from GitHub when a state is old | `platform/db/pull-states.ts` |
 | "A reverse proxy on the host can end TLS" for `PUBLIC_ORIGIN` | `docs/host.md`, "What the host must provide" |
 
-### 2.3 The sign-in draft
+### 2.3 The sign-in spec
 
 | Fact | Where |
 |---|---|
@@ -77,17 +77,25 @@ Read through Context7 on 2026-12-21 (`/oven-sh/bun`, `docs/runtime/http/websocke
 
 ### 2.5 Comparable products
 
-The build 3 plan research opened these on 2026-12-21. This draft opened T3 Code and Happy again on 2026-12-21, because the pick of the line leans on them.
+The build 3 plan research opened the first sources on 2026-12-21. A second review the same day read the source code of nine products for the five choices of section 6.1. It corrected four claims of the first draft: Happy no longer sends its log on the socket, Happy keeps the sender of each message, Happy keeps attachment bytes on its server, and three products queue a message for a machine that is off.
 
-| Product | The line to its server | Source |
-|---|---|---|
-| T3 Code | "RPC sockets authenticate at upgrade." Reconnect: "jittered, capped exponential backoff that resets only after a connection stays up." A stalled request probes the session before it replaces the socket. The page does not say "WebSocket" | [09_connection-runtime.md](https://github.com/pingdotgg/t3code/blob/main/docs/internals/09_connection-runtime.md) |
-| Happy | "Socket.IO server at path `/v1/updates` (transports: websocket, polling)", HTTP for reads and actions. The bearer token goes in the handshake. Each update has a per-user `seq` "used for sync ordering" | [protocol.md](https://github.com/slopus/happy/blob/main/docs/protocol.md) |
-| OpenCode | An HTTP API with an event stream | [opencode.ai/docs/server](https://opencode.ai/docs/server/), plan research, not reopened |
-| Claude Code Remote Control | Outbound HTTPS only. It polls for work | [Remote Control docs](https://code.claude.com/docs/en/remote-control), plan research, not reopened |
-| Vibe Kanban, Omnara, Codex app | A relay or a tunnel. The protocol is not named | Plan research, not reopened |
+| Product | The line to its server | Storage of the log | A message for a machine that is off | Source |
+|---|---|---|---|---|
+| Codex | The host opens one WebSocket out, with a sequence number, an ack and a cursor for each stream | A `rollout-*.jsonl` file for each session, on the machine | No public source found | [websocket.rs](https://github.com/openai/codex/blob/main/codex-rs/app-server-transport/src/transport/remote_control/websocket.rs), [recorder.rs](https://github.com/openai/codex/blob/main/codex-rs/rollout/src/recorder.rs) |
+| Paseo | "Opens and maintains a direct outbound WebSocket to the Hub" | SQLite `timeline_*` rows. "An earlier file store rewrote the whole transcript on every update" | Keeps the `author` of a person's message in its queue rows | [hub.md](https://github.com/getpaseo/paseo/blob/main/docs/hub.md), [data-model.md](https://github.com/getpaseo/paseo/blob/main/docs/data-model.md) |
+| Happy | It moved its messages from Socket.IO to HTTP batches and a `seq` cursor. The socket stays for the wake signal and live events | Postgres `SessionMessage`: `sessionId`, `seq`, `content Json` | The server stores the message in the session log. The CLI reads from its last `seq` when it is back. No expiry found | [reliable-http-messages-api.md](https://github.com/slopus/happy/blob/main/docs/plans/reliable-http-messages-api.md), [schema.prisma](https://github.com/slopus/happy/blob/main/packages/happy-server/prisma/schema.prisma), [cli-v3-messages-api.md](https://github.com/slopus/happy/blob/main/docs/plans/cli-v3-messages-api.md) |
+| T3 Code | "Over HTTP and WebSocket", from the client to the machine. Reconnect: "jittered, capped exponential backoff that resets only after a connection stays up" | SQLite `orchestration_events`, one row for each event | A durable outbox on the phone, with retries. No expiry found | [05_remote.md](https://github.com/pingdotgg/t3code/blob/main/docs/internals/05_remote.md), [09_connection-runtime.md](https://github.com/pingdotgg/t3code/blob/main/docs/internals/09_connection-runtime.md), [thread-outbox-model.ts](https://github.com/pingdotgg/t3code/blob/main/apps/mobile/src/state/thread-outbox-model.ts) |
+| Superset | Not found | Not found | `agent_commands` in cloud Postgres, with `target_device_id` and `timeout_at`. These are tool commands that a caller waits for, not chat messages | [schema.ts](https://github.com/superset-sh/superset/blob/main/packages/db/src/schema/schema.ts) |
+| Vibe Kanban | A WebSocket to its relay, with yamux streams inside | JSON lines as text in a database row, on the machine | Not found | [client.rs](https://github.com/BloopAI/vibe-kanban/blob/main/crates/relay-tunnel-core/src/client.rs) |
+| Orca | A WebSocket RPC server for the phone | Not found | "Reopen desktop if the host goes offline" | [mobile README](https://github.com/stablyai/orca/blob/main/mobile/README.md), [mobile.mdx](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/mobile.mdx) |
+| Zed | A WebSocket at `/rpc` (collab) | SQLite `threads` with the log as one `data BLOB`, on the machine | Not found | [rpc.rs](https://github.com/zed-industries/zed/blob/main/crates/collab/src/rpc.rs), [db.rs](https://github.com/zed-industries/zed/blob/main/crates/agent/src/db.rs) |
+| Claude Code Remote Control | "Polls for work", then a streaming connection whose protocol is not named | Not found | Server mode "gives up after roughly 10 minutes" of no network | [Remote Control docs](https://code.claude.com/docs/en/remote-control) |
+| OpenCode | An HTTP API with an event stream, to a local server | Not found | Not found | [server docs](https://opencode.ai/docs/server/) (plan research, not reopened) |
 
-The mailbox: the plan research found no product that queues a message on a server while the machine is off. T3 Code "never auto-replays mutations". The Codex app and Claude Code Remote Control stop until the machine is back. Not found for the line and the mailbox: Conductor, Zed, Emdash, Superset, Orca, Cursor.
+The line: 6 of the 9 products read use a WebSocket. Not found: Conductor, Emdash, Superset.
+The mailbox: three products queue a message for a machine that is off. Happy queues on the server with no expiry. T3 Code queues on the phone. Superset queues tool commands on the server with a timeout. Claude Code Remote Control and Orca do not queue. The evidence is thin and split.
+The sender: Happy writes `sentFrom` in the meta of each message ([messageMeta.ts](https://github.com/slopus/happy/blob/main/packages/happy-wire/src/messageMeta.ts)). Its client writes the kind of client (`"android"` or `"ios"`), not the device.
+Files: Happy uploads each attachment to its server ([files.ts](https://github.com/slopus/happy/blob/main/packages/happy-server/sources/storage/files.ts)). T3 Code ([attachmentStore.ts](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/attachmentStore.ts)) and Orca keep the bytes on the machine, and neither has a server copy of the thread. A product with a server copy of the thread keeps the files there too.
 
 ## 3. Terms
 
@@ -282,7 +290,7 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).
 - The push of a new pairing stays with the sign-in spec.
 
-**The Mac.** The Mac app shows its own alerts from the list stream while it runs (desktop shell spec section 5.18). With a hub, that list holds the copies of the other runners too, so the Mac alerts for a thread of another Mac. With the app quit, the Mac gets no alert, unless the owner turned on push in the web app in Safari on the Mac, which is one more Web Push device. A native push to the Mac app needs a signed app. It waits for the final name (decision 0014, item 7). Whether Safari on macOS takes Web Push from an installed web app was not checked in this draft.
+**The Mac.** The Mac app shows its own alerts from the list stream while it runs (desktop shell spec section 5.18). With a hub, that list holds the copies of the other runners too, so the Mac alerts for a thread of another Mac. With the app quit, the Mac gets no alert, unless the owner turned on push in the web app in Safari on the Mac, which is one more Web Push device. A native push to the Mac app needs a signed app. It waits for the final name (decision 0014, item 7). Whether Safari on macOS takes Web Push from an installed web app is not checked yet.
 
 ### 5.12 What the phone and Machines read
 
@@ -302,12 +310,12 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 
 ### 5.13 What this spec asks of the protocol spec
 
-The wire is frozen (decision 0014, item 5). Each item below is an optional field or a new frame, so it fits protocol rule 7. The protocol spec takes them in one change, after the owner's picks:
+The wire is frozen (decision 0014, item 5). Each item below is an optional field or a new frame, so it fits protocol rule 7. The protocol spec takes them in one change:
 
 1. `hello.versions: { min, max }` (section 5.4).
 2. `owner.name` on the state and the summary of the hub (section 5.12).
 3. A `machine` frame, runner to hub, each 60s: `{ turns, cpu, memory: { used, total }, disk: { free } }`. The hub keeps the last one.
-4. `from` on a command and on `user.message`, if the owner picks it (section 6.1.4).
+4. `from` on a command and on `user.message` (section 6.1.4).
 5. The close codes of section 5.2, and the codes `runner_removed` and `file_pending`.
 
 ### 5.14 The host threads and their pull requests
@@ -323,53 +331,54 @@ The pull requests of a runner thread come from the tools for threads spec. The h
 
 ## 6. Decisions
 
-### 6.1 Open: the owner picks
+### 6.1 Decided by the owner
 
-The rally page shows each one with a visual.
+The owner took the recommended option of each choice on 2026-12-21, after a second review against the source of comparable products (section 2.5). Each one is costly to undo.
 
-**6.1.1 The transport of the line.** Each runner and each hub in use must speak it. Open: the owner picks.
-
-| Option | Who does this | The data |
-|---|---|---|
-| **One WebSocket that the runner opens, with JSON frames both ways** (pick) | [Happy](https://github.com/slopus/happy/blob/main/docs/protocol.md) (Socket.IO, websocket first). [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/internals/09_connection-runtime.md) (sockets that "authenticate at upgrade", the word WebSocket is not on the page: unverified) | One connection carries the deltas of a turn up and the commands down. Bun has the server and the client, and the client sets `Authorization` on the upgrade (section 2.4). Bun pings for the hub. The cost: the reverse proxy of the host must pass the upgrade, and a dead socket after a sleep needs the checks of section 5.3 |
-| HTTPS from the runner: a POST for each batch, and an SSE stream down for commands | [OpenCode](https://opencode.ai/docs/server/) (HTTP plus an event stream), plan research, not reopened | Passes each proxy. But the deltas of a watched thread are many small frames each second: each one is a POST, or one long POST body |
-| HTTPS that polls for work | [Claude Code Remote Control](https://code.claude.com/docs/en/remote-control), plan research, not reopened | The simplest. But a command waits up to one poll, and deltas do not fit |
-
-No majority: 2 sockets, 1 stream, 1 poll, 3 relays that do not name their protocol. The pick follows the two products that sync a log of their own to a server, which is this design. The rules of the copy pass over each transport (protocol issue 05), so a later change moves only the transport code.
-
-**6.1.2 The form of the copy in Postgres.** Each copied thread is stored in it, and a change later moves each row. Open: the owner picks.
+**6.1.1 The transport of the line.** Decided: one WebSocket that the runner opens, with JSON frames both ways.
 
 | Option | Who does this | The data |
 |---|---|---|
-| **One row for each entry, `(thread_id, seq)`, the event as `json`** (pick) | The host of today: `run_events` has the same shape for each run (section 2.2). The runner keeps one row for each entry in SQLite (runner spec section 5.2). Happy and T3 Code: not checked | `tail`, `history` and the cursor read a range of an index. The backup of the database covers it. One write for each batch |
-| One JSON lines file for each thread in the data folder, with only the summary in Postgres | No product found | Fast appends. But a reset rewrites a file, `tail` needs an index of its own, and two stores must stay in step |
-| The copy in `run_events`, with a thread as a run | No product found | One table less. But a host run and a copy follow different rules: a copy can be dropped and taken again from 1 |
+| **One WebSocket that the runner opens, JSON frames both ways** (decided) | Codex remote control, Paseo, Vibe Kanban (to its relay), T3 Code, Orca, Zed collab | 6 of 9 products. Codex adds a sequence number and an ack for each stream, which matches the copy rules of the protocol spec. Bun has the server and the client, and the client sends `Authorization` on the upgrade. The cost: the reverse proxy of the host must pass the upgrade |
+| HTTPS for the log, a socket only as the signal | Happy | The log survives a dead socket with no extra rule. Two paths to build and test. Happy sends whole messages, so no product streams deltas over this form |
+| HTTPS POST for each batch, an SSE stream down | OpenCode (to a local server). Happy plans it | Passes each proxy. A watched thread sends many deltas each second, so each one is a POST |
+| HTTPS that polls for work | Claude Code Remote Control | A command waits up to one poll. Live deltas need a second stream |
 
-**6.1.3 Does a waiting command expire?** The plan research found no product that queues a phone message on a server while the machine is off. The mailbox is the owner's decision 0007, so it stays. Open: the owner picks.
-
-| Option | Who does this | The data |
-|---|---|---|
-| **No expiry. Each waiting command shows its age and "Take back"** (pick) | No product queues (section 2.5). Protocol question 7.2 recommends it | A command that names a card or a turn expires by itself (section 5.8). Only `message.send`, `thread.create` and `thread.update` can wait long. The risk: a message that waits 3d starts work with no warning |
-| An expiry after 24h: the hub refuses the command with `mailbox_expired` and pushes | No product found | No old message starts work. But the owner must send it again, and 24h has no data |
-| No mailbox: a command to a closed line gets "The Mac is offline" | T3 Code, the Codex app and Claude Code Remote Control stop until the machine is back (plan research) | What most products do. But decision 0007 picked the mailbox, so this needs a change of that decision |
-
-**6.1.4 The device of a message.** A `user.message` is a log entry, and an entry never changes. Open: the owner picks.
+**6.1.2 The form of the copy in Postgres.** Decided: one row for each entry.
 
 | Option | Who does this | The data |
 |---|---|---|
-| **The hub writes `from: { device, name, client }` on each command that it takes. The runner keeps it on the `user.message`. A command on the socket of the runner has no `from`: it came from the Mac** (pick) | No product found | Each device shows "From your phone", the Mac too. The cost: one optional field on a command and on an event |
-| The hub keeps the device id on its mailbox row only | No product found | No wire change. But the Mac app reads its runner, not the hub, so the Mac cannot say "From your phone" |
-| No device | No product found | The thread screens line "From your phone" never shows |
+| **One row for each entry, `(thread_id, seq)`, the event as `json`** (decided) | Happy (Postgres, the same key), T3 Code, Paseo, and `run_events` of this repository | `tail`, `history` and the cursor read a range of one index. The backup of the database covers it. One write for each batch. Happy moves old pages of rows to object storage, which is a path for a later prune |
+| One JSON lines file for each thread, the summary in Postgres | Codex and Vibe Kanban, on the machine only | Fast appends. `tail` needs its own index. Two stores must stay in step. No product keeps such files on its server |
+| One row for each thread, the log as one blob | Zed, on the machine | Each new entry rewrites the blob. Paseo left this form for rows |
+| The copy in `run_events`, a thread as a run | No product found | A copy can be dropped and taken again from 1. A host run never is |
 
-**6.1.5 Which bytes of a file go to the hub.** The protocol leaves it to this spec (its section 5.9). Open: the owner picks.
+**6.1.3 Does a waiting command expire?** Decided: no expiry. The mailbox is the owner's decision 0007.
 
 | Option | Who does this | The data |
 |---|---|---|
-| **Each file that an entry names, sent in the background after its batch, by its hash** (pick) | T3 Code keeps files on the machine that runs the agent (plan research). No product found that copies them | The phone shows an image while the Mac sleeps, which is the point of the copy (decision 0007, item 7). The cost: hub disk, at most 10 MiB for an image and 50 MiB for another file |
-| On demand: the hub asks the runner for a file when a device opens it | No product found | No disk on the hub. But the image is missing exactly while the Mac sleeps |
-| Images only, the other files on demand | No product found | Most of the screen value for less disk. Two paths to keep |
+| **No expiry. Each waiting command shows its age and "Take back"** (decided) | Happy (on the server, no expiry found). Protocol question 7.2 recommends it | A command that names a card or a turn expires by itself (section 5.8). Only `message.send`, `thread.create` and `thread.update` can wait long. The risk: a message that waits 3d starts work with no warning |
+| Expire after a set time: refuse with `mailbox_expired` and push | Superset (tool commands with `timeout_at`, not chat messages) | No product gives a time for a chat message, so 24h has no data |
+| The phone holds it in its own outbox | T3 Code mobile | No other device sees it wait. It changes decision 0007 |
+| No queue: refuse while the Mac is offline | Claude Code Remote Control, Orca | It changes decision 0007 |
 
-### 6.2 Taken in this draft
+**6.1.4 The device of a message.** Decided: a `from` field on the command and on `user.message`.
+
+| Option | Who does this | The data |
+|---|---|---|
+| **The hub writes `from: { device, name, client }` on each command that it takes. The runner keeps it on the `user.message`. A command on the socket of the runner has no `from`: it came from the Mac** (decided) | Happy (`sentFrom` on each message, the kind of client). Paseo (the `author` in its queue rows) | Each device shows "From your phone", the Mac too. The hub writes the field from the credential, so a client cannot claim another device. The cost: one optional field on a command and on an event |
+| The hub keeps the device on its mailbox row only | T3 Code (the client label on the auth session row) | No wire change. The Mac app reads its runner, so the Mac never shows it |
+| No device | No public source found for Claude Code Remote Control, the Codex app and Orca | "From your phone" never shows |
+
+**6.1.5 Which bytes of a file go to the hub.** Decided: each file that an entry names.
+
+| Option | Who does this | The data |
+|---|---|---|
+| **Each file that an entry names, sent in the background after its batch, by its hash** (decided) | Happy (each attachment on its server, on disk or in S3). Claude Code Remote Control (a file from the phone goes through the server) | The phone shows an image while the Mac sleeps, which is the point of the copy (decision 0007, item 7). A file never blocks a batch. The cost: hub disk, at most 10 MiB for an image and 50 MiB for another file |
+| On demand: the hub asks the runner when a device opens the file | T3 Code and Orca (neither has a server copy of the thread) | No hub disk. The image is missing exactly while the Mac sleeps |
+| Images copied, other files on demand | No product found | Two paths to build and test |
+
+### 6.2 Taken in this spec
 
 Reversible. Each one has its reason.
 
@@ -395,7 +404,7 @@ Each one has a recommendation. None changes what gets built first.
 
 ## 8. Waves
 
-No time is given: no measured base exists for one. The issue files come after the owner's picks. The waves below assume the picks of section 6.1.
+No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
 
 | Wave | What it builds |
 |---|---|
