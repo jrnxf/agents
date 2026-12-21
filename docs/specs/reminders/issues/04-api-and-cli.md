@@ -1,5 +1,7 @@
 # The API and the CLI
 
+Status: built in PR 280.
+
 Wave 2. Spec: [reminders](../spec.md), section 4.8.
 
 ## What

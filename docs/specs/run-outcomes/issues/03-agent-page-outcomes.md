@@ -1,5 +1,8 @@
 # The agent page outcomes
 
+Status: not built.
+The host serves `GET /api/outcomes` and `GET /api/agents/:id/outcomes` (PR 308), but no web code reads them: `web/src/routes/agent.tsx` has no strip.
+
 Wave 2. Spec: [run outcomes](../spec.md), section 5.6.
 
 ## What

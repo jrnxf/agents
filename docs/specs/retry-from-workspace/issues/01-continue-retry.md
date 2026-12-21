@@ -1,5 +1,7 @@
 # The continue
 
+Status: built in PR 305.
+
 Wave 1. Spec: [retry a ticket from its workspace](../spec.md).
 
 ## What

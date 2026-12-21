@@ -1,5 +1,7 @@
 # The remind tool
 
+Status: built in PR 278.
+
 Wave 2. Spec: [reminders](../spec.md), sections 4.3, 4.6 and 4.7.
 
 ## What

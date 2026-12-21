@@ -1,5 +1,8 @@
 # The host sizes
 
+Status: not built here.
+The issue changes the host setup repository, which this repository does not hold, so no pull request here shows it. `docs/host.md` still lists a default of 8192 for `SANDBOX_MEMORY_TOTAL_MB`. Check the host setup repository.
+
 Wave 1. Spec: [sandbox memory](../spec.md). Repository: the host setup repository, not this one.
 
 ## What

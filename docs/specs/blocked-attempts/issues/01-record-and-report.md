@@ -1,5 +1,8 @@
 # Record the blocks and report them
 
+Status: built in PR 341.
+The table, the detection in `platform/blocked/` and `agents blocked` are on main. PR 412 added the push for a new refused host.
+
 Spec: [blocked attempts](../spec.md).
 
 ## What

@@ -1,5 +1,8 @@
 # The Known issues screen
 
+Status: built in PR 332.
+Item 5 (the "Known issues: 3 open" line in the rail of Home) is gone: `knownIssuesLine` has no caller after PR 376. PR 377 took the screen off the sidebar, and the palette reaches it.
+
 Wave 3. Spec: [findings](../spec.md), section 5.8.
 
 ## What

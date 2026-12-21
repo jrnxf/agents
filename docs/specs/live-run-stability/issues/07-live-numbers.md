@@ -1,5 +1,7 @@
 # Live numbers keep their width and tick at a readable rate
 
+Status: built in PR 320.
+
 Wave 3. Spec: [a live run page that does not flicker or jump](../spec.md), rule 6 and decision 3.
 
 ## What

@@ -1,5 +1,8 @@
 # The handoff where the owner looks
 
+Status: built in PR 327.
+Item 6 (the "Waiting for you" section of Home) is gone: PR 376 made Home the curated Overview, and `useSuspenseHandoffs` has no caller. The dismiss route, the push line and `?handoff=open` stay.
+
 Wave 1. Spec: [findings](../spec.md), section 5.9.
 
 ## What

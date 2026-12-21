@@ -1,5 +1,7 @@
 # The scratch volume
 
+Status: built in PR 229.
+
 Wave 1. Spec: [sandbox memory](../spec.md).
 
 ## What

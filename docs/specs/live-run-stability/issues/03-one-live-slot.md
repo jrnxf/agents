@@ -1,5 +1,7 @@
 # One live slot with one shape
 
+Status: built in PR 313.
+
 Wave 1. Spec: [a live run page that does not flicker or jump](../spec.md), 4.2 and rule 5.
 
 ## What

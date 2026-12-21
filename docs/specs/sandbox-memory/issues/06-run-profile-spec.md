@@ -1,5 +1,7 @@
 # The run profile spec
 
+Status: built in PR 226.
+
 Wave 1. Spec: [sandbox memory](../spec.md).
 
 ## What

@@ -1,5 +1,8 @@
 # The state check of a continue
 
+Status: built in PR 425.
+Parts are open. The check line goes to the service log, not the transcript, until a protocol event type exists. The live test of a cut session file is not done: spec section 2.3 still says "No data".
+
 Wave 2. Spec: [retry a ticket from its workspace](../spec.md).
 
 ## What

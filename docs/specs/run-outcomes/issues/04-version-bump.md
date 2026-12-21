@@ -1,5 +1,8 @@
 # The version bump
 
+Status: built in PR 325.
+It set 0.1.0-pre.25, which holds PRs 307 and 308.
+
 Wave 3. Spec: [run outcomes](../spec.md).
 
 ## What

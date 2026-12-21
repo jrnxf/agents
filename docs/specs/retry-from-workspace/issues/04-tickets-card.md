@@ -1,5 +1,7 @@
 # The Tickets card
 
+Status: built in PR 339.
+
 Wave 3. Spec: [retry a ticket from its workspace](../spec.md).
 
 ## What

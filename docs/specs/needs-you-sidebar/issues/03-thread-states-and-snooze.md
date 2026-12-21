@@ -1,5 +1,8 @@
 # The thread states and the snooze
 
+Status: built in PR 398.
+The host part stays: the `threads` table, `sectionOf`, the sidebar read, snooze and settle. The Working, Snoozed and Settled groups of the web left with the thin sidebar (PR 466).
+
 Wave 2. Migration. Spec: [the Needs you sidebar](../spec.md), 4.2, 4.4, decisions 1, 5, 8 and 9, and risk 1.
 
 ## What

@@ -1,5 +1,7 @@
 # The pool parent limit
 
+Status: built in PR 244.
+
 Wave 2. Spec: [sandbox memory](../spec.md).
 
 ## What

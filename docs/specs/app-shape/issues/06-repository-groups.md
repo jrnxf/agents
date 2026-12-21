@@ -1,5 +1,8 @@
 # The thread list groups by repository
 
+Status: not built.
+The desktop shell spec (section 5.15) replaced it: the thin sidebar groups threads by repository from the summary of the place (PR 466), not from a new `ApiThread` field.
+
 Wave 4. Spec: [threads and the dashboard](../spec.md), question 6.6.
 
 ## What

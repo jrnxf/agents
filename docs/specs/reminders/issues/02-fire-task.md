@@ -1,5 +1,8 @@
 # The fire task
 
+Status: built in PR 276.
+PRs 282 and 283 added the repository of a wake and sent the note only to the owner.
+
 Wave 2. Spec: [reminders](../spec.md), section 4.5.
 
 ## What

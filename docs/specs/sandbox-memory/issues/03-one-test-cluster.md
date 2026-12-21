@@ -1,5 +1,7 @@
 # The one test cluster
 
+Status: built in PR 239.
+
 Wave 1. Spec: [sandbox memory](../spec.md).
 
 ## What

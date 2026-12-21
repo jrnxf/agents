@@ -1,5 +1,7 @@
 # Pause the pool and hold its runs
 
+Status: built in PR 299.
+
 Wave 2. Spec: [credential health](../spec.md), sections 4.3 and 4.4.
 
 ## What

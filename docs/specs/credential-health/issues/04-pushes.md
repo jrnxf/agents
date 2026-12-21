@@ -1,8 +1,8 @@
 # The pushes
 
-Wave 3. Spec: [credential health](../spec.md), section 4.6.
+Status: built in PR 363.
 
-Status: done.
+Wave 3. Spec: [credential health](../spec.md), section 4.6.
 
 ## What
 

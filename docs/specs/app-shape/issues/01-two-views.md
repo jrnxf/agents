@@ -1,5 +1,8 @@
 # The sidebar gets two views and a swap row
 
+Status: built in PR 366.
+The desktop shell spec (section 5.15) later replaced this sidebar: PR 466 added the thin sidebar and the Workspace foot row.
+
 Wave 1. Spec: [threads and the dashboard](../spec.md), 4.1 and 4.2.
 
 ## What

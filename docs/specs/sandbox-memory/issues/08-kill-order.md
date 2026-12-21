@@ -1,5 +1,7 @@
 # The kill order
 
+Status: built in PR 242.
+
 Wave 2. Spec: [sandbox memory](../spec.md).
 
 ## What

@@ -1,5 +1,8 @@
 # G then D swaps the views with no motion
 
+Status: built in PR 381.
+The desktop shell spec (section 5.15) replaced the chord with the palette and ⌘, for Settings. The `chord` helper stays in `web/src/lib/shortcut.ts`, with no caller.
+
 Wave 3. Spec: [threads and the dashboard](../spec.md), 4.3 and question 6.8.
 
 ## What

@@ -1,5 +1,7 @@
 # A call is running or finished, never both, and its timer never resets
 
+Status: built in PR 314.
+
 Wave 1. Spec: [a live run page that does not flicker or jump](../spec.md), 4.4 and rule 4.
 
 ## What

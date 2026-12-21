@@ -1,5 +1,8 @@
 # The version bump
 
+Status: built in PR 333.
+It set 0.1.0-pre.26.
+
 Wave 4. Spec: [findings](../spec.md).
 
 ## What

@@ -1,5 +1,8 @@
 # The order menu and the stack
 
+Status: built in PR 398.
+The desktop shell spec (section 5.15) replaced the order menu and the stack with groups by repository and the "Needs you" filter (PR 466).
+
 Wave 2, beside issue 03. Spec: [the Needs you sidebar](../spec.md), 4.1 and 4.4.
 
 ## What
