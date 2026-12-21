@@ -120,6 +120,7 @@ function turn(
     lines: [],
     answers: [],
     cut: null,
+    failed: null,
   }
 }
 
