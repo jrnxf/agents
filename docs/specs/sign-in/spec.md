@@ -1,6 +1,6 @@
 # Spec: sign-in and pairing
 
-Status: a draft. The owner's review of it is open. Section 6.1 holds four choices that are costly to undo, each marked "Open: the owner picks". Section 6.2 holds the choices that this draft takes. No issue files exist yet. They come after the owner's picks.
+Status: approved. The owner decided the four choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. No issue files exist yet.
 Date: 2026-12-21.
 
 This is one of the eight specs of decision [0014](../../decisions/0014-thread-system-plan.md), item 1. The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -82,7 +82,7 @@ Not from Context7: a web app on the Home Screen of iOS does not share its storag
 
 ### 2.5 Comparable products
 
-The research of the build 3 plan opened these on 2026-12-21. This draft opened T3 Code, OpenCode and Happy again on 2026-12-21, because the picks lean on them.
+The research of the build 3 plan opened these on 2026-12-21. This spec opened T3 Code, OpenCode and Happy again on 2026-12-21, because the picks lean on them.
 
 | Product | How a device or a machine signs in | Source |
 |---|---|---|
@@ -216,7 +216,7 @@ The pick of open question 6.1.3.
 - So the hub needs no CORS answer for the app, the page needs no hub origin in `connect-src`, and the credential never enters the renderer, where a script that a message injects could read it.
 - The connection limit of Chromium is per host. A Node agent has no limit by default (section 2.4). So the shell does not need HTTP/2 on the hub for its streams. Not verified: that Chromium sends a request of a custom scheme handler outside its pool of 6. Issue work on the bridge measures it with 8 open streams.
 
-This replaces two lines of the desktop shell spec section 5.4: the hub origin in the CORS answer, and the hub origin in `connect-src` and `img-src`. The images of the hub load from `app://app/hub/…`, which `img-src 'self'` covers. The desktop shell spec takes the change when the owner approves this pick. This draft does not edit it.
+This replaces two lines of the desktop shell spec section 5.4: the hub origin in the CORS answer, and the hub origin in `connect-src` and `img-src`. The images of the hub load from `app://app/hub/…`, which `img-src 'self'` covers. The owner took this pick on 2026-12-21. The desktop shell spec takes the change in its own docs change. This spec does not edit it.
 
 **Where the credential lives.** `safeStorage` keeps its key in the Keychain, and other apps cannot read that key without a prompt (section 2.4). A file of mode `0600` is open to each process of the user. The hub credential reads every thread and every host run, so it gets the stronger store. Not verified: whether an ad-hoc signed app that updates gets a Keychain prompt at each update. The issue of the Mac app checks it on two builds in a row. If it prompts each time, the credential lives in a file of mode `0600` until the app has a Developer ID signature, and the spec records that.
 
@@ -355,43 +355,43 @@ The deploy of this change locks the browser out until it pairs. The owner runs `
 
 ## 6. Decisions
 
-### 6.1 Open: the owner picks
+### 6.1 Decided by the owner
 
-Each one is costly to undo. The rally page `sign-in.html` shows them with a visual.
+Each one is costly to undo. The owner took the recommended option of each on 2026-12-21.
 
-**6.1.1 What a device and a runner hold.** Each paired device and runner keeps it for months, and the hub stores its form. Open: the owner picks.
+**6.1.1 What a device and a runner hold.** Each paired device and runner keeps it for months, and the hub stores its form. Decided: an opaque random secret for each device, stored as a digest.
 
 | Option | Who does this | The data |
 |---|---|---|
-| **An opaque random secret, one for each device, stored as a digest on the hub.** A cookie in a browser, a bearer header elsewhere (pick) | T3 Code (sessions in a store, as a cookie or a bearer). OpenCode (a session cookie, or a session token used as the password). Happy ends in a bearer token too | A removal is one deleted row, and it holds at the next request. 256 bits make a guess hopeless. A leak of a log line with the header leaks the secret. That is why rule 4 keeps it out of URLs |
+| **An opaque random secret, one for each device, stored as a digest on the hub.** A cookie in a browser, a bearer header elsewhere (decided) | T3 Code (sessions in a store, as a cookie or a bearer). OpenCode (a session cookie, or a session token used as the password). Happy ends in a bearer token too | A removal is one deleted row, and it holds at the next request. 256 bits make a guess hopeless. A leak of a log line with the header leaks the secret. That is why rule 4 keeps it out of URLs |
 | A signed token (a JWT) that lasts minutes, plus a refresh secret | No product of section 2.5 names one | The hub must still store the refresh secret to remove a device. So it adds a signing key and a refresh flow, and still needs the table |
 | A key pair on each device. The hub stores the public key, and each request or each session start is signed | Happy (its sign-in). T3 Code offers DPoP as an option next to the bearer | A leaked header is useless without the key. A browser can keep a key that it cannot export (WebCrypto), but each client must sign. The Expo app and the runner need their own signing code |
 
-**6.1.2 How a pairing starts.** Each device and runner of the owner goes through it, and each client builds its screen. Open: the owner picks.
+**6.1.2 How a pairing starts.** Each device and runner of the owner goes through it, and each client builds its screen. Decided: a one-time link with a QR code and a typed code.
 
 | Option | Who does this | The data |
 |---|---|---|
-| **A one-time link with a QR code and a typed code, made on a signed-in device or on the host command line** (pick) | T3 Code (a pairing link or QR). OpenCode (a single-use code in a link). Claude Code Remote Control and the Codex app (a QR, with an account) | 4 of the 7 products of section 2.5. The typed code is needed: the installed web app on iOS does not share storage with Safari, so a scanned QR does not sign it in |
+| **A one-time link with a QR code and a typed code, made on a signed-in device or on the host command line** (decided) | T3 Code (a pairing link or QR). OpenCode (a single-use code in a link). Claude Code Remote Control and the Codex app (a QR, with an account) | 4 of the 7 products of section 2.5. The typed code is needed: the installed web app on iOS does not share storage with Safari, so a scanned QR does not sign it in |
 | The new device asks and shows a code. A signed-in device approves it | Happy (a terminal auth request that a phone approves). T3 Code (T3 Connect, "Add a machine without signing in on it") | It needs no code typed on a phone, and it fits a runner with no screen. But each pending request needs a list on the hub that anyone behind the network gate can add to, and the owner must compare two codes to be safe |
 | A passkey on the hub (WebAuthn) | No product of section 2.5 | No account and phishing-proof. But a passkey binds to the origin of the hub. The window of the shell is `app://app`, and a runner has no screen, so both still need another way. Two ways to keep |
 
-**6.1.3 How the Mac app holds its credential and reaches the hub.** A security boundary of the shell. Open: the owner picks.
+**6.1.3 How the Mac app holds its credential and reaches the hub.** A security boundary of the shell. Decided: the main process keeps the credential and serves the hub on `app://app/hub/`.
 
 | Option | Who does this | The data |
 |---|---|---|
-| **The main process keeps the credential in `safeStorage` and serves the hub on `app://app/hub/`, as it serves the runner** (pick) | No product of section 2.5 documents how its desktop window calls its server. The runner bridge of the desktop shell spec section 5.3 is the same design | The credential never enters the renderer. No CORS on the hub and no hub origin in the page policy. A Node agent has no limit of 6 connections, so HTTP/2 on the hub is not needed for the shell (not verified for a custom scheme). The cost: one more proxy path in the main process |
+| **The main process keeps the credential in `safeStorage` and serves the hub on `app://app/hub/`, as it serves the runner** (decided) | No product of section 2.5 documents how its desktop window calls its server. The runner bridge of the desktop shell spec section 5.3 is the same design | The credential never enters the renderer. No CORS on the hub and no hub origin in the page policy. A Node agent has no limit of 6 connections, so HTTP/2 on the hub is not needed for the shell (not verified for a custom scheme). The cost: one more proxy path in the main process |
 | The window calls the hub directly. The preload gives it the credential, and the hub answers CORS for `app://app` | The desktop shell spec section 5.4 drafted this, before this spec | One code path with the browser. But the credential sits in the memory of the renderer, where a script that a rendered message injects could take it. The hub must serve HTTP/2, or 6 streams use every connection |
 | The window calls the hub directly with a cookie | OpenCode gives a browser a cookie | `app://app` is another site than the hub, so the cookie needs `SameSite=None` and a CORS answer with credentials. Each browser that blocks cookies of another site breaks it |
 
-**6.1.4 Which routes need the sign-in.** It changes how the console and each tool of today work. Open: the owner picks.
+**6.1.4 Which routes need the sign-in.** It changes how the console and each tool of today work. Decided: each route of the hub needs the sign-in.
 
 | Option | Who does this | The data |
 |---|---|---|
-| **Each route of the hub, the console of today too. The network gate stays outside** (pick) | T3 Code and OpenCode protect their whole server | One rule, and no route that a person can forget. The console starts runs that cost money and answers approvals, which is as strong as a thread command. The cost: the host command line must send the runs token, and the browser pairs once after the deploy |
+| **Each route of the hub, the console of today too. The network gate stays outside** (decided) | T3 Code and OpenCode protect their whole server | One rule, and no route that a person can forget. The console starts runs that cost money and answers approvals, which is as strong as a thread command. The cost: the host command line must send the runs token, and the browser pairs once after the deploy |
 | Only the thread paths (`/v1/…`) and the runner line. The console (`/api/…`) stays behind the network gate alone | Vibe Kanban keeps a server with no login, behind allowlists | Less change now. But a page that reads both would hold two rules. And a person on the network can still approve a tool call on the host with no sign-in |
 | No sign-in. The network gate alone | Vibe Kanban | Decision 0007 rules it out: a person who reaches the hub could run code on each paired Mac |
 
-### 6.2 Taken in this draft
+### 6.2 Taken in this spec
 
 Each one is easy to change later. The reason is next to it.
 
@@ -452,4 +452,4 @@ No issue files yet. They come after the owner's picks. A sketch, under the picks
 - **A hosted account, a hosted relay and a sign-in from outside the private network**: decision 0013, item 6.
 - **Scopes on a device**, guest links and links between two hubs.
 - **The final name** and the prefix of the credentials after it (decision 0014, item 7).
-- **A change to the desktop shell spec.** Section 5.7 names the one change it needs, when the owner picks option 6.1.3.
+- **A change to the desktop shell spec.** Section 5.7 names the one change it needs, now that the owner picked option 6.1.3.
