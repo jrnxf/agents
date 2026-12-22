@@ -55,6 +55,10 @@ const HARD_LINK =
   "The file has more than one hard link, so it may be a file of another folder. Copy it into the folder of this thread, then show the copy."
 const NO_SUCH = "No file is at this path."
 const LOOP = "The path has a loop of links, so it names no file."
+export const NO_TEMP =
+  "The runner could not read its temp folder (getconf DARWIN_USER_TEMP_DIR), so it shows no file."
+export const NO_GUARD =
+  "The runner could not find its home, temp or data folder, so it shows no file."
 const NO_PROC =
   "The runner could not check where the open file is (/proc/self/fd), so it shows no file."
 
@@ -135,8 +139,9 @@ async function darwinUserTemp(): Promise<string | null> {
     const { stdout } = await promisify(execFile)(
       "/usr/bin/getconf",
       ["DARWIN_USER_TEMP_DIR"],
-      // A hung getconf gives null too, so no folder counts.
-      { encoding: "utf8", timeout: 2_000 },
+      // A hung getconf gives null too, so the show is refused. SIGKILL stops
+      // a child that ignores SIGTERM.
+      { encoding: "utf8", timeout: 2_000, killSignal: "SIGKILL" },
     )
     const temp = stdout.trim()
     return isAbsolute(temp) ? await realOrNull(temp) : null
@@ -167,19 +172,20 @@ const DARWIN_USER_FOLDERS = "/private/var/folders"
  * folder of this user (`<folder>/T` in `/var/folders`), and each guard as a
  * path through the data volume, so a guard does not depend on how
  * `realpath` maps a firmlink. The data volume holds each of them, so it is
- * refused too. Null when one of these folders has no real path.
+ * refused too. A refusal for the agent when one of these folders has no
+ * real path, or getconf fails.
  */
-async function guardsOf(data: string): Promise<Guards | null> {
+async function guardsOf(data: string): Promise<Guards | string> {
   const held = [
     await realOrNull(homedir()),
     await realOrNull(tmpdir()),
     await realOrNull(data),
   ]
-  if (held.some((path) => path === null)) return null
+  if (held.some((path) => path === null)) return NO_GUARD
   const real = held.filter((path) => path !== null)
   if (process.platform !== "darwin") return { held: real, userTemp: null }
   const userTemp = await darwinUserTemp()
-  if (userTemp === null) return null
+  if (userTemp === null) return NO_TEMP
   real.push(dirname(userTemp))
   const throughData = real.map((path) => DARWIN_DATA + path)
   return { held: [...real, ...throughData], userTemp }
@@ -195,21 +201,23 @@ function isGuarded(path: string, guards: Guards): boolean {
   if (guards.held.some((one) => path === one || inside(path, one))) return true
   const temp = guards.userTemp
   if (temp === null) return false
+  // The path through the data volume is defense in depth: `realpath` maps
+  // it to `/private/var/folders` today, so no real path reaches it.
   const userFolders = [DARWIN_USER_FOLDERS, DARWIN_DATA + DARWIN_USER_FOLDERS]
   const inUserFolders = userFolders.some((one) => inside(one, path))
   return inUserFolders && !inside(temp, path)
 }
 
 /**
- * The real folders of the thread that exist and are not guarded. With a
- * guarded folder that has no real path, no folder counts.
+ * The real folders of the thread that exist and are not guarded, or the
+ * refusal of `guardsOf`.
  */
 async function realFolders(
   folders: readonly string[],
   data: string,
-): Promise<string[]> {
+): Promise<string[] | string> {
   const guards = await guardsOf(data)
-  if (guards === null) return []
+  if (typeof guards === "string") return guards
   const real: string[] = []
   for (const folder of folders) {
     if (!isAbsolute(folder)) continue
@@ -386,6 +394,7 @@ export const chatShow = defineTool({
   async handler({ path, caption }, { caller, runner, toolUseId }) {
     const folders = await runner.shows.folders(caller.thread)
     const roots = await realFolders(folders.roots, folders.data)
+    if (typeof roots === "string") return fail(roots)
     const opened = await openInside(roots, folders.cwd, path)
     if (!opened.ok) return fail(opened.message)
     const name = basename(opened.real)
