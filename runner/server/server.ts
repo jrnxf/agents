@@ -13,9 +13,12 @@ import {
   refuseUnknownCommand,
   type SourceInfo,
 } from "@jrnxf/agents/chat/protocol"
+import { disposition } from "@jrnxf/agents/chat/server"
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 
+import { attachmentLimits, nameIsValid } from "../attachments/limits"
+import { AttachmentRefused, type RefusedCode } from "../attachments/store"
 import { HostStopped, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
 import { providers } from "../providers"
@@ -221,6 +224,114 @@ const INFO_WAIT_MS = 3_000
 
 const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
 
+// Runner issue 09: the two attachment paths (runner spec 5.9). Only the
+// socket serves them, with no token: the file mode of the socket is the
+// check of the owner. They never reach the line to the hub.
+const ATTACHMENT_PATH = /^\/v1\/attachments\/([^/]+)$/
+
+// The bytes come from the owner, or from an agent. These headers keep an
+// HTML or an SVG file from running a script where the app shows it. The
+// bytes of an id never change (rule 8).
+const ATTACHMENT_READ_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy": "default-src 'none'; sandbox",
+  "Cache-Control": "private, max-age=31536000, immutable",
+} as const
+
+const REFUSED_STATUS: Record<RefusedCode, number> = {
+  name_invalid: 400,
+  body_invalid: 400,
+  hash_mismatch: 400,
+  file_too_large: 413,
+  image_too_large: 413,
+}
+
+const FILE_MIB = attachmentLimits.fileBytes / (1024 * 1024)
+
+/** `POST /v1/attachments?name=`: the raw bytes, streamed to the store. */
+async function uploadAttachment(
+  core: Runner,
+  request: Request,
+  url: URL,
+): Promise<Response> {
+  const header = request.headers.get("content-length")
+  if (header === null) {
+    return problem(411, "length_required", "The upload needs a Content-Length.")
+  }
+  const length = /^\d+$/.test(header) ? Number(header) : Number.NaN
+  if (!Number.isSafeInteger(length)) {
+    return problem(400, "body_invalid", "The Content-Length is not a number.")
+  }
+  if (length === 0 || request.body === null) {
+    return problem(400, "body_invalid", "The file is empty.")
+  }
+  const name = url.searchParams.get("name") ?? ""
+  if (!nameIsValid(name)) {
+    return problem(
+      400,
+      "name_invalid",
+      `A name has 1 to ${attachmentLimits.nameLength} characters, with no "/", no control character and no leading ".".`,
+    )
+  }
+  // From the header, before the runner reads a byte of the body.
+  if (length > attachmentLimits.fileBytes) {
+    return problem(
+      413,
+      "file_too_large",
+      `A file can be at most ${FILE_MIB} MiB.`,
+    )
+  }
+  try {
+    const attachment = await core.attachments.put(request.body, name, {
+      length,
+    })
+    return Response.json({ attachment }, { status: 201 })
+  } catch (error) {
+    if (error instanceof AttachmentRefused) {
+      return problem(REFUSED_STATUS[error.code], error.code, error.message)
+    }
+    throw error
+  }
+}
+
+/** `GET /v1/attachments/:id`: the bytes, as an image or as a download. */
+async function readAttachment(core: Runner, id: string): Promise<Response> {
+  const opened = await core.attachments.open(id)
+  if (opened === null) {
+    return problem(404, "attachment_unknown", "This runner holds no such file.")
+  }
+  const { row, file } = opened
+  const image = row.kind === "image" && row.mediaType !== null
+  return new Response(file, {
+    headers: {
+      ...ATTACHMENT_READ_HEADERS,
+      "Content-Type": image
+        ? (row.mediaType ?? "")
+        : "application/octet-stream",
+      "Content-Disposition": disposition(
+        image ? "inline" : "attachment",
+        row.name,
+      ),
+    },
+  })
+}
+
+/** The answer of an attachment path, or null for another path. */
+function attachmentPath(
+  core: Runner,
+  request: Request,
+  url: URL,
+): Promise<Response> | null {
+  if (url.pathname === "/v1/attachments" && request.method === "POST") {
+    return uploadAttachment(core, request, url)
+  }
+  const match = ATTACHMENT_PATH.exec(url.pathname)
+  if (match !== null && request.method === "GET") {
+    return readAttachment(core, match[1] ?? "")
+  }
+  return null
+}
+
 export function startServer(options: ServerOptions): RunnerServer {
   const { folder, core } = options
   const path = join(folder, SOCKET_FILE)
@@ -344,6 +455,8 @@ export function startServer(options: ServerOptions): RunnerServer {
       const source = core.followThreads(cursorOf(request, url))
       return stream(request, source, listMessage)
     }
+    const attachment = attachmentPath(core, request, url)
+    if (attachment !== null) return attachment
     const match = THREAD_PATH.exec(url.pathname)
     if (match !== null) {
       let thread: string

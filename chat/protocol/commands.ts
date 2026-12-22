@@ -255,6 +255,11 @@ export const REFUSAL = {
    * or more than one label for a question with a single choice.
    */
   answerInvalid: "answer_invalid",
+  // Runner issue 09: the limits of a message.
+  /** An attachment of the draft names no file that the runner holds. */
+  attachmentUnknown: "attachment_unknown",
+  /** The draft holds more than 100 attachments, or more than 80 MiB. */
+  attachmentsTooLarge: "attachments_too_large",
 } as const
 
 /**

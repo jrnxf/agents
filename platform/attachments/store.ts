@@ -3,6 +3,7 @@
 // service process, so its counter of reserved bytes sees every upload in
 // flight. The name from the browser never names a file on the host.
 
+import { imageTypeOf, MAGIC_BYTES, sniff } from "@jrnxf/agents/chat/server"
 import { randomUUID } from "node:crypto"
 import { mkdir, open, readdir, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
@@ -14,7 +15,6 @@ import {
 } from "../db/attachments"
 import { readDisk } from "../disk"
 import { attachmentLimits, formatBytes } from "./limits"
-import { imageTypeOf, MAGIC_BYTES, sniff } from "./sniff"
 
 import type { Db } from "../db/pool"
 
