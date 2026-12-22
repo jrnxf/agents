@@ -145,6 +145,7 @@ describe("the caller rule and the runs token", () => {
     method: string,
     peer: string,
     headers: Record<string, string> = {},
+    check: CredentialCheck = credentials,
   ) {
     return statusOf(
       checkRequest(
@@ -161,7 +162,7 @@ describe("the caller rule and the runs token", () => {
         policy,
         route,
         peer,
-        credentials,
+        check,
       ),
     )
   }
@@ -222,18 +223,44 @@ describe("the caller rule and the runs token", () => {
     }
     // A path with no route, such as a page of the console.
     expect(await status(null, "/", "GET", stranger)).toBe(403)
-    // A stolen device credential, from a peer that is not trusted.
+    // A stolen device credential, from a peer that is not trusted. The
+    // check of a credential marks its last use, so it must not run: a valid
+    // secret and a wrong one get the same answer, and the runs token still
+    // works.
     const runs = routes.find(
       (route) => route.method === "GET" && route.path === "/api/runs",
     )
+    const untouched: CredentialCheck = () => {
+      throw new Error("A peer that is not trusted reached the credential check")
+    }
+    const answers: (number | undefined)[] = []
     for (const headers of [
       { authorization: `Bearer ${deviceSecret}` },
       { authorization: `Bearer ${deviceSecret}`, ...deviceCookie },
+      { authorization: `Bearer agd_${"b".repeat(43)}` },
     ]) {
-      expect(
-        await status(runs ?? null, "/api/runs", "GET", stranger, headers),
-      ).toBe(403)
+      answers.push(
+        await status(
+          runs ?? null,
+          "/api/runs",
+          "GET",
+          stranger,
+          headers,
+          untouched,
+        ),
+      )
     }
+    expect(answers).toEqual([401, 401, 401])
+    expect(
+      await status(
+        runs ?? null,
+        "/api/runs",
+        "GET",
+        stranger,
+        { authorization: `Bearer ${runsToken}` },
+        untouched,
+      ),
+    ).toBeUndefined()
   })
 
   test("the runs token reaches no owner control, from a trusted peer too", async () => {
