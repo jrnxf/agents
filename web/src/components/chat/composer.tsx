@@ -82,6 +82,11 @@ export type ComposerShellProps = (PlainField | HostField) & {
     /** False while the session takes no files now. */
     can?: boolean
   }
+  /**
+   * A row above the files, as the note tray (notes spec 5.7). It wraps,
+   * where the row of files scrolls sideways on a phone. Shows when set.
+   */
+  tray?: React.ReactNode
   /** The row above the field, as the files to send. Shows when set. */
   attachments?: React.ReactNode
   /** More items for the menu of the plus button. */
@@ -124,6 +129,7 @@ export function ComposerShell({
   send,
   cancel,
   files,
+  tray,
   attachments,
   menuItems,
   plus,
@@ -190,11 +196,16 @@ export function ComposerShell({
             files.add(Array.from(event.dataTransfer.files))
           }}
         >
+          {tray && <PromptInputHeader>{tray}</PromptInputHeader>}
           {attachments && (
             <PromptInputHeader
               // One row that scrolls on a phone, so three files do not take
               // a third of the screen.
-              className="*:shrink-0 max-sm:no-scrollbar max-sm:scroll-fade-x max-sm:flex-nowrap max-sm:overflow-x-auto"
+              className={cn(
+                "*:shrink-0 max-sm:no-scrollbar max-sm:scroll-fade-x max-sm:flex-nowrap max-sm:overflow-x-auto",
+                // The gap of the row, under a tray.
+                Boolean(tray) && "pt-2",
+              )}
             >
               {attachments}
             </PromptInputHeader>

@@ -123,8 +123,8 @@ export type RedeemResult =
  * Redeems a pairing code for a credential. A wrong, used and ended code, and
  * a code of the other kind, all fail with the same `pairing_invalid`. After
  * the limit of failed redeems in the last minute, each redeem fails with
- * `pairing_limit`. The secret of the credential is in the answer and nowhere
- * else.
+ * `pairing_limit`. A redeem that throws keeps its slot, so it counts as a
+ * failure. The secret of the credential is in the answer and nowhere else.
  */
 export async function redeemPairing(
   db: Db,

@@ -1,0 +1,36 @@
+// The document of a page frame (notes spec, section 5.5, the page frame
+// boundary). The frame has an opaque origin, and it inherits the policy of
+// the app: `script-src 'self'`. That `'self'` still passes each script file
+// of the app origin, and an agent page may name one. So the document starts
+// with a policy of its own, a fresh nonce for each document, and only the
+// page layer gets that nonce. A script must pass both policies: the layer
+// file runs, and an inline script or another file of the page does not.
+
+/** The path of the page layer file in the web build (`web/public`). */
+export const PAGE_LAYER_PATH = "/page-layer.js"
+
+/**
+ * A nonce of 128 random bits. `getRandomValues` works on plain http too,
+ * where `randomUUID` does not.
+ */
+function newNonce(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return btoa(String.fromCharCode(...bytes))
+}
+
+/**
+ * The `srcdoc` of a page frame: the policy, the page layer, then the HTML of
+ * the agent page as it is. `layerUrl` is the layer file on the app origin.
+ * Each call makes a new nonce, so two frames never share one.
+ */
+export function pageDocument(html: string, layerUrl: string): string {
+  const nonce = newNonce()
+  // The doctype keeps the page out of quirks mode: the doctype of the page
+  // comes after the head has started, and the parser drops it.
+  return [
+    "<!doctype html>",
+    `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'">`,
+    `<script nonce="${nonce}" src="${encodeURI(layerUrl)}"></script>`,
+    html,
+  ].join("")
+}

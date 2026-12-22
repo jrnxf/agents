@@ -961,7 +961,11 @@ describe("the thread host", () => {
     const restarted = h.crash()
     await restarted.ready
     expect(restarted.state(h.thread)?.queued[0]?.notes).toEqual(notes)
-    await restarted.command(send(h, "c"))
+    // An empty list is no notes: the queued draft leaves the field out.
+    const empty = send(h, "c")
+    if (empty.type !== "message.send") throw new Error("Not a send.")
+    await restarted.command({ ...empty, draft: { ...empty.draft, notes: [] } })
+    expect(restarted.state(h.thread)?.queued.at(-1)).not.toHaveProperty("notes")
     await waitFor(
       () => driver(h).requests.some((r) => r.kind === "start"),
       "b starts",
@@ -972,8 +976,96 @@ describe("the thread host", () => {
     expect(sent).toEqual([notes, notes])
   })
 
+  // Notes issue 02, test 2, and spec section 1, item 1: the owner notes a
+  // sentence of an answer and lines of a diff in one send. Bug: the agent
+  // gets neither place, or the log keeps the block in the owner's text.
+  test("the notes block is stored in the log", async () => {
+    const h = harness()
+    const sdk = fakeQuery([1, 2].map(() => ({ messages: load("text") })))
+    h.make = ({ sink, settings, data }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+        ...(data !== null && isClaudeData(data) ? { data } : {}),
+      })
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "first"),
+      provider: "claude",
+      model: "claude-opus-5-5",
+    })
+    const idle = () =>
+      waitFor(() => runner.state(h.thread)?.state === "idle", "the turn ends")
+    await idle()
+    const answer = await entryOf(
+      h,
+      ({ event }) => event.type === "step.end" && event["kind"] === "text",
+    )
+    const notes: Note[] = [
+      {
+        id: "n1",
+        text: "Is this true?",
+        on: {
+          kind: "text",
+          seq: answer.seq,
+          start: 0,
+          end: 5,
+          quote: "Hello",
+          prefix: "",
+          suffix: "",
+        },
+      },
+      {
+        id: "n2",
+        text: "",
+        on: {
+          kind: "diff",
+          file: "src/app.ts",
+          side: "new",
+          startSide: "old",
+          start: 12,
+          end: 13,
+          source: { seq: answer.seq },
+          lines: "-if (a) {\n+if (a && b) {",
+        },
+      },
+    ]
+    const sent = send(h, "Look at these.")
+    if (sent.type !== "message.send") throw new Error("Not a send.")
+    await runner.command({ ...sent, draft: { ...sent.draft, notes } })
+    await idle()
+
+    expect(sdk.calls[1]?.prompts[0]?.message.content).toBe(
+      [
+        "Look at these.",
+        "",
+        '<notes count="2">',
+        '<note n="1" kind="text" turn="1" entry="answer">',
+        "<selected>Hello</selected>",
+        "<comment>Is this true?</comment>",
+        "</note>",
+        '<note n="2" kind="diff" file="src/app.ts" side="new" start-side="old" lines="12-13">',
+        "<selected>",
+        "-if (a) {\n+if (a && b) {",
+        "</selected>",
+        "<comment/>",
+        "</note>",
+        "</notes>",
+      ].join("\n"),
+    )
+    const message = await entryOf(
+      h,
+      ({ event }) =>
+        event.type === "user.message" && event["text"] === "Look at these.",
+    )
+    expect(message.event).toMatchObject({ text: "Look at these.", notes })
+  })
+
   // Bug: a draft over the note limits goes in the log for good, larger than
-  // the entry limit (notes spec 5.2 and decision 9).
+  // the entry limit (notes spec 5.2 and decision 9), or with one note id
+  // twice, which a reader keys on.
   test("the runner takes a draft over the note limits", async () => {
     const h = harness()
     const runner = await h.start()
@@ -989,6 +1081,17 @@ describe("the thread host", () => {
     const notes = Array.from({ length: 201 }, (_, n) => note(n))
     expect(
       await runner.command({ ...command, draft: { ...command.draft, notes } }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    const twice = send(h, "b")
+    if (twice.type !== "message.send") throw new Error("Not a send.")
+    expect(
+      await runner.command({
+        ...twice,
+        draft: { ...twice.draft, notes: [note(0), note(0)] },
+      }),
     ).toMatchObject({
       state: "refused",
       reason: { code: NOTE_REFUSAL.overLimit },
@@ -1089,7 +1192,7 @@ describe("the thread host", () => {
     ]
     expect(await runner.command(bad)).toMatchObject({
       state: "refused",
-      reason: { code: HOST_REFUSAL.nameInvalid },
+      reason: { code: REFUSAL.nameInvalid },
     })
     const first = create(h, "a")
     first.message.attachments = [{ ...svg, kind: "image", bytes: 1 }]

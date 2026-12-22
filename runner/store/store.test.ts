@@ -292,6 +292,7 @@ describe("the store", () => {
     side.exec("DROP TABLE pull_requests")
     side.exec("DROP TABLE attachments")
     side.exec("DROP TABLE attachment_refs")
+    side.exec("DROP TABLE settings")
     side.exec("PRAGMA user_version = 1")
     side.close()
 
@@ -351,8 +352,25 @@ describe("the store", () => {
     expect(whole).toHaveLength(5000)
     for (const entry of whole) entrySchema.parse(entry)
     // Each cursor reads a page, as the line does. Every 250th cursor reads
-    // the whole rest of the log.
-    for (let seq = 0; seq <= 5000; seq++) {
+    // the whole rest of the log. A read of all 5,001 cursors took about 4s
+    // on a quiet machine and timed out under load, so the test checks the
+    // edges that can break (the start, the end, each commit batch of 50 and
+    // its neighbours, the page size of 100) and a fixed-seed sample.
+    const cursors = new Set<number>()
+    for (let seq = 0; seq <= 5; seq++) cursors.add(seq)
+    for (let seq = 4895; seq <= 5000; seq++) cursors.add(seq)
+    for (let batch = 0; batch <= 5000; batch += 50) {
+      for (const seq of [batch - 1, batch, batch + 1]) {
+        if (seq >= 0 && seq <= 5000) cursors.add(seq)
+      }
+    }
+    for (const seq of [99, 100, 101, 4899, 4900, 4901]) cursors.add(seq)
+    let state = 20261222
+    for (let i = 0; i < 100; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      cursors.add(state % 5001)
+    }
+    for (const seq of [...cursors].toSorted((a, b) => a - b)) {
       const page = s.readAfter(THREAD, { log: LOG, seq }, 100)
       expect(page).toEqual({
         kind: "entries",
@@ -362,5 +380,35 @@ describe("the store", () => {
       const rest = s.readAfter(THREAD, { log: LOG, seq })
       expect(rest).toEqual({ kind: "entries", entries: whole.slice(seq) })
     }
+  })
+
+  // A child that opens a pull request and its parent that links it by the
+  // same number would both fix one failure in one folder (build plan, gap
+  // 22).
+  test("two threads fix one pull request", () => {
+    const s = store(folder())
+    s.changeSettings({ autoFix: true })
+    const link = (thread: string) => {
+      create(s, thread)
+      s.lane(thread).commit({
+        pullRequest: {
+          repository: "acme/widgets",
+          number: 7,
+          by: "link",
+          read: {},
+        },
+      })
+    }
+    link(THREAD)
+    link(OTHER)
+    const fixers = () =>
+      s
+        .pullRequests()
+        .filter((row) => row.autoFix)
+        .map((row) => row.thread)
+    expect(fixers()).toEqual([THREAD])
+    const key = { repository: "acme/widgets", number: 7 }
+    expect(s.setAutoFix({ ...key, thread: OTHER }, true, true)).toBe(true)
+    expect(fixers()).toEqual([OTHER])
   })
 })

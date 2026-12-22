@@ -8,7 +8,11 @@
 // owner (section 5.5). Each answer that the owner did not give is a decline
 // or a cancel: a stop, a closed card and a lost answer never let a command
 // run.
-import { codexModes, checkCodex } from "../../providers/codex"
+import {
+  codexModes,
+  checkCodex,
+  recordCodexLimits,
+} from "../../providers/codex"
 import { endProcessGroup } from "../claude/process"
 import {
   approvalAsk,
@@ -24,7 +28,12 @@ import {
 } from "./asks"
 import { makeCodexMap, noTokens, turnMethods, type MapOut } from "./map"
 import { startCodex } from "./rpc"
-import { threadOpened, turnNotice, turnStarted } from "./schema"
+import {
+  rateLimitSnapshot,
+  threadOpened,
+  turnNotice,
+  turnStarted,
+} from "./schema"
 
 import type {
   Draft,
@@ -681,6 +690,9 @@ export function makeCodexDriver(
       onTurn(turn, method, params)
       return true
     }
+    if (method === "account/rateLimits/updated") {
+      return onRateLimits(p, params)
+    }
     if (method === "error") {
       const error = (params as { error?: { message?: unknown } } | undefined)
         ?.error?.message
@@ -688,6 +700,27 @@ export function makeCodexDriver(
       return true
     }
     return false
+  }
+
+  // The windows go to the plan limits of the runner, and a turn writes one
+  // sample of each into its log, as a Claude turn does (spec section 5.8).
+  function onRateLimits(p: Proc, params: unknown): boolean {
+    const one = rateLimitSnapshot.safeParse(params)
+    if (!one.success) return false
+    // A sparse update: a null window keeps the last value of that window.
+    const windows = recordCodexLimits(one.data.rateLimits, "update")
+    const turn = turnOn(p)
+    if (turn === null) return true
+    for (const { window, utilization, resetsAt, status } of windows) {
+      sink.event(turn.id, {
+        type: "rate_limit.sample",
+        window,
+        utilization,
+        resetsAt,
+        status,
+      })
+    }
+    return true
   }
 
   async function exited(p: Proc) {
