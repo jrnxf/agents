@@ -717,7 +717,9 @@ function waitedIn(
   const end = to ?? now
   let ms = 0
   for (const wait of waits) {
-    const overlap = Math.min(end, wait.to ?? now) - Math.max(from, wait.from)
+    // An open wait goes on to the present, as in `activeMs`.
+    const until = wait.to ?? Math.max(now, end)
+    const overlap = Math.min(end, until) - Math.max(from, wait.from)
     if (overlap > 0) ms += overlap
   }
   return ms

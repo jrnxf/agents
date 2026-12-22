@@ -222,7 +222,14 @@ function startsTurn(step: StreamStep, current: StreamStep[]): boolean {
    Time
 ------------------------------------------------------------------ */
 
-/** Milliseconds from `from` to `to`, less the time that the run waited. */
+/**
+ * Milliseconds from `from` to `to`, less the time that the run waited.
+ *
+ * An open wait goes on to the present. The clock of the page ticks once a
+ * second, so an event can be newer than `now`: the result of an approved
+ * call comes before the resume that closes the wait. Such an event still
+ * falls in the wait, so the time does not grow until the resume.
+ */
 export function activeMs(
   from: number,
   to: number,
@@ -232,7 +239,7 @@ export function activeMs(
   if (to <= from) return 0
   let ms = to - from
   for (const wait of waits) {
-    const end = wait.to ?? now
+    const end = wait.to ?? Math.max(now, to)
     const overlap = Math.min(to, end) - Math.max(from, wait.from)
     if (overlap > 0) ms -= overlap
   }

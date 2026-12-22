@@ -142,6 +142,15 @@ describe("activeMs", () => {
     ]
     expect(activeMs(0, 10_000, waits, 10_000)).toBe(4000)
   })
+
+  // The result of an approved call comes before the resume that closes the
+  // wait, and the clock of the page can be a second old. The call time
+  // showed 1.4s for a few frames, then 0.6s once the resume came.
+  test("an open wait holds an event newer than the clock of the page", () => {
+    const open = [{ from: 600, to: null }]
+    const closed = [{ from: 600, to: 1500 }]
+    expect(activeMs(0, 1400, open, 600)).toBe(activeMs(0, 1400, closed, 600))
+  })
 })
 
 describe("buildTurns", () => {
