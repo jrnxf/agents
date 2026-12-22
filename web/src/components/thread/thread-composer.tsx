@@ -491,139 +491,142 @@ export function ThreadComposer({
     <div
       data-slot="thread-composer"
       hidden={question}
-      className={cn(
-        "mx-auto flex w-full max-w-[768px] flex-col gap-2 px-5 pb-4.5",
-        phone && PHONE_COMPOSER,
-      )}
+      className={cn("w-full px-5 pb-4.5", phone && PHONE_COMPOSER)}
     >
-      {shown.map((message) => {
-        const own = sentCommands.find((s) => s.command === message.command.id)
-        const delivery =
-          message.state === "held" && own !== undefined
-            ? deliveryOf(own, {
-                mailbox,
-                queued: state?.queued ?? [],
-                entries: log.entries,
-              })
-            : null
-        return (
-          <PendingMessage
-            key={message.command.draft.id}
-            message={message}
-            delivery={delivery}
-            takeBack={
-              delivery?.kind === "waiting" || delivery?.kind === "refused"
-                ? {
-                    label: delivery.kind === "waiting" ? "Take back" : "Remove",
-                    pending: takingBack === message.command.id,
-                    run: () => void takeBack(message),
-                  }
-                : undefined
-            }
-            onRetry={() => void dispatch(retryOutgoing(message))}
-            onRemove={() => putBack(message)}
-          />
-        )
-      })}
-      <ComposerShell
-        field={renderField}
-        onSubmit={() => {
-          if (primary !== null) submit(primary.how)
-        }}
-        placeholder={phone ? "Message" : PLACEHOLDER}
-        label="Message"
-        empty={empty}
-        send={{
-          pending: false,
-          ready: primary !== null && !uploading,
-          ...(primary === null ? {} : { label: primary.label }),
-        }}
-        {...(controls.stop && turn !== null
-          ? {
-              cancel: {
-                run: () => void cancel(),
-                can: true,
-                pending: cancelling,
-                label: "Stop the turn",
-              },
-            }
-          : {})}
-        {...(controls.attachments === false || (phone && !plusRows)
-          ? {}
-          : { files: { add: addFiles } })}
-        {...(phone && plusRows
-          ? { plus: () => setPlusOpen(true), plusRef: plusButton }
-          : {})}
-        // Round 12: a 10px corner and a field of two lines, as in the mock.
-        // The phone: a one-line field in a rounder box.
-        className={phone ? PHONE_BOX : "*:data-[slot=input-group]:rounded-lg"}
-        {...(controls.off ? { disabled: controls.reason ?? "" } : {})}
-        above={
-          queued.length > 0 && (
-            <ComposerQueue
-              queued={queued}
-              label="queued for the next turn"
-              remove={{
-                run: (id) => void remove(id),
-                pending: removing,
-              }}
+      <div className="mx-auto flex max-w-3xl flex-col gap-2">
+        {shown.map((message) => {
+          const own = sentCommands.find((s) => s.command === message.command.id)
+          const delivery =
+            message.state === "held" && own !== undefined
+              ? deliveryOf(own, {
+                  mailbox,
+                  queued: state?.queued ?? [],
+                  entries: log.entries,
+                })
+              : null
+          return (
+            <PendingMessage
+              key={message.command.draft.id}
+              message={message}
+              delivery={delivery}
+              takeBack={
+                delivery?.kind === "waiting" || delivery?.kind === "refused"
+                  ? {
+                      label:
+                        delivery.kind === "waiting" ? "Take back" : "Remove",
+                      pending: takingBack === message.command.id,
+                      run: () => void takeBack(message),
+                    }
+                  : undefined
+              }
+              onRetry={() => void dispatch(retryOutgoing(message))}
+              onRemove={() => putBack(message)}
             />
           )
-        }
-        attachments={
-          files.length > 0 &&
-          files.map((f) => (
-            <PromptInputAttachment
-              key={f.key}
-              name={f.name}
-              url={f.preview}
-              progress={f.ref === null ? 0 : 1}
-              note={sizeLabel(f.bytes)}
-              onRemove={() => {
-                freeFile(f)
-                setFiles((all) => all.filter((x) => x.key !== f.key))
-                field.current?.focus()
-              }}
-            />
-          ))
-        }
-        options={
-          <>
-            {sendNow && (
-              <InputGroupButton size="pick" onClick={() => submit("interrupt")}>
-                Send now
-              </InputGroupButton>
-            )}
-            {!phone && mode !== null && (
-              <Pick
-                pick={mode}
-                label="Mode"
-                icon={<ShieldIcon className="size-3.5" />}
-                onPick={(value) => void pick(mode.option, value)}
+        })}
+        <ComposerShell
+          field={renderField}
+          onSubmit={() => {
+            if (primary !== null) submit(primary.how)
+          }}
+          placeholder={phone ? "Message" : PLACEHOLDER}
+          label="Message"
+          empty={empty}
+          send={{
+            pending: false,
+            ready: primary !== null && !uploading,
+            ...(primary === null ? {} : { label: primary.label }),
+          }}
+          {...(controls.stop && turn !== null
+            ? {
+                cancel: {
+                  run: () => void cancel(),
+                  can: true,
+                  pending: cancelling,
+                  label: "Stop the turn",
+                },
+              }
+            : {})}
+          {...(controls.attachments === false || (phone && !plusRows)
+            ? {}
+            : { files: { add: addFiles } })}
+          {...(phone && plusRows
+            ? { plus: () => setPlusOpen(true), plusRef: plusButton }
+            : {})}
+          // Round 12: a 10px corner and a field of two lines, as in the mock.
+          // The phone: a one-line field in a rounder box.
+          className={phone ? PHONE_BOX : "*:data-[slot=input-group]:rounded-lg"}
+          {...(controls.off ? { disabled: controls.reason ?? "" } : {})}
+          above={
+            queued.length > 0 && (
+              <ComposerQueue
+                queued={queued}
+                label="queued for the next turn"
+                remove={{
+                  run: (id) => void remove(id),
+                  pending: removing,
+                }}
               />
-            )}
-            {!phone && model !== null && (
-              <Pick
-                pick={model}
-                label="Model"
-                onPick={(value, option) => void pick(option, value)}
+            )
+          }
+          attachments={
+            files.length > 0 &&
+            files.map((f) => (
+              <PromptInputAttachment
+                key={f.key}
+                name={f.name}
+                url={f.preview}
+                progress={f.ref === null ? 0 : 1}
+                note={sizeLabel(f.bytes)}
+                onRemove={() => {
+                  freeFile(f)
+                  setFiles((all) => all.filter((x) => x.key !== f.key))
+                  field.current?.focus()
+                }}
               />
-            )}
-          </>
-        }
-        error={error}
-      />
-      {phone && (
-        <PlusSheet
-          open={plusOpen}
-          onOpenChange={setPlusOpen}
-          mode={mode}
-          model={model}
-          onPick={(option, value) => void pick(option, value)}
-          addFiles={phoneFiles}
-          opener={plusButton}
+            ))
+          }
+          options={
+            <>
+              {sendNow && (
+                <InputGroupButton
+                  size="pick"
+                  onClick={() => submit("interrupt")}
+                >
+                  Send now
+                </InputGroupButton>
+              )}
+              {!phone && mode !== null && (
+                <Pick
+                  pick={mode}
+                  label="Mode"
+                  icon={<ShieldIcon className="size-3.5" />}
+                  onPick={(value) => void pick(mode.option, value)}
+                />
+              )}
+              {!phone && model !== null && (
+                <Pick
+                  pick={model}
+                  label="Model"
+                  onPick={(value, option) => void pick(option, value)}
+                />
+              )}
+            </>
+          }
+          error={error}
         />
-      )}
+        {phone && (
+          <PlusSheet
+            open={plusOpen}
+            onOpenChange={setPlusOpen}
+            mode={mode}
+            model={model}
+            onPick={(option, value) => void pick(option, value)}
+            addFiles={phoneFiles}
+            opener={plusButton}
+          />
+        )}
+      </div>
     </div>
   )
 }
