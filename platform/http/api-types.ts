@@ -12,6 +12,7 @@ import type {
 
 import type { Effort } from "../define/run-model"
 import type { DiagramModel } from "../diagram/types"
+import type { ProfileImageState } from "../profile/image"
 
 // The effort of a run (interactive session spec 5.6). None: `claude` picks
 // its default, "medium" in 2.1.332.
@@ -281,6 +282,14 @@ export type ApiRepositoryMark = {
   // A hash of the bytes. Null when the repository has no image, so the app
   // draws two letters.
   version: string | null
+}
+
+export type ApiProfileImage = ProfileImageState
+
+// GET /api/repository-marks?images=1. Keys are lowercase repository names.
+// A repository without an approved profile has no entry.
+export type RepositoryImagesResponse = {
+  images: Record<string, ApiProfileImage>
 }
 
 // GET /api/repository-marks
@@ -1239,6 +1248,8 @@ export type CredentialCheckResponse = {
 }
 
 export type UsageResponse = {
+  // Runs created in each of the seven 24h intervals starting at agentShare.periodStart.
+  runsPerDay: number[]
   plan: {
     windows: ApiPlanWindow[]
     // The safety stop: the used share of a plan window (the owner and the

@@ -13,6 +13,27 @@ import type { ApiAgentEntry, UsageResponse } from "@platform/http/api-types"
 
 import type { AgentTile, HomeAgentRow } from "@/api/home-view"
 
+const dayMs = 86_400_000
+const weekday = new Intl.DateTimeFormat("en-US", { weekday: "short" })
+
+/** The same 24h buckets as the host, labelled in the viewer's time zone. */
+export function usageDays(usage: UsageResponse, now: number) {
+  const { periodStart, periodEnd } = usage.plan.agentShare
+  const peak = Math.max(1, ...usage.runsPerDay)
+  // The rolling week ends at the instant of the read.
+  const current = Math.min(now, Date.parse(periodEnd) - 1)
+  return usage.runsPerDay.map((count, index) => {
+    const start = Date.parse(periodStart) + index * dayMs
+    return {
+      start,
+      label: weekday.format(start),
+      count,
+      share: count / peak,
+      current: start <= current && current < start + dayMs,
+    }
+  })
+}
+
 export type Quota = {
   /** A whole percent of the 7-day window of the plan. It can pass 100. */
   percent: number
@@ -173,9 +194,18 @@ export function repositoryRows(
       open: group.count,
     }
   })
-  const seen = new Set(rows.map((row) => row.key))
-  const extra = [...new Set(hostRepositories)]
-    .filter((repository) => !seen.has(repository))
+  // The host stores lowercase profile keys. Keep the spelling of the thread
+  // or mark when the two sources name the same GitHub repository.
+  const seen = new Set(
+    rows.map((row) => row.repository?.toLowerCase() ?? row.key),
+  )
+  const extra = hostRepositories
+    .filter((repository) => {
+      const key = repository.toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
     .toSorted((a, b) => a.localeCompare(b))
     .map((repository) => ({
       key: repository,

@@ -6,6 +6,7 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { appendEvents, createRun, getRun, setRunUsage } from "../db/runs"
 import { latestWindowSamplesSql, sumCostByAgent } from "../db/usage"
+import { usageRoutes } from "../http/routes/usage"
 import { startServer, type HttpServer } from "../http/server"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
@@ -706,6 +707,39 @@ describe("GET /api/usage", () => {
     await server.stop()
     await executor.close()
     await own.close()
+  })
+
+  test("counts both pools by plan day, including empty days and excluding the next week", async () => {
+    // The sample of the fixture resets at 14:00 UTC. Midnight must not split day one.
+    const end = c2ResetsAt * 1000
+    const start = end - 7 * dayMs
+    await own.query("UPDATE runs SET created_at = $1", [new Date(start)])
+    for (const offset of [-1, dayMs - 1, dayMs, 3 * dayMs, 7 * dayMs]) {
+      const { id } = await createRun(own, {
+        agentId: "daily",
+        trigger: { kind: "manual" },
+        title: "Work",
+        pool: "api",
+      })
+      await own.query("UPDATE runs SET created_at = $2 WHERE id = $1", [
+        id,
+        new Date(start + offset),
+      ])
+    }
+    const [route] = usageRoutes({
+      db: own,
+      registry: registryOf([]),
+      now: () => new Date(end - dayMs),
+      settings: {
+        planCeiling: 0.9,
+        apiCreditMonthlyUsd: 50,
+        agentPlanUsdPerWeek: 20,
+      },
+    })
+    const response = await route.handler()
+    expect(((await response.json()) as UsageResponse).runsPerDay).toEqual([
+      2, 1, 0, 1, 0, 0, 0,
+    ])
   })
 
   test("returns the plan window of the run, the API credits and the budget", async () => {

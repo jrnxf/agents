@@ -16,6 +16,7 @@
 
 import {
   latestWindowSamples,
+  runsPerDay,
   sumCostByAgent,
   type UsageSample,
 } from "../db/usage"
@@ -137,9 +138,10 @@ export async function readUsage(
   )
   const apiLive = live.pool("api")
   const planLive = live.pool("plan")
-  const [planCost, apiCost] = await Promise.all([
+  const [planCost, apiCost, daily] = await Promise.all([
     sumCostByAgent(db, { pool: "plan", since: week.start }),
     sumCostByAgent(db, { pool: "api", since: month.start }),
+    runsPerDay(db, week),
   ])
 
   const budgets = registry.agents().map((agent): ApiAgentBudget => {
@@ -180,6 +182,7 @@ export async function readUsage(
   for (const cost of planCost.values()) agentPlanSpent += cost
 
   return {
+    runsPerDay: daily,
     plan: {
       windows: samples.map((sample) => toApiWindow(sample, now)),
       ceiling: settings.planCeiling,

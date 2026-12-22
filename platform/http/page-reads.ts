@@ -135,7 +135,7 @@ async function readsOf(
       machines: ["/api/machine"],
       // The old link of the Machines screen.
       machine: ["/api/machine"],
-      repositories: [],
+      repositories: ["/api/repository-marks?images=1"],
       "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
       settings: [],
     }
@@ -146,6 +146,7 @@ async function readsOf(
     // to another tab makes the same reads.
     return [
       agentPath(second),
+      `${agentPath(second)}/outcomes`,
       `${feedReads}&agent=${encodeURIComponent(second)}`,
       `${agentPath(second)}/store`,
       `${agentPath(second)}/source`,

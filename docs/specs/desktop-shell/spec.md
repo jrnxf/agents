@@ -604,7 +604,7 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Machines: other Macs, CPU, memory, disk | Gap. Host card: `/api/machine` (host API) |
 | Machines: "Pause new runs" and "Pair a machine" | Gap. Both are hidden |
 | Repository mark | The host API (`GET /api/repository-marks` and the mark route) with a hub. Else the two letters and the hue of `markLetters` and `markHue` (local) |
-| Repositories: open count | The summaries (wire). Image: host API, a gap for its state (section 5.24) |
+| Repositories: open count | The summaries (wire). Image: host API (section 5.24) |
 | Repositories: the rows and "Add a repository" | Gap. Fallback: the repositories in the places of the summaries, and the host list with a hub. "Add a repository" is hidden |
 | Settings: keep-awake, resume a cut turn | The settings path of the runner: gap (section 5.14) |
 | Settings: where new threads run, default mode of a repository | The shared core settings (local), sent with `thread.create` (wire). The list of modes of a driver: gap. Fallback: the fixed provider list of the thread screens (its issue 02) |
@@ -641,8 +641,9 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | Whether `GET /v1/threads` lists archived threads | The Archived view | The archived threads that the list gives, and the threads archived in this session | Protocol section 5.21, issue 12: the list leaves them out, and `archived=only` gives them |
 | A settings path on the runner: keep-awake, resume a cut turn and its override for each repository | Settings | The screens show, and their switches are off and read "Needs a newer runner" | The protocol spec must add the path (the owner's answers of 2026-12-20) |
 | The list of modes of a driver | The default mode of a repository | Only the fixed provider list of the thread screens (its issue 02). The app sends the provider's default mode by name | The drivers spec, through the protocol spec |
-| The image state of a repository (Ready, Building, and its age) | The Image column of Repositories | The state of the run profile of the host: "Run profile", or "Waits for you" from the profile needs of the sidebar read. The shell shows "Pair a hub to see this." | The host API: a field of the image build in the repository marks or the profile read |
-| Runs per day | Usage | Hidden | The host API: a count of runs for each day of the plan week in `GET /api/usage` |
+| The image state of a repository (built for the browser) | The Image column of Repositories | The unpaired shell shows "Pair a hub to see this." | `GET /api/repository-marks?images=1` gives the current profile image state and the creation time for a ready image |
+| Runs per day (built for the browser) | Usage | The unpaired shell shows "Pair a hub to see this." | `GET /api/usage` gives seven counts from the start of the plan week, including empty days |
+| Agent outcomes (built for the browser) | Runs tab above the toolbar | The agent page requires a host | `GET /api/agents/:id/outcomes` gives the numbers for 7d, 30d or all time |
 | The list of repositories of a runner, and "Add a repository" | Repositories | The repositories in the places of the summaries, plus the host list when a hub is paired. "Add a repository" is hidden | The runner spec, through the protocol spec, as in the thread screens spec (its section 5.14) |
 | The mark image of a repository on a runner | The group headers, the top bar of the thread view | The two letters | The spec of the hub copy |
 | How an app sends its version | The Version banner from a request that answers "update the app" | The app reads only the range of `GET /v1/info`, and sends no version | Runner issue 08, open question 3: a header `Protocol-Version`, through the protocol spec. The client sends the header once it is settled |
