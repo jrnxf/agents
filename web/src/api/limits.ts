@@ -4,12 +4,13 @@
 // app has no runner, so it reads nothing, and each place stays empty.
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
 
-import { protocolClient } from "./protocol-source"
+import { protocolClient, protocolProvidersQuery } from "./protocol-source"
 import { readsMacRunner } from "./runner-settings"
 
 import type { PlanLimits, ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
 const NO_LIMITS: readonly PlanLimits[] = []
+const NO_PROVIDERS: readonly ProviderInfo[] = []
 
 export const planLimitsQuery = queryOptions({
   queryKey: ["protocol", "limits"],
@@ -21,16 +22,24 @@ export const planLimitsQuery = queryOptions({
   // process and each Claude turn moves them, so read again as the host
   // usage does.
   refetchInterval: 30_000,
+  // A first read that failed, with its retries, shows the error line. A new
+  // read on mount would show the skeleton again for its retries. The next
+  // read is the one of the interval.
+  retryOnMount: false,
 })
 
 /**
- * The first read of the limits, for the loader of Usage, so the screen opens
- * with its meters. A failed read does not stop the screen: the section says
- * so. A read the cache holds answers at once.
+ * Starts the read of the limits and of the provider list, for the loader of
+ * Usage. The loader does not wait: on a cold start the window would stay
+ * blank until the runner answers (950ms for an 800ms answer, against 240ms).
+ * A move to Usage in the app finds the limits in the cache, since the
+ * Workspace row reads them, so the meters show with no skeleton. Else the
+ * skeleton has two cards for each ready provider, from the provider list.
  */
-export async function loadPlanLimits(client: QueryClient): Promise<void> {
+export function startPlanLimits(client: QueryClient): void {
   if (!readsMacRunner) return
-  await client.ensureQueryData(planLimitsQuery).catch(() => undefined)
+  void client.prefetchQuery(protocolProvidersQuery)
+  void client.prefetchQuery(planLimitsQuery)
 }
 
 export type PlanLimitsRead = {
@@ -67,21 +76,13 @@ export function usePlanLimits(): readonly PlanLimits[] | undefined {
 }
 
 /**
- * True when the runner names Codex as not ready, so Codex gives no limits.
- * The key is the one of the provider list of a new thread, which reads the
- * same path.
+ * The providers of this Mac: which are ready, and why not. Undefined before
+ * the first read. Empty with no runner.
  */
-export function useCodexNotReady(): boolean {
+export function useMacProviders(): readonly ProviderInfo[] | undefined {
   const { data } = useQuery({
-    queryKey: ["protocol", "providers"],
-    queryFn: async (): Promise<ProviderInfo[]> => {
-      const client = await protocolClient()
-      return client === null ? [] : client.providers()
-    },
+    ...protocolProvidersQuery,
     enabled: readsMacRunner,
   })
-  return (
-    data?.some((provider) => provider.id === "codex" && !provider.ready) ??
-    false
-  )
+  return readsMacRunner ? data : NO_PROVIDERS
 }

@@ -29,7 +29,11 @@ import { ShieldAlertIcon, ShieldIcon, SquarePenIcon } from "lucide-react"
 import * as React from "react"
 
 import { HOST_SPEAKS, type ChooseFolder } from "@/api/new-thread-ports"
-import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
+import {
+  protocolInfoQuery,
+  protocolProvidersQuery,
+  protocolThreadsQuery,
+} from "@/api/protocol-source"
 import {
   ComposerShell,
   type ComposerShellProps,
@@ -222,7 +226,7 @@ export function ProtocolNewThreadPage({
     refetchInterval: retryDown,
   })
   const providersQuery = useQuery({
-    queryKey: ["protocol", "providers"],
+    ...protocolProvidersQuery,
     queryFn: () => client.providers(),
     refetchOnMount: "always",
     refetchInterval: retryDown,

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 
-import { limitLine } from "./limits-view"
+import { codexSignInLine, limitLine } from "./limits-view"
 
-import type { PlanLimits } from "@jrnxf/agents/chat/protocol"
+import type { PlanLimits, ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
 const now = Date.UTC(2030, 0, 1, 12, 0, 0)
 const inMinutes = (minutes: number) => now / 1000 + minutes * 60
@@ -50,4 +50,26 @@ test("the composer warns only about the limit of the provider of the thread", ()
   // holds the last answer until the next read, so a window past its reset
   // time must give no line.
   expect(limitLine(limits, "codex", now + 43 * 60_000)).toBeNull()
+})
+
+// The bug: "the app tells a user with no Codex to sign in to Codex" (more
+// drivers issue 10). Usage says "Sign in to Codex to see its limits." only
+// for a Codex that is installed and signed out.
+test("Usage asks to sign in only to a signed-out Codex", () => {
+  const codex = (notReady: ProviderInfo["notReady"]): ProviderInfo[] => [
+    {
+      id: "codex",
+      label: "Codex",
+      kind: "codex",
+      ready: false,
+      notReady,
+      models: [],
+      defaultModel: "",
+      modes: [],
+      defaultMode: "",
+    },
+  ]
+
+  expect(codexSignInLine(codex("signed_out"), [])).toBe(true)
+  expect(codexSignInLine(codex("not_installed"), [])).toBe(false)
 })

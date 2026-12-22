@@ -14,7 +14,7 @@ import * as React from "react"
 import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
-import { loadPlanLimits } from "@/api/limits"
+import { startPlanLimits } from "@/api/limits"
 import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
 import { chipAgents } from "@/api/new-thread-view"
 import {
@@ -510,13 +510,12 @@ const threadRoute = createRoute({
 const usageRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/usage",
-  // The limits of this Mac load with the screen too, so "This Mac" opens
-  // with its meters (more drivers issue 10).
-  loader: () =>
-    Promise.all([
-      hostLoader(() => queryClient.ensureQueryData(usageQuery))(),
-      loadPlanLimits(queryClient),
-    ]),
+  // The limits of this Mac and the provider list start with the screen, and
+  // the screen does not wait for them (more drivers issue 10).
+  loader: () => {
+    startPlanLimits(queryClient)
+    return hostLoader(() => queryClient.ensureQueryData(usageQuery))()
+  },
   pendingComponent: UsageSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">

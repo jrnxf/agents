@@ -5,7 +5,11 @@ import { providerLabelOf } from "@jrnxf/agents/chat/client"
 
 import { resetLabel, resetWords } from "@/api/usage-view"
 
-import type { PlanLimits, PlanLimitWindow } from "@jrnxf/agents/chat/protocol"
+import type {
+  PlanLimits,
+  PlanLimitWindow,
+  ProviderInfo,
+} from "@jrnxf/agents/chat/protocol"
 
 import type { Quota } from "@/api/workspace-view"
 
@@ -62,6 +66,48 @@ export function limitMeters(
       reached: window.status === "rejected",
       reset: resetWords(window.resetsAt * 1000, nowMs),
     })),
+  )
+}
+
+/** The kinds of provider that give plan limits, each with two windows. */
+const LIMIT_KINDS: ReadonlySet<ProviderInfo["kind"]> = new Set([
+  "claude",
+  "codex",
+])
+
+/**
+ * The meter cards of the skeleton of "This Mac", before the limits read
+ * answers: two windows for each ready provider that gives plan limits.
+ * Before the provider list answers, two: the shell carries its own Claude.
+ * The answer can still differ (Claude gives its windows after its first
+ * turn, and a provider can give one window), so "This Mac" is the last part
+ * of Usage, and a change of its height moves nothing on the screen.
+ */
+export function skeletonMeters(
+  providers: readonly ProviderInfo[] | undefined,
+): number {
+  if (providers === undefined) return 2
+  return (
+    2 *
+    providers.filter(
+      (provider) => provider.ready && LIMIT_KINDS.has(provider.kind),
+    ).length
+  )
+}
+
+/**
+ * True when "This Mac" says "Sign in to Codex to see its limits.": Codex is
+ * installed and signed out, and gives no window. A Codex that is not
+ * installed, too old or not responding gets no line.
+ */
+export function codexSignInLine(
+  providers: readonly ProviderInfo[] | undefined,
+  meters: readonly LimitMeter[],
+): boolean {
+  const codex = providers?.find((provider) => provider.kind === "codex")
+  return (
+    codex?.notReady === "signed_out" &&
+    !meters.some((meter) => meter.key.startsWith(`${codex.id}:`))
   )
 }
 
