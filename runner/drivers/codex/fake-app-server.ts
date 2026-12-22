@@ -12,6 +12,8 @@ import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
+import { callTool } from "../fake-tool-call"
+
 export type FakeCodexStep = ({ method: string } | { reply: unknown }) & {
   /** Sent before the answer. */
   send?: unknown[]
@@ -22,7 +24,14 @@ export type FakeCodexStep = ({ method: string } | { reply: unknown }) & {
   exit?: boolean
   /** Before the exit, start a child that keeps stdout open for 30s. */
   grandchild?: boolean
+  /**
+   * Before the answer, calls this tool of `mcp_servers.thread` of the
+   * `config` of the request, as Codex does (`tool-calls.jsonl`).
+   */
+  callTool?: string
 }
+
+type ServerConfig = { url?: unknown; http_headers?: unknown }
 
 export function makeFakeCodex(folder: string, steps: FakeCodexStep[]): string {
   const script = join(folder, "script.jsonl")
@@ -125,6 +134,20 @@ if (import.meta.main) {
     if (!step) process.exit(2)
     appendFileSync(usedPath, `${index}\n`)
     for (const one of step.send ?? []) print(one, folder)
+    if (step.callTool !== undefined) {
+      const config = (
+        message as { params?: { config?: Record<string, unknown> } }
+      ).params?.config
+      const server = (config?.["mcp_servers.thread"] ?? {}) as ServerConfig
+      await callTool(
+        folder,
+        {
+          url: String(server.url),
+          headers: (server.http_headers ?? {}) as Record<string, string>,
+        },
+        step.callTool,
+      )
+    }
     if (step.grandchild) {
       Bun.spawn(["sleep", "30"], { stdio: ["ignore", "inherit", "ignore"] })
     }

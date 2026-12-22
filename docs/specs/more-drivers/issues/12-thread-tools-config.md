@@ -2,6 +2,8 @@
 
 Wave 5. Spec: [more drivers](../spec.md), section 5.11. The server: [tools for threads](../../thread-tools/spec.md).
 
+Status: in review as a pull request.
+
 ## What
 
 1. The Codex driver passes the MCP server of the tools for threads in the `config` of `thread/start` and `thread/resume`: `mcp_servers.<name>` with its URL and an `Authorization: Bearer <token>` header of the thread.
@@ -23,10 +25,20 @@ A Codex or an ACP thread gets the same tools as a Claude thread. T3 Code passes 
 - No log line and no event holds the token.
 - `bun preflight` passes.
 
+## Changes to the plan
+
+- Item 1: each server is one dotted `config` key, `mcp_servers.thread` and `mcp_servers.pr`, as a `-c` override of the Codex CLI. Each has `tool_timeout_sec` 3900 (the 65m of the Claude driver) and `default_tools_approval_mode: "approve"`, as `allowedTools` does for Claude. The tool server refuses a change in the narrowest mode itself. The real Codex check (CLI 0.167.1) listed the tools and called `list`.
+- Item 2: the ACP driver passes HTTP servers when `initialize` says `mcpCapabilities.http`, else two stdio entries of the bridge. It does not use SSE. With no bridge command it logs one line and passes no server.
+- Item 3: the token comes from the driver factory of `runner/main.ts`, as for the Claude driver, so `runner/thread/host.ts` does not change. The ACP factory issues a token only for a thread of an ACP agent, so it never replaces the token of a thread of another provider.
+- Item 3: one sink wrapper in `runner/mcp/redact.ts` takes the token (and the redact of the registry) out of each event, saved data, log line and failure line of both drivers. The ACP stderr tail and its error texts go through it too. Codex starts its app-server with stderr ignored, so Codex has no stderr tail.
+- Item 4: the bridge relays with the stdio server transport and the Streamable HTTP client transport of the MCP SDK. A request that does not reach the tool server gets a JSON-RPC error with the first line of the failure.
+- Test 2 checks that the token does not show, so its name says that: "no event, failure line or log line of a … thread holds its bearer token", once for Codex and once for ACP (after an exit, after an error reply, and with the stderr tail cut inside the token).
+
 ## Tests
 
 1. "a Codex thread acts as another thread with the token of that thread"
-2. "the bearer token of a thread shows in its log"
+2. "no event, failure line or log line of a Codex thread holds its bearer token", and the ACP one "… of an ACP thread holds its bearer token, after %s"
+3. "an ACP agent that takes %s gets no thread tools" (http and stdio, the stdio one through the bridge)
 
 ## Dependencies
 
