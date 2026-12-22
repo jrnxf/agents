@@ -8,6 +8,7 @@ import { z } from "zod"
 import { commandSchema, receiptSchema } from "./commands"
 import { deltaEventSchema, openStateSchema, sessionInfoSchema } from "./schema"
 import { entrySchema, logIdSchema, threadSummarySchema } from "./thread"
+import { type VersionRange, versionRangeSchema } from "./version"
 
 /** The most entries in one `entries` frame. */
 export const MAX_BATCH_ENTRIES = 500
@@ -22,16 +23,35 @@ const seq = z.number().int().nonnegative()
 // --- Runner to hub ----------------------------------------------------------
 
 /** The first frame of the runner on a line. */
-export const lineHelloSchema = z.looseObject({
-  type: z.literal("hello"),
-  /** The protocol version of the runner. */
-  version,
-  /** The id of the runner. */
-  runner: z.string().min(1),
-  /** The name of the runner, for the owner. */
-  name: z.string(),
-})
+export const lineHelloSchema = z
+  .looseObject({
+    type: z.literal("hello"),
+    /** The protocol version of the runner: the highest that it speaks. */
+    version,
+    /**
+     * Each version that the runner speaks (hub copy spec 5.4). A runner
+     * with no field speaks only `version`. Read it with `helloVersions`.
+     */
+    versions: versionRangeSchema.optional(),
+    /** The id of the runner. */
+    runner: z.string().min(1),
+    /** The name of the runner, for the owner. */
+    name: z.string(),
+  })
+  // Two values that differ would give two readers two answers.
+  .refine(
+    (hello) =>
+      hello.versions === undefined ||
+      (hello.version >= hello.versions.min &&
+        hello.version <= hello.versions.max),
+    { message: "The version is not in versions.", path: ["version"] },
+  )
 export type LineHello = z.infer<typeof lineHelloSchema>
+
+/** The versions that the runner of a `hello` speaks. */
+export function helloVersions(hello: LineHello): VersionRange {
+  return hello.versions ?? { min: hello.version, max: hello.version }
+}
 
 /** One thread of the runner, as the `index` frame gives it. */
 export const indexThreadSchema = z
@@ -119,6 +139,25 @@ export const lineGoneSchema = z.looseObject({
 })
 export type LineGone = z.infer<typeof lineGoneSchema>
 
+const bytes = z.number().int().nonnegative()
+
+/**
+ * The numbers of the Mac of the runner, each 60s (hub copy spec 5.12 and
+ * 5.13). The hub keeps the last one for Machines.
+ */
+export const lineMachineSchema = z.looseObject({
+  type: z.literal("machine"),
+  /** The turns that run now on the runner. */
+  turns: z.number().int().nonnegative(),
+  /** The share of all the cores in use, from 0 to 1. */
+  cpu: z.number().min(0).max(1),
+  /** The memory in use and the whole memory, in bytes. */
+  memory: z.looseObject({ used: bytes, total: bytes }),
+  /** The free space of the disk of the data folder of the runner, in bytes. */
+  disk: z.looseObject({ free: bytes }),
+})
+export type LineMachine = z.infer<typeof lineMachineSchema>
+
 // --- Hub to runner ----------------------------------------------------------
 
 /** The answer of the hub to `hello`. */
@@ -185,6 +224,7 @@ export const runnerFrameSchema = z.discriminatedUnion("type", [
   lineGoneSchema,
   linePingSchema,
   linePongSchema,
+  lineMachineSchema,
 ])
 export type RunnerFrame = z.infer<typeof runnerFrameSchema>
 
@@ -199,6 +239,67 @@ export const hubFrameSchema = z.discriminatedUnion("type", [
   linePongSchema,
 ])
 export type HubFrame = z.infer<typeof hubFrameSchema>
+
+/**
+ * A frame that came up or down the line, as its reader sees it.
+ * - `frame`: a frame of a type that the reader knows, which fits its schema.
+ * - `unknown`: a frame of a type that the reader does not know, from a newer
+ *   side. The reader logs it once and skips it (protocol rule 7).
+ * - `invalid`: no frame, or a known type that fails its schema. The hub
+ *   closes the line with `LINE_CLOSE.frameInvalid`.
+ */
+export type FrameRead<T> =
+  | { kind: "frame"; frame: T }
+  | { kind: "unknown"; type: string }
+  | { kind: "invalid"; error: z.ZodError }
+
+type FrameOption = z.ZodObject<{ type: z.ZodLiteral<string> }>
+
+/**
+ * Reads one parsed JSON message with the frame schema of a side:
+ * `runnerFrameSchema` on the hub, `hubFrameSchema` on the runner.
+ */
+export function readFrame<
+  const O extends readonly [FrameOption, ...FrameOption[]],
+>(
+  schema: z.ZodDiscriminatedUnion<O>,
+  value: unknown,
+): FrameRead<z.output<z.ZodDiscriminatedUnion<O>>> {
+  const type =
+    typeof value === "object" && value !== null && "type" in value
+      ? value.type
+      : undefined
+  if (
+    typeof type === "string" &&
+    !schema.options.some((option) => option.shape.type.value === type)
+  ) {
+    return { kind: "unknown", type }
+  }
+  const parsed = schema.safeParse(value)
+  return parsed.success
+    ? { kind: "frame", frame: parsed.data }
+    : { kind: "invalid", error: parsed.error }
+}
+
+// --- The close codes of the line (hub copy spec 5.2) -----------------------
+
+/**
+ * The codes and the reasons with which the hub closes the line of a
+ * runner. RFC 6455 keeps 4000 to 4999 for an application. A restart of the
+ * hub closes with 1001, the code of the WebSocket standard.
+ */
+export const LINE_CLOSE = {
+  /** A frame fails its schema, or comes before `welcome`. The runner connects again with the backoff. */
+  frameInvalid: { code: 4400, reason: "frame_invalid" },
+  /** The credential was removed while the line was open. The runner stops. */
+  signinRequired: { code: 4401, reason: "signin_required" },
+  /** The credential belongs to another runner (sign-in spec). The runner stops. */
+  runnerMismatch: { code: 4403, reason: "runner_mismatch" },
+  /** A newer line of the same runner opened. The runner does not connect again from this line. */
+  replaced: { code: 4409, reason: "replaced" },
+  /** The hub does not speak the version of the runner. The runner stops and says "Update the runner". */
+  versionRunner: { code: 4426, reason: "version_runner" },
+} as const
 
 /** The size of a frame in bytes, as UTF-8 JSON. */
 export function frameBytes(frame: unknown): number {
