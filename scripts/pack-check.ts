@@ -19,6 +19,19 @@ import { join, relative, resolve } from "node:path"
 import { FAKE_SOURCE_MARK } from "../web/src/api/fake-source/mark"
 
 const root = resolve(import.meta.dir, "..")
+
+/**
+ * The wait for new releases in the bunfig.toml of the repo, in seconds. The
+ * example copies live outside the repo, so `bun install` there gets it as a
+ * flag: a version published minutes ago can still answer 404 for its tarball.
+ */
+const bunfig = Bun.TOML.parse(
+  await Bun.file(join(root, "bunfig.toml")).text(),
+) as { install?: { minimumReleaseAge?: unknown } }
+const releaseAge = bunfig.install?.minimumReleaseAge
+if (typeof releaseAge !== "number") {
+  throw new Error("bunfig.toml sets no install.minimumReleaseAge")
+}
 const packageName = "@jrnxf/agents"
 
 // Each example project, and the ids that `agents check` prints for it.
@@ -131,7 +144,9 @@ try {
     })
 
     await step(`${example.name}: install`, async () => {
-      await $`bun install`.cwd(project).quiet()
+      await $`bun install --minimum-release-age=${releaseAge}`
+        .cwd(project)
+        .quiet()
     })
 
     await step(`${example.name}: typecheck`, async () => {

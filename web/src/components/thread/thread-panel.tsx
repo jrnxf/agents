@@ -22,6 +22,7 @@ import {
   runningTurnOf,
   shortAge,
   splitPath,
+  stepsText,
   threadSpent,
   threadStartOf,
   threadStatus,
@@ -859,8 +860,9 @@ function Details({
         )}
         {model !== null && <Detail label="Model">{modelLabelOf(model)}</Detail>}
         <Detail label="Spent" className="num">
-          {formatUsd(spent.usd)} · {spent.steps}{" "}
-          {spent.steps === 1 ? "step" : "steps"}
+          {[formatUsd(spent.usd), stepsText(spent.steps)]
+            .filter((part) => part !== null)
+            .join(" · ")}
         </Detail>
         {context !== null && (
           <Detail

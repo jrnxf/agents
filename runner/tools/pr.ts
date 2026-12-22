@@ -5,7 +5,7 @@
 //
 // Each tool acts only on the repository of the place of the calling thread.
 // The text of the agent (a title, a body, a branch) goes to `gh` and git as
-// the value of a flag, as a refspec after `HEAD:`, or through stdin, never
+// the value of a flag, as a refspec after the commit id, or through stdin, never
 // through a shell. A failure comes back as one sentence of the runner,
 // never the output of `gh` or git: it can hold a URL with a token.
 
@@ -21,16 +21,7 @@ import {
   type PullRequestRead,
   type Repository,
 } from "../github/client"
-import {
-  checkFolderConfig,
-  checkPushUrls,
-  checkRemoteBranch,
-  commitsAhead,
-  currentBranch,
-  GitError,
-  originRepository,
-  pushBranch,
-} from "../github/git"
+import { currentBranch, GitError, originOf, pushBranch } from "../github/git"
 import {
   defineTool,
   fail,
@@ -86,15 +77,13 @@ async function repositoryOf(place: ThreadPlace): Promise<Repository> {
   }
   const folder = place.folder
   const origin =
-    folder === undefined || folder === ""
-      ? null
-      : await originRepository(folder)
+    folder === undefined || folder === "" ? null : await originOf(folder)
   if (origin === null) {
     throw new Refusal(
       "The place of this thread has no GitHub repository: its folder has no `origin` remote on github.com.",
     )
   }
-  return origin
+  return origin.repository
 }
 
 /** The pull request of a number, or the last one that the thread linked. */
@@ -207,18 +196,22 @@ export const prOpen = defineTool({
       if (folder === undefined || folder === "") {
         throw new Refusal("The place of this thread has no folder to push.")
       }
-      // No key of the local config may move the push or run a program.
-      await checkFolderConfig(folder)
-      const repository = await repositoryOf(place)
-      // The push goes to `origin`, so it must be the repository of the place.
-      const origin = await originRepository(folder)
-      if (origin === null || !sameRepository(origin, repository)) {
+      const origin = await originOf(folder)
+      if (origin === null) {
+        throw new Refusal("The folder needs an origin remote on github.com.")
+      }
+      const repository =
+        place.repository === undefined
+          ? origin.repository
+          : parseRepository(place.repository)
+      if (
+        repository === null ||
+        !sameRepository(origin.repository, repository)
+      ) {
         throw new Refusal(
-          `The origin remote of the folder is not ${formatRepository(repository)}, the repository of this thread. Open the pull request yourself with gh.`,
+          "The folder needs an origin remote on github.com that matches the repository of this thread.",
         )
       }
-      // Each URL that the push goes to, after the rewrites of the config.
-      await checkPushUrls(folder, repository)
       const branch = await currentBranch(folder)
       if (branch === null) {
         throw new Refusal(
@@ -241,13 +234,7 @@ export const prOpen = defineTool({
         )
       }
       const signal = context.signal
-      if ((await commitsAhead(folder, base, signal)) === 0) {
-        throw new Refusal(
-          `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then call open again.`,
-        )
-      }
-      await checkRemoteBranch(folder, branch, signal)
-      await pushBranch(folder, branch, signal)
+      await pushBranch({ folder, url: origin.url, branch, base, signal })
       const made = await pulls.github.create(
         repository,
         {

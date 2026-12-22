@@ -428,6 +428,12 @@ export function threadSpent(
   return { usd, steps }
 }
 
+/** "3 steps", "1 step". Null for no step: a plain text reply has none. */
+export function stepsText(steps: number): string | null {
+  if (steps === 0) return null
+  return `${steps} ${steps === 1 ? "step" : "steps"}`
+}
+
 /** "$0.84": cents, or "<$0.01" for a cost above 0 that rounds to none. */
 export function formatUsd(usd: number): string {
   if (usd > 0 && usd < 0.005) return "<$0.01"

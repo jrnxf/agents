@@ -72,3 +72,13 @@ export function modelLabelOf(id: string): string {
     CLAUDE_PROVIDER.models.find((m) => m.value === id)?.label ?? modelLabel(id)
   )
 }
+
+/**
+ * The name of a provider by its id, for a summary that holds only the id:
+ * "Claude". A provider that the app does not know shows its id with a
+ * capital first letter.
+ */
+export function providerLabelOf(id: string): string {
+  if (id === CLAUDE_PROVIDER.id) return CLAUDE_PROVIDER.label
+  return `${id.charAt(0).toUpperCase()}${id.slice(1)}`
+}

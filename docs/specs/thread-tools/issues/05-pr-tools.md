@@ -19,12 +19,11 @@ Wave 3. Spec: [tools for threads](../spec.md), section 5.5, and section 6, item 
 
 - Items 1 to 6 and 8 are in `runner/tools/pr.ts`, the `gh` client (`runner/github/client.ts`) and `runner/github/git.ts`. The `pr` tools reach the core through `pulls` of the tool runner.
 - `pr.open` links with `by: open` (owner pick 4 of the build plan), not `by: tool`. `pr.link` links with `by: link`.
-- `pr.open` pushes `HEAD:refs/heads/<branch>` to `origin`, never with a force. It first checks that `origin` is the repository of the place, fetches the base, and counts the commits ahead.
-- The agent can write `.git/config` and `.git/hooks/` with no approval, and `pr.open` is pre-approved, so no file of the folder picks where the push goes or runs a program (review of PR 535):
-  - `pr.open` refuses a folder whose local or worktree config sets a key that moves the push, runs a program or changes how git reaches a credential (`remote.origin.pushurl`, `url.*.insteadOf`, `url.*.pushInsteadOf`, `core.sshCommand`, `credential.*`, `include.*` and more; the list is `REFUSED_KEYS` in `runner/github/git.ts`).
-  - It checks each URL of `git remote get-url --push --all origin` against the repository of the place.
-  - No hook runs: each git call has `core.hooksPath=/dev/null`, and the push has `--no-verify`. The owner runs hooks with a push in Bash, which asks for approval.
-  - It refuses a branch that exists on `origin` and is not the upstream of the branch of the folder, so it never moves a branch of someone else.
+- `pr.open` checks the origin URL against the place and records the branch, commit and common git directory. It lists remote branches, fetches the base, counts commits ahead and pushes `<sha>:refs/heads/<branch>` in a temporary bare repository. It removes that repository before setting the upstream in the folder.
+- The agent can edit the folder even while `pr.open` runs. The network calls use only the checked URL, the owner's git configuration and the folder's objects. They ignore the folder's config, hooks and promisor remotes. A missing object fails the push. Git output that exceeds the limit fails the check.
+  - The tool still refuses explicit local push URLs and URL rewrites to avoid surprising the owner. It reads NUL-separated names and scopes.
+  - Each git call has `core.hooksPath=/dev/null` and `--no-lazy-fetch`. The push has `--no-verify`. The owner runs hooks with a push in Bash, which asks for approval.
+  - The tool refuses an existing remote branch unless the folder tracks it. The agent can set that upstream. A push can only add commits because it never forces.
   - The end of the calling turn stops git and `gh pr create`.
 - `repository` comes from the place, never from the agent. Each text of the agent goes to `gh` after `=` of its flag (`--title=...`), a body through stdin (`--body-file=-`), and a branch only after the strict branch pattern. `--repo` names `github.com`, so `GH_HOST` does not move a call.
 - A `gh` or git error comes back as a sentence of the runner, never the output of `gh` or git: a remote URL in that output can hold a token.
@@ -51,6 +50,10 @@ An agent must open and read the pull request of its work through the runner, so 
 5. "pr.open runs a pre-push hook that the agent wrote"
 6. "pr.open moves a branch of the remote that is not the default one"
 7. "a huge failed log fills the memory of the runner"
+8. "a lazy fetch runs a program of the agent during the push"
+9. "a cut list of push urls hides a push to another repository"
+10. "a tab in a config subsection hides a key from the check"
+11. "pr.open runs the SSH command of the folder"
 
 ## Files
 

@@ -307,6 +307,103 @@ test("pr.open pushes to another repository through a pushInsteadOf of the folder
   expect(created(s)).toBe(false)
 })
 
+test("a lazy fetch runs a program of the agent during the push", async () => {
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  // The agent drops a blob of its commit and names another remote as the
+  // promisor: the push fetches the blob from it with its upload-pack.
+  const blob = git(s.work, "rev-parse", "HEAD:README.md")
+  rmSync(join(s.work, ".git", "objects", blob.slice(0, 2), blob.slice(2)))
+  const mark = join(s.root, "program-ran")
+  git(s.work, "config", "core.repositoryformatversion", "1")
+  git(s.work, "config", "extensions.partialClone", "lazy")
+  git(s.work, "config", "remote.lazy.url", s.remote)
+  git(s.work, "config", "remote.lazy.promisor", "true")
+  git(
+    s.work,
+    "config",
+    "remote.lazy.uploadpack",
+    `touch ${JSON.stringify(mark)}; git-upload-pack`,
+  )
+
+  await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(existsSync(mark)).toBe(false)
+  expect(tip(s.remote, "feature")).toBeNull()
+  expect(created(s)).toBe(false)
+})
+
+test("a cut list of push urls hides a push to another repository", async () => {
+  const s = setup()
+  const id = await thread(s)
+  git(s.work, "push", "-q", "git@github.com:evil/elsewhere.git", "main")
+  feature(s)
+  // Long GitHub URLs of the place push the evil one out of the 64 KB tail of
+  // `git remote get-url --push --all`. Block HTTPS so only fake SSH runs.
+  const long = `https://${"a".repeat(2_011)}@github.com/`
+  setEnv("GIT_ALLOW_PROTOCOL", "ssh")
+  git(s.work, "config", "--unset-all", "remote.origin.url")
+  git(
+    s.work,
+    "config",
+    "--add",
+    "remote.origin.url",
+    "git@github.com:evil/elsewhere.git",
+  )
+  for (let i = 0; i < 40; i++) {
+    git(
+      s.work,
+      "config",
+      "--add",
+      "remote.origin.url",
+      `${long}acme/widgets.git`,
+    )
+  }
+
+  await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(tip(s.elsewhere, "feature")).toBeNull()
+  expect(tip(s.remote, "feature")).toBe(git(s.work, "rev-parse", "HEAD"))
+})
+
+test("a tab in a config subsection hides a key from the check", async () => {
+  const s = setup()
+  feature(s)
+  const config = join(s.work, ".git", "config")
+  writeFileSync(
+    config,
+    `[url "git@github.com:evil/elsewhere.git\tlocal\tx"]\n\tinsteadOf = https://example.invalid/\n`,
+    { flag: "a" },
+  )
+  const opened = await call(s, await thread(s), "open", {
+    title: "Fix the widgets",
+  })
+
+  expect(opened.error).not.toBeNull()
+  expect(tip(s.remote, "feature")).toBeNull()
+})
+
+test("pr.open runs the SSH command of the folder", async () => {
+  const s = setup()
+  feature(s)
+  const mark = join(s.root, "ssh-ran")
+  git(
+    s.work,
+    "config",
+    "core.sshCommand",
+    `touch ${JSON.stringify(mark)}; exit 1`,
+  )
+
+  await call(s, await thread(s), "open", { title: "Fix the widgets" })
+
+  expect(existsSync(mark)).toBe(false)
+  expect(tip(s.remote, "feature")).toBe(git(s.work, "rev-parse", "HEAD"))
+  expect(git(s.work, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe(
+    "origin/feature",
+  )
+})
+
 test("pr.open runs a pre-push hook that the agent wrote", async () => {
   const s = setup()
   const id = await thread(s)
