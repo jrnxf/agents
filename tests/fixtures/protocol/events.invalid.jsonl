@@ -21,3 +21,4 @@ null
 {"type":"question.update","id":"q-1","state":"cancelled","answers":[],"seq":13}
 {"type":"question","id":"q-1","step":4,"toolUseId":"toolu_05","questions":[{"question":"Which one?","header":"Pick","options":[{"label":"A","description":"The first."},{"label":"A","description":"The same label."}],"multiSelect":false}],"state":"pending","seq":12}
 {"type":"question","id":"q-1","step":4,"toolUseId":"toolu_05","questions":[{"question":"Which one?","header":"Pick","options":[{"label":"A","description":"The first."},{"label":"B","description":"The second."}],"multiSelect":false},{"question":"Which one?","header":"Pick","options":[{"label":"A","description":"The first."},{"label":"B","description":"The second."}],"multiSelect":false}],"state":"pending","seq":12}
+{"type":"approval.update","id":"a-1","state":"approved","note":null,"option":42}

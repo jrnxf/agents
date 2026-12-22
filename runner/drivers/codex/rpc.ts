@@ -23,7 +23,8 @@ export function startCodex(
     log?: (line: string) => void
   } = {},
 ) {
-  // The detached leader owns this group. Never signal it after exit.
+  // The detached leader owns this group. Signal it no later than the exit
+  // of the leader, while a child that it left can still hold the group id.
   const child = spawn(path, ["app-server"], {
     cwd: options.cwd,
     detached: true,
@@ -42,8 +43,12 @@ export function startCodex(
       pending.clear()
       resolve()
     }
+    // A child that Codex left holds stdout open, so `close` never comes
+    // and the open requests hang. The thread keeps this client for its whole
+    // life, so end the group when the leader exits by itself too.
     child.once("exit", () => {
       ended = true
+      if (child.pid !== undefined && child.pid > 1) killGroup(child.pid)
     })
     child.once("close", finish)
     child.once("error", finish)

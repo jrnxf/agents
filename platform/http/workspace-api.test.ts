@@ -27,6 +27,7 @@ import {
 } from "@/platform/testing/postgres"
 import { approveLimits } from "@/platform/testing/profile"
 import echo from "@/tests/fixtures/agents/echo/agent"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { Registry } from "../registry"
 import type {
@@ -122,6 +123,8 @@ const sandbox = createFakeSandbox({
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 let base: string
@@ -145,6 +148,7 @@ beforeAll(async () => {
     port: 0,
   })
   base = `http://127.0.0.1:${server.port}`
+  api = fetchAs(await signIn(db))
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -155,7 +159,7 @@ afterAll(async () => {
 })
 
 async function get<T>(path: string): Promise<T> {
-  const response = await fetch(`${base}${path}`)
+  const response = await api(`${base}${path}`)
   expect(response.status).toBe(200)
   return (await response.json()) as T
 }
@@ -244,7 +248,7 @@ test("GET /api/agents/:id returns the workspace, and the tools of the image load
     await get<WorkspaceToolsResponse>("/api/agents/coder/workspace-tools"),
   ).toEqual({ tools: ["git", "ripgrep", "bun"] })
   expect((await get<ApiAgent>("/api/agents/echo")).workspace).toBeNull()
-  const none = await fetch(`${base}/api/agents/echo/workspace-tools`)
+  const none = await api(`${base}/api/agents/echo/workspace-tools`)
   expect(none.status).toBe(404)
 })
 
@@ -315,7 +319,7 @@ test("a taken handoff still asks for the owner on Home", async () => {
   const waiting = async () =>
     (await get<HandoffsResponse>("/api/handoffs")).runs.map((run) => run.id)
   const dismiss = (id: string) =>
-    fetch(`${base}/api/runs/${id}/handoff/dismiss`, {
+    api(`${base}/api/runs/${id}/handoff/dismiss`, {
       method: "POST",
       headers: { origin: config.publicOrigin },
     })

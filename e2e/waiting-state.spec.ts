@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from "@playwright/test"
 
 import { grows } from "./support/live-checks"
+import { sharedState } from "./support/session"
 
 // The guard of the waiting state (live run stability, wave 4). When a run
 // starts to wait for the owner, and when the owner answers, the page must go
@@ -22,7 +23,7 @@ import { grows } from "./support/live-checks"
 
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+test.use({ baseURL, storageState: sharedState() })
 
 // A short window, so the card at the end of the transcript scrolls it. The
 // phone has its own layout: there the kept height let go 1.4s after the card

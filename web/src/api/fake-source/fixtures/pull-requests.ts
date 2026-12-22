@@ -150,6 +150,7 @@ export const pullRequests: FakeFixture = {
         fixer: "agent",
         tries: 2,
         triesLimit: 3,
+        autoFix: true,
       },
       {
         number: 215,
@@ -166,6 +167,7 @@ export const pullRequests: FakeFixture = {
         fixer: null,
         tries: 0,
         triesLimit: null,
+        autoFix: false,
       },
       {
         number: 216,
@@ -214,7 +216,16 @@ export const pullRequests: FakeFixture = {
     cost("p1", ago(45, 40), 0.62, 0.62),
     result("p1", ago(45, 40)),
 
-    message("p2", ago(3, 20), "The e2e check failed on #214. Fix it."),
+    // The fix notice of the watch starts the fix turn of #214.
+    {
+      turn: "p2",
+      ago: ago(3, 20),
+      event: {
+        type: "user.message",
+        text: "The check e2e failed on #214. Read its log with `pr.check_log`, fix it, and push.",
+        from: { kind: "watch", repository: REPOSITORY, number: 214 },
+      },
+    },
     runStart("p2", ago(3, 20)),
     ...run("p2", 3, "bun run e2e start-list", ago(3, 10), ago(2, 30)),
     usage("p2", ago(2, 30), 3, {

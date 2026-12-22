@@ -10,16 +10,21 @@ import {
   cancelTurnOf,
   composerControls,
   deliveryOf,
+  draftOf,
+  draftProblem,
   mailboxOf,
   modelPick,
   modePick,
+  notePlace,
   openCardOf,
   optionCommand,
   outgoingLanded,
   removeCommand,
+  removeDraftNote,
   retryOutgoing,
   sendCommand,
   sendHowOf,
+  uniqueNotes,
   type Delivery,
   type Outgoing,
   type PickView,
@@ -51,8 +56,10 @@ import {
 } from "@/components/chat/composer"
 import {
   ComposerQueue,
+  notesLabel,
   type QueueEntry,
 } from "@/components/chat/composer-queue"
+import { NoteTray, useDraftNotes } from "@/components/notes/note-tray"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -131,14 +138,20 @@ export function ThreadComposer({
 
   // The draft stays when the owner leaves the thread and comes back (spec
   // 5.6), and when the phone drops the page (decision 0013).
-  const [text, setTextState] = React.useState(() => appDrafts.read(threadId))
+  const [text, setTextState] = React.useState(
+    () => appDrafts.read(threadId).text,
+  )
   const setText = React.useCallback(
     (next: string) => {
       setTextState(next)
-      appDrafts.write(threadId, next)
+      appDrafts.write(threadId, { text: next })
     },
     [threadId],
   )
+  // The notes of the draft live in the drafts store, so the part that adds
+  // a note and the tray here read one list (notes spec 5.7). They stay out
+  // of the text (the owner's pick 7.3).
+  const notes = useDraftNotes(threadId)
   // The field of the thread page, so a cut turn that waits can focus it.
   const ownField = React.useRef<HTMLDivElement>(null)
   const field = useThreadActions()?.field ?? ownField
@@ -297,17 +310,21 @@ export function ThreadComposer({
   }
 
   const uploading = files.some((f) => f.ref === null)
-  const empty = text.trim() === "" && files.length === 0
+  // A draft with notes and no text can send (notes spec 5.7).
+  const empty = text.trim() === "" && files.length === 0 && notes.length === 0
 
   function submit(how: SendHow) {
     if (empty || uploading || controls.off) return
     const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
-    const draft = {
-      id: crypto.randomUUID(),
-      text: text.trim(),
-      ...(refs.length > 0 ? { attachments: refs } : {}),
+    const draft = draftOf({ text, attachments: refs, notes })
+    // The limits of notes spec 5.2, before the send. The draft stays.
+    const problem = draftProblem(draft)
+    if (problem !== null) {
+      setError(problem)
+      return
     }
-    setText("")
+    setTextState("")
+    appDrafts.write(threadId, { text: "", notes: [] })
     for (const f of files) freeFile(f)
     setFiles([])
     setError(null)
@@ -323,8 +340,17 @@ export function ThreadComposer({
   function putBack(message: Outgoing) {
     const { draft } = message.command
     setOutgoing((all) => all.filter((o) => o.command.draft.id !== draft.id))
-    // The text comes back to the field, unless the owner wrote there since.
-    if (text.trim() === "") setText(draft.text)
+    // A take back calls this after an await, so the draft is read from the
+    // store, not from the render. The text comes back to the field, unless
+    // the owner wrote there since. The notes come back before the notes of
+    // the tray, so none is lost.
+    const now = appDrafts.read(threadId)
+    if (now.text.trim() === "") setText(draft.text)
+    if (draft.notes !== undefined && draft.notes.length > 0) {
+      appDrafts.write(threadId, {
+        notes: uniqueNotes([...draft.notes, ...now.notes]),
+      })
+    }
     field.current?.focus()
   }
 
@@ -449,6 +475,9 @@ export function ThreadComposer({
       id: q.id,
       text: q.text,
       ...(q.attachments === undefined ? {} : { attachments: q.attachments }),
+      ...(q.notes === undefined || q.notes.length === 0
+        ? {}
+        : { notes: q.notes.length }),
       ...(own === undefined
         ? {}
         : {
@@ -569,22 +598,44 @@ export function ThreadComposer({
               />
             )
           }
-          attachments={
-            files.length > 0 &&
-            files.map((f) => (
-              <PromptInputAttachment
-                key={f.key}
-                name={f.name}
-                url={f.preview}
-                progress={f.ref === null ? 0 : 1}
-                note={sizeLabel(f.bytes)}
-                onRemove={() => {
-                  freeFile(f)
-                  setFiles((all) => all.filter((x) => x.key !== f.key))
+          tray={
+            notes.length > 0 && (
+              <NoteTray
+                notes={notes}
+                placeOf={(note) =>
+                  notePlace(note, { entries: log.entries, turns })
+                }
+                // The popover of the note opens here with issue 04. Until
+                // then the title of the chip shows its place and words.
+                onEdit={() => undefined}
+                onRemove={(note) => {
+                  removeDraftNote(appDrafts, threadId, note.id)
+                  // A refusal of the limits goes with the note that broke it.
+                  setError(null)
                   field.current?.focus()
                 }}
               />
-            ))
+            )
+          }
+          attachments={
+            files.length > 0 && (
+              <>
+                {files.map((f) => (
+                  <PromptInputAttachment
+                    key={f.key}
+                    name={f.name}
+                    url={f.preview}
+                    progress={f.ref === null ? 0 : 1}
+                    note={sizeLabel(f.bytes)}
+                    onRemove={() => {
+                      freeFile(f)
+                      setFiles((all) => all.filter((x) => x.key !== f.key))
+                      field.current?.focus()
+                    }}
+                  />
+                ))}
+              </>
+            )
           }
           options={
             <>
@@ -754,6 +805,11 @@ function PendingMessage({
         {draft.attachments !== undefined && draft.attachments.length > 0 && (
           <span className="block text-xs text-muted-foreground">
             {draft.attachments.map((a) => a.name).join(", ")}
+          </span>
+        )}
+        {draft.notes !== undefined && draft.notes.length > 0 && (
+          <span className="block text-xs text-muted-foreground">
+            {notesLabel(draft.notes.length)}
           </span>
         )}
       </p>

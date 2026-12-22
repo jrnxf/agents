@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test"
 
+import { sharedState } from "./support/session"
+
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+test.use({ baseURL, storageState: sharedState() })
 
 // The old links of the routes that desktop shell spec 5.15 moved, and the
 // route where each one lands.
@@ -56,7 +58,7 @@ test("a cold load of each page reads only what its Link header names", async ({
   const landed: Record<string, string> = {}
   for (const path of paths) {
     // A new context has an empty cache, as a first load has.
-    const context = await browser.newContext()
+    const context = await browser.newContext({ storageState: sharedState() })
     const page = await context.newPage()
     const { reads, named } = await coldLoad(page, path)
     const extra = [...new Set(reads)].filter((url) => !named.includes(url))
