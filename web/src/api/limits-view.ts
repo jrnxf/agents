@@ -26,7 +26,7 @@ function windowWords(window: PlanLimitWindow): string {
   return window.window === "seven_day" ? "weekly" : window.label
 }
 
-/** The title of a meter: "5-hour window", "This week", or "1440m window". */
+/** The title of a meter: "5-hour window", "this week", or "1440m window". */
 function meterTitle(window: PlanLimitWindow): string {
   if (window.window === "five_hour") return "5-hour window"
   if (window.window === "seven_day") return "this week"
@@ -91,9 +91,9 @@ export function quotaOfLimits(
     percent,
     atCeiling: top.window.status === "rejected",
     label: `${name} ${percent}% of week`,
-    // The bar and "Codex 41% of week" need 138px, and the Workspace row has
-    // about 100px. The bar shows the week, and the title says so.
-    barLabel: `${name} ${percent}%`,
+    // The Workspace row has room for the bar and "100%" only, so the
+    // provider and the week are in the title.
+    barLabel: `${percent}%`,
     title: `${name} weekly limit: ${percent}% used. It resets ${resetLabel(top.window.resetsAt * 1000)}.`,
   }
 }
