@@ -10,6 +10,7 @@
 import * as React from "react"
 
 import {
+  entryFrame,
   type ApiCommandDelta,
   type ApiRunDelta,
   type ApiToolOutput,
@@ -214,12 +215,7 @@ function onPage(log: ThreadLog, from: Cursor, page: HistoryPage): ThreadLog {
       seq: entry.seq,
       at: entry.at,
       turn: entry.turn ?? null,
-      event: {
-        ...entry.event,
-        seq: entry.seq,
-        loggedAt: entry.at,
-        ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
-      } as SessionEvent,
+      event: entryFrame(entry) as SessionEvent,
     }))
   const touched = new Set(
     added.flatMap((entry) => (entry.turn === null ? [] : [entry.turn])),

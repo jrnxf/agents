@@ -9,6 +9,7 @@ import {
   commandSchema,
   decide,
   effortOption,
+  entryFrame,
   formatCursor,
   pageOf,
   parseCursor,
@@ -38,15 +39,9 @@ const THREAD_UNKNOWN = "thread_unknown"
 const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history)$/
 
 function entryMessage(thread: FakeThread, entry: Entry): string {
-  // `turnId`, not `turn`: a `step.start` has a `turn` of its own.
   return sse(
     entry.event.type,
-    {
-      ...entry.event,
-      seq: entry.seq,
-      loggedAt: entry.at,
-      ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
-    },
+    entryFrame(entry),
     formatCursor({ log: thread.log, seq: entry.seq }),
   )
 }
@@ -122,7 +117,10 @@ function history(url: URL, thread: FakeThread | undefined): Response {
   const turns = readPageTurns(url.searchParams.get("turns"))
   if (!turns.ok) return problem(400, "query_invalid", turns.message)
   const text = url.searchParams.get("before")
-  const before = text === null ? null : parseCursor(text)
+  if (text === null) {
+    return problem(400, "query_invalid", "A page needs a before cursor.")
+  }
+  const before = parseCursor(text)
   if (
     before === null ||
     before.log !== thread.log ||

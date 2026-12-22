@@ -36,8 +36,9 @@ export const gapFrameSchema = apiGapSchema
 
 /**
  * The answer of `GET /v1/threads/:thread/history`. `entries` are a range of
- * `seq` with no hole, up to the entry before the cursor. `before` is the
- * cursor before the first entry, or null when the page starts at `seq` 1.
+ * `seq` with no hole, up to and including the entry of the cursor. `before`
+ * is the cursor of the entry before the first one, or null when the page
+ * starts at `seq` 1.
  * `turns` is the count of turn starts before the page.
  */
 export const historyPageSchema = z
@@ -148,7 +149,9 @@ export function rangeStart(found: LastStarts): number {
  * `to` one turn at a time, and stops at the first turn start where it passes
  * `maxBytes`. The turn that passes stays whole, so a page holds at least
  * one turn start. `sizes` holds the bytes of each entry from `from` to `to`,
- * and `starts` the turn starts in that range.
+ * and `starts` the turn starts in that range. A stop at the oldest turn
+ * start keeps the entries before it (such as `thread.start` at `seq` 1), so
+ * no page holds them alone, with no turn start.
  */
 export function cutPage(input: {
   from: number
@@ -156,17 +159,62 @@ export function cutPage(input: {
   starts: readonly number[]
   maxBytes?: number
 }): number {
-  const { from, sizes, starts } = input
+  const { from, sizes } = input
   const max = input.maxBytes ?? PAGE_MAX_BYTES
   const to = from + sizes.length - 1
+  const starts = input.starts.filter((s) => s >= from && s <= to)
   let bytes = 0
   let end = to
-  for (const start of starts.filter((s) => s >= from && s <= to).toReversed()) {
+  for (const start of starts.toReversed()) {
     for (let seq = start; seq <= end; seq++) bytes += sizes[seq - from] ?? 0
     end = start - 1
-    if (bytes > max) return start
+    if (bytes > max) return start === starts[0] ? from : start
   }
   return from
+}
+
+/**
+ * Where a history page starts (spec 5.14), from each turn start of the log
+ * and the `seq` of the cursor: `first` is the first `seq` of the page, and
+ * `earlier` the count of turn starts before it. `sizes` reads the bytes of
+ * the entries from one `seq` to another, so a store reads them only for
+ * the range of the page.
+ */
+export function planPage(input: {
+  starts: readonly number[]
+  before: number
+  turns: number
+  sizes: (from: number, to: number) => readonly number[]
+  maxBytes?: number
+}): { first: number; earlier: number } {
+  const { starts, before } = input
+  const found = lastStarts(starts, before + 1, input.turns)
+  const from = Math.min(rangeStart(found), before + 1)
+  const first = cutPage({
+    from,
+    sizes: input.sizes(from, before),
+    starts: found.starts,
+    maxBytes: input.maxBytes,
+  })
+  return { first, earlier: starts.filter((seq) => seq < first).length }
+}
+
+/**
+ * The data of the entry frame of a stream (spec 5.4): the event, with its
+ * `seq`, its time in the log and its turn. `turnId`, not `turn`: a
+ * `step.start` has a `turn` of its own.
+ */
+export function entryFrame(entry: Entry): Entry["event"] & {
+  seq: number
+  loggedAt: number
+  turnId?: string
+} {
+  return {
+    ...entry.event,
+    seq: entry.seq,
+    loggedAt: entry.at,
+    ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
+  }
 }
 
 /** The bytes of an entry in a page: its JSON, as UTF-8. */
@@ -202,9 +250,9 @@ export function tailOf(
 }
 
 /**
- * A history page of a log in memory (spec 5.14): the entries up to the
- * entry `before`, from the start of the turn `turns` turns back, cut by the
- * byte stop.
+ * A history page of a log in memory (spec 5.14): the entries up to and
+ * including the entry `before`, from the start of the turn `turns` turns
+ * back, cut by the byte stop.
  */
 export function pageOf(
   log: MemoryLog,
@@ -212,19 +260,16 @@ export function pageOf(
   turns: number,
   maxBytes = PAGE_MAX_BYTES,
 ): HistoryPage {
-  const all = turnStarts(log.entries)
-  const found = lastStarts(all, before + 1, turns)
-  const from = Math.min(rangeStart(found), before + 1)
-  const range = log.entries.slice(from - 1, before)
-  const first = cutPage({
-    from,
-    sizes: range.map(entryBytes),
-    starts: found.starts,
+  const { first, earlier } = planPage({
+    starts: turnStarts(log.entries),
+    before,
+    turns,
+    sizes: (from, to) => log.entries.slice(from - 1, to).map(entryBytes),
     maxBytes,
   })
   return {
-    entries: range.slice(first - from),
+    entries: log.entries.slice(first - 1, before),
     before: first <= 1 ? null : formatCursor({ log: log.id, seq: first - 1 }),
-    turns: all.filter((seq) => seq < first).length,
+    turns: earlier,
   }
 }

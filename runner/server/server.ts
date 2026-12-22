@@ -6,6 +6,7 @@
 import {
   commandErrorMessage,
   commandSchema,
+  entryFrame,
   formatCursor,
   parseCursor,
   PROTOCOL_VERSION,
@@ -110,17 +111,10 @@ function threadMessage(frame: StreamFrame): string | null {
   switch (frame.type) {
     case "entry": {
       const { entry } = frame
-      // The event, with its `seq`, its time in the log and its turn, as
-      // protocol 5.4 gives an entry frame. `id:` is its cursor. `turnId`,
-      // not `turn`: a `step.start` has a `turn` of its own.
+      // `id:` is its cursor.
       return sse(
         entry.event.type,
-        {
-          ...entry.event,
-          seq: entry.seq,
-          loggedAt: entry.at,
-          ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
-        },
+        entryFrame(entry),
         formatCursor(frame.cursor),
       )
     }
@@ -228,7 +222,7 @@ function cursorOf(request: Request, url: URL): string | null {
  */
 const INFO_WAIT_MS = 3_000
 
-const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
+const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history)$/
 
 export function startServer(options: ServerOptions): RunnerServer {
   const { folder, core } = options
@@ -304,6 +298,32 @@ export function startServer(options: ServerOptions): RunnerServer {
     }
   }
 
+  /** A history page of a thread (thread protocol 5.14). */
+  function history(url: URL, thread: string): Response {
+    const turns = readPageTurns(url.searchParams.get("turns"))
+    if (!turns.ok) return problem(400, "query_invalid", turns.message)
+    const text = url.searchParams.get("before")
+    if (text === null) {
+      return problem(400, "query_invalid", "A page needs a before cursor.")
+    }
+    const before = parseCursor(text)
+    const page =
+      before === null
+        ? "cursor_invalid"
+        : core.history(thread, before, turns.value)
+    if (page === null) {
+      return problem(404, "thread_unknown", "This runner holds no such thread.")
+    }
+    if (page === "cursor_invalid") {
+      return problem(
+        400,
+        "cursor_invalid",
+        "The cursor is not one of the log of this thread.",
+      )
+    }
+    return Response.json(page)
+  }
+
   function events(request: Request, url: URL, thread: string) {
     const text = cursorOf(request, url)
     const cursor = text === null ? null : parseCursor(text)
@@ -370,39 +390,9 @@ export function startServer(options: ServerOptions): RunnerServer {
       if (match[2] === "commands" && method === "POST") {
         return command(request, thread)
       }
-    }
-    // The history pages of a thread (thread protocol 5.14).
-    const history = /^\/v1\/threads\/([^/]+)\/history$/.exec(url.pathname)
-    if (history !== null && method === "GET") {
-      let thread: string
-      try {
-        thread = decodeURIComponent(history[1] ?? "")
-      } catch {
-        return problem(404, "path_unknown", "No such path.")
+      if (match[2] === "history" && method === "GET") {
+        return history(url, thread)
       }
-      const turns = readPageTurns(url.searchParams.get("turns"))
-      if (!turns.ok) return problem(400, "query_invalid", turns.message)
-      const text = url.searchParams.get("before")
-      const before = text === null ? null : parseCursor(text)
-      const page =
-        before === null
-          ? "cursor_invalid"
-          : core.history(thread, before, turns.value)
-      if (page === null) {
-        return problem(
-          404,
-          "thread_unknown",
-          "This runner holds no such thread.",
-        )
-      }
-      if (page === "cursor_invalid") {
-        return problem(
-          400,
-          "cursor_invalid",
-          "The cursor is not one of the log of this thread.",
-        )
-      }
-      return Response.json(page)
     }
     return problem(404, "path_unknown", "No such path.")
   }

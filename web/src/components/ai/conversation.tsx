@@ -153,10 +153,18 @@ export function ConversationContent({
   label = "Conversation",
   ref,
   viewportRef,
+  before,
 }: {
   className?: string
   children: React.ReactNode
   label?: string
+  /**
+   * What scrolls above the messages and is not one of them, such as the
+   * skeleton of the earlier turns of a thread. The first message stays the
+   * first child of the messages, so the scroller keeps the place when
+   * messages land above it.
+   */
+  before?: React.ReactNode
   /** The element that holds the messages, as tall as all of them. */
   ref?: React.Ref<HTMLDivElement>
   /** The element that scrolls. */
@@ -184,6 +192,7 @@ export function ConversationContent({
       }}
       className="px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5"
     >
+      {before}
       <MessageScrollerContent
         ref={ref}
         className={cn(

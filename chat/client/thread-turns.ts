@@ -196,6 +196,12 @@ export type ThreadTurnsInput = {
   now: number
   /** Formats a reset time ("18:00"). Unset: the local hour and minute. */
   clock?: (ms: number) => string
+  /**
+   * The folder of the place from the summary of the thread, for a tail that
+   * holds no `thread.start` yet: the paths of a step stay the same when the
+   * last page lands.
+   */
+  placeFolder?: string | null
 }
 
 const emptyRun: RunView["steps"] = []
@@ -692,7 +698,8 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
   const state = log.state?.state ?? null
   const working = state === null || state === "running" || state === "waiting"
   // The folder of the place, so a step shows a path from the repository.
-  const placeFolder = threadStartOf(log.entries)?.place.folder ?? null
+  const placeFolder =
+    threadStartOf(log.entries)?.place.folder ?? input.placeFolder ?? null
   const updates = approvalStates(log.entries)
   // The update of a question can come with no turn too.
   const questions = new Map(

@@ -400,15 +400,28 @@ describe("the store", () => {
 
     // Turn 5 and turn 4 fit in 1,000,000 bytes. Turn 3 passes it, so the
     // page stops after it: it holds the third turn back, whole.
-    const page = s.page(THREAD, 2, last)
-    expect(page[0]?.seq).toBe(20)
-    expect(page.map((entry) => entry.seq)).toEqual(
+    const page = s.page(THREAD, last, 5)
+    expect(page.entries[0]?.seq).toBe(20)
+    expect(page.entries.map((entry) => entry.seq)).toEqual(
       whole.slice(19).map((entry) => entry.seq),
     )
-    expect(page.find((entry) => entry.seq === 39)?.turn).toBe("t4")
-    // A turn larger than the stop still comes whole.
-    expect(s.page(THREAD, 38, last)).toEqual(whole.slice(37))
+    expect(page.entries.find((entry) => entry.seq === 39)?.turn).toBe("t4")
+    expect(page.earlier).toBe(2)
+    // One turn back gives the last turn, whole.
+    expect(s.page(THREAD, last, 1)).toEqual({
+      entries: whole.slice(37),
+      earlier: 4,
+    })
     // Small turns come in whole, with no stop.
-    expect(s.page(THREAD, 1, 12)).toEqual(whole.slice(0, 12))
+    expect(s.page(THREAD, 12, 5)).toEqual({
+      entries: whole.slice(0, 12),
+      earlier: 0,
+    })
+    // The stop at the oldest turn keeps `thread.start` at `seq` 1 on its
+    // page, so no page holds it alone.
+    expect(s.page(THREAD, 28, 5)).toEqual({
+      entries: whole.slice(0, 28),
+      earlier: 0,
+    })
   })
 })

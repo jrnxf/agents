@@ -6,11 +6,17 @@
 // reader. Only a real layout proves it, because the scroller keeps the
 // place from the heights that the browser measures.
 //
+// The second check: the view opens again at the message the owner left at
+// the top (decision 0013) when that message is in a turn before the tail.
+// Value score: 62. The view must load the pages up to that turn, and a
+// view that opens at the end loses the place on each long thread.
+//
 // The fake runner serves the tail and the pages of a log of its own, cut by
 // the same functions as the runner, and holds the first page until the
 // check lets it go.
 
 import {
+  entryFrame,
   formatCursor,
   pageOf,
   parseCursor,
@@ -168,17 +174,10 @@ const threadEvents: FakeRoute = {
     }
     response.write(sse("session", { ...state, type: "session" }))
     for (const entry of shown) {
-      // `turnId`, not `turn`: a `step.start` has a `turn` of its own.
-      const frame = {
-        ...entry.event,
-        seq: entry.seq,
-        loggedAt: entry.at,
-        ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
-      }
       response.write(
         sse(
           entry.event.type,
-          frame,
+          entryFrame(entry),
           formatCursor({ log: LOG.id, seq: entry.seq }),
         ),
       )
@@ -193,10 +192,13 @@ const released = new Promise<void>((resolve) => {
 })
 
 let pages = 0
+/** True: each page gets its answer at once. */
+let answerAll = false
 
 /**
  * `GET /v1/threads/:thread/history`: the first page waits for `release`, and
- * a later page gets no answer, so the check sees one page land.
+ * a later page gets no answer, so the check sees one page land. With
+ * `answerAll`, each page gets its answer at once.
  */
 const threadHistory: FakeRoute = {
   method: "GET",
@@ -210,12 +212,14 @@ const threadHistory: FakeRoute = {
     if (!turns.ok) return fail(call, 400, "query_invalid")
     if (before === null || before.log !== LOG.id)
       return fail(call, 400, "cursor_invalid")
-    pages += 1
-    if (pages > 1) return
-    void released.then(() => {
+    const answer = () => {
       response.writeHead(200, { "content-type": "application/json" })
       response.end(JSON.stringify(pageOf(LOG, before.seq, turns.value)))
-    })
+    }
+    if (answerAll) return answer()
+    pages += 1
+    if (pages > 1) return
+    void released.then(answer)
   },
 }
 
@@ -308,4 +312,54 @@ test("a page that lands above the view keeps the turn at the top in place", asyn
   const after = await messageTop(first)
   expect(after).not.toBeNull()
   expect(Math.abs((after ?? 0) - (top ?? 0))).toBeLessThanOrEqual(1)
+})
+
+/** The id of the first message that shows at the top of the thread view. */
+function topMessage(): Promise<string | null> {
+  return page.evaluate(() => {
+    const view = document.querySelector<HTMLElement>(
+      '[data-slot="thread-view"] [aria-label="Thread"]',
+    )
+    if (view === null) return null
+    const top = view.getBoundingClientRect().top
+    for (const item of view.querySelectorAll<HTMLElement>(
+      "[data-message-id]",
+    )) {
+      if (item.getBoundingClientRect().bottom > top + 1) {
+        return item.dataset.messageId ?? null
+      }
+    }
+    return null
+  })
+}
+
+test("a thread opens at the end when the owner left it at an older turn", async () => {
+  answerAll = true
+  await page.goto(`app://app/threads/${ID}`)
+  const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
+  const messages = view.locator("[data-message-id]")
+  await expect(messages).toHaveCount(2)
+  // Scroll to the top until each page has landed.
+  await view.hover()
+  await expect(async () => {
+    await page.mouse.wheel(0, -50_000)
+    await expect(messages).toHaveCount(TURNS, { timeout: 500 })
+  }).toPass()
+  await expect(view.locator('[data-slot="earlier-turns"]')).toHaveCount(0)
+
+  // The owner reads turn 10, far before the tail.
+  await view.evaluate((element) => {
+    const item = element.querySelector<HTMLElement>('[data-message-id="t10"]')
+    if (item === null) return
+    element.scrollTop +=
+      item.getBoundingClientRect().top - element.getBoundingClientRect().top
+  })
+  await expect.poll(topMessage).toBe("t10")
+
+  // Another screen, then back, in the window.
+  await page.getByRole("link", { name: "Workspace" }).click()
+  await page.waitForURL("app://app/agents")
+  await page.getByRole("link", { name: /^Threads/ }).click()
+  await page.waitForURL(`app://app/threads/${ID}`)
+  await expect.poll(topMessage, { timeout: 10_000 }).toBe("t10")
 })

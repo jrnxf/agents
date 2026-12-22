@@ -754,7 +754,7 @@ describe("the server on the Unix socket", () => {
       return [answer.status, ((await answer.json()) as { code: string }).code]
     }
     expect(await code("?before=old-log:2")).toEqual([400, "cursor_invalid"])
-    expect(await code("")).toEqual([400, "cursor_invalid"])
+    expect(await code("")).toEqual([400, "query_invalid"])
     const tail = await h.get(`/v1/threads/${thread}/events?tail=-1`)
     expect(tail.status).toBe(400)
     expect(await code("?before=old-log:2&turns=21")).toEqual([

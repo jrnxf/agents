@@ -399,7 +399,9 @@ function EarlierTurnsSkeleton({
       data-loading={earlier.loading ? "" : undefined}
       aria-busy={earlier.loading}
       aria-label={`${earlier.count} earlier turns`}
-      className="order-first flex flex-col gap-7"
+      // The column of the turns. The bottom space and the top space of the
+      // turns make the gap between two turns.
+      className="mx-auto flex w-full max-w-(--chat-width) flex-col gap-7 pt-5 pb-2 md:pt-6"
     >
       {failed ? (
         <div className="flex items-center justify-center gap-2 text-ui text-muted-foreground">
@@ -501,12 +503,44 @@ function topMessage(view: HTMLElement): string | null {
  * does not take the focus (spec 5.9). It runs before the first paint, after
  * the items are in place.
  */
-function RestoreScroll({ anchor }: { anchor: string }) {
+function RestoreScroll({
+  anchor,
+  shown,
+  earlier,
+}: {
+  anchor: string
+  /** The view holds the turn of the kept message. */
+  shown: boolean
+  earlier: EarlierTurns | null
+}) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
+  const done = React.useRef(false)
+  const waited = React.useRef(false)
+  const more = earlier !== null && !earlier.failed
+  const load = earlier?.load
   React.useLayoutEffect(() => {
+    if (done.current) return
+    // The kept message is in a turn before the tail (thread protocol
+    // 5.14): load the pages until it shows, or until the log starts.
+    if (!shown && more) {
+      waited.current = true
+      load?.()
+      return
+    }
     // A message that is gone (a log that the runner cut) opens at the end.
-    if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
-  }, [anchor, scrollToMessage, scrollToEnd])
+    const jump = () => {
+      done.current = true
+      if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
+    }
+    if (!waited.current) {
+      jump()
+      return
+    }
+    // The scroller keeps the place of the old first turn after a page
+    // lands, in a task after this effect: jump after it.
+    const frame = requestAnimationFrame(jump)
+    return () => cancelAnimationFrame(frame)
+  }, [anchor, shown, more, load, scrollToMessage, scrollToEnd])
   return null
 }
 
@@ -553,20 +587,26 @@ function Turns({
           className={cn(COLUMN, AT_END)}
           label="Thread"
           viewportRef={viewport}
+          before={
+            earlier !== null && (
+              <EarlierTurnsSkeleton earlier={earlier} viewport={viewport} />
+            )
+          }
         >
           {turns.map((turn) => (
             <ConversationItem key={turn.id} id={turn.id}>
               <ThreadTurnView turn={turn} />
             </ConversationItem>
           ))}
-          {/* After the turns, and first on screen: the scroller keeps the
-              place when a page lands only when its first child moves down. */}
-          {earlier !== null && (
-            <EarlierTurnsSkeleton earlier={earlier} viewport={viewport} />
-          )}
         </ConversationContent>
       </Conversation>
-      {restore !== undefined && <RestoreScroll anchor={restore} />}
+      {restore !== undefined && (
+        <RestoreScroll
+          anchor={restore}
+          shown={turns.some((turn) => turn.id === restore)}
+          earlier={earlier}
+        />
+      )}
     </ConversationProvider>
   )
 }
@@ -597,7 +637,11 @@ export function ThreadView({
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
   const now = useRunnerNow(working, log.clockOffsetMs)
-  const turns = React.useMemo(() => threadTurns({ log, now }), [log, now])
+  const placeFolder = summary?.place.folder ?? null
+  const turns = React.useMemo(
+    () => threadTurns({ log, now, placeFolder }),
+    [log, now, placeFolder],
+  )
   const [panelOpen, togglePanel] = usePanelOpen(threadId)
   // The phone has no panel: the more menu opens it as a sheet (spec 5.12).
   const phone = useIsPhone()
@@ -612,12 +656,14 @@ export function ThreadView({
   const start = threadStartOf(log.entries)
   // A tail holds no `thread.start` until its first page loads, and its
   // first message is not the first of the thread: the summary has the
-  // title and the place (thread protocol 5.13).
+  // title and the place (thread protocol 5.13). With no summary, a tail
+  // takes a title only from a `thread.update`, never from a message.
   const tail = start === null && log.before !== null
-  const title =
-    (tail ? summary?.title : undefined) ??
-    threadTitle(log.entries) ??
-    (log.live ? "New thread" : "")
+  const title = tail
+    ? (summary?.title ??
+      threadTitle(log.entries.filter((e) => e.event.type !== "user.message")) ??
+      "Thread")
+    : (threadTitle(log.entries) ?? (log.live ? "New thread" : ""))
   const runner = start?.runner ?? summary?.runner
   const threadPlace = start?.place ?? summary?.place
   // "This Mac" for a thread of the own runner. Else "Mac": each thread of

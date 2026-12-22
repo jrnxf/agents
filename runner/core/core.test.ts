@@ -1120,6 +1120,45 @@ describe("the runner core", () => {
     expect(JSON.stringify(log)).not.toContain('"changes"')
   })
 
+  // Thread protocol 5.13: a tail has no byte stop, so a turn larger than a
+  // page still comes whole, from its start.
+  test("a turn of 3 MB is cut in the tail", async () => {
+    const h = harness()
+    h.resumeCutTurn = false
+    await cutTurn(h)
+    await h.runner.stop()
+    const store = openStore({ folder: h.folder })
+    const lane = store.lane(h.thread)
+    lane.append("big", { type: "user.message", text: "Read the logs." })
+    const output = "x".repeat(50_000)
+    for (let i = 0; i < 60; i++) {
+      lane.append("big", { type: "tool.result", output })
+    }
+    lane.commit()
+    store.close()
+
+    const runner = await h.start()
+    await runner.ready
+    const follow = runner.follow(h.thread, null, 0)
+    if (follow === null) throw new Error("The core holds no such thread.")
+    const gaps: number[] = []
+    const big: Entry[] = []
+    for await (const frame of follow.frames) {
+      if (frame.type === "gap") gaps.push(frame.turns)
+      if (frame.type === "entry" && frame.entry.turn === "big") {
+        big.push(frame.entry)
+      }
+      if (frame.type === "live") break
+    }
+    follow.close()
+    expect(gaps).toEqual([1])
+    // The restart rule ends the cut turn with an entry of its own.
+    expect(big.slice(0, 61).map((entry) => entry.event.type)).toEqual([
+      "user.message",
+      ...Array.from({ length: 60 }, () => "tool.result"),
+    ])
+  })
+
   test("a queued message is lost when the runner restarts", async () => {
     const h = harness()
     h.resumeCutTurn = false

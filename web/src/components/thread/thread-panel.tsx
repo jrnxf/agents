@@ -859,11 +859,16 @@ function Details({
           </Detail>
         )}
         {model !== null && <Detail label="Model">{modelLabelOf(model)}</Detail>}
-        <Detail label="Spent" className="num">
-          {[formatUsd(spent.usd), stepsText(spent.steps)]
-            .filter((part) => part !== null)
-            .join(" · ")}
-        </Detail>
+        {/* A tail (thread protocol 5.13) holds only the last turns, so its
+            sum is not the spend of the thread: the row waits for the page
+            that reaches `seq` 1. */}
+        {log.before === null && (
+          <Detail label="Spent" className="num">
+            {[formatUsd(spent.usd), stepsText(spent.steps)]
+              .filter((part) => part !== null)
+              .join(" · ")}
+          </Detail>
+        )}
         {context !== null && (
           <Detail
             label="Context"
@@ -1101,7 +1106,7 @@ export function ThreadPanel({
         log={log}
         turns={turns}
         place={place}
-        branch={start?.place.branch}
+        branch={start?.place.branch ?? summary?.place.branch}
         model={model}
       />
     </aside>

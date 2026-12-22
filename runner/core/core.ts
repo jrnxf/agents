@@ -2,11 +2,7 @@
 // thread host for each thread, and runs the restart rule on each one before
 // any command of that thread (rule 6). It tells the keep-awake how many
 // turns run after each change.
-import {
-  formatCursor,
-  rangeStart,
-  type HistoryPage,
-} from "@jrnxf/agents/chat/protocol"
+import { formatCursor, type HistoryPage } from "@jrnxf/agents/chat/protocol"
 import { join } from "node:path"
 
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
@@ -600,14 +596,13 @@ export function startRunner(options: RunnerOptions): Runner {
       ) {
         return "cursor_invalid"
       }
-      const from = rangeStart(store.turnStarts(thread, cursor.seq + 1, turns))
-      const entries = store.page(thread, from, cursor.seq)
+      const { entries, earlier } = store.page(thread, cursor.seq, turns)
       const first = entries[0]?.seq ?? cursor.seq + 1
       return {
         entries,
         before:
           first <= 1 ? null : formatCursor({ log: head.id, seq: first - 1 }),
-        turns: store.turnStarts(thread, first, 0).earlier,
+        turns: earlier,
       }
     },
     log(thread) {

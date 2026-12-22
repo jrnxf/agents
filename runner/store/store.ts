@@ -1,6 +1,6 @@
 import {
-  cutPage,
   lastStarts,
+  planPage,
   turnStarts,
   type LastStarts,
 } from "@jrnxf/agents/chat/protocol"
@@ -198,11 +198,17 @@ export type Store = {
    */
   turnStarts(thread: string, before: number, n: number): LastStarts
   /**
-   * The entries from `from` to `to`, in order. The byte stop of a history
-   * page (thread protocol 5.14) cuts it at a turn start, so it holds the
-   * newest turns that fit, and at least one turn start.
+   * A history page (thread protocol 5.14): the entries up to and including
+   * the entry `before`, from the start of the turn `turns` turns back, in
+   * order, and the count of turn starts before the page. The byte stop cuts
+   * it at a turn start, so it holds the newest turns that fit, and at least
+   * one turn start.
    */
-  page(thread: string, from: number, to: number): Entry[]
+  page(
+    thread: string,
+    before: number,
+    turns: number,
+  ): { entries: Entry[]; earlier: number }
   /** Each command of a thread with its receipt, in no fixed order. */
   receipts(thread: string): KeptCommand[]
   queue(thread: string): SavedQueue | null
@@ -684,42 +690,40 @@ export function openStore(options: StoreOptions): Store {
       return lastStarts(startsOf(thread), before, n)
     },
 
-    page(thread, from, to) {
-      if (to < from) return []
-      const range = and(
-        eq(entries.thread, thread),
-        between(entries.seq, from, to),
-      )
-      // The size of each body, from the index of the table, so the stop reads
-      // no body that the page leaves out. The body is the JSON of the entry,
-      // so its size is the size of the entry in the page.
-      const sizes = run(() =>
-        orm
-          .select({
-            seq: entries.seq,
-            bytes: sql<number>`length(CAST(${entries.body} AS BLOB))`,
-          })
-          .from(entries)
-          .where(range)
-          .orderBy(asc(entries.seq))
-          .all(),
-      )
-      const first = cutPage({
-        from,
-        sizes: sizes.map((row) => row.bytes),
-        starts: startsOf(thread).filter((seq) => seq >= from && seq <= to),
+    page(thread, before, turns) {
+      const { first, earlier } = planPage({
+        starts: startsOf(thread),
+        before,
+        turns,
+        // The size of each body as UTF-8, as the body is the JSON of the
+        // entry. `octet_length` reads it from the record header, not from
+        // the body, so the stop reads no body that the page leaves out.
+        sizes: (from, to) =>
+          run(() =>
+            orm
+              .select({ bytes: sql<number>`octet_length(${entries.body})` })
+              .from(entries)
+              .where(
+                and(eq(entries.thread, thread), between(entries.seq, from, to)),
+              )
+              .orderBy(asc(entries.seq))
+              .all(),
+          ).map((row) => row.bytes),
       })
       const rows = run(() =>
         orm
           .select({ body: entries.body })
           .from(entries)
           .where(
-            and(eq(entries.thread, thread), between(entries.seq, first, to)),
+            and(
+              eq(entries.thread, thread),
+              between(entries.seq, first, before),
+            ),
           )
           .orderBy(asc(entries.seq))
           .all(),
       )
-      return parseEntries(rows)
+      return { entries: parseEntries(rows), earlier }
     },
 
     receipts(thread) {
