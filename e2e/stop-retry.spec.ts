@@ -570,5 +570,23 @@ for (const viewport of [
         message: "the queue covers the Latest pill",
       })
       .toBe(true)
+    // The owner scrolls up until the buttons sit under the queue: in the
+    // frame of the transcript, but hidden. The bar comes back.
+    await approve.evaluate((button) => {
+      const viewport = button.closest("[data-slot=message-scroller-viewport]")
+      if (viewport === null) return
+      const overlay = getComputedStyle(viewport).getPropertyValue(
+        "--conversation-overlay",
+      )
+      const queueTop =
+        viewport.getBoundingClientRect().bottom - Number.parseFloat(overlay)
+      viewport.scrollBy({
+        top: button.getBoundingClientRect().top - queueTop - 4,
+      })
+    })
+    expect(await onTop(approve), "the queue is not over the buttons").toBe(
+      false,
+    )
+    await expect(bar).toBeVisible()
   })
 }
