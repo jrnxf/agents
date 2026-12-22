@@ -21,6 +21,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -196,6 +197,15 @@ function killCopy(folder: string): string {
 
 function refusal(receipt: Receipt): string | undefined {
   return receipt.state === "refused" ? receipt.reason.code : undefined
+}
+
+/** Waits until `ready` is true, for at most 5s. */
+async function until(ready: () => boolean): Promise<void> {
+  const end = Date.now() + 5000
+  while (!ready()) {
+    if (Date.now() > end) throw new Error("The wait timed out.")
+    await Bun.sleep(10)
+  }
 }
 
 describe("the trust mark", () => {
@@ -411,6 +421,102 @@ describe("the trust mark", () => {
     expect((await trust(h, outside)).trusted).toBe(true)
   })
 
+  test("a turn runs on in a folder whose mark the owner takes back", async () => {
+    const h = harness()
+    const back = tempFolder("runner-trust-stop-")
+    const gone = tempFolder("runner-trust-drop-")
+    const kept = tempFolder("runner-trust-kept-")
+    const rows = [
+      await trust(h, back),
+      await trust(h, gone),
+      await trust(h, kept),
+    ]
+    const threads: string[] = []
+    for (const folder of [back, gone, kept]) {
+      const one = create(h.core, folder)
+      expect((await h.core.command(one)).state).toBe("accepted")
+      await until(() => h.drivers.length === threads.length + 1)
+      await h.drivers[threads.length]?.held()
+      threads.push(one.thread)
+    }
+    const stops = () =>
+      h.drivers.map((d) => d.requests.some((r) => r.kind === "stop"))
+
+    const patch = await h.socket(`/v1/repositories/${rows[0]?.id}`, {
+      method: "PATCH",
+      body: { trust: false },
+    })
+    expect(patch.status).toBe(200)
+    const remove = await h.socket(`/v1/repositories/${rows[1]?.id}`, {
+      method: "DELETE",
+    })
+    expect(remove.ok).toBe(true)
+
+    await until(() => stops()[0] === true && stops()[1] === true)
+    await until(() =>
+      threads
+        .slice(0, 2)
+        .every((thread) => h.core.state(thread)?.state !== "running"),
+    )
+    // A thread in a folder that keeps its mark runs on.
+    expect(stops()[2]).toBe(false)
+    expect(h.core.state(threads[2] ?? "")?.state).toBe("running")
+  })
+
+  test("a folder that another user can take over is trusted", async () => {
+    const h = harness()
+    // Each user can write the parent, and it has no sticky bit: another
+    // user can rename the folder and make a new one in its place.
+    const open = tempFolder("runner-trust-open-")
+    const inOpen = join(open, "repository")
+    mkdirSync(inOpen)
+    chmodSync(open, 0o777)
+    const answer = await h.socket("/v1/repositories", {
+      method: "POST",
+      body: { folder: inOpen, trust: true },
+    })
+    expect(answer.status).toBe(400)
+    expect(((await answer.json()) as { code: string }).code).toBe(
+      "folder_too_wide",
+    )
+    // With the sticky bit, as on /tmp, only the owner can rename it.
+    chmodSync(open, 0o1777)
+    const row = await trust(h, inOpen)
+    expect(row.trusted).toBe(true)
+    // A new mark on a row of the list keeps to the same rule.
+    for (const [mode, trustAgain, status] of [
+      [0o1777, false, 200],
+      [0o777, true, 400],
+    ] as const) {
+      chmodSync(open, mode)
+      const patch = await h.socket(`/v1/repositories/${row.id}`, {
+        method: "PATCH",
+        body: { trust: trustAgain },
+      })
+      expect(patch.status).toBe(status)
+    }
+
+    // A folder below a mark that each user can write is not trusted.
+    const parent = tempFolder("runner-trust-mode-")
+    const below = join(parent, "below")
+    mkdirSync(below)
+    await trust(h, parent)
+    chmodSync(below, 0o777)
+    expect(refusal(await h.core.command(create(h.core, below)))).toBe(
+      REFUSAL.folderUntrusted,
+    )
+
+    // A folder that another user owns is not trusted below a mark.
+    const store = openStore({ folder: tempFolder("runner-trust-store-") })
+    cleanups.push(() => store.close())
+    store.putRepository({ folder: "/", repository: null, trust: true })
+    const repositories = makeRepositories(store)
+    expect(repositories.trusted(parent).kind).toBe("trusted")
+    if (statSync("/usr").uid !== process.getuid?.()) {
+      expect(repositories.trusted("/usr").kind).toBe("untrusted")
+    }
+  })
+
   test("a folder that the owner takes off the list comes back", async () => {
     const folder = tempFolder("runner-trust-gone-")
     const store = openStore({ folder: tempFolder("runner-trust-store-") })
@@ -455,10 +561,12 @@ describe("the marks of the first start", () => {
   }
 
   test("an old thread stops at the trust dialog after the update", async () => {
-    const one = homeFolder(".runner-trust-old-")
-    const two = homeFolder(".runner-trust-old-")
+    const one = homeFolder("runner-trust-old-")
+    const two = homeFolder("runner-trust-old-")
     const gone = join(one, "gone")
-    const h = harness(firstRoundStore([one, join(two, "."), one, gone]))
+    // A dot folder directly below home holds the config of a tool.
+    const dot = homeFolder(".runner-trust-dot-")
+    const h = harness(firstRoundStore([one, join(two, "."), one, gone, dot]))
 
     const rows = await list(h)
     expect(rows.map((row) => row.folder).toSorted()).toEqual(
@@ -477,7 +585,7 @@ describe("the marks of the first start", () => {
 
   test("an old thread in a shared folder trusts a folder that another user makes there", async () => {
     // A folder that each user can write, below the home folder too.
-    const open = homeFolder(".runner-trust-open-")
+    const open = homeFolder("runner-trust-open-")
     chmodSync(open, 0o777)
     const places = ["/tmp", tmpdir(), tempFolder("runner-trust-temp-"), open]
     const h = harness(firstRoundStore(places))

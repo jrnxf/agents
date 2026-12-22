@@ -12,7 +12,7 @@ import { statSync } from "node:fs"
 
 import { formatRepository } from "../github/client"
 import { originOf } from "../github/git"
-import { canHoldMark, covers, realFolder } from "./path"
+import { canHoldMark, covers, ownFolder, realFolder } from "./path"
 
 import type { Repository } from "@jrnxf/agents/chat/protocol"
 
@@ -88,7 +88,10 @@ export type Repositories = {
    * `FolderTooWide` for a folder that cannot hold a mark.
    */
   add(folder: string, trust: boolean): Promise<Repository>
-  /** Sets or takes back the mark of a row. Null for an unknown id. */
+  /**
+   * Sets or takes back the mark of a row. Null for an unknown id. A new
+   * mark throws as `add` does.
+   */
   trust(id: string, trust: boolean): Repository | null
   /** Takes a row off the list, with its mark. Its threads stay. */
   remove(id: string): boolean
@@ -106,7 +109,19 @@ export type Repositories = {
   fill(): Promise<void>
 }
 
-export function makeRepositories(store: Store): Repositories {
+export type RepositoryHooks = {
+  /**
+   * A mark went: the owner took it back, or took its row off the list. The
+   * core stops the turn of each thread that no mark covers now, as Claude
+   * Code reads the trust of a folder only at the start of a session.
+   */
+  onMarkGone?: () => void
+}
+
+export function makeRepositories(
+  store: Store,
+  hooks: RepositoryHooks = {},
+): Repositories {
   return {
     list: () => store.repositories().map(view),
 
@@ -121,15 +136,35 @@ export function makeRepositories(store: Store): Repositories {
     },
 
     trust(id, trust) {
+      if (trust) {
+        // The same rule as `add`: the folder may have changed since the row
+        // joined the list.
+        const folder = store.repositories().find((one) => one.id === id)?.folder
+        if (folder !== undefined) {
+          const real = realFolder(folder)
+          if (real === null) throw new FolderMissing(folder)
+          if (!canHoldMark(real, { underHome: false })) {
+            throw new FolderTooWide(folder)
+          }
+        }
+      }
       const row = store.trustRepository(id, trust)
+      if (row !== null && !trust) hooks.onMarkGone?.()
       return row === null ? null : view(row)
     },
 
-    remove: (id) => store.deleteRepository(id),
+    remove(id) {
+      const removed = store.deleteRepository(id)
+      if (removed) hooks.onMarkGone?.()
+      return removed
+    },
 
     trusted(folder) {
       const real = realFolder(folder)
       if (real === null) return { kind: "missing" }
+      // A folder that another user owns or can write is never trusted, also
+      // below a mark: another user could have made it again since the mark.
+      if (!ownFolder(real)) return { kind: "untrusted" }
       const marked = store
         .repositories()
         .some((row) => row.trustedAt !== null && covers(row.folder, real))

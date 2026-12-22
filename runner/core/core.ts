@@ -17,6 +17,7 @@ import {
   type ThreadHost,
 } from "../thread/host"
 import { makeSystemProcesses, type ProcessTable } from "../thread/process"
+import { causeId } from "../tools/ids"
 import { callerRank } from "../tools/modes"
 import { startWatch, type Watch, type WatchPace } from "../watch/watch"
 import { makeChildren, type Children } from "./children"
@@ -202,7 +203,11 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     ...(options.now ? { now: options.now } : {}),
   })
-  const repositories = makeRepositories(store)
+  const repositories = makeRepositories(store, {
+    // Claude Code reads the trust of a folder at the start of a session, so
+    // a turn that runs keeps the hooks it read. Stop it (runner spec 5.11).
+    onMarkGone: () => stopUntrustedTurns(),
+  })
   // The marks of the first start hold no repository: read each one now, in
   // the background. A stop during it ends the reads.
   void repositories.fill().catch(() => {})
@@ -312,6 +317,31 @@ export function startRunner(options: RunnerOptions): Runner {
       seq: facts.seq,
       archived: facts.archived,
       ...pullRequestsOf(host.thread),
+    }
+  }
+
+  /**
+   * A trust mark went: the turn of each thread whose folder no mark covers
+   * now stops. The command id comes from the cause, so a second call for the
+   * same turn gets the first receipt.
+   */
+  function stopUntrustedTurns() {
+    if (stopped) return
+    for (const thread of list.summaries()) {
+      const { turn } = thread
+      const folder = thread.place.folder
+      if (turn === undefined || folder === undefined) continue
+      if (repositories.trusted(folder).kind === "trusted") continue
+      // TODO(PR 561): also call driver.endTasks() for this thread, so its
+      // background tasks stop with the turn, once PR 561 lands.
+      void command({
+        id: causeId(`untrust:${thread.id}:${turn}`),
+        thread: thread.id,
+        type: "turn.cancel",
+        turn,
+      }).catch(() => {
+        console.log(`The cancel of the thread ${thread.id} failed.`)
+      })
     }
   }
 

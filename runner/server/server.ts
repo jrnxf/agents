@@ -481,8 +481,18 @@ export function startServer(options: ServerOptions): RunnerServer {
       if (!parsed.success) {
         return problem(400, "body_invalid", "The body needs `trust`.")
       }
-      const row = core.repositories.trust(id, parsed.data.trust)
-      return row === null ? repositoryMissing() : Response.json(row)
+      try {
+        const row = core.repositories.trust(id, parsed.data.trust)
+        return row === null ? repositoryMissing() : Response.json(row)
+      } catch (error) {
+        if (error instanceof FolderMissing) {
+          return problem(400, "folder_missing", error.message)
+        }
+        if (error instanceof FolderTooWide) {
+          return problem(400, "folder_too_wide", error.message)
+        }
+        throw error
+      }
     }
     if (method === "DELETE") {
       return core.repositories.remove(id)
