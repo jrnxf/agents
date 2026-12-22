@@ -65,7 +65,6 @@ function Composer() {
       <NoteTray
         notes={notes}
         placeOf={placeOf}
-        onEdit={() => undefined}
         onRemove={() => undefined}
       />
       <div
