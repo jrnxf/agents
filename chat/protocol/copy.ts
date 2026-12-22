@@ -27,6 +27,8 @@ export const COPY_REFUSAL = {
   tooLarge: "copy_batch_too_large",
   /** The entries of the batch are not one after another. */
   notInOrder: "copy_batch_not_in_order",
+  /** The seen mark is larger than the hub can store. */
+  seenTooLarge: "copy_seen_too_large",
 } as const
 
 /**

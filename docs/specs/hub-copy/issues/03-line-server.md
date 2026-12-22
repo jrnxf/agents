@@ -1,6 +1,6 @@
 # The line server
 
-Status: not built.
+Status: in review as a pull request (branch `feat/hub-line-server`).
 
 Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.1, 5.2, 5.4 and 5.6, rules 2 and 3, and the owner's pick 6.1.1. Sign-in: [sign-in and pairing](../../sign-in/spec.md), section 5.8.
 
@@ -15,7 +15,7 @@ Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.1, 5.2, 5.4
 7. Under backpressure (`send` gives -1), the hub sends no more `command` frames until `drain`.
 8. The function that sends `watch` frames, in `platform/hub/line.ts`: `watched: true` when the first app stream of a thread opens on the hub, `false` when the last one closes. Deltas and snapshots pass from the line to the open streams. The hub stores none. This issue builds the function and tests it with the fake runner. Issue 05 calls it when an app stream opens or closes.
 9. The close codes of spec section 5.2, each one at its cause: 4400 `frame_invalid` for a frame that fails its schema or comes before `welcome`, 4401 `signin_required` when the credential is removed while the line is open, 4403 `runner_mismatch`, 4409 `replaced`, 4426 `version_runner`, and 1001 when the hub stops for a restart.
-10. The `seen` frame (protocol section 5.16, protocol issue 09). On a `seen` from the runner, the hub raises `thread_seen` with `raiseSeen`. When a device raises the mark on the hub, and after each `index` for each thread whose mark is larger on the hub, the hub sends `seen`.
+10. The `seen` frame (protocol section 5.16, protocol issue 09). On a `seen` from the runner, and on the `seenSeq` of each `index` summary, the hub keeps the larger mark in `thread_seen` (`takeRunnerSeen`). When a device raises the mark on the hub, and after each `index` for each thread whose mark is larger on the hub, the hub sends `seen`. A runner mark is never limited by the hub copy. Only a phone mark is.
 11. A row in `hub_runners` for each runner that opens a line, with `opened_at` and `heard_at`.
 12. A fake runner for tests that speaks the line.
 
@@ -41,7 +41,7 @@ Checks:
 - A second line of the same runner closes the first with 4409.
 - A frame before `welcome` closes the line with 4400. A frame that fails its schema after `welcome` closes it with 4400 too.
 - A stop of the hub closes each open line with 1001.
-- A message over 4 MB closes the line with 1009.
+- A message over 4 MB closes the line. (Bun 1.4.3 ends it with 1009 or 1006: see below.)
 - A runner of version 1 works on a hub that speaks 1 and 2. A runner that speaks only 3 gets 4426. ("Done when" item 4.)
 - `bun preflight` passes.
 
@@ -58,3 +58,19 @@ New: `platform/hub/line.ts`, a fake runner of the line under `platform/hub/`. Ch
 ## Dependencies
 
 Issues 01 and 02. Sign-in issues 01, 04 and 12 (the credential, the proof and the checks of the line on the hub).
+
+## What changed in the build
+
+- **Two seams for the sign-in issues.** `LineCheck` in `platform/hub/line.ts` checks the `hello` against the credential that proved the upgrade, and answers ok or a close code. Its default (`defaultLineCheck`) asks for a runner credential whose runner id is the runner id of `hello`, else 4403. Sign-in issue 12 sets its own check there. `JoinConnections` joins each open line to the map from credential id to connections, with a close that ends the line with 4401. Its default holds nothing, because no code removes a credential in the hub process yet. Sign-in issue 07 sets its map there. Neither change touches a caller.
+- **The route context.** `RouteContext` gets `credential`, the whole checked credential (id, kind and runner id), beside `credentialId`. `RouteContext.server` is `Bun.Server<unknown>`, so the line route can upgrade with the data of its socket.
+- **1009 can be 1006 on Bun.** Bun 1.4.3 sends 1009 to a line that sends a message over `maxPayloadLength`, and ends the socket at once. The runner sees 1009 when the close frame comes first and 1006 when the end comes first. Alone, the Bun client saw 1006 in 21 of 21 runs. In the full test suite it saw 1009 once. The runner treats both as each other drop: it connects again with the backoff.
+- **A stop sends 1001 itself.** `server.stop(true)` of Bun ends each socket with 1006. The server closes each line with 1001 first, and waits up to 1s for the closes.
+- **The `seen` frame.** Protocol issue 09 (PR 579) built the `seen` frame and `seenSeq`. The line takes both from it. The hub keeps a mark of the runner with `takeRunnerSeen` of `platform/db/copy.ts`, with no limit by the copy: the runner limited it by its log, and the copy can lag that log. `raiseSeen` of the same file limits a write of a device of the hub (the phone) by the copy, for issue 05. `takeRunnerSeen` refuses a mark above 2147483647 (`thread_seen.seq` is a Postgres `integer`) and a mark for the copy of another runner. The line skips a refused mark with one log line and stays open for the other threads.
+- **The limits of a line.** A socket with no `welcome` 10s after its open closes with 4408 `hello_timeout`, so one credential cannot hold many sockets. More than 32 frames that wait to be read close the line with 1013 `busy` ("Try Again Later" of the IANA registry). The hub logs at most 100 causes for each line. It cuts a runner name to 200 characters, and skips a `machine` frame over 16 KB. An upgrade while the hub stops gets 503.
+- **The last use of the credential.** The guard writes it at the upgrade. The line writes it again with `heard_at`, at most once a minute, so a line that stays up for 30 days keeps its credential.
+- **Frames after `hello`.** The hub reads the frames of a line one at a time, in order. So a frame that the runner sends right after its `hello`, before it gets `welcome`, comes after that `welcome` and is taken. A first frame that is not `hello` closes the line with 4400.
+- **Ownership on the line.** A delta, a snapshot or a `seen` passes only from the line of the runner that owns the thread, as the `index` frames that the copy took show it. The copy store refuses the other frames of a thread that the runner does not own. The hub logs each refusal once for each line.
+- **The versions of the hub.** The line speaks the versions of `GET /v1/info` (`PROTOCOL_VERSION` only) by default. The tests use a hub that speaks 1 and 2.
+- **A failure of the hub.** A frame that fails in the hub (a database error) closes the line with 1011. The runner connects again with the backoff.
+- **Left for later issues.** `watch` and `sendSeen` wait for issue 05 to call them. `sendCommand` (it holds commands from a `-1` until `drain`) and `onReady` wait for issue 07, which takes the `receipt` frames too. The hub writes the last `machine` frame on `hub_runners`.
+- **The tests**, in `platform/hub/line.test.ts`, each named for its bug: the copy of three turns (751 entries, two batches), the second line, a frame before `welcome`, a bad frame after it, the versions, a credential of another runner, an upgrade with no credential or a device credential, a message over 4 MB, a watch, a seen mark of another runner's thread, the seen mark of the hub after a reconnect, the stop, a mark of the runner past the copy, a mark too large for the hub, a line open for 30 days, a socket with no `hello`, and a full frame queue.
