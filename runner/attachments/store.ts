@@ -11,7 +11,7 @@ import {
 } from "@jrnxf/agents/chat/server"
 import { randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
-import { open, readdir, rename, rm } from "node:fs/promises"
+import { open, readdir, rename, rm, type FileHandle } from "node:fs/promises"
 import { join } from "node:path"
 
 import { attachmentLimits, MIB, nameIsValid } from "./limits"
@@ -125,6 +125,19 @@ async function* chunksOf(
   yield* body
 }
 
+/** Writes each byte of `chunk`: one write can take fewer than it gets. */
+async function writeAll(handle: FileHandle, chunk: Uint8Array): Promise<void> {
+  let offset = 0
+  while (offset < chunk.byteLength) {
+    const { bytesWritten } = await handle.write(
+      chunk,
+      offset,
+      chunk.byteLength - offset,
+    )
+    offset += bytesWritten
+  }
+}
+
 /**
  * Writes the body to `temp` with mode 0600, and hashes it as it reads. It
  * stops at the limit of a file, and at the limit of an image once the first
@@ -171,8 +184,11 @@ async function writeBody(
         )
       }
       hasher.update(chunk)
-      await handle.write(chunk)
+      await writeAll(handle, chunk)
     }
+    // The bytes reach the disk before the rename gives them their hash, so
+    // a crash never leaves a short file under a hash.
+    await handle.datasync()
   } finally {
     await handle.close()
   }
@@ -264,8 +280,14 @@ export function makeAttachmentStore(
       return await exclusive(async () => {
         const final = join(dir, written.hash)
         const known = rows.get(written.hash)
-        // A known hash keeps its file. A row whose file went gets it back.
-        if (known === null || !(await Bun.file(final).exists())) {
+        // A known hash keeps its file. A row whose file went, or whose file
+        // has a size that is not its own, gets these bytes in its place.
+        const stored = Bun.file(final)
+        if (
+          known === null ||
+          !(await stored.exists()) ||
+          stored.size !== known.bytes
+        ) {
           await rename(temp, final)
         }
         const row = rows.add(
