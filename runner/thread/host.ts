@@ -623,8 +623,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       void serial(() => keepProcess(pid, turn)).catch(() => undefined)
     },
     exited(_turn, pid, end) {
-      // The stop of halt() waits for this exit. The host writes nothing
-      // after it closed, but the exit still bounds the end of the group.
+      // A driver with a process for each turn tells this exit during the
+      // stop of halt(). The host writes nothing after it closed, but the
+      // exit still bounds the end of the group.
       if (closed) return exitedWhileHalting(pid, end)
       void serial(async () => processExited(pid, end)).catch(() => undefined)
     },
@@ -828,13 +829,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   /**
    * Stops the host and the agent of its driver: the turn that the driver
-   * runs, then the kept process group when `group` is true or when no turn
-   * runs. The turn comes
-   * from the queue, which knows a turn that a failed commit did not write.
-   * The sink takes no call from here on, except the exit of the agent
+   * runs, then the process group that the host keeps. The turn comes from
+   * the queue, which knows a turn that a failed commit did not write. The
+   * sink takes no call from here on, except the exit of the agent
    * (`exitedWhileHalting`), which the end of its group reads.
    */
-  function halt({ group }: { group: boolean }): Promise<void> {
+  function halt(): Promise<void> {
     closed = true
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
@@ -852,22 +852,32 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (running !== null && driver !== null) {
         await driver.stop(running).catch(() => undefined)
       }
-      // The stop above waited for the exit of the agent of a running
-      // turn. The process of an ended turn can still run, for a shell in
-      // the background, and ends here, also at a close: no turn of the
-      // runner owns it any more. A close keeps the row for the restart
-      // check, as it writes nothing.
-      const own = group || running === null ? agent : null
-      if (own !== null) {
-        agent = null
-        await endAgent(own).catch(() => false)
-      }
+      await endKept()
     })()
     return halting
   }
 
+  /**
+   * Ends the process group that the host keeps, after the stop of the
+   * turn. The stop ends the turn only: a driver with one agent process for
+   * the thread keeps it for the next turn, and the process of an ended turn
+   * can still run for a shell in the background. No turn of the runner owns
+   * it any more, so it ends here, also at a close. A group that the driver
+   * told gone is not kept, and its exit bounds the end of what it left.
+   * The host writes nothing after it closed, so the row of the driver table
+   * stays: the start-time check of the restart check skips a group whose
+   * id another process took, and it ends what a failed end here left, with
+   * the shell records that the row keeps from the sweep.
+   */
+  async function endKept() {
+    const own = agent
+    if (own === null) return
+    agent = null
+    await endAgent(own).catch(() => false)
+  }
+
   function fail(error: unknown, { resume = true } = {}): never {
-    const stopped = halt({ group: true })
+    const stopped = halt()
     options.onFail?.({ error, stopped, recovering, resume })
     throw error
   }
@@ -1402,7 +1412,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // The turn, the kept process group and each wait for an answer
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
         deleting = true
-        await halt({ group: true })
+        await halt()
         const receipt: Receipt = { command: command.id, state: "accepted" }
         try {
           store.deleteThread(thread, { command, receipt })
@@ -1647,7 +1657,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           if (!closed) {
             const lane = store.lane(thread)
             if (lane.staged > 0) lane.abort()
-            await halt({ group: true })
+            await halt()
           }
           throw error
         } finally {
@@ -1711,21 +1721,24 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         if (readers.delete(reader)) changes.leave()
       }
     },
-    // The stop of the runner. A turn that runs stops, and its driver ends
-    // its group. The kept group of an ended turn ends in `halt`: Claude
-    // Code can stay open for a shell in the background, and no turn would
-    // stop it. The row stays for the restart check, as after a crash. The wait for the lane goes here, not in
-    // `halt`: a delete and a failed check call `halt` from inside a lane
-    // job, which would then wait for itself (issue 07, item 1).
+    // The stop of the runner. A turn that runs stops, then the host ends
+    // the group that it keeps (`halt`): a driver can keep its process
+    // after the stop of a turn, and Claude Code can stay open for a shell
+    // in the background. The row stays for the restart check, as after a
+    // crash. The wait for the lane goes here, not in `halt`: a delete and a
+    // failed check call `halt` from inside a lane job, which would then
+    // wait for itself (issue 07, item 1).
     close: async () => {
-      await halt({ group: false })
+      await halt()
       await last
       // A driver call that was in flight at the close can still start a
-      // turn, after `halt` read the turn. It stops here.
+      // turn, after `halt` read the turn. It stops here, and so does the
+      // group that the lane kept for it.
       const late = queue.turn()
       if (late !== null && driver !== null) {
         await driver.stop(late).catch(() => undefined)
       }
+      await endKept()
     },
     get closed() {
       return closed
