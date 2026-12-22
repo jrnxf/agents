@@ -29,6 +29,12 @@ export type HarnessState = { sends: number }
 const state: HarnessState = { sends: 0 }
 Object.assign(window, { harness: state })
 
+// Two elements with the same 20k data attributes. A layer that tries each
+// one as a selector reads the whole document for each, so a pick costs
+// seconds, and the app freezes with the frame.
+const wide = Array.from({ length: 20_000 }, (_, index) => `data-w${index}="w"`)
+const wideDiv = `<div ${wide.join(" ")}>Wide</div>`
+
 // An agent page with an id, a stable data attribute and a plain path. It
 // also clobbers the DOM with no script: each named control of the form
 // hides a property of the form, and the named image hides
@@ -41,6 +47,8 @@ const agentPage = [
   '<input name="textContent"><label>Card holder</label></form>',
   '<img name="getSelection" alt="">',
   "<ul><li>North</li><li>South</li></ul>",
+  wideDiv,
+  wideDiv,
   "</body></html>",
 ].join("")
 

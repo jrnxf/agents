@@ -195,5 +195,33 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   await page.keyboard.press("Enter")
   await expect(chips).toHaveCount(5)
   await expect(chips.nth(4)).toContainText("body | Card holderNorth")
+
+  // A text pick in an element with 20k data attributes, then a scroll,
+  // which sends the pick again with its new rect. The app stays responsive.
+  const started = Date.now()
+  await frame.evaluate(() => {
+    const text = document.querySelector("div")?.firstChild
+    if (!text) throw new Error("No wide text to select.")
+    const selection = Document.prototype.getSelection.call(document)
+    selection?.setBaseAndExtent(text, 0, text, 4)
+  })
+  await expect(addNote).toBeVisible()
+  for (let step = 0; step < 5; step += 1) {
+    await frame.evaluate(
+      () =>
+        new Promise((done) => {
+          scrollBy(0, 2)
+          requestAnimationFrame(() => requestAnimationFrame(done))
+        }),
+    )
+  }
+  await expect(addNote).toBeVisible()
+  expect(Date.now() - started).toBeLessThan(2000)
+  await addNote.click()
+  await expect(comment).toBeFocused()
+  await page.keyboard.type("Why so wide?")
+  await page.keyboard.press("Enter")
+  await expect(chips).toHaveCount(6)
+  await expect(chips.nth(5)).toContainText("body > div:nth-of-type(1) | Wide")
   expect(await sends(page)).toBe(1)
 })
