@@ -81,10 +81,12 @@ export type PullRequestAccess = {
 /** What `chat.show` needs of the runner (runner spec 5.10). */
 export type ShowAccess = {
   /**
-   * The folders whose files the thread may show, as its place names them:
-   * none when the place names no folder.
+   * Where the thread may show a file from. `cwd` is where its agent works,
+   * which a relative path starts at. `roots` are the folders whose files it
+   * may show: the folder of its place, and the folder of its copies when
+   * that is a real folder at its own path (spec 5.9).
    */
-  folders(thread: string): string[]
+  folders(thread: string): Promise<{ cwd: string; roots: string[] }>
   /** Stores bytes with the limits of an upload (`AttachmentStore.put`). */
   put(
     body: ReadableStream<Uint8Array> | Uint8Array,

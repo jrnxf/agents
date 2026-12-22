@@ -1,3 +1,4 @@
+import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { makeAttachmentCopies } from "../attachments/copies"
@@ -595,15 +596,24 @@ export function startRunner(options: RunnerOptions): Runner {
     }
   }
 
-  // chat.show (runner spec 5.10). A thread shows a file only from the folder
-  // of its place: the driver starts in the home folder when the place names
-  // none, and the home folder is not a folder of the thread.
+  // chat.show (runner spec 5.10). A thread shows a file from the folder of
+  // its place and from the folder of its copies. The driver starts in the
+  // home folder when the place names none (runner/main.ts), and the home
+  // folder is no folder of the thread.
   const shows: ShowAccess = {
-    folders(thread) {
+    async folders(thread) {
       const host = hosts.get(thread)
-      if (host === undefined || host.closed || host.deleting) return []
+      if (host === undefined || host.closed || host.deleting) {
+        return { cwd: homedir(), roots: [] }
+      }
       const { folder } = host.facts().place
-      return folder === undefined || folder === "" ? [] : [folder]
+      const place = folder === undefined || folder === "" ? null : folder
+      // A link that the agent put in place of `files` names no root.
+      const files = await copies.ownFolder(thread).catch(() => null)
+      return {
+        cwd: place ?? homedir(),
+        roots: [place, files].filter((root) => root !== null),
+      }
     },
     put: (body, name) => attachments.put(body, name),
     async record(thread, turn, event) {

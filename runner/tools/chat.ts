@@ -1,25 +1,27 @@
 // chat.show on the runner (runner spec 5.10, issue 11): the agent shows a
-// file of the folder of its thread to the owner. The runner stores the file
+// file of a folder of its thread to the owner. The runner stores the file
 // with the limits of an upload, and writes a `chat.show` entry with its
 // reference at the tool call. The model gets one line back, never the bytes.
 //
 // The model picks the path, so the tool reads only a plain file whose real
-// path is inside a folder of the thread:
-// 1. The folder and the path go through `realpath`, so `../`, an absolute
+// path is inside a folder of the thread (the folder of its place, and its
+// `threads/<thread>/files` when that is a real folder at its own path):
+// 1. The folders and the path go through `realpath`, so `../`, an absolute
 //    path, a link and a link to a folder all end at the real file. A real
-//    path outside each folder is refused.
-// 2. The open of that real path takes `O_NOFOLLOW` (a link there now fails)
-//    and `O_NONBLOCK` (a FIFO does not hang the open).
+//    path outside each folder is refused. `/` and the home folder are no
+//    folder of a thread.
+// 2. The open of that real path follows no link in any part of it: on macOS
+//    with `O_NOFOLLOW_ANY`. So a folder of the path swapped for a link after
+//    the check fails the open. On Linux, which has no such flag, the kernel
+//    path of the open file (`/proc/self/fd`) must be inside the folder.
+//    The open takes `O_NONBLOCK` too, so a FIFO does not hang it.
 // 3. The open file must be a plain file with one link: a hard link can name
 //    a file of another folder, and a FIFO or a device is not a file.
-// 4. After the open, `realpath` runs again. Its result must be inside the
-//    folder and must be the file that is open (the same device and inode).
-//    So a folder of the path swapped for a link between the first check and
-//    the open cannot win: the open file is not the file inside the folder.
 // The bytes come from the open file only, never from the path again.
 
 import { constants } from "node:fs"
-import { open, realpath, stat, type FileHandle } from "node:fs/promises"
+import { open, readlink, realpath, type FileHandle } from "node:fs/promises"
+import { homedir } from "node:os"
 import { basename, isAbsolute, resolve, sep } from "node:path"
 import { z } from "zod"
 
@@ -27,13 +29,19 @@ import { attachmentLimits, MIB } from "../attachments/limits"
 import { AttachmentRefused } from "../attachments/store"
 import { defineTool, fail, ok, type ThreadTool } from "./tool"
 
-import type { ChatShowEvent } from "@jrnxf/agents/chat/protocol"
+import type { ChatShowEvent, Entry } from "@jrnxf/agents/chat/protocol"
 
 /** The longest caption, in characters, as on the host. */
 export const CAPTION_LENGTH = 200
 
+/**
+ * The macOS open flag that refuses a link in any part of the path. Bun's
+ * `constants` lack it. It and `O_NOFOLLOW` together give EINVAL.
+ */
+const O_NOFOLLOW_ANY = 0x20000000
+
 export const OUTSIDE = "The file is outside the folder of this thread."
-const NO_FOLDER =
+export const NO_FOLDER =
   "This thread has no folder, so it can show no file. Start a thread in a folder to show a file."
 export const NOT_A_FILE =
   "The path names no file: it is a folder or a special file."
@@ -51,7 +59,7 @@ const input = z.object({
     .max(4096)
     .refine((path) => !path.includes("\0"), "A path has no NUL character.")
     .describe(
-      "The file to show: a path inside the folder of this thread, relative to that folder or absolute.",
+      "The file to show: a path inside the folder of this thread, relative to the folder where you work or absolute.",
     ),
   caption: z
     .string()
@@ -72,24 +80,53 @@ function codeOf(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | null)?.code
 }
 
-/** The real path of `path`, or null when no file is there. */
+/** A refusal for a file error, or null for an error that is not one. */
+function refusalOf(error: unknown): string | null {
+  const code = codeOf(error)
+  switch (code) {
+    case undefined:
+      return null
+    // A link in a part of the path, from a swap after the check.
+    case "ELOOP":
+      return OUTSIDE
+    case "ENOENT":
+    case "ENOTDIR":
+      return NO_SUCH
+    case "EACCES":
+    case "EPERM":
+      return "The runner may not read this file."
+    // A socket, or another file that has no open.
+    case "EOPNOTSUPP":
+    case "ENXIO":
+    case "ENODEV":
+      return NOT_A_FILE
+    default:
+      return `The runner could not read this file (${code}).`
+  }
+}
+
+/** The real path of `path`, or null when no folder is there. */
 async function realOrNull(path: string): Promise<string | null> {
   try {
     return await realpath(path)
   } catch (error) {
-    const code = codeOf(error)
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return null
+    if (refusalOf(error) !== null) return null
     throw error
   }
 }
 
-/** The real folders of the thread that exist. */
+/**
+ * The real folders of the thread that exist. `/` and the home folder are
+ * no folder of a thread: each file of the Mac, or of the owner, is in them.
+ */
 async function realFolders(folders: readonly string[]): Promise<string[]> {
+  const home = await realOrNull(homedir())
   const real: string[] = []
   for (const folder of folders) {
     if (!isAbsolute(folder)) continue
     const path = await realOrNull(folder)
-    if (path !== null) real.push(path)
+    if (path === null || path === sep || path === home) continue
+    real.push(path)
   }
   return real
 }
@@ -98,62 +135,81 @@ type Opened =
   | { ok: true; handle: FileHandle; real: string; size: number }
   | { ok: false; message: string }
 
+/** Opens `real` with no link followed in any part of it, as a plain read. */
+function openNoLink(real: string): Promise<FileHandle> {
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK
+  if (process.platform === "darwin") return open(real, flags | O_NOFOLLOW_ANY)
+  if (process.platform === "linux") {
+    return open(real, flags | constants.O_NOFOLLOW)
+  }
+  throw new Error(`chat.show does not run on ${process.platform}.`)
+}
+
 /**
- * Opens the file at `path` when its real path is inside one of `roots`,
- * with the checks of the head of this file. The caller closes the handle.
+ * Opens the file at `path` (relative to `cwd`) when its real path is inside
+ * one of `roots`, with the checks of the head of this file. The caller
+ * closes the handle.
  */
 async function openInside(
   roots: readonly string[],
+  cwd: string,
   path: string,
 ): Promise<Opened> {
-  const [first] = roots
-  if (first === undefined) return { ok: false, message: NO_FOLDER }
-  // A relative path starts at the folder of the place, where the agent works.
-  const real = await realOrNull(resolve(first, path))
-  if (real === null) return { ok: false, message: NO_SUCH }
+  if (roots.length === 0) return { ok: false, message: NO_FOLDER }
+  let real: string
+  try {
+    real = await realpath(resolve(cwd, path))
+  } catch (error) {
+    const message = refusalOf(error)
+    if (message === null) throw error
+    return { ok: false, message }
+  }
+  if (roots.includes(real)) return { ok: false, message: NOT_A_FILE }
   const root = roots.find((one) => inside(one, real))
   if (root === undefined) return { ok: false, message: OUTSIDE }
   let handle: FileHandle
   try {
-    handle = await open(
-      real,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    )
+    handle = await openNoLink(real)
   } catch (error) {
-    const code = codeOf(error)
-    // A link put in place of the file after the check.
-    if (code === "ELOOP") return { ok: false, message: OUTSIDE }
-    if (code === "ENOENT" || code === "ENOTDIR") {
-      return { ok: false, message: NO_SUCH }
-    }
-    if (code === "EACCES" || code === "EPERM") {
-      return { ok: false, message: "The runner may not read this file." }
-    }
-    throw error
+    const message = refusalOf(error)
+    if (message === null) throw error
+    return { ok: false, message }
   }
   try {
     const opened = await handle.stat()
-    if (!opened.isFile()) return closed(handle, NOT_A_FILE)
-    if (opened.nlink !== 1) return closed(handle, HARD_LINK)
-    // The second check, on the path as it is now that the file is open.
-    const again = await realOrNull(real)
-    if (again === null || !inside(root, again)) {
-      return closed(handle, OUTSIDE)
+    if (!opened.isFile()) return await closed(handle, NOT_A_FILE)
+    if (opened.nlink !== 1) return await closed(handle, HARD_LINK)
+    // Linux has no O_NOFOLLOW_ANY: the kernel names the file that is open.
+    if (process.platform === "linux") {
+      const named = await readlink(`/proc/self/fd/${handle.fd}`)
+      if (!inside(root, named)) return await closed(handle, OUTSIDE)
     }
-    const there = await stat(again)
-    if (there.dev !== opened.dev || there.ino !== opened.ino) {
-      return closed(handle, OUTSIDE)
-    }
-    return { ok: true, handle, real: again, size: opened.size }
+    return { ok: true, handle, real, size: opened.size }
   } catch (error) {
     await handle.close()
-    throw error
+    const message = refusalOf(error)
+    if (message === null) throw error
+    return { ok: false, message }
   }
 }
 
 async function closed(handle: FileHandle, message: string): Promise<Opened> {
   await handle.close()
   return { ok: false, message }
+}
+
+/** The bytes of the distinct files that the thread showed. */
+function shownBytes(log: readonly Entry[] | null): number {
+  const files = new Map<string, number>()
+  for (const entry of log ?? []) {
+    const event = entry.event as Partial<ChatShowEvent> & { type: string }
+    if (event.type === "chat.show" && event.file !== undefined) {
+      files.set(event.file.id, event.file.bytes)
+    }
+  }
+  let total = 0
+  for (const bytes of files.values()) total += bytes
+  return total
 }
 
 /**
@@ -183,27 +239,38 @@ function streamOf(handle: FileHandle): ReadableStream<Uint8Array> {
   })
 }
 
-function tooLarge(size: number, name: string): string | null {
+/** Why a file of this size is not shown, or null. */
+function tooLarge(size: number, name: string, shown: number): string | null {
   if (size > attachmentLimits.fileBytes) {
     return `${name} was not shown: a file can be at most ${attachmentLimits.fileBytes / MIB} MiB.`
+  }
+  const limit = attachmentLimits.chatFileBytes
+  if (shown + size > limit) {
+    return `${name} was not shown: the files that a thread shows can be at most ${limit / MIB} MiB in all, and this thread showed ${(shown / MIB).toFixed(1)} MiB.`
   }
   return null
 }
 
 export const chatShow = defineTool({
   name: "show",
-  description: `Show a file of the folder of this thread to the owner in the chat. An image (PNG, JPEG, GIF or WebP, from its bytes) shows inline with the caption, and any other file as a download: an .html file shows as a page. Only the owner sees it: you get one line back, not the file. An image can be at most ${attachmentLimits.imageBytes / MIB} MiB, another file at most ${attachmentLimits.fileBytes / MIB} MiB.`,
+  description: `Show a file of the folder of this thread to the owner in the chat. An image (PNG, JPEG, GIF or WebP, from its bytes) shows inline with the caption, and any other file as a download: an .html file shows as a page. Only the owner sees it: you get one line back, not the file. An image can be at most ${attachmentLimits.imageBytes / MIB} MiB, another file at most ${attachmentLimits.fileBytes / MIB} MiB, and the files that a thread shows at most ${attachmentLimits.chatFileBytes / MIB} MiB in all.`,
   input,
-  // The file goes only to the owner, on this Mac.
+  // The file goes to the owner: into the store of this Mac, and to the hub
+  // with the copy of the thread (runner spec 5.9 and 5.10).
   changes: false,
   async handler({ path, caption }, { caller, runner, toolUseId }) {
-    const roots = await realFolders(runner.shows.folders(caller.thread))
-    const opened = await openInside(roots, path)
+    const folders = await runner.shows.folders(caller.thread)
+    const roots = await realFolders(folders.roots)
+    const opened = await openInside(roots, folders.cwd, path)
     if (!opened.ok) return fail(opened.message)
     const name = basename(opened.real)
     let stored
     try {
-      const over = tooLarge(opened.size, name)
+      const over = tooLarge(
+        opened.size,
+        name,
+        shownBytes(runner.log(caller.thread)),
+      )
       if (over !== null) return fail(over)
       stored = await runner.shows.put(streamOf(opened.handle), name)
     } catch (error) {

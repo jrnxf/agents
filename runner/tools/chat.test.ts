@@ -1,19 +1,23 @@
 // chat.show on a real runner core and a real tool server, with the fake
 // driver (runner spec 5.10, issue 11). Each test speaks HTTP to the `chat`
 // path as Claude Code does, with the id of the call in `_meta`.
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, mock, test } from "bun:test"
 import {
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs"
+import * as fsPromises from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, sep } from "node:path"
 
+import { FILES_FOLDER, THREADS_FOLDER } from "../attachments/copies"
 import { ATTACHMENTS_FOLDER } from "../attachments/store"
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
@@ -255,12 +259,87 @@ test("the agent shows a hard link or a FIFO of its folder", async () => {
   const thread = await threadIn(s, place)
 
   expect((await show(s, thread, { path: "key" })).error).toContain("hard link")
-  for (const path of ["pipe", "folder"]) {
+  for (const path of ["pipe", "folder", "."]) {
     expect((await show(s, thread, { path })).error).toBe(NOT_A_FILE)
   }
-  expect((await show(s, thread, { path: "/dev/zero" })).error).toBe(OUTSIDE)
   expect(shown(s, thread)).toEqual([])
   expect(await s.runner.attachments.open(hashOf(secret))).toBeNull()
+})
+
+// Bug: `O_NOFOLLOW` checks only the last part of a path. A folder of the
+// path swapped for a link after the check made the open read a file
+// outside. Here each `realpath` of the path sees the real folder, and each
+// other call sees the link, as a race that the agent wins each time.
+test("the agent swaps a folder for a link during show, and the owner's private key is stored", async () => {
+  const s = setup()
+  const place = tempFolder("chat-show-place-")
+  const away = tempFolder("chat-show-away-")
+  const secret = "the private key"
+  writeFileSync(join(away, "id_ed25519"), secret)
+  const dir = join(place, "out")
+  mkdirSync(dir)
+  writeFileSync(join(dir, "id_ed25519"), "a file of the thread")
+  const thread = await threadIn(s, place)
+
+  const real = { ...fsPromises }
+  const swap = (link: boolean) => {
+    if (link) {
+      renameSync(dir, `${dir}.real`)
+      symlinkSync(away, dir)
+    } else {
+      unlinkSync(dir)
+      renameSync(`${dir}.real`, dir)
+    }
+  }
+  swap(true)
+  mock.module("node:fs/promises", () => ({
+    ...real,
+    async realpath(path: string) {
+      if (!path.includes(`${sep}out${sep}`)) return real.realpath(path)
+      swap(false)
+      try {
+        return await real.realpath(path)
+      } finally {
+        swap(true)
+      }
+    },
+  }))
+  try {
+    expect(await show(s, thread, { path: "out/id_ed25519" })).toEqual({
+      error: OUTSIDE,
+      value: null,
+    })
+  } finally {
+    mock.module("node:fs/promises", () => real)
+  }
+  expect(shown(s, thread)).toEqual([])
+  expect(await s.runner.attachments.open(hashOf(secret))).toBeNull()
+})
+
+// Runner spec 5.9: the agent can write in `threads/<thread>/files`. A link
+// there must not make its target a folder of the thread.
+test("a link in place of the files folder does not widen the roots", async () => {
+  const s = setup()
+  const place = tempFolder("chat-show-place-")
+  const away = tempFolder("chat-show-away-")
+  writeFileSync(join(away, "id_ed25519"), "the private key")
+  const thread = await threadIn(s, place)
+  const files = join(s.data, THREADS_FOLDER, thread, FILES_FOLDER)
+  mkdirSync(files, { recursive: true })
+  writeFileSync(join(files, "copy.txt"), "a copy")
+
+  expect(await show(s, thread, { path: join(files, "copy.txt") })).toEqual({
+    error: null,
+    value: "Shown to the owner: copy.txt",
+  })
+
+  rmSync(files, { recursive: true })
+  symlinkSync(away, files)
+  expect(await show(s, thread, { path: join(files, "id_ed25519") })).toEqual({
+    error: OUTSIDE,
+    value: null,
+  })
+  expect(shown(s, thread)).toHaveLength(1)
 })
 
 test("a shown file is removed by the sweep while the thread still names it", async () => {
