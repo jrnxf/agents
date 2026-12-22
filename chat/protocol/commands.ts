@@ -295,6 +295,12 @@ export const REFUSAL = {
    * code and rule as `POST /v1/attachments` (runner spec 5.9).
    */
   nameInvalid: "name_invalid",
+  // Protocol issue 08: the size limit of an entry.
+  /**
+   * The `user.message` of the draft would be over the size limit of an
+   * entry (spec 5.15). The runner never cuts the words of the owner.
+   */
+  messageTooLarge: "message_too_large",
   // More drivers issue 11: the ACP agents of the runner.
   /** The runner holds no ACP agent with this id. */
   agentUnknown: "agent_unknown",

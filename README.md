@@ -96,7 +96,7 @@ You are done when all four are true:
 1. `agents check` prints `hello`.
 2. `agents migrate` succeeds.
 3. `agents start` runs.
-4. `GET /api/agents` answers on `PUBLIC_ORIGIN`.
+4. `GET /v1/info` answers on `PUBLIC_ORIGIN`. It needs no credential. Every `/api/` route needs one since the sign-in.
 
 Then tell me to open `PUBLIC_ORIGIN` in a browser, open `hello`, give a name and start a run.
 ```
