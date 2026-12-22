@@ -691,7 +691,9 @@ export function StepRow({
         </span>
         <span className="flex h-5.5 items-center gap-2.5 text-xs whitespace-nowrap text-muted-foreground num">
           {result !== null && result !== undefined && result !== "" && (
-            <span className="max-w-[14rem] truncate">{result}</span>
+            <span data-slot="step-result" className="max-w-[14rem] truncate">
+              {result}
+            </span>
           )}
           {spinning && (
             <LoaderCircleIcon

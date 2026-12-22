@@ -58,8 +58,8 @@ type Frame = {
   placeholder: string | null
   /** An approval card shows. */
   card: boolean
-  /** Each visible call row: its step and its text. */
-  rows: { step: string; text: string }[]
+  /** Each visible call row: its step, its text and its status part. */
+  rows: { step: string; text: string; status: string }[]
   /** How far the transcript is scrolled. */
   scroll: number | null
 }
@@ -98,6 +98,9 @@ function watchWaitingState(): void {
       rows.push({
         step: row.dataset.step ?? "",
         text: words(row.textContent ?? ""),
+        status: words(
+          row.querySelector("[data-slot=step-result]")?.textContent ?? "",
+        ),
       })
     }
     return {
@@ -225,9 +228,10 @@ function answerStep(run: Run): string[] {
 /**
  * Each state of a call row shows for one fixation, while the run is live.
  * The state that the owner ends with the answer is not counted: the owner
- * chose when it went. Text that only grows is not a new state, as in
- * e2e/live-states.spec.ts: a call shows its name while the model writes
- * its input, and the input joins it.
+ * chose when it went. A row that the card hid starts a new state when it
+ * shows again, so a frame with no status after the answer counts. Text that
+ * only grows, with the same status, is not a new state: a call shows its
+ * name while the model writes its input, and the input joins it.
  */
 function shortRowStates(run: Run): string[] {
   const { frames, clickAt } = run
@@ -235,23 +239,31 @@ function shortRowStates(run: Run): string[] {
     (frame) => frame.state === "running" || frame.state === "waiting",
   )
   const found: string[] = []
-  const shown = new Map<string, { text: string; from: number }>()
+  const shown = new Map<
+    string,
+    { text: string; status: string; from: number }
+  >()
   for (const frame of live) {
+    const steps = new Set(frame.rows.map((row) => row.step))
+    for (const step of shown.keys()) if (!steps.has(step)) shown.delete(step)
     for (const row of frame.rows) {
       const current = shown.get(row.step)
+      const next = { text: row.text, status: row.status, from: frame.at }
       if (current === undefined) {
-        shown.set(row.step, { text: row.text, from: frame.at })
+        shown.set(row.step, next)
         continue
       }
       if (shape(current.text) === shape(row.text)) continue
       const answered = current.from <= clickAt && clickAt <= frame.at
       const short = frame.at - current.from < fixationMs
-      if (!answered && short && !grows(current.text, row.text)) {
+      const grown =
+        current.status === row.status && grows(current.text, row.text)
+      if (!answered && short && !grown) {
         found.push(
           `step ${row.step} showed "${current.text}" for ${ms(frame.at - current.from)}, then "${row.text}"`,
         )
       }
-      shown.set(row.step, { text: row.text, from: frame.at })
+      shown.set(row.step, next)
     }
   }
   return found
