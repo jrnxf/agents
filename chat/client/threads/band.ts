@@ -1,9 +1,9 @@
-import { latestLineOf } from "../latest-line"
 // The band model (desktop shell spec 5.9): a pure function from a summary
 // and, for a thread that needs you, its open card. It gives the status of
 // the thin row, part 1 (the band label with its age, and the latest event),
 // part 2 (the work produced) and part 3 (the owner label). Part 3 is the
 // output of `ownerOf` as it is: the band copies no table of it.
+import { latestLineOf } from "../latest-line"
 import {
   ownerOf,
   pullRequestStatus,

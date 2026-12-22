@@ -231,13 +231,6 @@ export const pullRequestViewSchema = z.looseObject({
 })
 export type PullRequestView = z.infer<typeof pullRequestViewSchema>
 
-// --- The summary of a thread (spec 5.8) -------------------------------------
-
-/**
- * One thread in the list of threads: `GET /v1/threads`, `GET
- * /v1/threads/events`, and the `index` frame of the line. A runner leaves
- * out the two fields of the hub.
- */
 // --- The summary facts (spec 5.17) ------------------------------------------
 
 /** The most code units of a text value of `latestEvent` (spec 5.17). */
@@ -264,7 +257,7 @@ const latestKnownSchema = z.discriminatedUnion("kind", [
   z.looseObject({ kind: z.literal("message"), text: latestText }),
   /** A `step.end` of a text step: the first line of its text. */
   z.looseObject({ kind: z.literal("text"), text: latestText }),
-  /** A `tool.input`: the tool and its main argument (`toolArgument`). */
+  /** A `tool.input`: the tool and its main argument (`stepArgument`). */
   z.looseObject({
     kind: z.literal("tool"),
     tool: latestText,
@@ -354,6 +347,13 @@ export const limitStopSchema = z.looseObject({
 })
 export type LimitStop = z.infer<typeof limitStopSchema>
 
+// --- The summary of a thread (spec 5.8) -------------------------------------
+
+/**
+ * One thread in the list of threads: `GET /v1/threads`, `GET
+ * /v1/threads/events`, and the `index` frame of the line. A runner leaves
+ * out the two fields of the hub.
+ */
 export const threadSummarySchema = z.looseObject({
   /** The id of the thread. */
   id: z.uuid(),

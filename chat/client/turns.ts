@@ -3,7 +3,7 @@
 // the next call. The times are wall times, so the turns add up to the run:
 // tool calls that ran at the same time count once, and a wait for the owner
 // counts in none. No React and no DOM, so `bun test` covers it.
-import { stepArgument } from "../protocol/summary-facts"
+import { stepArgument } from "../protocol"
 import { firstLine } from "../protocol/title"
 import { commandLine, toolArgument } from "./steps"
 
