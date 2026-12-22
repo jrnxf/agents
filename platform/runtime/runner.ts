@@ -10,6 +10,7 @@ import type {
   PlatformEvent,
   ResultEvent,
 } from "@jrnxf/agents/chat/protocol"
+import type { ImageBlock, MessageAttachments } from "@jrnxf/agents/chat/server"
 import type { UUID } from "node:crypto"
 
 import type { BlockedAttempt } from "../blocked/detect"
@@ -58,25 +59,6 @@ export type DecideOptions = {
    */
   signal?: AbortSignal
 }
-
-/**
- * An image of the owner, as a base64 block of the Messages API (interactive
- * session spec 5.5). The block goes before the text block of its message.
- */
-export type ImageBlock = {
-  type: "image"
-  source: {
-    type: "base64"
-    media_type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-    data: string
-  }
-}
-
-/**
- * What a message of the owner sends besides its text: its images, and one
- * `Attached:` line for each file that the service wrote into the sandbox.
- */
-export type MessageAttachments = { images: ImageBlock[]; lines: string[] }
 
 /**
  * A held steer of an earlier stream, as the log keeps it (spec 5.3). `lines`
