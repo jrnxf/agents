@@ -253,14 +253,14 @@ async function notifyRemovalIn(client: PoolClient, id: string): Promise<void> {
 }
 
 /**
- * Listens to the removals of every process. A reconnect calls `onReconnect`,
- * as the removals of the gap are lost.
+ * Listens to the removals of every process. Each connect calls `onConnect`:
+ * the removals before the first one and in a gap reach no note.
  */
 export function listenCredentialRemovals(
   databaseUrl: string,
   options: {
     onRemove: (id: string) => void
-    onReconnect: () => void
+    onConnect: () => void
     retryMs?: number
     log?: (message: string) => void
   },
@@ -270,7 +270,7 @@ export function listenCredentialRemovals(
     applicationName: "agents-access-removals",
     label: "credential removal",
     onNote: options.onRemove,
-    onReconnect: options.onReconnect,
+    onConnect: () => options.onConnect(),
     ...(options.retryMs === undefined ? {} : { retryMs: options.retryMs }),
     ...(options.log === undefined ? {} : { log: options.log }),
   })

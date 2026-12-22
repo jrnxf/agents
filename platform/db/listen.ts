@@ -12,8 +12,8 @@ export type ChannelListener = {
 
 /**
  * Listens on one channel. A lost connection comes back after `retryMs`. The
- * notes sent while it was gone are lost, so each connect after the first
- * calls `onReconnect`, and the caller reads its state again.
+ * notes sent while it was gone are lost, so each connect calls `onConnect`,
+ * with `first` true on the first one, and the caller reads its state again.
  */
 export function listenChannel(
   databaseUrl: string,
@@ -24,7 +24,7 @@ export function listenChannel(
     /** The name in the log, such as "ticket change". */
     label: string
     onNote: (payload: string) => void
-    onReconnect: () => void
+    onConnect: (first: boolean) => void
     retryMs?: number
     log?: (message: string) => void
   },
@@ -81,7 +81,7 @@ export function listenChannel(
       await next.end().catch(() => undefined)
       return
     }
-    if (connected) options.onReconnect()
+    options.onConnect(!connected)
     connected = true
   }
 
