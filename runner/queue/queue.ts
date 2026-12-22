@@ -126,6 +126,7 @@ export function makeQueue(options: {
       id: queued.draftId ?? queued.id,
       text: queued.text,
       ...(queued.attachments ? { attachments: queued.attachments } : {}),
+      ...(queued.notes ? { notes: queued.notes } : {}),
     },
     ...(queued.from === undefined ? {} : { from: queued.from }),
   }))
@@ -147,6 +148,7 @@ export function makeQueue(options: {
         text: draft.text,
         draftId: draft.id,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
+        ...(draft.notes ? { notes: draft.notes } : {}),
         ...(from === undefined ? {} : { from }),
       })),
     }
@@ -195,6 +197,7 @@ export function makeQueue(options: {
       draftId: draft.id,
       ...(queued ? { queuedId: command } : {}),
       ...(draft.attachments ? { attachments: draft.attachments } : {}),
+      ...(draft.notes ? { notes: draft.notes } : {}),
       ...(from === undefined ? {} : { from }),
       command,
     }

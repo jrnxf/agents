@@ -40,6 +40,7 @@ import {
   firstLine,
   lastTurnFailed,
   noteTurnEntry,
+  notesProblem,
   type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -125,6 +126,8 @@ export const HOST_REFUSAL = {
   nothingToRetry: "nothing_to_retry",
   /** `thread.create` for a thread that the runner holds. */
   threadExists: "thread_exists",
+  /** The notes of the draft break a limit (notes spec 5.2). */
+  notes: "notes_over_limit",
 } as const
 
 export type ThreadHost = {
@@ -363,6 +366,7 @@ function observe(facts: Facts, entry: Entry) {
         id: event.draftId ?? crypto.randomUUID(),
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
+        ...(event.notes ? { notes: event.notes } : {}),
       }
       facts.lastFrom = event.from
       return
@@ -419,6 +423,14 @@ function wasCancelled(facts: Facts, turn: string): boolean {
 
 function hasAttachments(draft: Draft): boolean {
   return (draft.attachments?.length ?? 0) > 0
+}
+
+/** The refusal of a draft whose notes break a limit, or undefined. */
+function notesRefusal(draft: Draft): Refusal | undefined {
+  const problem = notesProblem(draft.notes)
+  return problem === undefined
+    ? undefined
+    : { code: HOST_REFUSAL.notes, message: problem }
 }
 
 function refused(command: Command, reason: Refusal): Receipt {
@@ -1067,6 +1079,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           keepReceipt(command, receipt)
           return receipt
         }
+        const overLimit = notesRefusal(command.draft)
+        if (overLimit !== undefined) {
+          const receipt = refused(command, overLimit)
+          keepReceipt(command, receipt)
+          return receipt
+        }
         return runQueue(command, command)
       case "queue.remove":
       case "turn.cancel":
@@ -1251,6 +1269,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (hasAttachments(command.message)) {
       closed = true
       return refused(command, attachmentsRefusal)
+    }
+    const overLimit = notesRefusal(command.message)
+    if (overLimit !== undefined) {
+      closed = true
+      return refused(command, overLimit)
     }
     const start: ThreadStartEvent = {
       type: "thread.start",

@@ -39,6 +39,7 @@ import { HostStopped, startRunner, UnknownProvider, type Runner } from "./core"
 import type {
   Command,
   Entry,
+  Note,
   ResultEvent,
   SendHow,
   SessionState,
@@ -889,6 +890,113 @@ describe("the thread host", () => {
       r.kind === "start" ? [r.message.text] : [],
     )
     expect(started).toEqual(["a", "c"])
+  })
+
+  // Bug: the owner's notes vanish after a restart: the queue copies a draft
+  // field by field, and a field it does not name is lost (notes issue 01).
+  test("the queue drops the notes of a draft", async () => {
+    const h = harness()
+    h.resumeCutTurn = false
+    const notes: Note[] = [
+      {
+        id: "n1",
+        text: "Why this?",
+        on: {
+          kind: "text",
+          seq: 4,
+          start: 10,
+          end: 22,
+          quote: "the old cache",
+          prefix: "We drop ",
+          suffix: " at start.",
+        },
+      },
+      {
+        id: "n2",
+        text: "Keep the check.",
+        on: {
+          kind: "diff",
+          file: "src/app.ts",
+          side: "new",
+          startSide: "old",
+          start: 12,
+          end: 14,
+          source: { seq: 7 },
+          lines: "-if (a) {\n+if (a && b) {\n+  run()",
+        },
+      },
+      {
+        id: "n3",
+        text: "",
+        on: {
+          kind: "page",
+          page: { attachment: "f1" },
+          selector: "#total",
+          tag: "td",
+          label: "$12.40",
+        },
+      },
+    ]
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "a"),
+      message: { id: crypto.randomUUID(), text: "a", notes },
+    })
+    await driver(h).held()
+    await settle(h)
+    const queued = send(h, "b")
+    if (queued.type !== "message.send") throw new Error("Not a send.")
+    await runner.command({ ...queued, draft: { ...queued.draft, notes } })
+
+    // A kill leaves the store files as they are. The new core reads the
+    // queued draft and the log from them.
+    const restarted = h.crash()
+    await restarted.ready
+    expect(restarted.state(h.thread)?.queued[0]?.notes).toEqual(notes)
+    await restarted.command(send(h, "c"))
+    await waitFor(
+      () => driver(h).requests.some((r) => r.kind === "start"),
+      "b starts",
+    )
+    const sent = (await storedLog(h)).flatMap((entry) =>
+      entry.event.type === "user.message" ? [entry.event.notes] : [],
+    )
+    expect(sent).toEqual([notes, notes])
+  })
+
+  // Bug: a draft over the note limits goes in the log for good, larger than
+  // the hub takes in one frame (notes spec decision 9).
+  test("the runner takes a draft over the note limits", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const note = (n: number): Note => ({
+      id: `n${n}`,
+      text: "",
+      on: { kind: "page", page: { attachment: "f1" }, selector: "p", tag: "p" },
+    })
+    const command = send(h, "b")
+    if (command.type !== "message.send") throw new Error("Not a send.")
+    const notes = Array.from({ length: 201 }, (_, n) => note(n))
+    expect(
+      await runner.command({ ...command, draft: { ...command.draft, notes } }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: HOST_REFUSAL.notes },
+    })
+    const first = create({ thread: crypto.randomUUID() }, "x")
+    const long = { ...note(0), text: "x".repeat(8_001) }
+    expect(
+      await runner.command({
+        ...first,
+        message: { ...first.message, notes: [long] },
+      }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: HOST_REFUSAL.notes },
+    })
+    expect(runner.state(h.thread)?.queued).toEqual([])
   })
 
   // Bug: a late Stop from a child row cancels the next turn.
