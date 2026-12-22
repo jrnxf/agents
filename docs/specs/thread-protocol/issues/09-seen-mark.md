@@ -67,3 +67,4 @@ Across specs:
 
 - A mark that goes back ("Mark as unread"). It is out of scope (spec section 10).
 - The snooze of a thread. It stays with the app.
+- An exact mark for a queued message of the owner. The runner raises the mark to the `seq` of the `user.message` when the turn takes it, not to the last `seq` when the owner sent it. So the entries of the turn that ran meanwhile count as seen. The queued row would need the last `seq` at the send. It is a follow-up.
