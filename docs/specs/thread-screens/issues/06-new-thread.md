@@ -1,6 +1,6 @@
 # The new thread
 
-Status: built in PR 471.
+Status: built in PR 471. Issue 12 moves the trust marks from the app to the runner.
 
 The app still sends a mode. The runner has no repository list, trust marks or effort option.
 
