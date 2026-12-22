@@ -2,14 +2,17 @@
 // step and the repository list share it.
 import {
   lstatSync,
-  readdirSync,
+  opendirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   statSync,
+  type Stats,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, sep } from "node:path"
 
+import { configPaths, readConfig } from "./git-config"
 import { aclWrite, ownedAlone, type Seen } from "./owner"
 
 /**
@@ -43,156 +46,304 @@ export function realHome(): string {
 }
 
 /**
- * True when the runner's user owns the real folder `real` and no other user
- * can write to it by its mode bits. Another user who could write it could
- * put a hook or a `CLAUDE.md` in it, or remove a folder in it and make it
- * again. It adds the folder to `seen` for the ACL read.
- */
-function ownFolder(real: string, seen: Seen[]): boolean {
-  try {
-    const stat = statSync(real)
-    seen.push({ path: real, stat })
-    return ownedAlone(stat, false)
-  } catch {
-    return false
-  }
-}
-
-/**
- * The file or folder at `path`, by its target when it is a link: "missing"
- * when nothing is there, null when a link has no target, else its real path
- * and facts.
- */
-function target(path: string): Seen | "missing" | null {
-  try {
-    lstatSync(path)
-  } catch {
-    return "missing"
-  }
-  try {
-    return { path: realpathSync.native(path), stat: statSync(path) }
-  } catch {
-    return null
-  }
-}
-
-/**
- * True when the path, if it exists, is the owner's alone: the runner's user
- * or root owns it (its target, for a link), and no other user can write it.
- * It adds the real path to `seen`, so the ACL read reads the target and not
- * the link.
- */
-function ownIfThere(path: string, seen: Seen[]): boolean {
-  const found = target(path)
-  if (found === "missing") return true
-  if (found === null) return false
-  seen.push(found)
-  return ownedAlone(found.stat, true)
-}
-
-/**
- * The most entries that the rule reads below the `.claude` folders and the
- * git hooks of one check. A tree with more is not trusted: the check runs
- * before each turn, and a mark is for a repository, not a disk.
+ * The most entries that the rule reads below the `.claude` folders, the git
+ * hooks and a `core.hooksPath` of one check. A tree with more is not
+ * trusted: the check runs before each turn, and a mark is for a repository,
+ * not a disk.
  */
 export const LOADED_LIMIT = 3000
 
-/** How many entries one check may still read (`LOADED_LIMIT`). */
-type Budget = { left: number }
+/** The most links that one path may pass, as the limit of the kernel. */
+const MAX_HOPS = 40
 
 /**
- * True when each entry below the real folder `root` is the owner's alone
- * (`ownIfThere`), at any depth, past links to folders, but not in `skip`.
- * False when the walk reads more than the budget.
+ * The state of one check: each path that it read, for the ACL read
+ * (`aclWrite`), how many entries it may still read (`LOADED_LIMIT`), and
+ * each real folder that it found the owner's alone with each folder above.
  */
-function ownTree(
-  root: string,
-  seen: Seen[],
-  budget: Budget,
-  skip: ReadonlySet<string> = new Set(),
-  walked: Set<string> = new Set([root]),
-): boolean {
-  let names: string[]
+type Check = { seen: Seen[]; left: number; chains: Set<string> }
+
+function newCheck(): Check {
+  return { seen: [], left: LOADED_LIMIT, chains: new Set() }
+}
+
+/**
+ * True when the runner's user owns the real folder `real` and no other user
+ * can write to it by its mode bits. Another user who could write it could
+ * put a hook or a `CLAUDE.md` in it, or remove a folder in it and make it
+ * again. It adds the folder to the ACL read.
+ */
+function ownFolder(real: string, check: Check): boolean {
   try {
-    names = readdirSync(root)
+    const stat = lstatSync(real)
+    check.seen.push({ path: real, stat })
+    return stat.isDirectory() && ownedAlone(stat, false)
   } catch {
     return false
   }
-  for (const name of names) {
-    const path = join(root, name)
-    if (skip.has(path)) continue
-    budget.left -= 1
-    if (budget.left < 0) return false
-    const found = target(path)
-    if (found === "missing") continue
-    if (found === null) return false
-    seen.push(found)
-    if (!ownedAlone(found.stat, true)) return false
-    if (!found.stat.isDirectory() || walked.has(found.path)) continue
-    walked.add(found.path)
-    if (!ownTree(found.path, seen, budget, skip, walked)) return false
+}
+
+/**
+ * True when the real folder `real` and each folder above it are the
+ * owner's alone: the runner's user or root owns each one, and no other user
+ * can write it, sticky or not. Another user who could write one could swap
+ * a link or a folder in it. It adds each folder to the ACL read.
+ */
+function ownChain(real: string, check: Check): boolean {
+  const walked: string[] = []
+  let folder = real
+  for (;;) {
+    if (check.chains.has(folder)) break
+    try {
+      const stat = lstatSync(folder)
+      check.seen.push({ path: folder, stat })
+      if (!stat.isDirectory() || !ownedAlone(stat, true)) return false
+    } catch {
+      return false
+    }
+    walked.push(folder)
+    const up = dirname(folder)
+    if (up === folder) break
+    folder = up
   }
+  for (const one of walked) check.chains.add(one)
   return true
 }
 
 /**
- * The git folders of a work tree: `own`, the `.git` folder or the folder
- * that a `.git` file of a worktree names, and `common`, the folder with the
- * shared config and hooks. Null when a `.git` file names no folder.
+ * Follows the parts `names` from the real folder `from`, one link at a
+ * time, as the kernel does. Each folder that holds a link on the way, and
+ * the folder of the end, must be the owner's alone with each folder above
+ * it (`ownChain`): else another user could swap a link or the end, and the
+ * next read would get their file. "missing" when nothing is at the path, no
+ * link led there, and the last folder that the walk reached is the owner's
+ * alone, so no other user can make the path. Null when a link leads nowhere
+ * or a folder on the way is not the owner's. Else the real path of the end
+ * and its facts.
  */
-function gitFolders(gitPath: string, isFile: boolean) {
-  if (!isFile) return { own: gitPath, common: gitPath }
-  let text: string
-  try {
-    text = readFileSync(gitPath, "utf8")
-  } catch {
-    return null
+function walk(
+  from: string,
+  names: string[],
+  check: Check,
+): Seen | "missing" | null {
+  let folder = from
+  let stat: Stats | null = null
+  let hops = 0
+  const left = names.filter((name) => name !== "")
+  while (left.length > 0) {
+    const name = left.shift() ?? ""
+    if (name === ".") continue
+    if (name === "..") {
+      folder = dirname(folder)
+      stat = null
+      continue
+    }
+    const next = join(folder, name)
+    let found: Stats
+    try {
+      found = lstatSync(next)
+    } catch {
+      return hops === 0 && ownChain(folder, check) ? "missing" : null
+    }
+    if (found.isSymbolicLink()) {
+      hops += 1
+      if (hops > MAX_HOPS || !ownChain(folder, check)) return null
+      let to: string
+      try {
+        to = readlinkSync(next)
+      } catch {
+        return null
+      }
+      if (isAbsolute(to)) folder = sep
+      left.unshift(...to.split(sep).filter((part) => part !== ""))
+      continue
+    }
+    if (left.length > 0 && !found.isDirectory()) return null
+    folder = next
+    stat = found
   }
-  const named = /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1]
-  if (named === undefined) return null
-  const own = realFolder(resolve(dirname(gitPath), named))
-  if (own === null) return null
-  let common = own
-  try {
-    const pointer = readFileSync(join(own, "commondir"), "utf8").trim()
-    common = realFolder(resolve(own, pointer)) ?? ""
-  } catch {
-    // A worktree with no `commondir` shares nothing.
+  if (!ownChain(dirname(folder), check)) return null
+  if (stat === null) {
+    try {
+      stat = lstatSync(folder)
+    } catch {
+      return null
+    }
   }
-  return common === "" ? null : { own, common }
+  return { path: folder, stat }
 }
 
 /**
- * True when the git setup of the folder `real` is the owner's alone: its
- * `.git`, the config and each hook of the common git folder, and the
- * worktree config. A `git status` runs `core.fsmonitor` of the config, and
- * a commit of the agent runs the hooks. For a worktree, whose `.git` is a
- * file, the folders that it names and each folder above the common folder
- * count too.
+ * The file or folder at `path`, by its target when it is a link (`walk`).
+ * The folder of `path` is a real path that the check holds.
  */
-function ownGit(real: string, seen: Seen[], budget: Budget): boolean {
-  const dotGit = join(real, ".git")
-  const found = target(dotGit)
+function target(path: string, check: Check): Seen | "missing" | null {
+  return walk(dirname(path), [basename(path)], check)
+}
+
+/**
+ * The file or folder that the path `named` gives, absolute or relative to
+ * the real folder `from` (`walk`).
+ */
+function targetOf(
+  from: string,
+  named: string,
+  check: Check,
+): Seen | "missing" | null {
+  return walk(isAbsolute(named) ? sep : from, named.split(sep), check)
+}
+
+/**
+ * True when the path, if it exists, is the owner's alone: the runner's user
+ * or root owns its target, no other user can write it, and no other user
+ * can swap a link on the way (`target`). It adds the target to the ACL
+ * read.
+ */
+function ownIfThere(path: string, check: Check): boolean {
+  return ownFound(target(path, check), check)
+}
+
+/** `ownIfThere` for a path that `walk` already followed. */
+function ownFound(found: Seen | "missing" | null, check: Check): boolean {
   if (found === "missing") return true
   if (found === null) return false
-  seen.push(found)
-  if (!ownedAlone(found.stat, true)) return false
-  const isFile = !found.stat.isDirectory()
-  const folders = gitFolders(found.path, isFile)
-  if (folders === null) return false
-  const { own, common } = folders
-  if (isFile) {
-    if (!ownFolder(own, seen) || !ownFolder(common, seen)) return false
-    if (!ownAbove(common, seen, { memory: false })) return false
-    if (!ownIfThere(join(own, "config.worktree"), seen)) return false
+  check.seen.push(found)
+  return ownedAlone(found.stat, true)
+}
+
+/**
+ * True when each entry below the real folder `root` is the owner's alone
+ * (`ownIfThere`), at any depth, past links to folders, but not in `skip`.
+ * False when the walk reads more entries than the check may still read.
+ */
+function ownTree(
+  root: string,
+  check: Check,
+  skip: ReadonlySet<string> = new Set(),
+  walked: Set<string> = new Set([root]),
+): boolean {
+  let dir
+  try {
+    dir = opendirSync(root)
+  } catch {
+    return false
   }
-  if (!ownIfThere(join(common, "config"), seen)) return false
-  const hooks = target(join(common, "hooks"))
-  if (hooks === "missing") return true
-  if (hooks === null) return false
-  seen.push(hooks)
-  if (!ownedAlone(hooks.stat, true)) return false
-  return !hooks.stat.isDirectory() || ownTree(hooks.path, seen, budget)
+  try {
+    for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+      const path = join(root, entry.name)
+      if (skip.has(path)) continue
+      check.left -= 1
+      if (check.left < 0) return false
+      const found = target(path, check)
+      if (found === "missing") continue
+      if (found === null) return false
+      check.seen.push(found)
+      if (!ownedAlone(found.stat, true)) return false
+      if (!found.stat.isDirectory() || walked.has(found.path)) continue
+      walked.add(found.path)
+      if (!ownTree(found.path, check, skip, walked)) return false
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    dir.closeSync()
+  }
+}
+
+/**
+ * True when the folder that `found` gives, if it exists, is the owner's
+ * alone with each entry below it (`ownTree`).
+ */
+function ownFoundTree(found: Seen | "missing" | null, check: Check): boolean {
+  if (found === "missing") return true
+  if (found === null || !ownFound(found, check)) return false
+  return !found.stat.isDirectory() || ownTree(found.path, check)
+}
+
+/**
+ * The text of a file that the check found the owner's alone, or null.
+ */
+function readOwn(path: string, check: Check): string | null {
+  const found = target(path, check)
+  if (found === "missing" || found === null || !ownFound(found, check)) {
+    return null
+  }
+  try {
+    return readFileSync(found.path, "utf8")
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The git folders of a work tree whose `.git` is the file `gitPath`: `own`,
+ * the folder that the file names, and `common`, the folder with the shared
+ * config and hooks that `own/commondir` names. Each file and each folder on
+ * the way must be the owner's alone: the `commondir` and `gitdir` files,
+ * and `own` and `common` with each folder above them, so that no other user
+ * can point git at a config of their own. `walk` checks the folders, as the
+ * rule reads a file in each one. Null when one is not the owner's alone.
+ */
+function worktreeFolders(gitPath: string, check: Check) {
+  const text = readOwn(gitPath, check)
+  const named =
+    text === null ? undefined : /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1]
+  if (named === undefined) return null
+  const own = targetOf(dirname(gitPath), named, check)
+  if (own === "missing" || own === null || !own.stat.isDirectory()) return null
+  if (!ownIfThere(join(own.path, "gitdir"), check)) return null
+  const pointer = join(own.path, "commondir")
+  // A worktree with no `commondir` shares nothing.
+  if (target(pointer, check) === "missing") {
+    return { own: own.path, common: own.path }
+  }
+  const pointed = readOwn(pointer, check)
+  if (pointed === null) return null
+  const common = targetOf(own.path, pointed.trim(), check)
+  if (common === "missing" || common === null || !common.stat.isDirectory()) {
+    return null
+  }
+  return { own: own.path, common: common.path }
+}
+
+/**
+ * True when the git setup of the work tree `real` is the owner's alone: its
+ * `.git`, the config, the worktree config and each hook of the git folder,
+ * and each file and folder that the config names: each config file that
+ * git reads, each included file, each entry below `core.hooksPath`, and each
+ * program that a command of the config names by its path. A
+ * `git status` runs `core.fsmonitor` of the config, and a commit of the
+ * agent runs the hooks. A worktree, whose `.git` is a file, counts its own
+ * git folder and the common one (`worktreeFolders`).
+ */
+function ownGit(real: string, check: Check): boolean {
+  const found = target(join(real, ".git"), check)
+  if (found === "missing") return true
+  if (found === null || !ownFound(found, check)) return false
+  let own = found.path
+  let common = found.path
+  if (!found.stat.isDirectory()) {
+    const folders = worktreeFolders(found.path, check)
+    if (folders === null) return false
+    ;({ own, common } = folders)
+  }
+  if (!ownIfThere(join(own, "config.worktree"), check)) return false
+  if (!ownIfThere(join(common, "config"), check)) return false
+  if (!ownFoundTree(target(join(common, "hooks"), check), check)) return false
+  const text = readConfig(real)
+  if (text === null) return false
+  const named = configPaths(text, homedir())
+  for (const file of named.files) {
+    if (!ownFound(targetOf(real, file, check), check)) return false
+  }
+  for (const hooks of named.hooks) {
+    if (!ownFoundTree(targetOf(real, hooks, check), check)) return false
+  }
+  for (const program of named.programs) {
+    if (!ownFound(targetOf(real, program, check), check)) return false
+  }
+  return true
 }
 
 /** The memory files that Claude Code loads from a folder and each one above it. */
@@ -206,49 +357,36 @@ const MEMORY = ["CLAUDE.md", "CLAUDE.local.md"]
  * (`ownGit`). The folder can be the owner's, while a file in it that
  * another user can write puts a hook in the next turn.
  */
-function ownLoaded(real: string, seen: Seen[], budget: Budget): boolean {
+function ownLoaded(real: string, check: Check): boolean {
   for (const name of [".mcp.json", ...MEMORY]) {
-    if (!ownIfThere(join(real, name), seen)) return false
+    if (!ownIfThere(join(real, name), check)) return false
   }
-  const claude = target(join(real, ".claude"))
+  const claude = target(join(real, ".claude"), check)
   if (claude === null) return false
   if (claude !== "missing") {
-    seen.push(claude)
+    check.seen.push(claude)
     if (!ownedAlone(claude.stat, true)) return false
     const skip = new Set([join(claude.path, "worktrees")])
-    if (claude.stat.isDirectory()) {
-      if (!ownTree(claude.path, seen, budget, skip)) return false
+    if (claude.stat.isDirectory() && !ownTree(claude.path, check, skip)) {
+      return false
     }
   }
-  return ownGit(real, seen, budget)
+  return ownGit(real, check)
 }
 
 /**
- * True when each folder above `real` is the owner's alone: no other user
- * can write it, sticky or not, and the runner's user or root owns it. With
- * `memory`, the memory files in each one count too. Claude Code loads a
+ * True when each folder above `real` is the owner's alone (`ownChain`), and
+ * each memory file in each one (`ownIfThere`). Claude Code loads a
  * `CLAUDE.md` from each folder above its working folder, so a
  * world-writable `/tmp` lets each local user put one above a mark on
- * `/tmp/x`. It adds each folder to `seen` for the ACL read.
+ * `/tmp/x`.
  */
-function ownAbove(
-  real: string,
-  seen: Seen[],
-  rule: { memory: boolean },
-): boolean {
+function ownAbove(real: string, check: Check): boolean {
+  if (!ownChain(dirname(real), check)) return false
   let folder = dirname(real)
   for (;;) {
-    try {
-      const stat = statSync(folder)
-      seen.push({ path: folder, stat })
-      if (!ownedAlone(stat, true)) return false
-    } catch {
-      return false
-    }
-    if (rule.memory) {
-      for (const name of MEMORY) {
-        if (!ownIfThere(join(folder, name), seen)) return false
-      }
+    for (const name of MEMORY) {
+      if (!ownIfThere(join(folder, name), check)) return false
     }
     const up = dirname(folder)
     if (up === folder) return true
@@ -267,19 +405,16 @@ function ownAbove(
  */
 export function ownPath(real: string, mark: string): boolean {
   if (!covers(mark, real)) return false
-  const seen: Seen[] = []
-  const budget = { left: LOADED_LIMIT }
+  const check = newCheck()
   let folder = real
   for (;;) {
-    if (!ownFolder(folder, seen) || !ownLoaded(folder, seen, budget)) {
-      return false
-    }
+    if (!ownFolder(folder, check) || !ownLoaded(folder, check)) return false
     if (folder === mark) break
     const up = dirname(folder)
     if (up === folder) return false
     folder = up
   }
-  return ownAbove(mark, seen, { memory: true }) && !aclWrite(seen)
+  return ownAbove(mark, check) && !aclWrite(check.seen)
 }
 
 /**
@@ -317,11 +452,11 @@ export function canHoldMark(
   }
   const temp = realFolder(tmpdir())
   if (temp !== null && covers(real, temp)) return false
-  const seen: Seen[] = []
+  const check = newCheck()
   return (
-    ownFolder(real, seen) &&
-    ownLoaded(real, seen, { left: LOADED_LIMIT }) &&
-    ownAbove(real, seen, { memory: true }) &&
-    !aclWrite(seen)
+    ownFolder(real, check) &&
+    ownLoaded(real, check) &&
+    ownAbove(real, check) &&
+    !aclWrite(check.seen)
   )
 }

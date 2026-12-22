@@ -20,6 +20,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -776,6 +777,155 @@ describe("the trust mark", () => {
       }
     }
     expect(trusted()).toBe("trusted")
+  })
+
+  // Bug: the rule followed a link to its end in one step and checked only
+  // the end, and it read no worktree pointer and no path of the git config.
+  // So another user who could write a folder on the way swapped a link, a
+  // `commondir` or a hooks folder, and the next turn read their file.
+  test("a link, a worktree or the git config lets another user in", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-links-")
+    await trust(h, folder)
+    const trusted = () => h.core.repositories.trusted(folder).kind
+    /** Opens `path` to each user for one check, which must refuse. */
+    const opened = (name: string, path: string, mode: number) => {
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: trusted() }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, before)
+    }
+
+    // `.mcp.json` leads through a link in a folder outside the mark to a
+    // file of the owner, as a link to dotfiles does. Another user who can
+    // write the folder of the hop swaps the hop.
+    const away = tempFolder("runner-trust-away-")
+    const hops = join(away, "hops")
+    const files = join(away, "files", "servers")
+    mkdirSync(hops)
+    mkdirSync(files, { recursive: true })
+    writeFileSync(join(files, "servers.json"), "{}")
+    symlinkSync(join(files, "servers.json"), join(hops, "hop"))
+    symlinkSync(join(hops, "hop"), join(folder, ".mcp.json"))
+    expect(trusted()).toBe("trusted")
+    opened("the folder of the hop", hops, 0o777)
+    opened("the folder of the target", files, 0o777)
+    opened("a folder above the target", dirname(files), 0o777)
+    rmSync(join(folder, ".mcp.json"))
+
+    // A link to a folder of the owner in a folder that each user can write.
+    const skills = join(away, "skills", "one")
+    mkdirSync(skills, { recursive: true })
+    writeFileSync(join(skills, "SKILL.md"), "")
+    mkdirSync(join(folder, ".claude"))
+    symlinkSync(dirname(skills), join(folder, ".claude", "skills"))
+    expect(trusted()).toBe("trusted")
+    opened("the folder above a linked folder", away, 0o777)
+
+    // An ACL on the folder of a target.
+    const run = (...args: string[]) =>
+      expect(spawnSync(args[0] ?? "", args.slice(1)).status).toBe(0)
+    if (process.platform === "darwin") {
+      run("/bin/chmod", "+a", "everyone allow add_file,delete_child", skills)
+      expect(trusted()).toBe("untrusted")
+      run("/bin/chmod", "-N", skills)
+    } else {
+      const setfacl = Bun.which("setfacl")
+      if (setfacl !== null) {
+        run(setfacl, "-m", "u:nobody:rwx", skills)
+        expect(trusted()).toBe("untrusted")
+        run(setfacl, "-b", skills)
+      }
+    }
+    expect(trusted()).toBe("trusted")
+    rmSync(join(folder, ".claude"), { recursive: true })
+
+    // The config of the repository names a hooks folder and an included
+    // file outside it.
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    git(folder, "init", "-q")
+    const hooks = join(away, "hooks")
+    mkdirSync(hooks)
+    writeFileSync(join(hooks, "pre-commit"), "")
+    const included = join(away, "more.cfg")
+    writeFileSync(included, "[x]\n\ty = 1\n")
+    const monitor = join(away, "monitor.sh")
+    writeFileSync(monitor, "")
+    git(folder, "config", "core.hooksPath", hooks)
+    git(folder, "config", "include.path", included)
+    git(folder, "config", "core.fsmonitor", monitor)
+    writeFileSync(join(folder, ".git", "config.worktree"), "")
+    expect(trusted()).toBe("trusted")
+    opened("the hooks folder of the config", hooks, 0o777)
+    opened("a hook of the hooks folder", join(hooks, "pre-commit"), 0o666)
+    opened("the folder above the hooks folder", away, 0o777)
+    opened("an included file", included, 0o666)
+    opened("the monitor program of the config", monitor, 0o666)
+    // An included file that is not there yet, in a folder that each user
+    // can write: another user can make it.
+    const open = tempFolder("runner-trust-open-")
+    git(folder, "config", "--add", "include.path", join(open, "later.cfg"))
+    expect(trusted()).toBe("trusted")
+    opened("the folder of a missing included file", open, 0o777)
+    opened(
+      "the worktree config",
+      join(folder, ".git", "config.worktree"),
+      0o666,
+    )
+
+    // A worktree: each pointer file and each folder from the common git
+    // folder down to the worktree's own git folder.
+    const shared = tempFolder("runner-trust-shared-")
+    const main = join(shared, "main")
+    mkdirSync(main)
+    const tree = join(tempFolder("runner-trust-tree-"), "tree")
+    git(main, "init", "-q")
+    git(
+      main,
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "first",
+    )
+    git(main, "worktree", "add", "-q", tree)
+    await trust(h, tree)
+    const treeTrusted = () => h.core.repositories.trusted(tree).kind
+    expect(treeTrusted()).toBe("trusted")
+    const own = join(main, ".git", "worktrees", "tree")
+    for (const [name, path, mode] of [
+      ["commondir", join(own, "commondir"), 0o666],
+      ["gitdir", join(own, "gitdir"), 0o666],
+      ["the worktree's git folder", own, 0o777],
+      ["the worktrees folder", dirname(own), 0o777],
+      ["a folder above the common git folder", shared, 0o777],
+    ] as const) {
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: treeTrusted() }).toEqual({
+        name,
+        kind: "untrusted",
+      })
+      chmodSync(path, before)
+    }
+    expect(treeTrusted()).toBe("trusted")
+    // A `commondir` that names a git folder in another place.
+    const other = tempFolder("runner-trust-common-")
+    git(other, "init", "-q")
+    const pointer = join(own, "commondir")
+    const kept = readFileSync(pointer, "utf8")
+    writeFileSync(pointer, `${join(other, ".git")}\n`)
+    expect(treeTrusted()).toBe("trusted")
+    chmodSync(other, 0o777)
+    expect(treeTrusted()).toBe("untrusted")
+    chmodSync(other, 0o700)
+    writeFileSync(pointer, kept)
+    expect(treeTrusted()).toBe("trusted")
   })
 
   test("a folder that the owner takes off the list comes back", async () => {
