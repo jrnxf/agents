@@ -13,6 +13,7 @@
 // `result` (rule 6).
 import {
   decide,
+  effortOption,
   type ApprovalEvent,
   type ApprovalUpdateEvent,
   type Command,
@@ -75,7 +76,11 @@ import type { AgentProcess, StepWrite, Store } from "../store/store"
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
 
 /** The settings of a thread that its driver reads at each turn. */
-export type ThreadSettings = { model: string; permissionMode: string }
+export type ThreadSettings = {
+  model: string
+  permissionMode: string
+  effort?: string
+}
 
 /** Makes the driver of a thread, for the provider that the thread names. */
 export type MakeDriver = (input: {
@@ -226,8 +231,10 @@ function withValue(
   choices: readonly DriverChoice[],
   value: string,
 ): DriverChoice[] {
-  if (choices.some((choice) => choice.value === value)) return [...choices]
-  return [{ value, label: value }, ...choices]
+  const listed = choices.map(({ value, label }) => ({ value, label }))
+  if (!listed.some((choice) => choice.value === value))
+    listed.unshift({ value, label: value })
+  return listed
 }
 
 /** The host stopped: after a failed step, a failed restart check, a delete or a close. */
@@ -324,6 +331,7 @@ function observe(facts: Facts, entry: Entry) {
       facts.parent = event.parent
       facts.settings = {
         model: event.model,
+        ...(event.effort ? { effort: event.effort } : {}),
         permissionMode: event.permissionMode,
       }
       return
@@ -331,6 +339,10 @@ function observe(facts: Facts, entry: Entry) {
       if (event.title !== undefined) facts.title = event.title
       if (event.archived !== undefined) facts.archived = event.archived
       if (event.model !== undefined) facts.settings.model = event.model
+      if (event.model !== undefined || event.effort !== undefined) {
+        if (event.effort) facts.settings.effort = event.effort
+        else delete facts.settings.effort
+      }
       if (event.permissionMode !== undefined) {
         facts.settings.permissionMode = event.permissionMode
       }
@@ -520,6 +532,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           settings: () => ({ ...facts.settings }),
         })
 
+  function effortFor(model: string, effort = facts.settings.effort) {
+    return effortOption(
+      driver?.models.find((m) => m.value === model),
+      effort,
+    )
+  }
+
   function needDriver(): Driver {
     if (driver === null) throw new Error(`The thread ${thread} has no driver.`)
     return driver
@@ -610,6 +629,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   function state(): ThreadState {
+    const effort = effortFor(facts.settings.model)
     const turn = queueState.turn
     const waiting = [
       ...facts.approvals.values(),
@@ -646,6 +666,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           value: facts.settings.model,
           choices: withValue(driver?.models ?? [], facts.settings.model),
         },
+        ...(effort ? [effort] : []),
       ],
       queued: queueState.queued,
       ...changesField(),
@@ -1115,6 +1136,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // A model of the list, the default ("") among them, or any other
         // name that the agent may take.
         const known =
+          (command.option === "effort" &&
+            effortFor(facts.settings.model)?.choices.some(
+              (choice) => choice.value === command.value,
+            )) ||
           (command.option === "permissionMode" &&
             modes.some((mode) => mode.value === command.value)) ||
           (command.option === "model" &&
@@ -1128,10 +1153,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           keepReceipt(command, receipt)
           return receipt
         }
-        const event: ThreadUpdateEvent =
-          command.option === "model"
-            ? { type: "thread.update", model: command.value }
-            : { type: "thread.update", permissionMode: command.value }
+        const event: ThreadUpdateEvent = {
+          type: "thread.update",
+          [command.option]: command.value,
+        }
+        if (command.option === "model") {
+          const effort = effortFor(command.value)?.value
+          if (effort) event.effort = effort
+        }
         return writeUpdate(command, event, {})
       }
       case "thread.update": {
@@ -1215,6 +1244,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       data: null,
       settings: () => ({ ...facts.settings }),
     })
+    const effort = effortFor(command.model, command.effort)?.value
+    if (effort) {
+      start.effort = effort
+      facts.settings.effort = effort
+    }
     prelude = { events: [start] }
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.

@@ -5,6 +5,7 @@
 import {
   commandSchema,
   decide,
+  effortOption,
   formatCursor,
   parseCursor,
   receiptSchema,
@@ -17,6 +18,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
+import { fakeModels } from "./providers"
 import { answerQuestion, cancelQuestions, questionViews } from "./question"
 import { playReply, resultEvent, runningTurn, stopReply } from "./reply"
 import { runnerState } from "./store"
@@ -302,15 +304,14 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       return accepted(command, entry.seq)
     }
     case "option.set": {
-      // As `runner/thread/host.ts` takes it: a mode of the driver, or any
-      // model that is not empty. The entry writes the change, and the
+      // As in the host, a listed choice or a custom model name.
+      // The entry writes the change, and the
       // `session` frame carries the new value.
       const option = thread.state.options.find((o) => o.id === command.option)
       const known =
         option !== undefined &&
-        (command.option === "model"
-          ? command.value.trim() !== ""
-          : option.choices.some((choice) => choice.value === command.value))
+        ((command.option === "model" && command.value.trim() !== "") ||
+          option.choices.some((choice) => choice.value === command.value))
       if (!known) {
         return refused(
           command,
@@ -318,14 +319,26 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
           "The thread has no such option or value.",
         )
       }
+      const options = thread.state.options.map((o) =>
+        o.id === command.option ? { ...o, value: command.value } : o,
+      )
+      const model = options.find((o) => o.id === "model")?.value
+      const effort = effortOption(
+        fakeModels.find((m) => m.value === model),
+        options.find((o) => o.id === "effort")?.value,
+      )
       const entry = store.append(thread.id, {
         type: "thread.update",
         [command.option]: command.value,
+        ...(command.option === "model" && effort?.value
+          ? { effort: effort.value }
+          : {}),
       })
       store.setState(thread.id, {
-        options: thread.state.options.map((o) =>
-          o.id === command.option ? { ...o, value: command.value } : o,
-        ),
+        options: [
+          ...options.filter((o) => o.id !== "effort"),
+          ...(effort ? [effort] : []),
+        ],
       })
       return accepted(command, entry.seq)
     }
@@ -358,19 +371,14 @@ function create(
   store: FakeStore,
   command: Extract<Command, { type: "thread.create" }>,
 ): { thread: FakeThread; receipt: Receipt } {
-  const thread = store.create(
-    command.thread,
-    runnerState("idle", {
-      model: command.model,
-      permissionMode: command.permissionMode,
-    }),
-  )
+  const thread = store.create(command.thread, runnerState("idle", command))
   store.append(thread.id, {
     type: "thread.start",
     runner: command.runner,
     place: command.place,
     provider: command.provider,
     model: command.model,
+    ...(command.effort ? { effort: command.effort } : {}),
     permissionMode: command.permissionMode,
   })
   const entry = startTurn(store, thread, command.message.text, {

@@ -264,10 +264,12 @@ export function ProtocolNewThreadPage({
   const [providerId, setProviderId] = React.useState<string | null>(null)
   const provider = providers.find((p) => p.id === providerId) ?? providers[0]
   const [model, setModel] = React.useState<string | null>(null)
+  const [effort, setEffort] = React.useState<string>()
   const [pickedMode, setPickedMode] = React.useState<string | null>(null)
   function pickProvider(id: string) {
     setProviderId(id)
     setModel(null)
+    setEffort(undefined)
     setPickedMode(null)
   }
   const mode = provider
@@ -280,11 +282,21 @@ export function ProtocolNewThreadPage({
   // provider lists it, else the default model of the provider.
   const chosenModel = provider ? (model ?? lastModel(saved, provider)) : null
   const modePick = provider ? newThreadModePick(provider, mode) : null
-  const modelPick = provider ? newThreadModelPick(provider, chosenModel) : null
-  function pickModel(next: string) {
+  const modelPick = provider
+    ? newThreadModelPick(provider, chosenModel, effort)
+    : null
+  function pickModel(next: string, option: string) {
+    if (option === "effort") {
+      setEffort(next || undefined)
+      return
+    }
+    if (!provider) return
+    setEffort(
+      newThreadModelPick(provider, next, modelPick?.effort?.value).effort
+        ?.value || undefined,
+    )
     setModel(next)
-    if (provider)
-      settings.write(withLastModel(settings.read(), provider.id, next))
+    settings.write(withLastModel(settings.read(), provider.id, next))
   }
   const reason =
     provider?.ready === false
@@ -320,6 +332,7 @@ export function ProtocolNewThreadPage({
       place: placeOf(item),
       provider,
       model: chosenModel ?? provider.defaultModel,
+      ...(modelPick?.effort?.value ? { effort: modelPick.effort.value } : {}),
       mode,
       text,
     })
@@ -491,7 +504,7 @@ export function ProtocolNewThreadPage({
             onPick={(option, value) => {
               if (option === providerPick?.option) pickProvider(value)
               else if (option === modePick?.option) setPickedMode(value)
-              else pickModel(value)
+              else pickModel(value, option)
             }}
             addFiles={null}
             opener={plusButton}

@@ -9,6 +9,12 @@ Wave 2. Spec: [more drivers](../spec.md), section 5.7.
 3. The Claude driver gets the effort from the thread host (`ClaudeThreadOptions.effort` exists, and the host never sets it today).
 4. The composer (`web/src/components/thread/thread-composer.tsx`, `chat/client/composer.ts`) shows the efforts as a second column inside the model menu. The trigger shows both: "Opus 5.5 · high". The new thread screen does the same.
 
+## Implementation notes
+
+- The runner records the initial effort in `thread.start` and the effort after a model change in the same `thread.update` as the model. A model change without an effort clears the old one on replay.
+- When the provider gives no default effort, "Default" leaves the choice to the agent. Its value is the empty string, as for the default model. A model with no levels has no effort column.
+- The phone shows the columns in the plus sheet. A change of effort also makes a new draft for a retry, so Send cannot reuse a command with the old effort.
+
 ## Why
 
 Codex gives each model its own efforts, and Claude takes an effort on each query. T3 Code puts the effort pick inside the model menu, and Codex CLI picks both in one flow (spec section 2.5).
