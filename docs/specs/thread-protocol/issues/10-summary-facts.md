@@ -86,7 +86,7 @@ Across specs:
 - `arg` is `stepArgument`, not `toolArgument`: the step line of Bash names its `command`, of Read its `file_path`, of Agent its subagent and task. For a Bash call as `claude` writes it, the two give the same value. Spec section 5.17 says so now.
 - The schema keeps a kind of `latestEvent` and an `answer` that it does not know, as they came (rule 7: the fixture test parses each valid line back to itself). `latestLineOf` and `ownerOf` read them as absent.
 - Tests 4 and 5 keep their names. Test 4 checks that a restart that keeps the state name keeps `stateSince`, and that a new name starts a new time. Test 5 checks that a thread of a store from before the step gets each fact.
-- The hub stores the `since` of a `state` frame in `thread_copies.state_since` (migration 0083), so hub copy issue 02 needs no new column.
+- The hub stores the `since` of a `state` frame in `thread_copies.state_since` (migration 0085), so hub copy issue 02 needs no new column.
 - No producer sends `since` yet, and nothing reads `thread_copies.state_since` yet. The schema of the `state` frame and the hub column are ready. The issue that builds the line must add `since` to each `state` frame that the runner sends, from `stateSince` of the host.
 - Until the restart rule ran, the host gives the stored `stateSince`. Before it, the queue has no turn, so a turn that the restart cut read idle, and a running row read "Running 0s" after each restart (fix round 1 of the review).
 - A host that stopped shows `failed` with the time that it stopped, not the time of the state before. It does not store that mark, so the next start reads the stored name again.
@@ -94,4 +94,4 @@ Across specs:
 
 ## Rollback
 
-Stop the runner first: the store uses WAL. Then run `sqlite3 <runner data dir>/store.db "ALTER TABLE threads DROP COLUMN state_name; ALTER TABLE threads DROP COLUMN state_since; PRAGMA user_version = 7;"`. The version moves when a later step merges first. On the hub, the down part of migration 0083 drops `thread_copies.state_since`.
+Stop the runner first: the store uses WAL. Then run `sqlite3 <runner data dir>/store.db "ALTER TABLE threads DROP COLUMN state_name; ALTER TABLE threads DROP COLUMN state_since; PRAGMA user_version = 7;"`. The version moves when a later step merges first. On the hub, the down part of migration 0085 drops `thread_copies.state_since`.
