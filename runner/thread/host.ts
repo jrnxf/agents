@@ -1121,7 +1121,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   function view() {
     const approvals = new Map<string, "open" | "answered" | "closed">()
+    const approvalOptions = new Map<string, string[]>()
     for (const [id, approval] of facts.approvals) {
+      const { options } = approval.event
+      if (options !== undefined) {
+        approvalOptions.set(
+          id,
+          options.map((option) => option.id),
+        )
+      }
       // An approval of a turn that ended or that the owner cancelled takes
       // no answer: the driver already told the agent that it got none.
       approvals.set(id, turnIsLive(approval.turn) ? approval.state : "closed")
@@ -1135,7 +1143,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         questions: question.event.questions,
       })
     }
-    return { turn: queueState.turn, approvals, questions }
+    return { turn: queueState.turn, approvals, approvalOptions, questions }
   }
 
   /** Keeps a receipt that changed nothing else, as one step of its own. */
@@ -1285,7 +1293,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }
       case "approval.answer": {
         const approval = facts.approvals.get(command.approval)
-        // decide() refused an unknown or an answered approval.
+        // decide() refused an unknown or an answered approval, and an
+        // option that the approval does not offer.
         if (approval === undefined) throw new Error("No approval.")
         const answer = command.answer
         const allowed =

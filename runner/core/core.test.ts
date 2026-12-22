@@ -1987,6 +1987,41 @@ describe("the runner core", () => {
     })
   })
 
+  test("an approval answer with an option the approval does not offer is refused", async () => {
+    const h = harness()
+    const options: ApprovalOption[] = [
+      { id: "once", label: "Allow", kind: "allow_once" },
+      { id: "no", label: "Deny", kind: "reject_once" },
+    ]
+    h.script = endsWith(done, [
+      { kind: "approval", request: { ...ask, options } },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    const asked = await entryOf(h, (e) => e.event.type === "approval")
+    const answer = (option: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "approval.answer",
+        approval: String(asked.event.id),
+        answer: { option },
+      } as Command)
+    expect(await answer("session")).toMatchObject({
+      state: "refused",
+      reason: { code: "answer_invalid" },
+    })
+    expect(runner.state(h.thread)?.state).toBe("waiting")
+    expect(await answer("once")).toMatchObject({ state: "accepted" })
+    await entryOf(h, (e) => e.event.type === "result")
+    const updates = (await storedLog(h))
+      .map((e) => e.event)
+      .filter((e) => e.type === "approval.update")
+    expect(updates).toEqual([
+      expect.objectContaining({ state: "approved", option: "once" }),
+    ])
+  })
+
   test("a thread.delete retried after a restart is refused as unknown", async () => {
     const h = harness()
     const runner = await h.start()

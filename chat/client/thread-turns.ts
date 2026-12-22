@@ -522,10 +522,11 @@ function answerLines(
     const tool = `\`${event.toolName}\``
     const answer = updates.get(event.id)
     if (answer === undefined) return []
-    // A lasting grant says so and names the option, as Codex CLI says
-    // "every time this session" after its session grant.
+    // A lasting grant names its option, whose label gives the scope ("for
+    // this session", "always"), as Codex CLI says "every time this session"
+    // after its session grant.
     const label = lastingLabel(event, answer)
-    const lasting = label === null ? "" : ` from now on: “${label}”`
+    const lasting = label === null ? "" : ` with “${label}”`
     switch (answer.state) {
       case "approved":
         // The line says "It runs now" only while the call runs.
@@ -548,10 +549,7 @@ function answerLines(
         return [
           {
             kind: "denied",
-            text:
-              label === null
-                ? "You denied this step."
-                : `You denied ${tool}${lasting}.`,
+            text: `You denied this step${lasting}.`,
           },
         ]
       case "cancelled":
