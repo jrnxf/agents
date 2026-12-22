@@ -108,6 +108,8 @@ export type FakeCall = {
   played: number
   /** Each change of the model, the mode or the effort while it ran. */
   changes: Record<string, unknown>[]
+  /** The ids of the tasks that `stopTask` got. */
+  stoppedTasks: string[]
 }
 
 // The read-back of a user message that the driver wrote, in the shape of
@@ -173,6 +175,7 @@ export function fakeQuery(plays: Play[]) {
       interrupts: 0,
       played: 0,
       changes: [],
+      stoppedTasks: [],
     }
     let cancelAsk: (() => void) | null = null
     calls.push(call)
@@ -369,6 +372,9 @@ export function fakeQuery(plays: Play[]) {
         cancelAsk?.()
         notify()
         return undefined
+      },
+      stopTask: async (task: string) => {
+        call.stoppedTasks.push(task)
       },
       setModel: async (model?: string) => {
         call.changes.push({ model })

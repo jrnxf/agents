@@ -102,7 +102,7 @@ function receiptOf(
 }
 
 /** The driver as the queue uses it. The thread host ends the tasks. */
-export type QueueDriver = Omit<Driver, "endTasks">
+export type QueueDriver = Omit<Driver, "endTasks" | "stopTask">
 
 export function makeQueue(options: {
   driver: QueueDriver
@@ -380,6 +380,21 @@ export function makeQueue(options: {
           false,
         )
         return { entries: doing.entries, state: state() }
+      }),
+    task: (id, from) =>
+      serial(async () => {
+        const doing: Doing = { entries: [], called: false }
+        // A turn of the queue ran first: the driver gives the steps of its
+        // own turn to it (runner spec 5.13, the read-back rule).
+        if (turn !== null) return { entries: [], state: state(), taken: false }
+        turn = id
+        write(
+          doing,
+          id,
+          { type: "run.start", ...from, resumed: false, origin: "task" },
+          false,
+        )
+        return { entries: doing.entries, state: state(), taken: true }
       }),
   }
 }

@@ -72,7 +72,7 @@ const done: ResultEvent = {
 
 type Script = (request: {
   turn: string
-  kind: "start" | "resume"
+  kind: "start" | "resume" | "task"
   text: string
 }) => FakeTurn
 
@@ -2643,4 +2643,78 @@ test("a create with an effort at the start of the runner is refused", async () =
     effort: "high",
   })
   expect(receipt.state).toBe("accepted")
+})
+
+describe("the task turn", () => {
+  // Bug: a message of the owner during a turn that the agent started by
+  // itself at the end of a task went into that turn, so two answers mixed
+  // in one turn (runner issue 16).
+  test("a message during a task turn runs at the same time as it", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    driver(h).release()
+    await stateIs(h, "idle")
+
+    const task = await driver(h).task()
+    if (task === null) throw new Error("The queue took no task turn.")
+    expect(runner.threads()[0]).toMatchObject({ state: "running", turn: task })
+    const receipt = await runner.command(send(h, "b"))
+    expect(receipt.state).toBe("accepted")
+    const started = () =>
+      driver(h).requests.filter((r) => r.kind === "start").length
+    expect(started()).toBe(1)
+
+    await driver(h).held()
+    driver(h).release()
+    await waitFor(() => started() === 2, "the start of the message")
+    const log = await storedLog(h)
+    const start = log.find((e) => e.turn === task)
+    expect(start?.event).toMatchObject({ type: "run.start", origin: "task" })
+    const result = log.findIndex(
+      (e) => e.turn === task && e.event.type === "result",
+    )
+    const message = log.findIndex(
+      (e) => e.event.type === "user.message" && e.event.text === "b",
+    )
+    expect(result).toBeGreaterThan(0)
+    expect(message).toBeGreaterThan(result)
+  })
+
+  // Bug: the only stop was a cancel of the turn, which ends every task of
+  // the thread. A stop of one task must reach that task alone, and the
+  // summary must show which tasks live (runner issue 16).
+  test("a stop of one task stops the whole thread", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const shell = {
+      id: "t1",
+      kind: "shell",
+      description: "sleep 3",
+      startedAt: 5,
+    }
+    driver(h).reportTasks([shell])
+    expect(runner.threads()[0]?.tasks).toEqual([shell])
+
+    const stop = (task: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "task.stop",
+        task,
+      })
+    // A task that ended already: no effect.
+    expect((await stop("t2")).state).toBe("accepted")
+    expect(driver(h).stoppedTasks).toEqual([])
+    expect((await stop("t1")).state).toBe("accepted")
+    expect(driver(h).stoppedTasks).toEqual(["t1"])
+    expect(driver(h).requests.some((r) => r.kind === "stop")).toBe(false)
+    expect(runner.threads()[0]?.state).toBe("running")
+
+    driver(h).reportTasks([])
+    expect(runner.threads()[0]).not.toHaveProperty("tasks")
+  })
 })

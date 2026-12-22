@@ -143,6 +143,16 @@ export const threadUpdateSchema = z
     message: "A thread.update changes the title or the archived mark.",
   })
 
+export const taskStopSchema = z.looseObject({
+  ...base,
+  type: z.literal("task.stop"),
+  /**
+   * The id of a task in the background, from `tasks` of the summary. A
+   * task that the list no longer holds gets a receipt with no effect.
+   */
+  task: z.string(),
+})
+
 export const threadDeleteSchema = z.looseObject({
   ...base,
   type: z.literal("thread.delete"),
@@ -212,6 +222,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   prMergeSchema,
   prReadySchema,
   prFixSchema,
+  taskStopSchema,
 ])
 
 /** An invalid answer reaches the owner in the question card. */

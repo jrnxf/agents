@@ -723,6 +723,29 @@ async function recordLiveQuery(): Promise<void> {
   write([{ name: "live-query", messages }])
 }
 
+// 12. A task turn (runner issue 16): a shell in the background ends a few
+// seconds after the result, and Claude Code starts a turn of its own with a
+// model call. No message comes. The input stays open until the result of
+// that turn, as the runner's Claude driver keeps it open for a live task.
+// No perTaskStopAffordance, as the driver.
+async function recordTaskTurn(): Promise<void> {
+  let own = false
+  const messages = await runStream(
+    "Use the Bash tool with run_in_background: true to run exactly " +
+      "`sleep 3; echo done`. Do not wait for it and do not check it. " +
+      "Reply with the single word started. When it ends, reply with the " +
+      "single word finished, with no tool call.",
+    options({ tools: ["Bash"], hooks: allowAll }),
+    (message) => {
+      if (message.type !== "result") return
+      if (message.origin?.kind === "task-notification") own = true
+    },
+    () => own,
+  )
+  if (!own) throw new Error("task-turn: Claude Code started no task turn")
+  write([{ name: "task-turn", messages }])
+}
+
 /** An invented thread of the stand-in runner of `thread-list`. */
 function threadSummary(
   id: string,
@@ -1254,6 +1277,7 @@ const all: Record<string, () => Promise<void>> = {
   "steer-tool": recordSteerTool,
   "notice-prompt": recordNoticePrompt,
   "live-query": recordLiveQuery,
+  "task-turn": recordTaskTurn,
   attachments: recordAttachments,
   "thread-list": recordThreadList,
   "child-threads": recordChildThreads,

@@ -20,6 +20,7 @@ import type {
   Draft,
   ResultEvent,
   StoredEventBody,
+  ThreadTask,
 } from "@jrnxf/agents/chat/protocol"
 
 import type {
@@ -67,6 +68,16 @@ export type FakeDriver = Driver & {
   release(): void
   /** Resolves when the turn stands still at a `hold` step. */
   held(): Promise<void>
+  /**
+   * Starts a turn by itself, as Claude Code does at the end of a task in
+   * the background (runner spec 5.13). It gives the id of the turn, or
+   * null when the sink did not take it.
+   */
+  task(): Promise<string | null>
+  /** Reports the list of the live tasks to the sink. */
+  reportTasks(list: readonly ThreadTask[]): void
+  /** The ids of the tasks that `stopTask` got, in order. */
+  readonly stoppedTasks: readonly string[]
 }
 
 /** The result of a turn that a stop ended. */
@@ -116,7 +127,7 @@ export function makeFakeDriver(options: {
   /** The steps of each turn. `text` is the message, or the note of a resume. */
   script: (request: {
     turn: string
-    kind: "start" | "resume"
+    kind: "start" | "resume" | "task"
     text: string
   }) => FakeTurn
   modes?: DriverModes
@@ -133,6 +144,7 @@ export function makeFakeDriver(options: {
   const stopTasks = options.stopTasks ?? 3
   const requests: FakeRequest[] = []
   let tasksEnded = 0
+  const stoppedTasks: string[] = []
   let live: Playing | null = null
   /** Each turn that has not ended, also a stopped one. */
   const playing = new Map<string, Playing>()
@@ -186,7 +198,7 @@ export function makeFakeDriver(options: {
     end()
   }
 
-  function begin(id: string, kind: "start" | "resume", text: string) {
+  function begin(id: string, kind: "start" | "resume" | "task", text: string) {
     if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
     // The script first: a script that throws leaves no turn behind.
     const script = options.script({ turn: id, kind, text })
@@ -239,6 +251,21 @@ export function makeFakeDriver(options: {
     // The fake starts no process and no task.
     async endTasks() {
       tasksEnded += 1
+    },
+    async stopTask(task) {
+      stoppedTasks.push(task)
+    },
+    async task() {
+      const id = crypto.randomUUID()
+      if (!(await sink.begin(id))) return null
+      begin(id, "task", "")
+      return id
+    },
+    reportTasks(list) {
+      sink.tasks(list)
+    },
+    get stoppedTasks() {
+      return stoppedTasks
     },
     get tasksEnded() {
       return tasksEnded

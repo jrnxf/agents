@@ -14,6 +14,7 @@ import type {
   QuestionReply,
   QueuedDraft,
   Receipt,
+  ThreadTask,
   ResultEvent,
   RunCancelEvent,
   RunStartEvent,
@@ -118,6 +119,12 @@ export type Driver = {
    * the runner.
    */
   endTasks(): Promise<void>
+  /**
+   * Stop one task in the background, by its id in the list of `tasks` of
+   * the sink (runner spec 5.13). The process and the other tasks live on.
+   * A driver with no tasks leaves it out.
+   */
+  stopTask?(task: string): Promise<void>
 }
 
 /**
@@ -193,6 +200,18 @@ export type DriverSink = {
    * any more.
    */
   exited(turn: string, pid: number, end: { at: number; gone: boolean }): void
+  /**
+   * The agent started a turn by itself, as Claude Code does at the end of
+   * a task in the background (runner spec 5.13). The driver makes the id.
+   * It resolves true when the queue took the turn as the one that runs,
+   * and false when it did not: another turn runs, or the host stopped.
+   */
+  begin(turn: string): Promise<boolean>
+  /**
+   * The live tasks of the agent in the background, the whole list, which
+   * replaces the last one (runner spec 5.13). It lives in memory only.
+   */
+  tasks(list: readonly ThreadTask[]): void
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */
@@ -259,7 +278,8 @@ export function stoppedResult(result: ResultEvent): ResultEvent {
 
 /**
  * The events that the queue writes. The driver writes the rest of a turn.
- * The `run.start` is the one that the runner writes for a resumed turn.
+ * The `run.start` is the one that the runner writes for a resumed turn, or
+ * for a turn that the agent started by itself.
  */
 export type QueueEvent =
   | (UserMessageEvent & { command: string })
@@ -352,4 +372,12 @@ export type ThreadQueue = {
     note: string,
     from: ResumeFrom,
   ): Promise<Step>
+  /**
+   * Take a turn that the driver started by itself (runner spec 5.13), in
+   * the serial lane of the queue, as `resume` does with no driver call.
+   * The step holds the first entry of the turn: a `run.start` with
+   * `origin: "task"`. A turn that runs refuses it: the step holds no entry,
+   * and `taken` is false.
+   */
+  task(turn: string, from: ResumeFrom): Promise<Step & { taken: boolean }>
 }

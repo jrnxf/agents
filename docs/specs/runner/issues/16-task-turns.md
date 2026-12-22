@@ -1,6 +1,6 @@
 # A background shell across turns: the task turn and its stop
 
-Status: not built.
+Status: built. The picks of the build are below.
 
 Wave 7. Spec: [the runner](../spec.md), sections 5.13 and 5.15, and the owner's pick of question 7.6 (section 6, the picks of the second round).
 
@@ -20,6 +20,16 @@ Wave 7. Spec: [the runner](../spec.md), sections 5.13 and 5.15, and the owner's 
 3. The list in the summary. The thread host gives the last list of the driver (issue 15, item 3) to the summary as `tasks`.
 4. `task.stop` calls `Query.stopTask` of the live query. A task that the list no longer holds gets a receipt with no effect.
 5. A new recording in `tests/fixtures/sdk`, made as its `README.md` says, on Haiku: a shell that ends after a few seconds, and the task turn that follows.
+
+## The picks of the build
+
+Each pick is reversible.
+
+- The task turn starts at the first model call, not at the `init`. A turn with no model call then shows no empty turn.
+- The driver makes the turn id, and `begin` answers whether the queue took the turn. The messages of the turn wait in the driver until then, so no step comes before the `run.start`.
+- A message of the owner that the queue started first takes the messages of a task turn that waits (the read-back rule). The other choice, a refusal of the message, would lose it.
+- The kind map: `local_agent` and `local_workflow` are `agent`, each other type is `shell`. The driver records the start time when it first sees a task: the SDK gives none.
+- `perTaskStopAffordance` stays off, so a cancel still ends a background subagent.
 
 ## Why
 

@@ -418,6 +418,10 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       })
       return accepted(command)
     }
+    // The fake source runs no task: a stop of an unknown task has no
+    // effect, as on the runner.
+    case "task.stop":
+      return accepted(command)
     case "turn.retry":
     case "thread.delete":
       return notYet(command)

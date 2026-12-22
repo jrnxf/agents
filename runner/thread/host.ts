@@ -39,6 +39,7 @@ import {
   type ThreadPlace,
   type ThreadStartEvent,
   type ThreadState,
+  type ThreadTask,
   type ThreadUpdateEvent,
   type UserMessageEvent,
   emptyTurnEnds,
@@ -159,6 +160,11 @@ export type ThreadHost = {
   open(): OpenState | null
   /** The turn that runs, or null. */
   turn(): string | null
+  /**
+   * The live tasks of the agent in the background, from the last list of
+   * the driver (runner spec 5.13). Empty after the host stopped.
+   */
+  tasks(): readonly ThreadTask[]
   /**
    * Asks the owner about an act of a tool handler of the runner, in this
    * thread, as the driver asks about a tool call (tools for threads spec,
@@ -607,6 +613,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let halting: Promise<void> | null = null
   /** The restart check runs. */
   let recovering = false
+  /** The last list of tasks of the driver. Not in the store. */
+  let tasks: readonly ThreadTask[] = []
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry)
@@ -665,6 +673,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // exit still bounds the end of the group.
       if (closed) return exitedWhileHalting(pid, end)
       void serial(async () => processExited(pid, end)).catch(() => undefined)
+    },
+    begin(turn) {
+      if (closed) return Promise.resolve(false)
+      return serial(() => beginTask(turn)).catch(() => false)
+    },
+    tasks(list) {
+      if (closed) return
+      tasks = [...list]
+      options.onChange?.()
     },
   }
 
@@ -888,6 +905,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    */
   function halt(): Promise<void> {
     closed = true
+    tasks = []
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
     changes.stop()
@@ -1067,6 +1085,24 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     commit({ queue: step.state, recoveries: 0 }, staged)
     changes.turnEnded()
     options.onTurnEnded?.(turn, result)
+  }
+
+  /**
+   * A turn that the agent started by itself (runner spec 5.13). It takes
+   * the place of the turn that runs, through the lane of the queue, so a
+   * message of the owner that comes during it waits in the queue.
+   */
+  async function beginTask(turn: string): Promise<boolean> {
+    const last = facts.lastRunStart
+    const from: ResumeFrom = {
+      model: last?.model ?? facts.settings.model,
+      tools: last?.tools ?? [],
+      sessionId: last?.sessionId ?? "",
+    }
+    const step = await queue.task(turn, from)
+    if (!step.taken) return false
+    commit({ queue: step.state }, step.entries)
+    return true
   }
 
   async function ask(
@@ -1464,6 +1500,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           command.archived === undefined ? {} : { archived: command.archived },
         )
       }
+      case "task.stop": {
+        // A task that the list no longer holds ended already: the receipt
+        // has no effect (runner spec 5.13).
+        if (tasks.some((task) => task.id === command.task)) {
+          await driver?.stopTask?.(command.task).catch(() => undefined)
+        }
+        const receipt: Receipt = { command: command.id, state: "accepted" }
+        keepReceipt(command, receipt)
+        return receipt
+      }
       case "pr.ready":
       case "pr.merge":
       case "pr.fix": {
@@ -1740,6 +1786,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     state,
     open: () => opened.open(),
     turn: () => queueState.turn,
+    tasks: () => tasks,
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({
       ...titleOf(facts),
