@@ -207,11 +207,14 @@ export function accessRoutes(
           await readBody(request, maxRedeemBytes),
         )
         const asBrowser = body.kind === "device" && body.client === "browser"
-        // Only a browser sends `Sec-Fetch-Site`. A page that asks for a
-        // credential in the body (a client other than `browser`) would get a
-        // secret that a script can read (issue 07, item 8). The Mac app and
-        // a runner redeem from a process that sends no such header.
-        if (request.headers.has("sec-fetch-site") && !asBrowser) {
+        // A page always sends `Sec-Fetch-Site` with `same-origin`,
+        // `same-site` or `cross-site`. A page that asks for a credential in
+        // the body (a client other than `browser`) would get a secret that a
+        // script can read (issue 07, item 8). A runner sends no such header.
+        // The `net.fetch` of the Mac app sends `none`, as a request that no
+        // page started.
+        const site = request.headers.get("sec-fetch-site")
+        if (site !== null && site !== "none" && !asBrowser) {
           throw new HttpError(
             400,
             "bad_request",

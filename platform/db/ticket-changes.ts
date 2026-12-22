@@ -46,7 +46,10 @@ export function listenTicketChanges(
       const kind = kinds.find((k) => k === payload)
       if (kind) onChange(kind)
     },
-    onReconnect: () => onChange("list"),
+    // A reader reads the list when it starts, so only a reconnect does.
+    onConnect: (first) => {
+      if (!first) onChange("list")
+    },
     ...options,
   })
 }
