@@ -505,7 +505,8 @@ export function makeCodexDriver(
     turn.asks.set(id, ask)
     let decision: string = "cancel"
     try {
-      decision = decisionOf(await sink.approval(turn.id, asked.ask))
+      const reply = await sink.approval(turn.id, asked.ask)
+      decision = decisionOf(reply, asked.ask.options ?? [])
     } catch {
       // The card closed with no answer, as at the end of the turn.
     }

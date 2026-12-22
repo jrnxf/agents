@@ -5,6 +5,8 @@
 import { questionItemsSchema } from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
 
+import { innerCommand } from "./map"
+
 import type {
   ApprovalOption,
   JsonObject,
@@ -18,22 +20,35 @@ import type {
   QuestionAnswer,
 } from "../../queue/types"
 
-import { innerCommand } from "./map"
-
 /** The answers of a command or a file change approval. */
 export type Decision = "accept" | "acceptForSession" | "decline" | "cancel"
 
-/** The four answers of T3 Code (spec section 2.5). The id is the answer. */
-export const approvalOptions: ApprovalOption[] = [
-  { id: "accept", label: "Allow", kind: "allow_once" },
-  {
-    id: "acceptForSession",
-    label: "Allow for this session",
-    kind: "allow_always",
-  },
-  { id: "decline", label: "Deny", kind: "reject_once" },
-  { id: "cancel", label: "Deny and stop", kind: "reject_once" },
-]
+/**
+ * The answers of an approval (spec section 2.5). The id is the answer.
+ * The session answer names what it grants, as Codex CLI 0.167.1 does, and
+ * a card with no session grant leaves it out.
+ */
+export function approvalOptions(session: string | null): ApprovalOption[] {
+  return [
+    { id: "accept", label: "Allow", kind: "allow_once" },
+    ...(session === null
+      ? []
+      : [
+          {
+            id: "acceptForSession",
+            label: session,
+            kind: "allow_always" as const,
+          },
+        ]),
+    { id: "decline", label: "Deny", kind: "reject_once" },
+    { id: "cancel", label: "Deny and stop", kind: "reject_once" },
+  ]
+}
+
+// Codex keeps a session grant in its process, and the driver keeps that
+// process 2m after the last turn (driver.ts).
+export const SESSION_LINE =
+  "A session grant lasts until the Codex process ends (2m after the last turn, or a runner restart), across turns."
 
 const decisions: Partial<Record<string, Decision>> = {
   accept: "accept",
@@ -42,11 +57,19 @@ const decisions: Partial<Record<string, Decision>> = {
   cancel: "cancel",
 }
 
-/** The Codex answer of the owner's reply. An unknown option declines. */
-export function decisionOf(reply: ApprovalReply): Decision {
+/**
+ * The Codex answer of the owner's reply. An option that the card did not
+ * offer, or that is unknown, declines.
+ */
+export function decisionOf(
+  reply: ApprovalReply,
+  offered: readonly ApprovalOption[],
+): Decision {
   if (reply.answer === "approve") return "accept"
   if (reply.answer === "deny") return "decline"
-  return decisions[reply.answer.option] ?? "decline"
+  const { option } = reply.answer
+  if (!offered.some((one) => one.id === option)) return "decline"
+  return decisions[option] ?? "decline"
 }
 
 // The lines that the thread shows when the runner answers by itself.
@@ -157,6 +180,7 @@ export function approvalAsk(
       networkApprovalContext
         ? `Network access to ${networkApprovalContext.host} (${networkApprovalContext.protocol})`
         : null,
+      SESSION_LINE,
     ]
     return {
       turnId,
@@ -175,7 +199,11 @@ export function approvalAsk(
         fields: [],
         body: null,
         calls: 1,
-        options: approvalOptions,
+        options: approvalOptions(
+          networkApprovalContext
+            ? `Allow network access to \`${networkApprovalContext.host}\` for the rest of the session`
+            : "Allow this command for the rest of the session",
+        ),
       },
     }
   }
@@ -193,6 +221,7 @@ export function approvalAsk(
     const effect = [
       ...changes.map(({ path, kind }) => `${kind} ${path}`),
       ...(grantRoot ? [`Write access to ${grantRoot}`] : []),
+      SESSION_LINE,
     ]
     return {
       turnId,
@@ -213,7 +242,11 @@ export function approvalAsk(
         fields: [],
         body: null,
         calls: 1,
-        options: approvalOptions,
+        options: approvalOptions(
+          grantRoot
+            ? `Allow writes under \`${grantRoot}\` for the rest of the session`
+            : "Allow changes to these files for the rest of the session",
+        ),
       },
     }
   }
