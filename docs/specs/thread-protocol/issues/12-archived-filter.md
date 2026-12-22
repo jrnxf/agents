@@ -1,6 +1,6 @@
 # Archived threads leave the list
 
-Status: not built.
+Status: built in PR 554.
 
 Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.21, and the owner's picks of 2026-12-21, second round (protocol question 7.9).
 

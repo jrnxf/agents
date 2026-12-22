@@ -15,7 +15,8 @@ import {
   writeHostSnooze,
   writeHostTitle,
 } from "./host"
-import { isVisible, joinLists, type ListThread } from "./join"
+import { archivedThreads, isVisible, joinLists, type ListThread } from "./join"
+import { listStream, pageRows } from "./list-stream"
 import {
   freshMarks,
   readMarks,
@@ -37,7 +38,12 @@ import {
   type SourceConfig,
   type SourceState,
 } from "./sources"
-import { createTailStreams, planTails, type TailTarget } from "./tails"
+import {
+  createTailStreams,
+  planTails,
+  TAIL_CAP,
+  type TailTarget,
+} from "./tails"
 import {
   listFrames,
   readInfo,
@@ -57,7 +63,11 @@ export type ThreadListSnapshot = {
   sources: readonly SourceState[]
   /** The id of the runner of this Mac, or null with no runner. */
   ownRunner: string | null
-  /** Each thread of the sources once, archived and ended ones too. */
+  /**
+   * Each thread of the sources once, ended ones too. The list leaves out
+   * archived threads (protocol 5.21): an archived one is here only from a
+   * command that archives it until the frame of the source drops it.
+   */
   all: readonly ListThread[]
   /** The threads of the list: not archived, not `ended`, newest first. */
   threads: readonly ListThread[]
@@ -68,6 +78,17 @@ export type ThreadListSnapshot = {
   marks: LocalMarks
   /** The open card of each thread with a tail stream (spec 5.10). */
   openCards: ReadonlyMap<string, OpenCard>
+  /**
+   * The archived threads of the protocol sources, newest first, while the
+   * Archived view follows them (`followArchived`, protocol 5.21). Empty
+   * when no view follows them.
+   */
+  archived: readonly ListThread[]
+  /**
+   * Each protocol source gave its archived list once, or failed once, since
+   * the Archived view opened.
+   */
+  archivedLoaded: boolean
   /**
    * Each source settled: it gave its whole list once, or it failed once
    * (it retries, or it refused the app). The rows leave their skeleton,
@@ -93,6 +114,13 @@ export type ThreadList = {
   subscribe(listener: () => void): () => void
   /** Reads the host sources again: they have no stream. */
   refresh(): Promise<void>
+  /**
+   * Follows the archived threads of each protocol source
+   * (`archived=only`, protocol 5.21) into `archived` of the snapshot,
+   * until the stop that it returns runs. The Archived view calls it while
+   * it is open. The host API has no archive.
+   */
+  followArchived(): () => void
   /**
    * The owner opened a thread: its seen mark moves to its last `seq`. A
    * source with the seen path gets `PUT /v1/threads/:thread/seen` too.
@@ -227,6 +255,16 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   const listeners = new Set<() => void>()
   let cached: ThreadListSnapshot | null = null
   let wakeTimer: ReturnType<typeof setTimeout> | null = null
+  /** The archived threads of each protocol source, while a view follows. */
+  const archivedLists = new Map<string, Map<string, ThreadRow>>()
+  /** The protocol sources whose archived list settled. */
+  const archivedSettled = new Set<string>()
+  /** How many Archived views follow, and the stop of their follow. */
+  let archivedViews = 0
+  let archivedFollow: AbortController | null = null
+  const protocolSources = options.sources.filter(
+    (config) => config.kind !== "host",
+  )
 
   function build(): ThreadListSnapshot {
     const at = now()
@@ -242,6 +280,16 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       ownRunner,
     )
     const threads = all.filter(isVisible)
+    const archived = archivedThreads(
+      joinLists(
+        protocolSources.map((config) => ({
+          source: config.key,
+          kind: config.kind,
+          summaries: archivedLists.get(config.key)?.values() ?? [],
+        })),
+        ownRunner,
+      ),
+    )
     const openCards = new Map([
       ...heldCards,
       ...tailStreams.cards(),
@@ -258,6 +306,10 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       counts: countsOf(threads, needsYou),
       marks,
       openCards,
+      archived,
+      archivedLoaded: protocolSources.every((config) =>
+        archivedSettled.has(config.key),
+      ),
       loaded: sources.every(isSettled),
       now: at,
     }
@@ -283,6 +335,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   /** The source of a thread, from all its rows (an archived one too). */
   function sourceOf(thread: string): string | null {
     for (const [source, rows] of lists) {
+      if (rows.has(thread)) return source
+    }
+    for (const [source, rows] of archivedLists) {
       if (rows.has(thread)) return source
     }
     return null
@@ -339,11 +394,10 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         const candidates = snap.threads.filter((thread) =>
           bases.has(thread.source),
         )
-        const openAt = openThread === null ? null : sourceOf(openThread)
         const openSource =
-          openThread === null || openAt === null
+          openThread === null
             ? null
-            : { id: openThread, source: openAt }
+            : { id: openThread, source: sourceOf(openThread) }
         const plan = planTails({
           threads: candidates.map((thread) => ({
             id: thread.summary.id,
@@ -354,6 +408,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           })),
           open: openSource,
           inView,
+          // The list stream of the Archived view takes one more place.
+          cap: archivedViews > 0 ? TAIL_CAP - 1 : TAIL_CAP,
         })
         tailPlan = plan
         const targets: TailTarget[] = []
@@ -414,20 +470,27 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     lists.set(key, new Map(rows.map((row) => [row.id, row])))
   }
 
-  /** The source of a thread in the joined list, and its row there. */
+  /**
+   * The source of a thread in the joined list or the archived list, and
+   * its row there.
+   */
   function find(
     thread: string,
   ): { list: ListThread; config: SourceConfig } | null {
-    const list = snapshot().all.find((item) => item.summary.id === thread)
+    const snap = snapshot()
+    const list =
+      snap.all.find((item) => item.summary.id === thread) ??
+      snap.archived.find((item) => item.summary.id === thread)
     const config =
       list === undefined ? undefined : states.get(list.source)?.config
     return list === undefined || config === undefined ? null : { list, config }
   }
 
   function patchRow(key: string, thread: string, patch: Partial<ThreadRow>) {
-    const list = listOf(key)
-    const row = list.get(thread)
-    if (row !== undefined) list.set(thread, { ...row, ...patch })
+    for (const list of [listOf(key), archivedLists.get(key)]) {
+      const row = list?.get(thread)
+      if (row !== undefined) list?.set(thread, { ...row, ...patch })
+    }
   }
 
   /**
@@ -476,10 +539,11 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         reason,
         downSince: states.get(key)?.downSince ?? now(),
       })
-    // The cursor of the last list that reached `live`. A cut replay leaves
-    // it null, so the next try reads the whole list again: a cursor from
-    // the middle of a replay would skip a thread that was gone before it.
-    let cursor: string | null = null
+    // The default list leaves out archived threads (protocol 5.21).
+    const stream = listStream("exclude", {
+      get: () => listOf(key),
+      set: (rows) => lists.set(key, rows),
+    })
     let delay = FIRST_RETRY_MS
     /** The count of info reads asked for: an older answer is dropped. */
     let infoAsked = 0
@@ -510,7 +574,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     }
     while (!signal.aborted) {
       try {
-        if (cursor === null) {
+        if (stream.cursor === null) {
           const info = await readInfo(fetch, base, signal)
           const answer = { answered: true, reason: null, downSince: null }
           const problem = versionProblem(info)
@@ -526,45 +590,22 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
             return
           }
           setState(key, { ...answer, info, update: null })
-          replaceList(key, await readThreads(fetch, base, signal))
+          const rows = await readThreads(fetch, base, "exclude", signal)
+          lists.set(key, pageRows(rows, "exclude"))
           setState(key, { loaded: true })
           changed()
         }
-        // From no cursor, the stream gives each thread, then `live`. The
-        // replay goes to a list of its own, which takes the place of the
-        // list at `live`: a thread that it did not give is gone, and a cut
-        // replay paints nothing.
-        let replay: Map<string, ThreadRow> | null =
-          cursor === null ? new Map() : null
-        let replayCursor: string | null = null
+        stream.connect()
         // Each frame before `live` catches up on what the app missed.
         let catchUp = true
-        for await (const frame of listFrames(fetch, base, cursor, signal)) {
+        const frames = listFrames(fetch, base, stream.cursor, "exclude", signal)
+        for await (const frame of frames) {
           if (signal.aborted) return
+          if (frame.type === "thread") endSnooze(frame.summary, catchUp)
+          // The replay before `live` paints once, at its end.
+          const paint = stream.apply(frame)
           switch (frame.type) {
-            case "thread":
-              endSnooze(frame.summary, catchUp)
-              if (replay === null) {
-                listOf(key).set(frame.summary.id, frame.summary)
-                if (frame.cursor !== null) cursor = frame.cursor
-              } else {
-                replay.set(frame.summary.id, frame.summary)
-                if (frame.cursor !== null) replayCursor = frame.cursor
-              }
-              break
-            case "thread.gone":
-              if (replay === null) {
-                listOf(key).delete(frame.thread)
-                if (frame.cursor !== null) cursor = frame.cursor
-              } else {
-                replay.delete(frame.thread)
-                if (frame.cursor !== null) replayCursor = frame.cursor
-              }
-              break
             case "reset":
-              cursor = null
-              replay = new Map()
-              replayCursor = null
               catchUp = true
               break
             case "info":
@@ -572,11 +613,6 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               refreshInfo()
               break
             case "live":
-              if (replay !== null) {
-                lists.set(key, replay)
-                cursor = replayCursor
-                replay = null
-              }
               catchUp = false
               delay = FIRST_RETRY_MS
               // The runner sends an `info` frame to open streams only. A
@@ -593,8 +629,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               break
           }
           if (refused) return
-          // The replay before `live` paints once, at its end.
-          if (replay === null) changed()
+          if (paint) changed()
         }
         if (signal.aborted) return
         // The stream ended: the source went away.
@@ -622,6 +657,76 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       await sleep(delay, signal)
       delay = Math.min(delay * 2, maxRetry)
     }
+  }
+
+  /**
+   * Follows the archived threads of a protocol source (`archived=only`,
+   * protocol 5.21) until the signal aborts. It leaves the state of the
+   * source to the follow of its list.
+   */
+  async function followArchived(config: SourceConfig, signal: AbortSignal) {
+    const { key, baseUrl: base } = config
+    const stream = listStream("only", {
+      get: () => archivedOf(key),
+      set: (rows) => archivedLists.set(key, rows),
+    })
+    let delay = FIRST_RETRY_MS
+    while (!signal.aborted) {
+      try {
+        if (stream.cursor === null) {
+          const rows = await readThreads(fetch, base, "only", signal)
+          if (signal.aborted) return
+          archivedLists.set(key, pageRows(rows, "only"))
+          archivedSettled.add(key)
+          changed()
+        }
+        stream.connect()
+        const frames = listFrames(fetch, base, stream.cursor, "only", signal)
+        for await (const frame of frames) {
+          if (signal.aborted) return
+          if (frame.type === "live") delay = FIRST_RETRY_MS
+          if (stream.apply(frame)) changed()
+        }
+      } catch (error) {
+        if (signal.aborted) return
+        // It stays unsettled: the view shows the line of the runner, not
+        // "No archived threads.". The follow of the list shows a refusal.
+        if (
+          error instanceof SourceError &&
+          (error.isVersion || isGoneStatus(error.status))
+        ) {
+          return
+        }
+      }
+      await sleep(delay, signal)
+      delay = Math.min(delay * 2, MAX_RETRY_MS)
+    }
+  }
+
+  function archivedOf(key: string): Map<string, ThreadRow> {
+    let rows = archivedLists.get(key)
+    if (rows === undefined) {
+      rows = new Map()
+      archivedLists.set(key, rows)
+    }
+    return rows
+  }
+
+  /** Follows the archived list of each protocol source, while the list runs. */
+  function startArchived() {
+    if (!running || archivedFollow !== null) return
+    const follow = new AbortController()
+    archivedFollow = follow
+    for (const config of protocolSources) {
+      void followArchived(config, follow.signal)
+    }
+  }
+
+  function stopArchived() {
+    archivedFollow?.abort()
+    archivedFollow = null
+    archivedLists.clear()
+    archivedSettled.clear()
   }
 
   async function readHost(config: SourceConfig, signal?: AbortSignal) {
@@ -669,9 +774,12 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           wakeTimer = null
           running = false
           tailStreams.stop()
+          stopArchived()
         },
         { once: true },
       )
+      // A view that opened before the start follows now.
+      if (archivedViews > 0) startArchived()
       await Promise.all(
         options.sources.map((config) =>
           config.kind === "host"
@@ -701,6 +809,23 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           .filter((config) => config.kind === "host")
           .map((config) => readHost(config)),
       )
+    },
+
+    followArchived() {
+      archivedViews += 1
+      if (archivedViews === 1) {
+        startArchived()
+        changed()
+      }
+      let stopped = false
+      return () => {
+        if (stopped) return
+        stopped = true
+        archivedViews -= 1
+        if (archivedViews > 0) return
+        stopArchived()
+        changed()
+      }
     },
 
     async markSeen(thread) {
@@ -793,7 +918,15 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         type: "thread.update",
         archived,
       })
-      patchRow(found.config.key, thread, { archived })
+      // The row moves now: an archived row hides in the list, and a row out
+      // of the archive leaves the Archived view and comes back to the list.
+      // The frames of the sources then hold the same (protocol 5.21).
+      const { key } = found.config
+      patchRow(key, thread, { archived })
+      const row = archivedLists.get(key)?.get(thread)
+      if (!archived && row !== undefined && !listOf(key).has(thread)) {
+        listOf(key).set(thread, row)
+      }
       changed()
     },
 
@@ -805,6 +938,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       })
       // A hub may hold the delete until the Mac wakes: the row goes now.
       listOf(found.config.key).delete(thread)
+      archivedLists.get(found.config.key)?.delete(thread)
       changed()
     },
 

@@ -639,6 +639,98 @@ describe("the server on the Unix socket", () => {
     expect(newer.status).toBe(400)
     expect(await newer.json()).toMatchObject({ code: "version_server" })
   })
+  test("the list leaves out archived threads, and a reader with a cursor gets each change", async () => {
+    const h = harness()
+    const [kept, archived] = [crypto.randomUUID(), crypto.randomUUID()]
+    await h.post(`/v1/threads/${kept}/commands`, create(kept, "a"))
+    await h.post(`/v1/threads/${archived}/commands`, create(archived, "b"))
+    const update = (thread: string, patch: object) =>
+      h.post(`/v1/threads/${thread}/commands`, {
+        id: crypto.randomUUID(),
+        thread,
+        type: "thread.update",
+        ...patch,
+      })
+    const summaryOf = (thread: string) =>
+      h.core.threads().find((one) => one.id === thread)
+    await update(archived, { archived: true })
+    await waitFor(
+      () =>
+        summaryOf(archived)?.archived === true &&
+        summaryOf(kept)?.state === "idle",
+      "the archive",
+    )
+    const page = async (query: string) => {
+      const body = (await (await h.get(`/v1/threads${query}`)).json()) as {
+        threads: unknown[]
+      }
+      return body.threads.map((one) => threadSummarySchema.parse(one).id)
+    }
+    expect(await page("")).toEqual([kept])
+    expect(await page("?archived=exclude")).toEqual([kept])
+    expect(await page("?archived=only")).toEqual([archived])
+    for (const path of ["/v1/threads", "/v1/threads/events"]) {
+      const refused = await h.get(`${path}?archived=all`)
+      expect(refused.status).toBe(400)
+      expect(await refused.json()).toMatchObject({ code: "query_invalid" })
+    }
+    // The tools of a thread read the core, archived threads too.
+    expect(
+      h.core
+        .threads()
+        .map((one) => one.id)
+        .toSorted(),
+    ).toEqual([kept, archived].toSorted())
+
+    /** The thread frames of a stream up to `live`, and the stream. */
+    const replay = async (query: string, init?: RequestInit) => {
+      const stream = messages(await h.get(`/v1/threads/events${query}`, init))
+      const read = await readUntil(stream, (m) => m.name === "live")
+      return { stream, read }
+    }
+    const ids = (read: Message[]) =>
+      read.flatMap((m) =>
+        m.name === "thread"
+          ? [(m.data as unknown as { summary: { id: string } }).summary.id]
+          : [],
+      )
+    const only = await replay("?archived=only")
+    expect(ids(only.read)).toEqual([archived])
+    await only.stream.return(undefined)
+    const { stream, read } = await replay("")
+    expect(ids(read)).toEqual([kept])
+    const cursor = read.findLast((m) => m.id !== null)?.id ?? ""
+
+    // After a cursor, an archive and an unarchive each go out.
+    const archivedOf = (m: Message) =>
+      (m.data as unknown as { summary?: { id: string; archived: boolean } })
+        .summary
+    await update(kept, { archived: true })
+    await readUntil(
+      stream,
+      (m) => archivedOf(m)?.id === kept && archivedOf(m)?.archived === true,
+    )
+    await update(archived, { archived: false })
+    await readUntil(
+      stream,
+      (m) =>
+        archivedOf(m)?.id === archived && archivedOf(m)?.archived === false,
+    )
+    await stream.return(undefined)
+
+    // A reader away for an archive and a later change of the same thread
+    // gets the last change, with the archived mark.
+    await update(kept, { title: "later" })
+    await waitFor(() => summaryOf(kept)?.title === "later", "the rename")
+    const back = await replay("?archived=exclude", {
+      headers: { "last-event-id": cursor },
+    })
+    const last = back.read
+      .map(archivedOf)
+      .findLast((summary) => summary?.id === kept)
+    expect(last).toMatchObject({ archived: true, title: "later" })
+    await back.stream.return(undefined)
+  })
 })
 
 // Runner issue 09: the two attachment paths (runner spec 5.9 and section 9,

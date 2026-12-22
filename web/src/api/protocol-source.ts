@@ -47,12 +47,24 @@ export const protocolInfoQuery = queryOptions({
   staleTime: Infinity,
 })
 
-/** The summaries of the threads of the protocol source. */
+/**
+ * The summaries of the threads of the protocol source. The list leaves
+ * archived threads out (protocol 5.21).
+ */
 export const protocolThreadsQuery = queryOptions({
   queryKey: ["protocol", "threads"],
   queryFn: async () => {
     const client = await protocolClient()
     return client === null ? [] : client.threads()
+  },
+})
+
+/** The archived threads of the protocol source (`archived=only`). */
+export const protocolArchivedThreadsQuery = queryOptions({
+  queryKey: ["protocol", "threads", "archived"],
+  queryFn: async () => {
+    const client = await protocolClient()
+    return client === null ? [] : client.threads("only")
   },
 })
 
@@ -68,12 +80,18 @@ export async function isProtocolThread(
     // A fresh list, so a thread that started since the last list counts.
     // In the browser, a source that fails does not hold the thread: the run
     // page opens, at once, with no retry.
+    const fresh = { staleTime: 0, retry: false } as const
     const threads = await queries.fetchQuery({
       ...protocolThreadsQuery,
-      staleTime: 0,
-      retry: false,
+      ...fresh,
     })
-    return threads.some((thread) => thread.id === threadId)
+    if (threads.some((thread) => thread.id === threadId)) return true
+    // The list leaves archived threads out: the Archived view opens them.
+    const archived = await queries.fetchQuery({
+      ...protocolArchivedThreadsQuery,
+      ...fresh,
+    })
+    return archived.some((thread) => thread.id === threadId)
   } catch {
     // In the shell, each thread is a thread of the runner: it has no host
     // threads (desktop shell spec 5.4). A runner that is down shows its

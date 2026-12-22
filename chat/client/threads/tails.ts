@@ -41,8 +41,10 @@ export function planTails(input: {
   /**
    * The thread that the page follows, with its source, or null. It counts
    * when the list hides it too (archived, ended): its page stream is open.
+   * A source of null is one that the list does not know (the default list
+   * leaves out archived threads): the thread takes a place in each source.
    */
-  open: { id: string; source: string } | null
+  open: { id: string; source: string | null } | null
   /** The ids of the rows in view. */
   inView: ReadonlySet<string>
   cap?: number
@@ -57,7 +59,9 @@ export function planTails(input: {
   const plan = new Set<string>()
   const open = input.open
   for (const [source, threads] of bySource) {
-    const room = cap - (open?.source === source ? 1 : 0)
+    const opens =
+      open !== null && (open.source === null || open.source === source)
+    const room = cap - (opens ? 1 : 0)
     const waiting = threads
       .filter((thread) => thread.state === "waiting")
       .filter((thread) => thread.id !== open?.id)
