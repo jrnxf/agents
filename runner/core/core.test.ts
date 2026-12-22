@@ -984,6 +984,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),
