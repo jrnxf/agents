@@ -118,6 +118,9 @@ export type QueuedDraft = {
  * `from` says who sent a message that is not the owner's words: another
  * thread or the watch of a pull request (tools for threads spec 5.8). A
  * message with `from` shows as a notice, never as a message of the owner.
+ * One kind is the owner's words: `device`, a message that the owner sent
+ * through the hub from one of their devices (hub copy spec 6.1.4). A screen
+ * shows it as the owner's message, with the device ("From your phone").
  */
 export type UserMessageEvent = {
   type: "user.message"
@@ -147,13 +150,37 @@ export type WatchFrom = {
 }
 
 /**
+ * A message of the owner that came through the hub from one of their
+ * devices (hub copy spec 6.1.4). The hub writes it from the credential of
+ * the command, so a client cannot claim another device. A command that
+ * comes to the runner on its own socket has none: it came from the Mac.
+ */
+export type DeviceFrom = {
+  kind: "device"
+  /** The id of the credential of the device on the hub. */
+  device: string
+  /** The name of the device, such as "Safari on iPhone". */
+  name: string
+  /**
+   * The kind of client: `browser`, `mac-app` or `phone-app` today (sign-in
+   * spec). Any text passes, so a newer client breaks no reader.
+   */
+  client: string
+}
+
+/**
  * A `from` of a kind that this reader does not know, from a newer runner.
- * The reader keeps it and shows a plain notice (rule 7).
+ * The reader keeps it and shows a plain notice (rule 7). A reader older
+ * than the `device` kind shows a device message so too: the accepted cost
+ * of rule 7.
  */
 export type OtherFrom = { kind: string }
 
-/** Who sent a message that is not the owner's words. */
-export type MessageFrom = ThreadFrom | WatchFrom | OtherFrom
+/**
+ * Who sent a message that is not the owner's words. The one exception is
+ * `DeviceFrom`: the owner's words, sent from a device through the hub.
+ */
+export type MessageFrom = ThreadFrom | WatchFrom | DeviceFrom | OtherFrom
 
 export function isThreadFrom(from: MessageFrom): from is ThreadFrom {
   return from.kind === "thread" && "thread" in from && "toolUseId" in from
@@ -161,6 +188,16 @@ export function isThreadFrom(from: MessageFrom): from is ThreadFrom {
 
 export function isWatchFrom(from: MessageFrom): from is WatchFrom {
   return from.kind === "watch" && "repository" in from && "number" in from
+}
+
+/** A device message is the owner's message. Show it so, with the device. */
+export function isDeviceFrom(from: MessageFrom): from is DeviceFrom {
+  return (
+    from.kind === "device" &&
+    "device" in from &&
+    "name" in from &&
+    "client" in from
+  )
 }
 
 /**
