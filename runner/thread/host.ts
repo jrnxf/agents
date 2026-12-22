@@ -56,7 +56,7 @@ import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"
 import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
-import { stoppedResult } from "../queue/types"
+import { AskRefused, stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
@@ -70,7 +70,9 @@ import { makeChangesWatch, type ChangesTiming } from "./changes"
 import {
   cutEvent,
   cutFileName,
+  MAX_DEPTH,
   standInResult,
+  tooDeep,
   writable,
   type CutOutcome,
   type CutPart,
@@ -1046,15 +1048,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   async function fitEvent<T extends { type: string }>(
     event: T,
   ): Promise<{ event: T; holds: string[] } | null> {
+    // An event nested deeper than the store takes would halt the host and
+    // lose the batch: it is dropped, and the rest of the batch goes on.
+    if (tooDeep(event)) {
+      console.error(
+        `The ${event.type} in the thread ${thread} cannot be stored: it nests more than ${MAX_DEPTH} levels.`,
+      )
+      return null
+    }
     let outcome: CutOutcome<T>
     try {
       outcome = cutEvent(event)
     } catch (error) {
       // A cut that fails keeps the event whole, as an event that does not
       // fit (spec 5.15), when the store can write it. An event that the
-      // store cannot write either (nested too deep, a BigInt, a cycle)
-      // would halt the host and lose the batch: it is dropped, and the
-      // rest of the batch goes on.
+      // store cannot write either (a BigInt, a cycle) is dropped.
       if (writable(event)) {
         console.error(
           `The cut of ${event.type} in the thread ${thread} failed.`,
@@ -1159,7 +1167,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // end with a result.
     const kept = await fitEvent(result)
     const ended = kept === null ? standInResult(result) : result
-    const fitted = kept ?? { event: ended, holds: [] }
+    const fitted = kept ??
+      (await fitEvent(ended)) ?? { event: ended, holds: [] }
     staged.push(append(turn, fitted.event))
     // The agent process stays kept after its turn: a shell that it started
     // in the background belongs to the session, as in Claude Code (runner
@@ -1200,7 +1209,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // The input of an approval can be long: it is cut too.
     const fitted = await fitEvent(event)
     if (fitted === null) {
-      reply.reject(new Error("The approval cannot be stored."))
+      reply.reject(
+        new AskRefused(
+          `The runner denied this ${request.toolName} call, and the owner did not see it: its input nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
       return
     }
     const entry = append(turn, fitted.event)
@@ -1227,7 +1240,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // The text of a question can be long: it is cut too.
     const fitted = await fitEvent(event)
     if (fitted === null) {
-      reply.reject(new Error("The question cannot be stored."))
+      reply.reject(
+        new AskRefused(
+          `The owner did not see this question: it nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
       return
     }
     const entry = append(turn, fitted.event)

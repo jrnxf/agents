@@ -350,11 +350,39 @@ export function cutEvent<T extends { type: string }>(
 }
 
 /**
- * Whether the store can write the value as JSON. `JSON.stringify` throws
- * for a value nested too deep, a BigInt or a cycle, and the store writes
- * each entry with it. It is also the one thing that makes `cutEvent` throw.
+ * The deepest nesting of objects and arrays that the runner stores. SQLite
+ * calls JSON nested deeper than 1,000 levels malformed (JSON_MAX_DEPTH),
+ * and a fixed bound does not hang on the stack that is left at each place
+ * that writes the entry (the store, a frame, a copy).
+ */
+export const MAX_DEPTH = 1000
+
+/**
+ * Whether the value nests objects and arrays more than `MAX_DEPTH` levels
+ * deep. It walks with its own stack and stops at the first level over, so a
+ * value of any depth costs at most `MAX_DEPTH` steps down one branch. A
+ * cycle is too deep too.
+ */
+export function tooDeep(value: unknown): boolean {
+  const stack: { value: unknown; level: number }[] = [{ value, level: 1 }]
+  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+    if (next.value === null || typeof next.value !== "object") continue
+    if (next.level > MAX_DEPTH) return true
+    for (const child of Object.values(next.value)) {
+      stack.push({ value: child, level: next.level + 1 })
+    }
+  }
+  return false
+}
+
+/**
+ * Whether the store can write the value as JSON: it nests at most
+ * `MAX_DEPTH` levels, and `JSON.stringify` does not throw (a BigInt, a
+ * cycle). `JSON.stringify` is also the one thing that makes `cutEvent`
+ * throw.
  */
 export function writable(value: unknown): boolean {
+  if (tooDeep(value)) return false
   try {
     JSON.stringify(value)
     return true
@@ -364,17 +392,23 @@ export function writable(value: unknown): boolean {
 }
 
 /**
- * A small result with an error, in place of a result that the store cannot
+ * A result with an error, in place of a result that the store cannot
  * write. The turn must end with a result, so the runner never drops one.
- * It keeps the spend of the turn when the store can write it.
+ * Only `structuredOutput` and `usage` can nest, so the stand-in keeps the
+ * rest: the reasons, the text and the spend. A stopped turn still shows as
+ * stopped. The text can be long: the caller cuts the stand-in.
  */
 export function standInResult(result: ResultEvent): ResultEvent {
+  const success = result.status === "success"
   return {
     type: "result",
-    status: "error",
-    subtype: "error_during_execution",
-    stopReason: null,
-    terminalReason: null,
+    status: success ? "error" : result.status,
+    subtype: success ? "error_during_execution" : result.subtype,
+    stopReason: result.stopReason,
+    terminalReason: result.terminalReason,
+    ...(typeof result.apiErrorStatus === "number"
+      ? { apiErrorStatus: result.apiErrorStatus }
+      : {}),
     totalCostUsd:
       typeof result.totalCostUsd === "number" ? result.totalCostUsd : null,
     costIsEstimate: true,
@@ -387,8 +421,11 @@ export function standInResult(result: ResultEvent): ResultEvent {
           cacheCreationTokens: 0,
           thinkingTokens: 0,
         },
-    text: null,
+    text: typeof result.text === "string" ? result.text : null,
     structuredOutput: null,
-    errors: ["The result of the turn could not be stored."],
+    errors: [
+      ...result.errors.filter((one) => typeof one === "string"),
+      "The result of the turn could not be stored.",
+    ],
   }
 }

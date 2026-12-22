@@ -19,9 +19,13 @@ import { join } from "node:path"
 import { ATTACHMENTS_FOLDER } from "../attachments/store"
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeStep } from "../drivers/fake"
-import { cutEvent } from "./cut"
-
-import type { ApprovalAsk, DriverSink, QuestionAsk } from "../queue/types"
+import {
+  AskRefused,
+  type ApprovalAsk,
+  type DriverSink,
+  type QuestionAsk,
+} from "../queue/types"
+import { cutEvent, MAX_DEPTH } from "./cut"
 
 const KIB = 1024
 const HOUR = 60 * 60 * 1000
@@ -388,19 +392,29 @@ function nested(levels: number): JsonObject {
 
 // Bug: an event nested many levels deep overflows the call stack of the
 // cut, or the store cannot write it, and the host halts: the batch is lost,
-// and the turn never ends.
-test("a deep event is dropped and the turn ends", async () => {
+// and the turn never ends. A deep approval or question halts it too, or its
+// refusal stops the turn.
+test("a deep event is dropped, a deep ask is refused, and the turn ends", async () => {
   const tool = { type: "tool.input" as const, step: 1, toolName: "Write" }
-  // The cut walks an event that JSON can write with a stack of its own.
-  const deep = { ...tool, toolUseId: "toolu_1", input: nested(30_000) }
-  expect(() => cutEvent(deep)).not.toThrow()
-
-  // JSON cannot write this one, so the store cannot either.
-  const tooDeep = nested(100_000)
+  // 40,000 levels in all: JSON.stringify can write the event, but not the
+  // entry around it, one level deeper.
+  const edge = nested(39_998)
   const output = "Done."
-  const { runner } = runnerWith(
+  const approval: ApprovalAsk = {
+    step: null,
+    toolName: "Write",
+    toolUseId: "toolu_2",
+    input: {},
+    reason: null,
+    question: "Write the file?",
+    effect: "Writes a file.",
+    fields: [],
+    body: null,
+    calls: 1,
+  }
+  const { runner, sinks } = runnerWith(
     [
-      { ...tool, toolUseId: "toolu_1", input: tooDeep },
+      { ...tool, toolUseId: "toolu_1", input: edge },
       {
         type: "tool.result",
         step: 1,
@@ -409,29 +423,64 @@ test("a deep event is dropped and the turn ends", async () => {
         output,
       },
     ],
-    { result: { ...done, structuredOutput: tooDeep } },
+    {
+      approval,
+      result: { ...done, text: output, structuredOutput: nested(100_000) },
+    },
   )
   const logged = spyOn(console, "error").mockImplementation(() => undefined)
   cleanups.push(() => logged.mockRestore())
   const thread = crypto.randomUUID()
   await runner.ready
   await runner.command(create(thread, "Write it."))
+  // The approval of the script holds the turn open while the two deep asks
+  // come.
+  const asked = (await entriesUntil(runner, thread, "approval")).at(-1)
+  const sink = sinks.at(-1)
+  if (asked?.turn == null || sink === undefined) {
+    throw new Error("No approval entry.")
+  }
+  const deepAsk = { ...approval, toolUseId: "toolu_3", input: edge }
+  await expect(sink.approval(asked.turn, deepAsk)).rejects.toThrow(AskRefused)
+  const question = {
+    step: null,
+    toolUseId: "toolu_q",
+    questions: [],
+    extra: edge,
+  } as QuestionAsk
+  await expect(sink.question(asked.turn, question)).rejects.toThrow(AskRefused)
+  await runner.command({
+    id: crypto.randomUUID(),
+    thread,
+    type: "approval.answer",
+    approval: String(asked.event.id),
+    answer: "approve",
+  })
 
   const entries = await entriesUntil(runner, thread)
   const types = entries.map((entry) => entry.event.type)
   expect(types).not.toContain("tool.input")
+  expect(types.filter((type) => type === "approval")).toHaveLength(1)
+  expect(types).not.toContain("question")
   const result = entries.find((entry) => entry.event.type === "tool.result")
   expect(result?.event).toMatchObject({ output })
+  // The stand-in keeps all that it can: a stopped turn still shows as one.
   expect(entries.at(-1)?.event).toMatchObject({
     type: "result",
     status: "error",
+    terminalReason: done.terminalReason,
+    text: output,
     structuredOutput: null,
     errors: ["The result of the turn could not be stored."],
   })
-  // The host logs the two, and nothing halts it.
+  // The host logs the four, and nothing halts it.
+  const drop = (type: string) =>
+    `The ${type} in the thread ${thread} cannot be stored: it nests more than ${MAX_DEPTH} levels.`
   expect(logged.mock.calls.map((call) => String(call[0]))).toEqual([
-    `The tool.input in the thread ${thread} cannot be stored.`,
-    `The result in the thread ${thread} cannot be stored.`,
+    drop("tool.input"),
+    drop("approval"),
+    drop("question"),
+    drop("result"),
   ])
 })
 
