@@ -1,6 +1,6 @@
 # Attachments to the Claude driver
 
-Status: built in PR <n>.
+Status: built in PR 560.
 
 Wave 7. Spec: [the runner](../spec.md), rule 8, section 5.9 ("What the driver gets" and "The capability"), and the reversible picks of the second round (items 2 and 3).
 
