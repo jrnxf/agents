@@ -321,6 +321,27 @@ export type RunCancelEvent = {
   from: "queued" | "running" | "waiting"
   /** The last step the run had, or null when it had none. */
   step: number | null
+  /**
+   * Why the run stopped (thread protocol spec 5.19): `stop` or `send_now`.
+   * A free string, so a newer cause still passes; `causeOf` reads it. A
+   * runner of today leaves it out.
+   */
+  cause?: string
+}
+
+/** The causes of a `run.cancel` that this reader knows (spec 5.19). */
+export type RunCancelCause = "stop" | "send_now"
+
+/**
+ * The cause of a `run.cancel`: a known one, `unknown` for a value that this
+ * reader does not know, or null when the runner wrote none.
+ */
+export function causeOf(
+  event: RunCancelEvent,
+): RunCancelCause | "unknown" | null {
+  const { cause } = event
+  if (cause === undefined) return null
+  return cause === "stop" || cause === "send_now" ? cause : "unknown"
 }
 
 /** The states of an approval (spec 5.7). */

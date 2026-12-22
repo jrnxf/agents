@@ -6,11 +6,13 @@
 // stopped turn writes its end after the message of the next turn. No React
 // and no DOM, so `bun test` covers it.
 import {
+  causeOf,
   foldTurn,
   fromSdkName,
   prLinkEventSchema,
   prMergeCancelledEventSchema,
   replayQuestions,
+  runCancelEventSchema,
   turnEndFacts,
   threadStartEventSchema,
   type ApprovalEvent,
@@ -78,8 +80,17 @@ export type ThreadStep = {
   child: ChildStep | null
 }
 
-/** The live row: "Run `bun test`", or "Thinking", with the time of the turn. */
-export type LiveRow = { verb: string; argument: string; ms: number }
+/**
+ * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
+ * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
+ * call whose input comes after it opens stays the same row.
+ */
+export type LiveRow = {
+  key: string
+  verb: string
+  argument: string
+  ms: number
+}
 
 /**
  * Who sent a message that is not the owner's words (spec 5.8): a thread of
@@ -439,7 +450,7 @@ function liveStepOf(
     steps.findLast((s) => s.status === "running")
   if (open?.kind === "tool") {
     const { verb, argument } = threadStep(open, folder, waits, now, now)
-    return { verb, argument, ms: workMs }
+    return { key: `step:${open.step}`, verb, argument, ms: workMs }
   }
   if (open?.kind === "text" && open.text.trim() !== "") return null
   const last = steps.at(-1)
@@ -452,7 +463,7 @@ function liveStepOf(
   ) {
     return null
   }
-  return { verb: "Thinking", argument: "", ms: workMs }
+  return { key: "thinking", verb: "Thinking", argument: "", ms: workMs }
 }
 
 /** The first paragraph of a text, and the rest. */
@@ -488,9 +499,13 @@ function limitLine(
 }
 
 /**
- * "You stopped this turn." after a `run.cancel`, unless the entry right
- * after it is a `user.message` with no `queuedId`: on a runner thread, that
- * pair is "Send now", which cuts the turn and sends the message (spec 5.3).
+ * "You stopped this turn." after a `run.cancel`. Its `cause` decides
+ * (protocol spec 5.19): `stop` shows the line, and `send_now` shows none,
+ * because the next turn shows, even when the runner refused its message.
+ * With no `cause` (the log of an older runner) or one that this reader does
+ * not know, the next entry decides: a `user.message` with no `queuedId`
+ * right after it is "Send now", which cuts the turn and sends the message
+ * (thread screens spec 5.3).
  */
 function stoppedLine(
   turn: readonly ThreadEntry[],
@@ -499,9 +514,13 @@ function stoppedLine(
 ): ThreadLine | null {
   const cancel = turn.find((e) => e.event.type === "run.cancel")
   if (cancel === undefined) return null
+  const parsed = runCancelEventSchema.safeParse(cancel.event)
+  const cause = parsed.success ? causeOf(parsed.data) : null
+  if (cause === "send_now") return null
   const at = all.findIndex((e) => e.seq === cancel.seq)
   const next = all[at + 1]?.event
   if (
+    cause !== "stop" &&
     next !== undefined &&
     isUserMessage(next) &&
     (next.queuedId === undefined || next.queuedId === "")

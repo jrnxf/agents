@@ -290,14 +290,17 @@ export function notesProblem(draft: Draft): NoteProblem | undefined {
       `The message has ${notes.length} notes, and the limit is ${NOTE_LIMITS.notes}.`,
     )
   }
-  // A reader may key a note on its id, so one draft holds each id once. The app makes the ids (`addNote`), but
-  // another client may not.
-  const ids = new Set<string>()
+  // A reader may key a note on its id, so one draft holds each id once. The
+  // app makes the ids (`addNote`), but another client may not. The refusal
+  // names the places only: an id has no length cap, and the receipt keeps
+  // the text.
+  const firstOf = new Map<string, number>()
   for (const [index, note] of notes.entries()) {
-    if (ids.has(note.id)) {
-      return overLimit(`Note ${index + 1}: the id ${note.id} is used twice.`)
+    const first = firstOf.get(note.id)
+    if (first !== undefined) {
+      return overLimit(`Note ${index + 1} has the id of note ${first + 1}.`)
     }
-    ids.add(note.id)
+    firstOf.set(note.id, index)
     if (note.text.length > NOTE_LIMITS.comment) {
       return overLimit(
         `Note ${index + 1}: the comment is over ${NOTE_LIMITS.comment} characters.`,
