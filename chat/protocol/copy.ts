@@ -27,6 +27,12 @@ export const COPY_REFUSAL = {
   tooLarge: "copy_batch_too_large",
   /** The entries of the batch are not one after another. */
   notInOrder: "copy_batch_not_in_order",
+  /** The seen mark is larger than the hub can store. */
+  seenTooLarge: "copy_seen_too_large",
+  /** The `seq` of an entry or a state is larger than the hub can store. */
+  seqTooLarge: "copy_seq_too_large",
+  /** The `at` of an entry is not a whole number of ms that the hub can store. */
+  badTime: "copy_entry_time_invalid",
 } as const
 
 /**
