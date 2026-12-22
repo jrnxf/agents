@@ -304,6 +304,7 @@ export function startRunner(options: RunnerOptions): Runner {
 
   function makeHost(thread: string): ThreadHost {
     const host = makeThreadHost({
+      ...(watch ? { pullRequest: watch.command } : {}),
       store,
       thread,
       makeDriver(input) {
@@ -428,6 +429,11 @@ export function startRunner(options: RunnerOptions): Runner {
           ]
         }),
       link: linkPullRequest,
+      async mergeCancelled(thread, number) {
+        const host = hosts.get(thread)
+        if (host && !host.closed && !host.deleting)
+          await host.mergeCancelled(number)
+      },
       changed(thread) {
         if (thread !== null) {
           show(thread)
