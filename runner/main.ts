@@ -192,7 +192,16 @@ async function makeDriver(
   // The host checks the effort of a new Codex thread against the models of
   // the probe, so the probe starts with the runner.
   if (script === null && codexPath()) void codexProvider()
-  return ({ provider, thread, sink, place, data, settings, records }) => {
+  return ({
+    provider,
+    thread,
+    sink,
+    place,
+    data,
+    settings,
+    records,
+    files,
+  }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
       return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
     }
@@ -229,6 +238,7 @@ async function makeDriver(
       sink,
       cwd: place.folder ?? homedir(),
       records,
+      files,
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),

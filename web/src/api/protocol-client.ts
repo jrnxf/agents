@@ -17,6 +17,7 @@ import {
   type Cursor,
   type ProviderInfo,
   type SessionFrame,
+  type ArchivedFilter,
   type SessionSource,
   type SourceInfo,
   type ThreadSummary,
@@ -29,8 +30,11 @@ export type ProtocolFetch = (request: Request) => Promise<Response>
 export type ProtocolClient = {
   info(): Promise<SourceInfo>
   providers(): Promise<ProviderInfo[]>
-  /** The summaries of the threads of the source. */
-  threads(): Promise<ThreadSummary[]>
+  /**
+   * The summaries of the threads of the source: those out of the archive,
+   * or only the archived ones with `only` (protocol 5.21).
+   */
+  threads(archived?: ArchivedFilter): Promise<ThreadSummary[]>
   /**
    * Sends a command, and gives back its receipt. A hub answers a command
    * for a runner whose line is closed with `waiting`: the command waits in
@@ -141,8 +145,10 @@ export function makeProtocolClient(
       return sourceInfoSchema.parse(await json("/v1/info"))
     },
     providers: () => readProviders(request),
-    async threads() {
-      return listSchema.parse(await json("/v1/threads")).threads
+    async threads(archived = "exclude") {
+      const path =
+        archived === "only" ? "/v1/threads?archived=only" : "/v1/threads"
+      return listSchema.parse(await json(path)).threads
     },
     async command(command) {
       const answer = await json(

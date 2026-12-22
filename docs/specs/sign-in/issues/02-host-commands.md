@@ -1,6 +1,6 @@
 # The pair and devices commands of the host
 
-Status: not built.
+Status: built in PR 564.
 
 Wave 1. Spec: [sign-in and pairing](../spec.md), section 5.4, and rule 6.
 

@@ -172,7 +172,7 @@ Open `PUBLIC_ORIGIN` in a browser. The sidebar lists `hello`. Open it, give a na
 
 The console has no login. Keep `LISTEN_HOST` at `127.0.0.1`, or put an authenticating proxy in front of it. [Access to the console](docs/host.md#access-to-the-console) explains why.
 
-To try the console with no key, run `./node_modules/.bin/agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`.
+To try the console with no key, run `./node_modules/.bin/agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`. To use `agents runs` against it, set `RUNS_API_TOKEN` in the environment of `agents dev` too.
 
 To run it all the time on a Linux server, with systemd, updates and backups, follow [Run it on your own server](docs/host.md).
 
@@ -191,7 +191,7 @@ Run each command in the folder of your project. It loads the agents of `./agents
 | `./node_modules/.bin/agents reset [--all] [--yes]` | Deletes the run history, or every table with `--all` |
 | `./node_modules/.bin/agents sandbox ensure` | Builds the Podman image for agents with a workspace and pulls the egress proxy image, only when they are stale. Run it after each install |
 | `./node_modules/.bin/agents sandbox build` | Builds the Podman image for agents with a workspace, always |
-| `./node_modules/.bin/agents dev` | Plays recorded runs with the fake service. It needs no key |
+| `./node_modules/.bin/agents dev` | Plays recorded runs with the fake service. It needs no key. For `agents runs`, set `RUNS_API_TOKEN` in its environment too |
 
 [Run it on your own server](docs/host.md) lists each environment variable and the full install on a Linux machine with systemd.
 
@@ -213,6 +213,8 @@ The `runs` commands call the HTTP API of the service, so the service must run. T
 - Each command takes `--json`, which prints one JSON value per line, and `--url <origin>`. With no `--url`, the command calls the origin in `AGENTS_URL`. With neither, it calls the service at `LISTEN_HOST` and `LISTEN_PORT`, by default `http://127.0.0.1:3000`.
 - On another machine, give `--url` or `AGENTS_URL` the address of the console, such as `https://agents.example.com`. The service takes a state-changing request only from its own origin, and the command sends that origin, so the address must be the `PUBLIC_ORIGIN` of the service.
 - The `runs` commands import no npm package. Another machine can run them from a copy of `package.json`, `tsconfig.json`, `platform/` and `chat/` with `bun --no-install platform/cli.ts runs ...`, with no `bun install`. A test keeps it so.
+- Each command sends the runs token as a bearer token, from the host too. Since the sign-in, loopback no longer proves the owner. On the host, set `RUNS_API_TOKEN` in the env file of the service and run the command with that file: `bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents runs list`. On another machine, put the token in a file and name it in `AGENTS_RUNS_TOKEN_FILE`. The file comes before `RUNS_API_TOKEN`. With no token, the command calls nothing. It prints `Set RUNS_API_TOKEN in the env file of the host. The hub needs it since the sign-in.` and exits with 1. `agents reminders` and `agents tickets propose` send the same token. `agents tickets list` sends `TICKETS_API_TOKEN`. [The runs token and trusted peers](docs/host.md#the-runs-token-and-trusted-peers) has the full rules.
+- `agents dev` needs `RUNS_API_TOKEN` in its own environment too, for example `export RUNS_API_TOKEN=$(openssl rand -hex 32)` before `./node_modules/.bin/agents dev`. The commands that you run in that shell send the same value. With no token in `agents dev`, `agents runs list` against it answers only `Not found.`
 - [`skills/agents-runs`](skills/agents-runs/SKILL.md) is a skill that tells a coding agent how to hand work to an agent with these commands.
 
 ### Reminders from the command line

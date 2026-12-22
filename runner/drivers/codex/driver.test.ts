@@ -166,7 +166,10 @@ function scriptOf(scenario: DriverScenario): FakeCodexStep[] {
       return [...boot("resume"), startTurn("t1", answer("t1", "Back."))]
     case "silent":
       return [...boot(), startTurn("t1"), interruptTurn("t1")]
+    // Codex runs in a group of its own, so the held tool call of its
+    // process serves the case.
     case "tool-held":
+    case "process-held":
       return [
         ...boot(),
         startTurn("t1", heldCommand("t1")),
@@ -216,7 +219,7 @@ async function opened(dir: string) {
 
 driverContract(
   "the Codex driver",
-  (scenario, sink): MadeDriver => {
+  (scenario, sink, context): MadeDriver => {
     // The stream stands still at the tool call, or before the first event.
     let seen: () => void = () => {}
     const still = new Promise<void>((resolve) => (seen = resolve))
@@ -230,7 +233,7 @@ driverContract(
       event(turn, event) {
         sink.event(turn, event)
         if (
-          (scenario === "tool-held" &&
+          ((scenario === "tool-held" || scenario === "process-held") &&
             event.type === "step.start" &&
             event.kind === "tool") ||
           (scenario === "silent" && event.type === "run.start")
@@ -239,7 +242,11 @@ driverContract(
         }
       },
     }
-    const { driver, clock, dir } = make(scriptOf(scenario), watched)
+    const { driver, clock, dir } = make(
+      scriptOf(scenario),
+      watched,
+      context === undefined ? {} : { records: context.records },
+    )
     return {
       driver,
       // The steer of the fake Codex ends the command.
