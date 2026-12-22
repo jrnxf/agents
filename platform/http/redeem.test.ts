@@ -166,9 +166,24 @@ test("the session cookie is set without HttpOnly or with a Domain", async () => 
   const again = await send("POST", "/v1/pair/redeem", { body: browser(code) })
   expect([again.status, await codeOf(again)]).toEqual([400, "pairing_invalid"])
 
+  // A page of a browser that asks for the credential in the body gets 400,
+  // and the code still works (issue 07, item 8).
+  const macCode = await newCode()
+  const asMac = { ...browser(macCode), client: "mac-app", name: "Mac app" }
+  const fromPage = await send("POST", "/v1/pair/redeem", {
+    body: asMac,
+    headers: { "sec-fetch-site": "same-origin" },
+  })
+  expect([fromPage.status, await codeOf(fromPage)]).toEqual([
+    400,
+    "bad_request",
+  ])
+
   // The Mac app and a runner get the credential in the body, and no cookie.
+  // The `net.fetch` of Electron sends `Sec-Fetch-Site: none`.
   const mac = await send("POST", "/v1/pair/redeem", {
-    body: { ...browser(await newCode()), client: "mac-app", name: "Mac app" },
+    body: asMac,
+    headers: { "sec-fetch-site": "none" },
   })
   expect(mac.headers.get("set-cookie")).toBeNull()
   expect(await mac.json()).toEqual({
