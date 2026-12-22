@@ -83,13 +83,16 @@ export type ThreadStep = {
 /**
  * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
  * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
- * row whose clock or argument changes stays the same row.
+ * row whose clock or argument changes stays the same row. `opening` is the
+ * key of the newest call that runs with no input yet, so the row can count
+ * its reveal from its open.
  */
 export type LiveRow = {
   key: string
   verb: string
   argument: string
   ms: number
+  opening: string | null
 }
 
 /**
@@ -426,10 +429,12 @@ export const LIVE_QUIET_MS = 750
  * argument of a call come from its input, which the Claude driver streams
  * after the call opens: 444ms to 6.9s in a stored run. A bare "Run" showed
  * then. The Codex TUI draws a command only with its begin event, which
- * carries the command. A text that streams has no row: the text shows the
- * work, and the row stays until its first word, so the two swap in one
- * frame. After a text ends the row waits `LIVE_QUIET_MS`, so a short pause
- * flashes no word.
+ * carries the command. A call that runs with its input comes before a newer
+ * call with none, so a call in parallel does not give way to "Thinking"
+ * while the newer one streams. A text that streams has no row: the text
+ * shows the work, and the row stays until its first word, so the two swap
+ * in one frame. After a text ends the row waits `LIVE_QUIET_MS`, so a short
+ * pause flashes no word.
  */
 function liveStepOf(
   steps: readonly StreamStep[],
@@ -438,15 +443,20 @@ function liveStepOf(
   now: number,
   workMs: number,
 ): LiveRow | null {
-  const open =
-    steps.findLast((s) => s.kind === "tool" && s.status === "running") ??
-    steps.findLast((s) => s.status === "running")
-  if (open?.kind === "tool" && open.input !== null) {
-    const { verb, argument } = threadStep(open, folder, waits, now, now)
-    return { key: `step:${open.step}`, verb, argument, ms: workMs }
+  const call = steps.findLast(
+    (s) => s.kind === "tool" && s.status === "running" && s.input !== null,
+  )
+  const waiting = steps.findLast(
+    (s) => s.kind === "tool" && s.status === "running" && s.input === null,
+  )
+  const opening = waiting === undefined ? null : `step:${waiting.step}`
+  if (call !== undefined) {
+    const { verb, argument } = threadStep(call, folder, waits, now, now)
+    return { key: `step:${call.step}`, verb, argument, ms: workMs, opening }
   }
+  if (waiting !== undefined) return thinkingRow(workMs, opening)
+  const open = steps.findLast((s) => s.status === "running")
   if (open?.kind === "text" && open.text.trim() !== "") return null
-  if (open?.kind === "tool") return thinkingRow(workMs)
   const last = steps.at(-1)
   const ended = last === undefined ? null : stepEnd(last)
   if (
@@ -457,11 +467,11 @@ function liveStepOf(
   ) {
     return null
   }
-  return thinkingRow(workMs)
+  return thinkingRow(workMs, null)
 }
 
-function thinkingRow(ms: number): LiveRow {
-  return { key: "thinking", verb: "Thinking", argument: "", ms }
+function thinkingRow(ms: number, opening: string | null): LiveRow {
+  return { key: "thinking", verb: "Thinking", argument: "", ms, opening }
 }
 
 /** The first paragraph of a text, and the rest. */

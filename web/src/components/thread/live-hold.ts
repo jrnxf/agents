@@ -16,6 +16,12 @@ export type LiveWant<T> = {
   key: string
   value: T
   kind: "label" | "blank" | "end"
+  /**
+   * The key of a call that opened and waits for the words it shows, as a
+   * call waits for its input. Its reveal counts from when the row first saw
+   * it here, not from when it becomes the state the row wants.
+   */
+  opening?: string
 }
 
 /** What the row shows, and what waits to replace it. */
@@ -27,6 +33,8 @@ export type LiveHold<T> = {
    * shown state.
    */
   next: { key: string; since: number } | null
+  /** The call of `LiveWant.opening`, and since when the row saw it. */
+  opened: { key: string; since: number } | null
 }
 
 /**
@@ -44,6 +52,10 @@ export type LiveHold<T> = {
  *   stopped clock, for as long as the burst ran. A row that shows
  *   "Thinking" keeps it through a burst with a "Thinking" gap after each
  *   call, as each gap wants the shown state again.
+ * - A call that opened before it could show (`LiveWant.opening`) counts
+ *   its reveal from when the row first saw it open. A call that lasts the
+ *   reveal from its open shows as its words come, and a fast call after a
+ *   slow input still shows.
  * - A label that showed stays for `MIN_DISPLAY_MS`, then the newest state
  *   that is ready takes its place.
  * - No row (a blank or the end) needs no reveal and no minimum of its own,
@@ -61,6 +73,12 @@ export function holdLive<T>(
   now: number,
   same: (a: T, b: T) => boolean = Object.is,
 ): { state: LiveHold<T>; wakeAt: number | null } {
+  const opened =
+    want.opening === undefined
+      ? null
+      : prev?.opened?.key === want.opening
+        ? prev.opened
+        : { key: want.opening, since: now }
   if (prev === null) {
     return {
       state: {
@@ -71,6 +89,7 @@ export function holdLive<T>(
           kind: want.kind,
         },
         next: null,
+        opened,
       },
       wakeAt: null,
     }
@@ -79,19 +98,21 @@ export function holdLive<T>(
     const kept = same(prev.shown.value, want.value)
     return {
       state:
-        kept && prev.next === null
+        kept && prev.next === null && prev.opened === opened
           ? prev
           : {
               shown: kept ? prev.shown : { ...prev.shown, value: want.value },
               next: null,
+              opened,
             },
       wakeAt: null,
     }
   }
+  const from = prev.opened?.key === want.key ? prev.opened.since : now
   const next =
     prev.next?.key === want.key
       ? prev.next
-      : { key: want.key, since: prev.next?.since ?? now }
+      : { key: want.key, since: Math.min(prev.next?.since ?? now, from) }
   const readyAt =
     prev.shown.kind === "end"
       ? -Infinity
@@ -111,12 +132,16 @@ export function holdLive<T>(
           kind: want.kind,
         },
         next: null,
+        opened,
       },
       wakeAt: null,
     }
   }
   return {
-    state: next === prev.next ? prev : { shown: prev.shown, next },
+    state:
+      next === prev.next && opened === prev.opened
+        ? prev
+        : { shown: prev.shown, next, opened },
     wakeAt: readyAt,
   }
 }

@@ -338,6 +338,9 @@ describe("threadTurns", () => {
     const [bare] = threadTurns({ log: play(start), now: 1 * s, clock })
     expect(bare?.liveStep?.key).toBe("thinking")
     expect(bare?.liveStep?.verb).toBe("Thinking")
+    // The row counts the reveal of the call from here, so a call that ends
+    // soon after its input still shows.
+    expect(bare?.liveStep?.opening).toBe("step:1")
     const [full] = threadTurns({
       log: play([...start, { ...input, at: 1 * s + 250 }]),
       now: 1 * s + 300,
@@ -345,6 +348,30 @@ describe("threadTurns", () => {
     })
     expect(full?.liveStep?.key).toBe("step:1")
     expect(full?.liveStep?.argument).toContain("bun test")
+  })
+
+  test("a call that runs keeps the row while a newer call writes its input", () => {
+    // Two calls in parallel: the newest call took the row with no input, so
+    // "Thinking" took the place of the call that ran, for 1.1s.
+    const [first, second] = [
+      bash("a", 1, "bun test long", 0),
+      bash("a", 2, "bun lint", 2 * s),
+    ]
+    const [open] = second
+    if (open === undefined) throw new Error("no call")
+    const [turn] = threadTurns({
+      log: play([
+        { turn: "a", at: 0, body: message("Run the checks") },
+        { turn: "a", at: 0, body: runStart() },
+        ...first,
+        open,
+      ]),
+      now: 2 * s + 500,
+      clock,
+    })
+    expect(turn?.liveStep?.key).toBe("step:1")
+    expect(turn?.liveStep?.argument).toContain("bun test long")
+    expect(turn?.liveStep?.opening).toBe("step:2")
   })
 
   test("a waiting question shows once: no live row repeats the card", () => {

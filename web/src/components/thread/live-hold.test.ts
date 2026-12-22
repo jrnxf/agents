@@ -150,6 +150,28 @@ test("the live row shows no label for less than the minimum display, and ends wi
     [400 + MIN_DISPLAY_MS, "end"],
   ])
 
+  // A call opens under "Thinking" and its input comes 400ms later: a Write
+  // with a slow input that ends 50ms after it. The reveal counts from the
+  // open, so the call shows with its input. From its input it would never
+  // last the reveal, and the row said "Thinking" through the whole call.
+  const opens: LiveWant<string> = { ...thinking, opening: "call:7" }
+  const fastCall = play(
+    [
+      [0, thinking],
+      [1000, opens],
+      [1400, call(7)],
+      [1450, thinking],
+      [3000, end],
+    ],
+    4000,
+  )
+  expect(fastCall).toEqual([
+    [0, "Thinking"],
+    [1400, "call 7"],
+    [1400 + MIN_DISPLAY_MS, "Thinking"],
+    [3000, "end"],
+  ])
+
   // The end draws no row to hold: a turn that goes on after a card (or a
   // new turn, which mounts one frame before it runs) shows its row at once.
   const resumed = play(
