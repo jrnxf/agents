@@ -13,7 +13,7 @@ Round 12 of the mocks settled the look of the app (decision record in section 6)
 
 The spec is a success when all of these are true:
 
-1. A thread of the runner shows in the thread view: its turns, a fold for the steps of each finished turn, the live step of a running turn, and an answer whose lead looks different from its body.
+1. A thread of the runner shows in the thread view: its turns, a fold for the steps of each finished turn, the live step of a running turn, and the answer of each turn.
 2. The owner can send a message, steer a running turn, change the mode and the model, attach a file, and answer an approval in place, all through commands of the protocol.
 3. One pure function gives the owner label of a thread ("Needs you", "Agent fixing", "Waiting for CI", "Ready for you" and the rest). The thread panel, the phone and the rows of the desktop shell read it.
 4. The owner can start a thread: pick a repository, pass the trust step in a new folder, and get the mode that the repository sets.
@@ -119,9 +119,9 @@ The terms of the protocol spec (section 3) and the runner spec (section 3) hold.
 | Thread view | The main area of the desktop window for one thread: the top bar, the conversation, the composer and the thread panel |
 | Conversation | The turns of a thread, from the first to the last, in one column |
 | Turn | The entries with one `turn` id: the message of the owner and the work of the agent on it, up to its `result`. Its view model type is `ThreadTurn`. It is not the `Turn` type of `chat/client/turns.ts`, which is one model turn |
-| Fold | The one line that holds the steps of a finished turn: "Worked 3m 40s · 9 steps" |
-| Live step | The one step that a running turn does now, with a spinner and its time |
-| Answer | The text that ends a turn. Its first paragraph is the lead. The rest is the body |
+| Fold | The one line at the top of the work of a turn that holds its steps: "Working 12s" while the turn runs, then "Worked for 3m 40s" in the same place |
+| Live step | The one row at the bottom of a running turn: the call that runs now, or "Thinking", with a shimmering verb. It hides while text streams |
+| Answer | The text that ends a turn |
 | Card | A block in the conversation that asks the owner for an answer: an approval card or a question card |
 | Agent's plan | The todo list that the agent keeps for itself, from its own tool calls |
 | Thread panel | The right column of the thread view: pull requests, changes, child threads and details |
@@ -150,9 +150,9 @@ The terms of the protocol spec (section 3) and the runner spec (section 3) hold.
 ├──────────────────────────────────────────────┬─────────────────────────┤
 │ conversation                                  │ thread panel            │
 │  ┌ you: the message ┐                         │  Pull requests (n)      │
-│  ▸ Worked 3m 40s · 9 steps                    │   one open card         │
-│  The lead of the answer.                      │   rows, merged folded   │
-│  The body of the answer.                      │  Changes  +n −n Open PR │
+│  ▸ Worked for 3m 40s                          │   one open card         │
+│  The text of the turn, then the answer.       │   rows, merged folded   │
+│                                               │  Changes  +n −n Open PR │
 │  ┌ approval or question card ┐                │  Child threads (n)      │
 │  ┌ Agent's plan · 3 of 7 ┐                    │  Details                │
 │  composer: message · + · mode · model · send  │   runs on, branch,      │
@@ -181,11 +181,13 @@ Classic: one column, the newest turn at the bottom. A thread opens scrolled to i
 1. **The message of the owner**, in a bubble: its text, its attachments and its notes (the notes spec gives the shape of a note).
 2. **The delivery line**, when another device sent the message (section 5.10).
 3. **The steps.**
-   - A finished turn folds its steps into one line: "Worked 3m 40s · 9 steps". The time is the work time of the turn, with no waits for the owner, as `work-time.ts` counts it today. When the turn started child threads, the line adds "· 1 child thread". A click opens the steps in place. Round 12 uses "Worked 3m 40s", with no "for". The run view of today says "Worked for 11s": the build drops "for".
-   - A running turn shows its live step: a spinner, the verb and the argument ("Run `bun test split-timer`"), and the time of the step. The live step comes from the open tool step and its deltas. When no tool runs, the step is the open text or thinking block. A running turn has no fold until it ends.
+   - The fold is the first line of the work of a turn, from the start of the turn. While the turn runs it says "Working 12s", with a shimmer on "Working" and the live work time. When the turn ends, the same line says "Worked for 3m 40s", so nothing moves. T3 Code does the same (its run fold row). Codex, Claude Code and T3 Code write "Worked for". The time is the work time of the turn, with no waits for the owner, as `work-time.ts` counts it. It shows no step count. When the turn started child threads, the line adds "· 1 child thread". A click opens the steps in place. A turn with no steps cannot open.
+   - The text that the agent writes between calls stays in view under the fold, in the normal style. Only the calls and the thinking fold away. So no text jumps away when the turn ends.
+   - A running turn shows one live step at the bottom: the verb with a shimmer and no icon, the argument ("Run `bun test split-timer`"), and the work time. It is the open call, else "Thinking". It hides while text streams, so text is never under a shimmer. It also waits 750ms after a text ends, so a short gap between two texts shows no row.
+   - Text streams in with a word fade of 300ms from 40% opacity, and no caret. The start at 40% keeps the line readable when a text takes the place of the live step. The agent's blocks sit 8px apart, as T3 Code spaces its rows. A table holds back its rows until each row is whole, and holds its header until the divider row comes, so raw pipes never show.
    - A running turn that waits on a card (an approval or a question of the turn) shows no live step: the card shows the call. It shows its fold and its last text, as round 12 and the question card mock draw it. That text is in the normal style, as it is no final answer. For an approval, the gated call stays a step of the fold, and the text before it shows. A text that says the question of the card again stays in the fold: a text that holds the question and at most 40 more characters. A question under 12 characters hides no text. A tool that runs in parallel while the card waits shows as a step of the fold, not as a live step.
    - The `AskUserQuestion` call of a question shows in no step row, live or in the fold: the card, then the answered question, stand for it.
-4. **The answer.** The lead is the first paragraph of the last text step of the turn. It is in the strong text style. The body is the rest, in the normal style. Decision [0013](../../decisions/0013-product-scope.md) lists "a final answer that looks different from the steps" on the test list for the phone. The answer stays outside the fold.
+4. **The answer.** The last text step of the turn, in the normal style, as the text before it. The fold above already sets the steps apart from it: the streaming survey found 0 of 10 products that set a final answer apart in style. The answer stays outside the fold.
 5. **A card**, when the turn waits for the owner (section 5.4).
 
 **System lines.** Some lines in the conversation are not turns:
@@ -446,7 +448,7 @@ A row: the place ("Mac" or "Host"), the repository mark and its label (section 5
 
 The usage limit shows in Usage, a Workspace screen of the shell spec. It also shows as one line at the top of the home list from 80% of any window, and in the thread when a limit stops a turn. The line names that window ("5h" or "weekly"). The owner settled this on 2026-12-20 (question 7.1). The home line and Usage read the same source as the quota bar of the desktop shell: `GET /api/usage` of the host (desktop shell spec, section 5.12). The line in the thread reads the limit sample of the thread itself (`rate_limit.sample`, section 5.3). The phone threads are threads of the Mac, and they spend the quota of the Mac account. That quota is a gap (section 5.14). Until it closes, the home line and Usage show the host week only.
 
-**The thread screen.** A header: back, the title and under it the repository label (section 5.2), the place and the live state, then a more menu. Then the conversation, opened at its end. A finished turn folds its steps into "Worked 3m 40s · 9 steps". A running turn shows its live step. Cards answer in place, as on the desktop. Then the composer: a one-line field, the plus button and the send button. The plus button opens a sheet with the attachment, the mode and the model. On the phone, the plus button always shows, because its sheet holds the mode and the model. The attachment row of the sheet shows only when `can.attachments` is set. The runner sends `can.attachments: false` (section 2.1), so on a runner thread the sheet shows only the mode and the model. The phone has no thread panel: the pull requests and the details are in the more menu, as a sheet.
+**The thread screen.** A header: back, the title and under it the repository label (section 5.2), the place and the live state, then a more menu. Then the conversation, opened at its end. A finished turn folds its steps into "Worked for 3m 40s". A running turn shows its live step. Cards answer in place, as on the desktop. Then the composer: a one-line field, the plus button and the send button. The plus button opens a sheet with the attachment, the mode and the model. On the phone, the plus button always shows, because its sheet holds the mode and the model. The attachment row of the sheet shows only when `can.attachments` is set. The runner sends `can.attachments: false` (section 2.1), so on a runner thread the sheet shows only the mode and the model. The phone has no thread panel: the pull requests and the details are in the more menu, as a sheet.
 
 **The new thread screen.** A header: back, "New thread", and under it where it runs. Then the repository chips: one chip for each folder of the menu of section 5.13, with the same labels. Then the composer, with the placeholder "What should the agent do?". The phone has no folder dialog. A thread that "Choose a folder" started on the Mac adds its folder to the list, so the phone can start a thread there next. When the runner lists no thread yet, the list holds no folder, and the chips give one line in their place: "No repository yet. Start the first thread on the Mac." Send is off.
 
@@ -606,7 +608,7 @@ The owner ended round 12 with Done on 2026-12-20. These picks hold:
 7. The phone header is one row. Question cards answer in place.
 8. The phone moves by a push stack with a back button. No tab bar. A bottom bar holds Workspace and compose.
 9. The phone home list is in this order: Needs you, then Working, then Recent.
-10. A finished turn folds its steps into "Worked … · N steps". A live turn shows its live step. This holds on the phone too.
+10. A finished turn folds its steps into "Worked for …". A live turn shows "Working …" in the same place and its live step. This holds on the phone too.
 
 Codex's view, which round 12 built, gave its order of the owner's questions as an opinion with no data:
 
@@ -692,7 +694,7 @@ Issue 01 does not wait on the server of the runner (runner question 7.2). Its fa
 
 ## 9. Done when
 
-1. A unit test of the turn view model gives the fold time and count, the live step, and the lead and the body of each answer, for a thread with three finished turns and one running turn.
+1. A unit test of the turn view model gives the fold time, the live step, the text before the answer and the answer of each turn, for a thread with three finished turns and one running turn.
 2. A browser test sends a message, queues a second one while the turn runs, removes it, and cancels the turn. Each action sends the right command, and the screen changes only when the stream answers.
 3. A browser test answers an approval card in place. The card becomes a system line after `approval.update`.
 4. `ownerOf` gives each case of section 5.8, in its order, in a unit test.

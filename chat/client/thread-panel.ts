@@ -4,6 +4,7 @@
 // The panel in the web app draws what these functions give.
 import { commitShaSchema } from "../protocol"
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
+import { runningTurnOf } from "./thread-turns"
 import { byStart } from "./threads/tree"
 
 import type {
@@ -26,26 +27,77 @@ export type PullRequestPanelState =
   | "merged"
   | "closed"
 
+/** The turn that runs, and who sent the message that started it. */
+export type RunningTurn = { id: string; from: unknown }
+
+/** The turn that runs and the sender of its first message, or null. */
+export function runningTurnStart(
+  entries: readonly {
+    turn?: string | null
+    event: { type: string; from?: unknown }
+  }[],
+): RunningTurn | null {
+  const id = runningTurnOf(entries)
+  if (id === null) return null
+  // One message starts a turn. A steer of the owner is no `user.message`.
+  const first = entries.find(
+    (entry) => entry.turn === id && entry.event.type === "user.message",
+  )
+  return { id, from: first?.event.from }
+}
+
+/**
+ * The turn of the fix notice of a pull request while it runs, or null: the
+ * turn that runs started with the notice of the watch for this pull
+ * request. A turn that the owner started is never a fix turn.
+ */
+export function fixTurnOf(
+  pr: PullRequestView,
+  running: RunningTurn | null,
+): string | null {
+  const from = running?.from
+  if (running === null || typeof from !== "object" || from === null) return null
+  const watch = from as {
+    kind?: unknown
+    repository?: unknown
+    number?: unknown
+  }
+  if (watch.kind !== "watch" || watch.number !== pr.number) return null
+  if (
+    pr.repository !== undefined &&
+    typeof watch.repository === "string" &&
+    watch.repository.toLowerCase() !== pr.repository.toLowerCase()
+  )
+    return null
+  return running.id
+}
+
 /**
  * The state of a pull request. A failed check is "agent-fixing" only while
- * a turn runs, as `ownerOf` says "Agent fixing" only then: once the fix
- * stops, the failed check waits on the owner.
+ * the fix turn of its notice runs, as `ownerOf` says "Agent fixing" only
+ * then: once the fix stops, or while another turn runs, the failed check
+ * waits on the owner.
  */
 export function pullRequestPanelState(
   pr: PullRequestView,
-  turnRuns: boolean,
+  fixTurn: string | null,
 ): PullRequestPanelState {
   if (pr.state === "merged") return "merged"
   if (pr.state === "closed") return "closed"
   const status = pullRequestStatus(pr)
   if (status === "failed") {
-    return pr.fixer === "agent" && turnRuns ? "agent-fixing" : "waits-on-you"
+    return pr.fixer === "agent" && fixTurn !== null
+      ? "agent-fixing"
+      : "waits-on-you"
   }
   return status
 }
 
 /** The command of the card, bound to the repository and commit on screen. */
-export function pullRequestAction({ pr, state }: PullRequestItem) {
+export function pullRequestAction({
+  pr,
+  state,
+}: Pick<PullRequestItem, "pr" | "state">) {
   if (pr.state !== "open" || !pr.repository) return null
   const target = { repository: pr.repository, number: pr.number }
   if (pr.mergeWhenGreen)
@@ -104,6 +156,8 @@ const PICK_ORDER: readonly PullRequestPanelState[] = [
 export type PullRequestItem = {
   pr: PullRequestView
   state: PullRequestPanelState
+  /** The fix turn of this pull request while it runs: "Stop the fix" cancels it. */
+  fixTurn: string | null
 }
 
 export type PullRequestPanel = {
@@ -132,17 +186,24 @@ export type PullRequestPanel = {
 /**
  * The pull requests of a thread as the panel lists them. `picked` is the
  * number that the owner opened with a click; it wins while it is open.
- * `turnRuns` says whether a turn of the thread runs now. A closed pull
- * request that was not merged leaves the list.
+ * `running` is the turn of the thread that runs now, from
+ * `runningTurnStart`. A closed pull request that was not merged leaves the
+ * list.
  */
 export function pullRequestPanel(
   prs: readonly PullRequestView[],
-  { picked = null, turnRuns }: { picked?: number | null; turnRuns: boolean },
+  {
+    picked = null,
+    running,
+  }: { picked?: number | null; running: RunningTurn | null },
 ): PullRequestPanel {
   const items = (state: PullRequestView["state"]) =>
     prs
       .filter((pr) => pr.state === state)
-      .map((pr) => ({ pr, state: pullRequestPanelState(pr, turnRuns) }))
+      .map((pr) => {
+        const fixTurn = fixTurnOf(pr, running)
+        return { pr, state: pullRequestPanelState(pr, fixTurn), fixTurn }
+      })
   const open = items("open")
   const merged = items("merged")
   let card: PullRequestItem | null =

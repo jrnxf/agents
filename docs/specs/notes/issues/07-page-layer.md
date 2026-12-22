@@ -10,7 +10,7 @@ Wave 3. Spec: [notes on any output](../spec.md), sections 5.5 and 5.6 (step 3), 
 2. The page frame of issue 06 gives its nonce to the `<script>` tag of this file, in place of the fixture file.
 3. A "Pick" switch in the header of the frame turns on the element pick. A text selection in the page needs no switch.
 4. The app checks each message from the frame: its `source` is the frame's window, its shape fits the pick schema, and its fields fit the caps. A message that fails is dropped. The check must not trust `event.source` and `origin === "null"` alone, and a frame that loads a second time loses the channel.
-5. The page anchor of spec section 5.5. `page.attachment` names the attachment id. `page.seq` and `page.block` name a diagram block.
+5. The page anchor of spec section 5.5. `page.attachment` names the attachment id. `page.seq` and `page.block` name a diagram block. Count the fenced blocks with the same Markdown parser as the diagram renderer, and make `fencedBlock` of `runner/notes/prompt.ts` use that count too: its own count misses a fence indented 4 or more spaces in a list item.
 6. A message from the frame may add a note to the tray. It never sends one.
 
 ## Why
