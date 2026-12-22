@@ -25,8 +25,35 @@ const ACL_WRITE = new Set([
   "chown",
 ])
 
-/** The paths of one `ls` call, so the call stays far below the size limit of its arguments. */
-const LS_BATCH = 200
+/**
+ * The most paths, and the most bytes of paths, of one `ls` call. Each call
+ * costs a process start, so a batch is large, but it stays far below the
+ * size limit of the arguments (1 MiB on macOS).
+ */
+const LS_BATCH = 1000
+const LS_BATCH_BYTES = 256 * 1024
+
+/** The paths in batches of at most `LS_BATCH` paths and `LS_BATCH_BYTES` bytes. */
+function batches(paths: readonly string[]): string[][] {
+  const all: string[][] = []
+  let batch: string[] = []
+  let bytes = 0
+  for (const path of paths) {
+    const size = Buffer.byteLength(path) + 1
+    if (
+      batch.length === LS_BATCH ||
+      (batch.length > 0 && bytes + size > LS_BATCH_BYTES)
+    ) {
+      all.push(batch)
+      batch = []
+      bytes = 0
+    }
+    batch.push(path)
+    bytes += size
+  }
+  if (batch.length > 0) all.push(batch)
+  return all
+}
 
 /** The time for which the rule keeps the read of the group (`privateGroup`). */
 const GROUP_READ_MS = 60_000
@@ -172,8 +199,7 @@ export function aclWrite(seen: readonly Seen[]): boolean {
         .map((one) => one.path),
     ),
   ]
-  for (let at = 0; at < paths.length; at += LS_BATCH) {
-    const batch = paths.slice(at, at + LS_BATCH)
+  for (const batch of batches(paths)) {
     const listed = output("/bin/ls", [darwin ? "-lde" : "-ld", "--", ...batch])
     if (listed === null) return true
     if (lsGrantsWrite(listed, darwin ? "darwin" : "linux", runnerName())) {
