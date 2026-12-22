@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { makeTokenRegistry } from "../../mcp/registry"
+import { AskRefused, type DriverSink } from "../../queue/types"
 import {
   driverContract,
   recordingSink,
@@ -20,8 +21,6 @@ import {
   type FakeCodexStep,
 } from "./fake-app-server"
 import { codexServerName } from "./map"
-
-import type { DriverSink } from "../../queue/types"
 
 const folders: string[] = []
 const drivers: { dispose(): Promise<void> }[] = []
@@ -638,6 +637,42 @@ test("a Codex command that the owner denies still runs", async () => {
   expect(receivedBy(dir).map((line) => line["result"])).toContainEqual({
     decision: "decline",
   })
+})
+
+// Bug: an approval that the store cannot write answers Codex with a cancel,
+// so the turn stops, and the owner sees a stop they did not make.
+test("a refused Codex approval stops the turn", async () => {
+  const why = "The runner cannot store it."
+  const record = recordingSink(() => Promise.reject(new AskRefused(why)))
+  const { driver, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", [...heldCommand("t1"), commandApproval("t1")]),
+      // The fake Codex exits on any other answer.
+      {
+        reply: { id: 50, result: { decision: "decline" } },
+        after: [
+          item("completed", "t1", command("c1", "declined")),
+          ...answer("t1", "Done.").slice(1),
+        ],
+      },
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Fetch it."))
+  const outcome = await record.ended("turn-1")
+
+  expect(outcome.result).toMatchObject({ status: "success", text: "Done." })
+  expect(receivedBy(dir).map((line) => line["result"])).toContainEqual({
+    decision: "decline",
+  })
+  // The owner sees why, in a line of the turn.
+  const lines = record.calls.flatMap((call) =>
+    call.kind === "event" && call.event.type === "tool.result"
+      ? [call.event.output]
+      : [],
+  )
+  expect(lines).toContain(why)
 })
 
 // Bug: the driver puts the answers back by their place in the Codex list,

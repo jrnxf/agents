@@ -5,7 +5,7 @@ import { modelLabel } from "@jrnxf/agents/chat/client"
 // retry.
 import { ChevronDownIcon } from "lucide-react"
 
-import { useSuspenseAgent } from "@/api/queries"
+import { useSuspenseListedAgent } from "@/api/queries"
 import { DEFAULT_EFFORT, type RunPick } from "@/api/run-pick"
 import { formatCost } from "@/api/view"
 import {
@@ -54,8 +54,8 @@ export function ModelMenu({
   keeps = null,
   className,
 }: ModelMenuProps) {
-  const { data: agent } = useSuspenseAgent(agentId)
-  if (agent.kind !== "agent") return null
+  const { data: agent } = useSuspenseListedAgent(agentId)
+  if (agent?.kind !== "agent") return null
   // With no effort, claude uses medium. Show it only when the agent allows
   // it, so the trigger never names an effort that the menu does not list.
   const effort =

@@ -73,7 +73,7 @@ import { lstatSync, mkdirSync } from "node:fs"
 
 import { claudeWindow, planLimits } from "../../limits"
 import { redactedSink } from "../../mcp/redact"
-import { stoppedResult } from "../../queue/types"
+import { AskRefused, stoppedResult } from "../../queue/types"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
 import {
@@ -518,10 +518,15 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           options.signal,
         )
         return permission(reply, input, options.toolUseID)
-      } catch {
+      } catch (error) {
+        // A refused ask names its cause, so the agent does not try the same
+        // call again.
         return {
           behavior: "deny",
-          message: "The approval closed with no answer.",
+          message:
+            error instanceof AskRefused
+              ? error.message
+              : "The approval closed with no answer.",
           toolUseID: options.toolUseID,
         }
       }
@@ -559,10 +564,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         options.signal,
       )
       return questionResult(answer, questions, input, toolUseID)
-    } catch {
+    } catch (error) {
       return {
         behavior: "deny",
-        message: "The question closed with no answer.",
+        message:
+          error instanceof AskRefused
+            ? error.message
+            : "The question closed with no answer.",
         toolUseID,
       }
     }

@@ -15,6 +15,13 @@ import {
   checkCodex,
   recordCodexLimits,
 } from "../../providers/codex"
+import {
+  AskRefused,
+  type Driver,
+  type DriverData,
+  type DriverSink,
+  type ToolServerAccess,
+} from "../../queue/types"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup } from "../claude/process"
 import {
@@ -50,12 +57,6 @@ import type {
   TokenCounts,
 } from "@jrnxf/agents/chat/protocol"
 
-import type {
-  Driver,
-  DriverData,
-  DriverSink,
-  ToolServerAccess,
-} from "../../queue/types"
 import type { ThreadSettings } from "../../thread/host"
 
 const defaultIdleMs = 120_000
@@ -597,8 +598,14 @@ export function makeCodexDriver(
       const reply = await sink.approval(turn.id, asked.ask)
       decision = decisionOf(reply, asked.ask.options ?? [])
       note = reply.note?.trim() ?? ""
-    } catch {
-      // The card closed with no answer, as at the end of the turn.
+    } catch (error) {
+      // The card closed with no answer, as at the end of the turn. A refused
+      // ask never reached the owner: a decline lets the turn go on, where a
+      // cancel would stop it, and the line tells the owner why.
+      if (error instanceof AskRefused) {
+        decision = "decline"
+        notice(turn, String(id), error.message)
+      }
     }
     respond(turn, ask, { decision })
     // A stop sent its cancel before the owner answered: the log says what
@@ -672,8 +679,10 @@ export function makeCodexDriver(
         toolUseId: plan.itemId,
         questions: plan.shown,
       })
-    } catch {
-      // The card closed with no answer, as at the end of the turn.
+    } catch (error) {
+      // The card closed with no answer, as at the end of the turn. A refused
+      // question gets the empty answer too, and a line for the owner.
+      if (error instanceof AskRefused) notice(turn, plan.itemId, error.message)
     }
     respond(turn, ask, questionResult(plan.ids, plan.shown, answer))
   }

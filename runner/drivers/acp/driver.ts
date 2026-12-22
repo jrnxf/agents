@@ -11,6 +11,16 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { Readable, Writable } from "node:stream"
 
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
+import {
+  AskRefused,
+  type ApprovalAsk,
+  type ApprovalReply,
+  type Driver,
+  type DriverChoice,
+  type DriverData,
+  type DriverSink,
+  type ToolServerAccess,
+} from "../../queue/types"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
@@ -22,15 +32,6 @@ import type {
   TokenCounts,
 } from "@jrnxf/agents/chat/protocol"
 
-import type {
-  ApprovalAsk,
-  ApprovalReply,
-  Driver,
-  DriverChoice,
-  DriverData,
-  DriverSink,
-  ToolServerAccess,
-} from "../../queue/types"
 import type { ThreadSettings } from "../../thread/host"
 
 /** The values of T3 Code (spec section 2.5). */
@@ -580,8 +581,16 @@ export function makeAcpDriver(
         return cancelled
       }
       return { outcome: { outcome: "selected", optionId } }
-    } catch {
-      // The approval closed with no answer.
+    } catch (error) {
+      // The approval closed with no answer. A refused ask never reached the
+      // owner: a reject option lets the turn go on, where cancelled would
+      // end it.
+      if (error instanceof AskRefused) {
+        log(`runner: ${error.message}`)
+        const optionId = chosen({ answer: "deny" }, params.options)
+        if (optionId !== null)
+          return { outcome: { outcome: "selected", optionId } }
+      }
       return cancelled
     } finally {
       turn.cancels.delete(cancelAsk)
