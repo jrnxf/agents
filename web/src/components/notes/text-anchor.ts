@@ -472,6 +472,14 @@ export function addTarget(target: TextTarget): () => void {
   }
 }
 
+/**
+ * The target on the page that shows the stored text of the entry `seq`, or
+ * undefined when none shows it (a folded step, an entry out of the range).
+ */
+export function textTargetOf(seq: number): TextTarget | undefined {
+  return [...targets].find((t) => t.seq === seq && t.root.isConnected)
+}
+
 export function subscribeSelection(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
