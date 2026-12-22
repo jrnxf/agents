@@ -41,7 +41,8 @@ import { startServer } from "../server/server"
 import { openStore, STORE_FILE } from "../store/store"
 import { makeRepositories } from "./list"
 import { markableTempdir } from "./markable-temp"
-import { privateGroup } from "./path"
+import { privateGroup } from "./owner"
+import { LOADED_LIMIT } from "./path"
 
 const cleanups: (() => void | Promise<void>)[] = []
 
@@ -106,12 +107,15 @@ type Harness = {
   ): Promise<Response>
 }
 
-function harness(folder = tempFolder("runner-trust-")): Harness {
+function harness(
+  folder = tempFolder("runner-trust-"),
+  script: Parameters<typeof makeFakeDriver>[0]["script"] = holdTurn,
+): Harness {
   const drivers: FakeDriver[] = []
   const core = startRunner({
     folder,
     makeDriver: ({ sink }) => {
-      const fake = makeFakeDriver({ sink, script: holdTurn })
+      const fake = makeFakeDriver({ sink, script })
       drivers.push(fake)
       return fake
     },
@@ -401,6 +405,14 @@ describe("the trust mark", () => {
     await untrusted.core.ready
     expect(untrusted.drivers.flatMap((d) => d.requests)).toEqual([])
     expect(untrusted.core.state(first.thread)?.state).not.toBe("running")
+    // Its end says why, not that the setting "resume a cut turn" is off.
+    const ends = (untrusted.core.log(first.thread) ?? []).filter(
+      (entry) => entry.event.type === "result",
+    )
+    expect(ends.at(-1)?.event).toMatchObject({
+      subtype: REFUSAL.folderUntrusted,
+      errors: ["Trust this folder on the Mac first."],
+    })
   })
 
   test("the app trusts a folder that holds the home folder", async () => {
@@ -524,6 +536,32 @@ describe("the trust mark", () => {
     expect(starts).toHaveLength(1)
   })
 
+  test("a stuck queued message starts after the owner takes the mark back", async () => {
+    // A queued message whose start failed waits with no turn running.
+    const h = harness(undefined, (turn) => {
+      if (turn.text === "Then this.") throw new Error("The agent is gone.")
+      return holdTurn(turn)
+    })
+    const folder = tempFolder("runner-trust-stuck-")
+    const row = await trust(h, folder)
+    const first = create(h.core, folder)
+    expect((await h.core.command(first)).state).toBe("accepted")
+    await h.drivers[0]?.held()
+    expect((await h.core.command(send(first.thread, "Then this."))).state).toBe(
+      "accepted",
+    )
+    h.drivers[0]?.release()
+    await until(() => h.core.state(first.thread)?.state !== "running")
+    expect(h.core.state(first.thread)?.queued).toHaveLength(1)
+
+    const patch = await h.socket(`/v1/repositories/${row.id}`, {
+      method: "PATCH",
+      body: { trust: false },
+    })
+    expect(patch.status).toBe(200)
+    await until(() => h.core.state(first.thread)?.queued.length === 0)
+  })
+
   test("a folder that another user can take over is trusted", async () => {
     const h = harness()
     async function post(folder: string): Promise<[number, string]> {
@@ -590,6 +628,13 @@ describe("the trust mark", () => {
     chmodSync(outer, 0o777)
     expect(h.core.repositories.trusted(marked).kind).toBe("untrusted")
     chmodSync(outer, 0o755)
+    // Claude Code loads the memory file of each folder above too.
+    const above = join(outer, "CLAUDE.md")
+    writeFileSync(above, "")
+    chmodSync(above, 0o666)
+    expect(h.core.repositories.trusted(marked).kind).toBe("untrusted")
+    chmodSync(above, 0o644)
+    expect(h.core.repositories.trusted(marked).kind).toBe("trusted")
     // Group write: each local user of macOS is in the group `staff`. On
     // Linux only a private group of the user holds no one else.
     chmodSync(leaf, 0o775)
@@ -612,26 +657,90 @@ describe("the trust mark", () => {
     const folder = tempFolder("runner-trust-loaded-")
     mkdirSync(join(folder, ".claude"))
     mkdirSync(join(folder, ".git", "hooks"), { recursive: true })
+    const folders = [".claude/hooks", ".claude/agents", ".claude/skills/one"]
+    for (const name of folders)
+      mkdirSync(join(folder, name), { recursive: true })
     const files = [
       ".claude/settings.json",
       ".claude/settings.local.json",
+      ".claude/hooks/check.sh",
+      ".claude/CLAUDE.md",
       ".mcp.json",
       "CLAUDE.md",
       "CLAUDE.local.md",
       ".git/config",
+      ".git/hooks/pre-commit",
     ]
     for (const name of files) writeFileSync(join(folder, name), "{}")
+    // The worktrees below `.claude` are the agent's work, not its setup.
+    const work = join(folder, ".claude", "worktrees", "one")
+    mkdirSync(work, { recursive: true })
+    writeFileSync(join(work, "notes.txt"), "")
+    chmodSync(join(work, "notes.txt"), 0o666)
     await trust(h, folder)
     const trusted = () => h.core.repositories.trusted(folder).kind
     expect(trusted()).toBe("trusted")
-    // Another user who can write one of them puts a hook in the next turn.
-    for (const name of [".claude", ".git", ".git/hooks", ...files]) {
+    // Another user who can write one of them puts a hook in the next turn: a
+    // settings hook runs a script, and a commit of the agent runs a git hook.
+    for (const name of [
+      ".claude",
+      ".git",
+      ".git/hooks",
+      ...folders,
+      ...files,
+    ]) {
       const path = join(folder, name)
       const mode = statSync(path).mode & 0o7777
       chmodSync(path, mode | 0o002)
       expect({ name, kind: trusted() }).toEqual({ name, kind: "untrusted" })
       chmodSync(path, mode)
     }
+    expect(trusted()).toBe("trusted")
+    // A tree too big to read before each turn is not trusted.
+    const many = join(folder, ".claude", "many")
+    mkdirSync(many)
+    for (let i = 0; i <= LOADED_LIMIT; i += 1) {
+      writeFileSync(join(many, String(i)), "")
+    }
+    expect(trusted()).toBe("untrusted")
+    rmSync(many, { recursive: true })
+
+    // A worktree: its `.git` file names the git folder of the main checkout,
+    // whose config and hooks it runs.
+    const main = tempFolder("runner-trust-main-")
+    const tree = join(tempFolder("runner-trust-tree-"), "tree")
+    const git = (...args: string[]) =>
+      expect(spawnSync("git", ["-C", main, ...args]).status).toBe(0)
+    git("init", "-q")
+    git(
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "first",
+    )
+    git("worktree", "add", "-q", tree)
+    await trust(h, tree)
+    const treeTrusted = () => h.core.repositories.trusted(tree).kind
+    expect(treeTrusted()).toBe("trusted")
+    for (const name of [".git/hooks", ".git/config"]) {
+      const path = join(main, name)
+      const mode = statSync(path).mode & 0o7777
+      chmodSync(path, mode | 0o002)
+      expect({ name, kind: treeTrusted() }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, mode)
+    }
+    expect(treeTrusted()).toBe("trusted")
+
+    // A link to a file outside the folder.
+    const servers = join(tempFolder("runner-trust-target-"), "servers.json")
+    writeFileSync(servers, "{}")
+    rmSync(join(folder, ".mcp.json"))
+    symlinkSync(servers, join(folder, ".mcp.json"))
     expect(trusted()).toBe("trusted")
 
     // An ACL lets a user write a folder that the mode bits keep closed.
@@ -642,7 +751,7 @@ describe("the trust mark", () => {
       run("/bin/chmod", "+a", `user:${me} allow add_file`, folder)
       run("/bin/chmod", "+a", "everyone deny delete", folder)
       expect(trusted()).toBe("trusted")
-      run("/bin/chmod", "+a", "everyone allow add_file,delete_child", folder)
+      run("/bin/chmod", "+a", "everyone allow add_file", folder)
       expect(trusted()).toBe("untrusted")
       run("/bin/chmod", "-N", folder)
       const memory = join(folder, "CLAUDE.md")
@@ -650,6 +759,10 @@ describe("the trust mark", () => {
       expect(trusted()).toBe("untrusted")
       run("/bin/chmod", "-N", memory)
       expect(trusted()).toBe("trusted")
+      // A link counts by its target, also for the ACL read.
+      run("/bin/chmod", "+a", "everyone allow write", servers)
+      expect(trusted()).toBe("untrusted")
+      run("/bin/chmod", "-N", servers)
     } else {
       const setfacl = Bun.which("setfacl")
       if (setfacl !== null) {
@@ -657,8 +770,12 @@ describe("the trust mark", () => {
         expect(trusted()).toBe("untrusted")
         run(setfacl, "-b", folder)
         expect(trusted()).toBe("trusted")
+        run(setfacl, "-m", "u:nobody:rw", servers)
+        expect(trusted()).toBe("untrusted")
+        run(setfacl, "-b", servers)
       }
     }
+    expect(trusted()).toBe("trusted")
   })
 
   test("a folder that the owner takes off the list comes back", async () => {

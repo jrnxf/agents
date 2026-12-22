@@ -521,6 +521,25 @@ function trustRefusal(kind: "untrusted" | "missing"): Refusal {
  * refused: no agent ran, so it holds no spend. Its subtype is the code of
  * the refusal, and its error is the text of the refusal.
  */
+/**
+ * The end of a cut turn that waits because its folder lost its mark, with
+ * the refusal as its reason: the setting "resume a cut turn" is on.
+ */
+function withTrustReason(
+  end: TurnEnd | undefined,
+  reason: Refusal,
+): TurnEnd | undefined {
+  if (end === undefined) return undefined
+  return {
+    ...end,
+    events: end.events.map((event) =>
+      event.type === "result"
+        ? { ...event, subtype: reason.code, errors: [reason.message] }
+        : event,
+    ),
+  }
+}
+
 function trustResult(reason: Refusal): ResultEvent {
   return {
     ...RESTART_RESULT,
@@ -1758,13 +1777,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const data = (leftover?.data ?? null) as DriverData | null
     const recoveries =
       store.threads().find((row) => row.id === thread)?.recoveries ?? 0
+    // A folder with no mark now waits for the owner, as a turn does when
+    // the provider is gone: the resume would start a session there.
+    const distrust =
+      resumeCutTurn && unavailable === undefined ? untrusted() : null
     const plan = restartRule({
       ...readLog(entries),
       recoveries,
-      // A folder with no mark now waits for the owner, as a turn does when
-      // the provider is gone: the resume would start a session there.
       resumeCutTurn:
-        resumeCutTurn && unavailable === undefined && untrusted() === null,
+        resumeCutTurn && unavailable === undefined && distrust === null,
       hasDriverData: data !== null,
     })
     const ends = new Map<string, TurnEnd>(
@@ -1782,9 +1803,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return
     }
     if (ran.kind === "wait") {
+      const end = ends.get(ran.turn)
       commit(
         { queue: queueState, driver: { process: null } },
-        stage(ends.get(ran.turn)),
+        stage(
+          distrust !== null && ran.reason === RESTART_SUBTYPE.setting
+            ? withTrustReason(end, distrust)
+            : end,
+        ),
       )
       return
     }
