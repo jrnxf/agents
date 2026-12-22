@@ -17,6 +17,19 @@ export function useMediaQuery(query: string): boolean {
   )
 }
 
+/** The owner asks the system for less motion. */
+export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
+
+/**
+ * True while the owner asks for less motion, for code outside a render. A
+ * scroll or an animation that moves the page then lands at once, as WCAG
+ * 2.3.3 (Animation from Interactions) asks. The browser does not do it for
+ * a smooth scroll, and libraries such as the message scroller do not either.
+ */
+export function reducedMotion(): boolean {
+  return window.matchMedia(REDUCED_MOTION_QUERY).matches
+}
+
 /** The `md` breakpoint of Tailwind: the sidebar shows, not the sheet. */
 export const WIDE_QUERY = "(min-width: 48rem)"
 

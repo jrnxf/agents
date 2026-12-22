@@ -12,6 +12,8 @@
 // viewTransition option eats clicks.
 import * as React from "react"
 
+import { reducedMotion } from "@/hooks/use-media-query"
+
 const ease = "cubic-bezier(0.23, 1, 0.32, 1)"
 
 /** What the thread page needs from the new thread page. */
@@ -98,9 +100,7 @@ export function SendArrival({ threadId }: { threadId: string }) {
         fade.onfinish = () => setGhost(null)
         running.push(fade)
       }
-      const still = window.matchMedia(
-        "(prefers-reduced-motion: reduce)",
-      ).matches
+      const still = reducedMotion()
       const box = view.querySelector("[data-slot=composer]")
       if (box !== null && !still) {
         const dy =

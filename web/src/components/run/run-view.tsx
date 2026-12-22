@@ -73,6 +73,7 @@ import { ReviewProvider, useReview } from "@/components/review/review-state"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Collapsible } from "@/components/ui/collapsible"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
+import { reducedMotion } from "@/hooks/use-media-query"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
 
@@ -806,10 +807,6 @@ function jumpMargin(
       : Number.parseFloat(getComputedStyle(content).paddingBottom) || 0
   const room = viewport.clientHeight - padding - box.height
   return Math.min(overlayHeight(anchor), room) - below
-}
-
-function reducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
 /** The run screen: the header, the transcript and the steer composer. */

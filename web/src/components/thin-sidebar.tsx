@@ -53,7 +53,6 @@ import {
   CountLine,
   KeyHint,
   OwnerButtons,
-  reducedMotion,
   useFullListKeys,
   useRowBand,
   useRowCommands,
@@ -68,7 +67,7 @@ import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useIsPhone } from "@/hooks/use-media-query"
+import { reducedMotion, useIsPhone } from "@/hooks/use-media-query"
 import { useClock } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
