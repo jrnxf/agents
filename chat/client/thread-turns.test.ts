@@ -642,6 +642,69 @@ describe("threadTurns", () => {
     ])
   })
 
+  // A trust rule: the line names an option only when the approval offers it
+  // and its kind fits the state, so a stray or forged id reads as a plain
+  // answer, never as a lasting grant.
+  test("an answer names only a lasting option that the approval offers", () => {
+    const answered = (state: string, option: string | null) =>
+      play([
+        { turn: "a", at: 0, body: message("Run the migration") },
+        { turn: "a", at: 0, body: runStart() },
+        {
+          turn: "a",
+          at: 1 * s,
+          body: {
+            type: "approval",
+            id: "approval-1",
+            step: 1,
+            toolName: "Bash",
+            question: "Run bun run migrate?",
+            effect: "",
+            fields: [],
+            state: "pending",
+            options: [
+              { id: "once", label: "Allow", kind: "allow_once" },
+              {
+                id: "session",
+                label: "Allow for this session",
+                kind: "allow_always",
+              },
+              { id: "never", label: "Reject always", kind: "reject_always" },
+            ],
+          },
+        },
+        {
+          turn: null,
+          at: 2 * s,
+          body: { type: "approval.update", id: "approval-1", state, option },
+        },
+      ])
+    const text = (state: string, option: string | null) =>
+      threadTurns({ log: answered(state, option), now: 3 * s, clock })[0]
+        ?.answers[0]
+    const cases: [string, string | null, string][] = [
+      [
+        "approved",
+        "session",
+        "You approved `Bash` with “Allow for this session”. It runs now.",
+      ],
+      ["denied", "never", "You denied this step with “Reject always”."],
+      // A once-option reads as a plain answer.
+      ["approved", "once", "You approved `Bash`. It runs now."],
+      // A kind that does not fit the state.
+      ["denied", "session", "You denied this step."],
+      ["approved", "never", "You approved `Bash`. It runs now."],
+      // An id that the approval does not offer, and no id.
+      ["approved", "gone", "You approved `Bash`. It runs now."],
+      ["approved", null, "You approved `Bash`. It runs now."],
+    ]
+    for (const [state, option, expected] of cases) {
+      expect({ state, option, text: text(state, option) }).toMatchObject({
+        text: { text: expected },
+      })
+    }
+  })
+
   test("an approved call that ended no longer says it runs now", () => {
     const lines: Line[] = [
       { turn: "a", at: 0, body: message("Write the notes") },

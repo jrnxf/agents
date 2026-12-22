@@ -15,6 +15,7 @@ import {
   runCancelEventSchema,
   turnEndFacts,
   threadStartEventSchema,
+  type ApprovalEvent,
   type QuestionCard,
   type SessionEvent,
   type ThreadPlace,
@@ -532,22 +533,48 @@ function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
   })
 }
 
+/** The last answer of an approval: its state, and the option it chose. */
+type ApprovalAnswer = { state: string; option: string | null }
+
 /**
- * The last state of each approval id. The update of an answer can come with
- * no turn, so the updates come from the whole log, read once per call.
+ * The last answer of each approval id. The update of an answer can come
+ * with no turn, so the updates come from the whole log, read once per call.
  */
-function approvalStates(all: readonly ThreadEntry[]): Map<string, string> {
-  const updates = new Map<string, string>()
+function approvalStates(
+  all: readonly ThreadEntry[],
+): Map<string, ApprovalAnswer> {
+  const updates = new Map<string, ApprovalAnswer>()
   for (const { event } of all) {
-    if (isApprovalUpdateEvent(event)) updates.set(event.id, event.state)
+    if (!isApprovalUpdateEvent(event)) continue
+    const option = field(event, "option")
+    updates.set(event.id, {
+      state: event.state,
+      option: typeof option === "string" ? option : null,
+    })
   }
   return updates
+}
+
+/**
+ * The label of the option that the answer chose, when the option is a
+ * lasting grant of the same way as the state: `allow_always` for an
+ * approve, `reject_always` for a deny. Null for a once-answer, a plain
+ * answer, or an id that the approval does not list (spec 5.2).
+ */
+function lastingLabel(
+  event: ApprovalEvent,
+  answer: ApprovalAnswer,
+): string | null {
+  const option = event.options?.find((o) => o.id === answer.option)
+  if (option === undefined) return null
+  const kind = answer.state === "denied" ? "reject_always" : "allow_always"
+  return option.kind === kind ? option.label : null
 }
 
 /** The line of each answered approval and closed question of a turn. */
 function answerLines(
   turn: readonly ThreadEntry[],
-  updates: ReadonlyMap<string, string>,
+  updates: ReadonlyMap<string, ApprovalAnswer>,
   questions: ReadonlyMap<string, QuestionCard>,
   /** The ids of the questions that an earlier turn showed. */
   shown: Set<string>,
@@ -566,26 +593,38 @@ function answerLines(
     }
     if (!isApprovalEvent(event)) return []
     const tool = `\`${event.toolName}\``
-    switch (updates.get(event.id)) {
+    const answer = updates.get(event.id)
+    if (answer === undefined) return []
+    // A lasting grant names its option, whose label gives the scope ("for
+    // this session", "always"), as Codex CLI says "every time this session"
+    // after its session grant.
+    const label = lastingLabel(event, answer)
+    const lasting = label === null ? "" : ` with “${label}”`
+    switch (answer.state) {
       case "approved":
         // The line says "It runs now" only while the call runs.
         return [
           {
             kind: "approved",
             text: runs(event.toolUseId)
-              ? `You approved ${tool}. It runs now.`
-              : `You approved ${tool}.`,
+              ? `You approved ${tool}${lasting}. It runs now.`
+              : `You approved ${tool}${lasting}.`,
           },
         ]
       case "not_used":
         return [
           {
             kind: "approved",
-            text: `You approved ${tool}. The agent did not use it.`,
+            text: `You approved ${tool}${lasting}. The agent did not use it.`,
           },
         ]
       case "denied":
-        return [{ kind: "denied", text: "You denied this step." }]
+        return [
+          {
+            kind: "denied",
+            text: `You denied this step${lasting}.`,
+          },
+        ]
       case "cancelled":
         return [
           { kind: "unanswered", text: "The turn ended before you answered." },
@@ -603,7 +642,7 @@ function answerLines(
  */
 function waitsForOwner(
   turn: readonly ThreadEntry[],
-  updates: ReadonlyMap<string, string>,
+  updates: ReadonlyMap<string, ApprovalAnswer>,
   questions: ReadonlyMap<string, QuestionCard>,
 ): boolean {
   return turn.some(({ event }) => {
@@ -617,7 +656,7 @@ function waitsForOwner(
 /** The tool use ids of the calls of the turn whose approval waits. */
 function pendingApprovalCalls(
   turn: readonly ThreadEntry[],
-  updates: ReadonlyMap<string, string>,
+  updates: ReadonlyMap<string, ApprovalAnswer>,
 ): Set<string> {
   return new Set(
     turn.flatMap(({ event }) =>

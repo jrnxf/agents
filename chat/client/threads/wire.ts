@@ -247,7 +247,7 @@ export async function* listFrames(
 
 /**
  * `PUT /v1/threads/:thread/seen` with the seen mark. Only a source whose
- * config says it serves the seen path gets it (protocol question 7.5).
+ * config says it serves the seen path gets it (protocol 5.16).
  */
 export async function writeSeen(
   fetch: Fetch,
