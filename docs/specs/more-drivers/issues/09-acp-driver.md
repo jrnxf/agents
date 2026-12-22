@@ -2,7 +2,7 @@
 
 Wave 4. Spec: [more drivers](../spec.md), sections 2.3, 5.3, 5.4, 5.5 and 5.6.
 
-Status: built on branch `feat/acp-driver`. The pull request waits for PR 559.
+Status: built on branch `feat/acp-driver`, in review as a pull request.
 
 ## What
 
@@ -35,7 +35,7 @@ One generic ACP driver covers the other agents (decision 0013). The process life
 - The cost comes from `usage_update` (in USD only), which is stable ACP v1. The tokens come from the `usage` of the prompt answer, which is not in the stable v1 schema, so the driver reads it raw.
 - `plan_update` maps to the `plan` event, as `plan` does. A plan in markdown becomes the note of the event.
 - The driver sends `protocolVersion: 1` and fails the start when the agent answers with another version.
-- A start failure and an exit during a turn show the last 4 KB of the stderr of the agent. The driver never logs it.
+- A start failure and an exit during a turn show the last 4 KB of the stderr of the agent. The driver never logs it, and it removes each value of the agent's own env and of each runner key whose name names a secret (a key, token, secret, password, credential, auth or cookie) before the text goes into the thread.
 - Approve picks only an allow-once option. When the agent offers none, the driver answers `cancelled` and logs one line: the card shows only Approve and Deny, so Approve never makes a permanent rule.
 - `session/new` and `session/load` send `mcpServers: []` until issue 12.
 - The real run found that OpenCode starts a tool call with no input, and gives the input and the path in a later `tool_call_update`. The driver now waits for the input (or for the call to run, or for a permission request) before it writes `tool.input`. Test 3 guards it.
