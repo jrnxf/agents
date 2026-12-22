@@ -19,7 +19,13 @@ import {
   type AttachmentRef,
 } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -37,6 +43,7 @@ import { isReadBack } from "./input"
 
 import type {
   ApprovalReply,
+  DriverFile,
   DriverSink,
   QuestionAnswer,
 } from "../../queue/types"
@@ -122,6 +129,33 @@ function make(
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+/** An image with its copy, as the host gives it to the driver. */
+function imageFile(name: string, bytes: Uint8Array): DriverFile {
+  const id = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+  return {
+    id,
+    name,
+    kind: "image",
+    bytes: bytes.byteLength,
+    path: `/home/user/Library/Application Support/agents/threads/t/files/${id.slice(0, 12)}/${name}`,
+    mediaType: "image/png",
+    width: 16,
+    height: 16,
+    read: async () => bytes,
+  }
+}
+
+/** A draft with files, and the refs of the files. */
+function withFiles(id: string, text: string, files: DriverFile[]) {
+  const attachments = files.map(({ id, name, kind, bytes }) => ({
+    id,
+    name,
+    kind,
+    bytes,
+  }))
+  return { id, text, attachments, files }
+}
 
 /** The text recording with another answer. */
 function withAnswer(
@@ -636,7 +670,7 @@ describe("the Claude driver", () => {
   })
 
   // Bug: a file of the draft is dropped, so the log shows a file that the
-  // agent never saw.
+  // agent never saw. A draft that comes with no copies starts no turn.
   test("a draft with attachments starts a turn with no files", async () => {
     const record = recordingSink()
     const { fake, driver } = make([{ messages: load("text") }], record.sink)
@@ -645,14 +679,83 @@ describe("the Claude driver", () => {
     ]
     await expect(
       driver.start("turn-1", { id: "d1", text: "See this.", attachments }),
-    ).rejects.toThrow("attachments")
+    ).rejects.toThrow("copies")
     await driver.start("turn-1", { id: "d1", text: "Say hi." })
     await expect(
       driver.steer("turn-1", { id: "d2", text: "And this.", attachments }),
-    ).rejects.toThrow("attachments")
+    ).rejects.toThrow("copies")
     await record.ended("turn-1")
     expect(fake.calls).toHaveLength(1)
     expect(fake.calls[0]?.prompts).toHaveLength(1)
+  })
+
+  // Runner issue 10, test 2, "an image over the API limit fails the turn".
+  // Bug: an image over 5 MiB goes as a block, and the API refuses the
+  // request, so the turn fails.
+  test("an image over 5 MiB goes as a path line", async () => {
+    const record = recordingSink()
+    const { fake, driver } = make([{ messages: load("text") }], record.sink)
+    const big = imageFile("big.png", new Uint8Array(6 * 1024 * 1024))
+    await driver.start("turn-1", withFiles("d1", "See this.", [big]))
+    await record.ended("turn-1")
+    expect(textOf(fake.calls[0]?.prompts[0])).toEqual([
+      {
+        type: "text",
+        text: `See this.\n\nAttached: "big.png" (6 MiB) at "${big.path}"`,
+      },
+    ])
+  })
+
+  // Runner issue 10, test 3. Bug: an image after the text makes Claude Code
+  // start the skill of a `/` message (it reads the last block alone).
+  test("a slash command with an image does not start its skill", async () => {
+    const record = recordingSink()
+    const { fake, driver } = make([playOf("tool-held")], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Read the note." })
+    await fake.held()
+    const red = readFileSync(
+      join(import.meta.dir, "../../../tests/fixtures/files/red-square.png"),
+    )
+    const image = imageFile("red-square.png", red)
+    await driver.steer("turn-1", withFiles("d2", "/review", [image]))
+    await tick()
+    const content = textOf(fake.calls[0]?.prompts[1])
+    expect(Array.isArray(content) ? content.map((b) => b.type) : []).toEqual([
+      "image",
+      "text",
+    ])
+    expect(Array.isArray(content) ? content.at(-1) : null).toEqual({
+      type: "text",
+      text: "/review",
+    })
+    fake.release()
+    await record.ended("turn-1")
+  })
+
+  // Bug: the agent writes a file named `files`, and each later turn of the
+  // thread fails at the start of its query.
+  test("a file in place of the copies folder fails no turn", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "claude-files-"))
+    try {
+      const files = join(folder, "files")
+      writeFileSync(files, "the agent's file")
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: load("text") }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: "/home/user/project",
+        options: () => ({}),
+        query: fake.query,
+        now: () => 0,
+        files,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Say hi." })
+      const { result } = await record.ended("turn-1")
+      expect(result.subtype).toBe("success")
+      expect(fake.calls[0]?.options).not.toHaveProperty("additionalDirectories")
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
   })
 
   // Bug: a stop while the runner restores its CLI still starts Claude Code,

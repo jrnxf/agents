@@ -33,15 +33,5 @@ export const attachmentLimits = {
  */
 export const MAX_UPLOAD_REQUEST_BYTES = 26 * MIB
 
-/** A size for a line of the model or a message of the API: 12 KiB, 3.4 MiB. */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < MIB) return `${round(bytes / 1024)} KiB`
-  if (bytes < 1024 * MIB) return `${round(bytes / MIB)} MiB`
-  return `${round(bytes / (1024 * MIB))} GiB`
-}
-
-function round(value: number): string {
-  if (Number.isInteger(value) || value >= 10) return String(Math.round(value))
-  return value.toFixed(1)
-}
+// The size of a line of the model, as the runner writes it too.
+export { formatBytes } from "@jrnxf/agents/chat/server"

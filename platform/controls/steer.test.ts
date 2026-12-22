@@ -26,6 +26,7 @@ import echo from "@/tests/fixtures/agents/echo/agent"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { NoteEvent, PlatformEvent } from "@jrnxf/agents/chat/protocol"
+import type { ImageBlock } from "@jrnxf/agents/chat/server"
 
 import type { Attachments } from "../attachments/service"
 import type {
@@ -34,7 +35,7 @@ import type {
   SteerRunResponse,
 } from "../http/api-types"
 import type { Registry } from "../registry"
-import type { HeldSteer, ImageBlock } from "../runtime/runner"
+import type { HeldSteer } from "../runtime/runner"
 import type { Agent } from "@/platform/define"
 
 const origin = "https://agents.example.com"
