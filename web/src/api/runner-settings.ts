@@ -7,10 +7,20 @@
 import {
   fakeRunnerSettings,
   noRunnerSettings,
+  noRunnerSettingsPath,
+  runnerSettingsPath,
+  type RunnerRequest,
   type RunnerSettings,
   type RunnerSettingsChange,
+  type RunnerSettingsPath,
   type RunnerSettingsValues,
 } from "@jrnxf/agents/chat/client"
+import {
+  PROTOCOL_VERSION,
+  PROTOCOL_VERSION_HEADER,
+  type RunnerSettings as RunnerPathSettings,
+  type RunnerSettingsPatch,
+} from "@jrnxf/agents/chat/protocol"
 import {
   queryOptions,
   useQuery,
@@ -19,7 +29,12 @@ import {
 } from "@tanstack/react-query"
 import * as React from "react"
 
-import { windowStorage } from "./thread-sources"
+import {
+  FAKE_BASE,
+  fakeSource,
+  toBridge,
+  windowStorage,
+} from "./thread-sources"
 import { toast } from "@/components/ui/toast"
 import { shell } from "@/lib/shell"
 
@@ -81,6 +96,66 @@ export function useRunnerSettings(): RunnerSettingsView {
   const change = React.useCallback(
     (next: RunnerSettingsChange) => {
       changeRunnerSetting(client, appRunnerSettings, next).catch(() => {
+        toast.add({
+          title: "The runner did not save the setting.",
+          description: "Try again.",
+          timeout: 8_000,
+        })
+      })
+    },
+    [client],
+  )
+  return { values: data, change }
+}
+
+// The settings path of the runner (tools for threads issue 07): the shell
+// reads it through the bridge, and a dev build in the browser reads the fake
+// source. The browser app has no runner, so it gets no path.
+
+function runnerRequest(
+  send: (request: Request) => Promise<Response>,
+): RunnerRequest {
+  return (path, init = {}) => {
+    const headers = new Headers(init.headers)
+    headers.set(PROTOCOL_VERSION_HEADER, String(PROTOCOL_VERSION))
+    return send(new Request(new URL(path, FAKE_BASE), { ...init, headers }))
+  }
+}
+
+export const appRunnerSettingsPath: RunnerSettingsPath = shell
+  ? runnerSettingsPath(runnerRequest(toBridge))
+  : import.meta.env.DEV
+    ? runnerSettingsPath(
+        runnerRequest(async (request) => (await fakeSource()).fetch(request)),
+      )
+    : noRunnerSettingsPath
+
+const settingsPathKey = ["runner-settings-path"] as const
+
+export type RunnerSettingsPathView = {
+  /** Undefined while the first read runs. Null: no settings path. */
+  values: RunnerPathSettings | null | undefined
+  change(patch: RunnerSettingsPatch): void
+}
+
+/** The settings path of the runner of the app, for the screens. */
+export function useRunnerSettingsPath(): RunnerSettingsPathView {
+  const client = useQueryClient()
+  const { data } = useQuery({
+    queryKey: settingsPathKey,
+    queryFn: () => appRunnerSettingsPath.read(),
+    enabled: readsMacRunner,
+  })
+  const change = React.useCallback(
+    (patch: RunnerSettingsPatch) => {
+      const write = async () => {
+        await client.cancelQueries({ queryKey: settingsPathKey })
+        client.setQueryData(
+          settingsPathKey,
+          await appRunnerSettingsPath.write(patch),
+        )
+      }
+      write().catch(() => {
         toast.add({
           title: "The runner did not save the setting.",
           description: "Try again.",
