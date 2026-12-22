@@ -4,21 +4,23 @@ import { holdLive, type LiveHold, type LiveWant } from "./live-hold"
 import { MIN_DISPLAY_MS, REVEAL_MS } from "@/components/chat/live-timing"
 
 // The bug: a fast agent ends a step and then its turn a few ms apart, and
-// the live row of the thread shows each label for 3-200ms, too short to
+// the live row of the thread showed each label for 3-200ms, too short to
 // read, before the end replaces it. This plays such a turn through the hold
 // rule and checks what the row shows over time.
 
-const step = (n: number): LiveWant<string> => ({
-  key: `step:${n}`,
-  value: `step ${n}`,
-  final: false,
+const call = (n: number): LiveWant<string> => ({
+  key: `call:${n}`,
+  value: `call ${n}`,
+  kind: "label",
 })
-const working: LiveWant<string> = {
-  key: "working",
-  value: "Working",
-  final: false,
+const thinking: LiveWant<string> = {
+  key: "thinking",
+  value: "Thinking",
+  kind: "label",
 }
-const end: LiveWant<string> = { key: "end", value: "end", final: true }
+// A text streams in the place of the row.
+const blank: LiveWant<string> = { key: "blank", value: "blank", kind: "blank" }
+const end: LiveWant<string> = { key: "end", value: "end", kind: "end" }
 
 /**
  * Plays the wants at their times and wakes at each `wakeAt`, as the hook
@@ -27,7 +29,7 @@ const end: LiveWant<string> = { key: "end", value: "end", final: true }
 function play(events: [number, LiveWant<string>][], until: number) {
   const shown: [number, string][] = []
   let prev: LiveHold<string> | null = null
-  let want = events[0]?.[1] ?? working
+  let want = events[0]?.[1] ?? thinking
   let wake: number | null = null
   const times = new Set(events.map(([at]) => at))
   for (let now = 0; now <= until; now++) {
@@ -52,43 +54,42 @@ function play(events: [number, LiveWant<string>][], until: number) {
 // row redraws on each event of the stream, so a change to the thread view
 // model can bring the flicker back with no other test failing.
 test("the live row shows no label for less than the minimum display, and ends within it", () => {
-  // A fast turn: Working, a text step of 200ms, a call of 55ms, a text
-  // step of 42ms, and the end of the turn 4ms after the last step ends.
+  // A fast turn: Thinking, a text of 200ms, a call of 55ms, a text of
+  // 42ms, and the end of the turn 4ms after the last text ends.
   const fast = play(
     [
-      [0, working],
-      [700, step(1)],
-      [900, working],
-      [905, step(2)],
-      [960, working],
-      [968, step(3)],
-      [1010, working],
+      [0, thinking],
+      [700, blank],
+      [905, call(1)],
+      [960, thinking],
+      [968, blank],
       [1014, end],
     ],
     3000,
   )
-  // No step lasted the reveal delay, so no step label drew, and nothing
+  // The call did not last the reveal delay, so it never drew, and nothing
   // held the end.
   expect(fast).toEqual([
-    [0, "Working"],
+    [0, "Thinking"],
+    [700, "blank"],
     [1014, "end"],
   ])
 
-  // Steps that last past the reveal, then the end 40ms after the last one.
+  // Calls that last past the reveal, then the end 40ms after the last one.
   const slow = play(
     [
-      [0, working],
-      [700, step(1)],
-      [1300, step(2)],
-      [1800, working],
+      [0, thinking],
+      [700, call(1)],
+      [1300, call(2)],
+      [1800, thinking],
       [1840, end],
     ],
     4000,
   )
   expect(slow).toEqual([
-    [0, "Working"],
-    [700 + REVEAL_MS, "step 1"],
-    [1000 + MIN_DISPLAY_MS, "step 2"],
+    [0, "Thinking"],
+    [700 + REVEAL_MS, "call 1"],
+    [1000 + MIN_DISPLAY_MS, "call 2"],
     [1600 + MIN_DISPLAY_MS, "end"],
   ])
   for (const [i, [at]] of slow.entries()) {
@@ -98,17 +99,17 @@ test("the live row shows no label for less than the minimum display, and ends wi
     }
   }
 
-  // The end draws no label to hold: a turn that goes on after a card (or a
+  // The end draws no row to hold: a turn that goes on after a card (or a
   // new turn, which mounts one frame before it runs) shows its row at once.
   const resumed = play(
     [
       [0, end],
-      [10, step(4)],
+      [10, call(4)],
     ],
     1000,
   )
   expect(resumed).toEqual([
     [0, "end"],
-    [10, "step 4"],
+    [10, "call 4"],
   ])
 })

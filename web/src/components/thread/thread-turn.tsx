@@ -10,8 +10,8 @@ import {
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
-  stepsText,
   type ChildStep,
+  type LiveRow,
   type NoticeFrom,
   type ThreadLine,
   type ThreadNotice,
@@ -36,7 +36,6 @@ import {
   GitPullRequestIcon,
   HourglassIcon,
   ListChecksIcon,
-  Loader2Icon,
   MessageSquareTextIcon,
   SearchIcon,
   SparklesIcon,
@@ -60,6 +59,7 @@ import { useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { MarkdownText } from "@/components/ai/markdown"
+import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
 import {
   Collapsible,
@@ -84,7 +84,7 @@ const verbIcons: Record<string, LucideIcon> = {
 }
 
 /** The steps whose argument is prose, not a path or a command. */
-const prose = new Set(["Thought", "Said", "Working"])
+const prose = new Set(["Thought", "Said", "Working", "Thinking", "Writing"])
 
 const lineIcons: Record<ThreadLine["kind"], LucideIcon> = {
   stopped: CircleStopIcon,
@@ -96,7 +96,12 @@ const lineIcons: Record<ThreadLine["kind"], LucideIcon> = {
   skipped: CircleHelpIcon,
 }
 
-/** A row of a step: its icon, the verb, the argument and the time. */
+/**
+ * A row of a step: its icon, the verb, the argument and the time. The live
+ * row has no icon: its verb shimmers, as the Thinking label of the run page.
+ * It has the height of a line of text, so the first line of a reply takes
+ * its place and nothing under it moves.
+ */
 function StepRow({
   verb,
   argument,
@@ -108,24 +113,38 @@ function StepRow({
   ms: number
   live?: boolean
 }) {
-  const Icon = live ? Loader2Icon : (verbIcons[verb] ?? WrenchIcon)
+  const Icon = verbIcons[verb] ?? WrenchIcon
   return (
     <div
       data-slot="thread-step"
       data-live={live || undefined}
-      className="grid h-[30px] grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2 rounded-lg px-2 text-ui"
+      className={cn(
+        "grid items-center gap-2 rounded-lg px-2 text-ui",
+        live
+          ? // The line height of the reply, so the row and its first line swap in place.
+            "h-[22px] grid-cols-[minmax(0,1fr)_auto]"
+          : "h-[30px] grid-cols-[20px_minmax(0,1fr)_auto]",
+      )}
     >
-      <Icon
-        aria-hidden
-        className={cn(
-          "size-3.5 justify-self-center",
-          live
-            ? "animate-spin text-live motion-reduce:animate-none"
-            : "text-muted-foreground",
-        )}
-      />
+      {!live && (
+        <Icon
+          aria-hidden
+          className="size-3.5 justify-self-center text-muted-foreground"
+        />
+      )}
       <span className="min-w-0 truncate text-muted-foreground">
-        <b className="mr-1.5 font-medium text-foreground">{verb}</b>
+        {live ? (
+          <Shimmer
+            as="b"
+            duration={1.5}
+            strong
+            className="mr-1.5 font-medium text-muted-foreground"
+          >
+            {verb}
+          </Shimmer>
+        ) : (
+          <b className="mr-1.5 font-medium text-foreground">{verb}</b>
+        )}
         {argument !== "" && (
           <span
             className={cn(
@@ -149,7 +168,11 @@ function StepRow({
   )
 }
 
-/** The steps of a finished turn, folded into one line that opens them. */
+/**
+ * The steps of a turn, folded into one line that opens them. While the turn
+ * runs the line says "Working 12s" and shimmers. When it ends the same line
+ * says "Worked for 13s", so nothing moves (the T3 Code model).
+ */
 function Fold({
   fold,
   steps,
@@ -157,9 +180,8 @@ function Fold({
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
 }) {
-  const count = stepsText(fold.steps)
   return (
-    <Collapsible className="flex flex-col">
+    <Collapsible className="flex flex-col" disabled={steps.length === 0}>
       <CollapsibleTrigger
         data-slot="thread-fold"
         render={
@@ -175,25 +197,29 @@ function Fold({
           aria-hidden
           className="size-3.5 transition-transform duration-120 ease-out group-data-[panel-open]/fold:rotate-90 motion-reduce:transition-none"
         />
-        {/* "Worked 3m 40s · 9 steps": the words of the run page. */}
-        <span>
-          Worked
-          {/* Whole seconds, as the home list and the panel: no "Worked 0s". The run page keeps tenths. */}
-          {fold.workMs >= 500 && (
-            <span className="ml-1 meta-size num">
-              {" "}
-              {formatDuration(fold.workMs / 1000)}
+        {fold.live ? (
+          <span>
+            <Shimmer duration={1.5} strong className="text-muted-foreground">
+              Working
+            </Shimmer>
+            <span className="ml-1.5 meta-size num">
+              {formatLiveDuration(fold.workMs)}
             </span>
-          )}
-        </span>
-        {count !== null && (
-          <>
-            <span
-              aria-hidden
-              className="size-[3px] rounded-full bg-current/50"
-            />
-            <span>{count}</span>
-          </>
+          </span>
+        ) : (
+          // "Worked for 13s", as Codex, T3 Code and Claude Code write it.
+          <span>
+            Worked
+            {/* Whole seconds, as the home list and the panel: no "Worked for 0s". The run page keeps tenths. */}
+            {fold.workMs >= 500 && (
+              <>
+                {" for "}
+                <span className="meta-size num">
+                  {formatDuration(fold.workMs / 1000)}
+                </span>
+              </>
+            )}
+          </span>
         )}
         {fold.children > 0 && (
           <>
@@ -241,35 +267,24 @@ function SystemLine({ line }: { line: ThreadLine }) {
   )
 }
 
-/** What the live step row says: the verb, the argument and the time. */
-type LiveLabel = { verb: string; argument: string; ms: number }
-
 /**
- * What the live row of the turn wants to show now: the step that runs, or
- * "Working" with the time of the turn between two steps, or its end (null)
- * once the turn ended or a card waits.
+ * What the live row of the turn wants to show now: the call that runs or
+ * "Thinking", no row while a text streams in its place, or the end once the
+ * turn ended or a card waits.
  */
-function liveWant(turn: ThreadTurn): LiveWant<LiveLabel | null> {
+function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
   if (!turn.running || turn.waiting) {
-    return { key: "end", value: null, final: true }
+    return { key: "end", value: null, kind: "end" }
   }
-  const step = turn.liveStep
-  return step === null
-    ? {
-        key: "working",
-        value: { verb: "Working", argument: "", ms: turn.workMs },
-        final: false,
-      }
-    : {
-        key: `step:${step.step.step}`,
-        value: { verb: step.verb, argument: step.argument, ms: step.ms },
-        final: false,
-      }
+  const row = turn.liveStep
+  return row === null
+    ? { key: "blank", value: null, kind: "blank" }
+    : { key: `${row.verb} ${row.argument}`, value: row, kind: "label" }
 }
 
 function sameHold(
-  a: LiveHold<LiveLabel | null>,
-  b: LiveHold<LiveLabel | null> | null,
+  a: LiveHold<LiveRow | null>,
+  b: LiveHold<LiveRow | null> | null,
 ): boolean {
   if (b === null) return false
   const [x, y] = [a.shown.value, b.shown.value]
@@ -285,17 +300,14 @@ function sameHold(
 }
 
 /**
- * The label of the live row by the hold rule of `holdLive`, or null when
- * the row shows the end of the turn. A timer draws the row again when the
- * label that waits can show.
+ * The live row by the hold rule of `holdLive`, or null for no row. A timer
+ * draws the row again when the state that waits can show.
  */
-function useLiveLabel(turn: ThreadTurn): LiveLabel | null {
+function useLiveRow(turn: ThreadTurn): LiveRow | null {
   // The browser clock of the edge that the last timer woke for, so a timer
   // that fires early still draws past its edge.
   const [clock, setClock] = React.useState(0)
-  const [prev, setPrev] = React.useState<LiveHold<LiveLabel | null> | null>(
-    null,
-  )
+  const [prev, setPrev] = React.useState<LiveHold<LiveRow | null> | null>(null)
   // oxlint-disable-next-line react/purity -- a label stamps the time it first draws, and its hold counts from it
   const now = Math.max(clock, Date.now())
   const { state, wakeAt } = holdLive(prev, liveWant(turn), now)
@@ -312,15 +324,11 @@ function useLiveLabel(turn: ThreadTurn): LiveLabel | null {
   return state.shown.value
 }
 
-/**
- * The step that runs now. Between two steps no step is open, so the row
- * says "Working" with the time of the turn, and the turn does not jump.
- * It has the height of the fold that takes its place at the end.
- */
-function LiveStep({ label }: { label: LiveLabel }) {
+/** The step that runs now, under the text, where new text comes. */
+function LiveStep({ step }: { step: LiveRow }) {
   return (
     <div data-slot="thread-live-step" className="-mx-2 flex flex-col">
-      <StepRow verb={label.verb} argument={label.argument} ms={label.ms} live />
+      <StepRow verb={step.verb} argument={step.argument} ms={step.ms} live />
     </div>
   )
 }
@@ -517,15 +525,39 @@ function ChildSteps({
   )
 }
 
+/**
+ * A text of the agent in the turn. While it streams, its new words fade in
+ * and no caret shows, as in Gemini and T3 Code.
+ */
+function ReplyText({
+  text,
+  streaming,
+  slot = "thread-note",
+}: {
+  text: string
+  streaming: boolean
+  slot?: string
+}) {
+  return (
+    <div
+      data-slot={slot}
+      // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+      className="flex flex-col gap-2 text-[13.5px]/[22px] text-foreground [&_p]:my-0"
+    >
+      <MarkdownText text={text} streaming={streaming} caret={false} fadeIn />
+    </div>
+  )
+}
+
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   const summaries = useSummaries()
-  // The live row holds its last label until it showed long enough, also
-  // past the end of the turn. The end (the fold, the answer and the lines)
-  // then shows in one draw, in place of the row.
-  const live = useLiveLabel(turn)
-  const ended = live === null
+  const live = useLiveRow(turn)
+  // A label that holds past the end of the turn keeps the turn live: the
+  // fold says "Worked for" and the end lines show once it goes.
+  const holding = live !== null && (!turn.running || turn.waiting)
   return (
-    <div data-slot="thread-turn" className="flex flex-col gap-3">
+    // 8px between the blocks of the agent, as T3 Code spaces its rows.
+    <div data-slot="thread-turn" className="flex flex-col gap-2">
       {turn.notices.map((notice, index) => (
         <NoticeRow
           // A notice has no id of its own, and the notices never reorder.
@@ -542,7 +574,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           <div
             data-slot="thread-message"
             // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
-            className="max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
+            className="mb-1 max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
           >
             <ThreadMessage text={message.text} />
           </div>
@@ -550,14 +582,17 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
         </React.Fragment>
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
-      {ended && turn.fold !== null && (
-        <Fold fold={turn.fold} steps={turn.steps} />
+      {turn.fold !== null && (
+        <Fold
+          fold={holding ? { ...turn.fold, live: true } : turn.fold}
+          steps={turn.steps}
+        />
       )}
       <ChildSteps steps={turn.steps} summaries={summaries} />
       {turn.pullRequests.map((line) => (
         <PullRequestRow key={`${line.repository}#${line.number}`} line={line} />
       ))}
-      {/* The answer to a card: above the live step while the turn runs, below the fold once it ends. */}
+      {/* The answer to a card: above the reply and the live step while the turn runs, below the fold once it ends. */}
       {turn.answers.map((line, index) =>
         line.kind === "question" ? (
           <AnsweredQuestionCard key={index} card={line} />
@@ -565,27 +600,31 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           <SystemLine key={index} line={line} />
         ),
       )}
-      {live !== null && <LiveStep label={live} />}
-      {ended && turn.answer !== null && (
-        <div
-          data-slot="thread-answer"
-          // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
-          className="flex flex-col gap-2 text-[13.5px]/[22px] text-foreground [&_p]:my-0"
-        >
-          {/* The text before a card is no final answer: the card mock draws it in the regular weight. */}
-          <MarkdownText
-            text={turn.answer.lead}
-            className={turn.waiting ? undefined : "font-semibold"}
-          />
-          {turn.answer.body !== "" && <MarkdownText text={turn.answer.body} />}
-        </div>
+      {/* The texts before the answer stay in view, while the turn runs and after it ends. */}
+      {turn.notes.map((note) => (
+        <ReplyText key={note.step} text={note.text} streaming={false} />
+      ))}
+      {turn.answer !== null && (
+        // The answer has no style of its own, as in the products of the
+        // streaming survey (0 of 10 set it apart).
+        <ReplyText
+          slot="thread-answer"
+          text={[turn.answer.lead, turn.answer.body]
+            .filter((part) => part !== "")
+            .join("\n\n")}
+          streaming={turn.answer.streaming}
+        />
       )}
-      {ended && turn.cut !== null && (
+      {/* Under the text, where new text comes, as Codex and Claude Code place their live line. */}
+      {live !== null && <LiveStep step={live} />}
+      {!holding && turn.cut !== null && (
         <CutTurnLine turn={turn.id} line={turn.cut} />
       )}
-      {ended &&
+      {!holding &&
         turn.lines.map((line, index) => <SystemLine key={index} line={line} />)}
-      {ended && turn.failed !== null && <FailedTurnLine line={turn.failed} />}
+      {!holding && turn.failed !== null && (
+        <FailedTurnLine line={turn.failed} />
+      )}
     </div>
   )
 }
