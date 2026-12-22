@@ -207,7 +207,7 @@ export function messageFits(draft: Draft): boolean {
 
 /** The refusal codes of a draft whose notes break a limit (notes spec 5.2). */
 export const NOTE_REFUSAL = {
-  /** Too many notes, a long comment, or a copy over its cap. */
+  /** Too many notes, a long comment, a copy over its cap, or one id twice. */
   overLimit: "notes_over_limit",
   /** The `user.message` with its notes is over the entry limit. */
   tooLarge: "message_too_large",
@@ -290,15 +290,23 @@ export function notesProblem(draft: Draft): NoteProblem | undefined {
       `The message has ${notes.length} notes, and the limit is ${NOTE_LIMITS.notes}.`,
     )
   }
+  // A reader may key a note on its id, so one draft holds each id once. The app makes the ids (`addNote`), but
+  // another client may not.
+  const ids = new Set<string>()
   for (const [index, note] of notes.entries()) {
+    if (ids.has(note.id)) {
+      return overLimit(`Note ${index + 1}: the id ${note.id} is used twice.`)
+    }
+    ids.add(note.id)
     if (note.text.length > NOTE_LIMITS.comment) {
       return overLimit(
         `Note ${index + 1}: the comment is over ${NOTE_LIMITS.comment} characters.`,
       )
     }
     const problem = copyProblem(note.on)
-    if (problem !== undefined)
+    if (problem !== undefined) {
       return overLimit(`Note ${index + 1}: ${problem}.`)
+    }
   }
   if (!messageFits(draft)) {
     return {
