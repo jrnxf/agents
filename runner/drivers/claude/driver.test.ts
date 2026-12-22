@@ -1360,7 +1360,7 @@ describe("the Claude driver with the thread tools", () => {
       sink: record.sink,
       cwd: "/home/user/project",
       options: () => ({}),
-      threadTools: { urls: { thread: "", pr: "" }, token },
+      threadTools: { urls: { thread: "", pr: "", chat: "" }, token },
       query() {
         throw new Error(`Connection failed with Bearer ${token}`)
       },
@@ -1393,6 +1393,7 @@ describe("the Claude driver with the thread tools", () => {
           urls: {
             thread: "http://127.0.0.1:9/mcp/thread",
             pr: "http://127.0.0.1:9/mcp/pr",
+            chat: "http://127.0.0.1:9/mcp/chat",
           },
           token,
         },
