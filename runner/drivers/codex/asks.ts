@@ -72,6 +72,14 @@ export function decisionOf(
   return decisions[option] ?? "decline"
 }
 
+/** The line for a note that cannot reach Codex with the answer. */
+export const NO_NOTE_LINE = "Codex takes no note with an answer."
+
+/** The steer that carries the owner's note after the answer. */
+export function noteSteer(note: string) {
+  return `My note on that approval: ${note}`
+}
+
 // The lines that the thread shows when the runner answers by itself.
 export const SECRET_LINE =
   "Codex asked for a secret. Type it in Codex CLI, not here."
@@ -109,12 +117,17 @@ export const declines: Partial<Record<string, unknown>> = {
 const onTurn = { turnId: z.string(), itemId: z.string() }
 const commandApproval = z.looseObject({
   ...onTurn,
+  // Older servers send no kind: it is then a command.
+  kind: z.string().nullish(),
   reason: z.string().nullish(),
   command: z.string().nullish(),
   cwd: z.string().nullish(),
   networkApprovalContext: z
     .looseObject({ host: z.string(), protocol: z.string() })
     .nullish(),
+  // Not in the 0.167.1 types of this request, but in the auto review of a
+  // stdin write: read it if it comes.
+  stdin: z.string().nullish(),
 })
 const fileApproval = z.looseObject({
   ...onTurn,
@@ -152,33 +165,134 @@ const fileChanges = z.looseObject({
   ),
 })
 
+// Bidi controls and marks (U+202A-U+202E, U+2066-U+2069, U+200E/F,
+// U+061C), the line and paragraph separators, the C0 and C1 controls and
+// DEL. A newline and a tab stay where the text keeps its lines.
+const hidden =
+  // oxlint-disable-next-line eslint/no-control-regex -- it finds the controls to show them
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g
+const hiddenInLines =
+  // oxlint-disable-next-line eslint/no-control-regex -- it finds the controls to show them
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g
+
+const escapes: Partial<Record<string, string>> = {
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+}
+
+/**
+ * Model text as the owner can read it: each control or bidi character
+ * shows as an escape such as `\u202e`, so the text cannot hide or reorder
+ * what it says. With `lines`, a newline and a tab stay.
+ */
+export function visible(text: string, lines = false): string {
+  return text.replace(
+    lines ? hiddenInLines : hidden,
+    (char) =>
+      escapes[char] ?? `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  )
+}
+
+const CUT = " (cut)"
+
+/** The text, cut at `max` characters with a mark. */
+export function capped(text: string, max: number): string {
+  return text.length <= max ? text : text.slice(0, max - CUT.length) + CUT
+}
+
+/** The longest line of an effect, and of a value in a title or a label. */
+export const EFFECT_MAX = 2000
+const SHORT_MAX = 200
+
+const line = (text: string) => capped(visible(text, true), EFFECT_MAX)
+const short = (text: string) => capped(visible(text), SHORT_MAX)
+
+/** The kinds of a command approval that the card shows. */
+const commandKinds = new Set(["command", "humanCommand"])
+
+/** The line for a command approval of a kind that the card cannot show. */
+export function unknownKindLine(kind: string) {
+  return `Codex asked to approve an action of the kind "${short(kind)}", which this app cannot show. The runner declined it.`
+}
+
+/** The facts of a card: Codex's reason, apart from the title. */
+function whyField(reason: string | null | undefined) {
+  const text = reason?.trim()
+  return text ? [{ label: "Why", value: line(text) }] : []
+}
+
+/** A request that the card shows, or one that the runner declines. */
+export type Asked =
+  | { turnId: string; ask: ApprovalAsk }
+  | { turnId: string; declined: string }
+
 /**
  * The card of a command approval or a file change approval, with the
- * Codex turn that asks. Null when the request does not fit its shape.
+ * Codex turn that asks. The title says what Codex wants, and Codex's
+ * reason is the "Why" field. Each value from the model shows its control
+ * characters. A kind that the card cannot show is declined with a line.
+ * Null when the request does not fit its shape.
  */
 export function approvalAsk(
   method: string,
   params: unknown,
   lookup: ItemLookup,
-): { turnId: string; ask: ApprovalAsk } | null {
+): Asked | null {
   if (method === "item/commandExecution/requestApproval") {
     const one = commandApproval.safeParse(params)
     if (!one.success) return null
     const { turnId, itemId, reason, cwd, networkApprovalContext } = one.data
+    const kind = one.data.kind ?? "command"
     const command =
       typeof one.data.command === "string"
         ? innerCommand(one.data.command)
         : null
+    if (kind === "writeStdin") {
+      const sent = one.data.stdin ?? command
+      const effect = [
+        cwd ? line(`In ${cwd}`) : null,
+        sent === null
+          ? "Codex did not show the input."
+          : capped(`Input: ${visible(sent)}`, EFFECT_MAX),
+      ]
+      return {
+        turnId,
+        ask: {
+          step: lookup(itemId).step,
+          toolName: "Bash",
+          toolUseId: itemId,
+          input: {
+            ...(sent === null ? {} : { stdin: sent }),
+            ...(cwd ? { cwd } : {}),
+          },
+          reason: null,
+          question: "Codex wants to send input to a running command.",
+          effect: effect.filter((one) => one !== null).join("\n"),
+          fields: whyField(reason),
+          body: null,
+          calls: 1,
+          // Codex names no session grant for input.
+          options: approvalOptions(null),
+        },
+      }
+    }
+    if (!commandKinds.has(kind)) {
+      return { turnId, declined: unknownKindLine(kind) }
+    }
+    const host = networkApprovalContext?.host ?? null
     const input: JsonObject = {
       ...(command === null ? {} : { command }),
       ...(cwd ? { cwd } : {}),
-      ...(networkApprovalContext ? { host: networkApprovalContext.host } : {}),
+      ...(host === null ? {} : { host }),
     }
     const effect = [
-      cwd ? `In ${cwd}` : null,
-      command === null ? null : `$ ${command}`,
+      cwd ? line(`In ${cwd}`) : null,
+      command === null ? null : line(`$ ${command}`),
       networkApprovalContext
-        ? `Network access to ${networkApprovalContext.host} (${networkApprovalContext.protocol})`
+        ? line(
+            `Network access to ${networkApprovalContext.host} (${networkApprovalContext.protocol})`,
+          )
         : null,
       SESSION_LINE,
     ]
@@ -189,20 +303,19 @@ export function approvalAsk(
         toolName: "Bash",
         toolUseId: itemId,
         input,
-        reason: reason ?? null,
+        reason: null,
         question:
-          reason?.trim() ||
-          (command === null
+          command === null
             ? "Codex wants to run a command."
-            : `Codex wants to run \`${command}\`.`),
-        effect: effect.filter((line) => line !== null).join("\n"),
-        fields: [],
+            : `Codex wants to run \`${short(command)}\`.`,
+        effect: effect.filter((one) => one !== null).join("\n"),
+        fields: whyField(reason),
         body: null,
         calls: 1,
         options: approvalOptions(
-          networkApprovalContext
-            ? `Allow network access to \`${networkApprovalContext.host}\` for the rest of the session`
-            : "Allow this command for the rest of the session",
+          host === null
+            ? "Allow this command for the rest of the session"
+            : `Allow network access to \`${short(host)}\` for the rest of the session`,
         ),
       },
     }
@@ -219,8 +332,10 @@ export function approvalAsk(
       : []
     const only = changes.length === 1 ? changes[0] : undefined
     const effect = [
-      ...changes.map(({ path, kind }) => `${kind} ${path}`),
-      ...(grantRoot ? [`Write access to ${grantRoot}`] : []),
+      ...(changes.length === 0
+        ? ["Codex did not name the files."]
+        : changes.map(({ path, kind }) => line(`${kind} ${path}`))),
+      ...(grantRoot ? [line(`Write access to ${grantRoot}`)] : []),
       SESSION_LINE,
     ]
     return {
@@ -230,21 +345,19 @@ export function approvalAsk(
         toolName: only ? "Edit" : "MultiEdit",
         toolUseId: itemId,
         input: { changes, ...(grantRoot ? { grantRoot } : {}) },
-        reason: reason ?? null,
-        question:
-          reason?.trim() ||
-          (only
-            ? `Codex wants to change \`${only.path}\`.`
-            : changes.length > 1
-              ? `Codex wants to change ${changes.length} files.`
-              : "Codex wants to change files."),
+        reason: null,
+        question: only
+          ? `Codex wants to change \`${short(only.path)}\`.`
+          : changes.length > 1
+            ? `Codex wants to change ${changes.length} files.`
+            : "Codex wants to change files.",
         effect: effect.join("\n"),
-        fields: [],
+        fields: whyField(reason),
         body: null,
         calls: 1,
         options: approvalOptions(
           grantRoot
-            ? `Allow writes under \`${grantRoot}\` for the rest of the session`
+            ? `Allow writes under \`${short(grantRoot)}\` for the rest of the session`
             : "Allow changes to these files for the rest of the session",
         ),
       },

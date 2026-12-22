@@ -199,13 +199,6 @@ function scriptOf(scenario: DriverScenario): FakeCodexStep[] {
       return [
         ...boot(),
         startTurn("t1", [...heldCommand("t1"), commandApproval("t1")]),
-        {
-          reply: { id: 50, result: { decision: "accept" } },
-          after: [
-            item("completed", "t1", command("c1", "completed", "200", 0)),
-            ...answer("t1", "Done.").slice(1),
-          ],
-        },
         { reply: { id: 50, result: { decision: "cancel" } } },
         interruptTurn("t1"),
       ]
@@ -601,6 +594,39 @@ test("a stop leaves Codex waiting on an approval", async () => {
   const stop = sent.findIndex((line) => line["method"] === "turn/interrupt")
   expect(cancel).toBeLessThan(stop)
   expect(sent.filter((line) => line["id"] === 50)).toHaveLength(1)
+})
+
+// Bug: "Deny" lets the command run, or "Deny and stop" lets the turn go on.
+test("a Codex command that the owner denies still runs", async () => {
+  const taps = [{ option: "decline" }, { option: "cancel" }]
+  const record = recordingSink(() =>
+    Promise.resolve({ answer: taps.shift() ?? "deny" }),
+  )
+  const { driver, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", [...heldCommand("t1"), commandApproval("t1")]),
+      // The fake Codex exits on any other answer.
+      {
+        reply: { id: 50, result: { decision: "decline" } },
+        after: [
+          item("completed", "t1", command("c1", "declined")),
+          commandApproval("t1", 51),
+        ],
+      },
+      { reply: { id: 51, result: { decision: "cancel" } } },
+      interruptTurn("t1"),
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Fetch it."))
+  const outcome = await record.ended("turn-1")
+
+  // "Deny and stop" stops the turn, as a stop does.
+  expect(outcome.result.terminalReason).toBe("aborted_streaming")
+  expect(receivedBy(dir).map((line) => line["result"])).toContainEqual({
+    decision: "decline",
+  })
 })
 
 // Bug: the driver puts the answers back by their place in the Codex list,

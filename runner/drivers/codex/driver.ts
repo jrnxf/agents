@@ -15,6 +15,8 @@ import {
   decisionOf,
   declineLines,
   declines,
+  NO_NOTE_LINE,
+  noteSteer,
   questionPlan,
   questionResult,
   SECRET_LINE,
@@ -502,17 +504,53 @@ export function makeCodexDriver(
       return respond(null, ask, { decision: "decline" })
     }
     if (turn.stopped) return respond(null, ask, ask.cancel)
+    if ("declined" in asked) {
+      notice(turn, String(id), asked.declined)
+      return respond(null, ask, { decision: "decline" })
+    }
     turn.asks.set(id, ask)
     let decision: string = "cancel"
+    let note = ""
     try {
       const reply = await sink.approval(turn.id, asked.ask)
       decision = decisionOf(reply, asked.ask.options ?? [])
+      note = reply.note?.trim() ?? ""
     } catch {
       // The card closed with no answer, as at the end of the turn.
     }
+    // A stop may have sent its cancel before the owner answered.
+    const ok = !ask.answered
     respond(turn, ask, { decision })
+    // A note with "Deny and stop" would reach a turn that stops.
+    if (note !== "") {
+      sendNote(turn, asked.ask.toolUseId, note, ok && decision !== "cancel")
+    }
     // "Deny and stop" ends the turn, as a stop does.
     if (decision === "cancel" && !turn.finished) halt(turn)
+  }
+
+  /**
+   * Sends the owner's note after the answer, as a steer of the Codex turn:
+   * the Codex answer has no field for it. A note that cannot go gets a line.
+   */
+  function sendNote(turn: Turn, toolUseId: string, note: string, ok: boolean) {
+    const p = turn.proc
+    const codexTurn = turn.codexTurn
+    const goes =
+      ok &&
+      !turn.stopped &&
+      !turn.finished &&
+      p !== null &&
+      !p.gone &&
+      codexTurn !== null
+    if (!goes) return notice(turn, toolUseId, NO_NOTE_LINE)
+    p.rpc
+      .request("turn/steer", {
+        threadId: p.threadId,
+        input: input(noteSteer(note)),
+        expectedTurnId: codexTurn,
+      })
+      .catch(() => notice(turn, toolUseId, NO_NOTE_LINE))
   }
 
   /**
