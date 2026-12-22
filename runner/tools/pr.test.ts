@@ -212,6 +212,7 @@ async function waitFor(check: () => boolean, what: string) {
 /** A thread in the folder whose turn stands still. */
 async function thread(s: Setup): Promise<string> {
   const id = crypto.randomUUID()
+  await s.runner.repositories.add(s.work, true)
   const command: Command = {
     id: crypto.randomUUID(),
     thread: id,

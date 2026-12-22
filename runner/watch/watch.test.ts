@@ -205,6 +205,7 @@ test("a thread whose branch has a pull request shows none in the summary", async
   })
   const runner = startCore(gh)
   const thread = crypto.randomUUID()
+  await runner.repositories.add(folder, true)
   const made = await runner.command(
     create(thread, { folder, repository: REPOSITORY }),
   )
@@ -318,6 +319,7 @@ test("a delete of a thread leaves its pull request rows", async () => {
   const storeFolder = join(tempFolder(), "store")
   const runner = startCore(gh, { folder: storeFolder })
   const thread = crypto.randomUUID()
+  await runner.repositories.add(folder, true)
   await runner.command(create(thread, { folder, repository: REPOSITORY }))
   await waitFor(
     () => (summaryOf(runner, thread)?.pullRequests ?? []).length === 1,
@@ -409,6 +411,7 @@ test("two threads in one folder do not both get the pull request of its branch",
   const runner = startCore(gh, { hold: true })
   const a = crypto.randomUUID()
   const b = crypto.randomUUID()
+  await runner.repositories.add(folder, true)
   await runner.command(create(a, { folder, repository: REPOSITORY }))
   await runner.command(create(b, { folder, repository: REPOSITORY }))
   const holders = () =>
@@ -432,6 +435,7 @@ test("a link by branch leaves the last time of an idle thread", async () => {
     pace: { ...PACE, fast: 60_000 },
   })
   const thread = crypto.randomUUID()
+  await runner.repositories.add(folder, true)
   await runner.command(create(thread, { folder, repository: REPOSITORY }))
   await waitFor(() => finds(gh) > 0, "a look while the turn runs")
   gh.set({
@@ -464,6 +468,7 @@ test("a pull request that opens again after a close reads open", async () => {
   })
   const runner = startCore(gh)
   const thread = crypto.randomUUID()
+  await runner.repositories.add(folder, true)
   await runner.command(create(thread, { folder, repository: REPOSITORY }))
   const stateOf = () => summaryOf(runner, thread)?.pullRequests?.[0]?.state
   await waitFor(() => stateOf() === "closed", "the read of the close")
@@ -490,6 +495,7 @@ test("a pull request that the owner opens again on github.com reads open while t
   })
   const runner = startCore(gh)
   const thread = crypto.randomUUID()
+  await runner.repositories.add(folder, true)
   await runner.command(create(thread, { folder, repository: REPOSITORY }))
   const stateOf = () => summaryOf(runner, thread)?.pullRequests?.[0]?.state
   await waitFor(() => stateOf() === "closed", "the read of the close")
@@ -520,6 +526,7 @@ test("a find after a turn that fails once is tried again", async () => {
     { hold: true, pace: { ...PACE, fast: 60_000 } },
   )
   const thread = crypto.randomUUID()
+  await runner.repositories.add(folder, true)
   await runner.command(create(thread, { folder, repository: REPOSITORY }))
   await waitFor(() => finds(fake) > 0, "a look while the turn runs")
   fake.set({

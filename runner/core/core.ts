@@ -2,6 +2,7 @@ import { join } from "node:path"
 
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
+import { makeRepositories, type Repositories } from "../repositories/list"
 import { openStore, type Store } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
@@ -128,6 +129,11 @@ export type Runner = {
    */
   readonly recovered: Promise<void>
   /**
+   * The repository list and the trust marks (runner spec 5.11). Only the
+   * socket reaches it (rule 9): no command sets a mark.
+   */
+  readonly repositories: Repositories
+  /**
    * Stops each thread host in parallel, then the keep-awake and the store.
    * It writes no result: a cut turn resumes at the next start (spec 5.5).
    * A second call gets the same promise.
@@ -178,6 +184,10 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     ...(options.now ? { now: options.now } : {}),
   })
+  const repositories = makeRepositories(store)
+  // The marks of the first start hold no repository: read each one now, in
+  // the background. A stop during it ends the reads.
+  void repositories.fill().catch(() => {})
   /**
    * The host of each thread. A host whose restart check failed stays here,
    * stopped, so each command of its thread rejects with `HostStopped` until
@@ -308,6 +318,7 @@ export function startRunner(options: RunnerOptions): Runner {
   function makeHost(thread: string): ThreadHost {
     const host = makeThreadHost({
       store,
+      repositories,
       thread,
       makeDriver(input) {
         const driver = options.makeDriver({ ...input, records })
@@ -541,6 +552,7 @@ export function startRunner(options: RunnerOptions): Runner {
     recovered,
     children,
     pulls,
+    repositories,
     command,
     threads: () => list.summaries(),
     followThreads: (cursor) => list.follow(cursor),

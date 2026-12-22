@@ -13,12 +13,17 @@ import {
   refuseUnknownCommand,
   type SourceInfo,
 } from "@jrnxf/agents/chat/protocol"
+import {
+  repositoryAddSchema,
+  repositoryPatchSchema,
+} from "@jrnxf/agents/chat/protocol"
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 
 import { HostStopped, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
 import { providers } from "../providers"
+import { FolderMissing } from "../repositories/list"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
@@ -220,6 +225,20 @@ function cursorOf(request: Request, url: URL): string | null {
 const INFO_WAIT_MS = 3_000
 
 const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
+const REPOSITORY_PATH = /^\/v1\/repositories\/([^/]+)$/
+
+function repositoryMissing(): Response {
+  return problem(404, "repository_unknown", "The list holds no such folder.")
+}
+
+/** The JSON of a body, or undefined when it is not JSON. */
+async function jsonOf(request: Request): Promise<unknown> {
+  try {
+    return (await request.json()) as unknown
+  } catch {
+    return undefined
+  }
+}
 
 export function startServer(options: ServerOptions): RunnerServer {
   const { folder, core } = options
@@ -313,6 +332,63 @@ export function startServer(options: ServerOptions): RunnerServer {
     return stream(request, source, threadMessage, clock)
   }
 
+  // The repository list and the trust marks (runner spec 5.11), on the
+  // socket only. Only these paths set a mark (rule 9): no command and no
+  // hub frame does.
+  async function repositoryPaths(
+    request: Request,
+    url: URL,
+  ): Promise<Response | null> {
+    const method = request.method
+    if (url.pathname === "/v1/repositories") {
+      if (method === "GET") {
+        return Response.json({ repositories: core.repositories.list() })
+      }
+      if (method !== "POST") return null
+      const body = await jsonOf(request)
+      const parsed = repositoryAddSchema.safeParse(body)
+      if (!parsed.success) {
+        return problem(
+          400,
+          "body_invalid",
+          "The body needs `folder` and `trust`.",
+        )
+      }
+      try {
+        return Response.json(
+          await core.repositories.add(parsed.data.folder, parsed.data.trust),
+        )
+      } catch (error) {
+        if (error instanceof FolderMissing) {
+          return problem(400, "folder_missing", error.message)
+        }
+        throw error
+      }
+    }
+    const match = REPOSITORY_PATH.exec(url.pathname)
+    if (match === null) return null
+    let id: string
+    try {
+      id = decodeURIComponent(match[1] ?? "")
+    } catch {
+      return problem(404, "path_unknown", "No such path.")
+    }
+    if (method === "PATCH") {
+      const parsed = repositoryPatchSchema.safeParse(await jsonOf(request))
+      if (!parsed.success) {
+        return problem(400, "body_invalid", "The body needs `trust`.")
+      }
+      const row = core.repositories.trust(id, parsed.data.trust)
+      return row === null ? repositoryMissing() : Response.json(row)
+    }
+    if (method === "DELETE") {
+      return core.repositories.remove(id)
+        ? new Response(null, { status: 204 })
+        : repositoryMissing()
+    }
+    return null
+  }
+
   async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url)
     const method = request.method
@@ -344,6 +420,8 @@ export function startServer(options: ServerOptions): RunnerServer {
       const source = core.followThreads(cursorOf(request, url))
       return stream(request, source, listMessage)
     }
+    const repositories = await repositoryPaths(request, url)
+    if (repositories !== null) return repositories
     const match = THREAD_PATH.exec(url.pathname)
     if (match !== null) {
       let thread: string

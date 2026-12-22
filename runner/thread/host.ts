@@ -40,6 +40,7 @@ import {
   firstLine,
   lastTurnFailed,
   noteTurnEntry,
+  REFUSAL,
   type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -71,6 +72,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
+import type { Repositories } from "../repositories/list"
 import type { AgentProcess, StepWrite, Store } from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
@@ -171,6 +173,11 @@ export type ThreadHost = {
 
 export type HostOptions = {
   store: Store
+  /**
+   * The trust rule (runner spec 5.11). `thread.create` in a folder that it
+   * does not trust is refused before any write.
+   */
+  repositories: Pick<Repositories, "trusted" | "note">
   thread: string
   makeDriver: MakeDriver
   processes: ProcessTable
@@ -421,6 +428,11 @@ function refused(command: Command, reason: Refusal): Receipt {
 const optionRefusal: Refusal = {
   code: HOST_REFUSAL.option,
   message: "The thread has no such option or value.",
+}
+
+const untrustedRefusal: Refusal = {
+  code: REFUSAL.folderUntrusted,
+  message: "Trust this folder on the Mac first.",
 }
 
 const attachmentsRefusal: Refusal = {
@@ -1218,6 +1230,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   async function create(command: ThreadCreate): Promise<Receipt> {
+    // The trust check comes first, before any write (runner spec 5.11). It
+    // holds for a command from the app, the hub and a tool alike. A place
+    // with no folder runs in the home folder with the user settings only,
+    // and needs no mark. The place keeps the real path that the check
+    // read, so the check and the run use the same folder.
+    let place = command.place
+    if (place.folder !== undefined) {
+      const real = options.repositories.trusted(place.folder)
+      if (real === null) {
+        closed = true
+        return refused(command, untrustedRefusal)
+      }
+      place = { ...place, folder: real }
+    }
     if (hasAttachments(command.message)) {
       closed = true
       return refused(command, attachmentsRefusal)
@@ -1226,14 +1252,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       type: "thread.start",
       ...(command.title === undefined ? {} : { title: command.title }),
       runner: command.runner,
-      place: command.place,
+      place,
       provider: command.provider,
       model: command.model,
       permissionMode: command.permissionMode,
       ...(command.parent === undefined ? {} : { parent: command.parent }),
     }
     facts.provider = command.provider
-    facts.place = command.place
+    facts.place = place
     facts.settings = {
       model: command.model,
       permissionMode: command.permissionMode,
@@ -1241,7 +1267,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     driver = options.makeDriver({
       thread,
       provider: command.provider,
-      place: command.place,
+      place,
       sink,
       data: null,
       settings: () => ({ ...facts.settings }),
@@ -1281,13 +1307,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         create: {
           logId: crypto.randomUUID(),
           provider: command.provider,
-          place: command.place,
+          place,
         },
         receipt: { command, receipt },
         queue: taken.state,
       },
       staged,
     )
+    // A trusted folder that is not on the list joins it, with no mark of
+    // its own. The list is not a part of the step: a failed read of the
+    // remote never fails the thread.
+    if (place.folder !== undefined) {
+      void options.repositories.note(place.folder).catch(() => {})
+    }
     return receipt
   }
 

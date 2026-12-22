@@ -119,6 +119,13 @@ export type ClaudeDriverOptions = {
   sink: DriverSink
   /** The folder of the thread. */
   cwd: string
+  /**
+   * Loads the project and local settings of the folder: its hooks, its MCP
+   * servers and its permission rules. False for a thread with no folder,
+   * which runs in the home folder with no trust mark (runner spec 5.11), so
+   * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads.
+   */
+  projectSettings: boolean
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
   /** The saved data of the thread, from the store. */
@@ -514,8 +521,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     return {
       cwd: config.cwd,
       // The settings of the owner, as Claude Code in the same folder loads
-      // them. The default of the SDK, said out loud (runner spec 5.3).
-      settingSources: ["user", "project", "local"],
+      // them. The default of the SDK, said out loud (runner spec 5.3). A
+      // thread with no folder loads the user settings only (spec 5.11).
+      settingSources: config.projectSettings
+        ? ["user", "project", "local"]
+        : ["user"],
       includePartialMessages: true,
       // Claude Code reads back each user message as it takes it into a turn.
       extraArgs: { "replay-user-messages": null },

@@ -30,6 +30,7 @@ import {
   type FakeDriver,
   type FakeTurn,
 } from "../drivers/fake"
+import { makeRepositories } from "../repositories/list"
 import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
 import { HOST_REFUSAL, makeThreadHost } from "../thread/host"
@@ -397,6 +398,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: true,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),
@@ -996,6 +998,7 @@ describe("the thread host", () => {
     const drivers: FakeDriver[] = []
     const host = makeThreadHost({
       store: failing,
+      repositories: makeRepositories(store),
       thread,
       processes: fakeProcesses().table,
       makeDriver({ sink }) {
@@ -1100,6 +1103,7 @@ describe("the runner core", () => {
     git("add", "-A")
     git("commit", "-q", "-m", "start")
     const runner = await h.start()
+    await runner.repositories.add(place, true)
     await runner.command({ ...create(h, "edit"), place: { folder: place } })
     await driver(h).held()
 
@@ -1344,6 +1348,7 @@ describe("the runner core", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: true,
         options: () => ({}),
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),
@@ -1970,6 +1975,7 @@ describe("the clean stop", () => {
     let stopAsked = false
     const host = makeThreadHost({
       store,
+      repositories: makeRepositories(store),
       thread,
       processes: fakeProcesses().table,
       makeDriver({ sink }) {

@@ -118,3 +118,19 @@ export const pullRequests = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.thread, t.repository, t.number] })],
 )
+
+/**
+ * The repository list of the runner and its trust marks (runner spec 5.11
+ * and 5.16). Only the socket changes a mark (runner rule 9).
+ */
+export const repositories = sqliteTable("repositories", {
+  id: text("id").primaryKey(),
+  /** The real path of the folder (`realpath`). Unique. */
+  folder: text("folder").notNull().unique(),
+  /** The `owner/name` of the `origin` remote, or null. */
+  repository: text("repository"),
+  /** When the runner added it, in ms. */
+  addedAt: integer("added_at").notNull(),
+  /** When the owner trusted it, in ms, or null with no mark. */
+  trustedAt: integer("trusted_at"),
+})

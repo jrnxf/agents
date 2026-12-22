@@ -1,14 +1,17 @@
 // The schema version of the store, and the steps that reach it. The version
 // lives in the database as `PRAGMA user_version`.
 import { sql } from "drizzle-orm"
+import { homedir } from "node:os"
 
+import { covers, realFolder } from "../repositories/path"
 import { run } from "./run"
+import { repositories, threads } from "./schema"
 
 import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -80,8 +83,72 @@ CREATE TABLE pull_requests (
 ) STRICT, WITHOUT ROWID;
 `
 
+// Version 4: the `repositories` table of the trust mark (runner spec 5.11
+// and 5.16), and the marks of the first start of this round.
+const VERSION_4_TABLE = `
+CREATE TABLE repositories (
+  id TEXT PRIMARY KEY NOT NULL,
+  folder TEXT NOT NULL UNIQUE,
+  repository TEXT,
+  added_at INTEGER NOT NULL,
+  trusted_at INTEGER
+) STRICT;
+`
+
+/**
+ * The marks of the first start of this round (runner spec 5.11). The owner
+ * ran a thread in each folder of the places of the threads, so each one gets
+ * a mark, at its real path. The step skips the home folder and each folder
+ * that holds it: a mark there would trust each folder below it. A folder
+ * that is gone gets no row. The step runs once, when the store reaches
+ * version 4, so it never marks a folder again.
+ */
+function markFirstFolders(orm: BunSQLiteDatabase) {
+  const home = realFolder(homedir()) ?? homedir()
+  const now = Date.now()
+  const rows = run(() =>
+    orm.select({ place: threads.place }).from(threads).all(),
+  )
+  const folders = new Set<string>()
+  for (const row of rows) {
+    let folder: unknown
+    try {
+      folder = (JSON.parse(row.place) as { folder?: unknown }).folder
+    } catch {
+      continue
+    }
+    if (typeof folder !== "string" || folder === "") continue
+    const real = realFolder(folder)
+    if (real === null || covers(real, home)) continue
+    folders.add(real)
+  }
+  for (const folder of folders) {
+    run(() =>
+      orm
+        .insert(repositories)
+        .values({
+          id: crypto.randomUUID(),
+          folder,
+          repository: null,
+          addedAt: now,
+          trustedAt: now,
+        })
+        .onConflictDoNothing()
+        .run(),
+    )
+  }
+}
+
+/** One step: SQL text, or a function that runs in the same transaction. */
+type Step = string | ((orm: BunSQLiteDatabase) => void)
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
-const STEPS = [VERSION_1, VERSION_2, VERSION_3]
+const STEPS: Step[][] = [
+  [VERSION_1],
+  [VERSION_2],
+  [VERSION_3],
+  [VERSION_4_TABLE, markFirstFolders],
+]
 
 /**
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each
@@ -108,7 +175,12 @@ export function migrate(client: Database, orm: BunSQLiteDatabase): void {
     .transaction(() => {
       // Read again under the write lock: another process can open the same
       // file and migrate it first.
-      for (const step of STEPS.slice(version())) client.exec(step)
+      for (const steps of STEPS.slice(version())) {
+        for (const step of steps) {
+          if (typeof step === "string") client.exec(step)
+          else step(orm)
+        }
+      }
       client.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
     .immediate()

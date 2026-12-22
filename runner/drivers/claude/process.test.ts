@@ -60,6 +60,7 @@ test("a tool process lives on after its process group is killed", async () => {
   const driver = makeClaudeDriver({
     sink: record.sink,
     cwd: dir,
+    projectSettings: true,
     options: () => ({}),
     query: fake.query,
     records: dir,
@@ -116,6 +117,7 @@ test("a stopped turn ends while its process still runs", async () => {
   const driver = makeClaudeDriver({
     sink: record.sink,
     cwd: dir,
+    projectSettings: true,
     options: () => ({}),
     query: fake.query,
     exitGraceMs: 50,
@@ -160,6 +162,7 @@ test("a background shell of a Claude Code that exited still runs", async () => {
   const driver = makeClaudeDriver({
     sink: record.sink,
     cwd: dir,
+    projectSettings: true,
     options: () => ({}),
     query: fake.query,
     records: dir,

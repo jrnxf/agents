@@ -19,6 +19,7 @@ import {
   pullRequests,
   queued,
   receipts,
+  repositories,
   runner,
   threads,
 } from "./schema"
@@ -87,6 +88,18 @@ export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
   autoFix: boolean
   tries: number
   mergeMark: boolean
+}
+
+/** A row of the repository list (runner spec 5.11). */
+export type StoredRepository = {
+  id: string
+  /** The real path of the folder. */
+  folder: string
+  /** The `owner/name` of the `origin` remote, or null. */
+  repository: string | null
+  addedAt: number
+  /** When the owner trusted it, or null with no mark. */
+  trustedAt: number | null
 }
 
 /** The fields of a new thread row. */
@@ -204,6 +217,23 @@ export type Store = {
    * retry of the delete gets it, also after a restart (protocol rule 6).
    */
   deleteThread(thread: string, receipt?: KeptCommand): void
+  /** The repository list, by folder. */
+  repositories(): StoredRepository[]
+  /**
+   * Adds a folder to the repository list, or finds its row. `trust: true`
+   * sets the mark, and `false` takes it back. `null` keeps the mark of a
+   * row, and gives a new row none. A `repository` that is not null
+   * replaces the one of the row.
+   */
+  putRepository(row: {
+    folder: string
+    repository: string | null
+    trust: boolean | null
+  }): StoredRepository
+  /** Sets or takes back the mark of a row. Null when no row has the id. */
+  trustRepository(id: string, trust: boolean): StoredRepository | null
+  /** Takes a row off the list, with its mark. False when no row has the id. */
+  deleteRepository(id: string): boolean
   close(): void
 }
 
@@ -788,6 +818,87 @@ export function openStore(options: StoreOptions): Store {
         { behavior: "immediate" },
       )
       lanes.get(thread)?.stop()
+    },
+
+    repositories() {
+      return run(() =>
+        orm.select().from(repositories).orderBy(asc(repositories.folder)).all(),
+      )
+    },
+
+    putRepository({ folder, repository, trust }) {
+      const at = now()
+      return orm.transaction(
+        (tx) => {
+          const found = run(() =>
+            tx
+              .select()
+              .from(repositories)
+              .where(eq(repositories.folder, folder))
+              .get(),
+          )
+          if (found === undefined) {
+            const row = {
+              id: crypto.randomUUID(),
+              folder,
+              repository,
+              addedAt: at,
+              trustedAt: trust === true ? at : null,
+            }
+            run(() => tx.insert(repositories).values(row).run())
+            return row
+          }
+          // A second mark keeps the time of the first one.
+          const trustedAt =
+            trust === null
+              ? found.trustedAt
+              : trust
+                ? (found.trustedAt ?? at)
+                : null
+          const row = {
+            ...found,
+            repository: repository ?? found.repository,
+            trustedAt,
+          }
+          run(() =>
+            tx
+              .update(repositories)
+              .set({ repository: row.repository, trustedAt })
+              .where(eq(repositories.id, found.id))
+              .run(),
+          )
+          return row
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    trustRepository(id, trust) {
+      const at = now()
+      const [row] = run(() =>
+        orm
+          .update(repositories)
+          .set({
+            trustedAt: trust
+              ? sql`coalesce(${repositories.trustedAt}, ${at})`
+              : null,
+          })
+          .where(eq(repositories.id, id))
+          .returning()
+          .all(),
+      )
+      return row ?? null
+    },
+
+    deleteRepository(id) {
+      const gone = run(() =>
+        orm
+          .delete(repositories)
+          .where(eq(repositories.id, id))
+          .returning({ id: repositories.id })
+          .all(),
+      )
+      return gone.length === 1
     },
 
     close() {

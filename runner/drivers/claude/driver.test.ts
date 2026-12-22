@@ -110,6 +110,7 @@ function make(
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
+    projectSettings: true,
     options: () => options,
     query: fake.query,
     now: () => 0,
@@ -664,6 +665,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: true,
       options: () => ({}),
       query: fake.query,
       now: () => 0,
@@ -701,6 +703,26 @@ describe("the Claude driver", () => {
     expect(first?.options.settingSources).toEqual(["user", "project", "local"])
     // A mode that the owner set reaches the next query.
     expect(second?.options.permissionMode).toBe("plan")
+  })
+
+  // Bug: a thread with no folder runs in the home folder with no trust
+  // mark, and loads `~/.mcp.json` and the hooks of
+  // `~/.claude/settings.local.json` (runner spec 5.11).
+  test("a thread with no folder runs the MCP servers of the home folder", async () => {
+    const record = recordingSink()
+    const fake = fakeQuery([{ messages: load("text") }])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user",
+      projectSettings: false,
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    await record.ended("turn-1")
+
+    expect(fake.calls[0]?.options.settingSources).toEqual(["user"])
   })
 
   // Bug: a resume after a restart starts a new session, so the agent has
@@ -783,6 +805,7 @@ describe("the Claude driver with the thread tools", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: true,
       options: () => ({}),
       threadTools: { urls: { thread: "", pr: "" }, token },
       query() {
@@ -809,6 +832,7 @@ describe("the Claude driver with the thread tools", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: folder,
+        projectSettings: true,
         options: () => ({}),
         records: join(folder, "shells"),
         stopGraceMs: 20,
