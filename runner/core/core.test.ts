@@ -1176,7 +1176,7 @@ describe("the thread host", () => {
     ]
     expect(await runner.command(bad)).toMatchObject({
       state: "refused",
-      reason: { code: HOST_REFUSAL.nameInvalid },
+      reason: { code: REFUSAL.nameInvalid },
     })
     const first = create(h, "a")
     first.message.attachments = [{ ...svg, kind: "image", bytes: 1 }]

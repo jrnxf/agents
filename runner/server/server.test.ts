@@ -923,6 +923,26 @@ describe("the attachment paths", () => {
     }
   })
 
+  // Runner issue 18: a disk that cut or grew a file.
+  test("a stored file with the wrong size is not served, and a new upload repairs it", async () => {
+    const h = harness()
+    const bytes = png(100)
+    const answer = await upload(h, "a.png", bytes)
+    const { id } = uploadAnswerSchema.parse(await answer.json()).attachment
+    const path = join(h.folder, "attachments", id)
+    for (const damaged of [bytes.subarray(0, 50), png(150)]) {
+      writeFileSync(path, damaged)
+      const read = await h.get(`/v1/attachments/${id}`)
+      expect(read.status).toBe(404)
+      expect(await read.json()).toMatchObject({ code: "attachment_unknown" })
+
+      expect((await upload(h, "b.png", bytes)).status).toBe(201)
+      const repaired = await h.get(`/v1/attachments/${id}`)
+      expect(repaired.status).toBe(200)
+      expect(new Uint8Array(await repaired.arrayBuffer())).toEqual(bytes)
+    }
+  })
+
   test("an image over 10 MiB is stored", async () => {
     const h = harness()
     const bytes = png(11 * MIB)

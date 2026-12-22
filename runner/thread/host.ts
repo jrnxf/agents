@@ -138,11 +138,6 @@ export const HOST_REFUSAL = {
   nothingToRetry: "nothing_to_retry",
   /** `thread.create` for a thread that the runner holds. */
   threadExists: "thread_exists",
-  /**
-   * An attachment of the draft has a name that the upload refuses: the same
-   * code and rule as `POST /v1/attachments` (runner spec 5.9).
-   */
-  nameInvalid: "name_invalid",
 } as const
 
 export type ThreadHost = {
@@ -538,7 +533,7 @@ function checkFiles(
     if (!nameIsValid(ref.name)) {
       return {
         refusal: {
-          code: HOST_REFUSAL.nameInvalid,
+          code: REFUSAL.nameInvalid,
           message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character.`,
         },
       }
