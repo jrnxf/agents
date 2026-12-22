@@ -159,6 +159,15 @@ export class Router {
       }
       if (!fits) continue
       if (route.method === method) return { kind: "found", route, params }
+      // A health monitor may send HEAD to a public read, such as /v1/info.
+      // The server sends no body for HEAD.
+      if (
+        method === "HEAD" &&
+        route.method === "GET" &&
+        route.public === true
+      ) {
+        return { kind: "found", route, params }
+      }
       allowed.add(route.method)
     }
     return allowed.size > 0

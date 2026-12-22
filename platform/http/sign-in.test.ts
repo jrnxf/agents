@@ -176,9 +176,14 @@ test("a route with no public mark answers a request with no credential", async (
   expect(await info.json()).toEqual({
     kind: "hub",
     id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-    name: expect.any(String),
+    // The host of PUBLIC_ORIGIN, never the name of the machine.
+    name: "agents.example.com",
     versions: { min: expect.any(Number), max: expect.any(Number) },
   })
+  // A health monitor that sends HEAD gets the public read, and only it.
+  const head = await send("HEAD", "/v1/info")
+  expect([head.status, await head.text()]).toEqual([200, ""])
+  expect((await send("HEAD", "/api/agents")).status).toBe(401)
 })
 
 test("a request from loopback needs no credential", async () => {

@@ -162,6 +162,7 @@ export function defaultRoutes(
     | "liveRunLimit"
     | "push"
     | "sandbox"
+    | "publicOrigin"
   >,
   streams: { liveBuffer: LiveBuffer; keepaliveMs: number },
 ): Route[] {
@@ -261,7 +262,7 @@ export function defaultRoutes(
         apiCreditMonthlyUsd: config.apiCreditMonthlyUsd,
       },
     }),
-    ...infoRoutes(deps),
+    ...infoRoutes(deps, config.publicOrigin),
   ]
 }
 
