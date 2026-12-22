@@ -1,5 +1,7 @@
 # The Codex app-server client
 
+Status: built in PR 541.
+
 Wave 2. Spec: [more drivers](../spec.md), sections 2.2, 5.7 and 7.1.
 
 ## What
