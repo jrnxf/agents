@@ -234,8 +234,10 @@ export type DriverSink = {
    * a task in the background (runner spec 5.13). The driver makes the id.
    * It resolves true when the queue took the turn as the one that runs,
    * and false when it did not: another turn runs, or the host stopped.
+   * `model` is the model that the agent runs the turn on, when the driver
+   * knows it: the owner can change it after the last `run.start`.
    */
-  begin(turn: string): Promise<boolean>
+  begin(turn: string, model?: string): Promise<boolean>
   /**
    * The live tasks of the agent in the background, the whole list, which
    * replaces the last one (runner spec 5.13). It lives in memory only.

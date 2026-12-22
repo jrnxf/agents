@@ -274,6 +274,8 @@ type Live = {
   failure: unknown
   /** endTasks() or a new process ends the query and its tasks. */
   ending: boolean
+  /** The last change of the options of the query, in the chain of `change`. */
+  changes: Promise<void>
   /** The stream ended. */
   over: boolean
   /** The abort of a process that does not exit after its input closed. */
@@ -815,7 +817,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         }
         // A message of the owner took the messages of the turn first.
         if (turn.waiting === null || turn.finished) return
-        took(await sink.begin(id))
+        // The run.start of the turn names the model of the live query.
+        took(await sink.begin(id, q.options.model))
       })
       .catch(() => took(false))
   }
@@ -829,13 +832,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
    * process waits for the next message of the owner (see `liveOptions`).
    */
   async function fits(q: Live): Promise<boolean> {
-    const target = liveOptions(q, { ...config.options() })
-    if (!(await settles(apply(q, { ...q.options, mode: target.mode })))) {
-      return false
-    }
+    const mode = () => ({ ...q.options, mode: live(q).mode })
+    if (!(await settles(change(q, mode)))) return false
     // A model or an effort that Claude Code refused is no risk: the turn
     // runs with the value before.
-    await settles(apply(q, target))
+    await settles(change(q, () => live(q)))
     return filesFolder() === q.files
   }
 
@@ -852,6 +853,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       graceMs,
     )
     return settled && ok
+  }
+
+  /** The options of the thread now that the live query can take. */
+  function live(q: Live): ClaudeThreadOptions {
+    return liveOptions(q, { ...config.options() })
   }
 
   /**
@@ -1231,7 +1237,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       q.query = running
       // An option change between `begin` and here found no query to take
       // it. The query takes it now, before the stream.
-      await settles(apply(q, liveOptions(q, { ...config.options() })))
+      await settles(change(q, () => live(q)))
       for await (const message of running) {
         if (
           message.type === "system" &&
@@ -1312,9 +1318,19 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     )
   }
 
+  // Every change of the options of a query runs in one chain, in order. A
+  // link reads the options when it runs, not when it joins the chain, so an
+  // older choice never lands after a newer one. A link that outlives the
+  // grace time of its caller still ends before the next link starts.
+  function change(q: Live, pick: () => ClaudeThreadOptions): Promise<void> {
+    const link = q.changes.then(() => apply(q, pick()))
+    q.changes = link.catch(() => undefined)
+    return link
+  }
+
   // Claude Code takes a new model, mode or effort while it runs. Only the
   // mode bypassPermissions needs a flag at the start: a query without it
-  // refuses that mode (measured on claude 2.1.332).
+  // refuses that mode (measured on claude 2.1.332). Only `change` calls it.
   async function apply(q: Live, options: ClaudeThreadOptions) {
     const running = q.query
     if (running === null) return
@@ -1366,11 +1382,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     options: ClaudeThreadOptions,
   ): Promise<boolean> {
     if (needsNewProcess(q, options, filesFolder())) return false
-    try {
-      await apply(q, options)
-    } catch {
-      return false
-    }
+    if (!(await settles(change(q, () => live(q))))) return false
     return filesFolder() === q.files && joinable(q)
   }
 
@@ -1441,6 +1453,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       orphan: false,
       failure: null,
       ending: false,
+      changes: Promise.resolve(),
       over: false,
       hang: undefined,
       before: open,
@@ -1563,7 +1576,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     async optionsChanged() {
       const q = current
       if (q === null || q.query === null || q.over || q.ending) return
-      await settles(apply(q, liveOptions(q, { ...config.options() })))
+      await settles(change(q, () => live(q)))
     },
     // The process and the other tasks live on. Claude Code gives a notice
     // with the status `stopped`, which starts no turn.

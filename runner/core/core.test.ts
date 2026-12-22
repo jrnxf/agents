@@ -2783,6 +2783,51 @@ describe("the task turn", () => {
     expect(sdk.calls).toHaveLength(1)
   })
 
+  // Bug: the run.start of a task turn named the model of the last run.start,
+  // so after a change from Opus to Sonnet the log said Opus while the live
+  // query ran Sonnet (review of PR 600).
+  test("the run.start of a task turn names the model of the live query", async () => {
+    const h = harness()
+    const turns = load("task-turn")
+    const firstEnd = turns.findIndex((m) => m.type === "result")
+    const call = turns.findIndex(
+      (m, i) => i > firstEnd && m.type === "stream_event",
+    )
+    const sdk = fakeQuery([{ messages: turns, holdAt: call }])
+    h.make = ({ sink, settings }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+      })
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "Run sleep."),
+      provider: "claude",
+      model: "claude-opus-5-5",
+    })
+    await sdk.held()
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "option.set",
+      option: "model",
+      value: "claude-sonnet-5-5",
+    })
+    sdk.release()
+    await waitFor(
+      () => runner.threads()[0]?.state === "running",
+      "the task turn",
+    )
+    await stateIs(h, "idle")
+    const log = await storedLog(h)
+    const start = log.find(
+      (e) => e.event.type === "run.start" && e.event.origin === "task",
+    )
+    expect(start?.event).toMatchObject({ model: "claude-sonnet-5-5" })
+  })
+
   // Bug: the only stop was a cancel of the turn, which ends every task of
   // the thread. A stop of one task must reach that task alone, and the
   // summary must show which tasks live (runner issue 16).

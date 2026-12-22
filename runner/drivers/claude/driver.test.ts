@@ -1280,6 +1280,88 @@ describe("the Claude driver", () => {
     await record.ended("turn-2")
   })
 
+  // Bug: a task turn ended the live query, with the tasks of the owner, for
+  // a change that waits for a new process or for a model that Claude Code
+  // refused (review of PR 600). Neither makes the turn unsafe.
+  test("a task turn with a pending change runs in the live query", async () => {
+    const record = recordingSink()
+    let options: ClaudeThreadOptions = {
+      model: "claude-haiku-5-5",
+      mode: "acceptEdits",
+    }
+    const refuseModel = (change: Record<string, unknown>) =>
+      "model" in change ? Promise.reject(new Error("refused")) : undefined
+    const fake = fakeQuery([
+      { messages: taskTurn, holdAt: taskTurnCall, onChange: refuseModel },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => options,
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    // Bypass waits for a new process, and Claude Code refuses the model.
+    options = { model: "claude-sonnet-5-5", mode: "bypassPermissions" }
+    fake.release()
+    const task = await beganTurn(record)
+    expect((await record.ended(task)).result.text).toBe("finished")
+    expect(fake.calls[0]?.options.abortController?.signal.aborted).toBe(false)
+    expect(fake.calls[0]?.changes).toEqual([])
+  })
+
+  // Bug: two changes of the options that overlapped each checked the
+  // options of the query before Claude Code answered, so a task turn ran in
+  // acceptEdits on Sonnet after the owner picked default on Haiku (review
+  // of PR 600).
+  test("option changes that overlap land in the order of the owner", async () => {
+    const record = recordingSink()
+    let options: ClaudeThreadOptions = {
+      model: "claude-haiku-5-5",
+      mode: "plan",
+    }
+    let modelCall = () => {}
+    const slowModel = new Promise<void>((resolve) => {
+      modelCall = resolve
+    })
+    const slow = (change: Record<string, unknown>) => {
+      if (!("model" in change)) return undefined
+      modelCall()
+      return new Promise<void>((resolve) => setTimeout(resolve, 60))
+    }
+    const fake = fakeQuery([
+      { messages: taskTurn, holdAt: taskTurnCall, onChange: slow },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => options,
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    options = { model: "claude-sonnet-5-5", mode: "acceptEdits" }
+    fake.release()
+    // The task turn waits on the model while the owner changes again.
+    await slowModel
+    options = { model: "claude-haiku-5-5", mode: "default" }
+    await driver.optionsChanged?.()
+    const changes = fake.calls[0]?.changes ?? []
+    expect(changes.filter((c) => "mode" in c).at(-1)).toEqual({
+      mode: "default",
+    })
+    expect(changes.filter((c) => "model" in c).at(-1)).toEqual({
+      model: "claude-haiku-5-5",
+    })
+  })
+
   // Bug: a task turn ran in the live query in a mode that Claude Code
   // refused to take, so it ran in the mode that the owner left (review of
   // PR 600).

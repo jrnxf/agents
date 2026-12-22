@@ -700,9 +700,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (closed) return exitedWhileHalting(pid, end)
       void serial(async () => processExited(pid, end)).catch(() => undefined)
     },
-    begin(turn) {
+    begin(turn, model) {
       if (closed) return Promise.resolve(false)
-      return serial(() => beginTask(turn)).catch(() => false)
+      return serial(() => beginTask(turn, model)).catch(() => false)
     },
     tasks(list) {
       if (closed) return
@@ -1221,10 +1221,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * the place of the turn that runs, through the lane of the queue, so a
    * message of the owner that comes during it waits in the queue.
    */
-  async function beginTask(turn: string): Promise<boolean> {
+  async function beginTask(turn: string, model?: string): Promise<boolean> {
     const last = facts.lastRunStart
     const from: ResumeFrom = {
-      model: last?.model ?? facts.settings.model,
+      model: model ?? last?.model ?? facts.settings.model,
       tools: last?.tools ?? [],
       sessionId: last?.sessionId ?? "",
     }
