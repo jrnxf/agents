@@ -21,7 +21,7 @@ Issue 07 opens a thread on its last 2 turns. The panel sums the spend of the tur
 
 ## Tests
 
-1. "the spent row counts only the turns of a tail"
+1. "a tail shows the spend of the whole thread"
 
 ## What it does not do
 
