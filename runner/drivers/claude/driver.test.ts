@@ -118,6 +118,7 @@ function startsProcess(sink: DriverSink, records: string | undefined) {
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
+    projectSettings: () => true,
     options: () => ({}),
     now: () => 0,
     exitGraceMs: 20,
