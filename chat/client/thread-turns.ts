@@ -83,13 +83,17 @@ export type ThreadStep = {
 /**
  * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
  * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
- * call whose input comes after it opens stays the same row.
+ * call whose input comes after it opens stays the same row. `ready` is false
+ * while a call has no input: its verb and argument come from the input, so
+ * the row waits for it. The Codex TUI also draws a command only with its
+ * command: its begin event carries it.
  */
 export type LiveRow = {
   key: string
   verb: string
   argument: string
   ms: number
+  ready: boolean
 }
 
 /**
@@ -439,7 +443,13 @@ function liveStepOf(
     steps.findLast((s) => s.status === "running")
   if (open?.kind === "tool") {
     const { verb, argument } = threadStep(open, folder, waits, now, now)
-    return { key: `step:${open.step}`, verb, argument, ms: workMs }
+    return {
+      key: `step:${open.step}`,
+      verb,
+      argument,
+      ms: workMs,
+      ready: open.input !== null,
+    }
   }
   if (open?.kind === "text" && open.text.trim() !== "") return null
   const last = steps.at(-1)
@@ -452,7 +462,13 @@ function liveStepOf(
   ) {
     return null
   }
-  return { key: "thinking", verb: "Thinking", argument: "", ms: workMs }
+  return {
+    key: "thinking",
+    verb: "Thinking",
+    argument: "",
+    ms: workMs,
+    ready: true,
+  }
 }
 
 /** The first paragraph of a text, and the rest. */

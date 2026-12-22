@@ -126,10 +126,18 @@ test("the live row shows no label for less than the minimum display, and ends wi
     [3500 + MIN_DISPLAY_MS, "end"],
   ])
 
-  // A call opens before its input, so its argument comes later. It is the
-  // same call: the argument shows at once, and the hold keeps it to the end.
-  const bare: LiveWant<string> = { key: "call:5", value: "Run", kind: "label" }
-  const full: LiveWant<string> = { ...bare, value: "Run ls" }
+  // A call opens before its input, and its verb and argument come from the
+  // input. The row showed a bare "Run" for about 100ms, then "Delete rm -rf
+  // build". The call waits for its input: it shows the moment the input
+  // comes if the reveal passed, else when the reveal ends, and its hold
+  // counts from then.
+  const bare: LiveWant<string> = {
+    key: "call:5",
+    value: "Run",
+    kind: "label",
+    ready: false,
+  }
+  const full: LiveWant<string> = { ...bare, value: "Delete build", ready: true }
   const late = play(
     [
       [0, blank],
@@ -141,9 +149,20 @@ test("the live row shows no label for less than the minimum display, and ends wi
   )
   expect(late).toEqual([
     [0, "blank"],
-    [100 + REVEAL_MS, "Run"],
-    [500, "Run ls"],
-    [400 + MIN_DISPLAY_MS, "end"],
+    [500, "Delete build"],
+    [500 + MIN_DISPLAY_MS, "end"],
+  ])
+  const soon = play(
+    [
+      [0, blank],
+      [100, bare],
+      [200, full],
+    ],
+    2000,
+  )
+  expect(soon).toEqual([
+    [0, "blank"],
+    [100 + REVEAL_MS, "Delete build"],
   ])
 
   // The end draws no row to hold: a turn that goes on after a card (or a
