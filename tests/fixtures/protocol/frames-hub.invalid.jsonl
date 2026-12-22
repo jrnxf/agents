@@ -8,3 +8,4 @@
 {"type":"hello","version":1,"runner":"mac-1","name":"Mac"}
 {"type":"entries","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","log":"log-1","entries":[]}
 {"type":"frame.from.the.future"}
+{"type":"seen","thread":"not-a-uuid","seq":3}

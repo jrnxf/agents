@@ -1,0 +1,610 @@
+// The line server of the hub (hub copy spec 5.1, 5.2, 5.4 and 5.6). Each
+// runner opens one WebSocket to `GET /v1/runner/line`, with its runner
+// credential in `Authorization`. The guard of the server checks the
+// credential before the upgrade (sign-in spec 5.9), so a bad one gets a 401
+// and no upgrade. Each message is one JSON frame of chat/protocol/line.ts.
+//
+// The runner sends `hello` first. The hub checks it (`LineCheck`), picks the
+// version and answers `welcome`. Then the hub reads the frames of the line in
+// order, one at a time. A frame that changes the copy is one transaction of
+// the copy store (platform/db/copy.ts), and the hub sends the reply of the
+// copy rules after it. The copy never blocks a turn: the runner writes its
+// log first, and the line sends later (rule 3).
+
+import {
+  type Command,
+  type HubFrame,
+  helloVersions,
+  type IndexThread,
+  LINE_CLOSE,
+  type LineDelta,
+  type LineHello,
+  type LineSnapshot,
+  pickVersion,
+  PROTOCOL_VERSION,
+  readFrame,
+  type RunnerFrame,
+  runnerFrameSchema,
+  type VersionRange,
+} from "@jrnxf/agents/chat/protocol"
+
+import {
+  copyEntries,
+  copyGone,
+  copyIndex,
+  copyState,
+  raiseSeen,
+} from "../db/copy"
+import {
+  heardRunner,
+  openRunner,
+  readSeenMarks,
+  storeMachine,
+} from "../db/hub-line"
+import { HttpError, type Route } from "../http/router"
+
+import type { CheckedCredential } from "../access/credential"
+import type { Db } from "../db/pool"
+
+/** The path of the line (hub copy spec 5.2). */
+export const LINE_PATH = "/v1/runner/line"
+
+/**
+ * The largest message of the line. A batch is at most 1 MB, and a `state` or
+ * a `snapshot` fits in the rest (spec 5.2). Bun ends a line that sends a
+ * larger message. Measured on Bun 1.4.3: both sides see 1006, not 1009.
+ */
+export const LINE_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
+
+/**
+ * The seconds that a line may stay quiet. Bun pings before the timeout and
+ * closes a line that gives no pong (spec 5.3).
+ */
+export const LINE_IDLE_TIMEOUT_S = 60
+
+/** The hub writes `heard_at` of a runner at most this often. */
+const HEARD_WRITE_INTERVAL_MS = 60_000
+
+/** A close code of the line and its reason. */
+export type LineClose = { code: number; reason: string }
+
+/** A restart of the hub: the code of the WebSocket standard (spec 5.2). */
+export const LINE_CLOSE_RESTART: LineClose = { code: 1001, reason: "restart" }
+
+// The hub failed on a frame (a database error). The runner connects again
+// with the backoff, and the copy rules take the log from where it is.
+const LINE_CLOSE_INTERNAL: LineClose = { code: 1011, reason: "internal" }
+
+/** What a `LineCheck` answers. */
+export type LineVerdict =
+  | { ok: true }
+  | {
+      ok: false
+      close: (typeof LINE_CLOSE)[keyof typeof LINE_CLOSE]
+    }
+
+/**
+ * The check of the sign-in spec on a line (sign-in spec 5.8, issue 12).
+ *
+ * The contract:
+ * - The hub calls it once for each line, with the `hello` of the runner and
+ *   the credential that proved the upgrade. The guard has checked that this
+ *   credential is valid and of the kind runner (sign-in issue 04).
+ * - It answers `{ ok: true }` to let the line on. The hub then picks the
+ *   version and sends `welcome`.
+ * - Else it answers the close code of the line: `LINE_CLOSE.runnerMismatch`
+ *   when the runner id of `hello` is not the id bound to the credential, or
+ *   `LINE_CLOSE.signinRequired` when the credential is no longer valid. The
+ *   hub closes the line with that code and sends no `welcome`.
+ * - It may read the database. A throw closes the line with 1011.
+ *
+ * Sign-in issue 12 replaces `defaultLineCheck` with the full check of
+ * platform/access/line.ts, and changes no caller.
+ */
+export type LineCheck = (
+  credential: CheckedCredential,
+  hello: LineHello,
+) => LineVerdict | Promise<LineVerdict>
+
+/**
+ * The check that sign-in issues 01 and 04 make possible now: the credential
+ * is a runner credential, and the runner id of `hello` is the id bound to it.
+ */
+export const defaultLineCheck: LineCheck = (credential, hello) =>
+  credential.kind === "runner" &&
+  credential.runnerId !== null &&
+  credential.runnerId === hello.runner
+    ? { ok: true }
+    : { ok: false, close: LINE_CLOSE.runnerMismatch }
+
+/**
+ * Joins an open line to the map of the sign-in spec from credential id to
+ * open connections (sign-in spec 5.10, issue 07). `close` ends the line with
+ * `LINE_CLOSE.signinRequired`: a removal of the credential calls it. The
+ * answer leaves the map, and the hub calls it when the line closes.
+ *
+ * Sign-in issue 07 makes platform/access/connections.ts and sets it as
+ * `defaultConnections`, with no caller change. Until then no code removes a
+ * credential in the hub process, so the default holds nothing.
+ */
+export type JoinConnections = (
+  credentialId: string,
+  close: () => void,
+) => () => void
+
+export const defaultConnections: JoinConnections = () => () => {}
+
+/** What the hub sends to the app streams of a watched thread. */
+export type LiveFrame = LineDelta | LineSnapshot
+
+/**
+ * What a command frame did.
+ * - sent: the frame went down the line.
+ * - held: the line waits for a `drain`. Send it again after `onReady`.
+ * - offline: the runner has no open line.
+ */
+export type CommandSend = "sent" | "held" | "offline"
+
+/** One open line. It is the data of its WebSocket. */
+export type Line = {
+  readonly credential: CheckedCredential
+  socket: Bun.ServerWebSocket<Line> | null
+  // The runner of the line, set when the hub sends `welcome`. Null before.
+  runner: string | null
+  closed: boolean
+  // The frames of the line, read one at a time in order.
+  chain: Promise<void>
+  // The line got -1 from a `send` of a command, and waits for a `drain`.
+  held: boolean
+  heardAt: number
+  // The causes that the hub logged once for this line.
+  logged: Set<string>
+  leave: () => void
+}
+
+export type LineServer = {
+  /** The route of the line, with its mark for a runner credential. */
+  readonly routes: readonly Route[]
+  /** The `websocket` part of `Bun.serve`. */
+  readonly websocket: Bun.WebSocketHandler<Line>
+  /**
+   * An app stream of a thread opens on the hub. The first one sends `watch`
+   * with `watched: true` to the runner of the thread. Its deltas and
+   * snapshots then reach `listener`. The hub stores none. The answer closes
+   * the stream: the last one sends `watched: false`.
+   */
+  watch(thread: string, listener: (frame: LiveFrame) => void): () => void
+  /** A device raised the seen mark of a thread on the hub (protocol 5.16). */
+  sendSeen(thread: string, seq: number): void
+  /** Sends a command from the mailbox to its runner (spec 5.8). */
+  sendCommand(runner: string, command: Command): CommandSend
+  /**
+   * Calls `listener` when a line can take commands: after its `welcome`, and
+   * after a `drain`. The answer removes the listener.
+   */
+  onReady(listener: (runner: string) => void): () => void
+  /** True while the runner has a welcomed line. */
+  isOpen(runner: string): boolean
+  /** Closes each line with 1001, for a stop of the hub, and waits for them. */
+  close(): Promise<void>
+}
+
+export type LineServerOptions = {
+  db: Db
+  check?: LineCheck
+  connections?: JoinConnections
+  /** The versions that the hub speaks. Default: `PROTOCOL_VERSION` only, as `GET /v1/info`. */
+  versions?: VersionRange
+  log?: (message: string) => void
+  now?: () => Date
+}
+
+// How long a stop waits for the close of each line.
+const CLOSE_WAIT_MS = 1_000
+
+export function createLineServer(options: LineServerOptions): LineServer {
+  const { db } = options
+  const check = options.check ?? defaultLineCheck
+  const connections = options.connections ?? defaultConnections
+  const versions = options.versions ?? {
+    min: PROTOCOL_VERSION,
+    max: PROTOCOL_VERSION,
+  }
+  const log =
+    options.log ?? ((message: string) => console.warn(`line: ${message}`))
+  const now = options.now ?? (() => new Date())
+
+  // Each socket that is open, welcomed or not.
+  const sockets = new Set<Line>()
+  // The welcomed line of each runner (rule 2).
+  const lines = new Map<string, Line>()
+  // The runner that owns each thread, from the `index` frames that the copy
+  // took. A delta, a snapshot or a seen mark of a thread passes only from the
+  // line of its owner.
+  const owners = new Map<string, string>()
+  const watchers = new Map<string, Set<(frame: LiveFrame) => void>>()
+  const readyListeners = new Set<(runner: string) => void>()
+  let closedAll: (() => void) | null = null
+
+  function logOnce(line: Line, cause: string, message: string): void {
+    if (line.logged.has(cause)) return
+    line.logged.add(cause)
+    log(`${line.runner ?? "a runner"}: ${message}`)
+  }
+
+  function send(line: Line, frame: HubFrame): number {
+    if (line.closed || line.socket === null) return 0
+    return line.socket.send(JSON.stringify(frame))
+  }
+
+  function closeLine(line: Line, close: LineClose): void {
+    if (line.closed) return
+    line.closed = true
+    line.socket?.close(close.code, close.reason)
+  }
+
+  function ready(runner: string): void {
+    for (const listener of readyListeners) {
+      try {
+        listener(runner)
+      } catch (error) {
+        log(`a ready listener failed: ${String(error)}`)
+      }
+    }
+  }
+
+  function lineOfThread(thread: string): Line | null {
+    const owner = owners.get(thread)
+    const line = owner === undefined ? undefined : lines.get(owner)
+    return line === undefined || line.closed ? null : line
+  }
+
+  async function heard(line: Line, runner: string): Promise<void> {
+    const at = now()
+    if (at.getTime() - line.heardAt < HEARD_WRITE_INTERVAL_MS) return
+    line.heardAt = at.getTime()
+    await heardRunner(db, runner, at)
+  }
+
+  async function hello(line: Line, frame: LineHello): Promise<void> {
+    const verdict = await check(line.credential, frame)
+    if (line.closed) return
+    if (!verdict.ok) {
+      closeLine(line, verdict.close)
+      return
+    }
+    const version = pickVersion(helloVersions(frame), versions)
+    if (version === null) {
+      closeLine(line, LINE_CLOSE.versionRunner)
+      return
+    }
+    const at = now()
+    await openRunner(db, { id: frame.runner, name: frame.name, version }, at)
+    if (line.closed) return
+    const old = lines.get(frame.runner)
+    if (old !== undefined && old !== line) closeLine(old, LINE_CLOSE.replaced)
+    lines.set(frame.runner, line)
+    line.runner = frame.runner
+    line.heardAt = at.getTime()
+    send(line, { type: "welcome", version })
+    ready(frame.runner)
+  }
+
+  async function index(
+    line: Line,
+    runner: string,
+    threads: readonly IndexThread[],
+  ): Promise<void> {
+    const taken: IndexThread[] = []
+    for (const item of threads) {
+      const result = await copyIndex(db, runner, item)
+      if (line.closed) return
+      if (result.kind === "refused") {
+        logOnce(line, `index:${item.thread}`, result.reason.message)
+        continue
+      }
+      owners.set(item.thread, runner)
+      taken.push(item)
+      for (const reply of result.reply) send(line, reply)
+    }
+    // The larger seen mark wins. The `index` carries the mark of the runner,
+    // so the hub sends its own where it is larger (protocol spec 5.16).
+    const marks = await readSeenMarks(
+      db,
+      taken.map((item) => item.thread),
+    )
+    if (line.closed) return
+    for (const item of taken) {
+      const held = marks.get(item.thread)
+      if (held !== undefined && held > seenOf(item)) {
+        send(line, { type: "seen", thread: item.thread, seq: held })
+      }
+      // A new line of the runner: each thread that an app watches now.
+      if (watchers.has(item.thread)) {
+        send(line, { type: "watch", thread: item.thread, watched: true })
+      }
+    }
+  }
+
+  function live(line: Line, runner: string, frame: LiveFrame): void {
+    if (owners.get(frame.thread) !== runner) {
+      logOnce(
+        line,
+        `live:${frame.thread}`,
+        "a live frame of a thread that it does not own.",
+      )
+      return
+    }
+    for (const listener of watchers.get(frame.thread) ?? []) {
+      try {
+        listener(frame)
+      } catch (error) {
+        log(`a watch listener failed: ${String(error)}`)
+      }
+    }
+  }
+
+  async function frame(
+    line: Line,
+    runner: string,
+    each: RunnerFrame,
+  ): Promise<void> {
+    switch (each.type) {
+      case "hello":
+        // One `hello` for each line.
+        closeLine(line, LINE_CLOSE.frameInvalid)
+        return
+      case "index":
+        await index(line, runner, each.threads)
+        return
+      case "entries": {
+        const result = await copyEntries(db, runner, each)
+        if (result.kind === "refused") {
+          logOnce(line, `entries:${each.thread}`, result.reason.message)
+          return
+        }
+        for (const reply of result.reply) send(line, reply)
+        return
+      }
+      case "state": {
+        const result = await copyState(db, runner, each)
+        if (result.kind === "refused") {
+          logOnce(line, `state:${each.thread}`, result.reason.message)
+        }
+        return
+      }
+      case "gone": {
+        const result = await copyGone(db, runner, each.thread, now())
+        if (result.kind === "refused") {
+          logOnce(line, `gone:${each.thread}`, result.reason.message)
+        }
+        return
+      }
+      case "delta":
+      case "snapshot":
+        live(line, runner, each)
+        return
+      case "seen": {
+        if (owners.get(each.thread) !== runner) {
+          logOnce(
+            line,
+            `seen:${each.thread}`,
+            "a seen mark of a thread that it does not own.",
+          )
+          return
+        }
+        const held = await raiseSeen(db, each.thread, each.seq)
+        // The hub holds a larger mark: the runner keeps the larger one too.
+        if (held !== null && held > each.seq) {
+          send(line, { type: "seen", thread: each.thread, seq: held })
+        }
+        return
+      }
+      case "machine":
+        await storeMachine(db, runner, each, now())
+        return
+      case "ping":
+        send(line, { type: "pong" })
+        return
+      case "pong":
+        return
+      case "receipt":
+        // The mailbox line (hub copy issue 07) takes receipts.
+        return
+    }
+  }
+
+  async function read(line: Line, text: string): Promise<void> {
+    if (line.closed) return
+    let value: unknown
+    try {
+      value = JSON.parse(text)
+    } catch {
+      closeLine(line, LINE_CLOSE.frameInvalid)
+      return
+    }
+    const result = readFrame(runnerFrameSchema, value)
+    const runner = line.runner
+    if (runner === null) {
+      // Before `welcome`, only `hello` (spec 5.2). The hub reads the frames
+      // in order, so a frame that the runner sent right after its `hello`
+      // comes after the `welcome` of that `hello`.
+      if (result.kind === "frame" && result.frame.type === "hello") {
+        await hello(line, result.frame)
+      } else {
+        closeLine(line, LINE_CLOSE.frameInvalid)
+      }
+      return
+    }
+    if (result.kind === "invalid") {
+      closeLine(line, LINE_CLOSE.frameInvalid)
+      return
+    }
+    if (result.kind === "unknown") {
+      // A frame of a newer runner (protocol rule 7).
+      logOnce(
+        line,
+        `type:${result.type}`,
+        `skips frames of type ${result.type}.`,
+      )
+      return
+    }
+    await frame(line, runner, result.frame)
+    if (!line.closed) await heard(line, runner)
+  }
+
+  const websocket: Bun.WebSocketHandler<Line> = {
+    maxPayloadLength: LINE_MAX_PAYLOAD_BYTES,
+    idleTimeout: LINE_IDLE_TIMEOUT_S,
+    open(socket) {
+      const line = socket.data
+      line.socket = socket
+      sockets.add(line)
+      line.leave = connections(line.credential.id, () =>
+        closeLine(line, LINE_CLOSE.signinRequired),
+      )
+    },
+    message(socket, message) {
+      const line = socket.data
+      if (line.closed) return
+      // Each frame is one text message. No binary message (spec 5.2).
+      if (typeof message !== "string") {
+        closeLine(line, LINE_CLOSE.frameInvalid)
+        return
+      }
+      line.chain = line.chain
+        .then(() => read(line, message))
+        .catch((error: unknown) => {
+          log(`a frame failed: ${String(error)}`)
+          closeLine(line, LINE_CLOSE_INTERNAL)
+        })
+    },
+    drain(socket) {
+      const line = socket.data
+      if (!line.held || line.runner === null) return
+      line.held = false
+      ready(line.runner)
+    },
+    close(socket) {
+      const line = socket.data
+      line.closed = true
+      sockets.delete(line)
+      line.leave()
+      if (line.runner !== null && lines.get(line.runner) === line) {
+        lines.delete(line.runner)
+      }
+      if (sockets.size === 0) closedAll?.()
+    },
+  }
+
+  const route: Route = {
+    method: "GET",
+    path: LINE_PATH,
+    runnerPath: true,
+    handler: ({ request, server, credential }) => {
+      // The guard lets only a runner credential reach this path.
+      if (credential === null) {
+        throw new HttpError(
+          401,
+          "unauthorized",
+          "This path takes a runner credential.",
+        )
+      }
+      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+        throw new HttpError(
+          400,
+          "bad_request",
+          "This path takes a WebSocket upgrade.",
+        )
+      }
+      const line: Line = {
+        credential,
+        socket: null,
+        runner: null,
+        closed: false,
+        chain: Promise.resolve(),
+        held: false,
+        heardAt: 0,
+        logged: new Set(),
+        leave: () => {},
+      }
+      if (!server.upgrade(request, { data: line })) {
+        throw new HttpError(400, "bad_request", "The WebSocket upgrade failed.")
+      }
+      // Bun sends the 101 of the upgrade and drops this answer.
+      return new Response(null)
+    },
+  }
+
+  return {
+    routes: [route],
+    websocket,
+    watch(thread, listener) {
+      let set = watchers.get(thread)
+      if (set === undefined) {
+        set = new Set()
+        watchers.set(thread, set)
+      }
+      const listeners = set
+      const first = listeners.size === 0
+      listeners.add(listener)
+      if (first) {
+        const line = lineOfThread(thread)
+        if (line !== null) send(line, { type: "watch", thread, watched: true })
+      }
+      return () => {
+        if (!listeners.delete(listener) || listeners.size > 0) return
+        if (watchers.get(thread) === listeners) watchers.delete(thread)
+        const line = lineOfThread(thread)
+        if (line !== null) send(line, { type: "watch", thread, watched: false })
+      }
+    },
+    sendSeen(thread, seq) {
+      const line = lineOfThread(thread)
+      if (line !== null) send(line, { type: "seen", thread, seq })
+    },
+    sendCommand(runner, command) {
+      const line = lines.get(runner)
+      if (line === undefined || line.closed) return "offline"
+      if (line.held) return "held"
+      const status = send(line, { type: "command", command })
+      // 0: Bun dropped the frame, for a socket that closes.
+      if (status === 0) return "offline"
+      // -1: Bun keeps the frame and asks the sender to wait for `drain`.
+      if (status === -1) line.held = true
+      return "sent"
+    },
+    onReady(listener) {
+      readyListeners.add(listener)
+      return () => readyListeners.delete(listener)
+    },
+    isOpen(runner) {
+      const line = lines.get(runner)
+      return line !== undefined && !line.closed
+    },
+    async close() {
+      if (sockets.size === 0) return
+      const done = new Promise<void>((resolve) => {
+        closedAll = resolve
+      })
+      for (const line of sockets) closeLine(line, LINE_CLOSE_RESTART)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        done,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, CLOSE_WAIT_MS)
+        }),
+      ])
+      clearTimeout(timer)
+    },
+  }
+}
+
+// The seen mark of the runner in an `index` item. The summary carries it as
+// `seenSeq` (protocol spec 5.17). A runner of today leaves it out: 0.
+function seenOf(item: IndexThread): number {
+  const value: unknown = item.summary["seenSeq"]
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    ? value
+    : 0
+}

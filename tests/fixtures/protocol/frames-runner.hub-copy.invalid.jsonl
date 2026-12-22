@@ -3,3 +3,4 @@
 {"type":"machine","turns":1,"cpu":1.5,"memory":{"used":1,"total":2},"disk":{"free":1}}
 {"type":"machine","turns":1,"cpu":0.5,"memory":{"used":1,"total":2}}
 {"type":"machine","turns":-1,"cpu":0.5,"memory":{"used":1,"total":2},"disk":{"free":1}}
+{"type":"seen","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","seq":-1}

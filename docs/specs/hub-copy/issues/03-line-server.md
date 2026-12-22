@@ -1,6 +1,6 @@
 # The line server
 
-Status: not built.
+Status: built on branch `feat/hub-line-server`. The pull request waits for sign-in issue 04 and hub copy issue 02 to reach main.
 
 Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.1, 5.2, 5.4 and 5.6, rules 2 and 3, and the owner's pick 6.1.1. Sign-in: [sign-in and pairing](../../sign-in/spec.md), section 5.8.
 
@@ -41,7 +41,7 @@ Checks:
 - A second line of the same runner closes the first with 4409.
 - A frame before `welcome` closes the line with 4400. A frame that fails its schema after `welcome` closes it with 4400 too.
 - A stop of the hub closes each open line with 1001.
-- A message over 4 MB closes the line with 1009.
+- A message over 4 MB closes the line. (Bun 1.4.3 ends it with 1006, not 1009: see below.)
 - A runner of version 1 works on a hub that speaks 1 and 2. A runner that speaks only 3 gets 4426. ("Done when" item 4.)
 - `bun preflight` passes.
 
@@ -58,3 +58,17 @@ New: `platform/hub/line.ts`, a fake runner of the line under `platform/hub/`. Ch
 ## Dependencies
 
 Issues 01 and 02. Sign-in issues 01, 04 and 12 (the credential, the proof and the checks of the line on the hub).
+
+## What changed in the build
+
+- **Two seams for the sign-in issues.** `LineCheck` in `platform/hub/line.ts` checks the `hello` against the credential that proved the upgrade, and answers ok or a close code. Its default (`defaultLineCheck`) asks for a runner credential whose runner id is the runner id of `hello`, else 4403. Sign-in issue 12 sets its own check there. `JoinConnections` joins each open line to the map from credential id to connections, with a close that ends the line with 4401. Its default holds nothing, because no code removes a credential in the hub process yet. Sign-in issue 07 sets its map there. Neither change touches a caller.
+- **The route context.** `RouteContext` gets `credential`, the whole checked credential (id, kind and runner id), beside `credentialId`. `RouteContext.server` is `Bun.Server<unknown>`, so the line route can upgrade with the data of its socket.
+- **1009 is 1006 on Bun.** Bun 1.4.3 ends a line that sends a message over `maxPayloadLength` with no close frame. Both sides see 1006, measured with the Bun client and server. The runner treats it as each other drop: it connects again with the backoff.
+- **A stop sends 1001 itself.** `server.stop(true)` of Bun ends each socket with 1006. The server closes each line with 1001 first, and waits up to 1s for the closes.
+- **The `seen` frame.** Item 10 needs the `seen` frame of protocol spec 5.7 and 5.16, which protocol issue 09 lists and had not built. This issue adds `lineSeenSchema` (`{ type, thread, seq }`) to both frame unions of `chat/protocol/line.ts`, with a fixture each way, valid and invalid. The rest of protocol issue 09 stays open. The hub reads `seenSeq` of an `index` summary as a loose field until issue 09 adds it to the schema.
+- **Frames after `hello`.** The hub reads the frames of a line one at a time, in order. So a frame that the runner sends right after its `hello`, before it gets `welcome`, comes after that `welcome` and is taken. A first frame that is not `hello` closes the line with 4400.
+- **Ownership on the line.** A delta, a snapshot or a `seen` passes only from the line of the runner that owns the thread, as the `index` frames that the copy took show it. The copy store refuses the other frames of a thread that the runner does not own. The hub logs each refusal once for each line.
+- **The versions of the hub.** The line speaks the versions of `GET /v1/info` (`PROTOCOL_VERSION` only) by default. The tests use a hub that speaks 1 and 2.
+- **A failure of the hub.** A frame that fails in the hub (a database error) closes the line with 1011. The runner connects again with the backoff.
+- **Left for later issues.** `watch` and `sendSeen` wait for issue 05 to call them. `sendCommand` (it holds commands from a `-1` until `drain`) and `onReady` wait for issue 07, which takes the `receipt` frames too. The hub writes the last `machine` frame on `hub_runners`.
+- **The tests**, in `platform/hub/line.test.ts`, each named for its bug: the copy of three turns (751 entries, two batches), the second line, a frame before `welcome`, a bad frame after it, the versions, a credential of another runner, an upgrade with no credential or a device credential, a message over 4 MB, a watch, a seen mark of another runner's thread, the seen mark of the hub after a reconnect, and the stop.
