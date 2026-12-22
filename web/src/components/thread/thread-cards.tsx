@@ -329,7 +329,9 @@ export function ApprovalCardView({
       </CardHead>
       {question !== "" && <CardText>{question}</CardText>}
       {effect !== "" && (
-        <CardText className="text-ui text-muted-foreground">{effect}</CardText>
+        <CardText className="max-h-40 overflow-y-auto text-ui text-muted-foreground">
+          {effect}
+        </CardText>
       )}
       <ApprovalFacts card={card} />
       {noteOpen && (
