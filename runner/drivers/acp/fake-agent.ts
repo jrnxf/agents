@@ -32,6 +32,8 @@ export type FakeAcpStep = ({ method: string } | { reply: unknown }) &
     /** Sent after the answer. */
     after?: unknown[]
     exit?: boolean
+    /** Written to stderr before the exit. */
+    stderr?: string
   }
 
 export function makeFakeAcp(folder: string, steps: FakeAcpStep[]): string {
@@ -163,6 +165,7 @@ if (import.meta.main) {
       for (const sent of one.send ?? []) print(sent)
       if (held !== undefined) respond(held, one)
     }
+    if (step.stderr !== undefined) process.stderr.write(step.stderr)
     if (step.exit) process.exit(0)
     if (method !== undefined && id !== undefined) {
       if (step.hold) open.set(method, [...(open.get(method) ?? []), id])

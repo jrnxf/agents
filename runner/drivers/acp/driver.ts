@@ -50,14 +50,24 @@ export type AcpAgent = {
   env?: Readonly<Record<string, string>>
 }
 
-/** A name of an environment key that holds a secret, as `GEMINI_API_KEY`. */
-const secretName = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE/i
+/**
+ * A name of an environment key that holds a secret, as `GEMINI_API_KEY`.
+ * `PASS` also takes PASSWORD and PASSWD. `PAT` must stand as a word of the
+ * name, as `GITHUB_PAT`, so that `PATH` stays.
+ */
+const secretName =
+  /KEY|TOKEN|SECRET|PASS|CREDENTIAL|AUTH|COOKIE|DSN|(^|_)PAT($|_)/i
+
+// The password of a URL, as `postgres://user:password@host` or a git
+// remote with a token in it.
+const urlPassword = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s@/]+@/gi
 
 /**
  * Removes secrets from the stderr tail of an agent before it goes into a
  * thread line that the owner can share. The agent gets the environment of
  * the runner, so its errors can repeat a key. Each value of the agent's own
- * env goes, and each value of a runner key whose name names a secret.
+ * env goes, and each value of a runner key whose name names a secret. The
+ * password of each URL goes too, whatever the key.
  */
 export function scrubSecrets(
   text: string,
@@ -77,7 +87,7 @@ export function scrubSecrets(
     .toSorted((a, b) => b.length - a.length)
   let clean = text
   for (const secret of secrets) clean = clean.replaceAll(secret, "[redacted]")
-  return clean
+  return clean.replaceAll(urlPassword, "$1[redacted]@")
 }
 
 /** The picks of a thread. The empty value takes the default of the agent. */
@@ -576,17 +586,24 @@ export function makeAcpDriver(
       if (error.code === authRequired) {
         return `${agent.name} needs a sign-in. ${p?.signIn ?? ""}`.trim()
       }
-      return `${agent.name} failed ${method}: ${error.message}`
+      return scrub(`${agent.name} failed ${method}: ${error.message}`)
     }
-    return messageOf(error)
+    return scrub(messageOf(error))
+  }
+
+  // The error text of the agent can repeat a key, as its stderr can.
+  function scrub(text: string) {
+    return scrubSecrets(text, process.env, agent.env)
   }
 
   // A failure text with the end of the stderr of the agent.
   function withStderr(p: Proc, text: string) {
-    const tail = scrubSecrets(p.stderr(), process.env, agent.env)
-    return tail === ""
-      ? text
-      : `${text}\n${agent.name} stderr (last 4 KB):\n${tail}`
+    const tail = p.stderr()
+    return scrub(
+      tail === ""
+        ? text
+        : `${text}\n${agent.name} stderr (last 4 KB):\n${tail}`,
+    )
   }
 
   async function call<T>(p: Proc, method: string, run: () => Promise<T>) {
@@ -605,10 +622,20 @@ export function makeAcpDriver(
       stdio: ["pipe", "pipe", "pipe"],
     })
     let stderr = Buffer.alloc(0)
+    let cut = false
     child.stderr?.on("data", (data: Buffer) => {
       const joined = Buffer.concat([stderr, data])
+      cut ||= joined.length > stderrKeep
       stderr = joined.subarray(Math.max(0, joined.length - stderrKeep))
     })
+    // The cut can split a key, and the scrub knows only whole keys, so the
+    // part line before the first newline goes.
+    const tail = () => {
+      const text = stderr.toString("utf8")
+      if (!cut) return text.trim()
+      const newline = text.indexOf("\n")
+      return newline === -1 ? "" : text.slice(newline + 1).trim()
+    }
     const gone = new Promise<void>((resolve) => {
       child.once("exit", () => {
         if (child.pid !== undefined && child.pid > 1) killGroup(child.pid)
@@ -649,7 +676,7 @@ export function makeAcpDriver(
       owner: turn.id,
       gone: false,
       handled: Promise.resolve(),
-      stderr: () => stderr.toString("utf8").trim(),
+      stderr: tail,
     }
     p = started
     started.handled = gone.then(() => {
@@ -885,7 +912,7 @@ export function makeAcpDriver(
           turn,
           turn.stopped
             ? stoppedEnd()
-            : errorResult("driver_error", messageOf(error)),
+            : errorResult("driver_error", scrub(messageOf(error))),
         )
       }
     }

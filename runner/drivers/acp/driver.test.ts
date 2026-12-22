@@ -423,6 +423,7 @@ test("the stderr tail of an ACP agent shows no key of the runner or the agent", 
     "401: bad key sk-test-runner-0123456789",
     "using token agent-own-secret-value",
     "HOME is /home/user, PATH=/usr/bin:/bin",
+    "mail login smtp-pass-0123456789 and pat-github-0123456789",
   ].join("\n")
   const clean = scrubSecrets(
     tail,
@@ -431,11 +432,42 @@ test("the stderr tail of an ACP agent shows no key of the runner or the agent", 
       HOME: "/home/user",
       PATH: "/usr/bin:/bin",
       GH_TOKEN: "short",
+      SMTP_PASS: "smtp-pass-0123456789",
+      GITHUB_PAT: "pat-github-0123456789",
     },
     { AGENT_CONFIG: "agent-own-secret-value" },
   )
   expect(clean).not.toContain("sk-test-runner")
   expect(clean).not.toContain("agent-own-secret")
+  expect(clean).not.toContain("smtp-pass")
+  expect(clean).not.toContain("pat-github")
   expect(clean).toContain("/home/user")
   expect(clean).toContain("/usr/bin:/bin")
+})
+
+// Bug risk: the scrub exists but the failure line of an agent that exits
+// during a turn skips it.
+test("an ACP agent that exits during a turn leaves no key in the failure line", async () => {
+  const key = "sk-test-agent-exit-0123456789"
+  const token = "t".repeat(20)
+  const record = recordingSink()
+  const dir = folder()
+  const command = makeFakeAcp(dir, [
+    ...boot(),
+    {
+      method: "session/prompt",
+      stderr: `401: bad key ${key}\nremote https://bot:${token}@example.com/repo.git\n`,
+      exit: true,
+    },
+  ])
+  const { driver } = make([], record.sink, {
+    agent: { name: "Fake agent", command, env: { FAKE_AGENT_KEY: key } },
+  })
+  await driver.start("turn-1", draft("d1", "Hi."))
+  const outcome = await record.ended("turn-1")
+  const line = JSON.stringify(outcome.result)
+  expect(line).toContain("exited during the turn")
+  expect(line).toContain("401: bad key [redacted]")
+  expect(line).not.toContain(key)
+  expect(line).not.toContain(token)
 })
