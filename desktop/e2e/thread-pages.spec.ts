@@ -364,19 +364,22 @@ test("a thread opens at the older turn the owner left it at", async () => {
   // late, and a page can land before it. Force that order: hold each scroll
   // event of the view for 300ms.
   await page.evaluate(() => {
-    const hold = (event: Event) => {
-      const target = event.target
-      if (
-        !event.isTrusted ||
-        !(target instanceof HTMLElement) ||
-        target.getAttribute("aria-label") !== "Thread"
-      ) {
-        return
-      }
-      event.stopImmediatePropagation()
-      setTimeout(() => target.dispatchEvent(new Event("scroll")), 300)
-    }
-    window.addEventListener("scroll", hold, { capture: true })
+    window.addEventListener(
+      "scroll",
+      (event) => {
+        const target = event.target
+        if (
+          !event.isTrusted ||
+          !(target instanceof HTMLElement) ||
+          target.getAttribute("aria-label") !== "Thread"
+        ) {
+          return
+        }
+        event.stopImmediatePropagation()
+        setTimeout(() => target.dispatchEvent(new Event("scroll")), 300)
+      },
+      { capture: true },
+    )
   })
 
   // Another screen, then back, in the window.
