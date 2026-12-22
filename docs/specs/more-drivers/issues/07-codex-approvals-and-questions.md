@@ -2,7 +2,7 @@
 
 Wave 4. Spec: [more drivers](../spec.md), section 5.5.
 
-Status: built on the branch `feat/codex-approvals`. Its PR waits for PR 559.
+Status: in review as a pull request (branch `feat/codex-approvals`).
 
 ## What
 
