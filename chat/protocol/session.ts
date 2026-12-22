@@ -40,7 +40,20 @@ export type Capabilities = {
   send: false | { whileBusy: "none" | "queue" | "steer"; interrupt: boolean }
   cancel: boolean
   approvals: boolean
-  attachments: false | { kinds: ("image" | "file")[]; maxBytes: number }
+  attachments: false | AttachmentCapability
+}
+
+/**
+ * The files that a session takes. `maxBytes` is the limit of one file. A
+ * runner names its other limits too (runner spec 5.15): one image, the
+ * bytes of one message, and the files of one message.
+ */
+export type AttachmentCapability = {
+  kinds: ("image" | "file")[]
+  maxBytes: number
+  maxImageBytes?: number
+  maxMessageBytes?: number
+  maxFiles?: number
 }
 
 /** One option of the session, such as the model or the effort. */
