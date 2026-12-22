@@ -1,8 +1,10 @@
 import { expect, test } from "@playwright/test"
 
+import { sharedState } from "./support/session"
+
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+test.use({ baseURL, storageState: sharedState() })
 
 // The fake service plays one recording for each run, whatever the agent and
 // the input are. The run ends after about 15 s.

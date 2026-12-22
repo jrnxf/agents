@@ -41,9 +41,94 @@ const windowSchema = z.looseObject({
   windowDurationMins: z.number().nullable(),
   resetsAt: z.number().nullable(),
 })
-export const rateLimitsRead = z.looseObject({
+// The answer of `account/rateLimits/read` and the params of
+// `account/rateLimits/updated`.
+export const rateLimitSnapshot = z.looseObject({
   rateLimits: z.looseObject({
+    limitId: z.string().nullish(),
     primary: windowSchema.nullable(),
     secondary: windowSchema.nullable(),
   }),
 })
+
+// The driver's requests and the notifications of a turn.
+const turn = z.looseObject({
+  id: z.string(),
+  status: z.string(),
+  error: z.looseObject({ message: z.string() }).nullish(),
+})
+export const threadOpened = z.looseObject({
+  thread: z.looseObject({ id: z.string() }),
+  model: z.string().optional(),
+})
+export const turnStarted = z.looseObject({ turn })
+export const turnNotice = z.looseObject({ threadId: z.string(), turn })
+const onTurn = { threadId: z.string(), turnId: z.string() }
+export const itemNotice = z.looseObject({
+  ...onTurn,
+  item: z.looseObject({ type: z.string(), id: z.string() }),
+})
+export const deltaNotice = z.looseObject({
+  ...onTurn,
+  itemId: z.string(),
+  delta: z.string(),
+})
+export const planNotice = z.looseObject({
+  ...onTurn,
+  explanation: z.string().nullish(),
+  plan: z.array(z.looseObject({ step: z.string(), status: z.string() })),
+})
+const breakdown = z.looseObject({
+  inputTokens: z.number(),
+  cachedInputTokens: z.number(),
+  cacheWriteInputTokens: z.number().optional(),
+  outputTokens: z.number(),
+  reasoningOutputTokens: z.number(),
+})
+export const tokenUsageNotice = z.looseObject({
+  ...onTurn,
+  tokenUsage: z.looseObject({ last: breakdown }),
+})
+export const errorNotice = z.looseObject({
+  ...onTurn,
+  error: z.looseObject({ message: z.string() }),
+  willRetry: z.boolean(),
+})
+
+// The fields of each kind of item that the map reads.
+export const agentMessageItem = z.looseObject({ text: z.string() })
+export const reasoningItem = z.looseObject({ summary: z.array(z.string()) })
+export const commandItem = z.looseObject({
+  command: z.string(),
+  status: z.string(),
+  aggregatedOutput: z.string().nullish(),
+  exitCode: z.number().nullish(),
+})
+export const fileChangeItem = z.looseObject({
+  status: z.string(),
+  changes: z.array(
+    z.looseObject({
+      path: z.string(),
+      kind: z.looseObject({ type: z.string() }),
+      diff: z.string(),
+    }),
+  ),
+})
+export const mcpToolItem = z.looseObject({
+  server: z.string(),
+  tool: z.string(),
+  status: z.string(),
+  arguments: z.unknown(),
+  result: z.looseObject({ content: z.array(z.unknown()) }).nullish(),
+  error: z.looseObject({ message: z.string() }).nullish(),
+})
+export const dynamicToolItem = z.looseObject({
+  tool: z.string(),
+  status: z.string(),
+  arguments: z.unknown(),
+  contentItems: z
+    .array(z.looseObject({ type: z.string(), text: z.string().optional() }))
+    .nullish(),
+  success: z.boolean().nullish(),
+})
+export const webSearchItem = z.looseObject({ query: z.string() })

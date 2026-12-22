@@ -863,6 +863,134 @@ describe("the server on the Unix socket", () => {
   })
 })
 
+// Thread protocol issue 09: the seen mark (spec 5.16).
+describe("the seen mark", () => {
+  type Summary = { id: string; seq: number; seenSeq?: number; state: string }
+
+  const summaryOf = (m: Message) =>
+    (m.data as { summary?: Summary }).summary ?? null
+
+  function put(h: Harness, thread: string, body: unknown) {
+    return h.get(`/v1/threads/${thread}/seen`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json" },
+    })
+  }
+
+  /** A thread whose first turn ended, and the list stream after it. */
+  async function idleThread(h: Harness) {
+    const stream = messages(await h.get("/v1/threads/events"))
+    await readUntil(stream, (m) => m.name === "live")
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    const read = await readUntil(
+      stream,
+      (m) => m.name === "thread" && summaryOf(m)?.state === "idle",
+    )
+    const idle = read.flatMap((m) => summaryOf(m) ?? []).at(-1)
+    if (idle === undefined) throw new Error("No idle summary.")
+    return { stream, thread, idle }
+  }
+
+  // Bug: a smaller mark from a late write, or a mark past the log, moves the
+  // mark back or past the end, and a read thread shows as new again.
+  test("a seen mark goes back", async () => {
+    const h = harness()
+    const { stream, thread, idle } = await idleThread(h)
+    expect(idle.seq).toBeGreaterThan(3)
+
+    const raised = await put(h, thread, { seq: 3 })
+    expect(raised.status).toBe(200)
+    expect(await raised.json()).toEqual({ seq: 3 })
+    const [frame] = await readUntil(stream, (m) => m.name === "thread")
+    expect(frame === undefined ? null : summaryOf(frame)?.seenSeq).toBe(3)
+
+    // A smaller mark keeps the larger one and sends no summary.
+    const smaller = await put(h, thread, { seq: 1 })
+    expect(await smaller.json()).toEqual({ seq: 3 })
+    // A mark past the last entry is lowered to the last entry.
+    const past = await put(h, thread, { seq: idle.seq + 50 })
+    expect(await past.json()).toEqual({ seq: idle.seq })
+    const next = await readUntil(stream, (m) => m.name === "thread")
+    expect(next.map((m) => summaryOf(m)?.seenSeq)).toEqual([idle.seq])
+    await stream.return(undefined)
+
+    expect((await put(h, thread, { seq: -1 })).status).toBe(400)
+    const junk = await h.get(`/v1/threads/${thread}/seen`, {
+      method: "PUT",
+      body: "{",
+    })
+    expect(await junk.json()).toMatchObject({ code: "body_invalid" })
+    const unknown = await put(h, crypto.randomUUID(), { seq: 1 })
+    expect(unknown.status).toBe(404)
+    expect(await unknown.json()).toMatchObject({ code: "thread_unknown" })
+  })
+
+  // Bug: the owner's own message counts as an entry to read, so each thread
+  // that the owner just wrote to shows as new.
+  test("the owner's own message shows as new", async () => {
+    const h = harness()
+    const { stream, thread, idle } = await idleThread(h)
+    // The create appends `thread.start`, then the message of the owner.
+    expect(idle.seenSeq).toBe(2)
+
+    // A message of the owner from a device raises the mark, and a message of
+    // a watch does not.
+    const fromDevice = {
+      kind: "device" as const,
+      device: crypto.randomUUID(),
+      name: "Phone",
+      client: "ios",
+    }
+    await h.core.command({ ...send(thread, "b"), from: fromDevice })
+    const device = await readUntil(
+      stream,
+      (m) => m.name === "thread" && summaryOf(m)?.state === "idle",
+    )
+    const afterDevice = device.flatMap((m) => summaryOf(m) ?? [])
+    const raisedTo = afterDevice[0]?.seenSeq ?? 0
+    expect(raisedTo).toBe(idle.seq + 1)
+    const log = h.core.log(thread) ?? []
+    expect(log[raisedTo - 1]?.event.type).toBe("user.message")
+
+    const fromWatch = {
+      kind: "watch" as const,
+      repository: "example/app",
+      number: 7,
+    }
+    await h.core.command({ ...send(thread, "c"), from: fromWatch })
+    const watch = await readUntil(
+      stream,
+      (m) => m.name === "thread" && summaryOf(m)?.state === "idle",
+    )
+    for (const m of watch) expect(summaryOf(m)?.seenSeq).toBe(raisedTo)
+    await stream.return(undefined)
+  })
+
+  // Bug: the mark lives only in memory, so after a restart each thread that
+  // the owner read shows as new again.
+  test("a seen mark is lost at a restart of the runner", async () => {
+    const h = harness()
+    const { stream, thread, idle } = await idleThread(h)
+    await stream.return(undefined)
+    await put(h, thread, { seq: idle.seq })
+    await h.server.stop()
+    await h.core.stop()
+
+    const again = startRunner({
+      folder: h.folder,
+      makeDriver: ({ sink }) =>
+        makeFakeDriver({ sink, script: () => turn(false) }),
+      keepAwake: { setTurns() {}, stop() {} },
+    })
+    cleanups.push(() => again.stop())
+    await again.ready
+    const summary = again.threads().find((one) => one.id === thread)
+    expect(summary?.seenSeq).toBe(idle.seq)
+  })
+})
+
 // Runner issue 09: the two attachment paths (runner spec 5.9 and section 9,
 // item 7).
 describe("the attachment paths", () => {
@@ -922,6 +1050,26 @@ describe("the attachment paths", () => {
     // Only an id of 64 lowercase hex names a file.
     for (const id of [a.id.toUpperCase(), "..%2Fstore.db"]) {
       expect((await h.get(`/v1/attachments/${id}`)).status).toBe(404)
+    }
+  })
+
+  // Runner issue 18: a disk that cut or grew a file.
+  test("a stored file with the wrong size is not served, and a new upload repairs it", async () => {
+    const h = harness()
+    const bytes = png(100)
+    const answer = await upload(h, "a.png", bytes)
+    const { id } = uploadAnswerSchema.parse(await answer.json()).attachment
+    const path = join(h.folder, "attachments", id)
+    for (const damaged of [bytes.subarray(0, 50), png(150)]) {
+      writeFileSync(path, damaged)
+      const read = await h.get(`/v1/attachments/${id}`)
+      expect(read.status).toBe(404)
+      expect(await read.json()).toMatchObject({ code: "attachment_unknown" })
+
+      expect((await upload(h, "b.png", bytes)).status).toBe(201)
+      const repaired = await h.get(`/v1/attachments/${id}`)
+      expect(repaired.status).toBe(200)
+      expect(new Uint8Array(await repaired.arrayBuffer())).toEqual(bytes)
     }
   })
 

@@ -21,6 +21,11 @@ export const threads = sqliteTable("threads", {
   archived: integer("archived", { mode: "boolean" }).notNull().default(false),
   /** The count of restart recoveries in a row (runner spec 5.5). */
   recoveries: integer("recoveries").notNull().default(0),
+  /**
+   * The seen mark (protocol 5.16): the last `seq` that the owner saw, 0 for
+   * none. It only grows, and it is never past `last_seq`.
+   */
+  seenSeq: integer("seen_seq").notNull().default(0),
 })
 
 /** Each entry of each log. */
@@ -35,7 +40,7 @@ export const entries = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.thread, t.seq] }),
-    // The turn starts of a log (schema version 7).
+    // The turn starts of a log (schema version 8).
     index("entries_turn").on(t.thread, t.turn, t.seq),
   ],
 )

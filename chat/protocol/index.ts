@@ -30,5 +30,12 @@ export * from "./providers"
 
 // The thread protocol, issue 07: the tail read and the history pages.
 export * from "./history"
+
+// More drivers, issue 08.
+export * from "./limits"
+
 // Sign-in, issue 03.
 export * from "./access"
+
+// Thread protocol issue 09: the seen mark.
+export * from "./seen"

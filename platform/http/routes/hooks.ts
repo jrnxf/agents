@@ -57,8 +57,10 @@ export function hookRoutes(deps: {
     {
       method: "POST",
       path: "/hooks/:agent",
-      // A sender is not a browser and has no Origin. The signature proves the
-      // sender. The Host check and the JSON content type still apply.
+      // A sender is not a browser and has no Origin or credential. The
+      // signature proves the sender, so the path is public (sign-in spec
+      // 5.9). The Host check and the JSON content type still apply.
+      public: true,
       exemptOrigin: true,
       handler: async ({ request, params }) => {
         const body = await readRawBody(request)

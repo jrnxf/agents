@@ -395,6 +395,8 @@ async function dev(): Promise<void> {
   state.service = started
   if (stopping) return stopAndExit(started)
   console.log(`Service at ${started.url}`)
+  // Each /api/ route needs a credential: this link gives the browser one.
+  console.log(`Sign in at ${started.signInUrl}`)
 }
 
 // runs, reminders and tickets are the client commands. They call the service over HTTP

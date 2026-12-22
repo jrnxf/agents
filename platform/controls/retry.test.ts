@@ -54,6 +54,7 @@ import failingTool, {
 } from "@/tests/fixtures/agents/failing-tool/agent"
 import { writeHungPodman } from "@/tests/support/hung-podman"
 import { fakeMirrors } from "@/tests/support/mirrors"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
 
@@ -101,6 +102,8 @@ const registry: Registry = {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 
 beforeAll(async () => {
   postgres = await startPostgres()
@@ -612,7 +615,7 @@ describe("the retry route", () => {
   let executor: Executor
   let base: string
 
-  beforeAll(() => {
+  beforeAll(async () => {
     executor = setup().executor
     server = startServer({
       config,
@@ -621,6 +624,7 @@ describe("the retry route", () => {
       port: 0,
     })
     base = `http://127.0.0.1:${server.port}`
+    api = fetchAs(await signIn(db))
   })
 
   afterAll(async () => {
@@ -629,7 +633,7 @@ describe("the retry route", () => {
   })
 
   const post = (path: string, body: unknown) =>
-    fetch(`${base}${path}`, {
+    api(`${base}${path}`, {
       method: "POST",
       headers: {
         host: new URL(origin).host,
@@ -639,7 +643,7 @@ describe("the retry route", () => {
       body: JSON.stringify(body),
     })
   const get = (path: string) =>
-    fetch(`${base}${path}`, { headers: { host: new URL(origin).host } })
+    api(`${base}${path}`, { headers: { host: new URL(origin).host } })
 
   test("creates the retry with 201, and both runs link to each other", async () => {
     const failed = await failedRun(executor)

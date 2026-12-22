@@ -31,6 +31,7 @@ import {
 import { approveLimits } from "@/platform/testing/profile"
 import echo from "@/tests/fixtures/agents/echo/agent"
 import { wrappedDb } from "@/tests/support/faulty-db"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type {
   JsonObject,
@@ -172,7 +173,7 @@ async function connect(
   options: { all?: boolean } = {},
 ): Promise<Client> {
   const controller = new AbortController()
-  const response = await fetch(`${base}${path}`, {
+  const response = await api(`${base}${path}`, {
     headers,
     signal: controller.signal,
   })
@@ -248,6 +249,8 @@ async function connect(
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let hub: ReturnType<typeof createHub>
 let server: HttpServer
 let base: string
@@ -297,6 +300,7 @@ beforeAll(async () => {
     sse: { keepaliveMs: 40 },
   })
   base = `http://127.0.0.1:${server.port}`
+  api = fetchAs(await signIn(db))
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -427,13 +431,13 @@ function assemble(frames: Frame[]): Map<number, string> {
 
 describe("GET /api/runs/:id/events", () => {
   test("answers 404 as JSON before a stream starts", async () => {
-    const missing = await fetch(
+    const missing = await api(
       `${base}/api/runs/00000000-0000-4000-8000-000000000000/events`,
     )
     expect(missing.status).toBe(404)
     expect(missing.headers.get("content-type")).toContain("application/json")
     expect(((await missing.json()) as ApiError).error.code).toBe("not_found")
-    const malformed = await fetch(`${base}/api/runs/nope/events`)
+    const malformed = await api(`${base}/api/runs/nope/events`)
     expect(malformed.status).toBe(404)
   })
 
@@ -460,7 +464,7 @@ describe("GET /api/runs/:id/events", () => {
       port: 0,
     })
     try {
-      const response = await fetch(
+      const response = await api(
         `http://127.0.0.1:${own.port}/api/runs/${run.id}/events`,
       )
       expect(reads).toBe(2)
@@ -556,7 +560,7 @@ describe("GET /api/runs/:id/events", () => {
   test("answers 400 for a Last-Event-ID that is no seq", async () => {
     const run = await newRun("running")
     for (const value of ["abc", "-1", "1.5", ""]) {
-      const response = await fetch(
+      const response = await api(
         `${base}/api/runs/${run.id}/events?lastEventId=${value}`,
       )
       // An empty value counts as no value.

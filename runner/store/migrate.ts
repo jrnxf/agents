@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -122,10 +122,15 @@ INSERT INTO settings (key) VALUES (1);
 ALTER TABLE pull_requests ADD COLUMN fix_head TEXT;
 `
 
-// Version 7: an index of the turn starts of each log (thread protocol 5.13
+// Version 7: the seen mark of each thread (protocol 5.16).
+const VERSION_7 = `
+ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
+`
+
+// Version 8: an index of the turn starts of each log (thread protocol 5.13
 // and 5.14). The tail read and the history pages find the first entry of
 // each turn from it, and read no body.
-const VERSION_7 = `
+const VERSION_8 = `
 CREATE INDEX entries_turn ON entries (thread, turn, seq);
 `
 
@@ -138,6 +143,7 @@ const STEPS = [
   VERSION_5,
   VERSION_6,
   VERSION_7,
+  VERSION_8,
 ]
 
 /**
