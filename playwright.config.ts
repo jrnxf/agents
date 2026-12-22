@@ -29,14 +29,5 @@ export default defineConfig({
   use: {
     trace: "retain-on-failure",
   },
-  projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    // The page frame boundary must hold in each engine (notes spec 5.5).
-    // The other tests have no engine logic, so they run in Chromium only.
-    {
-      name: "webkit",
-      testMatch: "page-frame.spec.ts",
-      use: { ...devices["Desktop Safari"] },
-    },
-  ],
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 })

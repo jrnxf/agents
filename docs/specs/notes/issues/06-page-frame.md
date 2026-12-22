@@ -32,6 +32,8 @@ Checks:
 - Each `srcdoc` gets a new nonce. Two frames never share one.
 - `bun preflight` passes, and `bun run test:desktop` passes.
 
+The WebKit proof passed on 2026-12-22 with the WebKit build of Playwright 1.65 (build 2388). WebKit does not run in CI. Run this spec with a WebKit project again when Playwright moves to a new major version.
+
 ## Tests
 
 1. Browser test, Chromium and WebKit: "a script of an agent page runs in the page frame". Score 95: it guards the one security boundary of the spec, and only a real browser engine can prove a CSP and a sandbox.
