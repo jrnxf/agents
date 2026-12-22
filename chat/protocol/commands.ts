@@ -304,6 +304,12 @@ export const REFUSAL = {
   folderUntrusted: "folder_untrusted",
   /** The folder of the thread is not a folder on the Mac. */
   folderMissing: "folder_missing",
+  // Protocol issue 08: the size limit of an entry.
+  /**
+   * The `user.message` of the draft would be over the size limit of an
+   * entry (spec 5.15). The runner never cuts the words of the owner.
+   */
+  messageTooLarge: "message_too_large",
 } as const
 
 /**
