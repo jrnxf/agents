@@ -1,6 +1,6 @@
 # The summary facts
 
-Status: built.
+Status: built in PR 598.
 
 Wave 6. Spec: [thread protocol](../spec.md), section 5.17, and the owner's picks of 2026-12-21, second round (protocol question 7.7). The form of `latestEvent` is a reversible pick of the second round (spec section 6).
 
