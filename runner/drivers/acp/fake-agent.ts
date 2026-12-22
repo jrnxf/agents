@@ -1,0 +1,158 @@
+// A fake ACP agent: one JSON line per expected client message. A step can
+// send agent requests or notifications, leave a request open, answer an open
+// request, or exit.
+//
+// A message takes the first unused step of its method, or for a reply of the
+// client the first unused reply step that equals it. A message with no step
+// exits with code 2. The steps are one script for each process that the
+// folder starts, one after the other: a later process takes the steps that
+// an earlier one left. Each message that came is a line of `received.jsonl`,
+// with no `jsonrpc` field. A prompt that comes while another one is open
+// adds the line `{"overlap":"session/prompt"}`.
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+
+type Answer = {
+  result?: unknown
+  error?: { code: number; message: string; data?: unknown }
+}
+
+export type FakeAcpStep = ({ method: string } | { reply: unknown }) &
+  Answer & {
+    /** Waits this long before the step does anything. */
+    delayMs?: number
+    /** Sent before the answer. */
+    send?: unknown[]
+    /** Leaves the request open, for a later step to answer. */
+    hold?: boolean
+    /** Answers the oldest open request of each method, in order. */
+    answer?: (Answer & { method: string; send?: unknown[] })[]
+    /** Sent after the answer. */
+    after?: unknown[]
+    exit?: boolean
+  }
+
+export function makeFakeAcp(folder: string, steps: FakeAcpStep[]): string {
+  const script = join(folder, "script.jsonl")
+  writeFileSync(script, steps.map((step) => JSON.stringify(step)).join("\n"))
+  rmSync(join(folder, "used"), { force: true })
+  const path = join(folder, "agent")
+  const args = [process.execPath, import.meta.path, script].map((s) =>
+    JSON.stringify(s),
+  )
+  writeFileSync(path, `#!/bin/sh\nexec ${args.join(" ")} "$@"\n`, {
+    mode: 0o755,
+  })
+  return path
+}
+
+/** Each message that the fake agent of the folder got, in order. */
+export function receivedBy(folder: string): Record<string, unknown>[] {
+  let text = ""
+  try {
+    text = readFileSync(join(folder, "received.jsonl"), "utf8")
+  } catch {
+    return []
+  }
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+}
+
+function readUsed(path: string): Set<number> {
+  try {
+    return new Set(
+      readFileSync(path, "utf8").split("\n").filter(Boolean).map(Number),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+function print(message: unknown) {
+  console.log(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }))
+}
+
+// The prompts that have no answer yet.
+const prompts = new Set<unknown>()
+
+function respond(id: unknown, answer: Answer) {
+  prompts.delete(id)
+  print(
+    answer.error === undefined
+      ? { id, result: answer.result ?? null }
+      : { id, error: answer.error },
+  )
+}
+
+if (import.meta.main) {
+  const script = process.argv[2]
+  if (!script) process.exit(2)
+  const folder = dirname(script)
+  const usedPath = join(folder, "used")
+  const received = join(folder, "received.jsonl")
+  const steps = readFileSync(script, "utf8")
+    .split("\n")
+    .map((line) => JSON.parse(line) as FakeAcpStep)
+  // The ids of the requests that a step left open, by method.
+  const open = new Map<string, unknown[]>()
+  let queue = Promise.resolve()
+
+  type Message = { id?: unknown; method?: string }
+
+  // It records the message when it comes, before an earlier step ends.
+  function receive(line: string): Message {
+    const { jsonrpc: _, ...message } = JSON.parse(line) as Message & {
+      jsonrpc?: string
+    }
+    appendFileSync(received, JSON.stringify(message) + "\n")
+    if (message.method === "session/prompt") {
+      if (prompts.size > 0) {
+        appendFileSync(
+          received,
+          JSON.stringify({ overlap: "session/prompt" }) + "\n",
+        )
+      }
+      prompts.add(message.id)
+    }
+    return message
+  }
+
+  async function take(message: Message) {
+    const { id, method } = message
+    const used = readUsed(usedPath)
+    const index = steps.findIndex(
+      (step, at) =>
+        !used.has(at) &&
+        (method === undefined
+          ? "reply" in step && isDeepStrictEqual(message, step.reply)
+          : "method" in step && step.method === method),
+    )
+    const step = steps[index]
+    if (!step) process.exit(2)
+    appendFileSync(usedPath, `${index}\n`)
+    if (step.delayMs !== undefined) await Bun.sleep(step.delayMs)
+    for (const one of step.send ?? []) print(one)
+    for (const one of step.answer ?? []) {
+      const ids = open.get(one.method) ?? []
+      const held = ids.shift()
+      for (const sent of one.send ?? []) print(sent)
+      if (held !== undefined) respond(held, one)
+    }
+    if (step.exit) process.exit(0)
+    if (method !== undefined && id !== undefined) {
+      if (step.hold) open.set(method, [...(open.get(method) ?? []), id])
+      else respond(id, step)
+    }
+    for (const one of step.after ?? []) print(one)
+  }
+
+  for await (const line of console) {
+    if (!line) continue
+    const message = receive(line)
+    queue = queue.then(() => take(message))
+  }
+  await queue
+}

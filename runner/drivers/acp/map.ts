@@ -1,0 +1,421 @@
+// The map of ACP session updates to the events of a turn (more drivers
+// spec, section 5.4). It skips a kind that it does not know, with one log
+// line per kind (rule 4).
+//
+// A text or a thought streams as deltas. Its step ends, with the whole text,
+// when the next kind of update comes, or at the end of the turn.
+import type {
+  ContentBlock,
+  SessionUpdate,
+  ToolCall,
+  ToolCallContent,
+  ToolCallUpdate,
+  ToolKind,
+} from "@agentclientprotocol/sdk"
+import type {
+  DeltaEvent,
+  JsonObject,
+  PlanEvent,
+  StoredEventBody,
+  TokenCounts,
+} from "@jrnxf/agents/chat/protocol"
+
+export type MapOut =
+  | { kind: "event"; event: StoredEventBody }
+  | { kind: "live"; delta: DeltaEvent }
+
+type ModelStep = {
+  step: number
+  kind: "text" | "thinking"
+  text: string
+  startedAt: number
+}
+
+type ToolStep = {
+  step: number
+  toolUseId: string
+  toolName: string
+  startedAt: number
+  /** The fields of the call so far: an update holds only what changed. */
+  call: ToolCallUpdate
+  /** True once the `tool.input` went out. */
+  inputSent: boolean
+  /** The text of the content that went out live. */
+  output: string
+}
+
+/** The name and the input of a tool step. */
+export type ToolView = { name: string; input: JsonObject }
+
+export const noTokens = (): TokenCounts => ({
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  thinkingTokens: 0,
+})
+
+// The names that the clients know, by the ACP kind. A kind with no name
+// here takes the title of the call.
+const kindNames: Partial<Record<ToolKind, string>> = {
+  read: "Read",
+  edit: "Edit",
+  execute: "Bash",
+  search: "Grep",
+  fetch: "WebFetch",
+  think: "Think",
+  delete: "Delete",
+  move: "Move",
+  switch_mode: "SwitchMode",
+}
+
+const planStates: Record<string, PlanEvent["items"][number]["state"]> = {
+  pending: "pending",
+  in_progress: "in_progress",
+  completed: "completed",
+  cancelled: "cancelled",
+}
+
+// Kinds that need no event and no log line: the message of the user is the
+// entry of the queue, and the command list has no place in the protocol.
+const silent = new Set(["user_message_chunk", "available_commands_update"])
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function textOf(block: ContentBlock | undefined): string {
+  if (block === undefined) return ""
+  if (block.type === "text") return block.text
+  if (block.type === "resource_link") return block.uri
+  return `[${block.type}]`
+}
+
+function contentText(content: readonly ToolCallContent[]): string {
+  return content
+    .map((one) => {
+      if (one.type === "content") return textOf(one.content)
+      if (one.type === "diff") return `edit ${one.path}`
+      return `[${one.type}]`
+    })
+    .filter((one) => one !== "")
+    .join("\n")
+}
+
+function stringify(value: unknown): string {
+  if (value === undefined || value === null) return ""
+  return typeof value === "string" ? value : JSON.stringify(value)
+}
+
+/**
+ * The name and the input of a call, from its ACP kind and title. The input
+ * keeps the raw input of the agent, and adds the field that the client reads
+ * for the name: the command of a shell, the path of a file call.
+ */
+export function toolView(call: ToolCall | ToolCallUpdate): ToolView {
+  const kind = call.kind ?? "other"
+  const title = call.title ?? ""
+  const name = kindNames[kind] ?? (call.name || title || "Tool")
+  const raw = isObject(call.rawInput) ? call.rawInput : {}
+  const input: JsonObject = { ...raw }
+  if (title !== "") input.title = title
+  const path = call.locations?.[0]?.path
+  if (kind === "execute" && typeof input.command !== "string") {
+    input.command = title
+  }
+  if (
+    (kind === "read" || kind === "edit" || kind === "delete") &&
+    typeof input.file_path !== "string" &&
+    path !== undefined
+  ) {
+    input.file_path = path
+  }
+  return { name, input }
+}
+
+// The fields of an update over those of the call so far: an update holds
+// only what changed.
+function merge(
+  known: ToolCallUpdate,
+  next: ToolCall | ToolCallUpdate,
+): ToolCallUpdate {
+  const given = Object.entries(next).filter(
+    ([, value]) => value !== undefined && value !== null,
+  )
+  return { ...known, ...Object.fromEntries(given) } as ToolCallUpdate
+}
+
+export function makeAcpMap(options: {
+  now: () => number
+  /** The number of the first step. Steps count across the turns. */
+  nextStep: number
+  log: (line: string) => void
+}) {
+  const { now, log } = options
+  let nextStep = options.nextStep
+  let model: ModelStep | null = null
+  const tools = new Map<string, ToolStep>()
+  let lastModelStep: number | null = null
+  let text: string | null = null
+  const skipped = new Set<string>()
+
+  function skip(kind: string) {
+    if (skipped.has(kind)) return
+    skipped.add(kind)
+    log(`runner: skipped ACP ${kind}`)
+  }
+
+  // Ends the text or the thought that streams, with its whole text.
+  function flush(status: "done" | "stopped" | "error" = "done"): MapOut[] {
+    const open = model
+    if (open === null) return []
+    model = null
+    if (open.kind === "text") text = open.text
+    return [
+      {
+        kind: "event",
+        event: {
+          type: "step.end",
+          step: open.step,
+          kind: open.kind,
+          status,
+          durationMs: Math.max(0, now() - open.startedAt),
+          ...(open.text === "" ? {} : { text: open.text }),
+        },
+      },
+    ]
+  }
+
+  function chunk(kind: "text" | "thinking", block: ContentBlock): MapOut[] {
+    const part = block.type === "text" ? block.text : ""
+    const out: MapOut[] = []
+    if (model?.kind !== kind) {
+      out.push(...flush())
+      const step = nextStep++
+      model = { step, kind, text: "", startedAt: now() }
+      lastModelStep = step
+      out.push({ kind: "event", event: { type: "step.start", step, kind } })
+    }
+    const open = model
+    if (open === null || part === "") return out
+    open.text += part
+    out.push({
+      kind: "live",
+      delta: {
+        type: kind === "text" ? "text.delta" : "thinking.delta",
+        step: open.step,
+        text: part,
+        stored: false,
+      },
+    })
+    return out
+  }
+
+  // The input of a call goes out once, when the agent has given it: some
+  // agents (OpenCode 1.18) start a call with no input and fill it in an
+  // update. A second `tool.input` would restart the call time of the step.
+  function sendInput(tool: ToolStep, force: boolean): MapOut[] {
+    if (tool.inputSent) return []
+    const { call } = tool
+    const given =
+      (isObject(call.rawInput) && Object.keys(call.rawInput).length > 0) ||
+      call.status === "in_progress" ||
+      call.status === "completed" ||
+      call.status === "failed"
+    if (!given && !force) return []
+    tool.inputSent = true
+    // The kind can come with the input, and the name comes from the kind.
+    tool.toolName = toolView(call).name
+    return [
+      {
+        kind: "event",
+        event: {
+          type: "tool.input",
+          step: tool.step,
+          toolName: tool.toolName,
+          toolUseId: tool.toolUseId,
+          input: toolView(call).input,
+        },
+      },
+    ]
+  }
+
+  function beginTool(call: ToolCall | ToolCallUpdate): MapOut[] {
+    const known = tools.get(call.toolCallId)
+    if (known !== undefined) {
+      known.call = merge(known.call, call)
+      return []
+    }
+    const out = flush()
+    const { name } = toolView(call)
+    const step = nextStep++
+    tools.set(call.toolCallId, {
+      step,
+      toolUseId: call.toolCallId,
+      toolName: name,
+      startedAt: now(),
+      call: merge({ toolCallId: call.toolCallId }, call),
+      inputSent: false,
+      output: "",
+    })
+    out.push({
+      kind: "event",
+      event: {
+        type: "step.start",
+        step,
+        kind: "tool",
+        toolName: name,
+        toolUseId: call.toolCallId,
+      },
+    })
+    return out
+  }
+
+  function updateTool(call: ToolCall | ToolCallUpdate): MapOut[] {
+    const out = beginTool(call)
+    const tool = tools.get(call.toolCallId)
+    if (tool === undefined) return out
+    out.push(...sendInput(tool, false))
+    const content = call.content ? contentText(call.content) : ""
+    // ACP sends the whole content of the call each time. Only its new end
+    // goes out live, or all of it with `cut` when it changed.
+    if (content !== "" && content !== tool.output) {
+      const grows = content.startsWith(tool.output)
+      out.push({
+        kind: "live",
+        delta: {
+          type: "tool.output",
+          step: tool.step,
+          toolUseId: tool.toolUseId,
+          text: grows ? content.slice(tool.output.length) : content,
+          ...(grows ? {} : { cut: true as const }),
+          stored: false,
+        },
+      })
+      tool.output = content
+    }
+    const status = tool.call.status
+    if (status !== "completed" && status !== "failed") return out
+    tools.delete(call.toolCallId)
+    const isError = status === "failed"
+    out.push(
+      {
+        kind: "event",
+        event: {
+          type: "tool.result",
+          step: tool.step,
+          toolUseId: tool.toolUseId,
+          isError,
+          output: tool.output || stringify(call.rawOutput),
+        },
+      },
+      {
+        kind: "event",
+        event: {
+          type: "step.end",
+          step: tool.step,
+          kind: "tool",
+          status: isError ? "error" : "done",
+          durationMs: Math.max(0, now() - tool.startedAt),
+        },
+      },
+    )
+    return out
+  }
+
+  return {
+    /** The events of one update of the turn that runs. */
+    update(update: SessionUpdate): MapOut[] {
+      switch (update.sessionUpdate) {
+        case "agent_message_chunk":
+          return chunk("text", update.content)
+        case "agent_thought_chunk":
+          return chunk("thinking", update.content)
+        case "tool_call":
+        case "tool_call_update":
+          return updateTool(update)
+        case "plan": {
+          // Each update holds the whole plan, so one event replaces the last.
+          const event: PlanEvent = {
+            type: "plan",
+            items: update.entries.map((entry) => ({
+              text: entry.content,
+              state: planStates[entry.status] ?? "pending",
+            })),
+          }
+          return [...flush(), { kind: "event", event }]
+        }
+        // The driver keeps the mode and the model that the agent holds.
+        case "current_mode_update":
+        case "config_option_update":
+          return []
+        default:
+          if (!silent.has(update.sessionUpdate)) skip(update.sessionUpdate)
+          return []
+      }
+    },
+    /**
+     * The step, the name and the input of a call that asks for permission,
+     * starting it when the agent named it first here.
+     */
+    ask(call: ToolCallUpdate): {
+      step: number | null
+      toolName: string
+      input: JsonObject
+      out: MapOut[]
+    } {
+      const out = beginTool(call)
+      const tool = tools.get(call.toolCallId)
+      if (tool === undefined) {
+        return { step: null, ...toolView(call), toolName: "Tool", out }
+      }
+      out.push(...sendInput(tool, true))
+      return {
+        step: tool.step,
+        toolName: tool.toolName,
+        input: toolView(tool.call).input,
+        out,
+      }
+    },
+    /** The usage of a turn, on the last model step. */
+    usage(counts: TokenCounts): MapOut[] {
+      if (lastModelStep === null) return []
+      return [
+        {
+          kind: "event",
+          event: { type: "step.usage", step: lastModelStep, ...counts },
+        },
+      ]
+    },
+    /** Ends each step that is still open, at the end of the turn. */
+    close(status: "done" | "stopped" | "error"): MapOut[] {
+      const out = flush(status)
+      const toolStatus = status === "done" ? "dropped" : status
+      for (const tool of tools.values()) {
+        // A call that never got its input shows what the agent gave.
+        out.push(...sendInput(tool, true))
+        out.push({
+          kind: "event",
+          event: {
+            type: "step.end",
+            step: tool.step,
+            kind: "tool",
+            status: toolStatus,
+            durationMs: Math.max(0, now() - tool.startedAt),
+          },
+        })
+      }
+      tools.clear()
+      return out
+    },
+    /** Starts the count of a new turn. */
+    reset() {
+      model = null
+      tools.clear()
+      lastModelStep = null
+      text = null
+    },
+    text: () => text,
+    nextStep: () => nextStep,
+  }
+}

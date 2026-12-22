@@ -2,6 +2,8 @@
 
 Wave 4. Spec: [more drivers](../spec.md), sections 2.3, 5.3, 5.4, 5.5 and 5.6.
 
+Status: built on branch `feat/acp-driver`. The pull request waits for PR 559.
+
 ## What
 
 1. Add `@agentclientprotocol/sdk` to the root `package.json`, pinned. Read its API through Context7 or its source before you use it. Write the reason in the pull request.
@@ -24,11 +26,22 @@ One generic ACP driver covers the other agents (decision 0013). The process life
 - A second turn of the same thread reuses the process.
 - `bun preflight` passes.
 
+## Changes to the plan
+
+- Gemini CLI is not installed on the Mac of the check, so the real turns ran with OpenCode 1.18.32 (`opencode acp`) and its free model `opencode/mimo-v2.6-flash-free`.
+- Until issue 11, a hand run names its agents with the environment variable `AGENTS_RUNNER_ACP_AGENTS`, a JSON file of provider ids (`runner/drivers/acp/agents.ts`). A thread whose provider is one of the ids runs that agent.
+- Item 3: the driver uses the `configOptions` of category `mode` and `model` when the agent sends them, and the `modes` only when it does not, as the ACP docs ask of a client. OpenCode sends only `configOptions`. The mode and model lists start with a "Default" entry, which keeps the value of the agent.
+- `current_mode_update` and `config_option_update` do not write `thread.update`. The driver sink has no call for it, and the thread host belongs to another task now. The driver only keeps the value, so the next turn sets the mode again when it differs.
+- The cost comes from the unstable `usage_update` (in USD only), and the tokens from the unstable `usage` of the prompt answer. Neither is in the stable ACP v1 schema, so the driver reads them raw.
+- `session/new` and `session/load` send `mcpServers: []` until issue 12.
+- The real run found that OpenCode starts a tool call with no input, and gives the input and the path in a later `tool_call_update`. The driver now waits for the input (or for the call to run, or for a permission request) before it writes `tool.input`. Test 4 guards it.
+
 ## Tests
 
 1. "a stop leaves an ACP prompt running"
 2. "an ACP agent that cannot load a session loses its context between two turns"
 3. "a second ACP plan update shows beside the first in place of over it"
+4. "an ACP tool call whose input comes in a later update shows no path"
 
 ## Dependencies
 

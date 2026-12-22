@@ -1,0 +1,398 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import {
+  driverContract,
+  recordingSink,
+  type DriverScenario,
+  type MadeDriver,
+} from "../contract"
+import { makeAcpDriver, type Timers } from "./driver"
+import { makeFakeAcp, receivedBy, type FakeAcpStep } from "./fake-agent"
+
+import type { DriverSink } from "../../queue/types"
+
+const folders: string[] = []
+const drivers: { dispose(): Promise<void> }[] = []
+
+afterEach(async () => {
+  for (const driver of drivers.splice(0)) await driver.dispose()
+  for (const path of folders.splice(0)) rmSync(path, { recursive: true })
+})
+
+function folder() {
+  const path = mkdtempSync(join(tmpdir(), "acp-driver-"))
+  folders.push(path)
+  return path
+}
+
+/** Timers that run only when the test moves the clock. */
+function fakeClock() {
+  let at = 0
+  let due: { at: number; run: () => void }[] = []
+  const timers: Timers = {
+    set(run, ms) {
+      const timer = { at: at + ms, run }
+      due.push(timer)
+      return timer
+    },
+    clear(handle) {
+      due = due.filter((timer) => timer !== handle)
+    },
+  }
+  return {
+    timers,
+    now: () => at,
+    advance(ms: number) {
+      at += ms
+      const ready = due.filter((timer) => timer.at <= at)
+      due = due.filter((timer) => timer.at > at)
+      for (const timer of ready.toSorted((a, b) => a.at - b.at)) timer.run()
+    },
+  }
+}
+
+async function settle() {
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+}
+
+// --- The wire of the fake agent ------------------------------------------
+
+const session = "ses-1"
+const update = (one: unknown) => ({
+  method: "session/update",
+  params: { sessionId: session, update: one },
+})
+const say = (text: string) =>
+  update({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+  })
+const readCall = (status: string) =>
+  update({
+    sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update",
+    toolCallId: "call-1",
+    title: "Read note.txt",
+    kind: "read",
+    status,
+    locations: [{ path: "/home/user/note.txt" }],
+  })
+const plan = (...entries: [string, string][]) =>
+  update({
+    sessionUpdate: "plan",
+    entries: entries.map(([content, status]) => ({
+      content,
+      priority: "medium",
+      status,
+    })),
+  })
+
+function boot(how: "new" | "load" = "new", loadSession = true): FakeAcpStep[] {
+  return [
+    {
+      method: "initialize",
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession },
+        authMethods: [],
+        agentInfo: { name: "fake-agent", version: "1.0.0" },
+      },
+    },
+    how === "new"
+      ? { method: "session/new", result: { sessionId: session } }
+      : { method: "session/load", result: {} },
+  ]
+}
+
+const prompt = (send: unknown[], stopReason = "end_turn"): FakeAcpStep => ({
+  method: "session/prompt",
+  send,
+  result: { stopReason },
+})
+// The prompt waits for its answer until a cancel.
+const heldPrompt = (send: unknown[] = []): FakeAcpStep => ({
+  method: "session/prompt",
+  send,
+  hold: true,
+})
+const cancel = (send: unknown[] = [], delayMs?: number): FakeAcpStep => ({
+  method: "session/cancel",
+  ...(delayMs === undefined ? {} : { delayMs }),
+  answer: [
+    { method: "session/prompt", send, result: { stopReason: "cancelled" } },
+  ],
+})
+// The turn of the contract case that starts after a stop.
+const nextTurn = [heldPrompt(), cancel()]
+
+const permission = {
+  id: "perm-1",
+  method: "session/request_permission",
+  params: {
+    sessionId: session,
+    toolCall: { toolCallId: "call-1", title: "Read note.txt", kind: "read" },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "reject", name: "Reject", kind: "reject_once" },
+    ],
+  },
+}
+const permissionReply = (outcome: unknown) => ({
+  reply: { id: "perm-1", result: { outcome } },
+})
+
+function scriptOf(scenario: DriverScenario): FakeAcpStep[] {
+  switch (scenario) {
+    case "answer":
+      return [...boot(), prompt([say("Hi.")])]
+    case "resume":
+      return [...boot("load"), prompt([say("Back.")])]
+    case "silent":
+      return [...boot(), heldPrompt(), cancel(), ...nextTurn]
+    case "tool-held":
+      return [
+        ...boot(),
+        heldPrompt([readCall("pending")]),
+        cancel(),
+        ...nextTurn,
+      ]
+    case "approval":
+      return [
+        ...boot(),
+        heldPrompt([readCall("pending"), permission]),
+        {
+          ...permissionReply({ outcome: "selected", optionId: "allow" }),
+          answer: [
+            {
+              method: "session/prompt",
+              send: [readCall("completed"), say("Done.")],
+              result: { stopReason: "end_turn" },
+            },
+          ],
+        },
+        permissionReply({ outcome: "cancelled" }),
+        cancel(),
+      ]
+  }
+}
+
+function make(
+  steps: FakeAcpStep[],
+  sink: DriverSink,
+  extra: Partial<Parameters<typeof makeAcpDriver>[0]> = {},
+) {
+  const dir = folder()
+  const clock = fakeClock()
+  const driver = makeAcpDriver({
+    sink,
+    agent: { name: "Fake agent", command: makeFakeAcp(dir, steps) },
+    cwd: dir,
+    options: () => ({ model: "", mode: "" }),
+    records: join(dir, "shells"),
+    now: clock.now,
+    timers: clock.timers,
+    log: () => {},
+    ...extra,
+  })
+  drivers.push(driver)
+  return { driver, clock, dir }
+}
+
+driverContract(
+  "the ACP driver",
+  (scenario, sink): MadeDriver => {
+    // The stream stands still at the tool call, or before the first event.
+    let seen: () => void = () => {}
+    const still = new Promise<void>((resolve) => (seen = resolve))
+    const watched: DriverSink = {
+      ...sink,
+      event(turn, event) {
+        sink.event(turn, event)
+        if (
+          (scenario === "tool-held" &&
+            event.type === "step.start" &&
+            event.kind === "tool") ||
+          (scenario === "silent" && event.type === "run.start")
+        ) {
+          seen()
+        }
+      },
+    }
+    const { driver, clock } = make(scriptOf(scenario), watched)
+    return {
+      driver,
+      release: () => {},
+      held: async () => {
+        await still
+        // The prompt goes out after the `run.start`.
+        await settle()
+      },
+      data: { sessionId: session, nextStep: 4 },
+      idle: async () => clock.advance(120_000),
+    }
+  },
+  { processPerTurn: false, canSteer: false },
+)
+
+const draft = (id: string, text: string) => ({ id, text })
+
+// Bug: the stop resolves before the agent answers the prompt `cancelled`,
+// so the next prompt goes into a session that still runs the last one.
+test("a stop leaves an ACP prompt running", async () => {
+  const record = recordingSink()
+  let held: () => void = () => {}
+  const still = new Promise<void>((resolve) => (held = resolve))
+  const { driver, dir } = make(
+    [
+      ...boot(),
+      heldPrompt([readCall("pending")]),
+      // The agent takes its time to wind down the prompt.
+      cancel([readCall("failed")], 300),
+      prompt([say("Hi.")]),
+    ],
+    {
+      ...record.sink,
+      event(turn, event) {
+        record.sink.event(turn, event)
+        if (event.type === "step.start" && event.kind === "tool") held()
+      },
+    },
+  )
+  await driver.start("turn-1", draft("d1", "Read the note."))
+  await still
+  await settle()
+  await driver.stop("turn-1")
+  // The queue starts the next turn as soon as the stop resolves.
+  await driver.start("turn-2", draft("d2", "Say hi."))
+  const outcome = await record.ended("turn-2")
+
+  expect(receivedBy(dir)).not.toContainEqual({ overlap: "session/prompt" })
+  expect(record.endsOf("turn-1")).toHaveLength(1)
+  expect((await record.ended("turn-1")).result).toMatchObject({
+    status: "error",
+    terminalReason: "aborted_streaming",
+  })
+  expect(outcome.result).toMatchObject({ status: "success", text: "Hi." })
+  // Nothing of the stopped turn comes after its end.
+  const end = record.calls.findIndex(
+    (call) => call.kind === "ended" && call.turn === "turn-1",
+  )
+  expect(
+    record.calls
+      .slice(end + 1)
+      .filter((call) => "turn" in call && call.turn === "turn-1"),
+  ).toEqual([])
+})
+
+// Bug: the process of an agent with no `loadSession` ends after 2m like one
+// that can load, so the next turn opens a new session with no context.
+test("an ACP agent that cannot load a session loses its context between two turns", async () => {
+  const record = recordingSink()
+  const { driver, clock, dir } = make(
+    [...boot("new", false), prompt([say("One.")]), prompt([say("Two.")])],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Remember the word blue."))
+  await record.ended("turn-1")
+  clock.advance(120_000)
+  await settle()
+  expect(record.calls.some((call) => call.kind === "exited")).toBe(false)
+
+  await driver.start("turn-2", draft("d2", "Which word?"))
+  expect((await record.ended("turn-2")).result.status).toBe("success")
+  const sent = receivedBy(dir).map((one) => one.method)
+  expect(sent.filter((method) => method === "initialize")).toHaveLength(1)
+  expect(sent.filter((method) => method === "session/new")).toHaveLength(1)
+  expect(record.calls.filter((call) => call.kind === "process")).toHaveLength(1)
+
+  // It still ends, at 30m.
+  clock.advance(1_800_000)
+  const deadline = Date.now() + 5_000
+  while (!record.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > deadline) throw new Error("The process never ended.")
+    await Bun.sleep(10)
+  }
+})
+
+// Bug: the second plan update joins the first, so the owner sees the steps
+// of an old plan beside the new one.
+test("a second ACP plan update shows beside the first in place of over it", async () => {
+  const record = recordingSink()
+  const { driver } = make(
+    [
+      ...boot(),
+      prompt([
+        plan(["Read the note", "in_progress"], ["Answer", "pending"]),
+        plan(["Answer", "completed"]),
+        say("Done."),
+      ]),
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Read the note."))
+  await record.ended("turn-1")
+
+  const plans = record.eventsOf("turn-1").filter((one) => one.type === "plan")
+  expect(plans).toEqual([
+    {
+      type: "plan",
+      items: [
+        { text: "Read the note", state: "in_progress" },
+        { text: "Answer", state: "pending" },
+      ],
+    },
+    { type: "plan", items: [{ text: "Answer", state: "completed" }] },
+  ])
+})
+
+// Bug: the agent (OpenCode 1.18) starts a call with no input and gives the
+// input and the path in an update, so the step shows no path.
+test("an ACP tool call whose input comes in a later update shows no path", async () => {
+  const record = recordingSink()
+  const write = (status: string, more: object = {}) =>
+    update({
+      sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update",
+      toolCallId: "call-2",
+      status,
+      ...more,
+    })
+  const { driver } = make(
+    [
+      ...boot(),
+      prompt([
+        write("pending", { title: "write", kind: "edit", rawInput: {} }),
+        write("in_progress", {
+          rawInput: { filePath: "/home/user/notes.txt", content: "teal" },
+          locations: [{ path: "/home/user/notes.txt" }],
+        }),
+        write("completed"),
+        say("Done."),
+      ]),
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Write teal."))
+  await record.ended("turn-1")
+
+  const inputs = record
+    .eventsOf("turn-1")
+    .filter((one) => one.type === "tool.input")
+  expect(inputs).toEqual([
+    {
+      type: "tool.input",
+      step: expect.any(Number),
+      toolName: "Edit",
+      toolUseId: "call-2",
+      input: {
+        filePath: "/home/user/notes.txt",
+        content: "teal",
+        title: "write",
+        file_path: "/home/user/notes.txt",
+      },
+    },
+  ])
+})

@@ -1,0 +1,875 @@
+// The ACP driver (more drivers spec, section 5.3). It runs the command of
+// one ACP agent and speaks ACP v1 to it through `@agentclientprotocol/sdk`.
+// One process serves the turns of a thread, in a process group of its own.
+// It ends 2m after the last turn when the agent can load a session, and 30m
+// after when it cannot: such an agent loses its context with its process.
+//
+// ACP v1 has no message into a running prompt, so `steer` rejects and the
+// thread queues the message (`can.send.whileBusy: "queue"`).
+import * as acp from "@agentclientprotocol/sdk"
+import { spawn, type ChildProcess } from "node:child_process"
+import { Readable, Writable } from "node:stream"
+
+import { endProcessGroup, killGroup } from "../claude/process"
+import { makeAcpMap, noTokens, type MapOut } from "./map"
+
+import type {
+  ApprovalOption,
+  Draft,
+  ResultEvent,
+  TokenCounts,
+} from "@jrnxf/agents/chat/protocol"
+
+import type {
+  ApprovalAsk,
+  ApprovalReply,
+  Driver,
+  DriverChoice,
+  DriverData,
+  DriverSink,
+} from "../../queue/types"
+import type { ThreadSettings } from "../../thread/host"
+
+/** The values of T3 Code (spec section 2.5). */
+const defaultIdleMs = 120_000
+const defaultIdleNoLoadMs = 1_800_000
+const defaultStopGraceMs = 5_000
+const defaultStartupMs = 60_000
+
+/** The JSON-RPC code of an ACP agent that needs a sign-in. */
+const authRequired = -32_000
+
+/** The command of one ACP agent, as the owner names it (spec section 7.2). */
+export type AcpAgent = {
+  /** The name that the owner reads, as "Gemini CLI". */
+  name: string
+  command: string
+  args?: readonly string[]
+  env?: Readonly<Record<string, string>>
+}
+
+/** The picks of a thread. The empty value takes the default of the agent. */
+export type AcpOptions = { model: string; mode: string }
+
+export function acpThreadOptions({
+  model,
+  permissionMode,
+}: ThreadSettings): AcpOptions {
+  return { model, mode: permissionMode }
+}
+
+/**
+ * The saved data of an ACP thread. The lists of the last session go with
+ * it, so the session frame shows them again after a restart.
+ */
+export type AcpData = {
+  sessionId: string
+  nextStep: number
+  modes?: DriverChoice[]
+  models?: DriverChoice[]
+}
+
+function isChoices(value: unknown): value is DriverChoice[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (one: unknown) =>
+        typeof one === "object" &&
+        one !== null &&
+        typeof (one as DriverChoice).value === "string" &&
+        typeof (one as DriverChoice).label === "string",
+    )
+  )
+}
+
+export function isAcpData(data: DriverData): data is AcpData {
+  return (
+    typeof data["sessionId"] === "string" &&
+    data["sessionId"] !== "" &&
+    typeof data["nextStep"] === "number" &&
+    (data["modes"] === undefined || isChoices(data["modes"])) &&
+    (data["models"] === undefined || isChoices(data["models"]))
+  )
+}
+
+/** The timers of the driver. A test passes a fake clock. */
+export type Timers = {
+  set(run: () => void, ms: number): unknown
+  clear(handle: unknown): void
+}
+
+const realTimers: Timers = {
+  set: (run, ms) => setTimeout(run, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+}
+
+export type AcpDriverOptions = {
+  sink: DriverSink
+  agent: AcpAgent
+  /** The place of the thread. */
+  cwd: string
+  /** The picks of the thread, read at the start of each turn. */
+  options: () => AcpOptions
+  /** The saved data of the thread, for a driver made after a restart. */
+  data?: AcpData
+  /** The folder of the shell records (`runner/drivers/claude/process.ts`). */
+  records?: string
+  now?: () => number
+  timers?: Timers
+  /** The idle time of an agent that can load a session. */
+  idleMs?: number
+  /** The idle time of an agent that cannot. */
+  idleNoLoadMs?: number
+  stopGraceMs?: number
+  startupMs?: number
+  log?: (line: string) => void
+}
+
+/** How the agent takes a pick: a session mode, or a config option. */
+type Setter = { via: "mode" } | { via: "config"; id: string }
+
+type Proc = {
+  child: ChildProcess
+  connection: acp.ClientConnection
+  pid: number
+  /** When it started, on the wall clock, for the end of its group. */
+  since: number
+  sessionId: string | null
+  canLoad: boolean
+  /** What the agent says to do for a sign-in. */
+  signIn: string
+  /** The mode and the model that the agent holds. */
+  held: { mode: string | null; model: string | null }
+  /** The mode and the model that the session started with. */
+  initial: { mode: string | null; model: string | null }
+  /** The last turn that used it. */
+  owner: string
+  gone: boolean
+  /** Resolves when the driver handled the exit. */
+  handled: Promise<void>
+}
+
+type Turn = {
+  id: string
+  options: AcpOptions
+  stopped: boolean
+  finished: boolean
+  proc: Proc | null
+  /** True while `session/prompt` waits for its answer. */
+  prompting: boolean
+  /** Answers the permission request that waits, as a stop does. */
+  cancelAsk: (() => void) | null
+  stopTimer: unknown
+  done: ReturnType<typeof Promise.withResolvers<void>>
+}
+
+function errorResult(
+  subtype: string,
+  error: string,
+  usage: TokenCounts = noTokens(),
+  terminalReason: string | null = null,
+  stopReason: string | null = null,
+): ResultEvent {
+  return {
+    type: "result",
+    status: "error",
+    subtype,
+    stopReason,
+    terminalReason,
+    totalCostUsd: null,
+    costIsEstimate: true,
+    usage,
+    text: null,
+    structuredOutput: null,
+    errors: [error],
+  }
+}
+
+const stoppedEnd = (usage?: TokenCounts) =>
+  errorResult(
+    "error_during_execution",
+    "The turn was stopped.",
+    usage,
+    "aborted_streaming",
+  )
+
+function messageOf(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function noAttachments(message: Draft) {
+  if ((message.attachments?.length ?? 0) > 0) {
+    throw new Error(
+      "The ACP driver sends no attachments yet (thread protocol 5.9).",
+    )
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+const count = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? value : 0
+
+/** The token counts of a `PromptResponse.usage`, an unstable ACP field. */
+function usageOf(response: unknown): TokenCounts | null {
+  const usage = isRecord(response) ? response["usage"] : undefined
+  if (!isRecord(usage)) return null
+  return {
+    inputTokens: count(usage["inputTokens"]),
+    outputTokens: count(usage["outputTokens"]),
+    cacheReadTokens: count(usage["cachedReadTokens"]),
+    cacheCreationTokens: count(usage["cachedWriteTokens"]),
+    thinkingTokens: count(usage["thoughtTokens"]),
+  }
+}
+
+function selectValues(option: acp.SessionConfigOption): DriverChoice[] {
+  if (option.type !== "select") return []
+  return option.options.flatMap((one) =>
+    "group" in one
+      ? one.options.map((choice) => ({
+          value: choice.value,
+          label: choice.name,
+        }))
+      : [{ value: one.value, label: one.name }],
+  )
+}
+
+const defaultChoice: DriverChoice = { value: "", label: "Default" }
+
+const approvalKinds = new Set<string>([
+  "allow_once",
+  "allow_always",
+  "reject_once",
+  "reject_always",
+])
+
+/** The option of the agent that an answer of the owner names. */
+function chosen(
+  reply: ApprovalReply,
+  options: readonly acp.PermissionOption[],
+): string | null {
+  const { answer } = reply
+  if (typeof answer === "object") {
+    return options.some((one) => one.optionId === answer.option)
+      ? answer.option
+      : null
+  }
+  const kinds =
+    answer === "approve"
+      ? ["allow_once", "allow_always"]
+      : ["reject_once", "reject_always"]
+  for (const kind of kinds) {
+    const one = options.find((option) => option.kind === kind)
+    if (one !== undefined) return one.optionId
+  }
+  return null
+}
+
+const cancelled: acp.RequestPermissionResponse = {
+  outcome: { outcome: "cancelled" },
+}
+
+export function makeAcpDriver(
+  config: AcpDriverOptions,
+): Driver & { dispose(): Promise<void> } {
+  const { sink, agent } = config
+  const now = config.now ?? Date.now
+  const timers = config.timers ?? realTimers
+  const idleMs = config.idleMs ?? defaultIdleMs
+  const idleNoLoadMs = config.idleNoLoadMs ?? defaultIdleNoLoadMs
+  const stopGraceMs = config.stopGraceMs ?? defaultStopGraceMs
+  const startupMs = config.startupMs ?? defaultStartupMs
+  const log = config.log ?? ((line: string) => console.warn(line))
+
+  let sessionId: string | null = config.data?.sessionId ?? null
+  const map = makeAcpMap({
+    now,
+    nextStep: config.data?.nextStep ?? 1,
+    log,
+  })
+  // The lists of the last session (spec section 5.7).
+  let modes: DriverChoice[] = config.data?.modes ?? []
+  let models: DriverChoice[] = config.data?.models ?? []
+  let modeSetter: Setter | null = null
+  let modelSetter: Setter | null = null
+  // The cost of the session so far, from `usage_update` (unstable ACP).
+  let sessionCost: number | null = null
+  let proc: Proc | null = null
+  let live: Turn | null = null
+  const turns = new Map<string, Turn>()
+  let last: Promise<void> = Promise.resolve()
+  let idle: unknown = null
+  let disposed = false
+  const said = new Set<string>()
+
+  function once(line: string) {
+    if (said.has(line)) return
+    said.add(line)
+    log(line)
+  }
+
+  function save() {
+    if (sessionId === null) return
+    sink.saved({
+      sessionId,
+      nextStep: map.nextStep(),
+      ...(modes.length > 0 ? { modes } : {}),
+      ...(models.length > 0 ? { models } : {}),
+    })
+  }
+
+  function emit(turn: Turn, out: readonly MapOut[]) {
+    for (const one of out) {
+      if (one.kind === "event") sink.event(turn.id, one.event)
+      else sink.live(turn.id, one.delta)
+    }
+  }
+
+  function cancelIdle() {
+    if (idle !== null) timers.clear(idle)
+    idle = null
+  }
+
+  function scheduleIdle() {
+    cancelIdle()
+    const kept = proc
+    if (kept === null || disposed) return
+    idle = timers.set(
+      () => {
+        idle = null
+        if (live === null && proc === kept) void close(kept)
+      },
+      kept.canLoad ? idleMs : idleNoLoadMs,
+    )
+  }
+
+  function close(p: Proc) {
+    if (!p.gone) {
+      p.connection.close()
+      p.child.stdin?.end()
+      if (p.pid > 1) killGroup(p.pid)
+    }
+    return p.handled
+  }
+
+  function finish(turn: Turn, result: ResultEvent) {
+    if (turn.finished) return
+    turn.finished = true
+    timers.clear(turn.stopTimer)
+    turns.delete(turn.id)
+    if (live === turn) live = null
+    sink.ended(turn.id, { result })
+    turn.done.resolve()
+    if (live === null && proc !== null && !proc.gone) scheduleIdle()
+  }
+
+  // The turn that runs in the process, if any.
+  function turnOn(p: Proc): Turn | null {
+    return live !== null && live.proc === p && !live.finished ? live : null
+  }
+
+  // The mode and the model lists of a session, and what the agent holds. An
+  // agent with config options of the category `mode` uses them in place of
+  // its session modes, as the ACP docs ask of a client.
+  function readSession(
+    p: Proc,
+    session: {
+      modes?: acp.SessionModeState | null
+      configOptions?: acp.SessionConfigOption[] | null
+    },
+  ) {
+    const options = session.configOptions ?? null
+    if (options !== null) {
+      const mode = options.find((one) => one.category === "mode")
+      const model = options.find((one) => one.category === "model")
+      if (mode !== undefined && mode.type === "select") {
+        modeSetter = { via: "config", id: mode.id }
+        modes = selectValues(mode)
+        p.held.mode = mode.currentValue
+      }
+      if (model !== undefined && model.type === "select") {
+        modelSetter = { via: "config", id: model.id }
+        models = selectValues(model)
+        p.held.model = model.currentValue
+      }
+    }
+    if (modeSetter?.via !== "config" && session.modes) {
+      modeSetter = { via: "mode" }
+      modes = session.modes.availableModes.map((one) => ({
+        value: one.id,
+        label: one.name,
+      }))
+      p.held.mode = session.modes.currentModeId
+    }
+  }
+
+  function onUpdate(p: Proc, params: acp.SessionNotification) {
+    if (params.sessionId !== p.sessionId) return
+    const update = params.update
+    const kind: string = update.sessionUpdate
+    if (kind === "current_mode_update" && modeSetter?.via === "mode") {
+      p.held.mode = (update as { currentModeId: string }).currentModeId
+    }
+    if (kind === "config_option_update") {
+      readSession(p, {
+        configOptions: (update as { configOptions: acp.SessionConfigOption[] })
+          .configOptions,
+      })
+    }
+    if (kind === "usage_update") {
+      const cost = (update as { cost?: unknown }).cost
+      if (isRecord(cost) && cost["currency"] === "USD") {
+        sessionCost = count(cost["amount"])
+      }
+      return
+    }
+    // `session/load` replays the history of the session as updates: only
+    // the updates of a prompt belong to a turn.
+    const turn = turnOn(p)
+    if (turn === null || !turn.prompting) return
+    emit(turn, map.update(update))
+  }
+
+  async function onPermission(
+    p: Proc,
+    params: acp.RequestPermissionRequest,
+  ): Promise<acp.RequestPermissionResponse> {
+    const turn = turnOn(p)
+    if (turn === null || turn.stopped || params.sessionId !== p.sessionId) {
+      return cancelled
+    }
+    const call = params.toolCall
+    const { step, toolName, input, out } = map.ask(call)
+    emit(turn, out)
+    const options: ApprovalOption[] = params.options.flatMap((one) =>
+      approvalKinds.has(one.kind)
+        ? [
+            {
+              id: one.optionId,
+              label: one.name,
+              kind: one.kind as ApprovalOption["kind"],
+            },
+          ]
+        : [],
+    )
+    const ask: ApprovalAsk = {
+      step,
+      toolName,
+      toolUseId: call.toolCallId,
+      input,
+      reason: null,
+      question: call.title ?? `${agent.name} asks for permission.`,
+      effect: (call.locations ?? []).map((one) => one.path).join("\n"),
+      fields: [],
+      body: null,
+      calls: 1,
+      ...(options.length > 0 ? { options } : {}),
+    }
+    const stop = Promise.withResolvers<null>()
+    turn.cancelAsk = () => stop.resolve(null)
+    try {
+      const reply = await Promise.race([
+        sink.approval(turn.id, ask),
+        stop.promise,
+      ])
+      if (reply === null || turn.stopped || turn.finished) return cancelled
+      const optionId = chosen(reply, params.options)
+      return optionId === null
+        ? cancelled
+        : { outcome: { outcome: "selected", optionId } }
+    } catch {
+      // The approval closed with no answer.
+      return cancelled
+    } finally {
+      turn.cancelAsk = null
+    }
+  }
+
+  async function exited(p: Proc) {
+    p.gone = true
+    if (proc === p) {
+      proc = null
+      cancelIdle()
+    }
+    const at = Date.now()
+    const left = await endProcessGroup(p.pid, {
+      since: p.since,
+      until: at,
+      ...(config.records === undefined ? {} : { records: config.records }),
+    }).catch(() => [p.pid])
+    sink.exited(p.owner, p.pid, { at, gone: left.length === 0 })
+    const turn = turnOn(p)
+    if (turn === null) return
+    emit(turn, map.close(turn.stopped ? "stopped" : "error"))
+    save()
+    finish(
+      turn,
+      turn.stopped
+        ? stoppedEnd()
+        : errorResult(
+            "error_during_execution",
+            `${agent.name} exited during the turn.`,
+          ),
+    )
+  }
+
+  // The message of a failed request. An auth error names the sign-in of
+  // the agent (spec section 5.3).
+  function failure(p: Proc | null, method: string, error: unknown) {
+    if (error instanceof acp.RequestError) {
+      if (error.code === authRequired) {
+        return `${agent.name} needs a sign-in. ${p?.signIn ?? ""}`.trim()
+      }
+      return `${agent.name} failed ${method}: ${error.message}`
+    }
+    return messageOf(error)
+  }
+
+  async function call<T>(p: Proc, method: string, run: () => Promise<T>) {
+    try {
+      return await run()
+    } catch (error) {
+      throw new Error(failure(p, method, error), { cause: error })
+    }
+  }
+
+  function startProcess(turn: Turn): Proc {
+    const child = spawn(agent.command, [...(agent.args ?? [])], {
+      cwd: config.cwd,
+      env: { ...process.env, ...agent.env },
+      detached: true,
+      stdio: ["pipe", "pipe", "ignore"],
+    })
+    const gone = new Promise<void>((resolve) => {
+      child.once("exit", () => {
+        if (child.pid !== undefined && child.pid > 1) killGroup(child.pid)
+      })
+      child.once("close", () => resolve())
+      child.once("error", () => resolve())
+    })
+    const { stdin, stdout } = child
+    if (child.pid === undefined || stdin === null || stdout === null) {
+      throw Object.assign(new Error("no process"), { gone })
+    }
+    // A write after the exit fails here, not in the stream.
+    stdin.on("error", () => undefined)
+    let p: Proc | null = null
+    const client = acp
+      .client()
+      .onNotification("session/update", ({ params }) => {
+        if (p !== null) onUpdate(p, params)
+      })
+      .onRequest("session/request_permission", ({ params }) =>
+        p === null ? cancelled : onPermission(p, params),
+      )
+    const connection = client.connect(
+      acp.ndJsonStream(
+        Writable.toWeb(stdin) as WritableStream<Uint8Array>,
+        Readable.toWeb(stdout) as ReadableStream<Uint8Array>,
+      ),
+    )
+    const started: Proc = {
+      child,
+      connection,
+      pid: child.pid,
+      since: Date.now(),
+      sessionId: null,
+      canLoad: false,
+      signIn: `Sign in to ${agent.name} in a terminal.`,
+      held: { mode: null, model: null },
+      initial: { mode: null, model: null },
+      owner: turn.id,
+      gone: false,
+      handled: Promise.resolve(),
+    }
+    p = started
+    started.handled = gone.then(() => {
+      connection.close()
+      return exited(started)
+    })
+    return started
+  }
+
+  // The process of the thread and its session, started when there is none.
+  async function ensure(turn: Turn): Promise<Proc> {
+    if (proc !== null && !proc.gone) return proc
+    let started: Proc
+    try {
+      started = startProcess(turn)
+    } catch (error) {
+      await (error as { gone?: Promise<void> }).gone
+      throw new Error(
+        `${agent.name} did not start. Run \`${agent.command}\` in a terminal.`,
+        { cause: error },
+      )
+    }
+    proc = started
+    sink.process(turn.id, started.pid)
+    const startup = timers.set(() => void close(started), startupMs)
+    const { agent: peer } = started.connection
+    try {
+      const init = await call(started, "initialize", () =>
+        peer.request("initialize", {
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: {},
+          clientInfo: { name: "agents", version: "1" },
+        }),
+      )
+      started.canLoad = init.agentCapabilities?.loadSession === true
+      const method = init.authMethods?.[0]
+      if (method !== undefined) {
+        started.signIn = method.description ?? method.name
+      }
+      const known = sessionId
+      if (known !== null && started.canLoad) {
+        const loaded = await call(started, "session/load", () =>
+          peer.request("session/load", {
+            sessionId: known,
+            cwd: config.cwd,
+            mcpServers: [],
+          }),
+        )
+        started.sessionId = known
+        readSession(started, loaded)
+      } else {
+        if (known !== null) {
+          log(
+            `runner: ${agent.name} cannot load a session, so the thread starts a new one`,
+          )
+        }
+        const opened = await call(started, "session/new", () =>
+          peer.request("session/new", { cwd: config.cwd, mcpServers: [] }),
+        )
+        started.sessionId = opened.sessionId
+        readSession(started, opened)
+      }
+      started.initial = { ...started.held }
+      sessionId = started.sessionId
+      save()
+      return started
+    } catch (error) {
+      await close(started)
+      throw error
+    } finally {
+      timers.clear(startup)
+    }
+  }
+
+  // Sets a pick that differs from what the agent holds. The empty value
+  // goes back to the pick that the session started with.
+  async function pick(
+    p: Proc,
+    what: "mode" | "model",
+    value: string,
+    setter: Setter | null,
+    choices: readonly DriverChoice[],
+  ) {
+    const want =
+      value === "" ||
+      (choices.length > 0 && !choices.some((one) => one.value === value))
+        ? p.initial[what]
+        : value
+    if (want === null || want === p.held[what]) return
+    if (setter === null) {
+      once(`runner: ${agent.name} takes no ${what} pick, so it keeps its own`)
+      return
+    }
+    const id = p.sessionId ?? ""
+    const { agent: peer } = p.connection
+    if (setter.via === "mode") {
+      await call(p, "session/set_mode", () =>
+        peer.request("session/set_mode", { sessionId: id, modeId: want }),
+      )
+    } else {
+      const answer = await call(p, "session/set_config_option", () =>
+        peer.request("session/set_config_option", {
+          sessionId: id,
+          configId: setter.id,
+          value: want,
+        }),
+      )
+      readSession(p, answer)
+    }
+    p.held[what] = want
+  }
+
+  function result(turn: Turn, stopReason: string, usage: TokenCounts) {
+    const text = map.text()
+    if (stopReason === "end_turn") {
+      const success: ResultEvent = {
+        type: "result",
+        status: "success",
+        subtype: "success",
+        stopReason,
+        terminalReason: "completed",
+        totalCostUsd: sessionCost,
+        costIsEstimate: true,
+        usage,
+        text,
+        structuredOutput: null,
+        errors: [],
+      }
+      // The answer came before the agent read the stop.
+      return turn.stopped ? { ...stoppedEnd(usage), text } : success
+    }
+    if (stopReason === "cancelled") {
+      return turn.stopped
+        ? stoppedEnd(usage)
+        : errorResult(
+            "error_during_execution",
+            `${agent.name} cancelled the turn.`,
+            usage,
+            null,
+            stopReason,
+          )
+    }
+    const reasons: Record<string, string> = {
+      max_tokens: `${agent.name} reached its token limit.`,
+      max_turn_requests: `${agent.name} reached its limit of model requests.`,
+      refusal: `${agent.name} refused the turn.`,
+    }
+    return {
+      ...errorResult(
+        stopReason,
+        reasons[stopReason] ?? `${agent.name} ended the turn: ${stopReason}.`,
+        usage,
+        null,
+        stopReason,
+      ),
+      totalCostUsd: sessionCost,
+      text,
+    }
+  }
+
+  async function run(turn: Turn, text: string, resumed: boolean) {
+    try {
+      if (turn.stopped) return finish(turn, stoppedEnd())
+      const known = sessionId
+      const p = await ensure(turn)
+      turn.proc = p
+      p.owner = turn.id
+      // A stop during the start of the process sends no prompt.
+      if (turn.stopped) return finish(turn, stoppedEnd())
+      map.reset()
+      if (!resumed) {
+        sink.event(turn.id, {
+          type: "run.start",
+          model: turn.options.model || (p.held.model ?? ""),
+          tools: [],
+          sessionId: p.sessionId ?? "",
+          resumed: known !== null && known === p.sessionId,
+        })
+      }
+      await pick(p, "mode", turn.options.mode, modeSetter, modes)
+      await pick(p, "model", turn.options.model, modelSetter, models)
+      if (turn.stopped) return finish(turn, stoppedEnd())
+      turn.prompting = true
+      const answer = await call(p, "session/prompt", () =>
+        p.connection.agent.request("session/prompt", {
+          sessionId: p.sessionId ?? "",
+          prompt: [{ type: "text", text }],
+        }),
+      )
+      turn.prompting = false
+      if (turn.finished) return
+      const usage = usageOf(answer)
+      const ending = answer.stopReason === "end_turn" ? "done" : "stopped"
+      emit(turn, map.close(turn.stopped ? "stopped" : ending))
+      if (usage !== null) emit(turn, map.usage(usage))
+      save()
+      finish(turn, result(turn, answer.stopReason, usage ?? noTokens()))
+    } catch (error) {
+      turn.prompting = false
+      // A process that went away ends the turn in `exited`.
+      const p = turn.proc
+      if (p !== null && p.connection.signal.aborted) await p.handled
+      if (!turn.finished) {
+        emit(turn, map.close("error"))
+        finish(turn, errorResult("driver_error", messageOf(error)))
+      }
+    }
+  }
+
+  // It throws before it changes any state, so a rejected request did nothing.
+  function begin(id: string, message: Draft, resumed: boolean) {
+    noAttachments(message)
+    if (disposed) throw new Error("The ACP driver is closed.")
+    if (turns.has(id)) throw new Error(`The turn ${id} exists already.`)
+    if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
+    const turn: Turn = {
+      id,
+      options: { ...config.options() },
+      stopped: false,
+      finished: false,
+      proc: null,
+      prompting: false,
+      cancelAsk: null,
+      stopTimer: null,
+      done: Promise.withResolvers<void>(),
+    }
+    turns.set(id, turn)
+    live = turn
+    cancelIdle()
+    last = last.then(() => run(turn, message.text, resumed))
+  }
+
+  return {
+    get modes() {
+      return {
+        modes: [defaultChoice, ...modes],
+        default: "",
+        // No ranks: an ACP mode reads as the widest (tools for threads).
+        ranks: {},
+      }
+    },
+    get models() {
+      return [defaultChoice, ...models]
+    },
+    async start(turn, message) {
+      begin(turn, message, false)
+    },
+    async resume(turn, data, note) {
+      if (!isAcpData(data)) {
+        throw new Error("The saved data names no ACP session.")
+      }
+      if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
+      if (proc === null) sessionId = data.sessionId
+      begin(turn, { id: turn, text: note }, true)
+    },
+    async steer(id) {
+      throw new Error(
+        `The turn ${id} takes no more input: ACP v1 has no message into a running prompt.`,
+      )
+    },
+    // It resolves when the turn has ended. The process stays for the next
+    // turn (spec section 5.6), unless the agent did not stop in time.
+    async stop(id) {
+      const turn = turns.get(id)
+      if (turn === undefined) return
+      if (!turn.stopped) {
+        turn.stopped = true
+        turn.cancelAsk?.()
+        const p = turn.proc
+        if (turn.prompting && p !== null && !p.gone) {
+          p.connection.agent
+            .notify("session/cancel", { sessionId: p.sessionId ?? "" })
+            .catch(() => undefined)
+        }
+        turn.stopTimer = timers.set(() => {
+          const kept = turn.proc ?? proc
+          if (!turn.finished && kept !== null) void close(kept)
+        }, stopGraceMs)
+      }
+      await turn.done.promise
+    },
+    async dispose() {
+      disposed = true
+      cancelIdle()
+      const p = proc
+      if (p !== null) await close(p)
+    },
+  }
+}
