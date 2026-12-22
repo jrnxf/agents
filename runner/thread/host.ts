@@ -14,6 +14,8 @@
 import {
   decide,
   effortOption,
+  REFUSAL,
+  type AttachmentRef,
   type ApprovalEvent,
   type ApprovalUpdateEvent,
   type Command,
@@ -47,6 +49,7 @@ import {
   type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
+import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
@@ -118,8 +121,8 @@ export class UnknownProvider extends Error {
 /** The refusals that only the thread host gives. */
 export const HOST_REFUSAL = {
   /**
-   * The draft holds attachments. No driver sends them until protocol 5.9
-   * lands, and a queued draft that the driver rejects jams the thread.
+   * The draft holds attachments, and the driver of the thread takes no
+   * files: a queued draft that the driver rejects jams the thread.
    */
   attachments: "attachments_unsupported",
   /** `option.set` names an option that the thread does not have, or a value that it does not take. */
@@ -130,6 +133,11 @@ export const HOST_REFUSAL = {
   nothingToRetry: "nothing_to_retry",
   /** `thread.create` for a thread that the runner holds. */
   threadExists: "thread_exists",
+  /**
+   * An attachment of the draft has a name that the upload refuses: the same
+   * code and rule as `POST /v1/attachments` (runner spec 5.9).
+   */
+  nameInvalid: "name_invalid",
 } as const
 
 export type ThreadHost = {
@@ -454,10 +462,6 @@ function wasCancelled(facts: Facts, turn: string): boolean {
   return facts.ends.turns.get(turn)?.cancelled === true
 }
 
-function hasAttachments(draft: Draft): boolean {
-  return (draft.attachments?.length ?? 0) > 0
-}
-
 function refused(command: Command, reason: Refusal): Receipt {
   return { command: command.id, state: "refused", reason }
 }
@@ -469,7 +473,71 @@ const optionRefusal: Refusal = {
 
 const attachmentsRefusal: Refusal = {
   code: HOST_REFUSAL.attachments,
-  message: "This runner sends no attachments to the agent yet.",
+  message: "The agent of this thread takes no attachments yet.",
+}
+
+/** The files of a draft that passed the checks, or why they did not. */
+type CheckedFiles =
+  | { refs: AttachmentRef[]; refusal?: undefined }
+  | { refusal: Refusal }
+
+/**
+ * The limits of a message (runner spec 5.9), before the queue sees the
+ * draft: at most 100 references, each one a file of the store with a name
+ * that the upload takes, and at most 80 MiB in all from the sizes of the
+ * rows. The count goes first, so a long list never reaches the store. The
+ * refs it gives take `kind` and `bytes` from the rows, never from the app.
+ */
+function checkFiles(
+  store: Store,
+  refs: readonly AttachmentRef[],
+): CheckedFiles {
+  const tooLarge: Refusal = {
+    code: REFUSAL.attachmentsTooLarge,
+    message: `A message can hold at most ${attachmentLimits.messageFiles} files and ${attachmentLimits.messageBytes / MIB} MiB.`,
+  }
+  if (refs.length > attachmentLimits.messageFiles) return { refusal: tooLarge }
+  const rows = new Map(
+    store.attachments
+      .many(refs.map((ref) => ref.id))
+      .map((row) => [row.id, row]),
+  )
+  let bytes = 0
+  const checked: AttachmentRef[] = []
+  for (const ref of refs) {
+    const row = rows.get(ref.id)
+    if (row === undefined) {
+      return {
+        refusal: {
+          code: REFUSAL.attachmentUnknown,
+          message: "An attachment names no file that this runner holds.",
+        },
+      }
+    }
+    if (!nameIsValid(ref.name)) {
+      return {
+        refusal: {
+          code: HOST_REFUSAL.nameInvalid,
+          message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character.`,
+        },
+      }
+    }
+    bytes += row.bytes
+    checked.push({
+      id: row.id,
+      name: ref.name,
+      kind: row.kind,
+      bytes: row.bytes,
+    })
+  }
+  return bytes > attachmentLimits.messageBytes
+    ? { refusal: tooLarge }
+    : { refs: checked }
+}
+
+/** The draft with the checked refs in place of the ones the app sent. */
+function withRefs(draft: Draft, refs: readonly AttachmentRef[]): Draft {
+  return refs.length === 0 ? draft : { ...draft, attachments: [...refs] }
 }
 
 /** One part of a batch of the driver sink, in the order of the calls. */
@@ -1068,13 +1136,52 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   async function runQueue(
     command: Command,
     queued: QueueCommand,
+    holds: readonly string[] = [],
   ): Promise<Receipt> {
     const taken = await queue.take(queued)
     // The receipt names the command that the owner sent.
     const receipt = { ...taken.receipt, command: command.id }
     kept.set(command.id, { command, receipt })
-    commit({ receipt: { command, receipt }, queue: taken.state }, taken.entries)
+    commit(
+      {
+        receipt: { command, receipt },
+        queue: taken.state,
+        ...(receipt.state === "accepted" && holds.length > 0 ? { holds } : {}),
+      },
+      taken.entries,
+    )
     return receipt
+  }
+
+  /**
+   * The checks of the files of a draft (runner spec 5.9): the limits of a
+   * message, then whether the driver takes files.
+   */
+  function checkDraftFiles(draft: Draft): CheckedFiles {
+    const refs = draft.attachments ?? []
+    if (refs.length === 0) return { refs: [] }
+    const checked = checkFiles(store, refs)
+    if (checked.refusal !== undefined) return checked
+    return driver?.attachments === true
+      ? checked
+      : { refusal: attachmentsRefusal }
+  }
+
+  /**
+   * Runs a step that takes a draft. The sweep keeps its files from the check
+   * to the commit, which holds them for the thread.
+   */
+  async function withFiles<T>(
+    draft: Draft,
+    work: (holds: readonly string[]) => Promise<T>,
+  ): Promise<T> {
+    const ids = (draft.attachments ?? []).map((ref) => ref.id)
+    const unpin = store.attachments.pin(ids)
+    try {
+      return await work(ids)
+    } finally {
+      unpin()
+    }
   }
 
   async function run(command: Command): Promise<Receipt> {
@@ -1106,13 +1213,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           code: HOST_REFUSAL.threadExists,
           message: "The runner holds this thread already.",
         })
-      case "message.send":
-        if (hasAttachments(command.draft)) {
-          const receipt = refused(command, attachmentsRefusal)
+      case "message.send": {
+        const checked = checkDraftFiles(command.draft)
+        if (checked.refusal !== undefined) {
+          const receipt = refused(command, checked.refusal)
           keepReceipt(command, receipt)
           return receipt
         }
-        return runQueue(command, command)
+        const queued = {
+          ...command,
+          draft: withRefs(command.draft, checked.refs),
+        }
+        return withFiles(command.draft, (holds) =>
+          runQueue(command, queued, holds),
+        )
+      }
       case "queue.remove":
       case "turn.cancel":
         return runQueue(command, command)
@@ -1307,9 +1422,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   async function create(command: ThreadCreate): Promise<Receipt> {
-    if (hasAttachments(command.message)) {
+    const files = command.message.attachments ?? []
+    const checked: CheckedFiles =
+      files.length > 0 ? checkFiles(store, files) : { refs: [] }
+    if (checked.refusal !== undefined) {
       closed = true
-      return refused(command, attachmentsRefusal)
+      return refused(command, checked.refusal)
     }
     const start: ThreadStartEvent = {
       type: "thread.start",
@@ -1335,6 +1453,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       data: null,
       settings: () => ({ ...facts.settings }),
     })
+    if (files.length > 0 && driver.attachments !== true) {
+      closed = true
+      return refused(command, attachmentsRefusal)
+    }
     const effort = effortFor(command.model, command.effort)?.value
     if (command.effort && command.effort !== effort) {
       closed = true
@@ -1347,15 +1469,26 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     prelude = { events: [start] }
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.
+    const draft = withRefs(command.message, checked.refs)
+    return withFiles(command.message, (holds) =>
+      createStep(command, draft, holds),
+    )
+  }
+
+  async function createStep(
+    command: ThreadCreate,
+    draft: Draft,
+    holds: readonly string[],
+  ): Promise<Receipt> {
     const taken = await queue.take({
       id: command.id,
       thread,
       type: "message.send",
-      draft: command.message,
+      draft,
       how: "auto",
       ...(command.from === undefined ? {} : { from: command.from }),
     })
-    const first = prelude.entries?.[0]
+    const first = prelude?.entries?.[0]
     prelude = null
     if (taken.receipt.state === "refused" || first === undefined) {
       // Nothing ran. The thread does not exist, so a retry runs again.
@@ -1374,6 +1507,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         },
         receipt: { command, receipt },
         queue: taken.state,
+        holds,
       },
       staged,
     )
