@@ -2456,21 +2456,42 @@ describe("the runner switches", () => {
 
   // Bug: the switch of a repository did nothing, so a cut turn followed the
   // default in every repository.
+  // The host list sends a lowercase name, and the place of a thread keeps
+  // the case of its remote: GitHub names do not depend on case.
   test.each([
-    { general: true, own: false, resumes: false },
-    { general: false, own: true, resumes: true },
+    {
+      general: true,
+      own: false,
+      set: "example/app",
+      place: "example/app",
+      resumes: false,
+    },
+    {
+      general: false,
+      own: true,
+      set: "example/app",
+      place: "example/app",
+      resumes: true,
+    },
+    {
+      general: true,
+      own: false,
+      set: "example/app",
+      place: "Example/App",
+      resumes: false,
+    },
   ])(
-    "the switch of the repository wins over the default ($general, $own)",
-    async ({ general, own, resumes }) => {
+    "the switch of the repository wins over the default ($general, $own, $place)",
+    async ({ general, own, set, place, resumes }) => {
       const h = harness()
       h.resumeCutTurn = general
       const runner = await h.start()
       runner.changeSettings({
-        repositories: { "example/app": { resumeCutTurn: own } },
+        repositories: { [set]: { resumeCutTurn: own } },
       })
       await runner.command({
         ...create(h, "a"),
-        place: { repository: "example/app" },
+        place: { repository: place },
       })
       await driver(h).held()
       await settle(h)

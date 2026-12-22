@@ -373,7 +373,7 @@ All changes are additive under protocol rule 7.
 | New commands `pr.merge`, `pr.ready`, `pr.fix` | `chat/protocol/commands.ts` |
 | The summary gets optional `pullRequests`, in the shape of `PullRequestView`, plus `url`, `draft`, `repository` and `autoFix` | `chat/protocol/thread.ts`. `PullRequestView` moves from `chat/client/owner-label.ts` to the protocol |
 | `GET /v1/info` gets optional `github`: `signed_in`, `signed_out` or `missing` (no `gh` on the Mac, owner pick 7 of the build plan). A reader treats a value that it does not know as not known | `chat/protocol/`, `runner/server/server.ts` |
-| A new settings path of the runner: `GET /v1/settings` and `PATCH /v1/settings`. Its fields: `autoFix` (a boolean, default false), `keepAwake` (`off`, `power` or `battery`, default `power`, runner spec 5.6), `resumeCutTurn` (a boolean, default true, runner spec 5.5) and `repositories` (the override of `resumeCutTurn` for each repository, by its `owner/name`). Each field after `autoFix` is optional (rule 7). The `PATCH` of `repositories` merges by repository, and a null `resumeCutTurn` removes the override (RFC 7396) | `chat/protocol/`, `runner/server/server.ts`. It closes the settings path gap of desktop shell 5.24 |
+| A new settings path of the runner: `GET /v1/settings` and `PATCH /v1/settings`. Its fields: `autoFix` (a boolean, default false), `keepAwake` (`off`, `power` or `battery`, default `power`, runner spec 5.6), `resumeCutTurn` (a boolean, default true, runner spec 5.5) and `repositories` (the override of `resumeCutTurn` for each repository, by its `owner/name` in lowercase, and a 400 for a name that is not an `owner/name`). Each field after `autoFix` is optional (rule 7). The `PATCH` of `repositories` merges by repository, and a null `resumeCutTurn` removes the override (RFC 7396) | `chat/protocol/`, `runner/server/server.ts`. It closes the settings path gap of desktop shell 5.24 |
 
 The gaps of thread screens 5.14 that this spec closes:
 
@@ -390,12 +390,13 @@ The changes of the worktree and the commits to push stay a gap (section 10).
 
 ### 5.12 The store
 
-Two new tables, with Drizzle, in `runner/store/` (AGENTS.md):
+Three new tables, with Drizzle, in `runner/store/` (AGENTS.md):
 
 | Table | What it holds | Key |
 |---|---|---|
 | `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, auto-fix on or off, the tries, the runner's own merge-when-green mark with its approved head | The thread, the repository and the number |
 | `settings` | One row, as the `runner` table: `auto_fix` (0 or 1, default 0), `keep_awake` (default `power`) and `resume_cut_turn` (0 or 1, default 1). Later fields of the runner settings join it | `key`, always 1 |
+| `repository_settings` | The override of `resume_cut_turn` (0 or 1) for one repository. A null in a `PATCH` removes the row | `repository`, the `owner/name` in lowercase |
 
 - The children of a thread need no table: the `parent` of each `thread.start` gives them.
 - A `thread.wait` lives in memory. A restart ends it with the turn, so it needs no table.

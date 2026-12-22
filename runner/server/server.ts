@@ -21,7 +21,7 @@ import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 
 import { AttachmentRefused, type RefusedCode } from "../attachments/store"
-import { HostStopped, type Runner } from "../core/core"
+import { HostStopped, SettingsInvalid, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
@@ -488,7 +488,12 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       // The store reads only the fields it knows, so a field of a newer app
       // changes nothing here (rule 7).
-      return Response.json(core.changeSettings(patch.data))
+      try {
+        return Response.json(core.changeSettings(patch.data))
+      } catch (error) {
+        if (!(error instanceof SettingsInvalid)) throw error
+        return problem(400, "settings_invalid", error.message)
+      }
     }
     if (
       (url.pathname === "/v1/threads" ||

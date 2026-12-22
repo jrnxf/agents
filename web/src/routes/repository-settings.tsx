@@ -21,7 +21,10 @@ import {
   useAppSettings,
 } from "@/api/new-thread-ports"
 import { readsMacRunner, useRunnerSettings } from "@/api/runner-settings"
-import { NEEDS_NEWER_RUNNER } from "@/components/mac-settings"
+import {
+  NEEDS_NEWER_RUNNER,
+  RunnerSettingsFailed,
+} from "@/components/mac-settings"
 import { PageHeader } from "@/components/page"
 import { useRunnerView } from "@/components/runner-state"
 import {
@@ -107,13 +110,17 @@ const resumeChoices: readonly Choice<"default" | "on" | "off">[] = [
  */
 function ResumeRow({ repository }: { repository: string }) {
   const view = useRunnerView()
-  const { values, change } = useRunnerSettings()
+  const { values, failed, retry, change } = useRunnerSettings()
   // The browser app has no runner, and a runner that does not answer gives
   // no settings (spec 5.14).
   if (!readsMacRunner || view.state !== "ok") return null
+  if (failed) return <RunnerSettingsFailed retry={retry} />
+  // The runner keys each override by the name in lowercase, as GitHub
+  // names do not depend on case.
+  const key = repository.trim().toLowerCase()
   // A runner that leaves out the default keeps no override either (rule 7).
   const needs = values !== undefined && values?.resumeCutTurn === undefined
-  const own = values?.repositories?.[repository]?.resumeCutTurn
+  const own = values?.repositories?.[key]?.resumeCutTurn
   const value = own === undefined ? "default" : own ? "on" : "off"
   return (
     <SettingRow
@@ -136,7 +143,7 @@ function ResumeRow({ repository }: { repository: string }) {
           onChange={(picked) =>
             change({
               repositories: {
-                [repository]: {
+                [key]: {
                   resumeCutTurn: picked === "default" ? null : picked === "on",
                 },
               },

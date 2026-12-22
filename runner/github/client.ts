@@ -46,6 +46,17 @@ export function parseRepository(text: string): Repository | null {
   return { owner, name }
 }
 
+/**
+ * The key of a repository in the runner settings: the trimmed `owner/name`
+ * in lowercase, or null when the text is not one. GitHub names do not
+ * depend on case, and a thread place keeps the case of its remote while the
+ * host list is lowercase, so both must find the same override.
+ */
+export function repositoryKey(text: string): string | null {
+  const repository = parseRepository(text.trim())
+  return repository === null ? null : formatRepository(repository).toLowerCase()
+}
+
 export function formatRepository(repository: Repository): string {
   return `${repository.owner}/${repository.name}`
 }

@@ -236,12 +236,35 @@ function LogRow({ api }: { api: ShellApi }) {
 }
 
 /**
+ * The row in place of the runner settings when their read failed, so the
+ * rows do not keep a skeleton that never ends.
+ */
+export function RunnerSettingsFailed({ retry }: { retry: () => void }) {
+  return (
+    <SettingRow
+      data-slot="runner-settings-failed"
+      title="The runner did not give its settings"
+      description={
+        <span role="alert" className="text-destructive">
+          The read failed. The runner log may say why.
+        </span>
+      }
+    >
+      <Button variant="outline" size="sm" onClick={retry}>
+        Try again
+      </Button>
+    </SettingRow>
+  )
+}
+
+/**
  * Keep-awake, "Resume a cut turn" and auto-fix: only while the runner
  * answers. A row whose field the runner leaves out, or a runner with no
  * settings path, shows the default, off, and says why (rule 7).
  */
 function RunnerSettingRows() {
-  const { values, change } = useRunnerSettings()
+  const { values, failed, retry, change } = useRunnerSettings()
+  if (failed) return <RunnerSettingsFailed retry={retry} />
   const loading = values === undefined
   const keepAwake = values?.keepAwake
   const resume = values?.resumeCutTurn

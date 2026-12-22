@@ -5,6 +5,7 @@ import { attachmentLimits } from "../attachments/limits"
 import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
+import { repositoryKey, type GithubClient } from "../github/client"
 import { providerModes } from "../providers"
 import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
@@ -39,7 +40,6 @@ import type {
   ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { GithubClient } from "../github/client"
 import type {
   ApprovalAsk,
   ApprovalReply,
@@ -216,12 +216,38 @@ export function resumesCutTurn(
   settings: StoredSettings,
   place: ThreadPlace,
 ): boolean {
-  const repository = place.repository?.trim()
+  const key =
+    place.repository === undefined ? null : repositoryKey(place.repository)
   const own =
-    repository === undefined || repository === ""
-      ? undefined
-      : settings.repositories[repository]?.resumeCutTurn
+    key === null ? undefined : settings.repositories[key]?.resumeCutTurn
   return own ?? settings.resumeCutTurn
+}
+
+/** A settings patch named a repository that is not an `owner/name`. */
+export class SettingsInvalid extends Error {
+  constructor(repository: string) {
+    super(`"${repository}" is not a repository as owner/name.`)
+    this.name = "SettingsInvalid"
+  }
+}
+
+/**
+ * The patch with each repository under its key (`repositoryKey`), so an
+ * override set from a lowercase host row also holds for a thread whose
+ * remote keeps its case. It throws `SettingsInvalid` for a name that is not
+ * a repository, and writes nothing then.
+ */
+export function keyedSettingsPatch(
+  patch: RunnerSettingsPatch,
+): RunnerSettingsPatch {
+  if (patch.repositories === undefined) return patch
+  const repositories: NonNullable<RunnerSettingsPatch["repositories"]> = {}
+  for (const [name, override] of Object.entries(patch.repositories)) {
+    const key = repositoryKey(name)
+    if (key === null) throw new SettingsInvalid(name)
+    repositories[key] = override
+  }
+  return { ...patch, repositories }
 }
 
 export function startRunner(options: RunnerOptions): Runner {
@@ -695,7 +721,7 @@ export function startRunner(options: RunnerOptions): Runner {
     githubChecked: () => watch?.checked ?? Promise.resolve(),
     settings: () => store.settings(),
     changeSettings(patch) {
-      const next = store.changeSettings(patch)
+      const next = store.changeSettings(keyedSettingsPatch(patch))
       keepAwake.setSetting?.(next.keepAwake)
       return next
     },

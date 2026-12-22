@@ -86,16 +86,26 @@ export type RunnerSettingsView = {
    * path. A field that the answer leaves out is one the runner does not have.
    */
   values: RunnerSettings | null | undefined
+  /**
+   * The read failed and gave nothing yet: a 5xx, no answer, or a body that
+   * is not the settings. The rows then show an error line, not a skeleton.
+   */
+  failed: boolean
+  /** Reads the settings again. */
+  retry(): void
   change(patch: RunnerSettingsPatch): void
 }
 
 /** The settings of the runner of the app, for the screens. */
 export function useRunnerSettings(): RunnerSettingsView {
   const client = useQueryClient()
-  const { data } = useQuery({
+  const { data, isError, refetch } = useQuery({
     ...runnerSettingsQuery(appRunnerSettingsPath),
     enabled: readsMacRunner,
   })
+  const retry = React.useCallback(() => {
+    void refetch()
+  }, [refetch])
   const change = React.useCallback(
     (patch: RunnerSettingsPatch) => {
       changeRunnerSettings(client, appRunnerSettingsPath, patch).catch(() => {
@@ -108,5 +118,5 @@ export function useRunnerSettings(): RunnerSettingsView {
     },
     [client],
   )
-  return { values: data, change }
+  return { values: data, failed: isError && data === undefined, retry, change }
 }

@@ -20,15 +20,19 @@ export const runnerSettingsSchema = z.looseObject({
    * False by default.
    */
   autoFix: z.boolean(),
-  /** The keep-awake. `power` by default (runner spec, section 6, item 3). */
-  keepAwake: keepAwakeSchema.optional(),
+  /**
+   * The keep-awake. `power` by default (runner spec, section 6, item 3). A
+   * value that this app does not know, from a later runner, reads as left
+   * out, so only its row reads "Needs a newer runner" and the rest parses.
+   */
+  keepAwake: keepAwakeSchema.optional().catch(undefined),
   /**
    * "Resume a cut turn after a restart" (runner spec 5.5). True by default.
    */
   resumeCutTurn: z.boolean().optional(),
   /**
-   * The overrides of each repository, by its `owner/name` as in the place
-   * of a thread. A repository with no entry, or an entry with no
+   * The overrides of each repository, by its `owner/name` in lowercase, as
+   * GitHub names do not depend on case. A patch may send any case. A repository with no entry, or an entry with no
    * `resumeCutTurn`, takes the default above.
    */
   repositories: z
