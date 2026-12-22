@@ -52,6 +52,31 @@ export async function prepareBuildDir(
   return { dir, containerfilePath, contextDir }
 }
 
+/** One full tag and its Unix creation time per line of podman images. */
+export function parseImageDates(output: string): Map<string, Date> {
+  const dates = new Map<string, Date>()
+  for (const raw of output.split("\n")) {
+    const line = raw.trim()
+    if (!line) continue
+    const [tag, seconds, extra] = line.split(/\s+/)
+    const created = new Date(Number(seconds) * 1000)
+    if (
+      !tag ||
+      !seconds ||
+      extra !== undefined ||
+      !/^\d+$/.test(seconds) ||
+      !Number.isFinite(created.getTime())
+    ) {
+      console.warn(
+        `Could not read the profile image creation time from Podman: ${line}`,
+      )
+      continue
+    }
+    dates.set(tag, created)
+  }
+  return dates
+}
+
 /**
  * The deps on Podman. `onOutput` gets the build output as it comes, such as
  * the terminal of `agents sandbox ensure --profiles`.
@@ -122,13 +147,7 @@ export function podmanProfileImageDeps(options: {
         { timeLimitMs: LIST_LIMIT_MS },
       )
       if (result.exitCode !== 0) throw new Error(result.stderr.trim())
-      const dates = new Map<string, Date>()
-      for (const line of new TextDecoder().decode(result.stdout).split("\n")) {
-        const [tag, seconds] = line.split(" ")
-        if (tag && Number.isFinite(Number(seconds)))
-          dates.set(tag, new Date(Number(seconds) * 1000))
-      }
-      return dates
+      return parseImageDates(new TextDecoder().decode(result.stdout))
     },
 
     expected() {

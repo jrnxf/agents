@@ -3,9 +3,9 @@
 import {
   CLAUDE_PROVIDER,
   modeName,
-  shortAge,
   placeDefault,
   repositoryMode,
+  shortAge,
   type AppSettings,
   type RunsOn,
 } from "@jrnxf/agents/chat/client"
@@ -18,7 +18,11 @@ import {
   RUNS_ON_LABELS,
   useAppSettings,
 } from "@/api/new-thread-ports"
-import { repositoryMarksQuery, repositoryImagesQuery } from "@/api/queries"
+import {
+  repositoryImagesQuery,
+  repositoryMarksQuery,
+  sidebarQuery,
+} from "@/api/queries"
 import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { PageHeader } from "@/components/page"
@@ -75,13 +79,9 @@ function ReadyAge({ createdAt }: { createdAt: string }) {
   )
 }
 
-function ImageCell({
-  row,
-  image,
-}: {
-  row: RepositoryRow
-  image: ApiProfileImage | null | undefined
-}) {
+type ImageStatus = ApiProfileImage | { state: "waits" } | null | undefined
+
+function ImageCell({ row, image }: { row: RepositoryRow; image: ImageStatus }) {
   if (!readsHost) {
     return (
       <span
@@ -106,11 +106,17 @@ function ImageCell({
       data-state={image?.state}
       className={cn(
         "relative z-10 hidden w-fit truncate rounded-sm text-xs outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 sm:block",
-        image?.state === "building" ? "text-live" : "text-muted-foreground",
+        image?.state === "waits"
+          ? "text-attn"
+          : image?.state === "building"
+            ? "text-live"
+            : "text-muted-foreground",
       )}
     >
       {image === null ? (
         "Unavailable"
+      ) : image.state === "waits" ? (
+        "Waits for you"
       ) : image.state === "building" ? (
         "Building"
       ) : image.state === "ready" ? (
@@ -163,7 +169,7 @@ function Row({
   row: RepositoryRow
   runsOn: RunsOn
   mode: string
-  image: ApiProfileImage | null | undefined
+  image: ImageStatus
 }) {
   const open = React.useContext(OpenGroupContext)
   return (
@@ -227,7 +233,18 @@ function Head() {
   )
 }
 
+function useProfileWaits() {
+  const { data } = useQuery({
+    ...sidebarQuery,
+    enabled: readsHost,
+    select: (sidebar) =>
+      sidebar.profiles.map((need) => need.repository.toLowerCase()),
+  })
+  return React.useMemo(() => new Set(data), [data])
+}
+
 export function RepositoriesScreen() {
+  const waits = useProfileWaits()
   const snapshot = useThreadListSnapshot()
   const { data: marks, isPending: marksPending } = useQuery({
     ...repositoryMarksQuery,
@@ -243,9 +260,17 @@ export function RepositoriesScreen() {
       repositoryRows(snapshot.groups, [
         ...(marks ?? []).map((mark) => mark.repository),
         ...Object.keys(images ?? {}),
+        ...waits,
       ]),
-    [snapshot.groups, marks, images],
+    [snapshot.groups, marks, images, waits],
   )
+  function imageFor(row: RepositoryRow): ImageStatus {
+    const key = row.repository?.toLowerCase()
+    if (!key) return null
+    if (waits.has(key)) return { state: "waits" }
+    if (isError) return null
+    return images === undefined ? undefined : (images[key] ?? { state: "none" })
+  }
   if (!snapshot.loaded || (readsHost && marksPending))
     return <RepositoriesSkeleton />
   return (
@@ -274,15 +299,7 @@ export function RepositoriesScreen() {
                     HOST_SPEAKS,
                   )}
                   mode={modeOf(settings, row)}
-                  image={
-                    isError
-                      ? null
-                      : images === undefined
-                        ? undefined
-                        : (images[
-                            (row.repository ?? row.key).toLowerCase()
-                          ] ?? { state: "none" })
-                  }
+                  image={imageFor(row)}
                 />
               ))}
             </ul>

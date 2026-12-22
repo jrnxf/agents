@@ -12,7 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 
 import type { ApiAgentOutcomes } from "@platform/http/api-types"
 
-const windows = ["7d", "30d", "all"] as const
+const ranges = ["7d", "30d", "all"] as const
 
 function duration(ms: number) {
   const minutes = Math.round(ms / 60_000)
@@ -46,11 +46,11 @@ function Metric({
 
 export function OutcomesStrip({
   data,
-  window = "7d",
+  range = "7d",
   onChange,
 }: {
   data?: ApiAgentOutcomes | undefined
-  window?: OutcomeWindow
+  range?: OutcomeWindow
   onChange?: (value: OutcomeWindow) => void
 }) {
   const pulls = data?.pullRequests
@@ -104,11 +104,11 @@ export function OutcomesStrip({
           aria-label="Outcome window"
           className="justify-self-end"
         >
-          {windows.map((value) => (
+          {ranges.map((value) => (
             <SegmentedControlItem
               key={value}
-              aria-pressed={value === window}
-              data-pressed={value === window ? "" : undefined}
+              aria-pressed={value === range}
+              data-pressed={value === range ? "" : undefined}
               disabled={!onChange}
               onClick={() => onChange?.(value)}
             >
@@ -122,8 +122,8 @@ export function OutcomesStrip({
 }
 
 export function AgentOutcomes({ agentId }: { agentId: string }) {
-  const [window, setWindow] = React.useState<OutcomeWindow>("7d")
-  const query = useQuery(agentOutcomesQuery(agentId, window))
+  const [range, setRange] = React.useState<OutcomeWindow>("7d")
+  const query = useQuery(agentOutcomesQuery(agentId, range))
   if (query.isError && !query.data)
     return (
       <div className="px-6 pb-4 text-ui text-muted-foreground">
@@ -133,7 +133,5 @@ export function AgentOutcomes({ agentId }: { agentId: string }) {
         </button>
       </div>
     )
-  return (
-    <OutcomesStrip data={query.data} window={window} onChange={setWindow} />
-  )
+  return <OutcomesStrip data={query.data} range={range} onChange={setRange} />
 }
