@@ -48,8 +48,10 @@ type StreamPlan = {
  * cursor of another start, `reset` and each thread. Then `live`, and the
  * stream stays open for each new change. The page and the stream from no
  * cursor give only the threads of the `archived` filter (protocol 5.21).
+ * With `filters: false`, it is a runner of before the filter: it gives each
+ * thread.
  */
-function fakeRunner(threads: readonly ThreadRow[]) {
+function fakeRunner(threads: readonly ThreadRow[], { filters = true } = {}) {
   const calls: Call[] = []
   const encoder = new TextEncoder()
   let start = crypto.randomUUID()
@@ -82,7 +84,7 @@ function fakeRunner(threads: readonly ThreadRow[]) {
   for (const row of threads) set(row.id, row)
 
   const matches = (row: ThreadRow, archived: string | null) =>
-    row.archived === (archived === "only")
+    !filters || row.archived === (archived === "only")
   /** The frames of a new list stream from a cursor. */
   const replay = (cursor: string | null, archived: string | null): string[] => {
     const colon = cursor?.lastIndexOf(":") ?? -1
@@ -236,8 +238,11 @@ function startList(runner: ReturnType<typeof fakeRunner>) {
 }
 
 /** A store on a fake runner, read until its stream is live. */
-async function liveList(threads: readonly ThreadRow[]) {
-  const runner = fakeRunner(threads)
+async function liveList(
+  threads: readonly ThreadRow[],
+  runnerOptions?: { filters?: boolean },
+) {
+  const runner = fakeRunner(threads, runnerOptions)
   const { list, storage } = startList(runner)
   // The source is open at `live`, the last frame of the replay.
   await until(list, isLive)
@@ -247,6 +252,12 @@ async function liveList(threads: readonly ThreadRow[]) {
 /** The ids of the threads of a snapshot, in the order of the fixtures. */
 function idsOf(snapshot: ThreadListSnapshot, order: readonly ThreadRow[]) {
   const ids = new Set(snapshot.all.map((thread) => thread.summary.id))
+  return order.filter((row) => ids.has(row.id)).map((row) => row.id)
+}
+
+/** The ids of the rows that show, in the order of the fixtures. */
+function shownIdsOf(snapshot: ThreadListSnapshot, order: readonly ThreadRow[]) {
+  const ids = new Set(snapshot.threads.map((thread) => thread.summary.id))
   return order.filter((row) => ids.has(row.id)).map((row) => row.id)
 }
 
@@ -358,12 +369,13 @@ test("a thread that ends or is archived leaves the rows and the groups", async (
 
   runner.put({ ...archiving, archived: true, seq: archiving.seq + 1 })
   runner.put({ ...ending, state: "ended", seq: ending.seq + 1 })
-  // Both frames are in: the list holds the ended summary, and the archived
-  // one left it (protocol 5.21).
+  // Both frames are in. The archived row stays hidden in the list, so the
+  // runner still wins over a copy of the hub that is behind (protocol 5.21).
   const after = await until(list, (s) =>
     s.all.some((thread) => thread.summary.state === "ended"),
   )
-  expect(after.all.some((thread) => thread.summary.archived)).toBe(false)
+  const hidden = after.all.find((thread) => thread.summary.id === archiving.id)
+  expect(hidden?.summary.archived).toBe(true)
   expect(titles(after)).toEqual({ rows: ["Kept"], groups: ["Kept"] })
 })
 
@@ -593,9 +605,10 @@ function archivedIdsOf(
   return order.filter((row) => ids.has(row.id)).map((row) => row.id)
 }
 
-// Bug: the list gave each archived thread, so the phone paid for each one
-// on each reload (protocol 5.21).
-test("an archived thread comes back in the list after a reload", async () => {
+// Bug: an archived thread comes back in the list after a reload. The list
+// gave each archived thread, so the phone paid for each one on each reload
+// (protocol 5.21).
+test("the list leaves archived threads out, and the Archived view reads them while it is open", async () => {
   const kept = summary()
   const archived = summary({ archived: true })
   const threads = [kept, archived]
@@ -629,12 +642,22 @@ test("a thread archived while the app slept stays in its list", async () => {
     seq: archiving.seq + 2,
   })
   const back = await until(list, (s) => runner.streams() === 2 && isLive(s))
-  expect(idsOf(back, threads)).toEqual([kept.id])
+  expect(shownIdsOf(back, threads)).toEqual([kept.id])
 })
 
-// Bug: the default stream drops archived threads, so a thread out of the
-// archive must come back with its next frame.
-test("a thread taken out of the archive does not come back to the list", async () => {
+// Bug: a runner of before the filter (protocol 5.21) ignores `archived`
+// and gives each thread, so archived threads came back to the list.
+test("a runner that ignores the archived filter adds no archived row to the list", async () => {
+  const kept = summary()
+  const archived = summary({ archived: true })
+  const threads = [kept, archived]
+  const { list } = await liveList(threads, { filters: false })
+  expect(idsOf(list.snapshot(), threads)).toEqual([kept.id])
+})
+
+// Bug: a thread taken out of the archive does not come back to the list.
+// The default list leaves archived threads out, so the row must move.
+test("a thread taken out of the archive comes back to the list at once", async () => {
   const kept = summary()
   const archived = summary({ archived: true })
   const threads = [kept, archived]
@@ -644,12 +667,17 @@ test("a thread taken out of the archive does not come back to the list", async (
   await until(list, (s) => s.archived.length === 1)
 
   await list.archive(archived.id, false)
-  // It leaves the Archived view at once.
-  expect(list.snapshot().archived).toEqual([])
+  // It leaves the Archived view and comes back to the list at once.
+  const moved = list.snapshot()
+  expect(moved.archived).toEqual([])
+  expect(shownIdsOf(moved, threads)).toEqual([kept.id, archived.id])
 
+  // The frame of the source then holds the same.
   runner.put({ ...archived, archived: false, seq: archived.seq + 1 })
-  const back = await until(list, (s) => s.threads.length === 2)
-  expect(idsOf(back, threads)).toEqual([kept.id, archived.id])
+  const back = await until(list, (s) =>
+    s.all.some((thread) => thread.summary.seq === archived.seq + 1),
+  )
+  expect(shownIdsOf(back, threads)).toEqual([kept.id, archived.id])
   expect(back.archived).toEqual([])
 })
 

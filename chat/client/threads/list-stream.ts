@@ -4,9 +4,12 @@
 // at `live`: a thread that it did not give is gone, and a cut replay paints
 // nothing. The cursor is that of the last list that reached `live`, so a
 // cut replay reads the whole list again: a cursor from the middle of a
-// replay would skip a thread that was gone before it. A summary out of the
-// filter leaves the list: after a cursor, the source sends each change,
-// archived or not.
+// replay would skip a thread that was gone before it. After a cursor, the
+// source sends each change, archived or not. A summary out of the filter
+// stays as a hidden row when the list holds the thread (`isVisible` and
+// `archivedThreads` hide it), so the join still picks the runner of this
+// Mac over a copy of the hub that is behind. A thread that the list does
+// not hold stays out.
 import { matchesArchived, type ArchivedFilter } from "../../protocol"
 
 import type { ThreadRow } from "./gaps"
@@ -65,10 +68,11 @@ export function listStream(
       const rows = replay ?? list.get()
       switch (frame.type) {
         case "thread":
-          if (matchesArchived(frame.summary, filter)) {
+          if (
+            matchesArchived(frame.summary, filter) ||
+            rows.has(frame.summary.id)
+          ) {
             rows.set(frame.summary.id, frame.summary)
-          } else {
-            rows.delete(frame.summary.id)
           }
           mark(frame.cursor)
           break

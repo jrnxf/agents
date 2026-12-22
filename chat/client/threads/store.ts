@@ -667,21 +667,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   async function followArchived(config: SourceConfig, signal: AbortSignal) {
     const { key, baseUrl: base } = config
     const stream = listStream("only", {
-      get: () => {
-        let rows = archivedLists.get(key)
-        if (rows === undefined) {
-          rows = new Map()
-          archivedLists.set(key, rows)
-        }
-        return rows
-      },
+      get: () => archivedOf(key),
       set: (rows) => archivedLists.set(key, rows),
     })
-    const settle = () => {
-      if (archivedSettled.has(key)) return
-      archivedSettled.add(key)
-      changed()
-    }
     let delay = FIRST_RETRY_MS
     while (!signal.aborted) {
       try {
@@ -701,8 +689,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         }
       } catch (error) {
         if (signal.aborted) return
-        settle()
-        // The follow of the list shows the refusal.
+        // It stays unsettled: the view shows the line of the runner, not
+        // "No archived threads.". The follow of the list shows a refusal.
         if (
           error instanceof SourceError &&
           (error.isVersion || isGoneStatus(error.status))
@@ -712,6 +700,25 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       }
       await sleep(delay, signal)
       delay = Math.min(delay * 2, MAX_RETRY_MS)
+    }
+  }
+
+  function archivedOf(key: string): Map<string, ThreadRow> {
+    let rows = archivedLists.get(key)
+    if (rows === undefined) {
+      rows = new Map()
+      archivedLists.set(key, rows)
+    }
+    return rows
+  }
+
+  /** Follows the archived list of each protocol source, while the list runs. */
+  function startArchived() {
+    if (!running || archivedFollow !== null) return
+    const follow = new AbortController()
+    archivedFollow = follow
+    for (const config of protocolSources) {
+      void followArchived(config, follow.signal)
     }
   }
 
@@ -771,6 +778,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         },
         { once: true },
       )
+      // A view that opened before the start follows now.
+      if (archivedViews > 0) startArchived()
       await Promise.all(
         options.sources.map((config) =>
           config.kind === "host"
@@ -805,11 +814,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     followArchived() {
       archivedViews += 1
       if (archivedViews === 1) {
-        const follow = new AbortController()
-        archivedFollow = follow
-        for (const config of protocolSources) {
-          void followArchived(config, follow.signal)
-        }
+        startArchived()
         changed()
       }
       let stopped = false
@@ -913,11 +918,15 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         type: "thread.update",
         archived,
       })
-      // An archived row leaves the list now, and the frame of the source
-      // drops it. A row out of the archive leaves the Archived view now,
-      // and comes back to the list with the next frame (protocol 5.21).
-      patchRow(found.config.key, thread, { archived })
-      if (!archived) archivedLists.get(found.config.key)?.delete(thread)
+      // The row moves now: an archived row hides in the list, and a row out
+      // of the archive leaves the Archived view and comes back to the list.
+      // The frames of the sources then hold the same (protocol 5.21).
+      const { key } = found.config
+      patchRow(key, thread, { archived })
+      const row = archivedLists.get(key)?.get(thread)
+      if (!archived && row !== undefined && !listOf(key).has(thread)) {
+        listOf(key).set(thread, row)
+      }
       changed()
     },
 

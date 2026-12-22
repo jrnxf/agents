@@ -12,6 +12,11 @@ import * as React from "react"
 
 import { useThreadList, useThreadListSnapshot } from "@/app/thread-list"
 import { RowMenu } from "@/components/row-menu"
+import {
+  blocksThread,
+  RunnerBanner,
+  useRunnerView,
+} from "@/components/runner-state"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
@@ -103,6 +108,10 @@ export function ArchivedView({
   React.useEffect(() => list.followArchived(), [list])
   const snapshot = useThreadListSnapshot()
   const { archived } = snapshot
+  // While the runner is down, the line of the runner says why the view is
+  // empty, as over the list: no skeleton that never ends, and no "No
+  // archived threads." after a read that failed.
+  const runner = useRunnerView()
   const back = React.useRef<HTMLButtonElement>(null)
   // The view takes the focus, so Esc and the keys of the list reach it.
   React.useEffect(() => {
@@ -135,29 +144,30 @@ export function ArchivedView({
           </span>
         )}
       </div>
+      <RunnerBanner />
       <nav
         aria-label="Archived threads"
         className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
       >
-        {!snapshot.archivedLoaded ? (
-          <SkeletonRows />
-        ) : archived.length === 0 ? (
-          <p
-            data-slot="archived-empty"
-            className="px-2 py-1 text-xs text-muted-foreground"
-          >
-            No archived threads.
-          </p>
-        ) : (
-          archived.map((thread) => (
-            <ArchivedRow
-              key={`${thread.source}:${thread.summary.id}`}
-              thread={thread}
-              selected={thread.summary.id === selectedThread}
-              onNavigate={onNavigate}
-            />
-          ))
-        )}
+        {!snapshot.archivedLoaded
+          ? !blocksThread(runner) && <SkeletonRows />
+          : archived.length === 0
+            ? runner.state === "ok" && (
+                <p
+                  data-slot="archived-empty"
+                  className="px-2 py-1 text-xs text-muted-foreground"
+                >
+                  No archived threads.
+                </p>
+              )
+            : archived.map((thread) => (
+                <ArchivedRow
+                  key={`${thread.source}:${thread.summary.id}`}
+                  thread={thread}
+                  selected={thread.summary.id === selectedThread}
+                  onNavigate={onNavigate}
+                />
+              ))}
       </nav>
     </div>
   )
