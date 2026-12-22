@@ -13,6 +13,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 import echo from "@/tests/fixtures/agents/echo/agent"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type {
   ApiFeedEntry,
@@ -214,6 +215,8 @@ describe("GET /api/agents/:id/runs feed", () => {
   }
   let postgres: TestPostgres
   let db: Db
+  // Each request goes as a signed-in browser (sign-in spec 5.9).
+  let api: ReturnType<typeof fetchAs>
   let executor: Executor
   let server: HttpServer
   let base = ""
@@ -222,6 +225,7 @@ describe("GET /api/agents/:id/runs feed", () => {
     postgres = await startPostgres()
     await migrate(postgres.url)
     db = createDb(postgres.url)
+    api = fetchAs(await signIn(db))
     executor = createExecutor({
       db,
       registry,
@@ -247,7 +251,7 @@ describe("GET /api/agents/:id/runs feed", () => {
 
   test("returns the feed, the counts and the filter", async () => {
     for (let index = 0; index < 2; index++) {
-      const response = await fetch(`${base}/api/runs`, {
+      const response = await api(`${base}/api/runs`, {
         method: "POST",
         headers: {
           origin: `http://127.0.0.1:${server.port}`,
@@ -265,20 +269,20 @@ describe("GET /api/agents/:id/runs feed", () => {
                '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`,
     )
     const all = (await (
-      await fetch(`${base}/api/agents/echo/runs`)
+      await api(`${base}/api/agents/echo/runs`)
     ).json()) as RunListResponse
     expect(all.counts.all).toBe(2)
     expect(all.counts.missed).toBe(1)
     expect(all.feed.map((entry) => entry.kind)).toContain("missed")
 
     const only = (await (
-      await fetch(`${base}/api/agents/echo/runs?filter=missed`)
+      await api(`${base}/api/agents/echo/runs?filter=missed`)
     ).json()) as RunListResponse
     expect(only.feed.map((entry) => entry.kind)).toEqual(["missed"])
     expect(only.counts).toEqual(all.counts)
     expect(only.runs).toHaveLength(2)
 
-    const bad = await fetch(`${base}/api/agents/echo/runs?filter=nope`)
+    const bad = await api(`${base}/api/agents/echo/runs?filter=nope`)
     expect(bad.status).toBe(400)
   })
 })

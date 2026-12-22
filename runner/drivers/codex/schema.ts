@@ -41,8 +41,11 @@ const windowSchema = z.looseObject({
   windowDurationMins: z.number().nullable(),
   resetsAt: z.number().nullable(),
 })
-export const rateLimitsRead = z.looseObject({
+// The answer of `account/rateLimits/read` and the params of
+// `account/rateLimits/updated`.
+export const rateLimitSnapshot = z.looseObject({
   rateLimits: z.looseObject({
+    limitId: z.string().nullish(),
     primary: windowSchema.nullable(),
     secondary: windowSchema.nullable(),
   }),

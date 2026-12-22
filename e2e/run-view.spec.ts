@@ -2,9 +2,11 @@ import { expect, test, type APIRequestContext } from "@playwright/test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
+import { sharedState } from "./support/session"
+
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+test.use({ baseURL, storageState: sharedState() })
 
 // The runs of this file play tests/fixtures/sdk/notes-plan.jsonl at a delay.
 // Its last text block is the plan, written in 35 pieces.

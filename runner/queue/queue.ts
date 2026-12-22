@@ -101,8 +101,11 @@ function receiptOf(
   }
 }
 
+/** The driver as the queue uses it. The thread host ends the tasks. */
+export type QueueDriver = Omit<Driver, "endTasks">
+
 export function makeQueue(options: {
-  driver: Driver
+  driver: QueueDriver
   append: Append
   /** The state from the store. A new thread leaves it out. */
   from?: QueueStart

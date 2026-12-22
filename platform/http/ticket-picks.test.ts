@@ -22,6 +22,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type {
   AnswerTicketListResponse,
@@ -61,6 +62,8 @@ const reader = createGitHubTicketReader(fakeGraphQL({ 1: {}, 2: {}, 3: {} }))
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 
@@ -68,6 +71,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  api = fetchAs(await signIn(db))
   executor = createExecutor({
     db,
     registry,
@@ -109,7 +113,7 @@ afterAll(async () => {
 })
 
 function call(path: string, body: unknown) {
-  return fetch(`http://127.0.0.1:${server.port}${path}`, {
+  return api(`http://127.0.0.1:${server.port}${path}`, {
     method: "POST",
     headers: {
       origin: `http://127.0.0.1:${server.port}`,

@@ -19,3 +19,7 @@
 {"type":"question.update","id":"q-2","state":"skipped","answers":null,"seq":14}
 {"type":"question.update","id":"q-3","state":"answered","answers":[{"skipped":true},{"labels":["Lint"]}],"seq":15}
 {"type":"question.update","id":"q-4","state":"cancelled","answers":null,"seq":16}
+{"type":"approval","id":"a-1","step":5,"toolName":"Bash","toolUseId":"toolu_06","input":{"command":"bun test"},"reason":null,"question":"Run bun test?","effect":"Runs a command.","fields":[],"body":null,"calls":1,"state":"pending","options":[{"id":"once","label":"Allow","kind":"allow_once"},{"id":"session","label":"Allow for this session","kind":"allow_always"},{"id":"no","label":"Deny","kind":"reject_once"}]}
+{"type":"approval.update","id":"a-1","state":"approved","note":null,"option":"session"}
+{"type":"approval.update","id":"a-2","state":"denied","note":"Use the dev database.","option":null}
+{"type":"approval.update","id":"a-3","state":"approved","note":null}

@@ -57,6 +57,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { setThreadAtEnd } from "@/lib/thread-at-end"
 import { cn } from "@/lib/utils"
 
 import type { SessionSource, SourceInfo } from "@jrnxf/agents/chat/protocol"
@@ -473,6 +474,27 @@ function Turns({
       else scrollAnchors.set(threadId, anchor)
     }
   }, [threadId, restore])
+  // Whether the view shows the last entry, for the seen mark of the shell
+  // (protocol 5.16): after each scroll, and after each change of the size
+  // of the view or of its messages, as a new entry below the view does.
+  React.useEffect(() => {
+    const view = viewport.current
+    if (view === null || threadId === undefined) return
+    const measure = () => {
+      const gap = view.scrollHeight - view.scrollTop - view.clientHeight
+      setThreadAtEnd(threadId, gap <= END_SLACK_PX)
+    }
+    measure()
+    view.addEventListener("scroll", measure, { passive: true })
+    const resize = new ResizeObserver(measure)
+    resize.observe(view)
+    for (const child of view.children) resize.observe(child)
+    return () => {
+      view.removeEventListener("scroll", measure)
+      resize.disconnect()
+      setThreadAtEnd(threadId, false)
+    }
+  }, [threadId])
   return (
     <ConversationProvider
       autoScroll

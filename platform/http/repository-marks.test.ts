@@ -20,6 +20,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type {
   RepositoryImagesResponse,
@@ -87,6 +88,8 @@ const profileImages = createProfileImages({
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 let base: string
@@ -110,6 +113,7 @@ beforeAll(async () => {
     hostname: "127.0.0.1",
   })
   base = `http://127.0.0.1:${server.port}`
+  api = fetchAs(await signIn(db))
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -131,7 +135,7 @@ test("repository images distinguish none, building and ready on the current base
   const hash = profileHash(files)
   await approveProfile(db, { repository, hash, files, approvedBy: "owner" })
   const images = async () => {
-    const response = await fetch(`${base}/api/repository-marks?images=1`)
+    const response = await api(`${base}/api/repository-marks?images=1`)
     return ((await response.json()) as RepositoryImagesResponse).images[
       repository
     ]
@@ -174,7 +178,7 @@ function png(): Uint8Array<ArrayBuffer> {
 test("an SVG from a repository runs a script in the app", async () => {
   await createMarkLookup({ db, github }).check("example-org/site")
 
-  const response = await fetch(`${base}/api/repositories/example-org/site/mark`)
+  const response = await api(`${base}/api/repositories/example-org/site/mark`)
   expect(response.status).toBe(200)
   expect(response.headers.get("content-type")).toBe("image/svg+xml")
   expect(response.headers.get("x-content-type-options")).toBe("nosniff")
@@ -192,7 +196,7 @@ test("an SVG from a repository runs a script in the app", async () => {
 // shows the file of the repository in place of the upload.
 test("an icon file in the repository wins over an upload", async () => {
   const image = png()
-  const put = await fetch(`${base}/api/repositories/example-org/shop/mark`, {
+  const put = await api(`${base}/api/repositories/example-org/shop/mark`, {
     method: "PUT",
     headers: { origin, "content-type": "image/png" },
     body: image,
@@ -201,11 +205,11 @@ test("an icon file in the repository wins over an upload", async () => {
 
   await createMarkLookup({ db, github }).check("Example-Org/Shop")
 
-  const read = await fetch(`${base}/api/repositories/example-org/shop/mark`)
+  const read = await api(`${base}/api/repositories/example-org/shop/mark`)
   expect(read.headers.get("content-type")).toBe("image/png")
   expect(new Uint8Array(await read.arrayBuffer())).toEqual(image)
   const list = (await (
-    await fetch(`${base}/api/repository-marks`)
+    await api(`${base}/api/repository-marks`)
   ).json()) as RepositoryMarksResponse
   expect(
     list.marks.find((mark) => mark.repository === "example-org/shop")?.source,
@@ -244,7 +248,7 @@ test("twenty unreachable repositories keep every other mark from loading", async
   }
 
   const list = (await (
-    await fetch(`${base}/api/repository-marks`)
+    await api(`${base}/api/repository-marks`)
   ).json()) as RepositoryMarksResponse
   const later = list.marks.find(
     (mark) => mark.repository === "example-org/later",

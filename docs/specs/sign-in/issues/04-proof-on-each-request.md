@@ -1,6 +1,6 @@
 # The proof on each request
 
-Status: not built.
+Status: built in PR 572.
 
 Wave 2. Spec: [sign-in and pairing](../spec.md), sections 5.1, 5.9 and 5.13, rules 1 to 7, and "done when" items 1, 6 and 9. The owner's pick: section 6.1.4.
 
