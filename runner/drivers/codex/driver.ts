@@ -130,6 +130,8 @@ type Ask = {
   /** The answer that a stop gives. */
   cancel: unknown
   answered: boolean
+  /** The answer that went to Codex, once one did. */
+  sent?: unknown
 }
 
 type Turn = {
@@ -255,6 +257,15 @@ const quiet = new Set([
   "serverRequest/resolved",
 ])
 
+/** The answer that refuses a request: a cancel, or the decline of it. */
+function refusalOf(method: string, params: unknown): unknown {
+  if (approvalMethods.has(method)) return { decision: "cancel" }
+  if (method === "item/tool/requestUserInput") {
+    return questionResult(questionPlan(params).ids, [], null)
+  }
+  return declines[method]
+}
+
 function turnIdOf(params: unknown) {
   const turnId = (params as { turnId?: unknown } | undefined)?.turnId
   return typeof turnId === "string" ? turnId : null
@@ -290,6 +301,9 @@ export function makeCodexDriver(
   let last: Promise<void> = Promise.resolve()
   let idle: unknown = null
   let disposed = false
+  // The count of the runner lines, for an id of each that is unique in the
+  // thread.
+  let notices = 0
 
   function save() {
     if (threadId !== null) {
@@ -449,6 +463,7 @@ export function makeCodexDriver(
   function respond(turn: Turn | null, ask: Ask, result: unknown) {
     if (ask.answered) return
     ask.answered = true
+    ask.sent = result
     if (turn?.asks.get(ask.id) === ask) turn.asks.delete(ask.id)
     if (ask.proc.gone) return
     try {
@@ -477,7 +492,11 @@ export function makeCodexDriver(
   function notice(turn: Turn | null, toolUseId: string, line: string) {
     log(`runner: ${line}`)
     if (turn !== null && !turn.finished) {
-      emit(turn, map.notice("Codex", `${toolUseId}:runner`, line))
+      notices += 1
+      emit(
+        turn,
+        map.notice("Codex", `${turn.id}:${toolUseId}:runner:${notices}`, line),
+      )
     }
   }
 
@@ -518,12 +537,21 @@ export function makeCodexDriver(
     } catch {
       // The card closed with no answer, as at the end of the turn.
     }
-    // A stop may have sent its cancel before the owner answered.
-    const ok = !ask.answered
     respond(turn, ask, { decision })
+    // A stop sent its cancel before the owner answered: the log says what
+    // Codex got, not what the owner tapped.
+    const sent = (ask.sent as { decision?: unknown } | undefined)?.decision
+    if (sent === decision) {
+      log(`runner: answered Codex approval ${id} with ${decision}`)
+    } else {
+      log(
+        `runner: Codex approval ${id} got ${String(sent)}, not the owner's ${decision}`,
+      )
+    }
     // A note with "Deny and stop" would reach a turn that stops.
     if (note !== "") {
-      sendNote(turn, asked.ask.toolUseId, note, ok && decision !== "cancel")
+      const ok = sent === decision && decision !== "cancel"
+      sendNote(turn, asked.ask.toolUseId, note, ok)
     }
     // "Deny and stop" ends the turn, as a stop does.
     if (decision === "cancel" && !turn.finished) halt(turn)
@@ -594,6 +622,18 @@ export function makeCodexDriver(
     id: string | number,
     params: unknown,
   ): boolean {
+    // A request with the id of one that still waits gets its refusal, and
+    // the first keeps its place.
+    const open = turnOn(p)?.asks.get(id)
+    if (open !== undefined && !open.answered) {
+      const refusal = refusalOf(method, params)
+      if (refusal === undefined) return false
+      log(
+        `runner: refused Codex ${method}, which reuses the id ${id} of a request that waits`,
+      )
+      respond(null, { proc: p, id, cancel: refusal, answered: false }, refusal)
+      return true
+    }
     if (approvalMethods.has(method)) {
       void approve(p, method, id, params)
       return true
