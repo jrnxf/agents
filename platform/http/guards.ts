@@ -280,7 +280,8 @@ export async function checkRequest(
   // 1. The caller rule. A peer that is not trusted reaches the run routes
   // alone, and only with a bearer. The Host and Origin checks cannot stop it:
   // it can send the listen address of the service in both.
-  if (!isTrustedPeer(policy, peer)) {
+  const trusted = isTrustedPeer(policy, peer)
+  if (!trusted) {
     if (route?.acceptsRunsToken !== true || policy.runsToken === undefined) {
       return fail(
         new HttpError(
@@ -303,6 +304,18 @@ export async function checkRequest(
   const session = sessionOf(request)
   const proof = await proofOf(route, policy, bearer, session, credentials)
   if (proof instanceof HttpError) return fail(proof)
+  // The caller rule of step 1 again: a peer that is not trusted proves itself
+  // with the runs token alone. A stolen device credential from outside
+  // TRUSTED_PEERS reaches no route as the owner.
+  if (!trusted && proof.kind !== "runs-token") {
+    return fail(
+      new HttpError(
+        403,
+        "forbidden",
+        "This address may call only the run routes, with the runs token.",
+      ),
+    )
+  }
   if (!changesState(request.method)) return { ok: true, proof }
 
   // 4. The Origin check, on a request that carries the cookie. A request with

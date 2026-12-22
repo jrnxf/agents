@@ -222,6 +222,18 @@ describe("the caller rule and the runs token", () => {
     }
     // A path with no route, such as a page of the console.
     expect(await status(null, "/", "GET", stranger)).toBe(403)
+    // A stolen device credential, from a peer that is not trusted.
+    const runs = routes.find(
+      (route) => route.method === "GET" && route.path === "/api/runs",
+    )
+    for (const headers of [
+      { authorization: `Bearer ${deviceSecret}` },
+      { authorization: `Bearer ${deviceSecret}`, ...deviceCookie },
+    ]) {
+      expect(
+        await status(runs ?? null, "/api/runs", "GET", stranger, headers),
+      ).toBe(403)
+    }
   })
 
   test("the runs token reaches no owner control, from a trusted peer too", async () => {
