@@ -12,11 +12,11 @@ Wave 5. Spec: [thread protocol](../spec.md), sections 5.1 and 5.15, and the owne
    - The refusal code `message_too_large` in `REFUSAL` of `chat/protocol/commands.ts`.
    - `messageFits(draft)`: whether the `user.message` of a draft fits the limit. It counts the text, the notes and the attachment references, plus a margin of 1 KiB for the fields that the runner adds. The runner and the app both call it, so they never disagree.
 2. The cut, as a pure function in `runner/thread/cut.ts`. It takes an event and gives the event that fits, with `cut`, and the whole string of each cut:
-   - Cut the longest string first, then the next one, until the event fits.
-   - Keep the start and the end of a string, 6 parts to 1, with one line between them: `[… 412 KB cut …]`. The first cut keeps at most 48 KiB and 8 KiB. A later cut keeps the room that is left, and at least 1 KiB.
-   - Never cut a string under 1 KiB. Never split a character: a cut falls between two code points.
-   - An event that still does not fit after each longer string is cut goes on as it is.
-3. The thread host (`runner/thread/host.ts`) runs the cut on each event of the driver sink before `append`. For each cut, it writes the whole string with `put` of the attachment store (runner issue 09), as a text file named for the event type and the path, such as `tool.result-output.txt`. Then it fills `file` with the id. A string over the file limit of 50 MiB gets `file: null`.
+   - Cut the longest string first, then the next one, until the event fits. Cut at most 16 strings of one event. In practice three strings of an event get long (spec section 5.15), and the cap keeps the work of one event short.
+   - Keep the start and the end of a string, 6 parts to 1, with one line between them: `[… 412 KB cut …]`. The first cut keeps at most 48 KiB and 8 KiB, and leaves about 1 KiB to each later string that it can cut. A later cut keeps the room that is left, and at least 1 KiB.
+   - Never cut a string under 1 KiB. Never split a character: a cut falls between two code points. Skip a cut whose cut string and cut entry are not smaller than the whole string, because it would make the event larger.
+   - An event that still does not fit after each longer string is cut goes on with the cuts that it got, and the file of each cut.
+3. The thread host (`runner/thread/host.ts`) runs the cut on each event of the driver sink before `append`. For each cut, it writes the whole string with `put` of the attachment store (runner issue 09), as a text file named for the event type and the path, such as `tool.result-output.txt`. Then it fills `file` with the id. A string over the file limit of 50 MiB gets `file: null`. So does a string whose write fails (a full disk, for example): the runner logs the error, and the entry keeps its cut. The same cut runs on the result at the end of a turn, on an approval and on a question, as they can hold the whole input of a tool.
 4. The thread host holds each such file for its thread (`hold(thread, id)` of runner issue 09), in the same transaction as the entry. So the sweep never removes it, and a `thread.delete` releases it. The file is written before its entry. A crash between the two leaves a file that no row holds, and the sweep removes it after 24h.
 5. The limit of a command. At `message.send` and `thread.create`, the runner (`runner/core/core.ts`) refuses a draft that `messageFits` refuses, with `message_too_large`. The log gets no entry of it. The words of the owner are never cut.
 6. Fixtures in `tests/fixtures/protocol/`: an event with `cut`, and one with a cut whose `file` is null. The fixture test of issue 06 runs them (spec section 5.24, item 8).
@@ -27,7 +27,7 @@ The owner picked 64 KiB, with the whole value in a file (spec section 6, protoco
 
 ## Acceptance check
 
-- A runner test appends a `tool.result` of 300 KiB. The entry is at most 64 KiB, holds `cut`, and the file holds the whole output (spec section 5.24, item 3).
+- A runner test appends a `tool.result` of 300 KiB. The event is at most 64 KiB, holds `cut`, and the file holds the whole output (spec section 5.24, item 3).
 - An event with two strings of 60 KiB fits after two cuts.
 - A cut of a string of emoji at the limit leaves no half character. The JSON of the entry parses, and each string is valid UTF-16 with no lone surrogate.
 - The sweep after 24h keeps the file of a cut entry. A `thread.delete` releases it, and the next sweep removes it.
@@ -42,6 +42,9 @@ The owner picked 64 KiB, with the whole value in a file (spec section 6, protoco
 3. "a cut splits a character in two"
 4. "the sweep removes the file of a cut entry"
 5. "a long message of the owner is cut"
+6. "an event that still does not fit keeps its cut"
+7. "a failed write of the file loses the event"
+8. "a long approval and a long result are cut"
 
 ## Files
 
