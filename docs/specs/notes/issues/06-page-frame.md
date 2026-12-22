@@ -1,6 +1,6 @@
 # The page frame boundary
 
-Status: not built.
+Status: built in PR 574.
 
 Wave 3. Spec: [notes on any output](../spec.md), section 5.5 (the page frame boundary), rule 4, the owner's pick 7.4, and "done when" item 4.
 
