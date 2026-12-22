@@ -49,10 +49,11 @@ export type DraftStore = {
 }
 
 const v1Schema = z.record(z.string(), z.string())
-const v2Schema = z.record(
-  z.string(),
-  z.looseObject({ text: z.string(), notes: z.array(z.unknown()) }),
-)
+const v2Schema = z.record(z.string(), z.unknown())
+const v2EntrySchema = z.looseObject({
+  text: z.string(),
+  notes: z.array(z.unknown()),
+})
 
 /**
  * The notes of a stored draft that parse, each id once. A note that does
@@ -66,15 +67,26 @@ function parseNotes(values: readonly unknown[]): readonly Note[] {
   return notes.length === 0 ? NO_NOTES : uniqueNotes(notes)
 }
 
+/**
+ * The drafts of the v2 key. A draft that does not parse drops alone, so a
+ * bad entry never takes the drafts of the other threads with it.
+ */
 function parseV2(raw: string): Record<string, ThreadDraft> {
   try {
     const parsed = v2Schema.safeParse(JSON.parse(raw))
     if (!parsed.success) return {}
     return Object.fromEntries(
-      Object.entries(parsed.data).map(([thread, draft]) => [
-        thread,
-        { text: draft.text, notes: parseNotes(draft.notes) },
-      ]),
+      Object.entries(parsed.data).flatMap(([thread, value]) => {
+        const draft = v2EntrySchema.safeParse(value)
+        return draft.success
+          ? [
+              [
+                thread,
+                { text: draft.data.text, notes: parseNotes(draft.data.notes) },
+              ],
+            ]
+          : []
+      }),
     )
   } catch {
     return {}

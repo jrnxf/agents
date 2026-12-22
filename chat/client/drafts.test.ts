@@ -110,6 +110,27 @@ test("a reload drops the notes of a draft", () => {
   expect(JSON.parse(storage.get(DRAFTS_KEY) ?? "")).toEqual({})
 })
 
+// The risk: one stored draft that does not parse (an older build, a hand
+// edit) removes the drafts of every other thread at the next write.
+test("one bad draft entry drops the drafts of the other threads", () => {
+  const storage = memoryStorage()
+  storage.set(
+    DRAFTS_KEY,
+    JSON.stringify({
+      "thread-a": { text: "Check the date header at", notes: [] },
+      "thread-b": { text: 42 },
+    }),
+  )
+  expect(draftStore(storage).read("thread-a").text).toBe(
+    "Check the date header at",
+  )
+  draftStore(storage).write("thread-c", { text: "Merge it" })
+  expect(draftStore(storage).read("thread-a").text).toBe(
+    "Check the date header at",
+  )
+  expect(draftStore(storage).read("thread-c").text).toBe("Merge it")
+})
+
 // The risk: the owner updates the app with a half message in a thread. The
 // store of the first version kept the text alone, under its own key.
 test("a v1 draft entry fails to load after the move to v2", () => {
