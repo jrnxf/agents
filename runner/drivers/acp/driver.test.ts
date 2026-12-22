@@ -424,6 +424,8 @@ test("the stderr tail of an ACP agent shows no key of the runner or the agent", 
     "using token agent-own-secret-value",
     "HOME is /home/user, PATH=/usr/bin:/bin",
     "mail login smtp-pass-0123456789 and pat-github-0123456789",
+    "remote https://ghp_tokenvalue1234567@github.com/o/r.git",
+    "db postgres://app:hunter2hunter2@db.example.com/main",
   ].join("\n")
   const clean = scrubSecrets(
     tail,
@@ -441,6 +443,9 @@ test("the stderr tail of an ACP agent shows no key of the runner or the agent", 
   expect(clean).not.toContain("agent-own-secret")
   expect(clean).not.toContain("smtp-pass")
   expect(clean).not.toContain("pat-github")
+  expect(clean).not.toContain("ghp_tokenvalue")
+  expect(clean).not.toContain("hunter2")
+  expect(clean).toContain("postgres://app:[redacted]@db.example.com")
   expect(clean).toContain("/home/user")
   expect(clean).toContain("/usr/bin:/bin")
 })
@@ -470,4 +475,52 @@ test("an ACP agent that exits during a turn leaves no key in the failure line", 
   expect(line).toContain("401: bad key [redacted]")
   expect(line).not.toContain(key)
   expect(line).not.toContain(token)
+})
+
+// Bug risk: an agent's error reply repeats a key, and the failure line of
+// the turn shows it.
+test("an ACP error reply with a key leaves no key in the failure line", async () => {
+  const key = "sk-test-agent-reply-0123456789"
+  const record = recordingSink()
+  const dir = folder()
+  const command = makeFakeAcp(dir, [
+    ...boot(),
+    {
+      method: "session/prompt",
+      error: { code: -32603, message: `upstream said bad key ${key}` },
+    },
+  ])
+  const { driver } = make([], record.sink, {
+    agent: { name: "Fake agent", command, env: { FAKE_AGENT_KEY: key } },
+  })
+  await driver.start("turn-1", draft("d1", "Hi."))
+  const line = JSON.stringify((await record.ended("turn-1")).result)
+  expect(line).toContain("bad key [redacted]")
+  expect(line).not.toContain(key)
+})
+
+// Bug risk: the 4 KB cut of the stderr tail splits a key, and the scrub
+// knows only whole keys, so the end of the key stays.
+test("an ACP stderr tail cut inside a key shows no part of it", async () => {
+  const key = "sk-test-split-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+  const record = recordingSink()
+  const dir = folder()
+  // The tail keeps the last 4096 bytes, so the cut falls 10 characters
+  // into the key.
+  const after = `\n${"x".repeat(4096 - (key.length - 10) - 2)}\n`
+  const command = makeFakeAcp(dir, [
+    ...boot(),
+    {
+      method: "session/prompt",
+      stderr: `${"y".repeat(2000)}${key}${after}`,
+      exit: true,
+    },
+  ])
+  const { driver } = make([], record.sink, {
+    agent: { name: "Fake agent", command, env: { FAKE_AGENT_KEY: key } },
+  })
+  await driver.start("turn-1", draft("d1", "Hi."))
+  const line = JSON.stringify((await record.ended("turn-1")).result)
+  expect(line).toContain("x".repeat(100))
+  expect(line).not.toContain(key.slice(10))
 })

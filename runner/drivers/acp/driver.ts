@@ -58,16 +58,19 @@ export type AcpAgent = {
 const secretName =
   /KEY|TOKEN|SECRET|PASS|CREDENTIAL|AUTH|COOKIE|DSN|(^|_)PAT($|_)/i
 
-// The password of a URL, as `postgres://user:password@host` or a git
-// remote with a token in it.
-const urlPassword = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@]*:)[^\s@/]+@/gi
+// The user part of a URL, as `postgres://user:password@host` or a git
+// remote with a token in it. The lookbehind starts a match only at the
+// start of a scheme, so a long run of word characters stays linear.
+const urlUser =
+  /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*)(:[^\s@/]*)?@/gi
 
 /**
  * Removes secrets from the stderr tail of an agent before it goes into a
  * thread line that the owner can share. The agent gets the environment of
  * the runner, so its errors can repeat a key. Each value of the agent's own
  * env goes, and each value of a runner key whose name names a secret. The
- * password of each URL goes too, whatever the key.
+ * password of each URL goes too, whatever the key, or the whole user part
+ * when it has no password.
  */
 export function scrubSecrets(
   text: string,
@@ -87,7 +90,15 @@ export function scrubSecrets(
     .toSorted((a, b) => b.length - a.length)
   let clean = text
   for (const secret of secrets) clean = clean.replaceAll(secret, "[redacted]")
-  return clean.replaceAll(urlPassword, "$1[redacted]@")
+  // A password goes and its user name stays. A user part with no password
+  // can be a token, as `https://<token>@host`, so all of it goes.
+  return clean.replaceAll(
+    urlUser,
+    (_, scheme: string, user: string, password?: string) =>
+      password === undefined
+        ? `${scheme}[redacted]@`
+        : `${scheme}${user}:[redacted]@`,
+  )
 }
 
 /** The picks of a thread. The empty value takes the default of the agent. */
@@ -725,7 +736,7 @@ export function makeAcpDriver(
       started.canLoad = init.agentCapabilities?.loadSession === true
       const method = init.authMethods?.[0]
       if (method !== undefined) {
-        started.signIn = method.description ?? method.name
+        started.signIn = scrub(method.description ?? method.name)
       }
       const known = sessionId
       if (known !== null && started.canLoad) {
@@ -852,7 +863,8 @@ export function makeAcpDriver(
     return {
       ...errorResult(
         stopReason,
-        reasons[stopReason] ?? `${agent.name} ended the turn: ${stopReason}.`,
+        reasons[stopReason] ??
+          scrub(`${agent.name} ended the turn: ${stopReason}.`),
         usage,
         null,
         stopReason,
