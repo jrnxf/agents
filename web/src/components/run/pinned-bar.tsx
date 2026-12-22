@@ -59,10 +59,22 @@ export function useAnchors(): {
 const IN_VIEW_RATIO = 0.6
 
 /**
+ * The height of the queue of the composer over the end of the transcript,
+ * or 0 with no queue. The queue sets it as --conversation-overlay on a box
+ * above the transcript, so an element in the transcript inherits it.
+ */
+export function overlayHeight(element: Element): number {
+  const value = getComputedStyle(element).getPropertyValue(
+    "--conversation-overlay",
+  )
+  return Number.parseFloat(value) || 0
+}
+
+/**
  * Watches the buttons at the steps. True when all of them left the frame of
  * the transcript, so the pinned bar must stand in. With several approval
  * cards, buttons of one card in view are enough: the owner has an answer at
- * hand.
+ * hand. Buttons under the queue of the composer count as out of view.
  */
 export function useLeftView(anchors: Anchors): boolean {
   const [inView, setInView] = React.useState<ReadonlyMap<Element, boolean>>(
@@ -74,25 +86,47 @@ export function useLeftView(anchors: Anchors): boolean {
     const root = first.closest<HTMLElement>(
       "[data-slot=message-scroller-viewport]",
     )
-    const observer = new IntersectionObserver(
-      (entries) =>
-        setInView((current) => {
-          // The buttons of an answered card are gone from the page.
-          const next = new Map(
-            [...current].filter(([element]) => element.isConnected),
+    const report = (entries: IntersectionObserverEntry[]) =>
+      setInView((current) => {
+        // The buttons of an answered card are gone from the page.
+        const next = new Map(
+          [...current].filter(([element]) => element.isConnected),
+        )
+        for (const entry of entries) {
+          next.set(
+            entry.target,
+            entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO,
           )
-          for (const entry of entries) {
-            next.set(
-              entry.target,
-              entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO,
-            )
-          }
-          return next
-        }),
-      { root, threshold: [0, IN_VIEW_RATIO, 1] },
-    )
-    for (const element of anchors.values()) observer.observe(element)
-    return () => observer.disconnect()
+        }
+        return next
+      })
+    // The queue lies over the end of the transcript, so the frame stops at
+    // its top. The queue grows and shrinks, and an observer keeps the margin
+    // it got, so a new height makes a new observer.
+    let observer: IntersectionObserver | null = null
+    let overlay = -1
+    const observe = () => {
+      const height = overlayHeight(root ?? first)
+      if (height === overlay) return
+      overlay = height
+      observer?.disconnect()
+      observer = new IntersectionObserver(report, {
+        root,
+        rootMargin: `0px 0px ${-height}px 0px`,
+        threshold: [0, IN_VIEW_RATIO, 1],
+      })
+      for (const element of anchors.values()) observer.observe(element)
+    }
+    observe()
+    // The queue sets its height on the style of a box above the transcript.
+    const styles = new MutationObserver(observe)
+    for (let box = first.parentElement; box !== null; box = box.parentElement) {
+      styles.observe(box, { attributes: true, attributeFilter: ["style"] })
+    }
+    return () => {
+      styles.disconnect()
+      observer?.disconnect()
+    }
   }, [anchors])
   // Buttons with no report yet count as in view, so the bar never flashes.
   return (

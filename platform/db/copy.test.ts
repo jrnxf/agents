@@ -26,6 +26,7 @@ import {
   GONE_KEEP_MS,
   readCopy,
   readPurgedChange,
+  takeRunnerSeen,
 } from "./copy"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
@@ -219,6 +220,20 @@ test("the copy keeps the since of a state frame, not the time it came", async ()
     kind: "stored",
   })
   expect(await since()).toBe(1_700_000_000_000)
+})
+
+// Bug: on a race for a new thread, the line of another runner writes the
+// seen mark of a thread that it does not own.
+test("a runner writes the seen mark of a copy of another runner", async () => {
+  const thread = crypto.randomUUID()
+  await copied(thread, logOf("log-1", 3))
+  expect(await takeRunnerSeen(db, "mac-other", thread, 2)).toMatchObject({
+    kind: "refused",
+  })
+  expect(await takeRunnerSeen(db, mac, thread, 2)).toEqual({
+    kind: "held",
+    seq: 2,
+  })
 })
 
 test("a list reader misses a copy change that commits after a later one", async () => {
