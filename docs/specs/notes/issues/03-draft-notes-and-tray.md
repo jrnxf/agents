@@ -1,6 +1,6 @@
 # The notes of a draft, the tray and the queue row
 
-Status: not built.
+Status: built in PR 567.
 
 Wave 2. Spec: [notes on any output](../spec.md), section 5.7 (before the send, in the queue), decisions 6 items 4, 5 and 8, the owner's pick 7.3, and spec section 1, item 3.
 

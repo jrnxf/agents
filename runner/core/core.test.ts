@@ -46,6 +46,7 @@ import {
 } from "./core"
 
 import type {
+  ApprovalOption,
   AttachmentRef,
   Command,
   Entry,
@@ -961,7 +962,11 @@ describe("the thread host", () => {
     const restarted = h.crash()
     await restarted.ready
     expect(restarted.state(h.thread)?.queued[0]?.notes).toEqual(notes)
-    await restarted.command(send(h, "c"))
+    // An empty list is no notes: the queued draft leaves the field out.
+    const empty = send(h, "c")
+    if (empty.type !== "message.send") throw new Error("Not a send.")
+    await restarted.command({ ...empty, draft: { ...empty.draft, notes: [] } })
+    expect(restarted.state(h.thread)?.queued.at(-1)).not.toHaveProperty("notes")
     await waitFor(
       () => driver(h).requests.some((r) => r.kind === "start"),
       "b starts",
@@ -1060,7 +1065,8 @@ describe("the thread host", () => {
   })
 
   // Bug: a draft over the note limits goes in the log for good, larger than
-  // the entry limit (notes spec 5.2 and decision 9).
+  // the entry limit (notes spec 5.2 and decision 9), or with one note id
+  // twice, which a reader keys on.
   test("the runner takes a draft over the note limits", async () => {
     const h = harness()
     const runner = await h.start()
@@ -1076,6 +1082,17 @@ describe("the thread host", () => {
     const notes = Array.from({ length: 201 }, (_, n) => note(n))
     expect(
       await runner.command({ ...command, draft: { ...command.draft, notes } }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    const twice = send(h, "b")
+    if (twice.type !== "message.send") throw new Error("Not a send.")
+    expect(
+      await runner.command({
+        ...twice,
+        draft: { ...twice.draft, notes: [note(0), note(0)] },
+      }),
     ).toMatchObject({
       state: "refused",
       reason: { code: NOTE_REFUSAL.overLimit },
@@ -2042,6 +2059,71 @@ describe("the runner core", () => {
     expect(own.map((e) => e.event)).not.toContainEqual(
       expect.objectContaining({ type: "approval.update", state: "approved" }),
     )
+  })
+
+  // Bug: the log kept only the state of an answer, so "Allow" and "Allow
+  // for this session" both read "You approved", and no screen could show
+  // the lasting grant after the answer.
+  test("an approval answer keeps the option that the owner chose", async () => {
+    const h = harness()
+    const options: ApprovalOption[] = [
+      { id: "once", label: "Allow", kind: "allow_once" },
+      { id: "session", label: "Allow for this session", kind: "allow_always" },
+      { id: "no", label: "Deny", kind: "reject_once" },
+    ]
+    h.script = endsWith(done, [
+      { kind: "approval", request: { ...ask, options } },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    const asked = await entryOf(h, (e) => e.event.type === "approval")
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "approval.answer",
+      approval: String(asked.event.id),
+      answer: { option: "session" },
+    } as Command)
+    const update = await entryOf(h, (e) => e.event.type === "approval.update")
+    expect(update.event).toMatchObject({
+      state: "approved",
+      option: "session",
+    })
+  })
+
+  test("an approval answer with an option the approval does not offer is refused", async () => {
+    const h = harness()
+    const options: ApprovalOption[] = [
+      { id: "once", label: "Allow", kind: "allow_once" },
+      { id: "no", label: "Deny", kind: "reject_once" },
+    ]
+    h.script = endsWith(done, [
+      { kind: "approval", request: { ...ask, options } },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    const asked = await entryOf(h, (e) => e.event.type === "approval")
+    const answer = (option: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "approval.answer",
+        approval: String(asked.event.id),
+        answer: { option },
+      } as Command)
+    expect(await answer("session")).toMatchObject({
+      state: "refused",
+      reason: { code: "answer_invalid" },
+    })
+    expect(runner.state(h.thread)?.state).toBe("waiting")
+    expect(await answer("once")).toMatchObject({ state: "accepted" })
+    await entryOf(h, (e) => e.event.type === "result")
+    const updates = (await storedLog(h))
+      .map((e) => e.event)
+      .filter((e) => e.type === "approval.update")
+    expect(updates).toEqual([
+      expect.objectContaining({ state: "approved", option: "once" }),
+    ])
   })
 
   test("a thread.delete retried after a restart is refused as unknown", async () => {

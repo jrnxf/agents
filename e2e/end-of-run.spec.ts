@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 
 import { liveRunInput } from "../scripts/fake-service"
 import { watchLiveStates, type Frame, type Shift } from "./support/live-frames"
+import { sharedState } from "./support/session"
 
 // The guard of the end of a run (docs/specs/live-run-stability, wave 4). An
 // owner watches a run to its end. At the end nothing on the page may move,
@@ -18,7 +19,11 @@ import { watchLiveStates, type Frame, type Shift } from "./support/live-frames"
 
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL, viewport: { width: 1280, height: 600 } })
+test.use({
+  baseURL,
+  storageState: sharedState(),
+  viewport: { width: 1280, height: 600 },
+})
 // A run plays for about 10-15s, and a follow-up plays two runs.
 test.setTimeout(60_000)
 

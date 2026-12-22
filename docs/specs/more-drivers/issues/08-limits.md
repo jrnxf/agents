@@ -2,6 +2,8 @@
 
 Wave 4. Spec: [more drivers](../spec.md), sections 5.8 and 7.4.
 
+Status: built on the branch `feat/runner-limits`. The PR waits for PR 559.
+
 ## What
 
 1. The `PlanLimits` shape of spec section 5.8 as a zod schema in `chat/protocol/`.
@@ -29,3 +31,13 @@ The app shows the plan limits of the Mac with no hub. Codex gives its limits wit
 ## Dependencies
 
 Issues 05 and 06.
+
+## Changes to the plan
+
+- `GET /v1/limits` answers `{ limits: PlanLimits[] }`, the same shape as `{ providers }` of `GET /v1/providers`. It lists only the providers with a reading, so ACP gives no entry. `limitsAnswerSchema` in `chat/protocol/limits.ts` reads it.
+- Each read of `GET /v1/limits` asks the Codex probe of the provider list. The probe keeps its answer for 10m, so a read after that probes again and the Codex windows stay fresh with no turn.
+- A reading keeps each window by its name. A provider keeps the windows that a reading does not name: Codex sends sparse updates (a null window keeps its last value), and a Claude turn names one window for each rate limit event.
+- Codex: the runner keeps only the bucket `codex`, which is the one bucket that `account/rateLimits/read` gives on this Mac. An update of another bucket (another `limitId`) has its own windows, so it stays out of the plan limits and writes no sample.
+- A window with no length, no reset time, no utilization, or (for Claude) a status that is not one of the three, stays out: `PlanLimits` needs each of them.
+- Labels past the spec: `seven_day_opus` is "Opus week" and `seven_day_sonnet` is "Sonnet week". Another Claude window has its name as its label.
+- The real check on this Mac: one Claude turn gave only the `seven_day` window, as the host data showed (spec section 2.4). So the Claude 5h window of a claude.ai sign-in stays not measured.

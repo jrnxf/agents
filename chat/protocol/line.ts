@@ -210,6 +210,19 @@ export type LinePing = z.infer<typeof linePingSchema>
 export const linePongSchema = z.looseObject({ type: z.literal("pong") })
 export type LinePong = z.infer<typeof linePongSchema>
 
+// --- The seen mark (spec 5.16) ----------------------------------------------
+
+/**
+ * The seen mark of a thread grew on the side that sends it. Each side keeps
+ * the larger mark (`raiseSeen`), so a drop or a repeat loses nothing.
+ */
+export const lineSeenSchema = z.looseObject({
+  type: z.literal("seen"),
+  thread,
+  seq,
+})
+export type LineSeen = z.infer<typeof lineSeenSchema>
+
 // --- The frames of each side ------------------------------------------------
 
 /** A frame that the runner sends. The hub checks it with this schema. */
@@ -225,6 +238,7 @@ export const runnerFrameSchema = z.discriminatedUnion("type", [
   linePingSchema,
   linePongSchema,
   lineMachineSchema,
+  lineSeenSchema,
 ])
 export type RunnerFrame = z.infer<typeof runnerFrameSchema>
 
@@ -237,6 +251,7 @@ export const hubFrameSchema = z.discriminatedUnion("type", [
   lineCommandSchema,
   linePingSchema,
   linePongSchema,
+  lineSeenSchema,
 ])
 export type HubFrame = z.infer<typeof hubFrameSchema>
 
