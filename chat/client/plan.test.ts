@@ -124,6 +124,7 @@ function turn(
     workMs: 0,
     fold: null,
     liveStep: null,
+    notes: [],
     answer: null,
     lines: [],
     pullRequests: [],

@@ -300,12 +300,20 @@ export async function checkRequest(
   if (host === undefined || !policy.hosts.has(host)) {
     return fail(new HttpError(403, "forbidden", "This Host is not allowed."))
   }
-  // 3. The proof.
+  // 3. The proof. A peer that is not trusted gets no credential check: the
+  // check marks the last use, so a stolen secret sent from there must not
+  // keep itself fresh, cost a database read, or learn that it is valid.
   const session = sessionOf(request)
-  const proof = await proofOf(route, policy, bearer, session, credentials)
+  const proof = await proofOf(
+    route,
+    policy,
+    bearer,
+    session,
+    trusted ? credentials : async () => null,
+  )
   if (proof instanceof HttpError) return fail(proof)
-  // The caller rule of step 1 again: a peer that is not trusted proves itself
-  // with the runs token alone. A stolen device credential from outside
+  // The caller rule of step 1 again, as a second guard: a peer that is not
+  // trusted proves itself with the runs token alone. A stolen device credential from outside
   // TRUSTED_PEERS reaches no route as the owner.
   if (!trusted && proof.kind !== "runs-token") {
     return fail(
