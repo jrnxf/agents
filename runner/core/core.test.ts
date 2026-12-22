@@ -3,7 +3,7 @@
 // crash is `stop()` of the core: it writes nothing more, and a new core
 // starts on the same folder. No test waits on real time: each one waits on
 // a state.
-import { firstGap, REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { firstGap, NOTE_REFUSAL, REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
@@ -48,6 +48,7 @@ import type {
   AttachmentRef,
   Command,
   Entry,
+  Note,
   ResultEvent,
   SendHow,
   SessionState,
@@ -896,6 +897,131 @@ describe("the thread host", () => {
       r.kind === "start" ? [r.message.text] : [],
     )
     expect(started).toEqual(["a", "c"])
+  })
+
+  // Bug: the owner's notes vanish after a restart: the queue copies a draft
+  // field by field, and a field it does not name is lost (notes issue 01).
+  test("the queue drops the notes of a draft", async () => {
+    const h = harness()
+    h.resumeCutTurn = false
+    const notes: Note[] = [
+      {
+        id: "n1",
+        text: "Why this?",
+        on: {
+          kind: "text",
+          seq: 4,
+          start: 10,
+          end: 22,
+          quote: "the old cache",
+          prefix: "We drop ",
+          suffix: " at start.",
+        },
+      },
+      {
+        id: "n2",
+        text: "Keep the check.",
+        on: {
+          kind: "diff",
+          file: "src/app.ts",
+          side: "new",
+          startSide: "old",
+          start: 12,
+          end: 14,
+          source: { seq: 7 },
+          lines: "-if (a) {\n+if (a && b) {\n+  run()",
+        },
+      },
+      {
+        id: "n3",
+        text: "",
+        on: {
+          kind: "page",
+          page: { attachment: "f1" },
+          selector: "#total",
+          tag: "td",
+          label: "$12.40",
+        },
+      },
+    ]
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "a"),
+      message: { id: crypto.randomUUID(), text: "a", notes },
+    })
+    await driver(h).held()
+    await settle(h)
+    const queued = send(h, "b")
+    if (queued.type !== "message.send") throw new Error("Not a send.")
+    await runner.command({ ...queued, draft: { ...queued.draft, notes } })
+
+    // A kill leaves the store files as they are. The new core reads the
+    // queued draft and the log from them.
+    const restarted = h.crash()
+    await restarted.ready
+    expect(restarted.state(h.thread)?.queued[0]?.notes).toEqual(notes)
+    await restarted.command(send(h, "c"))
+    await waitFor(
+      () => driver(h).requests.some((r) => r.kind === "start"),
+      "b starts",
+    )
+    const sent = (await storedLog(h)).flatMap((entry) =>
+      entry.event.type === "user.message" ? [entry.event.notes] : [],
+    )
+    expect(sent).toEqual([notes, notes])
+  })
+
+  // Bug: a draft over the note limits goes in the log for good, larger than
+  // the entry limit (notes spec 5.2 and decision 9).
+  test("the runner takes a draft over the note limits", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const note = (n: number): Note => ({
+      id: `n${n}`,
+      text: "",
+      on: { kind: "page", page: { attachment: "f1" }, selector: "p", tag: "p" },
+    })
+    const command = send(h, "b")
+    if (command.type !== "message.send") throw new Error("Not a send.")
+    const notes = Array.from({ length: 201 }, (_, n) => note(n))
+    expect(
+      await runner.command({ ...command, draft: { ...command.draft, notes } }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    const first = create({ thread: crypto.randomUUID() }, "x")
+    const long = { ...note(0), text: "x".repeat(8_001) }
+    expect(
+      await runner.command({
+        ...first,
+        message: { ...first.message, notes: [long] },
+      }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    // A kind that this runner does not know has no copy cap, so only the
+    // entry limit stops it.
+    const big: Note = {
+      id: "n1",
+      text: "",
+      on: { kind: "shape", data: "x".repeat(70_000) } as Note["on"],
+    }
+    const large = send(h, "c")
+    if (large.type !== "message.send") throw new Error("Not a send.")
+    expect(
+      await runner.command({
+        ...large,
+        draft: { ...large.draft, notes: [big] },
+      }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.tooLarge },
+    })
+    expect(runner.state(h.thread)?.queued).toEqual([])
   })
 
   // Runner issue 09, test 5 (runner spec section 9, item 8).

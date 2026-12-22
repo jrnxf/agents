@@ -45,6 +45,7 @@ import {
   firstLine,
   lastTurnFailed,
   noteTurnEntry,
+  notesProblem,
   type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -389,6 +390,7 @@ function observe(facts: Facts, entry: Entry) {
         id: event.draftId ?? crypto.randomUUID(),
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
+        ...(event.notes ? { notes: event.notes } : {}),
       }
       facts.lastFrom = event.from
       return
@@ -1219,6 +1221,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           keepReceipt(command, receipt)
           return receipt
         }
+        const overLimit = notesProblem(command.draft)
+        if (overLimit !== undefined) {
+          const receipt = refused(command, overLimit)
+          keepReceipt(command, receipt)
+          return receipt
+        }
         const queued = {
           ...command,
           draft: withRefs(command.draft, checked.refs),
@@ -1245,6 +1253,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             code: HOST_REFUSAL.nothingToRetry,
             message: "The thread has no message to start again.",
           })
+          keepReceipt(command, receipt)
+          return receipt
+        }
+        // A guard: a stored message passed the limits of its own runner,
+        // which may be looser than the limits of this one.
+        const overLimit = notesProblem(message)
+        if (overLimit !== undefined) {
+          const receipt = refused(command, overLimit)
           keepReceipt(command, receipt)
           return receipt
         }
@@ -1434,6 +1450,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (checked.refusal !== undefined) {
       closed = true
       return refused(command, checked.refusal)
+    }
+    const overLimit = notesProblem(command.message)
+    if (overLimit !== undefined) {
+      closed = true
+      return refused(command, overLimit)
     }
     const start: ThreadStartEvent = {
       type: "thread.start",
