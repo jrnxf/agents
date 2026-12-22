@@ -162,6 +162,25 @@ function freePort(): Promise<number> {
 }
 
 // The settings trade durability for speed: the cluster lives for one test run.
+//
+// `jit=off` is not for speed on the usual test. A test that forbids a scan
+// (`SET enable_seqscan = off`) gets a plan that costs more than 1e10, because
+// Postgres adds that cost to a disabled node. The plan is then far above
+// `jit_above_cost`, and an EXPLAIN of it starts LLVM in the backend, which
+// loads libLLVM from disk and compiles the plan. A normal test query costs far
+// less than `jit_above_cost`, so a test like this one is where the JIT starts,
+// on a backend that has never used it.
+// Measured on the CI image (Postgres 17.12, 4 cores, cold page cache) for the
+// test "reads the samples through the window index", 20 runs each:
+//
+//   load                  JIT on                       JIT off
+//   none                  0.4s to 0.6s (one 3.9s)      3ms to 7ms
+//   48 busy loops         0.4s to 1.7s                 15ms to 100ms
+//   96 busy loops         1.7s to 5.1s (one failed)    0.2s to 0.7s
+//
+// Between the runs the backend showed state `active`, no wait event and no
+// ungranted lock, so the time was work and not a wait. The JIT never helps on
+// the small tables of a test.
 const serverOptions = [
   "fsync=off",
   "synchronous_commit=off",
@@ -169,6 +188,7 @@ const serverOptions = [
   "listen_addresses=127.0.0.1",
   "unix_socket_directories=",
   "max_connections=100",
+  "jit=off",
   "wal_level=minimal",
   "max_wal_senders=0",
   "min_wal_size=32MB",

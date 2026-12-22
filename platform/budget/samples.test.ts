@@ -650,7 +650,9 @@ describe("the query of the newest samples", () => {
   test("reads the samples through the window index", async () => {
     // The plan does not depend on the rows, and the test forbids a scan, so
     // it needs no reset. A TRUNCATE takes a lock on each table and waits for
-    // the disk on a loaded machine.
+    // the disk on a loaded machine. The test cluster runs with `jit=off`: a
+    // plan with scans forbidden costs more than 1e10, and the JIT would
+    // compile that plan (see platform/testing/postgres.ts).
     const client = await db.pool.connect()
     try {
       // A small table prefers a scan, so the test forbids it.
