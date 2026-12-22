@@ -8,7 +8,8 @@
 // folder starts, one after the other: a later process takes the steps that
 // an earlier one left. Each message that came is a line of `received.jsonl`,
 // with no `jsonrpc` field. A prompt that comes while another one is open
-// adds the line `{"overlap":"session/prompt"}`.
+// adds the line `{"overlap":"session/prompt"}`. The ids of the prompts with
+// no answer yet are in `open-prompts.json`.
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -37,6 +38,7 @@ export function makeFakeAcp(folder: string, steps: FakeAcpStep[]): string {
   const script = join(folder, "script.jsonl")
   writeFileSync(script, steps.map((step) => JSON.stringify(step)).join("\n"))
   rmSync(join(folder, "used"), { force: true })
+  rmSync(join(folder, "open-prompts.json"), { force: true })
   const path = join(folder, "agent")
   const args = [process.execPath, import.meta.path, script].map((s) =>
     JSON.stringify(s),
@@ -45,6 +47,17 @@ export function makeFakeAcp(folder: string, steps: FakeAcpStep[]): string {
     mode: 0o755,
   })
   return path
+}
+
+/** The ids of the prompts that the fake agent of the folder has not answered. */
+export function openPromptsOf(folder: string): unknown[] {
+  try {
+    return JSON.parse(
+      readFileSync(join(folder, "open-prompts.json"), "utf8"),
+    ) as unknown[]
+  } catch {
+    return []
+  }
 }
 
 /** Each message that the fake agent of the folder got, in order. */
@@ -75,11 +88,18 @@ function print(message: unknown) {
   console.log(JSON.stringify({ jsonrpc: "2.0", ...(message as object) }))
 }
 
-// The prompts that have no answer yet.
+// The prompts that have no answer yet, and the file that shows them.
 const prompts = new Set<unknown>()
+let promptsFile: string | null = null
+
+function savePrompts() {
+  if (promptsFile !== null)
+    writeFileSync(promptsFile, JSON.stringify([...prompts]))
+}
 
 function respond(id: unknown, answer: Answer) {
-  prompts.delete(id)
+  // The file shows the prompt closed before the client reads the answer.
+  if (prompts.delete(id)) savePrompts()
   print(
     answer.error === undefined
       ? { id, result: answer.result ?? null }
@@ -93,6 +113,7 @@ if (import.meta.main) {
   const folder = dirname(script)
   const usedPath = join(folder, "used")
   const received = join(folder, "received.jsonl")
+  promptsFile = join(folder, "open-prompts.json")
   const steps = readFileSync(script, "utf8")
     .split("\n")
     .map((line) => JSON.parse(line) as FakeAcpStep)
@@ -116,6 +137,7 @@ if (import.meta.main) {
         )
       }
       prompts.add(message.id)
+      savePrompts()
     }
     return message
   }

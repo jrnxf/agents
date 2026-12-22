@@ -10,7 +10,12 @@ import {
   type MadeDriver,
 } from "../contract"
 import { makeAcpDriver, type Timers } from "./driver"
-import { makeFakeAcp, receivedBy, type FakeAcpStep } from "./fake-agent"
+import {
+  makeFakeAcp,
+  openPromptsOf,
+  receivedBy,
+  type FakeAcpStep,
+} from "./fake-agent"
 
 import type { DriverSink } from "../../queue/types"
 
@@ -198,8 +203,13 @@ driverContract(
     // The stream stands still at the tool call, or before the first event.
     let seen: () => void = () => {}
     const still = new Promise<void>((resolve) => (seen = resolve))
+    let gone = false
     const watched: DriverSink = {
       ...sink,
+      exited(turn, pid, end) {
+        sink.exited(turn, pid, end)
+        gone = true
+      },
       event(turn, event) {
         sink.event(turn, event)
         if (
@@ -212,7 +222,7 @@ driverContract(
         }
       },
     }
-    const { driver, clock } = make(scriptOf(scenario), watched)
+    const { driver, clock, dir } = make(scriptOf(scenario), watched)
     return {
       driver,
       release: () => {},
@@ -223,6 +233,9 @@ driverContract(
       },
       data: { sessionId: session, nextStep: 4 },
       idle: async () => clock.advance(120_000),
+      // A prompt that the fake agent has not answered still runs, unless
+      // its process is gone.
+      running: () => !gone && openPromptsOf(dir).length > 0,
     }
   },
   { processPerTurn: false, canSteer: false },
