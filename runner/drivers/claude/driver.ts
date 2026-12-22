@@ -224,6 +224,8 @@ type Live = {
   options: ClaudeThreadOptions
   /** The query started in the mode bypassPermissions, with its flag. */
   bypass: boolean
+  /** The folder of the copies in `additionalDirectories` of the process. */
+  files: string | null
   input: Input<SDKUserMessage>
   abort: AbortController
   query: Query | null
@@ -967,6 +969,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // exists. A steer or a later turn in the live query can bring the
       // first file of the thread.
       const files = filesFolder()
+      q.files = files
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
@@ -1079,14 +1082,39 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // A value that goes back to unset means "Claude decides": the default of
   // the settings that a new process reads. A live process cannot go back
   // to it, so a new process starts, as for the mode bypassPermissions.
-  function needsNewProcess(q: Live, options: ClaudeThreadOptions): boolean {
+  //
+  // The folder of the copies counts too: the agent can put a link in its
+  // place after a turn, and a process keeps the folder that it started with
+  // in `additionalDirectories`.
+  function needsNewProcess(
+    q: Live,
+    options: ClaudeThreadOptions,
+    files: string | null,
+  ): boolean {
     const was = q.options
     return (
+      files !== q.files ||
       (options.mode === "bypassPermissions" && !q.bypass) ||
       (was.model !== undefined && options.model === undefined) ||
       (was.mode !== undefined && options.mode === undefined) ||
       (was.effort !== undefined && options.effort === undefined)
     )
+  }
+
+  // Whether the next turn can go into the live query. A change that
+  // Claude Code refuses ends it, so the thread is never stuck on it.
+  async function joins(
+    q: Live,
+    options: ClaudeThreadOptions,
+    files: string | null,
+  ): Promise<boolean> {
+    if (needsNewProcess(q, options, files)) return false
+    try {
+      await apply(q, options)
+    } catch {
+      return false
+    }
+    return joinable(q)
   }
 
   function takesInput(id: string): { turn: Turn; q: Live } {
@@ -1118,18 +1146,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     const options = { ...config.options() }
     const open = current
     if (resumed === null && joinable(open)) {
-      if (!needsNewProcess(open, options)) {
-        await apply(open, options)
+      if (await joins(open, options, filesFolder())) {
         // The next message goes into the live query: no new process.
-        if (joinable(open)) {
-          const turn = makeTurn(id, open, message)
-          turn.mapper = mapperOf(open)
-          return
-        }
-      } else {
-        // A new process: the tasks of the live query end.
-        end(open)
+        const turn = makeTurn(id, open, message)
+        turn.mapper = mapperOf(open)
+        return
       }
+      // A new process: the tasks of the live query end.
+      end(open)
     } else if (resumed !== null && open !== null && !open.over) {
       // A resume names a saved session: the live query of another one ends.
       end(open)
@@ -1138,6 +1162,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       first: id,
       options,
       bypass: options.mode === "bypassPermissions",
+      files: null,
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),
       query: null,

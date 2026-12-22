@@ -24,6 +24,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -566,7 +567,7 @@ describe("the Claude driver", () => {
 
   // Bug: perTaskStopAffordance let a cancel spare a background subagent,
   // which ran on with no turn of the thread, in the mode it started in.
-  test("a background subagent outlives the cancel of its turn", async () => {
+  test("a cancel ends a background subagent", async () => {
     const record = recordingSink()
     const { fake, driver } = make(
       [
@@ -1054,6 +1055,43 @@ describe("the Claude driver", () => {
       const { result } = await record.ended("turn-1")
       expect(result.subtype).toBe("success")
       expect(fake.calls[0]?.options).not.toHaveProperty("additionalDirectories")
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  // Bug: the agent put a link in place of the copies folder after a turn.
+  // A next turn that joined the live query kept the link in
+  // `additionalDirectories`, so the agent could read what the link names.
+  test("a link in place of the copies folder after a turn starts a new process", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "claude-files-"))
+    try {
+      const files = join(folder, "files")
+      const record = recordingSink()
+      const first = turnOne()
+      const fake = fakeQuery([
+        { messages: first, holdAt: first.length },
+        { messages: load("text") },
+      ])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: "/home/user/project",
+        options: () => ({}),
+        query: fake.query,
+        now: () => 0,
+        exitGraceMs: 20,
+        files,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Start the server." })
+      await record.ended("turn-1")
+      expect(fake.calls[0]?.options.additionalDirectories).toEqual([files])
+      rmSync(files, { recursive: true })
+      symlinkSync(join(folder, "secret"), files)
+      await driver.start("turn-2", { id: "d2", text: "Say hi." })
+      await record.ended("turn-2")
+      expect(fake.calls).toHaveLength(2)
+      expect(fake.calls[0]?.options.abortController?.signal.aborted).toBe(true)
+      expect(fake.calls[1]?.options).not.toHaveProperty("additionalDirectories")
     } finally {
       rmSync(folder, { recursive: true, force: true })
     }
