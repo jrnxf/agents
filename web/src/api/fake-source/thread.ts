@@ -183,6 +183,7 @@ function drain(store: FakeStore, thread: FakeThread) {
     ...(next.attachments === undefined
       ? {}
       : { attachments: next.attachments }),
+    ...(next.notes === undefined ? {} : { notes: next.notes }),
   })
 }
 
@@ -225,10 +226,13 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
     case "message.send": {
       const how = sendHow(command.how, turn !== null)
       const files = command.draft.attachments
+      // As `runner/queue/queue.ts`: the notes go with the draft.
+      const notes = command.draft.notes
       const extra = {
         draftId: command.draft.id,
         command: command.id,
         ...(files === undefined ? {} : { attachments: files }),
+        ...(notes === undefined ? {} : { notes }),
       }
       if (turn === null) {
         return accepted(
@@ -252,6 +256,7 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
             text: command.draft.text,
             draftId: command.draft.id,
             ...(files === undefined ? {} : { attachments: files }),
+            ...(notes === undefined ? {} : { notes }),
           },
         ],
       })
@@ -357,7 +362,8 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
         "The runner holds this thread already.",
       )
     case "pr.ready":
-    case "pr.merge": {
+    case "pr.merge":
+    case "pr.fix": {
       const pulls = thread.gaps.pullRequests ?? []
       store.setGaps(thread.id, {
         pullRequests: pulls.map((pr) => {
@@ -367,6 +373,14 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
           )
             return pr
           if (command.type === "pr.ready") return { ...pr, draft: false }
+          if (command.type === "pr.fix") {
+            return {
+              ...pr,
+              autoFix: command.on,
+              tries: command.on && !pr.autoFix ? 0 : pr.tries,
+              triesLimit: command.on ? 3 : null,
+            }
+          }
           if (command.when === "now") return { ...pr, state: "merged" as const }
           return {
             ...pr,

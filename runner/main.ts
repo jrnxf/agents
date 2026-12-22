@@ -30,6 +30,11 @@ import {
   makeClaudeDriver,
 } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
+import {
+  codexThreadOptions,
+  isCodexData,
+  makeCodexDriver,
+} from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
 import { runnerName } from "./identity"
@@ -39,7 +44,13 @@ import { readShellPath } from "./launchd/shell-path"
 import { makeTokenRegistry } from "./mcp/registry"
 import { startToolServer, type ToolServer } from "./mcp/server"
 import { claudeProvider } from "./providers"
-import { codexPath, installCodex } from "./providers/codex"
+import {
+  codexModels,
+  codexPath,
+  codexProvider,
+  installCodex,
+  waitForCodexModels,
+} from "./providers/codex"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
 import { threadTools, toolInstructions } from "./tools"
 
@@ -177,6 +188,9 @@ async function makeDriver(
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
   const cli = script === null ? await embeddedCli() : null
+  // The host checks the effort of a new Codex thread against the models of
+  // the probe, so the probe starts with the runner.
+  if (script === null && codexPath()) void codexProvider()
   return ({
     provider,
     thread,
@@ -190,8 +204,20 @@ async function makeDriver(
     if (script !== null && (provider === "fake" || provider === "claude")) {
       return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
     }
-    if (provider === "codex" && !codexPath()) {
-      throw new UnknownProvider(provider, installCodex)
+    if (provider === "codex") {
+      const path = codexPath()
+      if (!path) throw new UnknownProvider(provider, installCodex)
+      // A probe that is ten minutes old starts again, for the next thread.
+      void codexProvider()
+      return makeCodexDriver({
+        sink,
+        path,
+        cwd: place.folder ?? homedir(),
+        records,
+        models: codexModels,
+        options: () => codexThreadOptions(settings(), codexModels()),
+        ...(data !== null && isCodexData(data) ? { data } : {}),
+      })
     }
     if (provider !== "claude") throw new UnknownProvider(provider)
     const claude = claudeProvider()
@@ -284,6 +310,11 @@ async function main() {
   const core: Runner = startRunner({
     folder,
     makeDriver: driver,
+    // The host checks the effort of a new Codex thread against the models
+    // of the probe, which may still run at the start of the runner.
+    beforeCreate: async ({ provider }) => {
+      if (provider === "codex") await waitForCodexModels()
+    },
     onDeleted: (thread) => registry.revoke(thread),
     // The watch runs `gh` with the PATH of the login shell, read above.
     github: makeGithubClient(),

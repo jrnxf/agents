@@ -19,6 +19,11 @@ const APP_HOST = "app"
 // its CSS as a <style> element when the main bundle loads. A hash of that CSS
 // goes stale at the next update of the package, and then the CSP screen test
 // of the hidden check fails. Scripts stay locked to 'self'.
+//
+// `frame-src 'none'` holds part of the page frame boundary (notes spec 5.5):
+// the sandbox lets an agent page navigate its own frame, and this policy
+// keeps the frame from leaving its `srcdoc` for an outside page, where no
+// nonce policy applies.
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
