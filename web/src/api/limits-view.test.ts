@@ -46,4 +46,8 @@ test("the composer warns only about the limit of the provider of the thread", ()
     text: "Codex: 5h limit at 92%. Resets in 42m.",
     reached: false,
   })
+  // The bug: "the composer still warns after the 5h window reset". The app
+  // holds the last answer until the next read, so a window past its reset
+  // time must give no line.
+  expect(limitLine(limits, "codex", now + 43 * 60_000)).toBeNull()
 })
