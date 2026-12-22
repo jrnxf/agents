@@ -1221,16 +1221,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           keepReceipt(command, receipt)
           return receipt
         }
-        const overLimit = notesProblem(command.draft)
+        // The size check measures the draft that the log gets, with the
+        // stored refs in place of the ones that the app sent.
+        const draft = withRefs(command.draft, checked.refs)
+        const overLimit = notesProblem(draft)
         if (overLimit !== undefined) {
           const receipt = refused(command, overLimit)
           keepReceipt(command, receipt)
           return receipt
         }
-        const queued = {
-          ...command,
-          draft: withRefs(command.draft, checked.refs),
-        }
+        const queued = { ...command, draft }
         return withFiles(command.draft, (holds) =>
           runQueue(command, queued, holds),
         )
@@ -1451,7 +1451,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       closed = true
       return refused(command, checked.refusal)
     }
-    const overLimit = notesProblem(command.message)
+    // The first message as the log gets it, with the stored refs.
+    const draft = withRefs(command.message, checked.refs)
+    const overLimit = notesProblem(draft)
     if (overLimit !== undefined) {
       closed = true
       return refused(command, overLimit)
@@ -1496,7 +1498,6 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     prelude = { events: [start] }
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.
-    const draft = withRefs(command.message, checked.refs)
     return withFiles(command.message, (holds) =>
       createStep(command, draft, holds),
     )
