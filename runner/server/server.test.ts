@@ -5,6 +5,7 @@ import {
   firstGap,
   PROTOCOL_VERSION,
   threadSummarySchema,
+  uploadAnswerSchema,
   type Command,
   type Receipt,
 } from "@jrnxf/agents/chat/protocol"
@@ -14,6 +15,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -636,5 +638,242 @@ describe("the server on the Unix socket", () => {
     })
     expect(newer.status).toBe(400)
     expect(await newer.json()).toMatchObject({ code: "version_server" })
+  })
+  test("the list leaves out archived threads, and a reader with a cursor gets each change", async () => {
+    const h = harness()
+    const [kept, archived] = [crypto.randomUUID(), crypto.randomUUID()]
+    await h.post(`/v1/threads/${kept}/commands`, create(kept, "a"))
+    await h.post(`/v1/threads/${archived}/commands`, create(archived, "b"))
+    const update = (thread: string, patch: object) =>
+      h.post(`/v1/threads/${thread}/commands`, {
+        id: crypto.randomUUID(),
+        thread,
+        type: "thread.update",
+        ...patch,
+      })
+    const summaryOf = (thread: string) =>
+      h.core.threads().find((one) => one.id === thread)
+    await update(archived, { archived: true })
+    await waitFor(
+      () =>
+        summaryOf(archived)?.archived === true &&
+        summaryOf(kept)?.state === "idle",
+      "the archive",
+    )
+    const page = async (query: string) => {
+      const body = (await (await h.get(`/v1/threads${query}`)).json()) as {
+        threads: unknown[]
+      }
+      return body.threads.map((one) => threadSummarySchema.parse(one).id)
+    }
+    expect(await page("")).toEqual([kept])
+    expect(await page("?archived=exclude")).toEqual([kept])
+    expect(await page("?archived=only")).toEqual([archived])
+    for (const path of ["/v1/threads", "/v1/threads/events"]) {
+      const refused = await h.get(`${path}?archived=all`)
+      expect(refused.status).toBe(400)
+      expect(await refused.json()).toMatchObject({ code: "query_invalid" })
+    }
+    // The tools of a thread read the core, archived threads too.
+    expect(
+      h.core
+        .threads()
+        .map((one) => one.id)
+        .toSorted(),
+    ).toEqual([kept, archived].toSorted())
+
+    /** The thread frames of a stream up to `live`, and the stream. */
+    const replay = async (query: string, init?: RequestInit) => {
+      const stream = messages(await h.get(`/v1/threads/events${query}`, init))
+      const read = await readUntil(stream, (m) => m.name === "live")
+      return { stream, read }
+    }
+    const ids = (read: Message[]) =>
+      read.flatMap((m) =>
+        m.name === "thread"
+          ? [(m.data as unknown as { summary: { id: string } }).summary.id]
+          : [],
+      )
+    const only = await replay("?archived=only")
+    expect(ids(only.read)).toEqual([archived])
+    await only.stream.return(undefined)
+    const { stream, read } = await replay("")
+    expect(ids(read)).toEqual([kept])
+    const cursor = read.findLast((m) => m.id !== null)?.id ?? ""
+
+    // After a cursor, an archive and an unarchive each go out.
+    const archivedOf = (m: Message) =>
+      (m.data as unknown as { summary?: { id: string; archived: boolean } })
+        .summary
+    await update(kept, { archived: true })
+    await readUntil(
+      stream,
+      (m) => archivedOf(m)?.id === kept && archivedOf(m)?.archived === true,
+    )
+    await update(archived, { archived: false })
+    await readUntil(
+      stream,
+      (m) =>
+        archivedOf(m)?.id === archived && archivedOf(m)?.archived === false,
+    )
+    await stream.return(undefined)
+
+    // A reader away for an archive and a later change of the same thread
+    // gets the last change, with the archived mark.
+    await update(kept, { title: "later" })
+    await waitFor(() => summaryOf(kept)?.title === "later", "the rename")
+    const back = await replay("?archived=exclude", {
+      headers: { "last-event-id": cursor },
+    })
+    const last = back.read
+      .map(archivedOf)
+      .findLast((summary) => summary?.id === kept)
+    expect(last).toMatchObject({ archived: true, title: "later" })
+    await back.stream.return(undefined)
+  })
+})
+
+// Runner issue 09: the two attachment paths (runner spec 5.9 and section 9,
+// item 7).
+describe("the attachment paths", () => {
+  const MIB = 1024 * 1024
+
+  /** A PNG head with a size, padded to `size` bytes. */
+  function png(size: number): Uint8Array<ArrayBuffer> {
+    const bytes = new Uint8Array(size)
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
+    bytes.set(new TextEncoder().encode("IHDR"), 12)
+    const view = new DataView(bytes.buffer)
+    view.setUint32(16, 40)
+    view.setUint32(20, 30)
+    return bytes
+  }
+
+  function upload(h: Harness, name: string, body: Uint8Array) {
+    return h.get(`/v1/attachments?name=${encodeURIComponent(name)}`, {
+      method: "POST",
+      body,
+    })
+  }
+
+  function storedFiles(h: Harness): string[] {
+    const folder = join(h.folder, "attachments")
+    return existsSync(folder) ? readdirSync(folder) : []
+  }
+
+  test("an upload of the same bytes twice stores two files", async () => {
+    const h = harness()
+    const bytes = png(100)
+    const first = await upload(h, "a.png", bytes)
+    const second = await upload(h, "b.png", bytes)
+    expect([first.status, second.status]).toEqual([201, 201])
+    const a = uploadAnswerSchema.parse(await first.json()).attachment
+    const b = uploadAnswerSchema.parse(await second.json()).attachment
+    expect(a).toEqual({
+      id: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
+      name: "a.png",
+      kind: "image",
+      bytes: 100,
+      mediaType: "image/png",
+      width: 40,
+      height: 30,
+    })
+    expect(b).toEqual({ ...a, name: "b.png" })
+    expect(storedFiles(h)).toEqual([a.id])
+
+    const read = await h.get(`/v1/attachments/${a.id}`)
+    expect(read.status).toBe(200)
+    expect(new Uint8Array(await read.arrayBuffer())).toEqual(bytes)
+    expect(read.headers.get("content-type")).toBe("image/png")
+    expect(read.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(read.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; sandbox",
+    )
+    // Only an id of 64 lowercase hex names a file.
+    for (const id of [a.id.toUpperCase(), "..%2Fstore.db"]) {
+      expect((await h.get(`/v1/attachments/${id}`)).status).toBe(404)
+    }
+  })
+
+  test("an image over 10 MiB is stored", async () => {
+    const h = harness()
+    const bytes = png(11 * MIB)
+    const answer = await upload(h, "big.png", bytes)
+    expect(answer.status).toBe(413)
+    expect(await answer.json()).toMatchObject({ code: "image_too_large" })
+    expect(storedFiles(h)).toEqual([])
+    const id = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+    expect(await h.core.attachments.open(id)).toBeNull()
+  })
+
+  // The runner answers from the header, so a large body never reaches the
+  // disk. The test sends the header and no body.
+  test("a file over 50 MiB is read before the refusal", async () => {
+    const h = harness()
+    const { promise, resolve } = Promise.withResolvers<string>()
+    let text = ""
+    const socket = await Bun.connect({
+      unix: h.server.path,
+      socket: {
+        data(_socket, data) {
+          text += data.toString()
+          if (text.includes("\r\n\r\n{")) resolve(text)
+        },
+      },
+    })
+    cleanups.push(() => {
+      socket.end()
+    })
+    socket.write(
+      [
+        "POST /v1/attachments?name=a.bin HTTP/1.1",
+        "Host: runner",
+        `Protocol-Version: ${PROTOCOL_VERSION}`,
+        `Content-Length: ${50 * MIB + 1}`,
+        "",
+        "",
+      ].join("\r\n"),
+    )
+    const answer = await promise
+    expect(answer).toStartWith("HTTP/1.1 413")
+    expect(answer).toContain('"code":"file_too_large"')
+    expect(storedFiles(h)).toEqual([])
+  })
+
+  test("an SVG upload runs a script when the app opens it", async () => {
+    const h = harness()
+    const bytes = new TextEncoder().encode(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    )
+    const answer = await upload(h, 'a"b é.svg', bytes)
+    expect(answer.status).toBe(201)
+    const { attachment } = uploadAnswerSchema.parse(await answer.json())
+    expect(attachment).toMatchObject({ kind: "file", name: 'a"b é.svg' })
+    expect(attachment.mediaType).toBeUndefined()
+
+    const read = await h.get(`/v1/attachments/${attachment.id}`)
+    expect(new Uint8Array(await read.arrayBuffer())).toEqual(bytes)
+    expect(Object.fromEntries(read.headers)).toMatchObject({
+      "content-type": "application/octet-stream",
+      "content-disposition":
+        "attachment; filename=\"a_b _.svg\"; filename*=UTF-8''a%22b%20%C3%A9.svg",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cache-control": "private, max-age=31536000, immutable",
+    })
+  })
+
+  test("a file name with a line break shows as two lines", async () => {
+    const h = harness()
+    for (const name of ["a\nb.txt", "a\u0000.txt", "../a.txt", ""]) {
+      const answer = await upload(h, name, new Uint8Array([1]))
+      expect(answer.status).toBe(400)
+      expect(await answer.json()).toMatchObject({ code: "name_invalid" })
+    }
+    expect(storedFiles(h)).toEqual([])
+    // The name names no file, so a device file such as `.gitignore` uploads.
+    expect((await upload(h, ".gitignore", new Uint8Array([1]))).status).toBe(
+      201,
+    )
   })
 })

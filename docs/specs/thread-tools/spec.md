@@ -134,7 +134,7 @@ The terms of [the protocol spec](../thread-protocol/spec.md) and [the runner spe
 3. **The token stays out of the shell.** The token goes to the agent process in its MCP config, over stdin. It is never on a command line, in a file, in a log, or in the environment of a command that the agent runs. The session store and the logs of the runner never hold it.
 4. **A child is a thread.** A child thread has its own log, queue, driver, approvals and restart rule, as any thread. The owner can open it, steer it and stop it.
 5. **No tool widens a mode.** A child runs in the mode of its parent or in a narrower one. A tool never sets `bypassPermissions` for a child of a parent that does not have it. A message to a thread with a wider mode than the caller's mode asks the owner first (section 5.10).
-6. **The owner merges.** The agent asks the owner before each merge. The handler of `pr.merge` asks the owner through the approval path of the runner before it merges, for each driver (Claude, Codex and ACP), in each mode.
+6. **The owner merges.** The agent asks the owner before each merge. The handler of `pr.merge` asks the owner through the approval path of the runner before it merges, for each driver (Claude, Codex and ACP) in each mode that allows changes. Rule 6 covers the tool path, and shell approval covers an agent shell running as the owner that can still call `gh pr merge` directly.
 7. **The runner never reads a GitHub token.** It runs `gh`, and `gh` holds the sign-in. A push uses `git` with the git credentials of the owner. This follows decision 0013, decision 1: "Each driver runs the provider's own CLI with the sign-in that the CLI holds."
 8. **Each act has one effect.** A command that a tool or the watch sends has an id that the runner makes from its cause. A second send after a restart gets the first receipt (protocol rule 6).
 
@@ -195,7 +195,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 - `mcpServersDelivery: "initialize"` sends the config over stdin, so the header is not on the command line (rule 3, section 2.2). The driver starts the bundled Claude Code, which takes it. A config with `pathToClaudeCodeExecutable` must name a Claude Code at least as new as the bundled one.
 - `timeout` is 65m, above the longest `thread.wait` of 60m. T3 Code uses 65m too.
 - `allowedTools` pre-approves the thread tools, as T3 Code pre-approves `mcp__t3-code__*`. The runner refuses a tool that changes something while the thread is in the narrowest mode of its driver (`plan` for Claude, from the rank of each mode in `DriverModes.ranks`). A mode with no rank counts as the widest for the thread that gets work, and as the narrowest for the thread that calls a tool, so it widens nothing and changes nothing. The tools that change something: `thread.start`, `thread.send`, `thread.stop`, `pr.open`, `pr.update`, `pr.watch` and `pr.merge`.
-- `pr.merge` asks the owner in its own handler, through the approval path of the runner, so it gives an approval card in each mode and for each driver (rule 6). The card fills `pullRequest` of the `approval` event, so the card of the screens shows the pull request with no new part. It is the one merge gate. The config has no `always_ask` entry (an owner pick of the build).
+- `pr.merge` asks the owner in its own handler, through the approval path of the runner, so it gives an approval card in each mode that allows changes and for each driver (rule 6). The card fills `pullRequest` of the `approval` event, so the card of the screens shows the pull request with no new part. It is the one merge gate. The config has no `always_ask` entry (an owner pick of the build).
 - A child thread gets no `thread.start` in its list (section 5.6, the depth limit). The `thread` server reads the caller from the token and leaves the tool out of `tools/list` for a child.
 
 **Codex and ACP (the drivers spec).** The same URL and token, in the form of each provider:
@@ -297,7 +297,15 @@ Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL l
 
 The watch keeps the result in the `pull_requests` table and puts it on the summary of the thread as `pullRequests`, in the shape of `PullRequestView` (section 5.11). The summary goes out on `GET /v1/threads/events`, as each change does.
 
-**Merge when green.** "Merge when green" asks GitHub first: `gh pr merge <n> --auto --<method>`. GitHub then merges when the required checks pass, while the Mac sleeps too, and it follows branch protection. GitHub refuses this in two cases: the repository has auto-merge off, or the pull request "can be merged immediately" (section 2.6). In each of those, the runner sets its own mark in the `pull_requests` row, and the watch merges when the rollup of checks is green. The card then says "Merges when green on this Mac". A take-back sends `gh pr merge <n> --disable-auto`, or clears the runner's mark.
+**Merge when green.** "Merge when green" sets the runner's own mark. The runner never turns on GitHub auto-merge: a push with the owner's credentials does not turn it off, so GitHub can merge a commit that the owner did not approve (rule 6, section 7.3).
+
+- The mark is in the `pull_requests` row: `merge_mark` and `approved_head`, the head commit on the card that the owner approved. A restart keeps it.
+- The watch reads a marked pull request at the fast pace. It merges with `gh pr merge <n> --<method> --match-head-commit <approved head>` when the head is the approved head, the merge state is clean, and the whole rollup of checks is green. So GitHub refuses a head that moved between the read and the merge.
+- When the head moves away from the approved head, the watch clears the mark and writes a `pr.merge.cancelled` entry with the pull request number. The thread shows one line: "Merge when green for #421 was cancelled because a new commit was pushed."
+- A pull request with no checks gets a refusal that says to merge now.
+- The card says "Merges when green on this Mac" while the mark is set.
+- The runner merges only while it runs. A mark set before the Mac sleeps or the runner stops merges after the runner starts again, and still only on the approved head.
+- A take-back clears the mark. On a pull request that has GitHub auto-merge on already (set on github.com), it also sends `gh pr merge <n> --disable-auto`.
 
 **Auto-fix.** Auto-fix is off by default.
 
@@ -312,8 +320,8 @@ When a check fails on a linked pull request with auto-fix on, the watch sends a 
 | Button | Command | What the runner does |
 |---|---|---|
 | "Merge #421" | `pr.merge` with `when: now` | `gh pr merge <n> --<method>`, with the method of section 6, item 5 |
-| "Merge when green" | `pr.merge` with `when: green` | GitHub auto-merge, else the runner's mark (above) |
-| "Merges when green" (set) | `pr.merge` with `when: off` | Takes back the auto-merge request, or the runner's mark |
+| "Merge when green" | `pr.merge` with `when: green` | Sets the runner's mark on the head commit of the card (above) |
+| "Merges when green" (set) | `pr.merge` with `when: off` | Clears the runner's mark, and turns off GitHub auto-merge that is on |
 | "Ready for review" (a draft) | `pr.ready` | `gh pr ready <n>` |
 | The auto-fix switch | `pr.fix` with `on` | Sets auto-fix of that pull request |
 | "Ask to fix #33" | `message.send` | As today (thread screens 5.8) |
@@ -361,7 +369,7 @@ All changes are additive under protocol rule 7.
 | `thread.create` gets optional `parent` and `from` | `chat/protocol/commands.ts` |
 | `message.send` gets optional `from` | `chat/protocol/commands.ts` |
 | `user.message` gets optional `from` | `chat/protocol/schema.ts` |
-| A new event `pr.link` | `chat/protocol/schema.ts`, `chat/protocol/events.ts` |
+| New events `pr.link` and `pr.merge.cancelled` | `chat/protocol/schema.ts`, `chat/protocol/events.ts` |
 | New commands `pr.merge`, `pr.ready`, `pr.fix` | `chat/protocol/commands.ts` |
 | The summary gets optional `pullRequests`, in the shape of `PullRequestView`, plus `url`, `draft`, `repository` and `autoFix` | `chat/protocol/thread.ts`. `PullRequestView` moves from `chat/client/owner-label.ts` to the protocol |
 | `GET /v1/info` gets optional `github`: `signed_in`, `signed_out` or `missing` (no `gh` on the Mac, owner pick 7 of the build plan). A reader treats a value that it does not know as not known | `chat/protocol/`, `runner/server/server.ts` |
@@ -386,7 +394,7 @@ Two new tables, with Drizzle, in `runner/store/` (AGENTS.md):
 
 | Table | What it holds | Key |
 |---|---|---|
-| `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, auto-fix on or off, the tries, the runner's own merge-when-green mark | The thread, the repository and the number |
+| `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, auto-fix on or off, the tries, the runner's own merge-when-green mark with its approved head | The thread, the repository and the number |
 | `settings` | One row, as the `runner` table: `auto_fix` (0 or 1, default 0). Later fields of the runner settings join it | `key`, always 1 |
 
 - The children of a thread need no table: the `parent` of each `thread.start` gives them.
@@ -442,6 +450,8 @@ The owner made each of these picks on 2026-12-21. "Who does this" names the prod
 | **Picked** | **GitHub auto-merge when GitHub takes it, else the runner merges when each check passes** | GitHub auto-merge merges while the Mac sleeps and follows branch protection. GitHub refuses it where auto-merge is off, and where the pull request can merge now (section 2.6). The runner covers those | GitHub (the web and `gh pr merge --auto`), then Claude Code desktop for the fallback |
 | Lost | GitHub auto-merge only | In a repository with auto-merge off, or with no required check, the button never works | GitHub, `gh` |
 | Lost | The runner merges, always | It merges only while the Mac is awake, and it can merge before a slow check starts | Claude Code desktop ("attempt to merge PRs once all checks pass") |
+
+Changed in PR 543 for rule 6: GitHub auto-merge can merge a later push with the owner's credentials, so the runner merges only the approved commit. Waits on the owner: rally page merge-when-green.
 
 ### 7.4 Auto-fix
 
