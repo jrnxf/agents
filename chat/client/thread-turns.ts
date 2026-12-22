@@ -412,7 +412,6 @@ function threadStep(
   step: StreamStep,
   folder: string | null,
   waits: readonly Wait[],
-  now: number,
   /** Where an open step ends: now while the turn runs, else its end. */
   end: number,
 ): ThreadStep {
@@ -422,7 +421,7 @@ function threadStep(
     step,
     verb: verbOf(step, folder),
     argument: argumentOf(step, folder),
-    ms: from === null || to === null ? 0 : activeMs(from, to, waits, now),
+    ms: from === null || to === null ? 0 : activeMs(from, to, waits),
     child: childStepOf(step),
   }
 }
@@ -449,7 +448,7 @@ function liveStepOf(
     steps.findLast((s) => s.kind === "tool" && s.status === "running") ??
     steps.findLast((s) => s.status === "running")
   if (open?.kind === "tool") {
-    const { verb, argument } = threadStep(open, folder, waits, now, now)
+    const { verb, argument } = threadStep(open, folder, waits, now)
     return { key: `step:${open.step}`, verb, argument, ms: workMs }
   }
   if (open?.kind === "text" && open.text.trim() !== "") return null
@@ -927,7 +926,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     const end = running
       ? now
       : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
-    const steps = shown.map((s) => threadStep(s, folder, waits, now, end))
+    const steps = shown.map((s) => threadStep(s, folder, waits, end))
     // The end of the turn, by the fold that the runner sets `failed` with.
     const turnEnd = foldTurn(entries.map((e) => e.event))
     const refusals = refusalLines(entries)

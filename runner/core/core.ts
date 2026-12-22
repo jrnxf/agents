@@ -2,7 +2,14 @@
 // thread host for each thread, and runs the restart rule on each one before
 // any command of that thread (rule 6). It tells the keep-awake how many
 // turns run after each change.
-import { formatCursor, type HistoryPage } from "@jrnxf/agents/chat/protocol"
+import {
+  ENTRY_MAX_BYTES,
+  formatCursor,
+  messageFits,
+  REFUSAL,
+  type HistoryPage,
+} from "@jrnxf/agents/chat/protocol"
+import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { makeAttachmentCopies } from "../attachments/copies"
@@ -47,7 +54,12 @@ import type {
   DriverChoice,
   DriverModes,
 } from "../queue/types"
-import type { Caller, PullRequestAccess, ThreadMode } from "../tools/tool"
+import type {
+  Caller,
+  PullRequestAccess,
+  ShowAccess,
+  ThreadMode,
+} from "../tools/tool"
 
 export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
@@ -180,6 +192,8 @@ export type Runner = {
   readonly children: Children
   /** The pull requests for the `pr` tools, or null with no GitHub client. */
   readonly pulls: PullRequestAccess | null
+  /** The files that a thread shows with `chat.show` (runner spec 5.10). */
+  readonly shows: ShowAccess
   /** The attachment store: the bytes and their rows (runner spec 5.9). */
   readonly attachments: AttachmentStore
   /**
@@ -212,6 +226,30 @@ function unknown(command: Command): Receipt {
     reason: {
       code: CORE_REFUSAL.threadUnknown,
       message: "This runner holds no such thread.",
+    },
+  }
+}
+
+// Protocol issue 08: the size limit of an entry (spec 5.15).
+/**
+ * The refusal of a `message.send` or a `thread.create` whose message would
+ * be over the size limit of an entry, or null. The runner never cuts the
+ * words of the owner, and the log gets no entry of the refused command.
+ */
+function refuseLargeMessage(command: Command): Receipt | null {
+  const draft =
+    command.type === "thread.create"
+      ? command.message
+      : command.type === "message.send"
+        ? command.draft
+        : null
+  if (draft === null || messageFits(draft)) return null
+  return {
+    command: command.id,
+    state: "refused",
+    reason: {
+      code: REFUSAL.messageTooLarge,
+      message: `The message is over the size limit of an entry, ${ENTRY_MAX_BYTES / 1024} KiB. Send the text as a file.`,
     },
   }
 }
@@ -375,6 +413,7 @@ export function startRunner(options: RunnerOptions): Runner {
     const host = makeThreadHost({
       ...(watch ? { pullRequest: watch.command } : {}),
       store,
+      files: attachments,
       thread,
       copies,
       makeDriver(input) {
@@ -563,6 +602,9 @@ export function startRunner(options: RunnerOptions): Runner {
 
   async function command(command: Command): Promise<Receipt> {
     if (stopped) throw new Error("The runner stopped.")
+    // A message over the limit is refused before any other work.
+    const tooLarge = refuseLargeMessage(command)
+    if (tooLarge !== null) return tooLarge
     if (command.type === "thread.create" && options.beforeCreate) {
       await options.beforeCreate(command)
       if (stopped) throw new Error("The runner stopped.")
@@ -641,12 +683,43 @@ export function startRunner(options: RunnerOptions): Runner {
     }
   }
 
+  // chat.show (runner spec 5.10). A thread shows a file from the folder of
+  // its place and from the folder of its copies. The driver starts in the
+  // home folder when the place names none (runner/main.ts), and the home
+  // folder is no folder of the thread.
+  const shows: ShowAccess = {
+    async folders(thread) {
+      const host = hosts.get(thread)
+      if (host === undefined || host.closed || host.deleting) {
+        return { cwd: homedir(), roots: [], data: options.folder }
+      }
+      const { folder } = host.facts().place
+      const place = folder === undefined || folder === "" ? null : folder
+      // A link that the agent put in a part of the path of `files` names
+      // no root, and a show makes no folder.
+      const files = await copies.realFolder(thread).catch(() => null)
+      return {
+        cwd: place ?? homedir(),
+        roots: [place, files].filter((root) => root !== null),
+        data: options.folder,
+      }
+    },
+    put: (body, name) => attachments.put(body, name),
+    discard: (stored) => attachments.discard(stored),
+    async record(thread, turn, event) {
+      const host = hosts.get(thread)
+      if (host === undefined || host.closed || host.deleting) return false
+      return host.show(turn, event).catch(() => false)
+    },
+  }
+
   return {
     id,
     ready,
     recovered,
     children,
     pulls,
+    shows,
     attachments,
     command,
     threads: (filter) => list.summaries(filter),

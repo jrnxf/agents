@@ -1,6 +1,6 @@
 # The agent shows a file: `chat.show` on the runner
 
-Status: not built.
+Status: built in PR 573.
 
 Wave 7. Spec: [the runner](../spec.md), section 5.10, and the reversible picks of the second round (item 4). Tools: [tools for threads](../../thread-tools/spec.md), sections 5.2 and 5.3. Notes: [notes on any output](../../notes/spec.md), section 5.5.
 
