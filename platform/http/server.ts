@@ -264,7 +264,7 @@ export function defaultRoutes(
       },
     }),
     ...infoRoutes(deps, config.publicOrigin),
-    ...accessRoutes(deps),
+    ...accessRoutes(deps, config.publicOrigin),
   ]
 }
 

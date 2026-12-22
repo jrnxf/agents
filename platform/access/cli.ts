@@ -179,7 +179,7 @@ export async function runDevicesCommand(
     }
     const output = [
       `Removed the ${removed.kind} ${printable(removed.name)} (${id}).`,
-      `Open connections of this ${removed.kind} stay open until it reconnects or the service restarts.`,
+      `The running service closes the open connections of this ${removed.kind}.`,
     ].join("\n")
     return { output, code: 0 }
   }
