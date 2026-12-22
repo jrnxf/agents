@@ -23,6 +23,7 @@ import {
   WorkflowIcon,
   WrenchIcon,
 } from "lucide-react"
+import * as React from "react"
 
 import {
   CodeBlock,
@@ -86,11 +87,25 @@ export function kindIcon(kind: CallKind, step: StreamStep) {
 /**
  * The clock of a call row that runs now, from its first whole second, so a
  * fast call never shows "0s" and then no time.
+ *
+ * An approval holds the call: the stream drops its start until the resume.
+ * The clock then stops at the value it showed, and after the resume it
+ * counts on from there, as Codex CLI pauses its timer under an approval.
+ * The value it showed, not the time of the event: the page counts on until
+ * the event comes, so the event can be a second behind the clock.
  */
 export function LiveTimer({ startedAt }: { startedAt: number | null }) {
-  const secs = useElapsedSecs(startedAt)
-  if (secs === null || secs < 1) return null
-  return <span className="text-live">{formatDuration(secs)}</span>
+  const secs = useElapsedSecs(startedAt) ?? 0
+  const [count, setCount] = React.useState({ startedAt, before: 0, secs: 0 })
+  const moved = count.startedAt !== startedAt
+  if (moved) {
+    setCount({ startedAt, before: count.before + count.secs, secs: 0 })
+  } else if (secs !== count.secs) {
+    setCount({ ...count, secs })
+  }
+  const shown = count.before + (moved ? count.secs : secs)
+  if (shown < 1) return null
+  return <span className="text-live">{formatDuration(shown)}</span>
 }
 
 /* ------------------------------------------------------------------
