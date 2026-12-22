@@ -645,9 +645,10 @@ describe("the period of the spend", () => {
 
 describe("the query of the newest samples", () => {
   test("reads the samples through the window index", async () => {
-    const own = createDb(postgres.url)
-    await resetDb(own)
-    const client = await own.pool.connect()
+    // The plan does not depend on the rows, and the test forbids a scan, so
+    // it needs no reset. A TRUNCATE takes a lock on each table and waits for
+    // the disk on a loaded machine.
+    const client = await db.pool.connect()
     try {
       // A small table prefers a scan, so the test forbids it.
       await client.query("BEGIN")
@@ -665,7 +666,6 @@ describe("the query of the newest samples", () => {
     } finally {
       await client.query("ROLLBACK")
       client.release()
-      await own.close()
     }
   })
 })
