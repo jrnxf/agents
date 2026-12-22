@@ -71,6 +71,9 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   const addNote = page.locator('[data-slot="add-note"]')
   const chips = page.locator('[data-slot="note-chip"]')
   const field = page.locator('[data-slot="composer-field"]')
+  // The field of the note popover. It takes the focus as the popover opens:
+  // a key before that reaches the element that had the focus.
+  const comment = page.locator("textarea")
 
   // A script of the page asks the app to send, in each way it can. The last
   // message is a pick, which the app shows: the app read each message by
@@ -109,6 +112,7 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   // anchor and its copy. Enter adds it and sends nothing.
   await frame.locator("p").click({ clickCount: 3 })
   await addNote.click()
+  await expect(comment).toBeFocused()
   await page.keyboard.type("Is this all of May?")
   await page.keyboard.press("Enter")
   await expect(chips).toHaveCount(1)
@@ -127,6 +131,7 @@ test("a send request from a page frame sends a message", async ({ page }) => {
     .toBe("crosshair")
   await frame.locator("li").nth(1).click()
   await addNote.click()
+  await expect(comment).toBeFocused()
   await page.keyboard.type("Split by city")
   await page.keyboard.press("Enter")
   await expect(chips).toHaveCount(2)
@@ -138,6 +143,7 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   // Only the owner sends: Cmd+Enter in the popover of the app.
   await frame.locator("#title").click()
   await addNote.click()
+  await expect(comment).toBeFocused()
   await page.keyboard.type("Ship it")
   await page.keyboard.press("ControlOrMeta+Enter")
   await expect(chips).toHaveCount(3)
