@@ -34,18 +34,20 @@ export async function* sseMessages(
 ): AsyncGenerator<SseMessage> {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ""
+  // A chunk that ended in CR: an LF at the start of the next chunk is the
+  // rest of one CRLF, not a second line end. An empty chunk keeps it.
+  let skipLf = false
   try {
     for (;;) {
       const chunk = await reader.read()
-      // CRLF, a lone CR and LF each end a line (the SSE standard). A CR at
-      // the end of a chunk waits for the next one: an LF there makes one
-      // CRLF. At the end of the body, it is a line end.
-      buffer += chunk.done ? "" : chunk.value
-      const held = !chunk.done && buffer.endsWith("\r") ? "\r" : ""
-      buffer = buffer
-        .slice(0, buffer.length - held.length)
-        .replaceAll("\r\n", "\n")
-        .replaceAll("\r", "\n")
+      if (chunk.done) return
+      let text = chunk.value
+      if (text === "") continue
+      // CRLF, a lone CR and LF each end a line (the SSE standard), as a
+      // browser EventSource reads them.
+      if (skipLf && text.startsWith("\n")) text = text.slice(1)
+      skipLf = text.endsWith("\r")
+      buffer += text.replaceAll("\r\n", "\n").replaceAll("\r", "\n")
       for (;;) {
         const cut = buffer.indexOf("\n\n")
         if (cut === -1) break
@@ -53,8 +55,6 @@ export async function* sseMessages(
         buffer = buffer.slice(cut + 2)
         if (message !== null) yield message
       }
-      if (chunk.done) return
-      buffer += held
     }
   } finally {
     // The reader holds the lock of the body, so the cancel goes through it.
