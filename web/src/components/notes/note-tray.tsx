@@ -3,7 +3,13 @@
 // icon of its kind, the place, and the first words of the comment or of
 // the copy. A click on the chip opens its popover to edit (issue 04). An ×
 // removes it. The tray wraps to a second row, then scrolls.
-import { noteGist, noteKind, type NoteKind } from "@jrnxf/agents/chat/client"
+import {
+  editDraftNote,
+  noteGist,
+  noteKind,
+  type NoteKind,
+} from "@jrnxf/agents/chat/client"
+import { knownAnchor } from "@jrnxf/agents/chat/protocol"
 import {
   FileDiffIcon,
   MousePointerClickIcon,
@@ -13,7 +19,9 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
+import { NotePopover } from "./note-popover"
 import { appDrafts } from "@/api/thread-drafts"
+import { useThreadActions } from "@/components/thread/thread-actions"
 import { cn } from "@/lib/utils"
 
 import type { Note } from "@jrnxf/agents/chat/protocol"
@@ -60,6 +68,21 @@ const KIND_NAME: Record<NoteKind, string> = {
   diff: "Diff note",
   page: "Page note",
   other: "Note",
+}
+
+/** The copy of the target of a note, for the first line of its popover. */
+function copyOf(note: Note): string {
+  const on = knownAnchor(note.on)
+  switch (on?.kind) {
+    case "text":
+      return on.quote
+    case "diff":
+      return on.lines.replaceAll(/^[+ -]/gm, "")
+    case "page":
+      return on.quote ?? on.label ?? on.selector
+    case undefined:
+      return ""
+  }
 }
 
 /** The tray: nothing when the draft has no note. */
@@ -111,6 +134,9 @@ function NoteChip({
   const kind = noteKind(note)
   const Icon = KIND_ICON[kind]
   const gist = noteGist(note)
+  const actions = useThreadActions()
+  // The chip that opened the popover, while it is open.
+  const [editing, setEditing] = React.useState<HTMLElement | null>(null)
   return (
     <li
       data-slot="note-chip"
@@ -121,7 +147,12 @@ function NoteChip({
         type="button"
         title={`${place}${gist === "" ? "" : ` · ${gist}`}`}
         aria-label={`${KIND_NAME[kind]} ${number}: ${place}. Edit the note`}
-        onClick={(event) => onEdit(note, event.currentTarget)}
+        aria-haspopup="dialog"
+        aria-expanded={editing !== null}
+        onClick={(event) => {
+          setEditing(event.currentTarget)
+          onEdit(note, event.currentTarget)
+        }}
         className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pr-1 pl-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <span className="font-medium text-muted-foreground num">{number}</span>
@@ -150,6 +181,21 @@ function NoteChip({
       >
         <XIcon className="size-3" />
       </button>
+      {editing !== null && actions !== null && (
+        <NotePopover
+          anchor={editing}
+          side="top"
+          copy={copyOf(note)}
+          mode="edit"
+          text={note.text}
+          onSubmit={(text, send) => {
+            editDraftNote(appDrafts, actions.threadId, note.id, text)
+            setEditing(null)
+            if (send) actions.field.current?.closest("form")?.requestSubmit()
+          }}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </li>
   )
 }

@@ -10,9 +10,11 @@ import {
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
+  splitAnswer,
   stepsText,
   type ChildStep,
   type NoticeFrom,
+  type ThreadEntry,
   type ThreadLine,
   type ThreadNotice,
   type ThreadRow,
@@ -60,6 +62,8 @@ import { ThreadMessage } from "./thread-reference"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { MarkdownText } from "@/components/ai/markdown"
 import { CodeSpans } from "@/components/chat/code-spans"
+import { NoteTarget } from "@/components/notes/add-note-button"
+import { useSourceMap } from "@/components/notes/text-anchor"
 import {
   Collapsible,
   CollapsibleContent,
@@ -101,11 +105,17 @@ function StepRow({
   argument,
   ms,
   live = false,
+  source,
 }: {
   verb: string
   argument: string
   ms: number
   live?: boolean
+  /**
+   * Where the argument sits in the stored text of its step, for a text
+   * note on a thought. Unset when the argument is no slice of it.
+   */
+  source?: number
 }) {
   const Icon = live ? Loader2Icon : (verbIcons[verb] ?? WrenchIcon)
   return (
@@ -127,6 +137,10 @@ function StepRow({
         <b className="mr-1.5 font-medium text-foreground">{verb}</b>
         {argument !== "" && (
           <span
+            data-src-start={source}
+            data-src-end={
+              source === undefined ? undefined : source + argument.length
+            }
             className={cn(
               "text-foreground/80",
               prose.has(verb) ? "text-ui" : "font-mono meta-size",
@@ -150,13 +164,16 @@ function StepRow({
 
 /** The steps of a finished turn, folded into one line that opens them. */
 function Fold({
+  turn,
   fold,
   steps,
 }: {
+  turn: string
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
 }) {
   const count = stepsText(fold.steps)
+  const entries = useThreadViewLog()?.entries
   return (
     <Collapsible className="flex flex-col">
       <CollapsibleTrigger
@@ -209,14 +226,26 @@ function Fold({
       </CollapsibleTrigger>
       <CollapsibleContent className="-mx-2">
         <div className="flex flex-col gap-px pt-1.5">
-          {steps.map((step) => (
-            <StepRow
-              key={step.step.step}
-              verb={step.verb}
-              argument={step.argument}
-              ms={step.ms}
-            />
-          ))}
+          {steps.map((step) => {
+            const row = (
+              <StepRow verb={step.verb} argument={step.argument} ms={step.ms} />
+            )
+            const thought =
+              step.step.kind === "thinking" && entries !== undefined
+                ? thoughtSource(entries, turn, step.step.step, step.argument)
+                : null
+            return thought === null ? (
+              <React.Fragment key={step.step.step}>{row}</React.Fragment>
+            ) : (
+              <NoteTarget
+                key={step.step.step}
+                seq={thought.seq}
+                source={thought.text}
+              >
+                {React.cloneElement(row, { source: thought.start })}
+              </NoteTarget>
+            )
+          })}
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -450,6 +479,123 @@ function ChildSteps({
   )
 }
 
+// The fields of a `step.end` that a text note reads. The log types a
+// stored event of a newer runner as `{ type: string }` too, so they are
+// read with a check.
+type StoredStep = {
+  type: string
+  step?: unknown
+  kind?: unknown
+  text?: unknown
+}
+
+/** The stored text of a `step.end` entry of `kind`, or null. */
+function storedText(
+  entry: ThreadEntry,
+  kind?: "text" | "thinking",
+): string | null {
+  const event: StoredStep = entry.event
+  if (event.type !== "step.end" || typeof event.text !== "string") return null
+  return kind === undefined || event.kind === kind ? event.text : null
+}
+
+/**
+ * The entry of a thought row and the place of its argument in the stored
+ * text. Null when the argument is no slice of the text (a thread reference
+ * the row shows as a name), so a note cannot point at it.
+ */
+function thoughtSource(
+  entries: readonly ThreadEntry[],
+  turn: string,
+  step: number,
+  argument: string,
+): { seq: number; text: string; start: number } | null {
+  const entry = entries.findLast(
+    (e) =>
+      e.turn === turn &&
+      e.event.type === "step.end" &&
+      (e.event as StoredStep).step === step,
+  )
+  const text = entry === undefined ? null : storedText(entry, "thinking")
+  if (entry === undefined || text === null || argument === "") return null
+  const start = text.indexOf(argument)
+  return start === -1 ? null : { seq: entry.seq, text, start }
+}
+
+/**
+ * The entry of the answer of a turn: its last `step.end` of a text whose
+ * split is the answer. Null while the text still streams: the log has no
+ * stored text for it yet.
+ */
+function answerSource(
+  entries: readonly ThreadEntry[],
+  turn: string,
+  answer: { lead: string; body: string },
+): { seq: number; text: string; lead: number; body: number } | null {
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]
+    if (entry === undefined || entry.turn !== turn) continue
+    const text = storedText(entry, "text")
+    if (text === null) continue
+    const split = splitAnswer(text)
+    if (split.lead !== answer.lead || split.body !== answer.body) continue
+    const lead = text.indexOf(answer.lead)
+    const body = text.indexOf(answer.body, lead + answer.lead.length)
+    return { seq: entry.seq, text, lead, body }
+  }
+  return null
+}
+
+/** The answer of a turn. Its stored text takes text notes. */
+function Answer({
+  turn,
+  answer,
+}: {
+  turn: ThreadTurn
+  answer: { lead: string; body: string }
+}) {
+  const entries = useThreadViewLog()?.entries
+  const source = React.useMemo(
+    () =>
+      entries === undefined ? null : answerSource(entries, turn.id, answer),
+    [entries, turn.id, answer],
+  )
+  const className =
+    // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+    "flex flex-col gap-2 text-[13.5px]/[22px] text-foreground [&_p]:my-0"
+  const leadMap = useSourceMap(answer.lead, source?.lead)
+  const bodyMap = useSourceMap(answer.body, source?.body)
+  const content = (
+    <>
+      {/* The text before a card is no final answer: the card mock draws it in the regular weight. */}
+      <MarkdownText
+        text={answer.lead}
+        static={leadMap !== undefined}
+        rehypePlugins={leadMap}
+        className={turn.waiting ? undefined : "font-semibold"}
+      />
+      {answer.body !== "" && (
+        <MarkdownText
+          text={answer.body}
+          static={bodyMap !== undefined}
+          rehypePlugins={bodyMap}
+        />
+      )}
+    </>
+  )
+  return source === null ? (
+    <div data-slot="thread-answer" className={className}>
+      {content}
+    </div>
+  ) : (
+    <NoteTarget seq={source.seq} source={source.text} className={className}>
+      <div data-slot="thread-answer" className="contents">
+        {content}
+      </div>
+    </NoteTarget>
+  )
+}
+
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   const summaries = useSummaries()
   return (
@@ -478,7 +624,9 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
         </React.Fragment>
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
-      {turn.fold !== null && <Fold fold={turn.fold} steps={turn.steps} />}
+      {turn.fold !== null && (
+        <Fold turn={turn.id} fold={turn.fold} steps={turn.steps} />
+      )}
       <ChildSteps steps={turn.steps} summaries={summaries} />
       {turn.pullRequests.map((line) => (
         <PullRequestRow key={`${line.repository}#${line.number}`} line={line} />
@@ -492,20 +640,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
         ),
       )}
       {turn.running && !turn.waiting && <LiveStep turn={turn} />}
-      {turn.answer !== null && (
-        <div
-          data-slot="thread-answer"
-          // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
-          className="flex flex-col gap-2 text-[13.5px]/[22px] text-foreground [&_p]:my-0"
-        >
-          {/* The text before a card is no final answer: the card mock draws it in the regular weight. */}
-          <MarkdownText
-            text={turn.answer.lead}
-            className={turn.waiting ? undefined : "font-semibold"}
-          />
-          {turn.answer.body !== "" && <MarkdownText text={turn.answer.body} />}
-        </div>
-      )}
+      {turn.answer !== null && <Answer turn={turn} answer={turn.answer} />}
       {turn.cut !== null && <CutTurnLine turn={turn.id} line={turn.cut} />}
       {turn.lines.map((line, index) => (
         <SystemLine key={index} line={line} />
