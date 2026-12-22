@@ -24,6 +24,7 @@ import {
   type Runner,
   type RunnerOptions,
 } from "./core/core"
+import { makeAcpAgentDriver } from "./drivers/acp/agents"
 import {
   claudeThreadOptions,
   isClaudeData,
@@ -220,6 +221,17 @@ async function makeDriver(
         ...(data !== null && isCodexData(data) ? { data } : {}),
       })
     }
+    // An ACP agent of AGENTS_RUNNER_ACP_AGENTS (`drivers/acp/agents.ts`).
+    const acp = makeAcpAgentDriver({
+      provider,
+      thread,
+      sink,
+      place,
+      data,
+      settings,
+      records,
+    })
+    if (acp !== null) return acp
     if (provider !== "claude") throw new UnknownProvider(provider)
     const claude = claudeProvider()
     if (!claude.ready) throw new UnknownProvider(provider, claude.reason)
