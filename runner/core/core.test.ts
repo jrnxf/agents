@@ -400,6 +400,42 @@ describe("the thread host", () => {
     driver(h).release()
   })
 
+  test("a thread with no mode takes the default mode of its provider", async () => {
+    const h = harness()
+    const sdk = fakeQuery([{ messages: load("text") }])
+    h.make = ({ sink, settings }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+      })
+    const runner = await h.start()
+    const { permissionMode: _, ...noMode } = {
+      ...create(h, "from the phone"),
+      provider: "claude",
+      model: "claude-opus-5-5",
+    }
+    const receipt = await runner.command(noMode)
+    expect(receipt.state).toBe("accepted")
+    await waitFor(
+      () => h.runner.state(h.thread)?.state === "idle",
+      "Claude finishes",
+    )
+    // The thread takes the default mode of Claude, the agent runs in it, and
+    // `thread.start` holds it, so each reader sees the real mode.
+    expect(sdk.calls[0]?.options.permissionMode).toBe("auto")
+    expect(
+      h.runner
+        .state(h.thread)
+        ?.options.find((option) => option.id === "permissionMode")?.value,
+    ).toBe("auto")
+    expect((await storedLog(h))[0]?.event).toMatchObject({
+      type: "thread.start",
+      permissionMode: "auto",
+    })
+  })
+
   // Claude forgets the effort on resume. Check each query, including the
   // first one after the runner reads the changed effort from the log.
   test("the effort that the owner picked never reaches the agent", async () => {

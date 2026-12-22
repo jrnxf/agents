@@ -487,6 +487,7 @@ export const runCancelEventSchema = z.looseObject({
   type: z.literal("run.cancel"),
   from: z.enum(["queued", "running", "waiting"]),
   step: z.number().nullable(),
+  cause: z.string().optional(),
 })
 
 export const approvalEventSchema = z.looseObject({
