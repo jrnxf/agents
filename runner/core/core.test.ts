@@ -960,7 +960,11 @@ describe("the thread host", () => {
     const restarted = h.crash()
     await restarted.ready
     expect(restarted.state(h.thread)?.queued[0]?.notes).toEqual(notes)
-    await restarted.command(send(h, "c"))
+    // An empty list is no notes: the queued draft leaves the field out.
+    const empty = send(h, "c")
+    if (empty.type !== "message.send") throw new Error("Not a send.")
+    await restarted.command({ ...empty, draft: { ...empty.draft, notes: [] } })
+    expect(restarted.state(h.thread)?.queued.at(-1)).not.toHaveProperty("notes")
     await waitFor(
       () => driver(h).requests.some((r) => r.kind === "start"),
       "b starts",

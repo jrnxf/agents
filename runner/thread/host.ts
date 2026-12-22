@@ -390,7 +390,9 @@ function observe(facts: Facts, entry: Entry) {
         id: event.draftId ?? crypto.randomUUID(),
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
-        ...(event.notes ? { notes: event.notes } : {}),
+        ...(event.notes && event.notes.length > 0
+          ? { notes: event.notes }
+          : {}),
       }
       facts.lastFrom = event.from
       return
@@ -527,9 +529,18 @@ function checkFiles(
     : { refs: checked }
 }
 
-/** The draft with the checked refs in place of the ones the app sent. */
+/**
+ * The draft as the log gets it: the checked refs in place of the ones the
+ * app sent, and no `notes` field for an empty list. An empty list is no
+ * notes (notes spec 5.2), so the entry leaves the field out.
+ */
 function withRefs(draft: Draft, refs: readonly AttachmentRef[]): Draft {
-  return refs.length === 0 ? draft : { ...draft, attachments: [...refs] }
+  const { notes, ...rest } = draft
+  return {
+    ...rest,
+    ...(refs.length === 0 ? {} : { attachments: [...refs] }),
+    ...(notes === undefined || notes.length === 0 ? {} : { notes }),
+  }
 }
 
 /** One part of a batch of the driver sink, in the order of the calls. */
