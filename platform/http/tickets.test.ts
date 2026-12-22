@@ -20,6 +20,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { Notification } from "../notify/channel"
 import type { IssueRead, TicketReader } from "../tickets/github"
@@ -99,6 +100,8 @@ const pushes: Notification[] = []
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 
@@ -106,6 +109,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  api = fetchAs(await signIn(db))
   executor = createExecutor({
     db,
     registry,
@@ -146,7 +150,7 @@ function call(
   body?: unknown,
   headers: Record<string, string> = {},
 ) {
-  return fetch(`http://127.0.0.1:${server.port}${path}`, {
+  return api(`http://127.0.0.1:${server.port}${path}`, {
     method,
     headers: {
       origin: `http://127.0.0.1:${server.port}`,
@@ -239,7 +243,7 @@ test("an answer with an old version, or to a list that has an answer, gets 409 a
 
 // A call of the external status app: the token, and no Origin.
 function machine(method: string, path: string, body?: unknown) {
-  return fetch(`http://127.0.0.1:${server.port}${path}`, {
+  return api(`http://127.0.0.1:${server.port}${path}`, {
     method,
     headers: {
       authorization: `Bearer ${token}`,

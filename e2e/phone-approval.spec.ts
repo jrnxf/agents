@@ -5,10 +5,16 @@ import {
   type Page,
 } from "@playwright/test"
 
+import { sharedState } from "./support/session"
+
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
 // The phone approval screen is laid out for a phone that is 390 px wide.
-test.use({ baseURL, viewport: { width: 390, height: 844 } })
+test.use({
+  baseURL,
+  storageState: sharedState(),
+  viewport: { width: 390, height: 844 },
+})
 
 const origin = new URL(baseURL ?? "http://127.0.0.1").origin
 

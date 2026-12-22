@@ -87,12 +87,14 @@ async function freePort(): Promise<number> {
 
 /**
  * Polls a URL until it answers 200, for up to `ms` milliseconds. Stops at
- * once when the process that should serve it has exited.
+ * once when the process that should serve it has exited. With
+ * `redirect: "manual"`, a redirect is the answer too.
  */
 async function waitFor(
   url: string,
   ms: number,
   server: { exitCode: number | null },
+  init: { headers?: Record<string, string>; redirect?: "manual" } = {},
 ): Promise<Response> {
   const end = Date.now() + ms
   for (;;) {
@@ -100,8 +102,14 @@ async function waitFor(
       fail(`the service exited with code ${server.exitCode}`)
     }
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(2_000) })
+      const response = await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(2_000),
+      })
       if (response.ok) return response
+      if (init.redirect === "manual" && response.status === 303) {
+        return response
+      }
     } catch {
       // Not listening yet.
     }
@@ -228,8 +236,16 @@ try {
       if (!page.includes('<div id="root">')) {
         fail("the console page is not the built index.html")
       }
+      // Each /api/ route needs a credential: sign in as the dev browser does.
+      const signIn = await waitFor(`${origin}/dev/sign-in`, 5_000, dev, {
+        redirect: "manual",
+      })
+      const cookie = signIn.headers.get("set-cookie")?.split(";")[0]
+      if (cookie === undefined) fail("agents dev set no sign-in cookie")
       const agents = await (
-        await waitFor(`${origin}/api/agents`, 5_000, dev)
+        await waitFor(`${origin}/api/agents`, 5_000, dev, {
+          headers: { cookie },
+        })
       ).text()
       if (!agents.includes('"echo"')) {
         fail("the fixture agents of agents dev did not load")

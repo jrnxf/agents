@@ -2,6 +2,7 @@
 // nothing here may pull in server code.
 
 import type {
+  ACCESS_REFUSAL,
   ApiOutputFormat,
   ApprovalPullRequest,
   ApprovalState,
@@ -66,6 +67,9 @@ export type ApiErrorCode =
   // content that fails a check.
   | "profile_changed"
   | "profile_refused"
+  // The refusals of sign-in (sign-in spec 5.12): signin_required,
+  // credential_kind and the pairing codes.
+  | (typeof ACCESS_REFUSAL)[keyof typeof ACCESS_REFUSAL]
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 

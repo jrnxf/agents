@@ -22,6 +22,7 @@ import {
 } from "@/platform/testing/postgres"
 import echo from "@/tests/fixtures/agents/echo/agent"
 import slowTool from "@/tests/fixtures/agents/slow-tool/agent"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
 
@@ -46,6 +47,8 @@ const registry: Registry = {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 
 beforeAll(async () => {
   postgres = await startPostgres()
@@ -425,7 +428,7 @@ describe("POST /api/runs/:id/cancel", () => {
   let server: HttpServer
   let base: string
 
-  beforeAll(() => {
+  beforeAll(async () => {
     executor = createExecutor({
       db,
       registry,
@@ -444,6 +447,7 @@ describe("POST /api/runs/:id/cancel", () => {
       port: 0,
     })
     base = `http://127.0.0.1:${server.port}`
+    api = fetchAs(await signIn(db))
   })
 
   afterAll(async () => {
@@ -452,14 +456,14 @@ describe("POST /api/runs/:id/cancel", () => {
   })
 
   const post = (path: string) =>
-    fetch(`${base}${path}`, {
+    api(`${base}${path}`, {
       method: "POST",
       headers: { host: new URL(origin).host, origin },
     })
 
   test("cancels a live run, and the run stream ends with cancelled", async () => {
     const run = await executor.submit({ agentId: "echo", trigger: manual })
-    const stream = await fetch(`${base}/api/runs/${run.id}/events`, {
+    const stream = await api(`${base}/api/runs/${run.id}/events`, {
       headers: { host: new URL(origin).host },
     })
     const reader = stream.body?.getReader()

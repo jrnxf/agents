@@ -22,7 +22,7 @@
 
 ## Who it is for
 
-agents is for one person who writes TypeScript and wants Claude agents to work on their own machine. Each agent runs on a schedule, on a webhook or when you start it, and asks your phone before a risky step. It is not a hosted service and not a team tool: the console has no login, and one install serves one user.
+agents is for one person who writes TypeScript and wants Claude agents to work on their own machine. Each agent runs on a schedule, on a webhook or when you start it, and asks your phone before a risky step. It is not a hosted service and not a team tool: the console signs in the devices of one owner, and one install serves one user.
 
 ## Write an agent
 
@@ -88,7 +88,7 @@ Rules:
 - Never print, log or commit a secret. Never ask me for one in chat.
 - Copy `.env.example` to `.env` and set the values that are not secret. Then stop and ask me to add the database password and my Claude credential (`ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`) to `.env` myself. Do not read `.env` after that.
 - Let me run the commands that ask for the database password.
-- Keep `LISTEN_HOST` at `127.0.0.1`. The console has no login.
+- Keep `LISTEN_HOST` at `127.0.0.1`. The sign-in is a second wall, not a reason to open the port.
 - If a step fails, stop and show me the error. Do not work around it.
 - If I want it to run all the time on a server, follow `docs/host.md`. Do not write your own systemd setup.
 
@@ -170,9 +170,9 @@ A run fails at its start if its pool has no credential. The starter agent uses t
 
 Open `PUBLIC_ORIGIN` in a browser. The sidebar lists `hello`. Open it, give a name and start a run.
 
-The console has no login. Keep `LISTEN_HOST` at `127.0.0.1`, or put an authenticating proxy in front of it. [Access to the console](docs/host.md#access-to-the-console) explains why.
+The console has a sign-in: each device pairs once, and the first pairing comes from `agents pair` on the host. The sign-in is a second wall, so keep `LISTEN_HOST` at `127.0.0.1`, or put an authenticating proxy in front of it. [Access to the console](docs/host.md#access-to-the-console) explains both.
 
-To try the console with no key, run `./node_modules/.bin/agents dev`. It plays recorded runs of sample agents on a throwaway database. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`. To use `agents runs` against it, set `RUNS_API_TOKEN` in the environment of `agents dev` too.
+To try the console with no key, run `./node_modules/.bin/agents dev`. It plays recorded runs of sample agents on a throwaway database. Open the sign-in link that it prints (`/dev/sign-in`): it signs the browser in to that service. It needs the PostgreSQL 17 programs (`initdb`, `pg_ctl`) on `PATH`. To use `agents runs` against it, set `RUNS_API_TOKEN` in the environment of `agents dev` too.
 
 To run it all the time on a Linux server, with systemd, updates and backups, follow [Run it on your own server](docs/host.md).
 
@@ -264,9 +264,9 @@ bun run check       # typecheck, lint, format, unit tests, Playwright and the pa
 bun run test:live   # calls the real model and costs tokens
 ```
 
-This repository has no `agents/` folder. Run the service from a project such as `examples/starter`. To see the console during work on the app, run `bun run build`, then `bun platform/cli.ts dev`.
+This repository has no `agents/` folder. Run the service from a project such as `examples/starter`. To see the console during work on the app, run `bun run build`, then `bun platform/cli.ts dev`, and open the sign-in link that it prints.
 
-To work on the console against a service that runs, such as your own, run `AGENTS_API=https://agents.example.com bun run dev` and open `http://agents.localhost:5173`. Vite reloads each UI edit, and `/api` goes to that service. Each click is real there: a run you start costs tokens. The service must trust the machine (see `TRUSTED_PEERS` in [docs/host.md](docs/host.md)). A UI change that needs a new route or field works only after that service runs it.
+To work on the console against a service that runs, such as your own, run `AGENTS_API=https://agents.example.com bun run dev` and open `http://agents.localhost:5173`. Vite reloads each UI edit, and `/api` goes to that service. Each click is real there: a run you start costs tokens. The service must trust the machine (see `TRUSTED_PEERS` in [docs/host.md](docs/host.md)). Each `/api` request needs a credential of that service as a cookie, and only its pairing page gives one (sign-in issue 05 in `docs/specs/sign-in/`). Until that page ships, this mode gets 401. A UI change that needs a new route or field works only after that service runs it.
 
 The service is one Bun process next to Postgres. The Claude Agent SDK is the only agent loop, graphile-worker is the queue and the cron, and the UI is React with TanStack Router, TanStack Query and Base UI.
 
