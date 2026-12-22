@@ -1,6 +1,6 @@
 # A background shell across turns: the live query
 
-Status: built in PR NNN. The measure is below.
+Status: built in PR 561. The measure is below.
 
 Wave 6. Spec: [the runner](../spec.md), sections 5.3, 5.5, 5.6 and 5.13, the owner's pick of question 7.6 (section 6, the picks of the second round), and the reversible picks of the second round (items 9 and 10).
 
