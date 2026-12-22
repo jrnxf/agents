@@ -39,6 +39,7 @@ Checks:
 
 1. Browser test, Chromium: "a pairing link signs in the browser and works a second time". Score 85: the first step of the owner on each device after the deploy, and a lower level cannot prove the cookie and the fragment together.
 2. Browser test, WebKit: "a typed code does not sign in the installed web app". Score 70: the one way in on the phone, which no unit test can prove.
+   The typed-code test runs in Chromium. WebKit is not in CI.
 3. "the session cookie is set without HttpOnly or with a Domain"
 4. "a redeem with GET uses the code"
 5. "the sign-in page leaves the code in the address bar"

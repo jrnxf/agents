@@ -126,6 +126,11 @@ export type FakeService = {
    */
   readonly session: string
   /**
+   * The database of the service, for a command of the host that a test
+   * runs against it, such as `agents pair`.
+   */
+  readonly databaseUrl: string
+  /**
    * Stops the service and starts it again on the same port and the same
    * database, as a restart of the real service does.
    */
@@ -892,6 +897,7 @@ export async function startFakeService(
     url: app.url,
     signInUrl: new URL("/dev/sign-in", app.url).href,
     session: secret,
+    databaseUrl: postgres.url,
     async restart() {
       // The same port, so an open page and its url stay right. Another process
       // can still take the port between the stop and the new bind, as with a
