@@ -2,7 +2,7 @@
 
 Status: not built.
 
-A follow-up of issue 09. The re-review of the Claude attachments pull request (PR 556) found three faults in the store that the pull request left out. Spec: [the runner](../spec.md), section 5.9. Code: `runner/attachments/store.ts`, `runner/server/server.ts`.
+A follow-up of issue 09. The re-review of the attachment store pull request (PR 556) found three faults in the store that the pull request left out. Spec: [the runner](../spec.md), section 5.9. Code: `runner/attachments/store.ts`, `runner/server/server.ts`.
 
 ## What
 

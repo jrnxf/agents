@@ -22,7 +22,7 @@ From the Claude API docs, "Vision" (`platform.claude.com/docs/en/build-with-clau
 
 So a long thread can fail in two ways: the request is too large, or it holds over 20 images with one image over 3,000 px. A failure repeats on each later turn, because the history stays.
 
-Two comments in PR 560 are stale against these docs: "over 20 images in one request, the API takes at most 2,000 px a side" (the docs say 3,000), and "under the 32 MB of one request of the Messages API" (the docs say 128 MB). Fix both comments in the work of this issue.
+If PR 560 still holds the stale figures (2,000 px and 32 MB) when this work starts, fix them here.
 
 ## Open question for the owner
 
