@@ -4,7 +4,7 @@ The live run page has flaws that only a real run shows: a row that flashes, a la
 
 ## Take a tape
 
-`scripts/tape.ts` only reads from the service: `GET /api/runs` and the run streams. It needs `AGENTS_URL`, and `AGENTS_RUNS_TOKEN_FILE` when the service asks for the runs token (see `docs/host.md`).
+`scripts/tape.ts` only reads from the service: `GET /api/runs` and the run streams. It needs `AGENTS_URL`, and the runs token: the file of `AGENTS_RUNS_TOKEN_FILE`, else `RUNS_API_TOKEN`. With neither, it stops and prints `Set RUNS_API_TOKEN in the env file of the host. The hub needs it since the sign-in.` Set `RUNS_API_TOKEN` in the environment of `agents dev` too, when the tape plays against it (see `docs/host.md`).
 
 ```sh
 bun run tape record <runId>       # one run, to tapes/<agent>-<id>.tape

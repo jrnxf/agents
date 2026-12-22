@@ -11,7 +11,7 @@ description: Hand work to an agent on the owner's agents service and read the re
 
 The command calls the origin in `AGENTS_URL`. `--url <origin>` overrides it. If the command prints `No service answers at ...`, report that to the owner and stop. Do not look for another way to reach the service.
 
-On some machines the command also sends a token from the file that `AGENTS_RUNS_TOKEN_FILE` names. Never read, print or copy that file. If the command prints `This route needs the runs token.`, `This token is not valid.` or `This address may call only the run routes, with the runs token.`, report that to the owner and stop.
+The command sends the runs token with each request, from the host too. It takes the token from the file that `AGENTS_RUNS_TOKEN_FILE` names, else from `RUNS_API_TOKEN` in its environment. Never read, print or copy that file or that variable. Never set a token yourself. If the command prints `Set RUNS_API_TOKEN in the env file of the host. The hub needs it since the sign-in.`, `This route needs the runs token.`, `This token is not valid.` or `This address may call only the run routes, with the runs token.`, report that to the owner and stop. Against `agents dev`, `Not found.` on each command means that `agents dev` has no `RUNS_API_TOKEN` of its own. Report that too.
 
 ## Commands
 
