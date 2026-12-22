@@ -434,6 +434,14 @@ export type ApprovalUpdateEvent = {
   state: Exclude<ApprovalState, "pending">
   /** The note of the owner that went with the answer. */
   note: string | null
+  /**
+   * The `id` of the option of the `approval` that the owner chose, as
+   * `approval.answer` names it. Absent or null for a plain approve or deny,
+   * and in an older event. A reader finds the label and the kind in the
+   * `options` of the approval, and reads an id it cannot find as a plain
+   * answer by `state`.
+   */
+  option?: string | null
 }
 
 /**
