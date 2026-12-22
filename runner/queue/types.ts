@@ -63,10 +63,21 @@ export type Driver = {
   /**
    * Stop a turn. Unlike the other requests, it resolves only when the turn
    * has ended (`ended` was called) and the agent process is gone, so a new
-   * driver of the thread never runs beside it. A stop that takes too long
-   * kills the process. A stop of a turn that does not run resolves at once.
+   * driver of the thread never runs beside it. The process stays while a
+   * task that it started in the background lives, so the task lives on
+   * (runner spec 5.13): then it resolves when the turn has ended. A stop
+   * that takes too long kills the process. A stop of a turn that does not
+   * run resolves at once.
    */
   stop(turn: string): Promise<void>
+  /**
+   * End each task of the agent in the background: close its input and end
+   * its process group (runner spec 5.5). It resolves when the process
+   * exited, so a new driver of the thread never runs beside it. The thread
+   * host calls it after the stop of the turn, at a delete and at a stop of
+   * the runner.
+   */
+  endTasks(): Promise<void>
 }
 
 /**

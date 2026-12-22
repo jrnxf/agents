@@ -562,6 +562,106 @@ async function recordNoticePrompt(): Promise<void> {
   write([{ name: "notice-prompt", messages }])
 }
 
+// 10. A dev server across two turns (runner spec 5.13, runner issue 15). The
+// first turn starts a small HTTP server with the Bash tool in the
+// background. The input stays open while the task lives, so the second
+// message goes into the same Claude Code process, which fetches the page.
+// Then the script stops the task with stopTask and closes the input, so no
+// server is left. The port is fixed, so the recording holds no random one.
+async function recordLiveQuery(): Promise<void> {
+  const port = 48761
+  const probe = Bun.listen({
+    hostname: "127.0.0.1",
+    port,
+    socket: { data() {} },
+  })
+  probe.stop(true)
+  queries++
+  const messages: SDKMessage[] = []
+  const pending: SDKUserMessage[] = []
+  const unread = new Set<string>()
+  let tasks: string[] = []
+  let answers = 0
+  let stopping = false
+  let wake: (() => void) | null = null
+  let closed = false
+  const close = () => {
+    closed = true
+    wake?.()
+  }
+  const send = (text: string) => {
+    const uuid = randomUUID()
+    unread.add(uuid)
+    pending.push({
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+      uuid,
+    })
+    wake?.()
+  }
+  async function* input(): AsyncGenerator<SDKUserMessage> {
+    while (true) {
+      const next = pending.shift()
+      if (next !== undefined) {
+        yield next
+        continue
+      }
+      if (closed) return
+      await new Promise<void>((resolve) => (wake = resolve))
+      wake = null
+    }
+  }
+  const running = query({
+    prompt: input(),
+    options: {
+      ...options({ tools: ["Bash"], hooks: allowAll }),
+      extraArgs: { "replay-user-messages": null },
+      perTaskStopAffordance: true,
+    },
+  })
+  const timer = setTimeout(close, 120_000)
+  send(
+    "Use the Bash tool with run_in_background: true to run exactly " +
+      `\`python3 -m http.server ${port} --bind 127.0.0.1\`. ` +
+      "Do not wait for it and do not check it. Reply with the single word started.",
+  )
+  for await (const message of running) {
+    messages.push(message)
+    if (isReadBack(message)) unread.delete(message.uuid)
+    if (
+      message.type === "system" &&
+      message.subtype === "background_tasks_changed"
+    ) {
+      tasks = message.tasks.map((task) => task.task_id)
+      if (stopping && tasks.length === 0) close()
+    }
+    if (
+      message.type !== "result" ||
+      (message.queued_turn_count ?? 0) > 0 ||
+      unread.size > 0
+    ) {
+      continue
+    }
+    answers += 1
+    if (answers === 1) {
+      send(
+        "Use the Bash tool in the foreground to run exactly " +
+          `\`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${port}/\`. ` +
+          "Reply with the status code only.",
+      )
+    } else if (answers === 2) {
+      stopping = true
+      if (tasks.length === 0) close()
+      for (const id of tasks) void running.stopTask(id)
+    }
+  }
+  clearTimeout(timer)
+  const last = messages.findLast((m) => m.type === "result")
+  totalCost += last?.type === "result" ? last.total_cost_usd : 0
+  write([{ name: "live-query", messages }])
+}
+
 /** An invented thread of the stand-in runner of `thread-list`. */
 function threadSummary(
   id: string,
@@ -1092,6 +1192,7 @@ const all: Record<string, () => Promise<void>> = {
   "steer-late": recordSteerLate,
   "steer-tool": recordSteerTool,
   "notice-prompt": recordNoticePrompt,
+  "live-query": recordLiveQuery,
   "thread-list": recordThreadList,
   "child-threads": recordChildThreads,
   "thread-reference": recordThreadReference,

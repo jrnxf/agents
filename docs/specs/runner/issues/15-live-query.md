@@ -1,6 +1,6 @@
 # A background shell across turns: the live query
 
-Status: not built.
+Status: built in PR NNN. The measure is below.
 
 Wave 6. Spec: [the runner](../spec.md), sections 5.3, 5.5, 5.6 and 5.13, the owner's pick of question 7.6 (section 6, the picks of the second round), and the reversible picks of the second round (items 9 and 10).
 
@@ -20,6 +20,28 @@ Wave 6. Spec: [the runner](../spec.md), sections 5.3, 5.5, 5.6 and 5.13, the own
 7. What goes. Remove three things of spec section 5.3: the abort at the first message after the final result, the 5s wait of the next turn, and the item "The cost of this pick to the owner". The process group, the shell records and the restart check stay. The pull request of this issue updates spec section 5.3 to match.
 8. Keep-awake. A live task does not hold the Mac awake (the reversible pick of the second round, item 10).
 9. A new recording in `tests/fixtures/sdk`, made as its `README.md` says, on Haiku: "start a small HTTP server in the background", then "fetch the page".
+
+## The measure
+
+Measured on 2026-12-22 with the claude 2.1.332 of the pinned SDK (0.3.332), on Haiku, in a scratch folder. Each case ran with `perTaskStopAffordance` on and off. The option changed nothing for a shell.
+
+| Case | On | Off |
+| --- | --- | --- |
+| `interrupt()` during a turn, with a shell of an earlier turn | The shell lives. The turn ends with `error_during_execution` (`aborted_tools`). The process stays, and the next message runs in it. | The same. |
+| `interrupt()` during the turn that started the shell | The shell lives. | The same. |
+| `stopTask(id)` | The shell ends: `task_updated` (killed), `task_notification` (stopped), then an empty `background_tasks_changed`. No turn of its own follows. | The same. |
+| The close of the input while a shell lives | The process stays open until the shell ends. Then Claude Code gives a turn of its own for the notice, with a model call, and exits about 0.5s after it. | The same. |
+| A message of the owner sent at the `task_notification` | The turn of the notice runs first, with a model call. Then a new `init`, the read-back of the message, and its turn. | The same. |
+
+More facts from the same measure:
+
+- A shell that ends during a turn of the owner folds its notice into that turn, as a read-back with a uuid of Claude Code's own. One result comes.
+- An interrupt at the `task_notification` does nothing: the turn of the notice still makes its model call. An interrupt at the `init` of that turn stops it with `aborted_streaming` and no model call, and the other tasks live on.
+- `background_tasks_changed` comes only on a change, never at the start. A shell in the foreground gives `task_started`, but it never joins the list.
+- Each turn of one process starts with a new `init` of the same session. `total_cost_usd` adds up across the turns of one process.
+- `setModel`, `applyFlagSettings` (effort) and `setPermissionMode` work on a live query. `setPermissionMode("bypassPermissions")` fails on a process that started without `allowDangerouslySkipPermissions`.
+
+So a cancel leaves the tasks alive, and no gap goes in spec section 5.13. The driver passes the option all the same: by the SDK types, it spares background agents and workflows.
 
 ## Why
 

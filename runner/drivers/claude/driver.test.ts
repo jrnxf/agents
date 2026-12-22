@@ -55,6 +55,12 @@ const toolCall = load("tool-call")
 const toolHeldAt = toolCall.findIndex((message) => message.type === "user")
 const heldTool = { messages: toolCall, holdAt: toolHeldAt }
 const toolUseID = "toolu_fixture_01"
+// A server in the background, then a second turn that fetches its page.
+const liveQuery = load("live-query")
+const liveQueryFirstEnd = liveQuery.findIndex((m) => m.type === "result")
+const liveQueryTaskEnd = liveQuery.findIndex(
+  (m) => m.type === "system" && m.subtype === "task_updated",
+)
 const toolName = "mcp__demo__read_note"
 
 // The input of an AskUserQuestion call, in the shape of the Agent SDK.
@@ -352,53 +358,73 @@ describe("the Claude driver", () => {
     expect(record.endsOf("turn-1")).toHaveLength(1)
   })
 
-  // Bug: the turn gave its result, and Claude Code stays open for a shell
-  // that it started in the background (measured on claude 2.1.332: a
-  // `sleep 90` kept the turn open after a success result). The turn ran on
-  // until the shell ended, and the next message waited behind it.
-  test("a turn ends at its result while Claude Code stays open", async () => {
-    const text = load("text")
+  // Bug: the driver ended Claude Code at the first message after the
+  // result, and the dev server that the agent started in the background
+  // died with it. A next message also started a second Claude Code on the
+  // same session, and the cost of the second turn counted the first again.
+  test("a message while a task lives goes into the same Claude Code", async () => {
     const record = recordingSink()
-    // The next query resumes the session. Claude Code first gives a turn
-    // of its own for the shell that the end stopped, with an empty result
-    // (measured on claude 2.1.332), then the answer.
-    const answer = text.findLast((message) => message.type === "result")
-    const notice = {
-      ...answer,
-      result: "",
-      origin: { kind: "task-notification" },
-    } as SDKMessage
-    const { fake, driver } = make(
-      [
-        { messages: text, holdAt: text.length, quiet: true },
-        { messages: [notice, ...text] },
-      ],
-      record.sink,
-    )
+    const { fake, driver } = make([{ messages: liveQuery }], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Start the server." })
-    await fake.held()
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect((await record.ended("turn-1")).result.text).toBe("started")
+    const [call] = fake.calls
+    expect(call?.options.perTaskStopAffordance).toBe(true)
 
-    expect(record.endsOf("turn-1")).toHaveLength(1)
-    expect((await record.ended("turn-1")).result.status).toBe("success")
-
-    // The next message starts a turn. The open query ends first, so two
-    // Claude Code processes never write one session.
-    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    await driver.start("turn-2", { id: "d2", text: "Fetch the page." })
     const outcome = await record.ended("turn-2")
     expect(outcome.result.status).toBe("success")
-    expect(outcome.result.text).toBe(
-      answer?.type === "result" && answer.subtype === "success"
-        ? answer.result
-        : null,
-    )
-    expect(fake.calls).toHaveLength(2)
+    expect(outcome.result.text).toBe("200")
+    expect(fake.calls).toHaveLength(1)
     expect(fake.most).toBe(1)
-    expect(record.endsOf("turn-1")).toHaveLength(1)
+    expect(textOf(call?.prompts[1])).toBe("Fetch the page.")
+    // The cost of the second turn alone: the total of the query less the
+    // total at the end of the first turn.
+    const cost = record
+      .eventsOf("turn-2")
+      .flatMap((event) => (event.type === "cost" ? [event.queryCostUsd] : []))
+    expect(cost).toHaveLength(1)
+    expect(cost[0]).toBeCloseTo(0.00068165 - 0.00051393, 8)
+    const steps = (turn: string) =>
+      record
+        .eventsOf(turn)
+        .flatMap((event) => (event.type === "step.start" ? [event.step] : []))
+    expect(Math.min(...steps("turn-2"))).toBeGreaterThan(
+      Math.max(...steps("turn-1")),
+    )
   })
 
-  // Bug: a stop of a turn that waits behind an open query (a shell keeps
-  // Claude Code open) waited for the whole exit grace.
+  // Bug: a cancel of a turn ended Claude Code, and the dev server that an
+  // earlier turn started died with it.
+  test("a cancel of a turn leaves the dev server running", async () => {
+    const record = recordingSink()
+    // The server lives on: the recording stops before the task ends.
+    const messages = liveQuery.slice(0, liveQueryTaskEnd)
+    const holdAt = messages.findIndex(
+      (message, index) =>
+        index > liveQueryFirstEnd &&
+        message.type === "user" &&
+        !isReadBack(message),
+    )
+    const { fake, driver } = make([{ messages, holdAt }], record.sink)
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    await driver.start("turn-2", { id: "d2", text: "Fetch the page." })
+    await fake.held()
+    await driver.stop("turn-2")
+    expect((await record.ended("turn-2")).result.status).toBe("error")
+    const [call] = fake.calls
+    expect(call?.interrupts).toBe(1)
+    expect(call?.options.abortController?.signal.aborted).toBe(false)
+
+    // A delete of the thread ends the server with Claude Code.
+    await driver.endTasks()
+    expect(call?.options.abortController?.signal.aborted).toBe(true)
+    expect(fake.calls).toHaveLength(1)
+  })
+
+  // Bug: a stop of a turn that waits for the exit of the Claude Code before
+  // it (one that stays open after its input closed) waited for the whole
+  // exit grace.
   test("a stop of a turn that waits behind an open query ends at once", async () => {
     const text = load("text")
     const record = recordingSink()
@@ -425,42 +451,57 @@ describe("the Claude driver", () => {
   // Bug: Claude Code starts a turn of its own when a shell in the
   // background ends, after the turn of the thread ended at its result. In
   // acceptEdits or bypassPermissions that turn can run tools with no
-  // approval, and the driver dropped it unseen.
-  test("the own turn of Claude Code after the result stops before its model call", async () => {
-    const text = load("text")
+  // approval, and the driver dropped it unseen. An abort to stop it killed
+  // the other tasks too.
+  test("the own turn of Claude Code stops before its model call and the tasks live on", async () => {
     const record = recordingSink()
+    const init = liveQuery.find(
+      (message) => message.type === "system" && message.subtype === "init",
+    )
+    const answer = liveQuery[liveQueryFirstEnd]
+    if (init === undefined || answer?.type !== "result")
+      throw new Error("No turn.")
     const notice = {
       type: "system",
       subtype: "task_notification",
-      task_id: "shell-1",
+      task_id: "shell-2",
       status: "completed",
       output_file: "",
       summary: "The shell ended.",
-      session_id: fixtureSession,
+      session_id: init.session_id,
       uuid: "00000000-0000-4000-8000-0000000000aa",
     } as SDKMessage
-    const { fake, driver } = make(
-      [{ messages: [...text, notice, ...text], holdAt: text.length }],
-      record.sink,
-    )
+    const assistant = liveQuery.find((message) => message.type === "assistant")
+    if (assistant === undefined) throw new Error("No model call.")
+    const own = {
+      ...answer,
+      origin: { kind: "task-notification" },
+    } as SDKMessage
+    // Turn 1, the own turn, then turn 2 of the recording.
+    const messages = [
+      ...liveQuery.slice(0, liveQueryFirstEnd + 1),
+      notice,
+      init,
+      assistant,
+      own,
+      ...liveQuery.slice(liveQueryFirstEnd + 1),
+    ]
+    const ownEnd = liveQueryFirstEnd + 4
+    const { fake, driver } = make([{ messages }], record.sink)
     await driver.start("turn-1", { id: "d1", text: "Start the server." })
-    await fake.held()
-    await tick()
-    expect(record.endsOf("turn-1")).toHaveLength(1)
-
-    // The shell ends.
-    fake.release()
+    await record.ended("turn-1")
     const [call] = fake.calls
-    for (
-      let i = 0;
-      i < 50 && call?.options.abortController?.signal.aborted !== true;
-      i += 1
-    ) {
+    for (let i = 0; i < 50 && (call?.played ?? 0) <= ownEnd; i += 1)
       await tick()
-    }
-    expect(call?.options.abortController?.signal.aborted).toBe(true)
-    // Nothing after the notice played: no model call.
-    expect(call?.played).toBe(text.length + 1)
+    // An interrupt at the init skipped the model call.
+    expect(call?.interrupts).toBe(1)
+    expect(call?.played).toBe(ownEnd + 1)
+    expect(call?.options.abortController?.signal.aborted).toBe(false)
+
+    // The next message of the owner runs in the same Claude Code.
+    await driver.start("turn-2", { id: "d2", text: "Fetch the page." })
+    expect((await record.ended("turn-2")).result.text).toBe("200")
+    expect(fake.calls).toHaveLength(1)
     expect(record.endsOf("turn-1")).toHaveLength(1)
   })
 

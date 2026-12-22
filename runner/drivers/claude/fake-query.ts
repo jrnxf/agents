@@ -17,9 +17,19 @@
 // Claude Code reads back each user message as it takes it into a turn
 // (`--replay-user-messages`). The k-th read-back of a recording stands for
 // the k-th user message that the driver wrote: the play gives it the uuid
-// and the text of that message, and ends there when that message never
-// came. A recording with no read-back, from before the driver asked for
-// them, reads back only the messages present at the start of the play.
+// and the text of that message, and waits there until that message comes,
+// as a Claude Code that stays open for a task in the background. The init
+// of a later turn that reads back a message waits for it too: Claude Code
+// starts that turn when the message comes. It ends
+// there when the input ends first. A recording with no read-back, from
+// before the driver asked for them, reads back only the messages present
+// at the start of the play.
+//
+// An interrupt while the play runs stops the turn as claude 2.1.332 does:
+// the play skips to the result of the turn and gives it as the interrupt
+// result, with the origin of that turn, and goes on after it. An interrupt
+// at the init of a turn of its own stopped it before its model call (the
+// measure of runner issue 15).
 
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -94,6 +104,8 @@ export type FakeCall = {
   interrupts: number
   /** The index of the next message to play. */
   played: number
+  /** Each change of the model, the mode or the effort while it ran. */
+  changes: Record<string, unknown>[]
 }
 
 // The read-back of a user message that the driver wrote, in the shape of
@@ -114,6 +126,10 @@ function readBack(prompt: SDKUserMessage, recorded?: SDKMessage): SDKMessage {
 function aborted(messages: SDKMessage[]): SDKMessage {
   const result = messages.findLast((message) => message.type === "result")
   if (result === undefined) throw new Error("The recording has no result.")
+  return abortedOf(result)
+}
+
+function abortedOf(result: SDKMessage): SDKMessage {
   return {
     ...result,
     subtype: "error_during_execution",
@@ -154,6 +170,7 @@ export function fakeQuery(plays: Play[]) {
       prompts: [],
       interrupts: 0,
       played: 0,
+      changes: [],
     }
     let cancelAsk: (() => void) | null = null
     calls.push(call)
@@ -197,6 +214,23 @@ export function fakeQuery(plays: Play[]) {
       }
       // The user messages read back so far.
       let read = 0
+      const resultFrom = (from: number) =>
+        play.messages.findIndex(
+          (message, index) => index >= from && message.type === "result",
+        )
+      // A later init whose turn reads back a message before its result.
+      const startsWithPrompt = (at: number) => {
+        const message = play.messages[at]
+        if (at === 0 || !recordsReadBack) return false
+        if (message?.type !== "system" || message.subtype !== "init") {
+          return false
+        }
+        const next = play.messages.findIndex(
+          (other, index) => index > at && isReadBack(other),
+        )
+        const end = resultFrom(at)
+        return next !== -1 && (end === -1 || next < end)
+      }
       for (let i = 0; i <= play.messages.length; i += 1) {
         const ask = play.ask
         if (ask !== undefined && i === ask.at) {
@@ -227,16 +261,58 @@ export function fakeQuery(plays: Play[]) {
             for (let task = 0; task < (play.stopTasks ?? 0); task += 1) {
               await new Promise((resolve) => setTimeout(resolve, 0))
             }
-            if (!play.quiet) yield aborted(play.messages)
-            break
+            // With a result ahead, the turn stops as below and the play goes
+            // on after it.
+            if (play.quiet || resultFrom(i) === -1) {
+              if (!play.quiet) yield aborted(play.messages)
+              break
+            }
           }
+        }
+        if (interrupted && !play.lateStop) {
+          // The turn stops: its result comes as the interrupt result.
+          interrupted = false
+          const end = resultFrom(i)
+          const result = play.messages[end]
+          if (result === undefined) break
+          for (const message of play.messages.slice(i, end)) {
+            if (isReadBack(message) && read < call.prompts.length) read += 1
+          }
+          i = end
+          call.played = i + 1
+          yield abortedOf(result)
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          check()
+          continue
         }
         const message = play.messages[i]
         if (message === undefined) break
+        if (startsWithPrompt(i)) {
+          // Claude Code starts the turn of a message when it reads the
+          // message: the init comes after it.
+          await until(
+            () =>
+              call.prompts.length > read ||
+              inputEnded ||
+              signal?.aborted === true,
+          )
+          check()
+          interrupted = false
+          if (call.prompts.length <= read) break
+        }
         call.played = i + 1
         if (isReadBack(message)) {
+          // Claude Code waits for the next message, or exits when its
+          // input ends. An interrupt while it waits gives no result.
+          await until(
+            () =>
+              call.prompts.length > read ||
+              inputEnded ||
+              signal?.aborted === true,
+          )
+          check()
+          interrupted = false
           const prompt = call.prompts[read]
-          // No more input: Claude Code waits for it.
           if (prompt === undefined) break
           read += 1
           yield readBack(prompt, message)
@@ -264,6 +340,16 @@ export function fakeQuery(plays: Play[]) {
         cancelAsk?.()
         notify()
         return undefined
+      },
+      setModel: async (model?: string) => {
+        call.changes.push({ model })
+      },
+      setPermissionMode: async (mode: string) => {
+        call.changes.push({ mode })
+        return { mode }
+      },
+      applyFlagSettings: async (settings: Record<string, unknown>) => {
+        call.changes.push(settings)
       },
     }) as unknown as Query
   }
