@@ -1,6 +1,6 @@
 // The tool server of the runner (tools for threads spec, section 5.2). One
-// `Bun.serve` on 127.0.0.1 at a port that the system picks, with two MCP
-// paths: `/mcp/thread` and `/mcp/pr`. Each request carries the bearer token
+// `Bun.serve` on 127.0.0.1 at a port that the system picks, with three MCP
+// paths: `/mcp/thread`, `/mcp/pr` and `/mcp/chat` (runner spec 5.10). Each request carries the bearer token
 // of one thread, so the server keeps no MCP session: each request gets a new
 // MCP server and a new stateless transport, as the MCP SDK 1.32.2 asks ("a
 // stateless transport cannot be reused across requests").
@@ -279,7 +279,11 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
     },
     access(thread) {
       return {
-        urls: { thread: `${url}/mcp/thread`, pr: `${url}/mcp/pr` },
+        urls: {
+          thread: `${url}/mcp/thread`,
+          pr: `${url}/mcp/pr`,
+          chat: `${url}/mcp/chat`,
+        },
         token: registry.issue(thread),
         redact: registry.redact,
       }

@@ -45,7 +45,12 @@ import type {
   DriverChoice,
   DriverModes,
 } from "../queue/types"
-import type { Caller, PullRequestAccess, ThreadMode } from "../tools/tool"
+import type {
+  Caller,
+  PullRequestAccess,
+  ShowAccess,
+  ThreadMode,
+} from "../tools/tool"
 
 export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
@@ -139,6 +144,8 @@ export type Runner = {
   readonly children: Children
   /** The pull requests for the `pr` tools, or null with no GitHub client. */
   readonly pulls: PullRequestAccess | null
+  /** The files that a thread shows with `chat.show` (runner spec 5.10). */
+  readonly shows: ShowAccess
   /** The attachment store: the bytes and their rows (runner spec 5.9). */
   readonly attachments: AttachmentStore
   /**
@@ -575,12 +582,31 @@ export function startRunner(options: RunnerOptions): Runner {
     }
   }
 
+  // chat.show (runner spec 5.10). A thread shows a file only from the folder
+  // of its place: the driver starts in the home folder when the place names
+  // none, and the home folder is not a folder of the thread.
+  const shows: ShowAccess = {
+    folders(thread) {
+      const host = hosts.get(thread)
+      if (host === undefined || host.closed || host.deleting) return []
+      const { folder } = host.facts().place
+      return folder === undefined || folder === "" ? [] : [folder]
+    },
+    put: (body, name) => attachments.put(body, name),
+    async record(thread, turn, event) {
+      const host = hosts.get(thread)
+      if (host === undefined || host.closed || host.deleting) return false
+      return host.show(turn, event).catch(() => false)
+    },
+  }
+
   return {
     id,
     ready,
     recovered,
     children,
     pulls,
+    shows,
     attachments,
     command,
     threads: (filter) => list.summaries(filter),
