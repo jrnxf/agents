@@ -1,6 +1,20 @@
 import { claudeModelOptions, claudeModes } from "../drivers/claude/choices"
+import { codexModes, codexProvider } from "./codex"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
+
+import type { DriverModes } from "../queue/types"
+
+/** The same ranks for the caller and target of thread.send, even when
+ * both providers call a different mode "auto". */
+export function providerModes(
+  provider: string,
+  fallback: DriverModes,
+): DriverModes {
+  if (provider === "claude") return claudeModes
+  if (provider === "codex") return codexModes
+  return fallback
+}
 
 /** The packaged runner carries its own Claude Code (`runner/main.ts`). */
 function embedsClaude(): boolean {
@@ -13,8 +27,10 @@ function embedsClaude(): boolean {
  * Claude is ready when the runner carries its own CLI, or finds `claude` on
  * its PATH (checked on each read). Only the CLI knows its sign-in.
  */
-function claudeProvider(): ProviderInfo {
-  const ready = embedsClaude() || Bun.which("claude") !== null
+export function claudeProvider(): ProviderInfo {
+  const ready =
+    embedsClaude() ||
+    Bun.which("claude", { PATH: process.env.PATH ?? "" }) !== null
   return {
     id: "claude",
     kind: "claude",
@@ -33,6 +49,6 @@ function claudeProvider(): ProviderInfo {
   }
 }
 
-export function providers(): ProviderInfo[] {
-  return [claudeProvider()]
+export async function providers(): Promise<ProviderInfo[]> {
+  return [claudeProvider(), (await codexProvider()).provider]
 }
