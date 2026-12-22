@@ -41,8 +41,10 @@ type ToolStep = {
   call: ToolCallUpdate
   /** True once the `tool.input` went out. */
   inputSent: boolean
-  /** The text of the content that went out live. */
+  /** The text of the content of the call so far. */
   output: string
+  /** The text of the content that went out live. */
+  live: string
 }
 
 /** The name and the input of a tool step. */
@@ -268,6 +270,7 @@ export function makeAcpMap(options: {
       call: merge({ toolCallId: call.toolCallId }, call),
       inputSent: false,
       output: "",
+      live: "",
     })
     out.push({
       kind: "event",
@@ -288,22 +291,24 @@ export function makeAcpMap(options: {
     if (tool === undefined) return out
     out.push(...sendInput(tool, false))
     const content = call.content ? contentText(call.content) : ""
-    // ACP sends the whole content of the call each time. Only its new end
-    // goes out live, or all of it with `cut` when it changed.
-    if (content !== "" && content !== tool.output) {
-      const grows = content.startsWith(tool.output)
+    // ACP sends the whole content of the call each time. Only an end that
+    // adds to the live text goes out live. A content that changed in another
+    // way waits for the result, which holds all of it: a `cut` says that
+    // the start of the output is gone, so the client would drop its first
+    // line and show a cut mark.
+    if (content !== "") tool.output = content
+    if (content.length > tool.live.length && content.startsWith(tool.live)) {
       out.push({
         kind: "live",
         delta: {
           type: "tool.output",
           step: tool.step,
           toolUseId: tool.toolUseId,
-          text: grows ? content.slice(tool.output.length) : content,
-          ...(grows ? {} : { cut: true as const }),
+          text: content.slice(tool.live.length),
           stored: false,
         },
       })
-      tool.output = content
+      tool.live = content
     }
     const status = tool.call.status
     if (status !== "completed" && status !== "failed") return out

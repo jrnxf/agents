@@ -376,6 +376,65 @@ test("an ACP tool call whose input comes in a later update shows no path", async
   ])
 })
 
+// Bug: an ACP tool output that changes, and does not only grow, loses its
+// first line on the client and shows a cut mark while the call runs.
+test("a changed ACP tool output sends no cut, so the client keeps its first line", async () => {
+  const record = recordingSink()
+  const run = (status: string, text?: string) =>
+    update({
+      sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update",
+      toolCallId: "call-3",
+      status,
+      ...(status === "pending"
+        ? {
+            title: "bun test",
+            kind: "execute",
+            rawInput: { command: "bun test" },
+          }
+        : {}),
+      ...(text === undefined
+        ? {}
+        : { content: [{ type: "content", content: { type: "text", text } }] }),
+    })
+  const { driver } = make(
+    [
+      ...boot(),
+      prompt([
+        run("pending"),
+        run("in_progress", "line 1\nline 2"),
+        run("in_progress", "line 1\nline 3"),
+        run("completed"),
+      ]),
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Run the tests."))
+  await record.ended("turn-1")
+
+  // A live output without `cut` adds to what the client has. A `cut` says
+  // that the start of the output is gone, so the client drops the first
+  // line and shows a cut mark (`chat/protocol/stream.ts`).
+  const live = record.calls.flatMap((call) =>
+    call.kind === "live" && call.delta.type === "tool.output"
+      ? [call.delta]
+      : [],
+  )
+  expect(live).toEqual([
+    {
+      type: "tool.output",
+      step: expect.any(Number),
+      toolUseId: "call-3",
+      text: "line 1\nline 2",
+      stored: false,
+    },
+  ])
+  // The result holds the whole content as it changed.
+  const result = record
+    .eventsOf("turn-1")
+    .find((one) => one.type === "tool.result")
+  expect(result).toMatchObject({ output: "line 1\nline 3" })
+})
+
 // Bug: Approve on the card picks the allow-always option of an agent that
 // offers no allow-once, so the agent keeps a rule that the owner never saw.
 test("Approve on an ACP agent with only allow-always makes a permanent rule", async () => {
