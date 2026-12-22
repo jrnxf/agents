@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises"
 import { resolve, sep } from "node:path"
 
+import { checkCredential } from "../access/credential"
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
 import { createCanceller } from "../controls/cancel"
 import { createRunMemory } from "../profile/run"
@@ -12,8 +13,9 @@ import { compressJson, encodedSuffix, pickEncoding } from "./compress"
 import {
   checkRequest,
   guardPolicy,
-  provenByRunsToken,
-  provenByTicketToken,
+  sessionOf,
+  type CredentialCheck,
+  type RouteMarks,
 } from "./guards"
 import { pageReads, preloadHeader } from "./page-reads"
 import {
@@ -30,6 +32,7 @@ import { credentialRoutes } from "./routes/credentials"
 import { eventRoutes } from "./routes/events"
 import { findingRoutes } from "./routes/findings"
 import { hookRoutes } from "./routes/hooks"
+import { infoRoutes } from "./routes/info"
 import { machineRoutes } from "./routes/machine"
 import { modelPickRoutes } from "./routes/model-pick"
 import { outcomeRoutes } from "./routes/outcomes"
@@ -258,6 +261,7 @@ export function defaultRoutes(
         apiCreditMonthlyUsd: config.apiCreditMonthlyUsd,
       },
     }),
+    ...infoRoutes(deps),
   ]
 }
 
@@ -318,13 +322,14 @@ function withSecurityHeaders(response: Response): Response {
 
 // Paths that belong to the service and never to the UI.
 function isServicePath(pathname: string): boolean {
-  return (
-    pathname === "/api" ||
-    pathname.startsWith("/api/") ||
-    pathname === "/hooks" ||
-    pathname.startsWith("/hooks/")
+  return ["/api", "/hooks", "/v1"].some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
   )
 }
+
+// The marks of a read of a file of the web build or of the sign-in page,
+// which match no route. They hold no data (sign-in spec 5.9).
+const webFiles: RouteMarks = { public: true }
 
 const hasExtension = /\.[^/.]+$/
 
@@ -412,13 +417,24 @@ export function startServer(options: ServerOptions): HttpServer {
   // A failed or slow lookup must not fail the page: the app then makes its
   // reads after the script, as it would with no header. A lookup that takes
   // over 250ms costs only the preload.
-  const readsOfPage = async (pathname: string): Promise<string[]> => {
+  const readsOfPage = async (
+    pathname: string,
+    session: string | null,
+    credentials: CredentialCheck,
+  ): Promise<string[]> => {
+    // A page with no valid cookie names no read: each would get 401, and the
+    // app shows the sign-in page (sign-in spec 5.5).
+    if (session === null) return []
+    const reads = async () => {
+      const credential = await credentials(session)
+      return credential?.kind === "device" ? pageReads(deps, pathname) : []
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<string[]>((resolve) => {
       timer = setTimeout(() => resolve([]), pageReadsTimeoutMs)
     })
     try {
-      return await Promise.race([pageReads(deps, pathname), timeout])
+      return await Promise.race([reads(), timeout])
     } catch (error) {
       console.error("The reads of a page failed:", error)
       return []
@@ -433,15 +449,26 @@ export function startServer(options: ServerOptions): HttpServer {
   ): Promise<Response> {
     const url = new URL(request.url)
     const match = router.match(request.method, url.pathname)
-    const route = match.kind === "found" ? match.route : null
+    const isRead = request.method === "GET" || request.method === "HEAD"
+    const route =
+      match.kind === "found"
+        ? match.route
+        : isRead && !isServicePath(url.pathname)
+          ? webFiles
+          : null
 
-    const rejected = checkRequest(
+    const peer = server.requestIP(request)?.address ?? null
+    const credentials: CredentialCheck = (secret) =>
+      checkCredential(deps.db, secret, { address: peer })
+    const checked = await checkRequest(
       request,
       policy,
       route,
-      server.requestIP(request)?.address ?? null,
+      peer,
+      credentials,
     )
-    if (rejected) return errorResponse(rejected)
+    if (!checked.ok) return errorResponse(checked.error)
+    const { proof } = checked
 
     if (match.kind === "found") {
       const context: RouteContext = {
@@ -449,8 +476,9 @@ export function startServer(options: ServerOptions): HttpServer {
         url,
         params: match.params,
         server,
-        byTicketToken: provenByTicketToken(request, match.route),
-        byRunsToken: provenByRunsToken(request, match.route),
+        byTicketToken: proof.kind === "ticket-token",
+        byRunsToken: proof.kind === "runs-token",
+        credentialId: proof.kind === "credential" ? proof.credential.id : null,
       }
       const response = await match.route.handler(context)
       // A route may set its own value, for example for an SSE stream.
@@ -474,16 +502,13 @@ export function startServer(options: ServerOptions): HttpServer {
       )
     }
 
-    const isRead = request.method === "GET" || request.method === "HEAD"
-    if (!isRead || isServicePath(url.pathname)) {
-      return errorResponse(notFound())
-    }
+    if (route !== webFiles) return errorResponse(notFound())
     return (
       (await serveStatic(
         staticRoot,
         url.pathname,
         request.headers.get("Accept-Encoding"),
-        readsOfPage,
+        (pathname) => readsOfPage(pathname, sessionOf(request), credentials),
       )) ?? errorResponse(notFound())
     )
   }

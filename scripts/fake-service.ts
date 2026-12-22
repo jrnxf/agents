@@ -35,6 +35,11 @@
 // public/favicon.svg, and every other repository has no icon file. The
 // lookup sweeps every 2s, so a new repository shows its mark soon.
 //
+// A browser needs a device credential (sign-in spec 5.9). The service pairs
+// one device at its first start: `session` holds its secret, and
+// GET /dev/sign-in sets it as the cookie of the browser and opens the
+// console. The browser tests put it in the storage state of each context.
+//
 // The pools have credential health with a fake model API. Two routes play a
 // refused credential, for the console banner (credential health spec 4.7):
 // - POST /api/fake/credentials/:pool/refuse?run=<id> pauses the pool, as a
@@ -45,6 +50,11 @@ import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import {
+  createPairing,
+  createRedeemLimiter,
+  redeemPairing,
+} from "../platform/access/pairing"
 import { loadConfig } from "../platform/config"
 import { listApprovals } from "../platform/db/approvals"
 import { migrate } from "../platform/db/migrate"
@@ -56,6 +66,7 @@ import {
   insertTicketList,
   syncBlockerCards,
 } from "../platform/db/tickets"
+import { SESSION_COOKIE } from "../platform/http/guards"
 import { HttpError, json, type Route } from "../platform/http/router"
 import { startServer } from "../platform/http/server"
 import { loadRegistry, type Registry } from "../platform/registry"
@@ -107,6 +118,13 @@ export type FakeServiceOptions = {
 
 export type FakeService = {
   readonly url: string
+  /** The page that signs a browser in and opens the console. */
+  readonly signInUrl: string
+  /**
+   * The secret of the device credential of the service, the value of the
+   * session cookie. It stays the same across a restart.
+   */
+  readonly session: string
   /**
    * Stops the service and starts it again on the same port and the same
    * database, as a restart of the real service does.
@@ -521,6 +539,46 @@ function fakeCredentialRoutes(
   ]
 }
 
+// The sign-in of a browser. The pairing page of the hub comes in a later
+// issue, and a fake service has no owner to pair, so this route hands the
+// credential of the service to any browser that opens it. A real hub never
+// has this route.
+function devSignInRoute(session: () => string | undefined): Route {
+  return {
+    method: "GET",
+    path: "/dev/sign-in",
+    public: true,
+    handler: () => {
+      const secret = session()
+      if (secret === undefined) {
+        throw new HttpError(503, "unavailable", "The service is starting.")
+      }
+      return new Response(null, {
+        status: 303,
+        headers: {
+          location: "/",
+          // The cookie of sign-in spec 5.5, with no Max-Age: it ends with
+          // the browser, as the fake service does.
+          "set-cookie": `${SESSION_COOKIE}=${secret}; Path=/; Secure; HttpOnly; SameSite=Strict`,
+        },
+      })
+    },
+  }
+}
+
+// Pairs the one device of the service, as the pairing page will.
+async function pairDevice(db: Db): Promise<string> {
+  const { code } = await createPairing(db, { kind: "device", createdBy: null })
+  const result = await redeemPairing(db, createRedeemLimiter(), {
+    code,
+    kind: "device",
+    client: "browser",
+    name: "Fake service browser",
+  })
+  if (!result.ok) throw new Error(`The device pairing failed: ${result.error}`)
+  return result.credential.secret
+}
+
 type App = {
   readonly url: string
   /** The bound port: the system picks it when the start asked for 0. */
@@ -647,6 +705,7 @@ async function startApp(
   port: number,
   fixtureDir: string,
   options: FakeServiceOptions,
+  session: () => string | undefined,
 ): Promise<App> {
   let db: ReturnType<typeof createDb> | undefined
   let server: ReturnType<typeof startServer> | undefined
@@ -735,7 +794,10 @@ async function startApp(
         credentialHealth,
         markLookup,
       },
-      routes: fakeCredentialRoutes(credentialHealth, credentials.refused),
+      routes: [
+        ...fakeCredentialRoutes(credentialHealth, credentials.refused),
+        devSignInRoute(session),
+      ],
       staticDir: options.staticDir ?? join(import.meta.dir, "../web/dist"),
     })
     triggers = await startTriggers({
@@ -792,13 +854,21 @@ export async function startFakeService(
     throw error
   })
   let app: App
+  let session: string | undefined
+  const sessionOf = () => session
   try {
     await cp(defaultFixtureDir, fixtureDir, { recursive: true })
     await writeTwoApproved(fixtureDir)
     await writeNoResult(fixtureDir)
     await writePrAgent(fixtureDir)
     await writeHandoffOffer(fixtureDir)
-    app = await startApp(postgres.url, options.port ?? 0, fixtureDir, options)
+    app = await startApp(
+      postgres.url,
+      options.port ?? 0,
+      fixtureDir,
+      options,
+      sessionOf,
+    )
   } catch (error) {
     await postgres.stop()
     await rm(fixtureDir, { recursive: true, force: true })
@@ -808,6 +878,7 @@ export async function startFakeService(
   const seedDb = createDb(postgres.url)
   try {
     await seedTicketQuestion(seedDb)
+    session = await pairDevice(seedDb)
   } catch (error) {
     await app.stop()
     await postgres.stop()
@@ -816,15 +887,18 @@ export async function startFakeService(
   } finally {
     await seedDb.close()
   }
+  const secret = session
   return {
     url: app.url,
+    signInUrl: new URL("/dev/sign-in", app.url).href,
+    session: secret,
     async restart() {
       // The same port, so an open page and its url stay right. Another process
       // can still take the port between the stop and the new bind, as with a
       // restart of the real service. That window is short and rare.
       const { port } = app
       await app.stop()
-      app = await startApp(postgres.url, port, fixtureDir, options)
+      app = await startApp(postgres.url, port, fixtureDir, options, sessionOf)
     },
     async stop() {
       await app.stop()

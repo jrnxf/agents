@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 
 import { liveRunInput } from "../scripts/fake-service"
+import { sharedState } from "./support/session"
 
 // The guard of the stop and the retry (docs/specs/live-run-stability). A
 // failure, a retry or a queued steer changes the run page in place: no frame
@@ -21,7 +22,7 @@ import { liveRunInput } from "../scripts/fake-service"
 
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+test.use({ baseURL, storageState: sharedState() })
 
 const origin = new URL(baseURL ?? "http://127.0.0.1").origin
 

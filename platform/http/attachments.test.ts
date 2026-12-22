@@ -36,6 +36,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 import echo from "@/tests/fixtures/agents/echo/agent"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
 
@@ -145,6 +146,9 @@ function recording(inner: Runner): Runner {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
+let cookie: string
 let dataDir: string
 let executor: Executor
 let server: HttpServer
@@ -201,6 +205,9 @@ beforeAll(async () => {
     port: 0,
   })
   base = `http://127.0.0.1:${server.port}`
+  const device = await signIn(db)
+  cookie = device.cookie
+  api = fetchAs(device)
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -238,7 +245,7 @@ function post(
   body: RequestInit["body"],
   headers: Record<string, string> = {},
 ): Promise<Response> {
-  return fetch(`${base}${path}`, {
+  return api(`${base}${path}`, {
     method: "POST",
     headers: { origin, ...headers },
     body,
@@ -284,7 +291,7 @@ async function headOnly(name: string, length: number, head: Uint8Array) {
     },
   })
   socket.write(
-    `POST ${uploadPath(name)} HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${origin}\r\nContent-Length: ${length}\r\n\r\n`,
+    `POST ${uploadPath(name)} HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nOrigin: ${origin}\r\nCookie: ${cookie}\r\nContent-Length: ${length}\r\n\r\n`,
   )
   socket.write(head)
   const status = Number((await promise).split(" ")[1])
@@ -418,7 +425,7 @@ describe("GET /api/attachments/:id", () => {
     const page = "<html><script>alert(1)</script></html>"
     const file = await upload(new TextEncoder().encode(page), "page.png")
     expect(file).toMatchObject({ kind: "file", mediaType: null })
-    const read = await fetch(`${base}/api/attachments/${file.id}`)
+    const read = await api(`${base}/api/attachments/${file.id}`)
     expect(read.status).toBe(200)
     expect(read.headers.get("content-type")).toBe("application/octet-stream")
     expect(read.headers.get("content-disposition")).toStartWith("attachment;")
@@ -429,7 +436,7 @@ describe("GET /api/attachments/:id", () => {
     expect(await read.text()).toBe(page)
 
     const image = await upload(png(4, 4))
-    const shown = await fetch(`${base}/api/attachments/${image.id}`)
+    const shown = await api(`${base}/api/attachments/${image.id}`)
     expect(shown.headers.get("content-type")).toBe("image/png")
     expect(shown.headers.get("content-disposition")).toStartWith("inline;")
     expect(shown.headers.get("x-content-type-options")).toBe("nosniff")
@@ -500,7 +507,7 @@ describe("the image of a message", () => {
       block(bBytes),
     ])
     const list = (await (
-      await fetch(`${base}/api/runs?agent=echo`)
+      await api(`${base}/api/runs?agent=echo`)
     ).json()) as AllRunsResponse
     const listed = list.runs.find((entry) => entry.id === run.id)
     expect(listed?.attachments.map((attachment) => attachment.id)).toEqual([
@@ -565,7 +572,7 @@ describe("the file of a steer", () => {
     try {
       expect(await sandbox.readFile(run.id, path)).toBeDefined()
 
-      const removed = await fetch(`${base}/api/runs/${run.id}/steer/${id}`, {
+      const removed = await api(`${base}/api/runs/${run.id}/steer/${id}`, {
         method: "DELETE",
         headers: { origin },
       })

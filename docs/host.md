@@ -323,7 +323,7 @@ A safe shape for the deploy:
 2. The host gets the commit, for example on a timer with a read-only deploy key. It installs the commit only if it descends from the commit that runs now, so a force push cannot install an older commit.
 3. The host installs the commit in a new folder with `bun install --frozen-lockfile`, then runs `agents sandbox ensure` there as the account of the service (see [The sandbox](#the-sandbox), step 5). A failed install or a failed `agents sandbox ensure` leaves the running version up.
 4. The host switches to the new folder and restarts the service. The service applies new migrations at start.
-5. The host checks that `GET /api/agents` answers. If it does not, the host goes back to the previous folder, or it logs the command that goes back. Each step writes its result to the journal of the host.
+5. The host checks that `GET /v1/info` answers. If it does not, the host goes back to the previous folder, or it logs the command that goes back. That route needs no credential, so the check needs none. Each step writes its result to the journal of the host.
 
 ### Update by hand
 
@@ -349,10 +349,10 @@ sudo -u agents -H /usr/local/bin/bun ./node_modules/.bin/agents check
 sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
   /usr/local/bin/bun ./node_modules/.bin/agents sandbox ensure
 sudo systemctl restart agents
-curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/api/agents
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/v1/info
 ```
 
-The service stays up until the restart. At its start, the new version applies its migrations, then serves. The last command must print your agents. Use the `LISTEN_HOST` and `LISTEN_PORT` of your env file. Then open the console, and check that live runs resumed.
+The service stays up until the restart. At its start, the new version applies its migrations, then serves. The last command must print the id, name and protocol versions of the hub. It reads `GET /v1/info`, because that route needs no credential. Every `/api/` route needs one since the sign-in. Use the `LISTEN_HOST` and `LISTEN_PORT` of your env file. Then open the console, and check that live runs resumed.
 
 If `bun install`, `agents check` or `agents sandbox ensure` fails, go back to the commit that runs. The service did not change.
 

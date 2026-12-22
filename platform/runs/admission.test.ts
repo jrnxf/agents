@@ -45,6 +45,7 @@ import { approveLimits } from "@/platform/testing/profile"
 import { hookedDb } from "@/tests/support/faulty-db"
 import { writeHungPodman } from "@/tests/support/hung-podman"
 import { fakeMirrors } from "@/tests/support/mirrors"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { AllRunsResponse } from "../http/api-types"
 import type { Registry } from "../registry"
@@ -52,11 +53,14 @@ import type { RunState } from "./lifecycle"
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 
 beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  api = fetchAs(await signIn(db))
   for (const [id, memoryMb] of memoryOf) {
     await approveLimits(db, `example/${id}`, { memoryMb, diskGb: 1 })
   }
@@ -255,7 +259,7 @@ describe("the memory total of all sandboxes", () => {
 
       expect(await stateOf(second)).toBe("queued")
       expect(s.created).toEqual([first])
-      const response = await fetch(
+      const response = await api(
         `http://127.0.0.1:${server.port}/api/runs?filter=queued`,
       )
       const feed = ((await response.json()) as AllRunsResponse).feed

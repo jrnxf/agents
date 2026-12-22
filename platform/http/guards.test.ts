@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test"
 
-import { checkRequest, guardPolicy, isTrustedPeer } from "./guards"
+import {
+  checkRequest,
+  guardPolicy,
+  isTrustedPeer,
+  SESSION_COOKIE,
+  type CredentialCheck,
+  type GuardResult,
+} from "./guards"
 import { defaultRoutes } from "./server"
 import { loadConfig } from "@/platform/config"
 
@@ -11,6 +18,24 @@ function policyFor(listenHost: string) {
     LISTEN_HOST: listenHost,
   })
   return guardPolicy(config, 3000)
+}
+
+// A checked device credential, as checkCredential gives it. The check itself
+// reads Postgres, in platform/access/access.test.ts and sign-in.test.ts.
+const deviceSecret = `agd_${"a".repeat(43)}`
+const credentials: CredentialCheck = async (secret) =>
+  secret === deviceSecret
+    ? {
+        id: "00000000-0000-4000-8000-00000000000d",
+        kind: "device",
+        runnerId: null,
+      }
+    : null
+const deviceCookie = { cookie: `${SESSION_COOKIE}=${deviceSecret}` }
+
+const statusOf = async (result: Promise<GuardResult>) => {
+  const checked = await result
+  return checked.ok ? undefined : checked.error.status
 }
 
 describe("guardPolicy", () => {
@@ -40,36 +65,49 @@ describe("the ticket API token", () => {
     PUBLIC_ORIGIN: "https://agents.example.com",
   }
   const answer = (headers: Record<string, string>, ticketToken?: string) =>
-    checkRequest(
-      new Request("https://agents.example.com/api/ticket-lists/1/answer", {
-        method: "POST",
-        headers: {
-          host: "agents.example.com",
-          "content-type": "application/json",
-          ...headers,
-        },
-        body: "{}",
-      }),
-      guardPolicy(
-        loadConfig({ ...base, TICKETS_API_TOKEN: ticketToken }),
-        3000,
+    statusOf(
+      checkRequest(
+        new Request("https://agents.example.com/api/ticket-lists/1/answer", {
+          method: "POST",
+          headers: {
+            host: "agents.example.com",
+            "content-type": "application/json",
+            ...headers,
+          },
+          body: "{}",
+        }),
+        guardPolicy(
+          loadConfig({ ...base, TICKETS_API_TOKEN: ticketToken }),
+          3000,
+        ),
+        { acceptsTicketToken: true },
+        "127.0.0.1",
+        credentials,
       ),
-      { acceptsTicketToken: true },
-      "127.0.0.1",
-    )?.status
+    )
 
-  test("takes only the token that is set, in place of the Origin", () => {
-    expect(answer({ authorization: `Bearer ${token}` }, token)).toBeUndefined()
-    expect(answer({ authorization: `bearer ${token}` }, token)).toBeUndefined()
-    expect(answer({ authorization: `Bearer ${token}0` }, token)).toBe(401)
-    expect(answer({ authorization: "Bearer" }, token)).toBe(401)
-    expect(answer({ authorization: `Basic ${token}` }, token)).toBe(403)
-    expect(answer({}, token)).toBe(403)
+  test("takes only the token that is set, in place of the Origin", async () => {
+    expect(
+      await answer({ authorization: `Bearer ${token}` }, token),
+    ).toBeUndefined()
+    expect(
+      await answer({ authorization: `bearer ${token}` }, token),
+    ).toBeUndefined()
+    expect(await answer({ authorization: `Bearer ${token}0` }, token)).toBe(401)
+    expect(await answer({ authorization: "Bearer" }, token)).toBe(401)
+    expect(await answer({ authorization: `Basic ${token}` }, token)).toBe(401)
+    expect(await answer({}, token)).toBe(401)
+    expect(await answer(deviceCookie, token)).toBe(403)
   })
 
-  test("with no token set, a bearer request gets 404 and the console goes on", () => {
-    expect(answer({ authorization: `Bearer ${token}` })).toBe(404)
-    expect(answer({ origin: "https://agents.example.com" })).toBeUndefined()
+  test("with no token set, a bearer request gets 404 and the console goes on", async () => {
+    expect(await answer({ authorization: `Bearer ${token}` })).toBe(404)
+    expect(
+      await answer({ origin: "https://agents.example.com", ...deviceCookie }),
+    ).toBeUndefined()
+    expect(
+      await answer({ authorization: `Bearer ${deviceSecret}` }),
+    ).toBeUndefined()
   })
 })
 
@@ -108,21 +146,24 @@ describe("the caller rule and the runs token", () => {
     peer: string,
     headers: Record<string, string> = {},
   ) {
-    return checkRequest(
-      new Request(`http://${listen}:3000${path}`, {
-        method,
-        headers: {
-          host: `${listen}:3000`,
-          origin: `http://${listen}:3000`,
-          "content-type": "application/json",
-          ...headers,
-        },
-        body: method === "GET" ? undefined : "{}",
-      }),
-      policy,
-      route,
-      peer,
-    )?.status
+    return statusOf(
+      checkRequest(
+        new Request(`http://${listen}:3000${path}`, {
+          method,
+          headers: {
+            host: `${listen}:3000`,
+            origin: `http://${listen}:3000`,
+            "content-type": "application/json",
+            ...headers,
+          },
+          body: method === "GET" ? undefined : "{}",
+        }),
+        policy,
+        route,
+        peer,
+        credentials,
+      ),
+    )
   }
 
   const pathOf = (path: string) =>
@@ -134,15 +175,20 @@ describe("the caller rule and the runs token", () => {
       .replaceAll(":chain", id)
       .replaceAll(":agent", "coder")
 
-  test("a peer that is not trusted reaches the run, reminder, outcome, finding and proposal routes alone, and only with the token", () => {
-    const taken = routes
-      .filter(
-        (route) =>
-          status(route, pathOf(route.path), route.method, stranger, {
-            authorization: `Bearer ${runsToken}`,
-          }) === undefined,
+  test("a peer that is not trusted reaches the run, reminder, outcome, finding and proposal routes alone, and only with the token", async () => {
+    const taken: string[] = []
+    for (const route of routes) {
+      const answered = await status(
+        route,
+        pathOf(route.path),
+        route.method,
+        stranger,
+        {
+          authorization: `Bearer ${runsToken}`,
+        },
       )
-      .map((route) => `${route.method} ${route.path}`)
+      if (answered === undefined) taken.push(`${route.method} ${route.path}`)
+    }
     expect(taken.toSorted()).toEqual([
       "DELETE /api/reminders/:id",
       "GET /api/agents/:id/outcomes",
@@ -165,36 +211,39 @@ describe("the caller rule and the runs token", () => {
     ])
     for (const route of routes) {
       const path = pathOf(route.path)
-      expect(status(route, path, route.method, stranger)).toBeOneOf([401, 403])
+      expect(await status(route, path, route.method, stranger)).toBeOneOf([
+        401, 403,
+      ])
       expect(
-        status(route, path, route.method, `::ffff:${stranger}`, {
+        await status(route, path, route.method, `::ffff:${stranger}`, {
           authorization: `Bearer ${runsToken}0`,
         }),
       ).toBeOneOf([401, 403])
     }
     // A path with no route, such as a page of the console.
-    expect(status(null, "/", "GET", stranger)).toBe(403)
+    expect(await status(null, "/", "GET", stranger)).toBe(403)
   })
 
-  test("the runs token reaches no owner control, from a trusted peer too", () => {
+  test("the runs token reaches no owner control, from a trusted peer too", async () => {
     for (const route of routes.filter((each) => !each.acceptsRunsToken)) {
       const path = pathOf(route.path)
       const headers = { authorization: `Bearer ${runsToken}` }
-      // 404 for a ticket route: no ticket token is set here.
-      expect(status(route, path, route.method, proxy, headers)).toBeOneOf([
-        403, 404,
-      ])
+      expect(await status(route, path, route.method, proxy, headers)).toBe(403)
     }
   })
 
-  test("the proxy, loopback and the service itself keep every route", () => {
+  test("the proxy, loopback and the service itself keep every route", async () => {
     const answer = routes.find(
       (route) => route.path === "/api/approvals/:id" && route.method === "POST",
     )
     expect(answer).toBeDefined()
     const path = `/api/approvals/${id}`
     for (const peer of [proxy, `::ffff:${proxy}`, "127.0.0.1", "::1", listen]) {
-      expect(status(answer ?? null, path, "POST", peer)).toBeUndefined()
+      expect(
+        await status(answer ?? null, path, "POST", peer, deviceCookie),
+      ).toBeUndefined()
+      // A peer address never replaces a credential (sign-in rule 1).
+      expect(await status(answer ?? null, path, "POST", peer)).toBe(401)
     }
     // With no list, every peer is trusted, as before.
     const open = guardPolicy({ ...config, trustedPeers: undefined }, 3000)
