@@ -1,6 +1,6 @@
 # The access tables and the credential code
 
-Status: not built.
+Status: built in PR 551.
 
 Wave 1. Spec: [sign-in and pairing](../spec.md), sections 5.2, 5.3 (items 2, 4, 5 and 6) and 5.10 (the tables). The owner's pick: section 6.1.1.
 
