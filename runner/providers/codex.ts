@@ -180,6 +180,9 @@ let cached:
       answer: Promise<Probe>
     }
   | undefined
+// The answer of the last probe that answered, for the limits read. It stays
+// when the cache ends and while a new probe runs.
+let lastAnswer: { path: string; ready: boolean } | undefined
 // The models of the last probe that answered ready. The thread host reads
 // the models of a new driver at once, to check the effort of the create.
 let lastModels: ProviderInfo["models"] = []
@@ -209,6 +212,17 @@ export async function waitForCodexModels(): Promise<void> {
   clearTimeout(timer)
 }
 
+/**
+ * True when the last probe of this Codex answered not ready: Codex is signed
+ * out, too old, or did not respond. Such a Codex gives no limits, so the
+ * limits read neither starts a probe nor waits for one. The provider list
+ * probes it again, so a sign-in shows there first.
+ */
+export function codexAnsweredNotReady(): boolean {
+  const path = codexPath()
+  return path !== null && lastAnswer?.path === path && !lastAnswer.ready
+}
+
 export function codexProvider() {
   const path = codexPath()
   if (!path) {
@@ -224,6 +238,7 @@ export function codexProvider() {
     cached = entry
     void entry.answer.then(({ provider }) => {
       entry.ready = provider.ready
+      lastAnswer = { path, ready: provider.ready }
       entry.until = Date.now() + (provider.ready ? 600_000 : 15_000)
       if (provider.ready) lastModels = provider.models
     })
