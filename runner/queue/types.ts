@@ -110,6 +110,14 @@ export type Driver = {
    * deadline, KILL), so a new driver of the thread never runs beside it.
    */
   stop(turn: string): Promise<void>
+  /**
+   * End each task of the agent in the background: close its input and end
+   * its process group (runner spec 5.5). It resolves when the process
+   * exited, so a new driver of the thread never runs beside it. The thread
+   * host calls it after the stop of the turn, at a delete and at a stop of
+   * the runner.
+   */
+  endTasks(): Promise<void>
 }
 
 /**
