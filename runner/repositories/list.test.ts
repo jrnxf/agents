@@ -20,6 +20,7 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -37,6 +38,7 @@ import {
 import { startServer } from "../server/server"
 import { openStore, STORE_FILE } from "../store/store"
 import { makeRepositories } from "./list"
+import { markableTempdir } from "./markable-temp"
 
 const cleanups: (() => void | Promise<void>)[] = []
 
@@ -72,7 +74,7 @@ afterEach(async () => {
 
 /** A new folder, at its real path (the temp folder of macOS is a link). */
 function tempFolder(prefix: string): string {
-  const folder = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const folder = realpathSync(mkdtempSync(join(markableTempdir(), prefix)))
   cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
   return folder
 }
@@ -463,57 +465,118 @@ describe("the trust mark", () => {
     expect(h.core.state(threads[2] ?? "")?.state).toBe("running")
   })
 
+  test("a queued message starts after the owner takes the mark back", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-queue-")
+    const row = await trust(h, folder)
+    const first = create(h.core, folder)
+    expect((await h.core.command(first)).state).toBe("accepted")
+    await h.drivers[0]?.held()
+    const queued = send(first.thread, "Then this.")
+    expect((await h.core.command(queued)).state).toBe("accepted")
+    expect(h.core.state(first.thread)?.queued).toHaveLength(1)
+
+    const patch = await h.socket(`/v1/repositories/${row.id}`, {
+      method: "PATCH",
+      body: { trust: false },
+    })
+    expect(patch.status).toBe(200)
+    await until(() => h.core.state(first.thread)?.state !== "running")
+    await until(() => h.core.state(first.thread)?.queued.length === 0)
+
+    // The message shows in its own turn, with the reason it did not run.
+    const entries = h.core.log(first.thread) ?? []
+    const message = entries.find(
+      (entry) =>
+        entry.event.type === "user.message" &&
+        (entry.event as { command?: string }).command === queued.id,
+    )
+    const result = entries.find(
+      (entry) => entry.turn === message?.turn && entry.event.type === "result",
+    )
+    expect(result?.event).toMatchObject({
+      status: "error",
+      subtype: REFUSAL.folderUntrusted,
+      errors: ["Trust this folder on the Mac first."],
+    })
+    // A new mark starts no old message on its own.
+    await trust(h, folder)
+    await Bun.sleep(50)
+    const starts = h.drivers
+      .flatMap((d) => d.requests)
+      .filter((r) => r.kind === "start")
+    expect(starts).toHaveLength(1)
+  })
+
   test("a folder that another user can take over is trusted", async () => {
     const h = harness()
-    // Each user can write the parent, and it has no sticky bit: another
-    // user can rename the folder and make a new one in its place.
+    async function post(folder: string): Promise<[number, string]> {
+      const answer = await h.socket("/v1/repositories", {
+        method: "POST",
+        body: { folder, trust: true },
+      })
+      return [answer.status, ((await answer.json()) as { code: string }).code]
+    }
+    async function patch(id: string, trust: boolean): Promise<number> {
+      const answer = await h.socket(`/v1/repositories/${id}`, {
+        method: "PATCH",
+        body: { trust },
+      })
+      return answer.status
+    }
+    // Each user can write the parent, sticky or not: another user can put a
+    // CLAUDE.md in it, which Claude Code loads from each folder above.
     const open = tempFolder("runner-trust-open-")
     const inOpen = join(open, "repository")
     mkdirSync(inOpen)
-    chmodSync(open, 0o777)
-    const answer = await h.socket("/v1/repositories", {
-      method: "POST",
-      body: { folder: inOpen, trust: true },
-    })
-    expect(answer.status).toBe(400)
-    expect(((await answer.json()) as { code: string }).code).toBe(
-      "folder_too_wide",
-    )
-    // With the sticky bit, as on /tmp, only the owner can rename it.
-    chmodSync(open, 0o1777)
-    const row = await trust(h, inOpen)
-    expect(row.trusted).toBe(true)
-    // A new mark on a row of the list keeps to the same rule.
-    for (const [mode, trustAgain, status] of [
-      [0o1777, false, 200],
-      [0o777, true, 400],
-    ] as const) {
+    for (const mode of [0o777, 0o1777]) {
       chmodSync(open, mode)
-      const patch = await h.socket(`/v1/repositories/${row.id}`, {
-        method: "PATCH",
-        body: { trust: trustAgain },
-      })
-      expect(patch.status).toBe(status)
+      expect(await post(inOpen)).toEqual([400, "folder_too_wide"])
     }
+    const inTmp = realpathSync(mkdtempSync(join("/tmp", "runner-trust-tmp-")))
+    cleanups.push(() => rmSync(inTmp, { recursive: true, force: true }))
+    expect(await post(inTmp)).toEqual([400, "folder_too_wide"])
 
-    // A folder below a mark that each user can write is not trusted.
+    // A new mark on a row of the list keeps to the same rule.
+    chmodSync(open, 0o755)
+    const row = await trust(h, inOpen)
+    expect(await patch(row.id, false)).toBe(200)
+    chmodSync(open, 0o1777)
+    expect(await patch(row.id, true)).toBe(400)
+    chmodSync(open, 0o755)
+    // A row whose folder is now a link is not the folder the owner added.
+    renameSync(inOpen, `${inOpen}-moved`)
+    symlinkSync(`${inOpen}-moved`, inOpen)
+    expect(await patch(row.id, true)).toBe(400)
+
+    // Below a mark: each folder on the way to the thread's folder, and the
+    // thread's own, must be the owner's alone.
     const parent = tempFolder("runner-trust-mode-")
-    const below = join(parent, "below")
-    mkdirSync(below)
+    const middle = join(parent, "middle")
+    const leaf = join(middle, "leaf")
+    mkdirSync(leaf, { recursive: true })
     await trust(h, parent)
-    chmodSync(below, 0o777)
-    expect(refusal(await h.core.command(create(h.core, below)))).toBe(
-      REFUSAL.folderUntrusted,
+    expect(h.core.repositories.trusted(leaf).kind).toBe("trusted")
+    for (const folder of [middle, leaf]) {
+      chmodSync(folder, 0o777)
+      expect(refusal(await h.core.command(create(h.core, leaf)))).toBe(
+        REFUSAL.folderUntrusted,
+      )
+      chmodSync(folder, 0o755)
+    }
+    // Group write: each local user of macOS is in the group `staff`. On
+    // Linux the user's own group holds no one else.
+    chmodSync(leaf, 0o775)
+    expect(h.core.repositories.trusted(leaf).kind).toBe(
+      process.platform === "darwin" ? "untrusted" : "trusted",
     )
 
     // A folder that another user owns is not trusted below a mark.
     const store = openStore({ folder: tempFolder("runner-trust-store-") })
     cleanups.push(() => store.close())
     store.putRepository({ folder: "/", repository: null, trust: true })
-    const repositories = makeRepositories(store)
-    expect(repositories.trusted(parent).kind).toBe("trusted")
     if (statSync("/usr").uid !== process.getuid?.()) {
-      expect(repositories.trusted("/usr").kind).toBe("untrusted")
+      expect(makeRepositories(store).trusted("/usr").kind).toBe("untrusted")
     }
   })
 

@@ -33,6 +33,7 @@ import {
   type FakeTurn,
 } from "../drivers/fake"
 import { makeRepositories } from "../repositories/list"
+import { markableTempdir } from "../repositories/markable-temp"
 import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
 import { HOST_REFUSAL, makeThreadHost } from "../thread/host"
@@ -1382,7 +1383,7 @@ describe("the runner core", () => {
   // edit: no frame carried the changes of its place.
   test("the stream of a thread in a git folder carries its changes, and the log does not", async () => {
     const h = harness()
-    const place = mkdtempSync(join(tmpdir(), "runner-core-place-"))
+    const place = mkdtempSync(join(markableTempdir(), "runner-core-place-"))
     folders.push(place)
     const git = (...args: string[]) =>
       Bun.spawnSync(

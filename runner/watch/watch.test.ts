@@ -8,13 +8,13 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { makeGithubClient } from "../github/client"
 import { makeFakeGh, type FakeGh, type FakeGhState } from "../github/fake-gh"
+import { markableTempdir } from "../repositories/markable-temp"
 import { openStore, type Store, type StoredPullRequest } from "../store/store"
 import {
   closedToRead,
@@ -47,7 +47,7 @@ afterEach(async () => {
 })
 
 function tempFolder(): string {
-  const folder = mkdtempSync(join(tmpdir(), "runner-watch-"))
+  const folder = mkdtempSync(join(markableTempdir(), "runner-watch-"))
   folders.push(folder)
   return folder
 }

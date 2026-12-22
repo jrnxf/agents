@@ -12,7 +12,7 @@ import { statSync } from "node:fs"
 
 import { formatRepository } from "../github/client"
 import { originOf } from "../github/git"
-import { canHoldMark, covers, ownFolder, realFolder } from "./path"
+import { canHoldMark, ownPath, realFolder } from "./path"
 
 import type { Repository } from "@jrnxf/agents/chat/protocol"
 
@@ -141,8 +141,10 @@ export function makeRepositories(
         // joined the list.
         const folder = store.repositories().find((one) => one.id === id)?.folder
         if (folder !== undefined) {
+          // A folder that is now a link, or whose case changed, is not the
+          // folder that the owner added.
           const real = realFolder(folder)
-          if (real === null) throw new FolderMissing(folder)
+          if (real !== folder) throw new FolderMissing(folder)
           if (!canHoldMark(real, { underHome: false })) {
             throw new FolderTooWide(folder)
           }
@@ -162,12 +164,12 @@ export function makeRepositories(
     trusted(folder) {
       const real = realFolder(folder)
       if (real === null) return { kind: "missing" }
-      // A folder that another user owns or can write is never trusted, also
-      // below a mark: another user could have made it again since the mark.
-      if (!ownFolder(real)) return { kind: "untrusted" }
+      // Each folder from the thread's folder up to the mark, and each one
+      // above the mark, must be the owner's alone, now: another user could
+      // have opened one, or made one again, since the mark (`ownPath`).
       const marked = store
         .repositories()
-        .some((row) => row.trustedAt !== null && covers(row.folder, real))
+        .some((row) => row.trustedAt !== null && ownPath(real, row.folder))
       return marked ? { kind: "trusted", folder: real } : { kind: "untrusted" }
     },
 

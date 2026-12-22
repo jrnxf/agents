@@ -51,10 +51,11 @@ import {
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { makeQueue } from "../queue/queue"
-import { stoppedResult } from "../queue/types"
+import { StartRefused, stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
+  RESTART_RESULT,
   RESTART_SUBTYPE,
   restartResult,
   restartRule,
@@ -481,6 +482,21 @@ function trustRefusal(kind: "untrusted" | "missing"): Refusal {
   return kind === "missing" ? missingRefusal : untrustedRefusal
 }
 
+/**
+ * The `result` of the turn of a waiting message that the trust check
+ * refused: no agent ran, so it holds no spend. Its subtype is the code of
+ * the refusal, and its error is the text of the refusal.
+ */
+function trustResult(reason: Refusal): ResultEvent {
+  return {
+    ...RESTART_RESULT,
+    terminalReason: null,
+    usage: { ...RESTART_RESULT.usage },
+    subtype: reason.code,
+    errors: [reason.message],
+  }
+}
+
 /** The files that a thread takes when its driver takes files (spec 5.9). */
 const attachmentsCan: AttachmentCapability = {
   kinds: ["image", "file"],
@@ -735,7 +751,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         if (closed) throw new HostStopped(thread)
         // After the copies, so a mark taken back while they run stops it.
         const reason = untrusted()
-        if (reason !== null) throw new Error(reason.message)
+        if (reason !== null) throw new StartRefused(trustResult(reason))
         return needDriver().start(turn, draft)
       },
       resume: async (turn, data, note) => {

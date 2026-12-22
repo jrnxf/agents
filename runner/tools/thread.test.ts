@@ -16,6 +16,7 @@ import {
 } from "../drivers/fake"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
+import { markableTempdir } from "../repositories/markable-temp"
 import { STORE_FILE } from "../store/store"
 import { threadTools } from "./index"
 import { MAX_CHAIN, MAX_RUNNING_CHILDREN, MAX_SENDS_PER_TURN } from "./limits"
@@ -326,7 +327,7 @@ describe("the child thread tools", () => {
   // so its hooks run with no trust (runner spec 5.11).
   test("a child starts in a folder that is no longer trusted", async () => {
     const s = setup()
-    const work = mkdtempSync(join(tmpdir(), "thread-tools-work-"))
+    const work = mkdtempSync(join(markableTempdir(), "thread-tools-work-"))
     cleanups.push(() => rmSync(work, { recursive: true, force: true }))
     const mark = await s.runner.repositories.add(work, true)
     const parent = await ownerThread(s, "default", "Go.", { folder: work })

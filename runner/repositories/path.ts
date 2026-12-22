@@ -1,6 +1,6 @@
 // The path rule of the trust mark (runner spec 5.11). The store's first-start
 // step and the repository list share it.
-import { realpathSync, statSync } from "node:fs"
+import { realpathSync, statSync, type Stats } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { dirname, isAbsolute, sep } from "node:path"
 
@@ -35,35 +35,71 @@ export function realHome(): string {
 }
 
 /**
+ * True when a user other than the runner's user can write the folder of
+ * `stat`. Group write counts on macOS, where each local user is in the
+ * group `staff`. On Linux it counts only for a group that is not the
+ * runner's own, as a private group of the user holds no one else.
+ */
+function othersWrite(stat: Stats): boolean {
+  if ((stat.mode & 0o002) !== 0) return true
+  if ((stat.mode & 0o020) === 0) return false
+  if (process.platform === "darwin") return true
+  return stat.gid !== process.getgid?.()
+}
+
+/**
  * True when the runner's user owns the real folder `real` and no other user
- * can write to it. Another user who could write it could put a hook in it,
- * or remove it and make it again as their own.
+ * can write to it. Another user who could write it could put a hook or a
+ * `CLAUDE.md` in it, or remove a folder in it and make it again.
  */
 export function ownFolder(real: string): boolean {
   try {
     const stat = statSync(real)
     const uid = process.getuid?.()
     if (uid !== undefined && stat.uid !== uid) return false
-    return (stat.mode & 0o002) === 0
+    return !othersWrite(stat)
   } catch {
     return false
   }
 }
 
 /**
- * True when a folder above `real` lets another user rename or remove what
- * it holds: each user can write it, and it has no sticky bit. In a sticky
- * folder such as `/tmp`, only the owner of an entry can rename or remove it.
+ * True when a folder above `real` is not the owner's alone: another user
+ * can write it, sticky or not, or a user other than the runner's user and
+ * root owns it. Claude Code loads a `CLAUDE.md` from each folder above its
+ * working folder, so a world-writable `/tmp` lets each local user put one
+ * above a mark on `/tmp/x`.
  */
 function sharedAbove(real: string): boolean {
+  const uid = process.getuid?.()
   let folder = dirname(real)
   for (;;) {
     try {
-      const { mode } = statSync(folder)
-      if ((mode & 0o002) !== 0 && (mode & 0o1000) === 0) return true
+      const stat = statSync(folder)
+      if (uid !== undefined && stat.uid !== uid && stat.uid !== 0) return true
+      if (othersWrite(stat)) return true
     } catch {
       return true
     }
+    const up = dirname(folder)
+    if (up === folder) return false
+    folder = up
+  }
+}
+
+/**
+ * True when the mark on `mark` still trusts the real folder `real` below
+ * it: the owner alone owns and can write each folder from `real` up to the
+ * mark, and each folder above the mark (`sharedAbove`). The rule reads the
+ * disk at each check, so a folder that another user opened or made again
+ * after the mark is not trusted.
+ */
+export function ownPath(real: string, mark: string): boolean {
+  if (!covers(mark, real)) return false
+  let folder = real
+  for (;;) {
+    if (!ownFolder(folder)) return false
+    if (folder === mark) return !sharedAbove(mark)
     const up = dirname(folder)
     if (up === folder) return false
     folder = up
@@ -82,7 +118,8 @@ const NOT_FIRST = new Set(["Library", "Downloads"])
  * meant (runner spec 5.11). A mark covers each folder below it, so the rule
  * refuses `/`, the home folder and each folder above it, and a folder that
  * holds the temp folder. It refuses a folder that another user owns or can
- * write (`ownFolder`), and a folder below a shared folder with no sticky bit.
+ * write (`ownFolder`), and a folder below one that is not the owner's alone
+ * (`sharedAbove`), so no folder in `/tmp` or `/Users/Shared` holds a mark.
  * With `underHome`, for the first start, the folder must also be strictly
  * below the home folder, and not in `~/Library`, `~/Downloads` or a dot
  * folder directly below home: the first start marks a folder that the owner

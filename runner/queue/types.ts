@@ -251,13 +251,29 @@ export function stoppedResult(result: ResultEvent): ResultEvent {
 
 /**
  * The events that the queue writes. The driver writes the rest of a turn.
- * The `run.start` is the one that the runner writes for a resumed turn.
+ * The `run.start` is the one that the runner writes for a resumed turn. The
+ * `result` ends the turn of a waiting message whose start was refused.
  */
 export type QueueEvent =
   | (UserMessageEvent & { command: string })
   | (SteerEvent & { command: string })
   | RunCancelEvent
   | RunStartEvent
+  | ResultEvent
+
+/**
+ * The driver refused to start a waiting message for a reason that the owner
+ * must fix first, such as a folder whose mark the owner took back (runner
+ * spec 5.11). The queue ends a turn for each waiting message with `result`,
+ * so each one shows why it did not run, and the queue empties: a message
+ * never starts later on its own, after the owner fixed the reason.
+ */
+export class StartRefused extends Error {
+  constructor(readonly result: ResultEvent) {
+    super(result.errors[0] ?? "The start was refused.")
+    this.name = "StartRefused"
+  }
+}
 
 /** An entry of the log (thread protocol spec 5.1). */
 export type Entry = {

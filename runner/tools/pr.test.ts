@@ -17,7 +17,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
@@ -26,6 +25,7 @@ import { makeGithubClient } from "../github/client"
 import { makeFakeGh, type FakeGh } from "../github/fake-gh"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
+import { markableTempdir } from "../repositories/markable-temp"
 import { threadTools } from "./index"
 
 import type { Command } from "@jrnxf/agents/chat/protocol"
@@ -92,7 +92,7 @@ type Setup = {
  * ssh, and its fake ssh serves the bare repositories of `serve/`.
  */
 function setup(): Setup {
-  const root = mkdtempSync(join(tmpdir(), "pr-tools-"))
+  const root = mkdtempSync(join(markableTempdir(), "pr-tools-"))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   const serve = join(root, "serve")
   const remote = join(serve, "acme", "widgets.git")
