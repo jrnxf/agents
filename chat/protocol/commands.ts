@@ -6,7 +6,6 @@
 // receipts of a thread and calls them for each command that it takes.
 import { z } from "zod"
 
-import { ENTRY_MAX_BYTES, eventBytes } from "./events"
 import { checkReplies, type QuestionView } from "./question"
 import {
   commitShaSchema,
@@ -15,8 +14,6 @@ import {
   questionReplySchema,
   threadPlaceSchema,
 } from "./schema"
-
-import type { Draft } from "./session"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
@@ -477,19 +474,4 @@ function canonical(value: unknown): string {
         )
       : v,
   )
-}
-
-// Protocol issue 08: the size limit of an entry (spec 5.15).
-
-/** The room that `messageFits` keeps for the fields that the runner adds. */
-export const MESSAGE_MARGIN_BYTES = 1024
-
-/**
- * Whether the `user.message` of a draft fits the size limit of an entry. It
- * counts the whole draft (the text, the notes and the attachment
- * references), plus a margin for the fields that the runner adds. The
- * runner and the app both call it, so they never disagree.
- */
-export function messageFits(draft: Draft): boolean {
-  return eventBytes(draft) + MESSAGE_MARGIN_BYTES <= ENTRY_MAX_BYTES
 }

@@ -21,6 +21,8 @@
 //   (spec 5.10) estimates the open query from its step.usage events
 //   (platform/budget/rules.ts).
 
+import type { Note } from "./session"
+
 export type Json =
   | null
   | boolean
@@ -242,6 +244,8 @@ export type SteerEvent = {
   text: string
   /** The files that the steer sent, in order. */
   attachments?: AttachmentRef[]
+  /** The owner's notes that the steer sent (notes spec 5.2). */
+  notes?: Note[]
   /**
    * The `Attached:` lines of its files in the sandbox. A Send now after a
    * restart sends them again (spec 5.3).
@@ -778,10 +782,10 @@ export function isStored(event: PlatformEvent): event is StoredEvent {
 
 // Protocol issue 08: the size limit of an entry (spec 5.15).
 
-/** The most bytes of the JSON of one event, in UTF-8 (spec 5.15). */
-export const ENTRY_MAX_BYTES = 65_536
-
-/** The size of the JSON of one event, in UTF-8. */
+/**
+ * The size of the JSON of one event, in UTF-8: the measure of the size
+ * limit of an entry (`ENTRY_MAX_BYTES`, spec 5.15).
+ */
 export function eventBytes(event: unknown): number {
   return new TextEncoder().encode(JSON.stringify(event)).byteLength
 }
