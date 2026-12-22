@@ -212,13 +212,14 @@ export function ThreadComposer({
   // The picked values that the stream has not returned yet.
   const [sent, setSent] = React.useState<Readonly<Record<string, string>>>({})
   const mode = modePick(state, sent.permissionMode ?? null)
-  const model = modelPick(state, sent.model ?? null)
+  const model = modelPick(state, sent.model ?? null, sent.effort ?? null)
   // Once the stream shows a picked value, the pick waits no more, so a
   // later change from elsewhere does not look like this one.
   const took = Object.keys(sent).filter(
     (option) =>
-      (option === mode?.option ? mode : option === model?.option ? model : null)
-        ?.waiting === null,
+      ![mode, model, model?.effort].some(
+        (item) => item?.option === option && item.waiting !== null,
+      ),
   )
   if (took.length > 0) {
     setSent((all) =>
@@ -605,7 +606,7 @@ export function ThreadComposer({
               <Pick
                 pick={model}
                 label="Model"
-                onPick={(value) => void pick(model.option, value)}
+                onPick={(value, option) => void pick(option, value)}
               />
             )}
           </>
@@ -651,8 +652,31 @@ export function Pick({
   pick: PickView
   label: string
   icon?: React.ReactNode
-  onPick: (value: string) => void
+  onPick: (value: string, option: string) => void
 }) {
+  const column = (item: PickView, name: string) => (
+    <DropdownMenuGroup className="min-w-0 flex-1">
+      <DropdownMenuLabel>{name}</DropdownMenuLabel>
+      <DropdownMenuRadioGroup
+        value={item.waiting ?? item.value}
+        onValueChange={(value: string) => {
+          if (value !== item.value || item.waiting !== null)
+            onPick(value, item.option)
+        }}
+      >
+        {item.choices.map((choice) => (
+          <DropdownMenuRadioItem
+            key={choice.value}
+            value={choice.value}
+            closeOnClick={item !== pick || !pick.effort}
+            title={choice.value}
+          >
+            <span className="truncate">{choice.label}</span>
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuGroup>
+  )
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -667,35 +691,23 @@ export function Pick({
       >
         {icon}
         <span className="truncate">{pick.label}</span>
-        {pick.waiting === null ? (
+        {pick.waiting === null && (pick.effort?.waiting ?? null) === null ? (
           <ChevronDownIcon className="size-3 opacity-60" />
         ) : (
           <Spinner className="size-3" />
         )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="end" className="w-48">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{label}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={pick.waiting ?? pick.value}
-            onValueChange={(value: string) => {
-              // A pick on its way can be taken back: the current value goes
-              // again, so the last pick wins.
-              if (value !== pick.value || pick.waiting !== null) onPick(value)
-            }}
-          >
-            {pick.choices.map((choice) => (
-              <DropdownMenuRadioItem
-                key={choice.value}
-                value={choice.value}
-                closeOnClick
-                title={choice.value}
-              >
-                {choice.label}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuGroup>
+      <DropdownMenuContent
+        side="top"
+        align="end"
+        className={pick.effort ? "flex w-72" : "w-48"}
+      >
+        {column(pick, label)}
+        {pick.effort && (
+          <div className="ml-1 w-28 border-l pl-1">
+            {column(pick.effort, "Effort")}
+          </div>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

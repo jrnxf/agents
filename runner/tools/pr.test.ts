@@ -30,6 +30,8 @@ import type { Command } from "@jrnxf/agents/chat/protocol"
 const REPOSITORY = "acme/widgets"
 const REMOTE_URL = `https://github.com/${REPOSITORY}.git`
 
+const CREATED_URL = `https://github.com/${REPOSITORY}/pull/42`
+
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
@@ -139,7 +141,14 @@ function setup(): Setup {
   const gh = makeFakeGh(root, {
     auth: "signed_in",
     defaultBranch: "main",
+    createUrl: CREATED_URL,
     pulls: {
+      "acme/widgets#42": {
+        title: "Fix the widgets",
+        url: CREATED_URL,
+        state: "OPEN",
+        isDraft: false,
+      },
       "other/thing#5": {
         title: "A change elsewhere",
         url: "https://github.com/other/thing/pull/5",
@@ -435,6 +444,103 @@ test("pr.open moves a branch of the remote that is not the default one", async (
   expect(opened.error).toContain("develop")
   expect(tip(s.remote, "develop")).toBe(before)
   expect(created(s)).toBe(false)
+})
+
+test("pr.open pushes a branch of a repository outside the folder", async () => {
+  const s = setup()
+  const id = await thread(s)
+  // The owner's own clone, outside the folder, with work never pushed.
+  const owner = join(s.root, "owner")
+  git(s.root, "clone", "-q", s.remote, owner)
+  git(owner, "remote", "set-url", "origin", REMOTE_URL)
+  git(owner, "switch", "-q", "-c", "secret")
+  writeFileSync(join(owner, "secret.txt"), "Not for GitHub.\n")
+  git(owner, "add", "secret.txt")
+  git(owner, "commit", "-q", "-m", "Secret")
+  // The agent turns its .git into a worktree link to the owner's clone.
+  rmSync(join(s.work, ".git"), { recursive: true, force: true })
+  const wt = join(s.work, ".wt")
+  mkdirSync(wt)
+  writeFileSync(join(wt, "HEAD"), "ref: refs/heads/secret\n")
+  writeFileSync(join(wt, "commondir"), `${join(owner, ".git")}\n`)
+  writeFileSync(join(wt, "gitdir"), `${join(s.work, ".git")}\n`)
+  writeFileSync(join(s.work, ".git"), `gitdir: ${wt}\n`)
+
+  const opened = await call(s, id, "open", { title: "Open secret" })
+
+  expect(opened.error).not.toBeNull()
+  expect(tip(s.remote, "secret")).toBeNull()
+  expect(created(s)).toBe(false)
+})
+
+test("pr.open pushes objects of a repository outside the folder through alternates", async () => {
+  const s = setup()
+  const id = await thread(s)
+  const owner = join(s.root, "owner")
+  git(s.root, "clone", "-q", s.remote, owner)
+  writeFileSync(join(owner, "secret.txt"), "Not for GitHub.\n")
+  git(owner, "add", "secret.txt")
+  git(owner, "commit", "-q", "-m", "Secret")
+  const tree = git(owner, "rev-parse", "HEAD^{tree}")
+  feature(s)
+  writeFileSync(
+    join(s.work, ".git", "objects", "info", "alternates"),
+    `${join(owner, ".git", "objects")}\n`,
+  )
+  const commit = git(s.work, "commit-tree", tree, "-p", "HEAD", "-m", "x")
+  git(s.work, "update-ref", "refs/heads/feature", commit)
+
+  const opened = await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(opened.error).not.toBeNull()
+  expect(tip(s.remote, "feature")).toBeNull()
+  expect(created(s)).toBe(false)
+})
+
+test("pr.open refuses a worktree made with git worktree add", async () => {
+  const s = setup()
+  const work = join(s.root, "linked")
+  git(s.work, "worktree", "add", "-q", "--detach", work)
+  const linked = { ...s, work }
+  feature(linked)
+  git(work, "repack", "-ad")
+
+  const opened = await call(s, await thread(linked), "open", {
+    title: "Fix the widgets",
+  })
+
+  expect(opened.value).toMatchObject({ url: CREATED_URL })
+  expect(tip(s.remote, "feature")).toBe(git(work, "rev-parse", "HEAD"))
+})
+
+test("a failed upstream after a push blocks the pull request for good", async () => {
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  git(s.work, "config", "--unset-all", "remote.origin.fetch")
+
+  const opened = await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(tip(s.remote, "feature")).toBe(git(s.work, "rev-parse", "HEAD"))
+  expect(opened.value).toMatchObject({
+    url: CREATED_URL,
+    warning: expect.stringContaining("upstream"),
+  })
+})
+
+test("pr.open cannot retry a push already at HEAD without an upstream", async () => {
+  const s = setup()
+  feature(s)
+  git(s.work, "push", "-q", "origin", "feature")
+
+  const opened = await call(s, await thread(s), "open", {
+    title: "Fix the widgets",
+  })
+
+  expect(opened.value).toMatchObject({ url: CREATED_URL })
+  expect(git(s.work, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe(
+    "origin/feature",
+  )
 })
 
 test("a huge failed log fills the memory of the runner", async () => {

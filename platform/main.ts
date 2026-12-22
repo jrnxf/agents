@@ -495,6 +495,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         skills,
         credentialHealth,
         profiles: profileHeads,
+        profileImages,
         ...(github === undefined ? {} : { github }),
         ...(markLookup === undefined ? {} : { markLookup }),
       },

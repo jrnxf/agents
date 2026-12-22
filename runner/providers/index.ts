@@ -1,4 +1,4 @@
-import { claudeModels, claudeModes } from "../drivers/claude/choices"
+import { claudeModelOptions, claudeModes } from "../drivers/claude/choices"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
@@ -26,10 +26,7 @@ function claudeProvider(): ProviderInfo {
           reason:
             "Install Claude Code, then run `claude` in a terminal to sign in.",
         }),
-    models: claudeModels.map((model) => ({
-      ...model,
-      efforts: ["low", "medium", "high", "xhigh", "max"],
-    })),
+    models: claudeModelOptions,
     defaultModel: "",
     modes: [...claudeModes.modes],
     defaultMode: claudeModes.default,

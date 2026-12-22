@@ -47,7 +47,10 @@ export type Driver = {
    * The models that the driver takes, each with its name. The empty value
    * names no model: the agent picks its default.
    */
-  readonly models: readonly DriverChoice[]
+  readonly models: readonly (DriverChoice & {
+    efforts?: readonly string[]
+    defaultEffort?: string
+  })[]
   /** Start a turn with a message. */
   start(turn: string, message: Draft): Promise<void>
   /**

@@ -934,6 +934,7 @@ export const threadStartEventSchema = z.looseObject({
   place: threadPlaceSchema,
   provider: z.string(),
   model: z.string(),
+  effort: z.string().optional(),
   // A free string: the permission mode is an open question of the runner spec.
   permissionMode: z.string(),
   /** The id of the parent thread, for a child thread. */
@@ -950,6 +951,7 @@ export const threadUpdateEventSchema = z.looseObject({
   type: z.literal("thread.update"),
   title: z.string().optional(),
   model: z.string().optional(),
+  effort: z.string().optional(),
   permissionMode: z.string().optional(),
   archived: z.boolean().optional(),
 })

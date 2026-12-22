@@ -19,11 +19,12 @@ Wave 3. Spec: [tools for threads](../spec.md), section 5.5, and section 6, item 
 
 - Items 1 to 6 and 8 are in `runner/tools/pr.ts`, the `gh` client (`runner/github/client.ts`) and `runner/github/git.ts`. The `pr` tools reach the core through `pulls` of the tool runner.
 - `pr.open` links with `by: open` (owner pick 4 of the build plan), not `by: tool`. `pr.link` links with `by: link`.
-- `pr.open` checks the origin URL against the place and records the branch, commit and common git directory. It lists remote branches, fetches the base, counts commits ahead and pushes `<sha>:refs/heads/<branch>` in a temporary bare repository. It removes that repository before setting the upstream in the folder.
+- `pr.open` checks the origin URL against the place and records the branch, commit and common git directory. It lists remote branches, fetches the base, counts commits ahead and pushes `<sha>:refs/heads/<branch>` in a temporary bare repository. It removes that repository before setting the upstream in the folder. If setting the upstream fails, it still opens and links the pull request and returns a warning.
 - The agent can edit the folder even while `pr.open` runs. The network calls use only the checked URL, the owner's git configuration and the folder's objects. They ignore the folder's config, hooks and promisor remotes. A missing object fails the push. Git output that exceeds the limit fails the check.
+  - The folder must have its own `.git` directory or an entry in an outside clone's `worktrees` directory that points back to the folder. The temporary repository borrows loose objects and packs through a private directory without `info/alternates`. It skips alternate refs during fetch.
   - The tool still refuses explicit local push URLs and URL rewrites to avoid surprising the owner. It reads NUL-separated names and scopes.
   - Each git call has `core.hooksPath=/dev/null` and `--no-lazy-fetch`. The push has `--no-verify`. The owner runs hooks with a push in Bash, which asks for approval.
-  - The tool refuses an existing remote branch unless the folder tracks it. The agent can set that upstream. A push can only add commits because it never forces.
+  - The tool refuses an existing remote branch unless the folder tracks it or its tip already matches the commit to push. The agent can set that upstream. A push can only add commits because it never forces.
   - The end of the calling turn stops git and `gh pr create`.
 - `repository` comes from the place, never from the agent. Each text of the agent goes to `gh` after `=` of its flag (`--title=...`), a body through stdin (`--body-file=-`), and a branch only after the strict branch pattern. `--repo` names `github.com`, so `GH_HOST` does not move a call.
 - A `gh` or git error comes back as a sentence of the runner, never the output of `gh` or git: a remote URL in that output can hold a token.
@@ -54,6 +55,11 @@ An agent must open and read the pull request of its work through the runner, so 
 9. "a cut list of push urls hides a push to another repository"
 10. "a tab in a config subsection hides a key from the check"
 11. "pr.open runs the SSH command of the folder"
+12. "pr.open pushes a branch of a repository outside the folder"
+13. "pr.open pushes objects of a repository outside the folder through alternates"
+14. "pr.open refuses a worktree made with git worktree add"
+15. "a failed upstream after a push blocks the pull request for good"
+16. "pr.open cannot retry a push already at HEAD without an upstream"
 
 ## Files
 

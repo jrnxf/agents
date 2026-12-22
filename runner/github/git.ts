@@ -1,14 +1,24 @@
 // The agent can edit the folder, including its git config and hooks, even
 // after a check. Read the origin and branch once, then push a fixed commit
-// from a fresh bare repository. Only the object store is shared. No network
-// call reads the folder's config, hooks, refs or promisor remotes. The
-// owner's global config still supplies credentials and transport settings.
+// from a fresh bare repository. Share only loose objects and packs, never
+// the source repository's alternates, config, hooks, refs or promisor
+// remotes during network calls. The owner's global config still supplies
+// credentials and transport settings.
 //
 // Disable hooks and lazy fetches even for local reads. Never force a push.
 // Git output may contain credentials, so return only the runner's errors.
-import { mkdtemp, rm } from "node:fs/promises"
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, isAbsolute, join, sep } from "node:path"
 
 import { isBranchName, repositoryOfRemote, type Repository } from "./client"
 import {
@@ -40,6 +50,9 @@ const SAFE_CONFIG = [
   "maintenance.auto=false",
   "-c",
   "gc.auto=0",
+  // The connectivity check must not run for-each-ref in an alternate.
+  "-c",
+  "core.alternateRefsCommand=true",
 ]
 
 export class GitError extends Error {
@@ -213,6 +226,7 @@ async function commitsAhead(
 async function checkRemoteBranch(
   bare: Bare,
   { folder, url, branch, signal }: Push,
+  sha: string,
 ) {
   const ref = `refs/heads/${branch}`
   const listed = await network(bare, [
@@ -233,7 +247,10 @@ async function checkRemoteBranch(
       `The folder is on ${branch}, the default branch. Make a branch for your work first.`,
     )
   }
-  if (!lines.some((line) => line.endsWith(`\t${ref}`))) return
+  // A retry after an interrupted open may lack an upstream. If the
+  // remote is already at our commit there is no branch to move.
+  const remote = lines.find((line) => line.endsWith(`\t${ref}`))
+  if (remote === undefined || remote === `${sha}\t${ref}`) return
   const upstream = await git(
     folder,
     [
@@ -274,6 +291,61 @@ async function push(bare: Bare, { url, branch }: Push, sha: string) {
   )
 }
 
+// A linked worktree is vouched for by its entry in the outside clone.
+// Comparing the resolved target to the literal .git under the real folder
+// also rejects a .git symlink to a different checkout.
+async function objectStore(folder: string, paths: string) {
+  const lines = paths.split("\n")
+  const [gitPath, commonPath] = lines
+  if (
+    !gitPath ||
+    !commonPath ||
+    lines.length !== 3 ||
+    lines[2] !== "" ||
+    !isAbsolute(gitPath) ||
+    !isAbsolute(commonPath)
+  ) {
+    return null
+  }
+  const root = await realpath(folder)
+  const dotGit = join(root, ".git")
+  const dir = await realpath(gitPath)
+  const common = await realpath(commonPath)
+  if (dir === dotGit) {
+    if (common !== dir || !(await lstat(dotGit)).isDirectory()) return null
+  } else {
+    if (
+      common === root ||
+      common.startsWith(root + sep) ||
+      dir === root ||
+      dir.startsWith(root + sep) ||
+      dirname(dir) !== join(common, "worktrees") ||
+      !(await lstat(dotGit)).isFile()
+    ) {
+      return null
+    }
+    const back = (await readFile(join(dir, "gitdir"), "utf8")).replace(
+      /\r?\n$/,
+      "",
+    )
+    const target = isAbsolute(back) ? back : `${dir}/${back}`
+    if ((await realpath(target)) !== dotGit) return null
+  }
+  const objects = join(common, "objects")
+  return (await realpath(objects)) === objects ? objects : null
+}
+
+// Git follows info/alternates recursively on each invocation. Give it a
+// private directory without info, even if the folder changes after a check.
+async function shareObjects(objects: string, alternate: string) {
+  await mkdir(alternate)
+  for (const entry of await readdir(objects, { withFileTypes: true })) {
+    if (entry.isDirectory() && /^(pack|[0-9a-f]{2})$/.test(entry.name)) {
+      await symlink(join(objects, entry.name), join(alternate, entry.name))
+    }
+  }
+}
+
 export async function pushBranch(request: Push) {
   const { folder, branch, base, signal } = request
   if (!isBranchName(branch) || !isBranchName(base)) {
@@ -284,38 +356,42 @@ export async function pushBranch(request: Push) {
     signal,
   })
   const sha = head.out.trim()
-  const common = await git(
+  const paths = await git(
     folder,
-    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
     { signal },
   )
-  if (
-    head.code !== 0 ||
-    !/^[0-9a-f]{40}$/.test(sha) ||
-    common.code !== 0 ||
-    !common.out.startsWith("/")
-  ) {
+  if (head.code !== 0 || !/^[0-9a-f]{40}$/.test(sha) || paths.code !== 0) {
     throw new GitError(
       "git could not read the commit and object directory of the folder.",
     )
   }
-  const objects = join(common.out.replace(/\n$/, ""), "objects")
+  const objects = await objectStore(folder, paths.out).catch(() => null)
+  if (objects === null) {
+    throw new GitError(
+      "Use a regular clone or a linked git worktree for this folder.",
+    )
+  }
   const dir = await mkdtemp(join(tmpdir(), "pr-open-"))
   try {
+    const alternate = join(dir, "shared")
+    await shareObjects(objects, alternate).catch(() => {
+      throw new GitError("git could not access the objects of the folder.")
+    })
     const bare = {
       dir,
       signal,
       env: {
         GIT_DIR: dir,
         // Git accepts C-quoted paths, including paths containing a colon.
-        GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects),
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(alternate),
       },
     }
     const init = await git(dir, ["init", "--bare", "--template="], bare)
     if (init.code !== 0) {
       throw new GitError("git could not prepare a repository for the push.")
     }
-    await checkRemoteBranch(bare, request)
+    await checkRemoteBranch(bare, request, sha)
     if ((await commitsAhead(bare, request, sha)) === 0) {
       throw new GitError(
         `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then call open again.`,
@@ -323,10 +399,14 @@ export async function pushBranch(request: Push) {
     }
     await push(bare, request, sha)
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    // Cleanup must not hide a push error or strand a successful push.
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 
-  await setUpstream(folder, branch, sha, signal)
+  return setUpstream(folder, branch, sha, signal).catch((error: unknown) => {
+    if (!(error instanceof GitError) || signal?.aborted) throw error
+    return false
+  })
 }
 
 async function setUpstream(
@@ -341,15 +421,11 @@ async function setUpstream(
   const updated = await git(folder, ["update-ref", "--no-deref", ref, sha], {
     signal,
   })
-  if (updated.code === 0) {
-    const tracked = await git(
-      folder,
-      ["branch", `--set-upstream-to=${ref}`, branch],
-      { signal },
-    )
-    if (tracked.code === 0) return
-  }
-  throw new GitError(
-    "The push succeeded, but git could not set the upstream of the branch.",
+  if (updated.code !== 0) return false
+  const tracked = await git(
+    folder,
+    ["branch", `--set-upstream-to=${ref}`, branch],
+    { signal },
   )
+  return tracked.code === 0
 }

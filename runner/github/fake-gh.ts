@@ -12,6 +12,8 @@ import { join } from "node:path"
 
 export type FakeGhState = {
   auth: "signed_in" | "signed_out"
+  /** The URL printed by a successful gh pr create. */
+  createUrl?: string
   /** The default branch of each repository. */
   defaultBranch?: string
   /** `owner/name#number`: the pull request node of the GraphQL answer. */
@@ -89,6 +91,10 @@ async function main(args: string[]): Promise<number> {
       "You are not logged into any GitHub hosts. To log in, run: gh auth login\n",
     )
     return 1
+  }
+  if (args[0] === "pr" && args[1] === "create" && state.createUrl) {
+    process.stdout.write(`${state.createUrl}\n`)
+    return 0
   }
   if (args[0] === "run" && args[1] === "view") {
     const job = args.find((arg) => arg.startsWith("--job="))?.slice(6) ?? ""

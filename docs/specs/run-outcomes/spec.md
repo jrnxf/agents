@@ -165,7 +165,7 @@ A pull request that merges after its window ends still counts in the window of i
 | `GET /api/outcomes?from=&to=` | The numbers of 5.4 for each agent id that has a run in the window, removed agents too |
 | `GET /api/agents/:id/outcomes?from=&to=` | The numbers of one agent |
 
-- `from` and `to` are ISO times. The default is the 7d up to now. A window longer than 366d answers 400.
+- `from` and `to` are ISO times. The default is the 7d up to now. An explicit range longer than 366d answers 400. The single-agent route also accepts `window=30d` or `window=all` in place of both dates. All includes the full history of the agent.
 - Both routes take the runs token (`acceptsRunsToken: true`). The numbers hold no secret and no tool output.
 - Times are milliseconds, cost is USD, as in `ApiRun`.
 - The queries live in `platform/db/outcomes.ts`, with Drizzle. A later weekly report agent reads them through a read tool that calls the same function. That tool belongs to the report build.

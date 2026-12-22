@@ -234,7 +234,13 @@ export const prOpen = defineTool({
         )
       }
       const signal = context.signal
-      await pushBranch({ folder, url: origin.url, branch, base, signal })
+      const tracked = await pushBranch({
+        folder,
+        url: origin.url,
+        branch,
+        base,
+        signal,
+      })
       const made = await pulls.github.create(
         repository,
         {
@@ -265,6 +271,9 @@ export const prOpen = defineTool({
         url: made.url,
         state: read.state,
         draft: read.draft,
+        ...(!tracked
+          ? { warning: "Git could not set the upstream of the branch." }
+          : {}),
       })
     })
   },

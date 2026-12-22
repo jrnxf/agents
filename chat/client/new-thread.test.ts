@@ -58,6 +58,7 @@ test("a Send after a failed send starts no second thread", () => {
     { ...draft, text: "Fix the end list" },
     { ...draft, place: { folder: "/home/user/code/web" } },
     { ...draft, model: "claude-opus-5-5" },
+    { ...draft, effort: "high" },
     { ...draft, mode: "plan" },
     { ...draft, provider: { ...draft.provider, id: "another" } },
   ]) {

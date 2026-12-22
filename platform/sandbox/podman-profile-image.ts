@@ -21,7 +21,7 @@ import {
   readImageLabels,
   removeImageTag,
 } from "./podman-images"
-import { LIST_LIMIT_MS, podmanEnv } from "./podman-run"
+import { LIST_LIMIT_MS, podmanEnv, runPodman } from "./podman-run"
 import { INSTANCE_LABEL } from "./types"
 
 /**
@@ -50,6 +50,31 @@ export async function prepareBuildDir(
   await writeFile(containerfilePath, containerfile)
   await mkdir(contextDir)
   return { dir, containerfilePath, contextDir }
+}
+
+/** One full tag and its Unix creation time per line of podman images. */
+export function parseImageDates(output: string): Map<string, Date> {
+  const dates = new Map<string, Date>()
+  for (const raw of output.split("\n")) {
+    const line = raw.trim()
+    if (!line) continue
+    const [tag, seconds, extra] = line.split(/\s+/)
+    const created = new Date(Number(seconds) * 1000)
+    if (
+      !tag ||
+      !seconds ||
+      extra !== undefined ||
+      !/^\d+$/.test(seconds) ||
+      !Number.isFinite(created.getTime())
+    ) {
+      console.warn(
+        `Could not read the profile image creation time from Podman: ${line}`,
+      )
+      continue
+    }
+    dates.set(tag, created)
+  }
+  return dates
 }
 
 /**
@@ -106,6 +131,24 @@ export function podmanProfileImageDeps(options: {
         label: `${INSTANCE_LABEL}=${instance}`,
         timeLimitMs: LIST_LIMIT_MS,
       }),
+
+    async imageDates() {
+      // One list for every repository, including images from before a restart.
+      // .Created alone prints a relative age. The summary holds Unix seconds.
+      const result = await runPodman(
+        "podman",
+        [
+          "images",
+          "--format",
+          "{{.Repository}}:{{.Tag}} {{.ImageSummary.Created}}",
+          `--filter=reference=${PROFILE_IMAGE_REPOSITORY}`,
+          `--filter=label=${INSTANCE_LABEL}=${instance}`,
+        ],
+        { timeLimitMs: LIST_LIMIT_MS },
+      )
+      if (result.exitCode !== 0) throw new Error(result.stderr.trim())
+      return parseImageDates(new TextDecoder().decode(result.stdout))
+    },
 
     expected() {
       if ("error" in cli) {

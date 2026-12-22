@@ -12,6 +12,7 @@ import {
 import {
   checkEvent,
   deltaEventSchema,
+  effortOption,
   firstLine,
   threadStateSchema,
   threadSummarySchema,
@@ -24,6 +25,8 @@ import {
   type ThreadSummary,
   type UserMessageEvent,
 } from "@jrnxf/agents/chat/protocol"
+
+import { fakeModels } from "./providers"
 
 import type { SummaryGaps } from "@jrnxf/agents/chat/client"
 
@@ -55,8 +58,12 @@ export type FakeThread = {
 /** The state of a runner thread, as `ThreadHost.state()` gives it. */
 export function runnerState(
   state: ThreadState["state"],
-  options: { model: string; permissionMode: string },
+  options: { model: string; permissionMode: string; effort?: string },
 ): ThreadState {
+  const effort = effortOption(
+    fakeModels.find((m) => m.value === options.model),
+    options.effort,
+  )
   return {
     state,
     can: {
@@ -91,6 +98,7 @@ export function runnerState(
           })),
         ],
       },
+      ...(effort ? [effort] : []),
     ],
     queued: [],
   }

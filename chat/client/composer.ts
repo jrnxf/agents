@@ -92,6 +92,8 @@ export type PickChoice = { value: string; label: string }
 export type PickView = {
   /** The option id that `option.set` names. */
   option: string
+  /** The second column of the model menu, when the model offers it. */
+  effort?: PickView
   /** The value of the latest `session` frame. */
   value: string
   label: string
@@ -136,35 +138,61 @@ export function modePick(
   }
 }
 
-/**
- * The model pick: the value of the option `model`, and the models of the
- * fixed Claude list (spec 5.6). The runner lists only the current model, so
- * the fixed list gives the others. A model of the frame that the list does
- * not know comes first, so the pick always holds its value.
- */
+/** The two columns share one trigger, but each sends its own option. */
+export function withEffort(
+  model: PickView,
+  effort: SessionOption | undefined,
+  sent: string | null = null,
+): PickView {
+  if (!effort) return model
+  const label =
+    effort.choices.find((c) => c.value === effort.value)?.label ?? effort.value
+  return {
+    ...model,
+    label: effort.value ? `${model.label} · ${label}` : model.label,
+    effort: {
+      option: effort.id,
+      value: effort.value,
+      choices: effort.choices,
+      label,
+      waiting: waitingFor(sent, effort.value),
+    },
+  }
+}
+
 export function modelPick(
   state: SessionInfo | null,
   sent: string | null = null,
+  sentEffort: string | null = null,
 ): PickView | null {
   const option = optionOf(state, "model")
   if (option === undefined) return null
-  const fixed = CLAUDE_PROVIDER.models.map((model) => model.value)
-  const extra = [
-    option.value,
-    ...option.choices.map((choice) => choice.value),
-  ].filter(
-    (value, i, all) => !fixed.includes(value) && all.indexOf(value) === i,
-  )
-  return {
-    option: option.id,
-    value: option.value,
-    label: modelLabelOf(option.value),
-    choices: [...extra, ...fixed].map((value) => ({
-      value,
-      label: modelLabelOf(value),
-    })),
-    waiting: waitingFor(sent, option.value),
+  const choices = [...option.choices]
+  // Older Claude runners sent just the current value.
+  const effort = optionOf(state, "effort")
+  if (
+    !effort &&
+    choices.length <= 1 &&
+    (option.value === "" || option.value.startsWith("claude-"))
+  ) {
+    for (const model of CLAUDE_PROVIDER.models) {
+      if (!choices.some((c) => c.value === model.value)) choices.push(model)
+    }
   }
+  const current = choices.find((c) => c.value === option.value)
+  const label = current?.label || modelLabelOf(option.value)
+  if (!current) choices.unshift({ value: option.value, label })
+  return withEffort(
+    {
+      option: option.id,
+      value: option.value,
+      label,
+      choices,
+      waiting: waitingFor(sent, option.value),
+    },
+    effort,
+    sentEffort,
+  )
 }
 
 /** Makes an id: a UUID, as each command and draft takes. */
