@@ -11,7 +11,10 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -336,9 +339,10 @@ test("a lazy fetch runs a program of the agent during the push", async () => {
     `touch ${JSON.stringify(mark)}; git-upload-pack`,
   )
 
-  await call(s, id, "open", { title: "Fix the widgets" })
+  const opened = await call(s, id, "open", { title: "Fix the widgets" })
 
   expect(existsSync(mark)).toBe(false)
+  expect(opened.error).toBe(MISSING_OBJECTS)
   expect(tip(s.remote, "feature")).toBeNull()
   expect(created(s)).toBe(false)
 })
@@ -446,9 +450,7 @@ test("pr.open moves a branch of the remote that is not the default one", async (
   expect(created(s)).toBe(false)
 })
 
-test("pr.open pushes a branch of a repository outside the folder", async () => {
-  const s = setup()
-  const id = await thread(s)
+function ownerClone(s: Setup) {
   // The owner's own clone, outside the folder, with work never pushed.
   const owner = join(s.root, "owner")
   git(s.root, "clone", "-q", s.remote, owner)
@@ -457,6 +459,13 @@ test("pr.open pushes a branch of a repository outside the folder", async () => {
   writeFileSync(join(owner, "secret.txt"), "Not for GitHub.\n")
   git(owner, "add", "secret.txt")
   git(owner, "commit", "-q", "-m", "Secret")
+  return owner
+}
+
+test("a forged worktree link pushes another clone's branch", async () => {
+  const s = setup()
+  const id = await thread(s)
+  const owner = ownerClone(s)
   // The agent turns its .git into a worktree link to the owner's clone.
   rmSync(join(s.work, ".git"), { recursive: true, force: true })
   const wt = join(s.work, ".wt")
@@ -473,14 +482,72 @@ test("pr.open pushes a branch of a repository outside the folder", async () => {
   expect(created(s)).toBe(false)
 })
 
-test("pr.open pushes objects of a repository outside the folder through alternates", async () => {
+function onFirstSsh(s: Setup, command: string) {
+  const ssh = join(s.root, "ssh")
+  const once = JSON.stringify(join(s.root, "first-ssh"))
+  writeFileSync(
+    ssh,
+    readFileSync(ssh, "utf8").replace(
+      "#!/bin/sh\n",
+      `#!/bin/sh\nif mkdir ${once} 2>/dev/null; then ${command} || exit 1; fi\n`,
+    ),
+  )
+}
+
+function linkOutsideRef(s: Setup) {
+  const owner = ownerClone(s)
+  git(owner, "repack", "-ad")
+  feature(s)
+  const ref = join(s.work, ".git", "refs", "heads", "feature")
+  rmSync(ref)
+  symlinkSync(join(owner, ".git", "refs", "heads", "secret"), ref)
+  return join(owner, ".git", "objects")
+}
+
+const MISSING_OBJECTS =
+  "The commit of this branch is not in this folder's own objects."
+
+test("a pack folder swapped during the push publishes another repository's commit", async () => {
   const s = setup()
   const id = await thread(s)
-  const owner = join(s.root, "owner")
-  git(s.root, "clone", "-q", s.remote, owner)
-  writeFileSync(join(owner, "secret.txt"), "Not for GitHub.\n")
-  git(owner, "add", "secret.txt")
-  git(owner, "commit", "-q", "-m", "Secret")
+  const outside = linkOutsideRef(s)
+  const objects = join(s.work, ".git", "objects")
+  writeFileSync(join(objects, "info", "alternates"), `${outside}\n`)
+  // The first SSH call (ls-remote) swaps the pack after the local checks.
+  const pack = JSON.stringify(join(objects, "pack"))
+  const target = JSON.stringify(join(outside, "pack"))
+  onFirstSsh(s, `rmdir ${pack} && ln -s ${target} ${pack}`)
+
+  const opened = await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(tip(s.remote, "feature")).toBeNull()
+  expect(opened.error).toBe(MISSING_OBJECTS)
+  expect(created(s)).toBe(false)
+})
+
+test("a ref file linked to another clone pushes its commit", async () => {
+  const s = setup()
+  const id = await thread(s)
+  const outside = linkOutsideRef(s)
+  // Git can resolve HEAD through individual pack and index symlinks.
+  for (const file of readdirSync(join(outside, "pack"))) {
+    symlinkSync(
+      join(outside, "pack", file),
+      join(s.work, ".git", "objects", "pack", file),
+    )
+  }
+
+  const opened = await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(tip(s.remote, "feature")).toBeNull()
+  expect(opened.error).toBe(MISSING_OBJECTS)
+  expect(created(s)).toBe(false)
+})
+
+test("pr.open pushes a missing tree from another clone through alternates", async () => {
+  const s = setup()
+  const id = await thread(s)
+  const owner = ownerClone(s)
   const tree = git(owner, "rev-parse", "HEAD^{tree}")
   feature(s)
   writeFileSync(
@@ -492,28 +559,35 @@ test("pr.open pushes objects of a repository outside the folder through alternat
 
   const opened = await call(s, id, "open", { title: "Fix the widgets" })
 
-  expect(opened.error).not.toBeNull()
+  expect(opened.error).toBe(MISSING_OBJECTS)
   expect(tip(s.remote, "feature")).toBeNull()
   expect(created(s)).toBe(false)
 })
 
-test("pr.open refuses a worktree made with git worktree add", async () => {
+test("pr.open refuses packed commits in a linked worktree", async () => {
   const s = setup()
   const work = join(s.root, "linked")
   git(s.work, "worktree", "add", "-q", "--detach", work)
   const linked = { ...s, work }
   feature(linked)
   git(work, "repack", "-ad")
+  const head = git(work, "rev-parse", "HEAD")
+  // Even an in-place write after the check must not change the push.
+  const pack = join(s.work, ".git", "objects", "pack")
+  onFirstSsh(
+    s,
+    `for file in ${JSON.stringify(pack)}/*.pack; do chmod u+w "$file" && : > "$file"; done`,
+  )
 
   const opened = await call(s, await thread(linked), "open", {
     title: "Fix the widgets",
   })
 
   expect(opened.value).toMatchObject({ url: CREATED_URL })
-  expect(tip(s.remote, "feature")).toBe(git(work, "rev-parse", "HEAD"))
+  expect(tip(s.remote, "feature")).toBe(head)
 })
 
-test("a failed upstream after a push blocks the pull request for good", async () => {
+test("a failure to set the upstream after a push blocks pull request creation", async () => {
   const s = setup()
   const id = await thread(s)
   feature(s)
@@ -528,7 +602,7 @@ test("a failed upstream after a push blocks the pull request for good", async ()
   })
 })
 
-test("pr.open cannot retry a push already at HEAD without an upstream", async () => {
+test("pr.open rejects a matching remote tip when the branch has no upstream", async () => {
   const s = setup()
   feature(s)
   git(s.work, "push", "-q", "origin", "feature")

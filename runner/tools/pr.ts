@@ -14,7 +14,6 @@ import { z } from "zod"
 import {
   formatRepository,
   GithubError,
-  isBranchName,
   parseRepository,
   pullRequestOfUrl,
   sameRepository,
@@ -218,28 +217,27 @@ export const prOpen = defineTool({
           "The folder has no branch checked out. Make a branch with `git switch -c <name>`, commit your work there, then call open again.",
         )
       }
-      const main = await pulls.github.defaultBranch(repository)
-      if (branch === main) {
-        throw new Refusal(
-          `The folder is on ${main}, the default branch. Make a branch with \`git switch -c <name>\`, commit your work there, then call open again.`,
-        )
-      }
-      const base = input.base ?? main
-      if (!isBranchName(base)) {
-        throw new Refusal("The base is not a branch name.")
-      }
-      if (base === branch) {
-        throw new Refusal(
-          `The branch ${branch} is the base too. Make a branch for your work first.`,
-        )
-      }
       const signal = context.signal
-      const tracked = await pushBranch({
+      const { base, tracked } = await pushBranch({
         folder,
         url: origin.url,
         branch,
-        base,
         signal,
+        async checkedBase() {
+          const main = await pulls.github.defaultBranch(repository)
+          if (branch === main) {
+            throw new Refusal(
+              `The folder is on ${main}, the default branch. Make a branch with \`git switch -c <name>\`, commit your work there, then call open again.`,
+            )
+          }
+          const base = input.base ?? main
+          if (base === branch) {
+            throw new Refusal(
+              `The branch ${branch} is the base too. Make a branch for your work first.`,
+            )
+          }
+          return base
+        },
       })
       const made = await pulls.github.create(
         repository,
