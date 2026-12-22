@@ -1,6 +1,6 @@
 # Auto-fix of a failed check
 
-Status: built in PR NNN.
+Status: built in PR 571.
 
 Wave 4. Spec: [tools for threads](../spec.md), sections 5.9, 5.11 and 5.12. The owner's pick: section 7.4.
 
