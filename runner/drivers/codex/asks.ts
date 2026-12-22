@@ -46,7 +46,9 @@ export function approvalOptions(session: string | null): ApprovalOption[] {
 }
 
 // Codex keeps a session grant in its process, and the driver keeps that
-// process 2m after the last turn (driver.ts).
+// process 2m after the last turn (driver.ts). The line is a fact of the
+// card, not a line of the effect: the effect box scrolls, and a long
+// command would hide the line below its fold.
 export const SESSION_LINE =
   "A session grant lasts until the Codex process ends (2m after the last turn, or a runner restart), across turns."
 
@@ -165,15 +167,19 @@ const fileChanges = z.looseObject({
   ),
 })
 
-// Bidi controls and marks (U+202A-U+202E, U+2066-U+2069, U+200E/F,
-// U+061C), the line and paragraph separators, the C0 and C1 controls and
-// DEL. A newline and a tab stay where the text keeps its lines.
+// Each character that shows nothing or changes how the text around it
+// reads: the C0 and C1 controls and DEL (Cc), the format characters (Cf:
+// the bidi controls and marks, the zero-width characters, the soft hyphen,
+// the tag characters), the line and paragraph separators, the combining
+// grapheme joiner, the variation selectors and the Hangul fillers. The
+// unassigned tag U+E0000 is in the tag range too.
 const hidden =
-  // oxlint-disable-next-line eslint/no-control-regex -- it finds the controls to show them
-  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g
+  // oxlint-disable-next-line eslint/no-misleading-character-class -- each combining mark here is a lone character to escape, not part of a sequence
+  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034F\u115F\u1160\u180B-\u180F\u3164\uFFA0\uFE00-\uFE0F\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu
+// A newline and a tab stay where the text keeps its lines.
 const hiddenInLines =
-  // oxlint-disable-next-line eslint/no-control-regex -- it finds the controls to show them
-  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g
+  // oxlint-disable-next-line eslint/no-misleading-character-class -- each combining mark here is a lone character to escape, not part of a sequence
+  /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034F\u115F\u1160\u180B-\u180F\u3164\uFFA0\uFE00-\uFE0F\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu
 
 const escapes: Partial<Record<string, string>> = {
   "\n": "\\n",
@@ -181,16 +187,22 @@ const escapes: Partial<Record<string, string>> = {
   "\t": "\\t",
 }
 
+/** The escape of one character: `\u202e`, or `\u{e0041}` above U+FFFF. */
+function escapeOf(char: string): string {
+  const code = (char.codePointAt(0) ?? 0).toString(16)
+  return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`
+}
+
 /**
- * Model text as the owner can read it: each control or bidi character
- * shows as an escape such as `\u202e`, so the text cannot hide or reorder
- * what it says. With `lines`, a newline and a tab stay.
+ * Model text as the owner can read it: each character that shows nothing
+ * or reorders the text shows as an escape such as `\u202e`, so the text
+ * cannot hide or reorder what it says. With `lines`, a newline and a tab
+ * stay.
  */
 export function visible(text: string, lines = false): string {
   return text.replace(
     lines ? hiddenInLines : hidden,
-    (char) =>
-      escapes[char] ?? `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    (char) => escapes[char] ?? escapeOf(char),
   )
 }
 
@@ -220,6 +232,11 @@ export function unknownKindLine(kind: string) {
 function whyField(reason: string | null | undefined) {
   const text = reason?.trim()
   return text ? [{ label: "Why", value: line(text) }] : []
+}
+
+/** The facts of a card that offers a session grant. */
+function sessionFields(reason: string | null | undefined) {
+  return [...whyField(reason), { label: "Session", value: SESSION_LINE }]
 }
 
 /** A request that the card shows, or one that the runner declines. */
@@ -294,7 +311,6 @@ export function approvalAsk(
             `Network access to ${networkApprovalContext.host} (${networkApprovalContext.protocol})`,
           )
         : null,
-      SESSION_LINE,
     ]
     return {
       turnId,
@@ -305,11 +321,13 @@ export function approvalAsk(
         input,
         reason: null,
         question:
-          command === null
-            ? "Codex wants to run a command."
-            : `Codex wants to run \`${short(command)}\`.`,
+          command !== null
+            ? `Codex wants to run \`${short(command)}\`.`
+            : host !== null
+              ? `Codex wants network access to \`${short(host)}\`.`
+              : "Codex wants to run a command.",
         effect: effect.filter((one) => one !== null).join("\n"),
-        fields: whyField(reason),
+        fields: sessionFields(reason),
         body: null,
         calls: 1,
         options: approvalOptions(
@@ -336,7 +354,6 @@ export function approvalAsk(
         ? ["Codex did not name the files."]
         : changes.map(({ path, kind }) => line(`${kind} ${path}`))),
       ...(grantRoot ? [line(`Write access to ${grantRoot}`)] : []),
-      SESSION_LINE,
     ]
     return {
       turnId,
@@ -352,7 +369,7 @@ export function approvalAsk(
             ? `Codex wants to change ${changes.length} files.`
             : "Codex wants to change files.",
         effect: effect.join("\n"),
-        fields: whyField(reason),
+        fields: sessionFields(reason),
         body: null,
         calls: 1,
         options: approvalOptions(
