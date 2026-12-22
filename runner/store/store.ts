@@ -219,12 +219,14 @@ export type Store = {
   /**
    * Turns auto-fix of a pull request on or off. On turns it off in each
    * other row of the same pull request, so one thread fixes it (build plan,
-   * gap 22), and a row that was off starts its tries again from 0. False
-   * when the row is gone.
+   * gap 22). With `reset`, a row that was off starts its tries again from
+   * 0: only the owner's on resets them, so an agent cannot turn auto-fix off
+   * and on to get more tries. False when the row is gone.
    */
   setAutoFix(
     key: { thread: string; repository: string; number: number },
     on: boolean,
+    reset: boolean,
   ): boolean
   /**
    * Keeps a fix notice that the watch sent for a head commit: one more try.
@@ -858,7 +860,7 @@ export function openStore(options: StoreOptions): Store {
       return updated.length === 1
     },
 
-    setAutoFix(key, on) {
+    setAutoFix(key, on, reset) {
       return orm.transaction(
         (tx) => {
           const row = run(() =>
@@ -873,7 +875,7 @@ export function openStore(options: StoreOptions): Store {
           run(() =>
             tx
               .update(pullRequests)
-              .set(on ? { autoFix: true, tries: 0 } : { autoFix: false })
+              .set(on && reset ? { autoFix: true, tries: 0 } : { autoFix: on })
               .where(pullRequestKey(key))
               .run(),
           )

@@ -472,6 +472,8 @@ export const prWatch = defineTool({
         repository: name,
         number,
         on: input.fix,
+        // The agent's turn: it keeps the tries of the pull request.
+        from: { kind: "thread", thread, toolUseId: toolUseId ?? "" },
         id:
           toolUseId === null
             ? crypto.randomUUID()

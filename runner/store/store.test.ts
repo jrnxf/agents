@@ -391,7 +391,7 @@ describe("the store", () => {
         .map((row) => row.thread)
     expect(fixers()).toEqual([THREAD])
     const key = { repository: "acme/widgets", number: 7 }
-    expect(s.setAutoFix({ ...key, thread: OTHER }, true)).toBe(true)
+    expect(s.setAutoFix({ ...key, thread: OTHER }, true, true)).toBe(true)
     expect(fixers()).toEqual([OTHER])
   })
 })

@@ -16,6 +16,7 @@ import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { makeGithubClient } from "../github/client"
 import { makeFakeGh, type FakeGh, type FakeGhState } from "../github/fake-gh"
 import { openStore, type Store, type StoredPullRequest } from "../store/store"
+import { prWatch } from "../tools/pr"
 import {
   closedToRead,
   MAX_CLOSED_READS,
@@ -877,6 +878,49 @@ test("the watch fixes a fourth time after three failed tries", async () => {
     () => fixNotices(runner, thread).length === 4,
     "a fix after the green run",
   )
+})
+
+test("an agent that turns auto-fix off and on gets no more fix tries", async () => {
+  const { runner, thread, pull } = await autoFixed()
+  for (const [index, head] of ["c", "d"].entries()) {
+    pull(failedPull(head.repeat(40)))
+    await waitFor(
+      () => fixNotices(runner, thread).length === index + 1,
+      `fix notice ${index + 1}`,
+    )
+  }
+  // The agent turns auto-fix off and on with \`pr.watch\` in its fix turn.
+  const watchTool = async (fix: boolean) =>
+    prWatch.handler(
+      { number: 7, fix },
+      {
+        caller: {
+          thread,
+          turn: crypto.randomUUID(),
+          signal: new AbortController().signal,
+          mode: "default",
+          modes: null,
+          parent: null,
+        },
+        runner,
+        signal: new AbortController().signal,
+        toolUseId: `toolu_${crypto.randomUUID()}`,
+      },
+    )
+  expect((await watchTool(false)).ok).toBe(true)
+  expect(await watchTool(true)).toMatchObject({
+    ok: true,
+    value: { fix: true, tries: 2 },
+  })
+  pull(failedPull("e".repeat(40)))
+  await waitFor(() => fixNotices(runner, thread).length === 3, "fix notice 3")
+  pull(failedPull("f".repeat(40)))
+  await waitFor(
+    () => summaryOf(runner, thread)?.pullRequests?.[0]?.head === "f".repeat(40),
+    "the watch reads the fourth failure",
+  )
+  expect(fixNotices(runner, thread)).toHaveLength(3)
+  expect(summaryOf(runner, thread)?.pullRequests?.[0]?.tries).toBe(3)
 })
 
 test("a new pull request ignores the default of Settings", async () => {

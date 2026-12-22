@@ -281,7 +281,10 @@ export function startWatch(options: WatchOptions): Watch {
       }
     const key = keyOf(row)
     if (action.type === "pr.fix") {
-      if (!store.setAutoFix(row, action.on))
+      // Only the owner's on starts the tries again. An agent's `pr.watch`
+      // carries `from`, which the app socket refuses.
+      const owner = action.from === undefined || action.from.kind === "device"
+      if (!store.setAutoFix(row, action.on, owner))
         return {
           code: "pr_unknown",
           message: "This pull request is not linked to this thread.",
