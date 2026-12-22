@@ -138,10 +138,10 @@ export type ThreadTool<Input extends z.ZodObject = z.ZodObject> = {
   description: string
   input: Input
   /**
-   * True for a tool that changes something. The narrowest mode of the
-   * driver refuses it (spec section 5.4).
+   * True for a change that the narrowest mode refuses. "approval" asks
+   * the owner in every mode. Only the owner can authorize that command.
    */
-  changes: boolean
+  changes: boolean | "approval"
   /**
    * True for a tool that a child thread does not get: it is not in the
    * `tools/list` of a child (spec 5.6, the depth limit).

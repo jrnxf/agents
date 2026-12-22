@@ -2,6 +2,7 @@
 // the pull requests with their open card, the changes, the child threads,
 // and the details (spent and context). Pure: no React, no DOM, no clock.
 // The panel in the web app draws what these functions give.
+import { commitShaSchema } from "../protocol"
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
 import { byStart } from "./threads/tree"
 
@@ -41,6 +42,32 @@ export function pullRequestPanelState(
     return pr.fixer === "agent" && turnRuns ? "agent-fixing" : "waits-on-you"
   }
   return status
+}
+
+/** The command of the card, bound to the repository and commit on screen. */
+export function pullRequestAction({ pr, state }: PullRequestItem) {
+  if (pr.state !== "open" || !pr.repository) return null
+  const target = { repository: pr.repository, number: pr.number }
+  if (pr.mergeWhenGreen)
+    return { type: "pr.merge", ...target, when: "off" } as const
+  if (pr.draft) return { type: "pr.ready", ...target } as const
+  if (state !== "ready" && state !== "running") return null
+  if (
+    !pr.head ||
+    !commitShaSchema.safeParse(pr.head).success ||
+    pr.merge === "conflicts"
+  )
+    return null
+  const green =
+    state === "running" ||
+    pr.merge === "blocked" ||
+    pr.checks.some((c) => c.state !== "passed")
+  return {
+    type: "pr.merge",
+    ...target,
+    when: green ? "green" : "now",
+    head: pr.head,
+  } as const
 }
 
 /** The short state of a compact row: "Agent fixing", "Waits on you". */

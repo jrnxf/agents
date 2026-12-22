@@ -199,7 +199,9 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
               {pr.title}
             </span>
           </dd>
-          <dt className="text-muted-foreground">Branch</dt>
+          <dt className="text-muted-foreground">
+            {card.toolName === "mcp__pr__merge" ? "Commit" : "Branch"}
+          </dt>
           <dd className="min-w-0 truncate font-mono text-xs/5 text-foreground">
             {pr.base === null ? pr.head : `${pr.head} → ${pr.base}`}
           </dd>

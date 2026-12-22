@@ -194,7 +194,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 
 - `mcpServersDelivery: "initialize"` sends the config over stdin, so the header is not on the command line (rule 3, section 2.2). The driver starts the bundled Claude Code, which takes it. A config with `pathToClaudeCodeExecutable` must name a Claude Code at least as new as the bundled one.
 - `timeout` is 65m, above the longest `thread.wait` of 60m. T3 Code uses 65m too.
-- `allowedTools` pre-approves the thread tools, as T3 Code pre-approves `mcp__t3-code__*`. The runner refuses a tool that changes something while the thread is in the narrowest mode of its driver (`plan` for Claude, from the rank of each mode in `DriverModes.ranks`). A mode with no rank counts as the widest for the thread that gets work, and as the narrowest for the thread that calls a tool, so it widens nothing and changes nothing. The tools that change something: `thread.start`, `thread.send`, `thread.stop`, `pr.open`, `pr.update`, `pr.watch` and `pr.merge`.
+- `allowedTools` pre-approves the thread tools, as T3 Code pre-approves `mcp__t3-code__*`. The runner refuses a tool that changes something while the thread is in the narrowest mode of its driver (`plan` for Claude, from the rank of each mode in `DriverModes.ranks`). A mode with no rank counts as the widest for the thread that gets work, and as the narrowest for the thread that calls a tool, so it widens nothing and changes nothing. The tools that change something: `thread.start`, `thread.send`, `thread.stop`, `pr.open`, `pr.update` and `pr.watch`.
 - `pr.merge` asks the owner in its own handler, through the approval path of the runner, so it gives an approval card in each mode and for each driver (rule 6). The card fills `pullRequest` of the `approval` event, so the card of the screens shows the pull request with no new part. It is the one merge gate. The config has no `always_ask` entry (an owner pick of the build).
 - A child thread gets no `thread.start` in its list (section 5.6, the depth limit). The `thread` server reads the caller from the token and leaves the tool out of `tools/list` for a child.
 
@@ -297,7 +297,7 @@ Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL l
 
 The watch keeps the result in the `pull_requests` table and puts it on the summary of the thread as `pullRequests`, in the shape of `PullRequestView` (section 5.11). The summary goes out on `GET /v1/threads/events`, as each change does.
 
-**Merge when green.** "Merge when green" asks GitHub first: `gh pr merge <n> --auto --<method>`. GitHub then merges when the required checks pass, while the Mac sleeps too, and it follows branch protection. GitHub refuses this in two cases: the repository has auto-merge off, or the pull request "can be merged immediately" (section 2.6). In each of those, the runner sets its own mark in the `pull_requests` row, and the watch merges when the rollup of checks is green. The card then says "Merges when green on this Mac". A take-back sends `gh pr merge <n> --disable-auto`, or clears the runner's mark.
+**Merge when green.** "Merge when green" asks GitHub first: `gh pr merge <n> --auto --<method>`. GitHub then merges when the required checks pass, while the Mac sleeps too, and it follows branch protection. GitHub refuses this in two cases: the repository has auto-merge off, or the pull request "can be merged immediately" (section 2.6). In each of those, the runner keeps a mark in memory for the linked pull request and the approved head. A restart or a different head clears it. The watch merges when the rollup of checks is green. The card then says "Merges when green on this Mac". A take-back sends `gh pr merge <n> --disable-auto`, or clears the runner's mark.
 
 **Auto-fix.** Auto-fix is off by default.
 
@@ -386,7 +386,7 @@ Two new tables, with Drizzle, in `runner/store/` (AGENTS.md):
 
 | Table | What it holds | Key |
 |---|---|---|
-| `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, auto-fix on or off, the tries, the runner's own merge-when-green mark | The thread, the repository and the number |
+| `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, auto-fix on or off, the tries | The thread, the repository and the number |
 | `settings` | One row, as the `runner` table: `auto_fix` (0 or 1, default 0). Later fields of the runner settings join it | `key`, always 1 |
 
 - The children of a thread need no table: the `parent` of each `thread.start` gives them.

@@ -1,14 +1,14 @@
 # Merge and merge when green
 
-Status: open.
+Status: built in PR 543.
 
 Wave 4. Spec: [tools for threads](../spec.md), sections 5.4 and 5.9, rule 6, and section 6, item 5. The owner's pick: section 7.3.
 
 ## What
 
-1. The `pr.merge` tool, with `when` of `now` or `green`. Its handler asks the owner through the approval path of the runner, for each driver (Claude, Codex and ACP), so each call becomes an `approval` with `pullRequest` filled. On yes, the runner merges or sets merge when green. The Claude config also gives it `always_ask` (`tools: [{ name: "merge", permission_policy: "always_ask" }]` on the `pr` server) as a second guard.
-2. The commands `pr.merge` and `pr.ready` from the app. The runner runs `gh` and the watch reads again.
-3. Merge when green: `gh pr merge <n> --auto --<method>` first. When GitHub refuses (auto-merge is off for the repository, or the pull request is in clean status), set the runner's mark in the `pull_requests` row. The watch merges when the rollup of checks is green. `when: off` takes back either one.
+1. The `pr.merge` tool, with `when` of `now` or `green`. Its handler asks the owner through the approval path of the runner, for each driver (Claude, Codex and ACP), so each call becomes an `approval` with `pullRequest` filled. On yes, the runner merges or sets merge when green. The handler is the only gate. Claude’s `always_ask` can ask twice or block the call in `dontAsk`. The tool carries `destructiveHint`.
+2. The commands `pr.merge` and `pr.ready` from the app. The runner checks that the thread holds the `pull_requests` row, runs `gh` and reads again. A merge requires the head commit on the card and passes `--match-head-commit`.
+3. Merge when green: `gh pr merge <n> --auto --<method>` first. When GitHub refuses (auto-merge is off for the repository, or the pull request is in clean status), hold the runner’s mark in memory for that thread, repository, number and head commit. A restart forgets it. The watch merges when the rollup of checks is green. `when: off` takes back either one.
 4. The merge method: the first that the repository allows, in the order squash, merge, rebase.
 5. The panel: "Merge #n", "Merge when green", "Merges when green" and "Ready for review" turn on and send the commands. The card says "Merges when green on this Mac" when the runner's mark is set.
 
@@ -28,13 +28,13 @@ The panel shows merge buttons that do nothing today. The owner picked GitHub aut
 1. "pr.merge runs with no approval in bypassPermissions mode"
 2. "merge when green on a repository with auto-merge off does nothing"
 3. "a restart forgets the runner's merge when green mark"
-4. "a Codex call to pr.merge merges with no approval"
+4. "a Codex call to pr.merge merges with no approval" moves to more drivers issue 06. Only the Claude driver exists here.
 
 ## Files
 
 Changed: `runner/tools/pr.ts`, `runner/watch/`, `runner/core/core.ts` (the commands), `web/src/components/thread/thread-panel.tsx` (the buttons), `chat/client/` (the command senders).
 
-The other build of the Mac app works on `thread-panel.tsx` now. Start this issue after its panel work lands.
+The panel work landed before this issue. The private scratch repository had no pull request checks. GitHub merged on approval. The fake `gh` covers the wait for green checks and the restart.
 
 ## Dependencies
 

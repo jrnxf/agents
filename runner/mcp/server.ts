@@ -150,7 +150,13 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
     for (const tool of tools) {
       mcp.registerTool(
         tool.name,
-        { description: tool.description, inputSchema: tool.input },
+        {
+          description: tool.description,
+          inputSchema: tool.input,
+          ...(tool.changes === "approval"
+            ? { annotations: { destructiveHint: true } }
+            : {}),
+        },
         async (input: unknown, extra: { _meta?: unknown }) => {
           // Parsing and validation can outlive a turn. A later turn of
           // this driver reuses the token but cannot inherit this call.
@@ -167,7 +173,7 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
           }
           // Rule 5 by the rank of the mode, not by its name: the narrowest
           // mode of the driver runs no change.
-          if (tool.changes && !mayChange(caller.modes, caller.mode)) {
+          if (tool.changes === true && !mayChange(caller.modes, caller.mode)) {
             return errorResult(
               `The thread is in the mode "${caller.mode}", which runs no tool that changes something. Ask the owner to change the mode.`,
             )

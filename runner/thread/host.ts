@@ -170,6 +170,9 @@ export type ThreadHost = {
 }
 
 export type HostOptions = {
+  pullRequest?: (
+    command: Extract<Command, { type: "pr.ready" | "pr.merge" }>,
+  ) => Promise<Refusal | null>
   store: Store
   thread: string
   makeDriver: MakeDriver
@@ -1178,6 +1181,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           event,
           command.archived === undefined ? {} : { archived: command.archived },
         )
+      }
+      case "pr.ready":
+      case "pr.merge": {
+        const reason = options.pullRequest
+          ? await options.pullRequest(command)
+          : {
+              code: "github_unavailable",
+              message: "GitHub is unavailable on this runner.",
+            }
+        const receipt: Receipt = reason
+          ? refused(command, reason)
+          : { command: command.id, state: "accepted" }
+        keepReceipt(command, receipt)
+        return receipt
       }
       case "thread.delete": {
         // The turn, the kept process group and each wait for an answer

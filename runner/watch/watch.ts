@@ -1,9 +1,16 @@
 import {
+  commitShaSchema,
+  type Command,
+  type Refusal,
+} from "@jrnxf/agents/chat/protocol"
+
+import {
   formatRepository,
   GithubError,
   parseRepository,
   type FoundPullRequest,
   type GithubClient,
+  type MergeMethod,
   type PullRequestRead,
 } from "../github/client"
 // The watch of pull requests (tools for threads spec 5.9). One loop in the
@@ -92,7 +99,10 @@ export type WatchOptions = {
   now?: () => number
 }
 
+type PullCommand = Extract<Command, { type: "pr.ready" | "pr.merge" }>
 export type Watch = {
+  command(command: PullCommand): Promise<Refusal | null>
+  forget(thread: string): void
   /** The sign-in of `gh`, or undefined before the first check ends. */
   github(): GithubSignIn | undefined
   /** Resolves when the first sign-in check ends. */
@@ -134,10 +144,13 @@ function isRead(value: unknown): value is PullRequestRead {
 }
 
 /** The view of a row on the summary (tools for threads spec 5.11). */
-export function viewOf(row: StoredPullRequest): PullRequestView | null {
+export function viewOf(
+  row: StoredPullRequest,
+  marked = false,
+): PullRequestView | null {
   if (!isRead(row.read)) return null
   const read = row.read
-  const mergeWhenGreen = read.autoMerge || row.mergeMark
+  const mergeWhenGreen = read.autoMerge || marked
   return {
     number: row.number,
     title: read.title,
@@ -199,6 +212,68 @@ export function startWatch(options: WatchOptions): Watch {
   const pace = { ...WATCH_PACE, ...options.pace }
   const now = options.now ?? Date.now
   const branchOf = options.branchOf ?? gitBranchOf
+
+  // A local approval lasts only for this process and this exact head.
+  const marks = new Map<string, { head: string; method: MergeMethod }>()
+
+  async function command(action: PullCommand): Promise<Refusal | null> {
+    const { thread, number } = action
+    const row = store
+      .pullRequests(thread)
+      .find(
+        (r) =>
+          r.repository === action.repository.toLowerCase() &&
+          r.number === number,
+      )
+    const repository = row && parseRepository(row.repository)
+    if (!row || !repository)
+      return {
+        code: "pr_unknown",
+        message: "This pull request is not linked to this thread.",
+      }
+    const key = keyOf(row)
+    try {
+      if (action.type === "pr.ready") {
+        await github.ready(repository, number)
+      } else if (action.when === "off") {
+        if (!marks.delete(key) || (isRead(row.read) && row.read.autoMerge))
+          await github.disableAuto(repository, number)
+      } else {
+        const head = action.head
+        if (
+          !head ||
+          !commitShaSchema.safeParse(head).success ||
+          !isRead(row.read) ||
+          row.read.head !== head ||
+          row.read.state !== "open"
+        ) {
+          return {
+            code: "pr_changed",
+            message:
+              "Refresh the pull request and check its latest commit before merging.",
+          }
+        }
+        const method = await github.mergeMethod(repository)
+        const accepted = await github.merge(
+          repository,
+          number,
+          head,
+          method,
+          action.when === "green",
+        )
+        if (accepted) marks.delete(key)
+        else marks.set(key, { head, method })
+      }
+      options.changed(thread)
+      return null
+    } catch (error) {
+      if (!(error instanceof GithubError)) throw error
+      return { code: "pr_failed", message: error.message }
+    } finally {
+      readSoon.add(thread)
+      queueMicrotask(tick)
+    }
+  }
 
   let signIn: GithubSignIn | undefined
   let signInAt = Number.NEGATIVE_INFINITY
@@ -298,10 +373,40 @@ export function startWatch(options: WatchOptions): Watch {
     if (repository === null) return true
     const what = `${row.repository}#${row.number}`
     return launch(keyOf(row), what, async () => {
+      const key = keyOf(row)
+      const mark = marks.get(key)
       const found = await github.read(repository, row.number)
       // The store closes after a stop.
       if (stopped) return
-      if (store.saveRead(row, found, now())) options.changed(row.thread)
+      if (!store.saveRead(row, found, now())) return
+      options.changed(row.thread)
+      // No read that started before the owner opted in can trigger a merge.
+      // An off command during the read also invalidates it.
+      if (!mark || marks.get(key) !== mark) return
+      if (
+        found.state !== "open" ||
+        found.head !== mark.head ||
+        found.autoMerge
+      ) {
+        marks.delete(key)
+        options.changed(row.thread)
+        return
+      }
+      if (
+        found.draft ||
+        found.merge !== "clean" ||
+        !found.green ||
+        !found.checks.every((check) => check.state === "passed")
+      )
+        return
+      // The slot stays busy through the merge, so no other tick can repeat it.
+      await github.merge(repository, row.number, mark.head, mark.method, false)
+      if (stopped) return
+      if (marks.get(key) === mark) marks.delete(key)
+      options.changed(row.thread)
+      const after = await github.read(repository, row.number)
+      if (!stopped && store.saveRead(row, after, now()))
+        options.changed(row.thread)
     })
   }
 
@@ -440,11 +545,17 @@ export function startWatch(options: WatchOptions): Watch {
         !over &&
         isRead(row.read) &&
         row.read.checks.some((check) => check.state === "running")
+      if (toRead.has(row.thread) && busy.has(key)) readSoon.add(row.thread)
       const ask = toRead.has(row.thread) && !busy.has(key)
       if (
         !ask &&
         !once &&
-        !due(key, row.readAt, checkRuns || (!over && thread.shown), at)
+        !due(
+          key,
+          row.readAt,
+          marks.has(key) || checkRuns || (!over && thread.shown),
+          at,
+        )
       ) {
         continue
       }
@@ -487,11 +598,18 @@ export function startWatch(options: WatchOptions): Watch {
   checkSignIn()
 
   return {
+    command,
+    forget(thread) {
+      for (const key of marks.keys())
+        if (key.startsWith(`${thread}\n`)) marks.delete(key)
+    },
     github: () => signIn,
     checked,
     pullRequests(thread) {
       if (signIn !== "signed_in") return undefined
-      return store.pullRequests(thread).flatMap((row) => viewOf(row) ?? [])
+      return store
+        .pullRequests(thread)
+        .flatMap((row) => viewOf(row, marks.has(keyOf(row))) ?? [])
     },
     poke(thread) {
       readSoon.add(thread)

@@ -307,6 +307,7 @@ export function startRunner(options: RunnerOptions): Runner {
 
   function makeHost(thread: string): ThreadHost {
     const host = makeThreadHost({
+      ...(watch ? { pullRequest: watch.command } : {}),
       store,
       thread,
       makeDriver(input) {
@@ -470,6 +471,7 @@ export function startRunner(options: RunnerOptions): Runner {
         countTurns()
         show(thread)
         // The children stay. The turn of each one that runs stops.
+        watch?.forget(thread)
         children.deleted(thread)
       }
       return receipt

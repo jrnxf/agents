@@ -14,6 +14,8 @@ export type FakeGhState = {
   auth: "signed_in" | "signed_out"
   /** The URL printed by a successful gh pr create. */
   createUrl?: string
+  methods?: string[]
+  autoError?: string
   /** The default branch of each repository. */
   defaultBranch?: string
   /** `owner/name#number`: the pull request node of the GraphQL answer. */
@@ -96,6 +98,14 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(`${state.createUrl}\n`)
     return 0
   }
+  if (args[0] === "pr" && args[1] === "ready") return 0
+  if (args[0] === "pr" && args[1] === "merge") {
+    if (args.includes("--auto") && state.autoError) {
+      process.stderr.write(state.autoError)
+      return 1
+    }
+    return 0
+  }
   if (args[0] === "run" && args[1] === "view") {
     const job = args.find((arg) => arg.startsWith("--job="))?.slice(6) ?? ""
     const log = state.logs?.[job]
@@ -128,12 +138,16 @@ async function main(args: string[]): Promise<number> {
     )
     return 0
   }
+  const methods = state.methods ?? ["squash", "merge", "rebase"]
   const branch = fields.get("branch") ?? ""
   process.stdout.write(
     JSON.stringify({
       data: {
         rateLimit: { cost: 1 },
         repository: {
+          squashMergeAllowed: methods.includes("squash"),
+          mergeCommitAllowed: methods.includes("merge"),
+          rebaseMergeAllowed: methods.includes("rebase"),
           defaultBranchRef: { name: state.defaultBranch ?? "main" },
           pullRequests: {
             nodes: state.heads?.[`${repository}:${branch}`] ?? [],
