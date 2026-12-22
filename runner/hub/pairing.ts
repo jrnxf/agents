@@ -140,6 +140,10 @@ export async function readHubFile(
     if (mode !== 0o600) {
       await handle.chmod(0o600)
       log(`${file} had mode ${mode.toString(8)}. The runner set 0600.`)
+      // Another user could read the credential until now.
+      log(
+        "Another user could read the runner credential. Pair this runner with the hub again.",
+      )
     }
     let body: unknown
     try {
