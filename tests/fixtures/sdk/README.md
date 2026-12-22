@@ -17,6 +17,7 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 | `thread-list`       | `thread.list` of the runner tool server, over HTTP with a token     |
 | `child-threads`     | `thread.start` 2 times, then `thread.wait` for both children        |
 | `thread-reference`  | `thread.read` of the thread that a reference block names            |
+| `pr-tools`          | `pr.open` of a draft, `pr.read`, then `pr.update` with ready        |
 | `echo-read`         | `demo.read_note` one time. The script has no scenario.              |
 | `notes-plan`        | `demo.read_note` 7 times. The script has no scenario.               |
 | `live-run`          | Bash 2 times, the first fails at once. Spend lines of the proxy.    |
@@ -28,7 +29,7 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 
 `steer-late`, `steer-tool` and `notice-prompt` are streams of one query in streaming input mode, as the runner's Claude driver runs a turn. Claude Code reads back each user message (`--replay-user-messages`), so they hold the read-backs, with the uuid that the script gave each message.
 
-No recording file calls `pr.open`. `tests/coding-run.test.ts` builds one at test time from `sandbox-builtins` and `defer-allow`.
+No recording file calls the `pr.open` tool of the service (`pr-tools` calls the one of the runner). `tests/coding-run.test.ts` builds one at test time from `sandbox-builtins` and `defer-allow`.
 
 ## Record again
 
@@ -39,6 +40,12 @@ bun run scripts/record-sdk.ts tool-call defer-allow
 ```
 
 The script scrubs each stream and refuses to write a file with a leak. `thread-list` starts the tool server of `runner/mcp/` on a free port with a stand-in runner. `child-threads` starts it with a real runner core in a temp folder: the query stands in for the turn of a parent thread, and each child runs on the fake driver. `thread-reference` starts the same core with two threads on the fake driver: its prompt is the text that the queue gave the driver of the parent, with the reference block. The scrubber writes its port as 9 and its thread token as `fixture-thread-token`. Read the new files before you commit them. A new recording also holds a new 7-day reset time, which some tests compare with their own clock.
+
+`pr-tools` writes to GitHub, so it runs only by its name. It needs a private scratch repository whose default branch is `main`, named as `owner/name`. The script clones it with `gh`, makes a branch with one commit, and starts the runner core with the real GitHub client: `gh` and git run with the sign-in and the git credentials of the machine. At the end it closes the pull request and deletes the branch. The recording names the repository `acme/widgets`. The run of 2026-12-21 cost about 0.0013 USD:
+
+```sh
+RECORD_PR_REPOSITORY=<owner/name> bun run scripts/record-sdk.ts pr-tools
+```
 
 ## The sandbox recording
 

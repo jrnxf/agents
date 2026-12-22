@@ -45,6 +45,7 @@ import { startRunner } from "../runner/core/core"
 import { claudeModes } from "../runner/drivers/claude/choices"
 import { isReadBack } from "../runner/drivers/claude/input"
 import { makeFakeDriver, stoppedResult } from "../runner/drivers/fake"
+import { makeGithubClient } from "../runner/github/client"
 import { makeTokenRegistry } from "../runner/mcp/registry"
 import { startToolServer } from "../runner/mcp/server"
 import { threadTools, toolInstructions } from "../runner/tools"
@@ -230,8 +231,12 @@ function write(
   streams: Stream[],
   folder = cwd,
   tokens: readonly string[] = [],
+  more: readonly PathRule[] = [],
 ): void {
-  const scrub = createScrubber({ paths: pathRules(folder), tokens })
+  const scrub = createScrubber({
+    paths: [...more, ...pathRules(folder)],
+    tokens,
+  })
   for (const stream of streams) {
     if (rawDir) {
       mkdirSync(rawDir, { recursive: true })
@@ -613,6 +618,7 @@ async function recordThreadList(): Promise<void> {
     modeOf: () => null,
     ask: refused,
     watch: () => () => {},
+    pulls: null,
     children: makeChildren({
       threads: () => threads,
       log: () => null,
@@ -918,6 +924,143 @@ async function recordThreadReference(): Promise<void> {
   }
 }
 
+// 10. The pull request tools on a real GitHub repository (thread-tools
+// issue 05): `pr.open` of a draft, `pr.read`, then `pr.update` with ready.
+// RECORD_PR_REPOSITORY names a private scratch repository as owner/name.
+// The script clones it, makes a branch with one commit, and at the end
+// closes the pull request and deletes the branch. The runner core runs `gh`
+// and git with the sign-in and the git credentials of this machine. The
+// recording names the repository `acme/widgets`.
+async function recordPrTools(): Promise<void> {
+  const repository = process.env.RECORD_PR_REPOSITORY ?? ""
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repository)) {
+    throw new Error(
+      "Set RECORD_PR_REPOSITORY to owner/name of a scratch repository.",
+    )
+  }
+  const folder = mkdtempSync(join(tmpdir(), "record-runner-"))
+  const work = join(cwd, "widgets")
+  const branch = `record-pr-tools-${randomUUID().slice(0, 8)}`
+  const sh = (args: string[], at = cwd) => {
+    const done = Bun.spawnSync(args, {
+      cwd: at,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    if (done.exitCode !== 0) {
+      throw new Error(
+        `${args.slice(0, 3).join(" ")} failed with ${done.exitCode}.`,
+      )
+    }
+    return done.stdout.toString().trim()
+  }
+  sh(["gh", "repo", "clone", repository, work, "--", "--quiet"])
+  sh(["git", "switch", "--quiet", "-c", branch], work)
+  writeFileSync(join(work, `${branch}.md`), "A note of the recording.\n")
+  sh(["git", "add", "."], work)
+  sh(["git", "commit", "--quiet", "-m", "Add a note"], work)
+
+  const registry = makeTokenRegistry()
+  const server = startToolServer({
+    registry,
+    tools: threadTools,
+    instructions: toolInstructions,
+    log: () => {},
+  })
+  let release: (() => void) | undefined
+  const core = startRunner({
+    folder,
+    keepAwake: { setTurns() {}, stop() {} },
+    processes: {
+      startedAt: async () => null,
+      bootedAt: async () => 0,
+      end: async () => {},
+    },
+    github: makeGithubClient(),
+    makeDriver({ sink }) {
+      const fake = makeFakeDriver({
+        sink,
+        script: () => ({ steps: [{ kind: "hold" }], result: stoppedResult }),
+      })
+      release = () => fake.release()
+      return fake
+    },
+  })
+  server.bind(core)
+  const thread = randomUUID()
+  await core.ready
+  const created = await core.command({
+    id: randomUUID(),
+    thread,
+    type: "thread.create",
+    runner: core.id,
+    place: { repository, folder: work },
+    provider: "claude",
+    model,
+    permissionMode: "default",
+    message: { id: randomUUID(), text: "The query stands in for this turn." },
+  })
+  if (created.state !== "accepted") throw new Error("no thread")
+  const access = server.access(thread)
+  const headers = { Authorization: `Bearer ${access.token}` }
+  let number: number | null = null
+  try {
+    const messages = await run(
+      'Call mcp__pr__open with the title "Add a note", the body "One note file." and draft true. Then call mcp__pr__read with no input. Then call mcp__pr__update with ready true. Then reply in one line with the number and the draft mark of the pull request.',
+      options({
+        mcpServers: {
+          thread: { type: "http", url: access.urls.thread, headers },
+          pr: { type: "http", url: access.urls.pr, headers },
+        },
+        mcpServersDelivery: "initialize",
+        allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+      }),
+      [access.token],
+    )
+    number = core.pulls?.rows(thread)[0]?.number ?? null
+    const linked = core
+      .log(thread)
+      ?.map((entry) => entry.event)
+      .find((event) => event.type === "pr.link")
+    if (number === null || linked?.type !== "pr.link" || linked.by !== "open") {
+      throw new Error("The query opened no pull request of the thread.")
+    }
+    const view = core.threads().find((one) => one.id === thread)
+    console.log(
+      `pull request #${number}: ${JSON.stringify(view?.pullRequests?.map((pr) => ({ state: pr.state, draft: pr.draft })))}`,
+    )
+    const scratch = { real: repository, invented: "acme/widgets" }
+    write(
+      [{ name: "pr-tools", messages: joinInputDeltas(messages) }],
+      cwd,
+      [access.token],
+      [scratch, { ...scratch, real: repository.toLowerCase() }],
+    )
+  } finally {
+    release?.()
+    await server.stop()
+    await core.stop()
+    rmSync(folder, { recursive: true, force: true })
+    // The scratch repository keeps no pull request and no branch of the run.
+    if (number !== null) {
+      sh([
+        "gh",
+        "pr",
+        "close",
+        String(number),
+        "--repo",
+        repository,
+        "--delete-branch",
+      ])
+    } else {
+      Bun.spawnSync(["git", "push", "--quiet", "origin", "--delete", branch], {
+        cwd: work,
+      })
+    }
+  }
+}
+
 const all: Record<string, () => Promise<void>> = {
   text: recordText,
   thinking: recordThinking,
@@ -952,6 +1095,7 @@ const all: Record<string, () => Promise<void>> = {
   "thread-list": recordThreadList,
   "child-threads": recordChildThreads,
   "thread-reference": recordThreadReference,
+  "pr-tools": recordPrTools,
 }
 
 // The streams of one recording share the part of the name before the dot.
@@ -995,7 +1139,11 @@ const picked = process.argv
   .filter(
     (arg, i, args) => !arg.startsWith("--") && !args[i - 1]?.startsWith("--"),
   )
-const names = picked.length > 0 ? picked : Object.keys(all)
+// `pr-tools` writes to a GitHub repository, so it runs only by its name.
+const names =
+  picked.length > 0
+    ? picked
+    : Object.keys(all).filter((name) => name !== "pr-tools")
 
 mkdirSync(fixtureDir, { recursive: true })
 if (rescrubDir) {
