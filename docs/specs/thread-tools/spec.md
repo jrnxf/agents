@@ -50,7 +50,7 @@ The spec is a success when all of these are true:
 | The panel lists child threads from the joined list of summaries, by `parent`. A row of the sidebar shows a child count with a fork icon, from `childCounts` | `chat/client/thread-panel.ts` (`childThreadsOf`), `chat/client/threads/join.ts` line 99, `web/src/components/thin-sidebar.tsx` lines 326 to 329 |
 | The fold of a turn says "· 1 child thread" from "the tool call of the turn that started the child". That is a gap of this spec | [Thread screens](../thread-screens/spec.md) section 5.14 |
 | A link into a thread has the form `<scheme>://threads/<thread id>`. The scheme is `LINK_SCHEME`, a placeholder until the task of the final name | `desktop/contract.ts`, `desktop/identity.ts`, [desktop shell](../desktop-shell/spec.md) section 5.19 |
-| The settings of the runner live on the runner, behind a settings path that the protocol does not have yet. The screens read "Needs a newer runner" until it exists | `chat/client/runner-settings.ts`, [desktop shell](../desktop-shell/spec.md) section 5.24 |
+| The settings of the runner live on the runner, behind its settings path (section 5.11). A row whose field the runner leaves out reads "Needs a newer runner" | `chat/client/runner-settings.ts`, [desktop shell](../desktop-shell/spec.md) section 5.24 |
 
 ### 2.2 The Agent SDK
 
@@ -373,7 +373,7 @@ All changes are additive under protocol rule 7.
 | New commands `pr.merge`, `pr.ready`, `pr.fix` | `chat/protocol/commands.ts` |
 | The summary gets optional `pullRequests`, in the shape of `PullRequestView`, plus `url`, `draft`, `repository` and `autoFix` | `chat/protocol/thread.ts`. `PullRequestView` moves from `chat/client/owner-label.ts` to the protocol |
 | `GET /v1/info` gets optional `github`: `signed_in`, `signed_out` or `missing` (no `gh` on the Mac, owner pick 7 of the build plan). A reader treats a value that it does not know as not known | `chat/protocol/`, `runner/server/server.ts` |
-| A new settings path of the runner: `GET /v1/settings` and `PATCH /v1/settings`, with one field now, `autoFix` (a boolean, default false) | `chat/protocol/`, `runner/server/server.ts`. It closes the settings path gap of desktop shell 5.24 for this field. The other fields of `chat/client/runner-settings.ts` keep their gap |
+| A new settings path of the runner: `GET /v1/settings` and `PATCH /v1/settings`. Its fields: `autoFix` (a boolean, default false), `keepAwake` (`off`, `power` or `battery`, default `power`, runner spec 5.6), `resumeCutTurn` (a boolean, default true, runner spec 5.5) and `repositories` (the override of `resumeCutTurn` for each repository, by its `owner/name`). Each field after `autoFix` is optional (rule 7). The `PATCH` of `repositories` merges by repository, and a null `resumeCutTurn` removes the override (RFC 7396) | `chat/protocol/`, `runner/server/server.ts`. It closes the settings path gap of desktop shell 5.24 |
 
 The gaps of thread screens 5.14 that this spec closes:
 
@@ -395,7 +395,7 @@ Two new tables, with Drizzle, in `runner/store/` (AGENTS.md):
 | Table | What it holds | Key |
 |---|---|---|
 | `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, auto-fix on or off, the tries, the runner's own merge-when-green mark with its approved head | The thread, the repository and the number |
-| `settings` | One row, as the `runner` table: `auto_fix` (0 or 1, default 0). Later fields of the runner settings join it | `key`, always 1 |
+| `settings` | One row, as the `runner` table: `auto_fix` (0 or 1, default 0), `keep_awake` (default `power`) and `resume_cut_turn` (0 or 1, default 1). Later fields of the runner settings join it | `key`, always 1 |
 
 - The children of a thread need no table: the `parent` of each `thread.start` gives them.
 - A `thread.wait` lives in memory. A restart ends it with the turn, so it needs no table.
@@ -510,4 +510,4 @@ The other build of the Mac app works on the thread panel, the sidebar, the quest
 - Code hosts other than GitHub (decision 0013, decision 2).
 - The full-screen review of changes: a spec of its own.
 - A new thread from a thread that the owner starts from the panel. `thread.create` takes `parent` from the app (section 5.8), and the screens can add the button later.
-- The other fields of the runner settings (keep-awake, resume a cut turn). They join the settings path of section 5.11 in their own issue.
+- The other fields of the runner settings (keep-awake, resume a cut turn). They joined the settings path of section 5.11 in the runner switches PR.

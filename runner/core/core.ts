@@ -33,6 +33,7 @@ import type {
   LogCursor,
   PrLinkEvent,
   Receipt,
+  RunnerSettingsPatch,
   ThreadPlace,
   ThreadState,
   ThreadSummary,
@@ -69,10 +70,13 @@ export type RunnerOptions = {
     command: Extract<Command, { type: "thread.create" }>,
   ) => Promise<void>
   processes?: ProcessTable
-  /** The keep-awake. The default holds the Mac awake while a turn runs. */
-  keepAwake?: Pick<KeepAwake, "setTurns" | "stop">
-  /** The owner setting "resume a cut turn" for the place of a thread. */
-  resumeCutTurn?: (place: ThreadPlace) => boolean
+  /**
+   * The keep-awake. The default holds the Mac awake while a turn runs. It
+   * takes its setting from the store at start, and at each change. A fake
+   * that has no `setSetting` takes none.
+   */
+  keepAwake?: Pick<KeepAwake, "setTurns" | "stop"> &
+    Partial<Pick<KeepAwake, "setSetting">>
   /** The clock of the store, in ms. */
   now?: () => number
   /**
@@ -135,7 +139,7 @@ export type Runner = {
   /** The settings of the runner (`GET /v1/settings`). */
   settings(): StoredSettings
   /** Changes the settings that the patch names (`PATCH /v1/settings`). */
-  changeSettings(patch: Partial<StoredSettings>): StoredSettings
+  changeSettings(patch: RunnerSettingsPatch): StoredSettings
   /**
    * What the tool server knows of a thread whose turn runs (tools for
    * threads spec, section 5.3). Null when the thread has no turn that runs,
@@ -204,16 +208,34 @@ function modeOf(host: ThreadHost) {
   )
 }
 
+/**
+ * Whether a cut turn of a thread in this place resumes by itself (runner
+ * spec 5.5): the override of its repository, or the default.
+ */
+export function resumesCutTurn(
+  settings: StoredSettings,
+  place: ThreadPlace,
+): boolean {
+  const repository = place.repository?.trim()
+  const own =
+    repository === undefined || repository === ""
+      ? undefined
+      : settings.repositories[repository]?.resumeCutTurn
+  return own ?? settings.resumeCutTurn
+}
+
 export function startRunner(options: RunnerOptions): Runner {
   // Private to the runner, not in a shared temp folder (runner spec 5.3).
   const records = join(options.folder, "shells")
   const processes = options.processes ?? makeSystemProcesses(records)
-  const keepAwake = options.keepAwake ?? makeKeepAwake()
-  const resumeCutTurn = options.resumeCutTurn ?? (() => true)
   const store: Store = openStore({
     folder: options.folder,
     ...(options.now ? { now: options.now } : {}),
   })
+  // The keep-awake acts on the setting that the store keeps, so a change
+  // holds after a restart (desktop shell spec 5.14).
+  const keepAwake = options.keepAwake ?? makeKeepAwake()
+  keepAwake.setSetting?.(store.settings().keepAwake)
   const clock = options.now ?? Date.now
   const attachments = makeAttachmentStore({
     folder: options.folder,
@@ -413,7 +435,9 @@ export function startRunner(options: RunnerOptions): Runner {
       if (hosts.get(thread) === host) show(thread)
     }
     return host
-      .recover({ resumeCutTurn: resume && resumeCutTurn(place) })
+      .recover({
+        resumeCutTurn: resume && resumesCutTurn(store.settings(), place),
+      })
       .then(settle, settle)
   }
 
@@ -670,7 +694,11 @@ export function startRunner(options: RunnerOptions): Runner {
     github: () => watch?.github(),
     githubChecked: () => watch?.checked ?? Promise.resolve(),
     settings: () => store.settings(),
-    changeSettings: (patch) => store.changeSettings(patch),
+    changeSettings(patch) {
+      const next = store.changeSettings(patch)
+      keepAwake.setSetting?.(next.keepAwake)
+      return next
+    },
     caller(thread) {
       if (stopped) return null
       const host = hosts.get(thread)

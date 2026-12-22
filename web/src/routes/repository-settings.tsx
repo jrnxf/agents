@@ -101,21 +101,26 @@ const resumeChoices: readonly Choice<"default" | "on" | "off">[] = [
   { value: "off", label: "Off" },
 ]
 
-/** The override of "resume a cut turn": the runner keeps it (spec 5.24). */
+/**
+ * The override of "resume a cut turn" for the repository, which the runner
+ * keeps by its `owner/name` (runner spec 5.5).
+ */
 function ResumeRow({ repository }: { repository: string }) {
   const view = useRunnerView()
-  const { values, change: write } = useRunnerSettings()
+  const { values, change } = useRunnerSettings()
   // The browser app has no runner, and a runner that does not answer gives
   // no settings (spec 5.14).
   if (!readsMacRunner || view.state !== "ok") return null
-  const own = values?.repositories[repository]?.resumeCutTurn
+  // A runner that leaves out the default keeps no override either (rule 7).
+  const needs = values !== undefined && values?.resumeCutTurn === undefined
+  const own = values?.repositories?.[repository]?.resumeCutTurn
   const value = own === undefined ? "default" : own ? "on" : "off"
   return (
     <SettingRow
       data-slot="repository-resume"
       title="Resume a cut turn after a restart"
       description={
-        values === null
+        needs
           ? NEEDS_NEWER_RUNNER
           : `The default: ${(values?.resumeCutTurn ?? true) ? "On" : "Off"}, from Settings.`
       }
@@ -127,11 +132,14 @@ function ResumeRow({ repository }: { repository: string }) {
           label="Resume a cut turn after a restart"
           value={value}
           choices={resumeChoices}
-          disabled={values === null}
+          disabled={needs}
           onChange={(picked) =>
-            write({
-              repository,
-              resumeCutTurn: picked === "default" ? null : picked === "on",
+            change({
+              repositories: {
+                [repository]: {
+                  resumeCutTurn: picked === "default" ? null : picked === "on",
+                },
+              },
             })
           }
         />

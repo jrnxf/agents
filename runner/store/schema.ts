@@ -191,4 +191,21 @@ export const settings = sqliteTable("settings", {
   key: integer("key").primaryKey(),
   /** Auto-fix is on for each pull request that the runner links from now on. */
   autoFix: integer("auto_fix", { mode: "boolean" }).notNull().default(false),
+  /** The keep-awake (runner spec 5.6): `off`, `power` or `battery`. */
+  keepAwake: text("keep_awake", { enum: ["off", "power", "battery"] })
+    .notNull()
+    .default("power"),
+  /** "Resume a cut turn after a restart" (runner spec 5.5). */
+  resumeCutTurn: integer("resume_cut_turn", { mode: "boolean" })
+    .notNull()
+    .default(true),
+})
+
+/**
+ * The override of "resume a cut turn" for one repository, by its
+ * `owner/name`. A repository with no row takes the default of `settings`.
+ */
+export const repositorySettings = sqliteTable("repository_settings", {
+  repository: text("repository").primaryKey(),
+  resumeCutTurn: integer("resume_cut_turn", { mode: "boolean" }).notNull(),
 })

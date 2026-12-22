@@ -2,7 +2,7 @@
 
 Status: built in PR 490.
 
-The runner has no settings path for keeping the Mac awake or resuming a cut turn. Both use their defaults.
+The runner keeps the keep-awake, "resume a cut turn" and its override for each repository behind its settings path, and acts on each one (the runner switches PR).
 
 Wave 7. Spec: [the desktop shell](../spec.md), section 5.14. The owner's answers of 2026-12-20 set the runner settings home and the global shortcut (spec section 7).
 

@@ -967,12 +967,14 @@ test("a new pull request ignores the default of Settings", async () => {
     pulls: { [`${REPOSITORY}#7`]: openPull(7, mergeHead) },
   })
   const first = startCore(gh, { folder })
-  expect(first.settings()).toEqual({ autoFix: false })
-  expect(first.changeSettings({ autoFix: true })).toEqual({ autoFix: true })
+  expect(first.settings()).toMatchObject({ autoFix: false })
+  expect(first.changeSettings({ autoFix: true })).toMatchObject({
+    autoFix: true,
+  })
   // The default holds after a restart of the runner.
   await first.stop()
   const runner = startCore(gh, { folder })
-  expect(runner.settings()).toEqual({ autoFix: true })
+  expect(runner.settings()).toMatchObject({ autoFix: true })
 
   const thread = crypto.randomUUID()
   await runner.command(

@@ -4,16 +4,11 @@
 // which show only while the runner answers. The browser app hides the group.
 import {
   DEFAULT_RUNNER_SETTINGS,
-  type KeepAwake,
   type RunnerView,
 } from "@jrnxf/agents/chat/client"
 import * as React from "react"
 
-import {
-  readsMacRunner,
-  useRunnerSettings,
-  useRunnerSettingsPath,
-} from "@/api/runner-settings"
+import { readsMacRunner, useRunnerSettings } from "@/api/runner-settings"
 import { useRunnerView } from "@/components/runner-state"
 import {
   ChoiceControl,
@@ -38,9 +33,11 @@ import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
 import { shell } from "@/lib/shell"
 
+import type { KeepAwake } from "@jrnxf/agents/chat/protocol"
+
 import type { RunnerUpdateState, ShellApi } from "../../../desktop/contract"
 
-/** The line under a runner setting that today's runner cannot keep. */
+/** The line under a runner setting that the runner does not keep. */
 export const NEEDS_NEWER_RUNNER = "Needs a newer runner."
 
 const keepAwakeChoices: readonly Choice<KeepAwake>[] = [
@@ -238,29 +235,37 @@ function LogRow({ api }: { api: ShellApi }) {
   )
 }
 
-/** Keep-awake and "Resume a cut turn": only while the runner answers. */
+/**
+ * Keep-awake, "Resume a cut turn" and auto-fix: only while the runner
+ * answers. A row whose field the runner leaves out, or a runner with no
+ * settings path, shows the default, off, and says why (rule 7).
+ */
 function RunnerSettingRows() {
   const { values, change } = useRunnerSettings()
-  // Null: today's runner has no settings path (spec 5.24). The rows show
-  // the defaults of the runner, off, and say why.
-  const shown = values ?? DEFAULT_RUNNER_SETTINGS
-  const needs = values === null
+  const loading = values === undefined
+  const keepAwake = values?.keepAwake
+  const resume = values?.resumeCutTurn
+  const autoFix = values?.autoFix
   return (
     <>
       <SettingRow
         data-slot="keep-awake"
         title="Keep the Mac awake while a turn runs"
-        description={needs ? NEEDS_NEWER_RUNNER : "A closed lid still sleeps."}
+        description={
+          !loading && keepAwake === undefined
+            ? NEEDS_NEWER_RUNNER
+            : "A closed lid still sleeps."
+        }
       >
-        {values === undefined ? (
+        {loading ? (
           <ChoiceSkeleton className="w-67" />
         ) : (
           <ChoiceControl
             label="Keep the Mac awake while a turn runs"
-            value={shown.keepAwake}
+            value={keepAwake ?? DEFAULT_RUNNER_SETTINGS.keepAwake}
             choices={keepAwakeChoices}
-            disabled={needs}
-            onChange={(keepAwake) => change({ keepAwake })}
+            disabled={keepAwake === undefined}
+            onChange={(next) => change({ keepAwake: next })}
           />
         )}
       </SettingRow>
@@ -268,53 +273,43 @@ function RunnerSettingRows() {
         data-slot="resume-cut-turn"
         title="Resume a cut turn after a restart"
         description={
-          needs
+          !loading && resume === undefined
             ? NEEDS_NEWER_RUNNER
             : "After a crash or an update, the turn goes on."
         }
       >
-        {values === undefined ? (
+        {loading ? (
           <SwitchSkeleton />
         ) : (
           <Switch
             aria-label="Resume a cut turn after a restart"
-            checked={shown.resumeCutTurn}
-            disabled={needs}
-            onCheckedChange={(resumeCutTurn) => change({ resumeCutTurn })}
+            checked={resume ?? DEFAULT_RUNNER_SETTINGS.resumeCutTurn}
+            disabled={resume === undefined}
+            onCheckedChange={(next) => change({ resumeCutTurn: next })}
+          />
+        )}
+      </SettingRow>
+      <SettingRow
+        data-slot="auto-fix"
+        title="Fix failed checks of new pull requests"
+        description={
+          !loading && autoFix === undefined
+            ? NEEDS_NEWER_RUNNER
+            : "A failed check starts a fix turn, at most 3 tries in a row."
+        }
+      >
+        {loading ? (
+          <SwitchSkeleton />
+        ) : (
+          <Switch
+            aria-label="Fix failed checks of new pull requests"
+            checked={autoFix ?? DEFAULT_RUNNER_SETTINGS.autoFix}
+            disabled={autoFix === undefined}
+            onCheckedChange={(next) => change({ autoFix: next })}
           />
         )}
       </SettingRow>
     </>
-  )
-}
-
-/**
- * The default of auto-fix for new pull requests (tools for threads issue 07),
- * from the settings path of the runner.
- */
-function AutoFixRow() {
-  const { values, change } = useRunnerSettingsPath()
-  return (
-    <SettingRow
-      data-slot="auto-fix"
-      title="Fix failed checks of new pull requests"
-      description={
-        values === null
-          ? NEEDS_NEWER_RUNNER
-          : "A failed check starts a fix turn, at most 3 tries in a row."
-      }
-    >
-      {values === undefined ? (
-        <SwitchSkeleton />
-      ) : (
-        <Switch
-          aria-label="Fix failed checks of new pull requests"
-          checked={values?.autoFix ?? false}
-          disabled={values === null}
-          onCheckedChange={(autoFix) => change({ autoFix })}
-        />
-      )}
-    </SettingRow>
   )
 }
 
@@ -333,7 +328,6 @@ export function MacSettings() {
         </>
       )}
       {view.state === "ok" && <RunnerSettingRows />}
-      {view.state === "ok" && <AutoFixRow />}
     </SettingsGroup>
   )
 }

@@ -370,7 +370,7 @@ Each source serves the same paths. An app has one client code and a base URL for
 | `GET /v1/runner/line` | The line of a runner | No | Yes |
 | `GET /v1/settings`, `PATCH /v1/settings` | The settings of the runner | Yes (tools for threads issue 07) | No |
 
-- `GET /v1/settings` answers `{ autoFix }`, a boolean: auto-fix is on for each pull request that the runner links from then on (default false). `PATCH /v1/settings` takes a part of it, and a field that the body leaves out keeps its value. Each later field is optional (rule 7). The schemas are `runnerSettingsSchema` and `runnerSettingsPatchSchema` in `chat/protocol/settings.ts`.
+- `GET /v1/settings` answers `{ autoFix, keepAwake, resumeCutTurn, repositories }`. `autoFix` is a boolean: auto-fix is on for each pull request that the runner links from then on (default false). `keepAwake` is `off`, `power` (the default) or `battery` (runner spec 5.6). `resumeCutTurn` is a boolean, true by default (runner spec 5.5). `repositories` gives the override of `resumeCutTurn` for each repository, by its `owner/name`. `PATCH /v1/settings` takes a part of it, and a field that the body leaves out keeps its value. The `PATCH` of `repositories` merges by repository, and a null `resumeCutTurn` removes the override (RFC 7396). Each field after `autoFix` is optional (rule 7): an older runner leaves it out, and the app reads "Needs a newer runner" for it. The schemas are `runnerSettingsSchema` and `runnerSettingsPatchSchema` in `chat/protocol/settings.ts`.
 
 - `GET /v1/threads` answers `{ threads, next }`. `threads` is the page of summaries, and `next` is the cursor of the next page, or null on the last page. An app reads pages until `next` is null. A runner gives all its threads on one page today.
 - An error answers with a 4xx or 5xx status and the body `{ code, message }`, the shape of `refusalSchema` in `chat/protocol/commands.ts`. `code` is for a program and `message` is a sentence for the owner. The list of codes only grows (rule 7):
@@ -845,4 +845,4 @@ These parts wait for other specs or for the owner's approval of this spec:
 - Second round. The `notes` field of `user.message`: notes issue 01. The fields of the sign-in: sign-in issue 03.
 - Second round. The search index of the hub, and the hub side of the history pages: the hub copy spec.
 - Second round. The quota of the Mac account as one view, and the list of modes of a driver: the drivers spec. `GET /v1/providers` already gives the modes.
-- Second round. The other runner settings, such as keep-awake and the resume of a cut turn. They get their own issue on the settings path of tools issue 07 (tools spec section 10).
+- Second round. The other runner settings, such as keep-awake and the resume of a cut turn. They joined the settings path of tools issue 07 in the runner switches PR (section 5.11 of the tools spec).

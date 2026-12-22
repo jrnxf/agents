@@ -486,10 +486,9 @@ export function startServer(options: ServerOptions): RunnerServer {
           "The body is not a settings patch.",
         )
       }
-      const { autoFix } = patch.data
-      return Response.json(
-        core.changeSettings(autoFix === undefined ? {} : { autoFix }),
-      )
+      // The store reads only the fields it knows, so a field of a newer app
+      // changes nothing here (rule 7).
+      return Response.json(core.changeSettings(patch.data))
     }
     if (
       (url.pathname === "/v1/threads" ||

@@ -93,7 +93,7 @@ describe("the keep-awake", () => {
 
     // "Also on battery" holds on battery. Off never holds.
     power.change("battery")
-    awake.setSetting("always")
+    awake.setSetting("battery")
     expect(processes.alive()).toHaveLength(1)
     awake.setSetting("off")
     expect(processes.alive()).toEqual([])

@@ -1,8 +1,17 @@
 // The settings of a runner (tools for threads spec 5.11): `GET /v1/settings`
 // answers them whole, and `PATCH /v1/settings` takes a part of them. Only
 // the schemas live here. Each later field is optional (rule 7), so an older
-// app reads the answer of a newer runner.
+// app reads the answer of a newer runner, and a newer app reads the answer
+// of an older runner: a field that the answer leaves out is a field that
+// the runner does not have.
 import { z } from "zod"
+
+/**
+ * "Keep the Mac awake while a turn runs" (runner spec 5.6): `off` never
+ * holds, `power` holds only on power, and `battery` also holds on battery.
+ */
+export const keepAwakeSchema = z.enum(["off", "power", "battery"])
+export type KeepAwake = z.infer<typeof keepAwakeSchema>
 
 /** The answer of `GET /v1/settings`. */
 export const runnerSettingsSchema = z.looseObject({
@@ -11,12 +20,42 @@ export const runnerSettingsSchema = z.looseObject({
    * False by default.
    */
   autoFix: z.boolean(),
+  /** The keep-awake. `power` by default (runner spec, section 6, item 3). */
+  keepAwake: keepAwakeSchema.optional(),
+  /**
+   * "Resume a cut turn after a restart" (runner spec 5.5). True by default.
+   */
+  resumeCutTurn: z.boolean().optional(),
+  /**
+   * The overrides of each repository, by its `owner/name` as in the place
+   * of a thread. A repository with no entry, or an entry with no
+   * `resumeCutTurn`, takes the default above.
+   */
+  repositories: z
+    .record(
+      z.string(),
+      z.looseObject({ resumeCutTurn: z.boolean().optional() }),
+    )
+    .optional(),
 })
 export type RunnerSettings = z.infer<typeof runnerSettingsSchema>
 
 /**
  * The body of `PATCH /v1/settings`: the fields to change. A field that it
- * leaves out keeps its value.
+ * leaves out keeps its value. `repositories` merges by repository, as a
+ * JSON merge patch does (RFC 7396): a repository that it leaves out keeps
+ * its overrides, and a null `resumeCutTurn` removes the override of that
+ * repository.
  */
-export const runnerSettingsPatchSchema = runnerSettingsSchema.partial()
+export const runnerSettingsPatchSchema = z.looseObject({
+  autoFix: z.boolean().optional(),
+  keepAwake: keepAwakeSchema.optional(),
+  resumeCutTurn: z.boolean().optional(),
+  repositories: z
+    .record(
+      z.string(),
+      z.looseObject({ resumeCutTurn: z.boolean().nullable().optional() }),
+    )
+    .optional(),
+})
 export type RunnerSettingsPatch = z.infer<typeof runnerSettingsPatchSchema>
