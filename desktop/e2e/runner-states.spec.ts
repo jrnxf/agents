@@ -99,6 +99,8 @@ test("a restart keeps the rows and reconnects from the cursor", async () => {
     { timeout: 10_000 },
   )
   await expect(row).toBeVisible()
+  // The skeleton must not come later either, while the line shows.
+  await expect(page.locator('[data-slot="sidebar-skeleton"]')).toHaveCount(0)
 
   await runner.up()
   await expect(runnerState(page)).toHaveCount(0, { timeout: 10_000 })
