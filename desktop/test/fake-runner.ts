@@ -285,6 +285,7 @@ export function cursorOf(request: FakeRequest): string | null {
  */
 function inList(request: FakeRequest, summary: ThreadSummary): boolean {
   const url = new URL(request.path, "http://runner")
+  // The server answered 400 for a value out of the filter.
   const filter = readArchived(url.searchParams.get("archived")) ?? "exclude"
   return matchesArchived(summary, filter)
 }
@@ -769,6 +770,21 @@ export async function startFakeRunner(
         problem(response, 400, `version_${version.update}`, version.message)
         return
       }
+    }
+    // As the real runner: the list takes only `exclude` or `only`.
+    const listPath =
+      pathname === "/v1/threads" || pathname === "/v1/threads/events"
+    const archived = new URL(target, "http://runner").searchParams.get(
+      "archived",
+    )
+    if (listPath && readArchived(archived) === null) {
+      problem(
+        response,
+        400,
+        "query_invalid",
+        "archived must be exclude or only.",
+      )
+      return
     }
     for (const route of routes) {
       const match = route.path.exec(pathname)

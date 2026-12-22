@@ -154,6 +154,10 @@ test("Archive, then Unarchive in the Archived view, sends two thread.update", as
   await page.keyboard.press("Enter")
   const view = page.locator('[data-slot="archived-view"]')
   await expect(view.getByText("Thread idle")).toBeVisible()
+  // The default list leaves the thread out, and it still opens.
+  await view.locator('[data-slot="archived-row"]').click()
+  await expect(page.locator('[data-slot="thread-view"]')).toBeVisible()
+  await expect(page.getByText("No such thread")).toHaveCount(0)
   await pick("Thread idle", "Unarchive")
   await expect
     .poll(commands)
