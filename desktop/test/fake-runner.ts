@@ -13,12 +13,15 @@ import {
   matchesArchived,
   parseCursor,
   PROTOCOL_VERSION,
+  raiseSeen,
   readArchived,
   readRequestVersion,
   receiptSchema,
+  seenBodySchema,
   sourceInfoSchema,
   threadSummarySchema,
   type RunnerReason,
+  type SeenBody,
   type ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 import { chmod, mkdtemp, rm } from "node:fs/promises"
@@ -539,6 +542,32 @@ export const ROUTES: FakeRoute[] = [
       if (body.type === "approval.answer") {
         answerApproval(runner, match[1] ?? "", body)
       }
+    },
+  },
+  {
+    // The seen mark (protocol 5.16), as the real runner: it keeps the larger
+    // mark, never past the last `seq`, and answers the mark it holds.
+    method: "PUT",
+    path: /^\/v1\/threads\/([^/]+)\/seen$/,
+    handle: ({ request, response, match, runner }) => {
+      const at = runner.threads.findIndex(({ id }) => id === match[1])
+      const summary = runner.threads[at]
+      if (summary === undefined) {
+        problem(response, 404, "thread_unknown", "No such thread.")
+        return
+      }
+      let body: SeenBody
+      try {
+        body = seenBodySchema.parse(JSON.parse(request.body))
+      } catch {
+        problem(response, 400, "body_invalid", "The body must be { seq }.")
+        return
+      }
+      const seq = raiseSeen(summary.seenSeq ?? 0, body.seq, summary.seq)
+      json(response, 200, { seq })
+      // A raise sends the summary again on the list stream.
+      if (seq > (summary.seenSeq ?? 0))
+        runner.write({ ...summary, seenSeq: seq })
     },
   },
   {

@@ -1,0 +1,1 @@
+{"id":"3c8e1f52-5a47-4b0e-8d36-7a1c9e2b4f60","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"thread.create","runner":"mac-1","place":{"repository":"example/app"},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":42,"message":{"id":"d1","text":"Start here."}}

@@ -120,6 +120,12 @@ export type Runner = {
   /** The whole log of a thread, archived ones too, or null. */
   log(thread: string): Entry[] | null
   /**
+   * Raises the seen mark of a thread (protocol 5.16). It gives the mark
+   * after the write, or null for a thread that the runner lacks. A write
+   * that raises the mark sends the summary again on the list stream.
+   */
+  markSeen(thread: string, seq: number): number | null
+  /**
    * The GitHub sign-in of the watch, for `GET /v1/info`, or undefined with
    * no watch or before its first check.
    */
@@ -312,6 +318,7 @@ export function startRunner(options: RunnerOptions): Runner {
       firstAt: facts.firstAt,
       lastAt: facts.lastAt,
       seq: facts.seq,
+      seenSeq: facts.seenSeq,
       archived: facts.archived,
       ...pullRequestsOf(host.thread),
     }
@@ -514,11 +521,21 @@ export function startRunner(options: RunnerOptions): Runner {
   // The sweep of the attachments, at the start and then each hour (spec
   // 5.9). A file that a thread or the hub holds stays.
   let sweeping: Promise<unknown> = Promise.resolve()
+  let sweepRuns = false
+  const sweepStop = new AbortController()
   function sweep() {
-    if (stopped) return
-    sweeping = attachments.sweep(clock()).catch((error: unknown) => {
-      console.error("The sweep of the attachments failed.", error)
-    })
+    // A sweep that hashes a large store can take more than an hour. The
+    // next one waits for the next tick, so stop awaits the only sweep.
+    if (stopped || sweepRuns) return
+    sweepRuns = true
+    sweeping = attachments
+      .sweep(clock(), sweepStop.signal)
+      .catch((error: unknown) => {
+        console.error("The sweep of the attachments failed.", error)
+      })
+      .finally(() => {
+        sweepRuns = false
+      })
   }
   sweep()
   const sweepMs = options.sweepMs ?? attachmentLimits.sweepMs
@@ -644,6 +661,12 @@ export function startRunner(options: RunnerOptions): Runner {
       if (stopped) return null
       return store.log(thread)?.entries ?? null
     },
+    markSeen(thread, seq) {
+      if (stopped) return null
+      const host = hosts.get(thread)
+      if (host === undefined || host.facts().seq === 0) return null
+      return host.seen(seq)
+    },
     github: () => watch?.github(),
     githubChecked: () => watch?.checked ?? Promise.resolve(),
     settings: () => store.settings(),
@@ -692,6 +715,7 @@ export function startRunner(options: RunnerOptions): Runner {
       stopping ??= (async () => {
         stopped = true
         if (sweepTimer !== null) clearInterval(sweepTimer)
+        sweepStop.abort()
         watch?.stop()
         watchers.clear()
         const open = [...hosts.values()]

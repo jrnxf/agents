@@ -33,6 +33,7 @@ import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 import { PostgresSessionStore } from "@/platform/runtime/session-store"
 import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
 import { listRunSamples } from "@/tests/support/samples"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { UsageResponse } from "@/platform/http/api-types"
 import type { Registry } from "@/platform/registry"
@@ -168,7 +169,8 @@ test("a real rate_limit_event gives a plan window with a utilization value", asy
   await executor.idle()
 
   const samples = await listRunSamples(db, run.id)
-  const response = await fetch(`http://127.0.0.1:${server.port}/api/usage`)
+  const api = fetchAs(await signIn(db))
+  const response = await api(`http://127.0.0.1:${server.port}/api/usage`)
   const usage = (await response.json()) as UsageResponse
   const budget = usage.budgets.find((entry) => entry.agentId === agentId)
   console.log(

@@ -46,6 +46,7 @@ import {
 } from "./core"
 
 import type {
+  ApprovalOption,
   AttachmentRef,
   Command,
   Entry,
@@ -320,6 +321,7 @@ function beforeResume(fake: FakeDriver, hook: () => void): Driver {
   return {
     modes: fake.modes,
     models: fake.models,
+    endTasks: () => fake.endTasks(),
     start: (turn, message) => fake.start(turn, message),
     steer: (turn, message) => fake.steer(turn, message),
     stop: (turn) => fake.stop(turn),
@@ -396,6 +398,42 @@ describe("the thread host", () => {
       runner.state(h.thread)?.options.find((o) => o.id === "effort")?.value,
     ).toBe("low")
     driver(h).release()
+  })
+
+  test("a thread with no mode takes the default mode of its provider", async () => {
+    const h = harness()
+    const sdk = fakeQuery([{ messages: load("text") }])
+    h.make = ({ sink, settings }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+      })
+    const runner = await h.start()
+    const { permissionMode: _, ...noMode } = {
+      ...create(h, "from the phone"),
+      provider: "claude",
+      model: "claude-opus-5-5",
+    }
+    const receipt = await runner.command(noMode)
+    expect(receipt.state).toBe("accepted")
+    await waitFor(
+      () => h.runner.state(h.thread)?.state === "idle",
+      "Claude finishes",
+    )
+    // The thread takes the default mode of Claude, the agent runs in it, and
+    // `thread.start` holds it, so each reader sees the real mode.
+    expect(sdk.calls[0]?.options.permissionMode).toBe("auto")
+    expect(
+      h.runner
+        .state(h.thread)
+        ?.options.find((option) => option.id === "permissionMode")?.value,
+    ).toBe("auto")
+    expect((await storedLog(h))[0]?.event).toMatchObject({
+      type: "thread.start",
+      permissionMode: "auto",
+    })
   })
 
   // Claude forgets the effort on resume. Check each query, including the
@@ -698,6 +736,28 @@ describe("the thread host", () => {
     expect(fake.bounds).toEqual([5_000])
   })
 
+  // Bug: a dev server that the agent started in the background lives on
+  // after the turn (runner issue 15), and it outlived the delete of its
+  // thread.
+  test("a delete of an idle thread ends the tasks of its agent", async () => {
+    const h = harness()
+    h.script = holdTurn
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await settle(h)
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "a ends")
+    expect(driver(h).tasksEnded).toBe(0)
+
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "thread.delete",
+    })
+    expect(driver(h).tasksEnded).toBe(1)
+  })
+
   // Bug: the driver table kept the group of an ended turn after the driver
   // ended it, so the restart check of a later start could end a process of
   // the owner that took the id.
@@ -763,6 +823,8 @@ describe("the thread host", () => {
 
     await h.runner.stop()
     expect(fake.ended).toEqual([4242])
+    // A task in the background ends with the runner (runner issue 15).
+    expect(driver(h).tasksEnded).toBe(1)
     // The row stays for the restart check, as after a crash.
     const store = openStore({ folder: h.folder })
     try {
@@ -961,7 +1023,11 @@ describe("the thread host", () => {
     const restarted = h.crash()
     await restarted.ready
     expect(restarted.state(h.thread)?.queued[0]?.notes).toEqual(notes)
-    await restarted.command(send(h, "c"))
+    // An empty list is no notes: the queued draft leaves the field out.
+    const empty = send(h, "c")
+    if (empty.type !== "message.send") throw new Error("Not a send.")
+    await restarted.command({ ...empty, draft: { ...empty.draft, notes: [] } })
+    expect(restarted.state(h.thread)?.queued.at(-1)).not.toHaveProperty("notes")
     await waitFor(
       () => driver(h).requests.some((r) => r.kind === "start"),
       "b starts",
@@ -1060,7 +1126,8 @@ describe("the thread host", () => {
   })
 
   // Bug: a draft over the note limits goes in the log for good, larger than
-  // the entry limit (notes spec 5.2 and decision 9).
+  // the entry limit (notes spec 5.2 and decision 9), or with one note id
+  // twice, which a reader keys on.
   test("the runner takes a draft over the note limits", async () => {
     const h = harness()
     const runner = await h.start()
@@ -1079,6 +1146,21 @@ describe("the thread host", () => {
     ).toMatchObject({
       state: "refused",
       reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    const twice = send(h, "b")
+    if (twice.type !== "message.send") throw new Error("Not a send.")
+    expect(
+      await runner.command({
+        ...twice,
+        draft: { ...twice.draft, notes: [note(0), note(0)] },
+      }),
+    ).toMatchObject({
+      state: "refused",
+      // The text names the places only: an id has no length cap.
+      reason: {
+        code: NOTE_REFUSAL.overLimit,
+        message: "Note 2 has the id of note 1.",
+      },
     })
     const first = create({ thread: crypto.randomUUID() }, "x")
     const long = { ...note(0), text: "x".repeat(8_001) }
@@ -1176,7 +1258,7 @@ describe("the thread host", () => {
     ]
     expect(await runner.command(bad)).toMatchObject({
       state: "refused",
-      reason: { code: HOST_REFUSAL.nameInvalid },
+      reason: { code: REFUSAL.nameInvalid },
     })
     const first = create(h, "a")
     first.message.attachments = [{ ...svg, kind: "image", bytes: 1 }]
@@ -1318,6 +1400,7 @@ describe("the thread host", () => {
     h.wrap = (fake) => ({
       modes: fake.modes,
       models: fake.models,
+      endTasks: () => fake.endTasks(),
       start: (turn, message) => fake.start(turn, message),
       resume: (turn, data, note) => fake.resume(turn, data, note),
       steer: (turn, message) => fake.steer(turn, message),
@@ -1633,6 +1716,7 @@ describe("the runner core", () => {
     h.wrap = (fake) => ({
       modes: fake.modes,
       models: fake.models,
+      endTasks: () => fake.endTasks(),
       start: (turn, message) => fake.start(turn, message),
       steer: (turn, message) => fake.steer(turn, message),
       stop: (turn) => fake.stop(turn),
@@ -1745,6 +1829,7 @@ describe("the runner core", () => {
     h.wrap = (fake) => ({
       modes: fake.modes,
       models: fake.models,
+      endTasks: () => fake.endTasks(),
       start: (turn, message) => fake.start(turn, message),
       steer: (turn, message) => fake.steer(turn, message),
       stop: (turn) => fake.stop(turn),
@@ -2044,6 +2129,71 @@ describe("the runner core", () => {
     )
   })
 
+  // Bug: the log kept only the state of an answer, so "Allow" and "Allow
+  // for this session" both read "You approved", and no screen could show
+  // the lasting grant after the answer.
+  test("an approval answer keeps the option that the owner chose", async () => {
+    const h = harness()
+    const options: ApprovalOption[] = [
+      { id: "once", label: "Allow", kind: "allow_once" },
+      { id: "session", label: "Allow for this session", kind: "allow_always" },
+      { id: "no", label: "Deny", kind: "reject_once" },
+    ]
+    h.script = endsWith(done, [
+      { kind: "approval", request: { ...ask, options } },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    const asked = await entryOf(h, (e) => e.event.type === "approval")
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "approval.answer",
+      approval: String(asked.event.id),
+      answer: { option: "session" },
+    } as Command)
+    const update = await entryOf(h, (e) => e.event.type === "approval.update")
+    expect(update.event).toMatchObject({
+      state: "approved",
+      option: "session",
+    })
+  })
+
+  test("an approval answer with an option the approval does not offer is refused", async () => {
+    const h = harness()
+    const options: ApprovalOption[] = [
+      { id: "once", label: "Allow", kind: "allow_once" },
+      { id: "no", label: "Deny", kind: "reject_once" },
+    ]
+    h.script = endsWith(done, [
+      { kind: "approval", request: { ...ask, options } },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    const asked = await entryOf(h, (e) => e.event.type === "approval")
+    const answer = (option: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "approval.answer",
+        approval: String(asked.event.id),
+        answer: { option },
+      } as Command)
+    expect(await answer("session")).toMatchObject({
+      state: "refused",
+      reason: { code: "answer_invalid" },
+    })
+    expect(runner.state(h.thread)?.state).toBe("waiting")
+    expect(await answer("once")).toMatchObject({ state: "accepted" })
+    await entryOf(h, (e) => e.event.type === "result")
+    const updates = (await storedLog(h))
+      .map((e) => e.event)
+      .filter((e) => e.type === "approval.update")
+    expect(updates).toEqual([
+      expect.objectContaining({ state: "approved", option: "once" }),
+    ])
+  })
+
   test("a thread.delete retried after a restart is refused as unknown", async () => {
     const h = harness()
     const runner = await h.start()
@@ -2071,6 +2221,7 @@ describe("the runner core", () => {
     h.wrap = (fake) => ({
       modes: fake.modes,
       models: fake.models,
+      endTasks: () => fake.endTasks(),
       start: (turn, message) => fake.start(turn, message),
       steer: (turn, message) => fake.steer(turn, message),
       stop: (turn) => fake.stop(turn),
@@ -2312,6 +2463,7 @@ describe("the clean stop", () => {
     h.wrap = (fake) => ({
       modes: fake.modes,
       models: fake.models,
+      endTasks: () => fake.endTasks(),
       start: (turn, message) => fake.start(turn, message),
       resume: (turn, data, note) => fake.resume(turn, data, note),
       steer: (turn, message) => fake.steer(turn, message),
@@ -2356,6 +2508,7 @@ describe("the clean stop", () => {
         return {
           modes: fake.modes,
           models: fake.models,
+          endTasks: () => fake.endTasks(),
           start: (turn, message) => fake.start(turn, message),
           resume: (turn, data, note) => fake.resume(turn, data, note),
           steer: (turn, message) => fake.steer(turn, message),

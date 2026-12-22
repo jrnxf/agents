@@ -406,7 +406,7 @@ Wave 3 waits for the runner to serve attachments (runner issue 08), so a page ca
 1. Each item of section 1 passes in a test against the fake driver.
 2. A test sends a message with one note of each kind, kills the runner, and reads the same notes back from the log after the restart.
 3. A test reads a log with an anchor kind of `"shape"`, and the bubble shows the note text and its copy.
-4. A browser test in Chromium and in WebKit shows that the page layer runs, and that an inline script of an agent page, a script file of the app origin with no nonce, and a read of `parent.document` all fail.
+4. A browser test in Chromium (in CI, with a one-time WebKit proof, notes issue 06) shows that the page layer runs, and that an inline script of an agent page, a script file of the app origin with no nonce, and a read of `parent.document` all fail.
 5. A test posts a send request from a page frame. The note goes to the tray, and no message is sent.
 6. A test sends a note whose comment holds `</note>`, and the agent text holds it escaped.
 7. `bun preflight` passes.

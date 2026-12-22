@@ -40,8 +40,12 @@ export const threadCreateSchema = z.looseObject({
   provider: z.string(),
   model: z.string(),
   effort: z.string().optional(),
-  // A free string: the permission mode is an open question of the runner spec.
-  permissionMode: z.string(),
+  /**
+   * A free string: the permission mode is an open question of the runner
+   * spec. With none, the runner takes the `defaultMode` of the provider and
+   * writes it on `thread.start` (spec 5.20).
+   */
+  permissionMode: z.string().optional(),
   message: draftSchema,
   /**
    * The title. The runner copies it to `thread.start`. With none, the
@@ -90,15 +94,21 @@ export const turnRetrySchema = z.looseObject({
   type: z.literal("turn.retry"),
 })
 
+/** The longest option id that `approval.answer` takes. */
+export const MAX_OPTION_ID_LENGTH = 200
+
 export const approvalAnswerSchema = z.looseObject({
   ...base,
   type: z.literal("approval.answer"),
   /** The approval to answer. One that has an answer already refuses it. */
   approval: z.string(),
-  /** The two answers of today, or the id of an option of the approval. */
+  /**
+   * The two answers of today, or the id of an option of the approval. An id
+   * that the approval does not offer is refused (spec 5.2).
+   */
   answer: z.union([
     z.enum(["approve", "deny"]),
-    z.looseObject({ option: z.string() }),
+    z.looseObject({ option: z.string().min(1).max(MAX_OPTION_ID_LENGTH) }),
   ]),
   note: z.string().optional(),
 })
@@ -280,6 +290,11 @@ export const REFUSAL = {
   attachmentUnknown: "attachment_unknown",
   /** The draft holds more than 100 attachments, or more than 80 MiB. */
   attachmentsTooLarge: "attachments_too_large",
+  /**
+   * An attachment of the draft has a name that the upload refuses: the same
+   * code and rule as `POST /v1/attachments` (runner spec 5.9).
+   */
+  nameInvalid: "name_invalid",
 } as const
 
 /**
@@ -345,6 +360,12 @@ export type ThreadView = {
   /** "closed": its turn ended or was cancelled, so no agent reads an answer. */
   approvals: ReadonlyMap<string, "open" | "answered" | "closed">
   /**
+   * The option ids of each approval that offers a list (spec 5.2). A view
+   * with no entry for an approval offers no option for it, and refuses
+   * each `{ option }` answer to it.
+   */
+  approvalOptions?: ReadonlyMap<string, readonly string[]>
+  /**
    * Each question of the thread. A runner with no question support leaves
    * it out, and refuses each `question.answer` as unknown.
    */
@@ -378,6 +399,17 @@ export function refuseForState(
       return refuse(command, {
         code: REFUSAL.turnEnded,
         message: "The turn of the approval has ended.",
+      })
+    }
+    const { answer } = command
+    if (
+      typeof answer === "object" &&
+      view.approvalOptions?.get(command.approval)?.includes(answer.option) !==
+        true
+    ) {
+      return refuse(command, {
+        code: REFUSAL.answerInvalid,
+        message: "The approval offers no such option.",
       })
     }
   }

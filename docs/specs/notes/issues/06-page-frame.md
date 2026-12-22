@@ -1,6 +1,6 @@
 # The page frame boundary
 
-Status: not built.
+Status: built in PR 574.
 
 Wave 3. Spec: [notes on any output](../spec.md), section 5.5 (the page frame boundary), rule 4, the owner's pick 7.4, and "done when" item 4.
 
@@ -27,14 +27,16 @@ Notes 1 and 2 of the page frame boundary, spec section 5.5, word for word:
 
 Checks:
 
-- A browser test in Chromium and in WebKit shows that the layer file with the nonce runs, and that an inline script of an agent page, a script file of the app origin with no nonce, and a read of `parent.document` all fail. ("Done when" item 4.)
+- A browser test in Chromium (in CI, with the one-time WebKit proof below) shows that the layer file with the nonce runs, and that an inline script of an agent page, a script file of the app origin with no nonce, and a read of `parent.document` all fail. ("Done when" item 4.)
 - The frame never has `allow-same-origin`.
 - Each `srcdoc` gets a new nonce. Two frames never share one.
 - `bun preflight` passes, and `bun run test:desktop` passes.
 
+The WebKit proof passed on 2026-12-22 with the WebKit build of Playwright 1.65 (build 2388). WebKit does not run in CI. Run this spec with a WebKit project again when Playwright moves to a new major version.
+
 ## Tests
 
-1. Browser test, Chromium and WebKit: "a script of an agent page runs in the page frame". Score 95: it guards the one security boundary of the spec, and only a real browser engine can prove a CSP and a sandbox.
+1. Browser test, Chromium in CI, with the one-time WebKit proof above: "a script of an agent page runs in the page frame". Score 95: it guards the one security boundary of the spec, and only a real browser engine can prove a CSP and a sandbox.
 2. "two page frames share one nonce"
 
 ## Files

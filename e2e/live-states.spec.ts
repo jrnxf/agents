@@ -8,6 +8,7 @@ import {
   shortStates,
 } from "./support/live-checks"
 import { watchLiveStates, type Frame } from "./support/live-frames"
+import { sharedState } from "./support/session"
 
 // The guard of docs/specs/live-run-stability (issue 09). Every bug of spec
 // 2.1 lived for 17-42ms: a person sees a flash, and a screenshot almost never
@@ -22,7 +23,7 @@ import { watchLiveStates, type Frame } from "./support/live-frames"
 
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+test.use({ baseURL, storageState: sharedState() })
 
 // With liveRunInput the echo agent plays tests/fixtures/sdk/live-run.jsonl:
 // it thinks for about 2s, runs a command that fails at once, writes and runs

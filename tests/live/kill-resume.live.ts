@@ -29,6 +29,7 @@ import { createDb, type Db } from "@/platform/db/pool"
 import { getRun, readEventsAfter, type RunRecord } from "@/platform/db/runs"
 import { startPostgres, type TestPostgres } from "@/platform/testing/postgres"
 import { freePort, spawnService, until } from "@/tests/support/service-process"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { Subprocess } from "bun"
 
@@ -100,7 +101,8 @@ test("a hard kill during a write call, then a start: the run resumes, and no too
 
   const first = await startService(databaseUrl, port, true)
   db = createDb(databaseUrl)
-  const response = await fetch(`${first.url}/api/runs`, {
+  const api = fetchAs(await signIn(db))
+  const response = await api(`${first.url}/api/runs`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: first.url },
     body: JSON.stringify({ agentId }),
