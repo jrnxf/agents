@@ -24,6 +24,7 @@ import {
   retryOutgoing,
   sendCommand,
   sendHowOf,
+  uniqueNotes,
   type Delivery,
   type Outgoing,
   type PickView,
@@ -339,11 +340,16 @@ export function ThreadComposer({
   function putBack(message: Outgoing) {
     const { draft } = message.command
     setOutgoing((all) => all.filter((o) => o.command.draft.id !== draft.id))
-    // The text comes back to the field, unless the owner wrote there since.
-    // The notes come back to the tray, unless it holds new ones.
-    if (text.trim() === "") setText(draft.text)
-    if (notes.length === 0 && draft.notes !== undefined) {
-      appDrafts.write(threadId, { notes: draft.notes })
+    // A take back calls this after an await, so the draft is read from the
+    // store, not from the render. The text comes back to the field, unless
+    // the owner wrote there since. The notes come back before the notes of
+    // the tray, so none is lost.
+    const now = appDrafts.read(threadId)
+    if (now.text.trim() === "") setText(draft.text)
+    if (draft.notes !== undefined && draft.notes.length > 0) {
+      appDrafts.write(threadId, {
+        notes: uniqueNotes([...draft.notes, ...now.notes]),
+      })
     }
     field.current?.focus()
   }
