@@ -256,10 +256,11 @@ function SystemLine({ line }: { line: ThreadLine }) {
     <p
       data-slot="thread-line"
       data-kind={line.kind}
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      className="flex items-start gap-1.5 text-xs text-muted-foreground"
     >
-      <Icon aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0">
+      {/* At the top, so a line that wraps keeps its icon on the first line. */}
+      <Icon aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span className="min-w-0 wrap-break-word">
         <CodeSpans text={line.text} />
       </span>
     </p>
