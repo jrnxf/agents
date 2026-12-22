@@ -195,6 +195,8 @@ type Turn = {
    * message: its uuid is one that no read-back holds.
    */
   prompt: UUID
+  /** A turn that Claude Code started by itself: a task turn. */
+  task: boolean
   /**
    * The messages of a task turn until the queue took it (`begin` of the
    * sink), or null. A message of the owner that starts a turn first takes
@@ -788,6 +790,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   // The task turn takes the messages of the turn so far, and waits for the
   // queue. A message of the owner that the queue started first takes them.
+  // Before the queue, the query takes the options of the thread now, as a
+  // message of the owner would: a task turn never runs in a mode that the
+  // owner left.
   function taskTurn(q: Live) {
     const id: string = randomUUID()
     const turn = makeTurn(id, q, null)
@@ -796,7 +801,50 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     q.early = null
     q.notice = false
     const took = (taken: boolean) => tookTask(turn, taken)
-    void sink.begin(id).then(took, () => took(false))
+    void fits(q)
+      .then(async (fit) => {
+        if (!fit) {
+          unfit(turn)
+          return
+        }
+        took(await sink.begin(id))
+      })
+      .catch(() => took(false))
+  }
+
+  /**
+   * Whether the live query takes the options of the thread now, as `joins`
+   * checks for a message of the owner. A change that needs a new process,
+   * a change that Claude Code refuses or a swap of the folder of the
+   * copies gives false.
+   */
+  async function fits(q: Live): Promise<boolean> {
+    const options = { ...config.options() }
+    if (needsNewProcess(q, options, filesFolder())) return false
+    const applied = apply(q, options).then(
+      () => true,
+      () => false,
+    )
+    let fit = false
+    const settled = await within(
+      applied.then((ok) => {
+        fit = ok
+      }),
+      graceMs,
+    )
+    return settled && fit && filesFolder() === q.files
+  }
+
+  // A task turn that cannot run in the live query ends it, with its tasks,
+  // as a message of the owner would. The turn never shows.
+  function unfit(turn: Turn) {
+    if (turn.waiting === null || turn.finished) return
+    turn.waiting = null
+    turn.take()
+    drop(turn)
+    const q = turn.live
+    q.orphan = true
+    end(q)
   }
 
   function tookTask(turn: Turn, taken: boolean) {
@@ -1174,6 +1222,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       id,
       live: q,
       prompt,
+      task: message === null,
       waiting: null,
       taken,
       take,
@@ -1453,6 +1502,19 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     async endTasks() {
       if (current !== null && !current.over) end(current)
       await last
+    },
+    // The owner changed a model, a mode or an effort. The live query takes
+    // it at once, as Claude Code takes a mode change during a turn, so a
+    // task turn never runs in a mode that the owner left. A change that
+    // needs a new process ends a query with no turn of the owner, as the
+    // next message would. A turn of the owner keeps its process, and its
+    // next turn starts a new one.
+    async optionsChanged() {
+      const q = current
+      if (q === null || q.query === null || q.over || q.ending) return
+      const owner = q.turn !== null && !q.turn.task
+      if (await fits(q)) return
+      if (!owner && !q.over) end(q)
     },
     // The process and the other tasks live on. Claude Code gives a notice
     // with the status `stopped`, which starts no turn.

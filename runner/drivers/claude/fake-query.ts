@@ -97,6 +97,8 @@ export type Play = {
    * gave the rest of its answer before it read the interrupt.
    */
   lateStop?: boolean
+  /** Runs at each change of a model, a mode or an effort, before it counts. */
+  onChange?: () => void
 }
 
 export type FakeCall = {
@@ -377,13 +379,16 @@ export function fakeQuery(plays: Play[]) {
         call.stoppedTasks.push(task)
       },
       setModel: async (model?: string) => {
+        play.onChange?.()
         call.changes.push({ model })
       },
       setPermissionMode: async (mode: string) => {
+        play.onChange?.()
         call.changes.push({ mode })
         return { mode }
       },
       applyFlagSettings: async (settings: Record<string, unknown>) => {
+        play.onChange?.()
         call.changes.push(settings)
       },
     }) as unknown as Query

@@ -30,6 +30,10 @@ Each pick is reversible.
 - A message of the owner that the queue started first takes the messages of a task turn that waits (the read-back rule). The other choice, a refusal of the message, would lose it.
 - The kind map: `local_agent` and `local_workflow` are `agent`, each other type is `shell`. The driver records the start time when it first sees a task: the SDK gives none.
 - `perTaskStopAffordance` stays off, so a cancel still ends a background subagent.
+- An option change (`option.set`) reaches the live query at once, also during a turn of the owner. Claude Code takes a mode change during a turn too. A change that needs a new process, or that Claude Code refuses, ends the live query only when no turn of the owner runs. Else the next message of the owner starts the new process.
+- A task turn checks the options and the folder of the copies before it begins, as a message of the owner does. When the live query cannot take them, the task turn ends the live query with its tasks, and never shows.
+- `task.stop` runs outside the lane of the thread, because it changes no state of the thread. So a slow stop does not hold the commands after it.
+- `task.stop` writes no log entry. The choice of a small entry is open in [thread screens issue 13](../../thread-screens/issues/13-task-turns-and-task-list.md).
 
 ## Why
 
@@ -50,6 +54,10 @@ With issue 15, a shell lives across turns, but the agent does not react to its e
 2. "a message during a task turn runs at the same time as it"
 3. "a task turn runs a tool with no approval in a guarded mode"
 4. "a stop of one task stops the whole thread"
+5. "a task turn runs in the mode that the owner left"
+6. "a task turn runs with a link in place of the copies folder"
+7. "a task turn during a turn of the owner runs beside it"
+8. "a link in place of the copies folder during an option change joins the live query"
 
 ## Files
 
@@ -59,7 +67,7 @@ Changed: `runner/drivers/claude/driver.ts`, `runner/drivers/contract.ts`, `runne
 
 Inside this spec: issue 15 (the live query and the list of tasks). If issue 17 lands first, "Pause new runs" does not hold a task turn (spec section 5.14).
 
-Across specs: none. The task list and its stop button belong to the thread screens spec.
+Across specs: none. The task list and its stop button belong to [thread screens issue 13](../../thread-screens/issues/13-task-turns-and-task-list.md).
 
 ## What it does not do
 

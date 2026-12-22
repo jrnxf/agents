@@ -103,7 +103,10 @@ function receiptOf(
 }
 
 /** The driver as the queue uses it. The thread host ends the tasks. */
-export type QueueDriver = Omit<Driver, "endTasks" | "stopTask">
+export type QueueDriver = Omit<
+  Driver,
+  "endTasks" | "stopTask" | "optionsChanged"
+>
 
 export function makeQueue(options: {
   driver: QueueDriver

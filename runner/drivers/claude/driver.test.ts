@@ -724,8 +724,13 @@ describe("the Claude driver", () => {
     const refused = new Promise<boolean>((resolve) => (refuse = resolve))
     const record = recordingSink(undefined, undefined, () => refused)
     const messages = [...taskTurn, ...liveQuery.slice(liveQueryFirstEnd + 1)]
+    // It stands still after the answer of the task turn, so the answer
+    // waits with the turn for the queue.
+    const answer = messages.findIndex(
+      (m, i) => i > taskTurnCall && m.type === "assistant",
+    )
     const { fake, driver } = make(
-      [{ messages, holdAt: taskTurnCall + 1 }],
+      [{ messages, holdAt: answer + 1 }],
       record.sink,
     )
     await driver.start("turn-1", { id: "d1", text: "Run sleep." })
@@ -1144,6 +1149,83 @@ describe("the Claude driver", () => {
       expect(fake.calls).toHaveLength(2)
       expect(fake.calls[0]?.options.abortController?.signal.aborted).toBe(true)
       expect(fake.calls[1]?.options).not.toHaveProperty("additionalDirectories")
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  // Bug: the agent put a link in place of the copies folder during the
+  // change of a mode for the next turn. The check before the change passed,
+  // so the turn joined the live query with the link in
+  // `additionalDirectories` (review of PR 561).
+  test("a link in place of the copies folder during an option change joins the live query", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "claude-files-"))
+    try {
+      const files = join(folder, "files")
+      const record = recordingSink()
+      const first = turnOne()
+      const swap = () => {
+        rmSync(files, { recursive: true, force: true })
+        symlinkSync(join(folder, "secret"), files)
+      }
+      let options: ClaudeThreadOptions = { mode: "default" }
+      const fake = fakeQuery([
+        { messages: first, holdAt: first.length, onChange: swap },
+        { messages: load("text") },
+      ])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: "/home/user/project",
+        options: () => options,
+        query: fake.query,
+        now: () => 0,
+        exitGraceMs: 20,
+        files,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Start the server." })
+      await record.ended("turn-1")
+      options = { mode: "acceptEdits" }
+      await driver.start("turn-2", { id: "d2", text: "Say hi." })
+      const ended = record.ended("turn-2").then(() => "ended")
+      const late = new Promise((resolve) => setTimeout(resolve, 2_000, "late"))
+      expect(await Promise.race([ended, late])).toBe("ended")
+      expect(fake.calls).toHaveLength(2)
+      expect(fake.calls[1]?.options).not.toHaveProperty("additionalDirectories")
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  // Bug: a task turn ran in the live query after the agent put a link in
+  // place of the copies folder, so the agent could read what the link
+  // names in a turn that no message of the owner started (review of PR
+  // 600).
+  test("a task turn runs with a link in place of the copies folder", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "claude-files-"))
+    try {
+      const files = join(folder, "files")
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: taskTurn, holdAt: taskTurnCall }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: "/home/user/project",
+        options: () => ({}),
+        query: fake.query,
+        now: () => 0,
+        exitGraceMs: 20,
+        files,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+      await record.ended("turn-1")
+      await fake.held()
+      rmSync(files, { recursive: true })
+      symlinkSync(join(folder, "secret"), files)
+      fake.release()
+      const aborted = () =>
+        fake.calls[0]?.options.abortController?.signal.aborted === true
+      for (let i = 0; i < 200 && !aborted(); i += 1) await tick()
+      expect(aborted()).toBe(true)
+      expect(record.calls.some((c) => c.kind === "begin")).toBe(false)
     } finally {
       rmSync(folder, { recursive: true, force: true })
     }

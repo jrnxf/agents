@@ -2722,6 +2722,67 @@ describe("the task turn", () => {
     expect(message).toBeGreaterThan(result)
   })
 
+  // Bug: a task ended while a turn of the owner ran, and its turn of
+  // Claude Code got a turn of the thread beside the one that ran (review of
+  // PR 600).
+  test("a task turn during a turn of the owner runs beside it", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    expect(await driver(h).task()).toBeNull()
+    expect(runner.threads()[0]?.turn).toBe(startedTurn(h))
+    driver(h).release()
+    await stateIs(h, "idle")
+    const log = await storedLog(h)
+    const starts = log.filter((e) => e.event.type === "run.start")
+    expect(starts.some((e) => e.event.origin === "task")).toBe(false)
+  })
+
+  // Bug: option.set reached Claude Code only with the next message. A task
+  // turn after the change ran in the mode that the owner left, such as
+  // acceptEdits, with no card (review of PR 600).
+  test("a task turn runs in the mode that the owner left", async () => {
+    const h = harness()
+    const turns = load("task-turn")
+    const firstEnd = turns.findIndex((m) => m.type === "result")
+    const call = turns.findIndex(
+      (m, i) => i > firstEnd && m.type === "stream_event",
+    )
+    const sdk = fakeQuery([{ messages: turns, holdAt: call }])
+    h.make = ({ sink, settings }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+      })
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "Run sleep."),
+      provider: "claude",
+      model: "claude-opus-5-5",
+      permissionMode: "acceptEdits",
+    })
+    await sdk.held()
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "option.set",
+      option: "permissionMode",
+      value: "default",
+    })
+    // The mode reached Claude Code before the model call of the task turn.
+    expect(sdk.calls[0]?.changes).toContainEqual({ mode: "default" })
+    sdk.release()
+    await waitFor(
+      () => runner.threads()[0]?.state === "running",
+      "the task turn",
+    )
+    await stateIs(h, "idle")
+    expect(sdk.calls).toHaveLength(1)
+  })
+
   // Bug: the only stop was a cancel of the turn, which ends every task of
   // the thread. A stop of one task must reach that task alone, and the
   // summary must show which tasks live (runner issue 16).

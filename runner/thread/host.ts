@@ -1485,7 +1485,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           const effort = effortFor(command.value)?.value
           if (effort) event.effort = effort
         }
-        return writeUpdate(command, event, {})
+        const receipt = writeUpdate(command, event, {})
+        // The live agent takes the option now, in the lane, so two changes
+        // reach it in their order (runner spec 5.13).
+        await driver?.optionsChanged?.().catch(() => undefined)
+        return receipt
       }
       case "thread.update": {
         const event: ThreadUpdateEvent = {
@@ -1504,8 +1508,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       case "task.stop": {
         // A task that the list no longer holds ended already: the receipt
         // has no effect (runner spec 5.13).
+        // The stop changes no state of the thread, so it runs outside the
+        // lane: a slow stop holds no other command.
         if (tasks.some((task) => task.id === command.task)) {
-          await driver?.stopTask?.(command.task).catch(() => undefined)
+          void driver?.stopTask?.(command.task).catch(() => undefined)
         }
         const receipt: Receipt = { command: command.id, state: "accepted" }
         keepReceipt(command, receipt)
