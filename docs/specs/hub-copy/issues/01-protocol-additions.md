@@ -1,6 +1,6 @@
 # The protocol additions of the hub copy
 
-Status: built in PR n.
+Status: built in PR 547.
 
 Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.2 (the close codes), 5.4, 5.12 and 5.13, and the owner's pick 6.1.4. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.2, 5.5, 5.7, 5.8, 5.10 and 5.11, rule 7.
 
