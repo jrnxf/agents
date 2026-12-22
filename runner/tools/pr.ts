@@ -484,7 +484,7 @@ export const prMerge = defineTool({
           question: `Merge ${name}#${number} ${when === "green" ? "when checks pass" : "now"}?`,
           effect:
             when === "green"
-              ? "GitHub will merge it automatically. If unavailable, this Mac will wait for green checks."
+              ? "This Mac merges this commit when its checks pass. A later push cancels it."
               : "This merges the pull request on GitHub.",
           fields: [],
           body: null,

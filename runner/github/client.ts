@@ -169,15 +169,22 @@ export type GithubClient = {
     number: number,
     change: { title?: string; body?: string },
   ): Promise<void>
+  /** The first merge method that the repository allows. */
   mergeMethod(repository: Repository): Promise<MergeMethod>
-  /** False only when GitHub refuses auto-merge and the watch should take over. */
+  /**
+   * Merges now, only while the head is `head` (`--match-head-commit`). It
+   * throws a `GithubError`.
+   */
   merge(
     repository: Repository,
     number: number,
     head: string,
     method: MergeMethod,
-    auto: boolean,
-  ): Promise<boolean>
+  ): Promise<void>
+  /**
+   * Turns off GitHub auto-merge that is on for a pull request. The runner
+   * never turns it on (spec 5.9).
+   */
   disableAuto(repository: Repository, number: number): Promise<void>
   /** Marks a draft ready for review. It throws a `GithubError`. */
   ready(repository: Repository, number: number): Promise<void>
@@ -695,26 +702,16 @@ export function makeGithubClient(
       throw new GithubError("failed", "GitHub gave no allowed merge method.")
     },
 
-    async merge(repository, number, head, method, auto) {
+    async merge(repository, number, head, method) {
       checkNumber(number)
-      const done = await run([
+      await write([
         "pr",
         "merge",
         String(number),
         repoFlag(repository),
-        ...(auto ? ["--auto"] : []),
         `--${method}`,
         `--match-head-commit=${head}`,
       ])
-      if (done.code === 0) return true
-      if (
-        auto &&
-        /auto[- ]?merge (?:is )?(?:not allowed|not enabled|disabled)|pull request is in clean status|pull request can be merged immediately/i.test(
-          done.err,
-        )
-      )
-        return false
-      throw new GithubError(failureOf(done))
     },
 
     async disableAuto(repository, number) {

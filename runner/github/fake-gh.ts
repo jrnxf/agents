@@ -14,8 +14,8 @@ export type FakeGhState = {
   auth: "signed_in" | "signed_out"
   /** The URL printed by a successful gh pr create. */
   createUrl?: string
+  /** The merge methods that the repository allows. */
   methods?: string[]
-  autoError?: string
   /** The default branch of each repository. */
   defaultBranch?: string
   /** `owner/name#number`: the pull request node of the GraphQL answer. */
@@ -99,13 +99,7 @@ async function main(args: string[]): Promise<number> {
     return 0
   }
   if (args[0] === "pr" && args[1] === "ready") return 0
-  if (args[0] === "pr" && args[1] === "merge") {
-    if (args.includes("--auto") && state.autoError) {
-      process.stderr.write(state.autoError)
-      return 1
-    }
-    return 0
-  }
+  if (args[0] === "pr" && args[1] === "merge") return 0
   if (args[0] === "run" && args[1] === "view") {
     const job = args.find((arg) => arg.startsWith("--job="))?.slice(6) ?? ""
     const log = state.logs?.[job]

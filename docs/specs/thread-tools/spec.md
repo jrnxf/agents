@@ -297,9 +297,15 @@ Ten open pull requests at the fast pace are 1,200 queries an hour. The GraphQL l
 
 The watch keeps the result in the `pull_requests` table and puts it on the summary of the thread as `pullRequests`, in the shape of `PullRequestView` (section 5.11). The summary goes out on `GET /v1/threads/events`, as each change does.
 
-**Merge when green.** "Merge when green" asks GitHub first: `gh pr merge <n> --auto --<method>`. GitHub then merges when the required checks pass, while the Mac sleeps too, and it follows branch protection. The runner stores the approved commit in `pull_requests`. If the watch sees a different head while auto-merge is on, it disables auto-merge and writes a `pr.merge.cancelled` entry with the pull request number. GitHub can still merge between reads or while the runner is offline.
+**Merge when green.** "Merge when green" sets the runner's own mark. The runner never turns on GitHub auto-merge: a push with the owner's credentials does not turn it off, so GitHub can merge a commit that the owner did not approve (rule 6, section 7.3).
 
-GitHub refuses auto-merge in two cases: the repository has auto-merge off, or the pull request "can be merged immediately" (section 2.6). Without checks the runner asks the owner to merge now. Otherwise the runner keeps a mark in memory for the linked pull request and the approved head. A restart or a different head clears it. The watch merges when the rollup of checks is green. The card then says "Merges when green on this Mac". A take-back sends `gh pr merge <n> --disable-auto`, or clears the runner's mark.
+- The mark is in the `pull_requests` row: `merge_mark` and `approved_head`, the head commit on the card that the owner approved. A restart keeps it.
+- The watch reads a marked pull request at the fast pace. It merges with `gh pr merge <n> --<method> --match-head-commit <approved head>` when the head is the approved head, the merge state is clean, and the whole rollup of checks is green. So GitHub refuses a head that moved between the read and the merge.
+- When the head moves away from the approved head, the watch clears the mark and writes a `pr.merge.cancelled` entry with the pull request number. The thread shows one line: "Merge when green for #421 was cancelled because a new commit was pushed."
+- A pull request with no checks gets a refusal that says to merge now.
+- The card says "Merges when green on this Mac" while the mark is set.
+- The runner merges only while it runs. A mark set before the Mac sleeps or the runner stops merges after the runner starts again, and still only on the approved head.
+- A take-back clears the mark. On a pull request that has GitHub auto-merge on already (set on github.com), it also sends `gh pr merge <n> --disable-auto`.
 
 **Auto-fix.** Auto-fix is off by default.
 
@@ -314,8 +320,8 @@ When a check fails on a linked pull request with auto-fix on, the watch sends a 
 | Button | Command | What the runner does |
 |---|---|---|
 | "Merge #421" | `pr.merge` with `when: now` | `gh pr merge <n> --<method>`, with the method of section 6, item 5 |
-| "Merge when green" | `pr.merge` with `when: green` | GitHub auto-merge, else the runner's mark (above) |
-| "Merges when green" (set) | `pr.merge` with `when: off` | Takes back the auto-merge request, or the runner's mark |
+| "Merge when green" | `pr.merge` with `when: green` | Sets the runner's mark on the head commit of the card (above) |
+| "Merges when green" (set) | `pr.merge` with `when: off` | Clears the runner's mark, and turns off GitHub auto-merge that is on |
 | "Ready for review" (a draft) | `pr.ready` | `gh pr ready <n>` |
 | The auto-fix switch | `pr.fix` with `on` | Sets auto-fix of that pull request |
 | "Ask to fix #33" | `message.send` | As today (thread screens 5.8) |
@@ -388,7 +394,7 @@ Two new tables, with Drizzle, in `runner/store/` (AGENTS.md):
 
 | Table | What it holds | Key |
 |---|---|---|
-| `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, the approved head for GitHub auto-merge, auto-fix on or off, the tries | The thread, the repository and the number |
+| `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, auto-fix on or off, the tries, the runner's own merge-when-green mark with its approved head | The thread, the repository and the number |
 | `settings` | One row, as the `runner` table: `auto_fix` (0 or 1, default 0). Later fields of the runner settings join it | `key`, always 1 |
 
 - The children of a thread need no table: the `parent` of each `thread.start` gives them.
@@ -444,6 +450,8 @@ The owner made each of these picks on 2026-12-21. "Who does this" names the prod
 | **Picked** | **GitHub auto-merge when GitHub takes it, else the runner merges when each check passes** | GitHub auto-merge merges while the Mac sleeps and follows branch protection. GitHub refuses it where auto-merge is off, and where the pull request can merge now (section 2.6). The runner covers those | GitHub (the web and `gh pr merge --auto`), then Claude Code desktop for the fallback |
 | Lost | GitHub auto-merge only | In a repository with auto-merge off, or with no required check, the button never works | GitHub, `gh` |
 | Lost | The runner merges, always | It merges only while the Mac is awake, and it can merge before a slow check starts | Claude Code desktop ("attempt to merge PRs once all checks pass") |
+
+Changed in PR 543 for rule 6: GitHub auto-merge can merge a later push with the owner's credentials, so the runner merges only the approved commit. Waits on the owner: rally page merge-when-green.
 
 ### 7.4 Auto-fix
 

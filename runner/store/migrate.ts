@@ -80,7 +80,8 @@ CREATE TABLE pull_requests (
 ) STRICT, WITHOUT ROWID;
 `
 
-// GitHub auto-merge survives a restart. The runner's own mark does not.
+// Version 4: the head commit that the owner approved for the runner's own
+// merge when green mark, so the mark survives a restart (spec 5.9).
 const VERSION_4 = `
 ALTER TABLE pull_requests ADD COLUMN approved_head TEXT;
 `

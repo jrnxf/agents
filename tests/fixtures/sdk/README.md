@@ -34,7 +34,7 @@ No recording file calls the `pr.open` tool of the service (`pr-tools` calls the 
 
 ## Record again
 
-`pr-merge` was recorded on a separate runner in a private scratch repository with no pull request checks. GitHub merged on approval. The recording holds the tool calls and results. The runner tests cover the approval and the wait for checks.
+`pr-merge` was recorded on a separate runner in a private scratch repository with no pull request checks, under the earlier GitHub auto-merge path: GitHub merged on approval. The runner now refuses merge when green on a pull request with no checks, so no test plays the result of that call. The recording holds the tool calls and results. The runner tests cover the approval, the wait for checks, the restart and a push after the approval.
 
 The other names are scenarios of `scripts/record-sdk.ts`. The script runs real queries under the stored Claude login of the machine. With no name it records every scenario.
 

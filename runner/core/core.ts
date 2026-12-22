@@ -476,7 +476,6 @@ export function startRunner(options: RunnerOptions): Runner {
         countTurns()
         show(thread)
         // The children stay. The turn of each one that runs stops.
-        watch?.forget(thread)
         children.deleted(thread)
       }
       return receipt

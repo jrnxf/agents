@@ -10,7 +10,6 @@ import {
   parseRepository,
   type FoundPullRequest,
   type GithubClient,
-  type MergeMethod,
   type PullRequestRead,
 } from "../github/client"
 // The watch of pull requests (tools for threads spec 5.9). One loop in the
@@ -79,7 +78,10 @@ export const WATCH_PACE: WatchPace = {
 
 export type WatchOptions = {
   github: GithubClient
-  store: Pick<Store, "pullRequests" | "openPullRequests" | "saveRead">
+  store: Pick<
+    Store,
+    "pullRequests" | "openPullRequests" | "saveRead" | "setMergeMark"
+  >
   /** Each thread of the runner now. */
   threads(): WatchedThread[]
   /**
@@ -91,6 +93,7 @@ export type WatchOptions = {
     event: PrLinkEvent,
     read: PullRequestRead,
   ): Promise<boolean>
+  /** The head moved away from the approved head: the mark is cleared. */
   mergeCancelled(thread: string, number: number): Promise<void>
   /** The pull requests of a thread changed, or of each thread for null. */
   changed(thread: string | null): void
@@ -102,8 +105,8 @@ export type WatchOptions = {
 
 type PullCommand = Extract<Command, { type: "pr.ready" | "pr.merge" }>
 export type Watch = {
+  /** Runs `pr.ready` or `pr.merge`. Null when it is done. */
   command(command: PullCommand): Promise<Refusal | null>
-  forget(thread: string): void
   /** The sign-in of `gh`, or undefined before the first check ends. */
   github(): GithubSignIn | undefined
   /** Resolves when the first sign-in check ends. */
@@ -144,13 +147,16 @@ function isRead(value: unknown): value is PullRequestRead {
   )
 }
 
+/** The head commit of the runner's merge when green mark, or null. */
+function markOf(row: StoredPullRequest): string | null {
+  return row.mergeMark ? row.approvedHead : null
+}
+
 /** The view of a row on the summary (tools for threads spec 5.11). */
-export function viewOf(
-  row: StoredPullRequest,
-  marked = false,
-): PullRequestView | null {
+export function viewOf(row: StoredPullRequest): PullRequestView | null {
   if (!isRead(row.read)) return null
   const read = row.read
+  const marked = markOf(row) !== null
   const mergeWhenGreen = read.autoMerge || marked
   return {
     number: row.number,
@@ -162,7 +168,7 @@ export function viewOf(
     triesLimit: null,
     mergeWhenGreen,
     ...(mergeWhenGreen
-      ? { mergeWhenGreenBy: read.autoMerge ? "github" : "runner" }
+      ? { mergeWhenGreenBy: marked ? "runner" : "github" }
       : {}),
     url: read.url,
     draft: read.draft,
@@ -214,11 +220,8 @@ export function startWatch(options: WatchOptions): Watch {
   const now = options.now ?? Date.now
   const branchOf = options.branchOf ?? gitBranchOf
 
-  // A local approval lasts only for this process and this exact head.
-  const marks = new Map<string, { head: string; method: MergeMethod }>()
-
   // A command supersedes any watch read that has not returned yet. Do not
-  // let that read clear a new approval, even for the same head.
+  // let that read act on the mark, even for the same head.
   const reading = new Map<string, StoredPullRequest | "command">()
 
   async function command(action: PullCommand): Promise<Refusal | null> {
@@ -237,12 +240,13 @@ export function startWatch(options: WatchOptions): Watch {
         message: "This pull request is not linked to this thread.",
       }
     const key = keyOf(row)
-    const auto =
-      row.approvedHead !== null || (isRead(row.read) && row.read.autoMerge)
+    // GitHub auto-merge that is on already (the runner never turns it on).
+    const last = isRead(row.read) ? row.read : null
+    const auto = last?.autoMerge === true
     if (
       action.type === "pr.merge" &&
       action.when === "off" &&
-      !marks.has(key) &&
+      markOf(row) === null &&
       !auto
     )
       return null
@@ -252,13 +256,10 @@ export function startWatch(options: WatchOptions): Watch {
       if (action.type === "pr.ready") {
         await github.ready(repository, number)
       } else if (action.when === "off") {
-        marks.delete(key)
-        if (auto) {
+        store.setMergeMark(row, null)
+        if (last?.autoMerge) {
           await github.disableAuto(repository, number)
-          const read = isRead(row.read)
-            ? { ...row.read, autoMerge: false }
-            : row.read
-          store.saveRead(row, read, now(), null)
+          store.saveRead(row, { ...last, autoMerge: false }, now())
         }
       } else {
         const found = await github.read(repository, number)
@@ -277,23 +278,10 @@ export function startWatch(options: WatchOptions): Watch {
               "Refresh the pull request and check its latest commit before merging.",
           }
         }
-        const method = await github.mergeMethod(repository)
-        const accepted = await github.merge(
-          repository,
-          number,
-          head,
-          method,
-          action.when === "green",
-        )
-        marks.delete(key)
-        if (accepted) {
-          const autoMerge = action.when === "green"
-          store.saveRead(
-            row,
-            { ...found, autoMerge },
-            now(),
-            autoMerge ? head : null,
-          )
+        if (action.when === "now") {
+          const method = await github.mergeMethod(repository)
+          await github.merge(repository, number, head, method)
+          store.setMergeMark(row, null)
         } else if (found.checks.length === 0) {
           return {
             code: "pr_failed",
@@ -301,7 +289,8 @@ export function startWatch(options: WatchOptions): Watch {
               "This pull request has no checks, so merge it now instead.",
           }
         } else {
-          marks.set(key, { head, method })
+          // The watch merges this head, and only this head, when it is green.
+          store.setMergeMark(row, head)
         }
       }
       options.changed(thread)
@@ -417,37 +406,22 @@ export function startWatch(options: WatchOptions): Watch {
     const key = keyOf(row)
     if (reading.get(key) === "command") return true
     return launch(key, what, async () => {
-      const mark = marks.get(key)
       reading.set(key, row)
       const found = await github.read(repository, row.number)
+      // The store closes after a stop. A command during the read made it
+      // stale.
       if (stopped || reading.get(key) !== row) return
-      if (
-        row.approvedHead &&
-        found.autoMerge &&
-        found.head !== row.approvedHead
-      ) {
-        await github.disableAuto(repository, row.number)
-        if (stopped || reading.get(key) !== row) return
-        if (!store.saveRead(row, { ...found, autoMerge: false }, now(), null))
-          return
-        options.changed(row.thread)
-        await options.mergeCancelled(row.thread, row.number)
-        return
-      }
-      const approvedHead =
-        found.autoMerge && found.state === "open" ? row.approvedHead : null
-      if (!store.saveRead(row, found, now(), approvedHead)) return
+      if (!store.saveRead(row, found, now())) return
       options.changed(row.thread)
-      // No read that started before the owner opted in can trigger a merge.
-      // An off command during the read also invalidates it.
-      if (!mark || marks.get(key) !== mark) return
-      if (
-        found.state !== "open" ||
-        found.head !== mark.head ||
-        found.autoMerge
-      ) {
-        marks.delete(key)
+      const mark = markOf(row)
+      if (mark === null) return
+      if (found.state !== "open" || found.head !== mark) {
+        // A push after the approval cancels the mark: the owner approved
+        // that commit only (rule 6).
+        if (!store.setMergeMark(row, null)) return
         options.changed(row.thread)
+        if (found.state === "open")
+          await options.mergeCancelled(row.thread, row.number)
         return
       }
       if (
@@ -458,10 +432,13 @@ export function startWatch(options: WatchOptions): Watch {
         !found.checks.every((check) => check.state === "passed")
       )
         return
-      // The slot stays busy through the merge, so no other tick can repeat it.
-      await github.merge(repository, row.number, mark.head, mark.method, false)
+      // The slot stays busy through the merge, so no other tick can repeat
+      // it. `--match-head-commit` makes GitHub refuse any other head.
+      const method = await github.mergeMethod(repository)
+      if (stopped || reading.get(key) !== row) return
+      await github.merge(repository, row.number, mark, method)
       if (stopped) return
-      if (marks.get(key) === mark) marks.delete(key)
+      store.setMergeMark(row, null)
       options.changed(row.thread)
       const after = await github.read(repository, row.number)
       if (
@@ -616,10 +593,7 @@ export function startWatch(options: WatchOptions): Watch {
         !due(
           key,
           row.readAt,
-          row.approvedHead !== null ||
-            marks.has(key) ||
-            checkRuns ||
-            (!over && thread.shown),
+          markOf(row) !== null || checkRuns || (!over && thread.shown),
           at,
         )
       ) {
@@ -665,17 +639,11 @@ export function startWatch(options: WatchOptions): Watch {
 
   return {
     command,
-    forget(thread) {
-      for (const key of marks.keys())
-        if (key.startsWith(`${thread}\n`)) marks.delete(key)
-    },
     github: () => signIn,
     checked,
     pullRequests(thread) {
       if (signIn !== "signed_in") return undefined
-      return store
-        .pullRequests(thread)
-        .flatMap((row) => viewOf(row, marks.has(keyOf(row))) ?? [])
+      return store.pullRequests(thread).flatMap((row) => viewOf(row) ?? [])
     },
     poke(thread) {
       readSoon.add(thread)

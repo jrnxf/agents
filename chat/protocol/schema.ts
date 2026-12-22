@@ -996,7 +996,7 @@ export const prLinkEventSchema = z.looseObject({
 })
 export type PrLinkEvent = z.infer<typeof prLinkEventSchema>
 
-/** The watch withdrew GitHub auto-merge after a push. */
+/** The watch cleared the runner's merge when green mark after a push. */
 export const prMergeCancelledEventSchema = z.looseObject({
   type: z.literal("pr.merge.cancelled"),
   number: z.number().int().positive(),

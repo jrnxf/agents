@@ -86,6 +86,7 @@ export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
   readAt: number | null
   autoFix: boolean
   tries: number
+  /** The head commit of the merge when green mark, or null. */
   approvedHead: string | null
   mergeMark: boolean
 }
@@ -187,13 +188,20 @@ export type Store = {
   openPullRequests(): StoredPullRequest[]
   /**
    * Keeps a read of the watch. False when the row is gone: its thread was
-   * deleted while the read ran. Omit approvedHead to keep the current approval.
+   * deleted while the read ran.
    */
   saveRead(
     key: { thread: string; repository: string; number: number },
     read: unknown,
     at: number,
-    approvedHead?: string | null,
+  ): boolean
+  /**
+   * Sets the runner's merge when green mark on the head commit that the
+   * owner approved, or clears it with null. False when the row is gone.
+   */
+  setMergeMark(
+    key: { thread: string; repository: string; number: number },
+    head: string | null,
   ): boolean
   /**
    * The one write outside a step (rule 2): the count of restart recoveries,
@@ -353,6 +361,19 @@ function pullRequestOf(
     approvedHead: row.approvedHead,
     mergeMark: row.mergeMark,
   }
+}
+
+/** The where clause of one pull request row. */
+function pullRequestKey(key: {
+  thread: string
+  repository: string
+  number: number
+}) {
+  return and(
+    eq(pullRequests.thread, key.thread),
+    eq(pullRequests.repository, key.repository),
+    eq(pullRequests.number, key.number),
+  )
 }
 
 export function openStore(options: StoreOptions): Store {
@@ -726,18 +747,24 @@ export function openStore(options: StoreOptions): Store {
       return rows.map(pullRequestOf)
     },
 
-    saveRead(key, read, at, approvedHead) {
+    saveRead(key, read, at) {
       const updated = run(() =>
         orm
           .update(pullRequests)
-          .set({ read: JSON.stringify(read), readAt: at, approvedHead })
-          .where(
-            and(
-              eq(pullRequests.thread, key.thread),
-              eq(pullRequests.repository, key.repository),
-              eq(pullRequests.number, key.number),
-            ),
-          )
+          .set({ read: JSON.stringify(read), readAt: at })
+          .where(pullRequestKey(key))
+          .returning({ number: pullRequests.number })
+          .all(),
+      )
+      return updated.length === 1
+    },
+
+    setMergeMark(key, head) {
+      const updated = run(() =>
+        orm
+          .update(pullRequests)
+          .set({ mergeMark: head !== null, approvedHead: head })
+          .where(pullRequestKey(key))
           .returning({ number: pullRequests.number })
           .all(),
       )

@@ -794,7 +794,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           ? [
               {
                 kind: "stopped",
-                text: `Auto-merge for #${parsed.data.number} was taken back because the head commit changed.`,
+                text: `Merge when green for #${parsed.data.number} was cancelled because a new commit was pushed.`,
               },
             ]
           : []
