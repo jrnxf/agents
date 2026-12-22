@@ -232,9 +232,9 @@ test("an event with two long strings stays over the limit", () => {
   expect(cutsOf(fits(forty)).length).toBeGreaterThan(1)
 
   // Random events that can fit: one long string, up to 30 strings of 1 to
-  // 3 KiB, and up to 30 KiB of short strings. A cut line can be longer
-  // than the one of the whole string (`690 B`, `2 KB`), so the event can
-  // end a few bytes over.
+  // 3 KiB, and up to 30 KiB of short strings. Each cut leaves room for the
+  // longest cut line it can get (`690 B` is longer than `2 KB`), so each
+  // event fits.
   const random = seeded(569)
   for (let n = 0; n < 300; n += 1) {
     const input: Record<string, string> = {
@@ -379,37 +379,60 @@ test("a long approval, question and result are cut", async () => {
   }
 })
 
+/** A value nested `levels` deep. */
+function nested(levels: number): JsonObject {
+  let value: JsonObject = { text: "end" }
+  for (let level = 0; level < levels; level += 1) value = { next: value }
+  return value
+}
+
 // Bug: an event nested many levels deep overflows the call stack of the
-// cut, and the event is lost, or the turn never ends.
-test("a deep event stops the turn", async () => {
-  let input: JsonObject = { text: "end" }
-  for (let level = 0; level < 30_000; level += 1) input = { next: input }
-  const deep = {
-    type: "tool.input",
-    step: 1,
-    toolName: "Write",
-    toolUseId: "toolu_1",
-    input,
-  }
-  // The cut walks the event with a stack of its own.
+// cut, or the store cannot write it, and the host halts: the batch is lost,
+// and the turn never ends.
+test("a deep event is dropped and the turn ends", async () => {
+  const tool = { type: "tool.input" as const, step: 1, toolName: "Write" }
+  // The cut walks an event that JSON can write with a stack of its own.
+  const deep = { ...tool, toolUseId: "toolu_1", input: nested(30_000) }
   expect(() => cutEvent(deep)).not.toThrow()
-  const { runner } = runnerWith([
-    {
-      type: "tool.input",
-      step: 1,
-      toolName: "Write",
-      toolUseId: "toolu_1",
-      input,
-    },
-  ])
+
+  // JSON cannot write this one, so the store cannot either.
+  const tooDeep = nested(100_000)
+  const output = "Done."
+  const { runner } = runnerWith(
+    [
+      { ...tool, toolUseId: "toolu_1", input: tooDeep },
+      {
+        type: "tool.result",
+        step: 1,
+        toolUseId: "toolu_1",
+        isError: false,
+        output,
+      },
+    ],
+    { result: { ...done, structuredOutput: tooDeep } },
+  )
+  const logged = spyOn(console, "error").mockImplementation(() => undefined)
+  cleanups.push(() => logged.mockRestore())
   const thread = crypto.randomUUID()
   await runner.ready
   await runner.command(create(thread, "Write it."))
 
   const entries = await entriesUntil(runner, thread)
   const types = entries.map((entry) => entry.event.type)
-  expect(types).toContain("tool.input")
-  expect(types.at(-1)).toBe("result")
+  expect(types).not.toContain("tool.input")
+  const result = entries.find((entry) => entry.event.type === "tool.result")
+  expect(result?.event).toMatchObject({ output })
+  expect(entries.at(-1)?.event).toMatchObject({
+    type: "result",
+    status: "error",
+    structuredOutput: null,
+    errors: ["The result of the turn could not be stored."],
+  })
+  // The host logs the two, and nothing halts it.
+  expect(logged.mock.calls.map((call) => String(call[0]))).toEqual([
+    `The tool.input in the thread ${thread} cannot be stored.`,
+    `The result in the thread ${thread} cannot be stored.`,
+  ])
 })
 
 // Bug: a cut falls inside a character: the entry holds a lone surrogate,

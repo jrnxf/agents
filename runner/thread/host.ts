@@ -64,7 +64,14 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
-import { cutEvent, cutFileName, type CutOutcome, type CutPart } from "./cut"
+import {
+  cutEvent,
+  cutFileName,
+  standInResult,
+  writable,
+  type CutOutcome,
+  type CutPart,
+} from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
 import { trackOpen } from "./snapshot"
 
@@ -968,6 +975,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // The result comes through `ended` only.
       if (item.event.type === "result") continue
       const fitted = await fitEvent(item.event)
+      if (fitted === null) continue
       holds.push(...fitted.holds)
       staged.push(append(item.turn, fitted.event))
     }
@@ -995,22 +1003,33 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * written before its entry, and the commit of the entry holds it for the
    * thread. A crash between the two leaves a file that no row holds, and
    * the sweep removes it after 24h. A string over the file limit, a host
-   * with no file store, or a write that fails gets `file: null`.
+   * with no file store, or a write that fails gets `file: null`. Null for
+   * an event that the store cannot write: the caller drops it.
    */
   async function fitEvent<T extends { type: string }>(
     event: T,
-  ): Promise<{ event: T; holds: string[] }> {
+  ): Promise<{ event: T; holds: string[] } | null> {
     let outcome: CutOutcome<T>
     try {
       outcome = cutEvent(event)
     } catch (error) {
       // A cut that fails keeps the event whole, as an event that does not
-      // fit (spec 5.15): the log never loses an event for its size.
+      // fit (spec 5.15), when the store can write it. An event that the
+      // store cannot write either (nested too deep, a BigInt, a cycle)
+      // would halt the host and lose the batch: it is dropped, and the
+      // rest of the batch goes on.
+      if (writable(event)) {
+        console.error(
+          `The cut of ${event.type} in the thread ${thread} failed.`,
+          error,
+        )
+        return { event, holds: [] }
+      }
       console.error(
-        `The cut of ${event.type} in the thread ${thread} failed.`,
+        `The ${event.type} in the thread ${thread} cannot be stored.`,
         error,
       )
-      return { event, holds: [] }
+      return null
     }
     const { event: fitted, parts } = outcome
     if (parts.length === 0) return { event, holds: [] }
@@ -1099,7 +1118,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const result = wasCancelled(facts, turn)
       ? stoppedResult(outcome.result)
       : outcome.result
-    const fitted = await fitEvent(result)
+    // A result that the store cannot write gets a stand-in: the turn must
+    // end with a result.
+    const kept = await fitEvent(result)
+    const ended = kept === null ? standInResult(result) : result
+    const fitted = kept ?? { event: ended, holds: [] }
     staged.push(append(turn, fitted.event))
     // The agent process stays kept after its turn: a shell that it started
     // in the background belongs to the session, as in Claude Code (runner
@@ -1119,7 +1142,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       staged,
     )
     changes.turnEnded()
-    options.onTurnEnded?.(turn, result)
+    options.onTurnEnded?.(turn, ended)
   }
 
   async function ask(
@@ -1139,6 +1162,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
     // The input of an approval can be long: it is cut too.
     const fitted = await fitEvent(event)
+    if (fitted === null) {
+      reply.reject(new Error("The approval cannot be stored."))
+      return
+    }
     const entry = append(turn, fitted.event)
     commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const approval = facts.approvals.get(event.id)
@@ -1162,6 +1189,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
     // The text of a question can be long: it is cut too.
     const fitted = await fitEvent(event)
+    if (fitted === null) {
+      reply.reject(new Error("The question cannot be stored."))
+      return
+    }
     const entry = append(turn, fitted.event)
     commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const question = facts.questions.get(event.id)

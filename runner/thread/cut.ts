@@ -5,6 +5,7 @@ import {
   ENTRY_MAX_BYTES,
   eventBytes,
   type Cut,
+  type ResultEvent,
 } from "@jrnxf/agents/chat/protocol"
 
 /** One KiB. */
@@ -185,14 +186,18 @@ export function cutFileName(type: string, path: (string | number)[]): string {
   return `${[...base].slice(0, 200).join("")}.txt`
 }
 
-type Leaf = { path: (string | number)[]; text: string; bytes: number }
-
 /** A value of the event, with its key and the node that holds it. */
 type Node = {
   value: unknown
   key: string | number
   parent: Node | null
 }
+
+/** A string that a cut can take, with the node that holds it. */
+type Found = { node: Node; text: string }
+
+/** A string that the cut picked, with its path and its JSON bytes. */
+type Leaf = { path: (string | number)[]; text: string; bytes: number }
 
 /** The keys from the root of the event to the node. */
 function pathOf(node: Node): (string | number)[] {
@@ -204,21 +209,20 @@ function pathOf(node: Node): (string | number)[] {
 }
 
 /**
- * Each string value of the event, with its path, in the order of the JSON.
- * Keys are not values. It walks with a stack of its own, so a deep event
- * cannot overflow the call stack, and it makes the path of a string only.
+ * Each string value of the event that can be 1 KiB or more, in the order
+ * of the JSON. Keys are not values. It walks with a stack of its own, so a
+ * deep event cannot overflow the call stack. It keeps the node of each
+ * string, and the cut makes the path only of the strings that it picks:
+ * a path of each string would cost the depth times the strings.
  */
-function leaves(root: unknown): Leaf[] {
-  const out: Leaf[] = []
+function leaves(root: unknown): Found[] {
+  const out: Found[] = []
   const stack: Node[] = [{ value: root, key: "", parent: null }]
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
     const { value } = node
     if (typeof value === "string") {
-      out.push({
-        path: pathOf(node),
-        text: value,
-        bytes: innerJsonBytes(value),
-      })
+      // A UTF-16 unit takes at most 3 bytes of UTF-8.
+      if (value.length * 3 >= CUT_MIN_BYTES) out.push({ node, text: value })
     } else if (value !== null && typeof value === "object") {
       const items: [string | number, unknown][] = Array.isArray(value)
         ? [...value.entries()]
@@ -288,10 +292,15 @@ export function cutEvent<T extends { type: string }>(
   // A copy with JSON values only, as the store writes it.
   const copy = JSON.parse(json) as Record<string, unknown>
   const longest = leaves(copy)
-    .map((leaf) => ({ leaf, bytes: utf8Bytes(leaf.text) }))
+    .map(({ node, text }) => ({ node, text, bytes: utf8Bytes(text) }))
     .filter((one) => one.bytes >= CUT_MIN_BYTES)
-    .toSorted((a, b) => b.leaf.bytes - a.leaf.bytes)
+    .map((one) => ({ ...one, json: innerJsonBytes(one.text) }))
+    .toSorted((a, b) => b.json - a.json)
     .slice(0, MAX_CUTS)
+    .map(({ node, text, bytes, json }) => ({
+      leaf: { path: pathOf(node), text, bytes: json } satisfies Leaf,
+      bytes,
+    }))
   const cuts: Cut[] = []
   const parts: CutPart[] = []
   // The bytes of `,"cut":[...]` in the event, with each file as an id: the
@@ -338,4 +347,48 @@ export function cutEvent<T extends { type: string }>(
   }
   if (parts.length === 0) return { event, parts: [] }
   return { event: { ...copy, cut: cuts } as unknown as T, parts }
+}
+
+/**
+ * Whether the store can write the value as JSON. `JSON.stringify` throws
+ * for a value nested too deep, a BigInt or a cycle, and the store writes
+ * each entry with it. It is also the one thing that makes `cutEvent` throw.
+ */
+export function writable(value: unknown): boolean {
+  try {
+    JSON.stringify(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A small result with an error, in place of a result that the store cannot
+ * write. The turn must end with a result, so the runner never drops one.
+ * It keeps the spend of the turn when the store can write it.
+ */
+export function standInResult(result: ResultEvent): ResultEvent {
+  return {
+    type: "result",
+    status: "error",
+    subtype: "error_during_execution",
+    stopReason: null,
+    terminalReason: null,
+    totalCostUsd:
+      typeof result.totalCostUsd === "number" ? result.totalCostUsd : null,
+    costIsEstimate: true,
+    usage: writable(result.usage)
+      ? result.usage
+      : {
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          thinkingTokens: 0,
+        },
+    text: null,
+    structuredOutput: null,
+    errors: ["The result of the turn could not be stored."],
+  }
 }
