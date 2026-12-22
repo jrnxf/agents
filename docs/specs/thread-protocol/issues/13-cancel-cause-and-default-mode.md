@@ -1,6 +1,6 @@
 # The cause of a cancel and a new thread with no mode
 
-Status: not built.
+Status: built in the pull request of the branch `feat/protocol-cancel-cause`.
 
 Wave 6. Spec: [thread protocol](../spec.md), sections 5.19 and 5.20. Both parts are reversible: each is an optional field (rule 7).
 

@@ -2,6 +2,7 @@
 // `POST /v1/threads/:thread/commands`, as `runner/server/server.ts` serves
 // them. The stream takes its cursor from `after=` or the `Last-Event-ID`
 // header. A command gets its receipt, and writes its entries to the log.
+import { CLAUDE_PROVIDER } from "@jrnxf/agents/chat/client"
 import {
   commandErrorMessage,
   commandSchema,
@@ -393,7 +394,13 @@ function create(
   store: FakeStore,
   command: Extract<Command, { type: "thread.create" }>,
 ): { thread: FakeThread; receipt: Receipt } {
-  const thread = store.create(command.thread, runnerState("idle", command))
+  // With no mode, the thread takes the default mode of the provider, as the
+  // runner does (protocol spec 5.20).
+  const permissionMode = command.permissionMode ?? CLAUDE_PROVIDER.defaultMode
+  const thread = store.create(
+    command.thread,
+    runnerState("idle", { ...command, permissionMode }),
+  )
   store.append(thread.id, {
     type: "thread.start",
     runner: command.runner,
@@ -401,7 +408,7 @@ function create(
     provider: command.provider,
     model: command.model,
     ...(command.effort ? { effort: command.effort } : {}),
-    permissionMode: command.permissionMode,
+    permissionMode,
   })
   const entry = startTurn(store, thread, command.message.text, {
     draftId: command.message.id,
