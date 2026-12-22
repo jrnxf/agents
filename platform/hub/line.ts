@@ -24,6 +24,7 @@ import {
   pickVersion,
   PROTOCOL_VERSION,
   readFrame,
+  frameBytes,
   type RunnerFrame,
   runnerFrameSchema,
   type VersionRange,
@@ -80,6 +81,12 @@ export const LINE_MAX_WAITING_FRAMES = 32
 
 /** The time from the open of a line to its `welcome` (spec 5.2). */
 export const LINE_HELLO_TIMEOUT_MS = 10_000
+
+/** The longest runner name that the hub keeps. It cuts a longer one. */
+export const RUNNER_NAME_MAX_LENGTH = 200
+
+/** The largest `machine` frame that the hub keeps, as JSON. */
+export const MACHINE_MAX_BYTES = 16 * 1024
 
 // The causes that the hub logs for one line. A runner that sends many
 // refused thread ids would else grow the set with no end.
@@ -265,6 +272,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
   const watchers = new Map<string, Set<(frame: LiveFrame) => void>>()
   const readyListeners = new Set<(runner: string) => void>()
   let closedAll: (() => void) | null = null
+  // True from the start of `close()`: an upgrade then gets a 503.
+  let stopping = false
 
   function logOnce(line: Line, cause: string, message: string): void {
     if (line.logged.has(cause) || line.logged.size >= LOGGED_CAUSES_MAX) return
@@ -333,7 +342,10 @@ export function createLineServer(options: LineServerOptions): LineServer {
       return
     }
     const at = now()
-    await openRunner(db, { id: frame.runner, name: frame.name, version }, at)
+    const name = Array.from(frame.name)
+      .slice(0, RUNNER_NAME_MAX_LENGTH)
+      .join("")
+    await openRunner(db, { id: frame.runner, name, version }, at)
     if (line.closed) return
     stopHelloTimer(line)
     const old = lines.get(frame.runner)
@@ -434,7 +446,11 @@ export function createLineServer(options: LineServerOptions): LineServer {
         const result = await copyGone(db, runner, each.thread, now())
         if (result.kind === "refused") {
           logOnce(line, `gone:${each.thread}`, result.reason.message)
+          return
         }
+        // A later frame of the thread is of a thread that the runner no
+        // longer owns, until an `index` takes it again.
+        owners.delete(each.thread)
         return
       }
       case "delta":
@@ -458,6 +474,16 @@ export function createLineServer(options: LineServerOptions): LineServer {
         return
       }
       case "machine":
+        // The schema is loose, so a runner can add fields. The hub keeps a
+        // small frame only.
+        if (frameBytes(each) > MACHINE_MAX_BYTES) {
+          logOnce(
+            line,
+            "machine:size",
+            `skips a machine frame over ${MACHINE_MAX_BYTES} bytes.`,
+          )
+          return
+        }
         await storeMachine(db, runner, each, now())
         return
       case "ping":
@@ -587,6 +613,9 @@ export function createLineServer(options: LineServerOptions): LineServer {
           "This path takes a runner credential.",
         )
       }
+      if (stopping) {
+        throw new HttpError(503, "unavailable", "The hub is stopping.")
+      }
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
         throw new HttpError(
           400,
@@ -662,6 +691,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
       return line !== undefined && !line.closed
     },
     async close() {
+      stopping = true
       if (sockets.size === 0) return
       const done = new Promise<void>((resolve) => {
         closedAll = resolve
