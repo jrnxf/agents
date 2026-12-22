@@ -859,20 +859,22 @@ export function makeAcpDriver(
             stopReason,
           )
     }
-    const reasons: Record<string, string> = {
-      max_tokens: `${agent.name} reached its token limit.`,
-      max_turn_requests: `${agent.name} reached its limit of model requests.`,
-      refusal: `${agent.name} refused the turn.`,
-    }
+    // A Map, so a reason such as `constructor` finds no inherited key.
+    const reasons = new Map([
+      ["max_tokens", `${agent.name} reached its token limit.`],
+      [
+        "max_turn_requests",
+        `${agent.name} reached its limit of model requests.`,
+      ],
+      ["refusal", `${agent.name} refused the turn.`],
+    ])
     // The agent names an unknown stop reason, so it goes through the scrub
     // in every field.
-    const reason = Object.hasOwn(reasons, stopReason)
-      ? stopReason
-      : scrub(stopReason)
+    const reason = reasons.has(stopReason) ? stopReason : scrub(stopReason)
     return {
       ...errorResult(
         reason,
-        reasons[reason] ?? `${agent.name} ended the turn: ${reason}.`,
+        reasons.get(reason) ?? `${agent.name} ended the turn: ${reason}.`,
         usage,
         null,
         reason,
@@ -1010,6 +1012,10 @@ export function makeAcpDriver(
       }
       await turn.done.promise
     },
+    // The runner tracks no task of the agent in the background. The thread
+    // host ends the kept process group when it halts (runner spec 5.5), so
+    // nothing is left to end here.
+    async endTasks() {},
     async dispose() {
       disposed = true
       cancelIdle()
