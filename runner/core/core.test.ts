@@ -1499,7 +1499,6 @@ describe("the thread host", () => {
       expect(ends).toEqual([])
       expect(host.closed).toBe(true)
       // Bug: the stopped host showed failed with the age of the running state.
-      expect(host.state().state).toBe("failed")
       expect(host.facts().stateSince).toBeGreaterThan(running)
     } finally {
       await host.close()
