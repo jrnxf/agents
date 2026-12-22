@@ -297,8 +297,9 @@ export function notesProblem(draft: Draft): NoteProblem | undefined {
       )
     }
     const problem = copyProblem(note.on)
-    if (problem !== undefined)
+    if (problem !== undefined) {
       return overLimit(`Note ${index + 1}: ${problem}.`)
+    }
   }
   if (!messageFits(draft)) {
     return {
