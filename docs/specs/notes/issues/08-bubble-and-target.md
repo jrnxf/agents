@@ -1,6 +1,10 @@
 # The notes in the bubble and the click to the target
 
-Status: not built.
+Status: built, with three gaps:
+
+- A diff note shows its full copy in place, as a gone target does: the thread view has no diff target yet. The click to it comes with issue 05.
+- A page note shows its full copy in place too, until issue 07 gives the page a target that a click can follow.
+- A text note on a step that the fold hides opens its full copy in place, and does not open the fold.
 
 Wave 3. Spec: [notes on any output](../spec.md), section 5.7 (after the send), rules 1 and 3, decision 6 item 12, spec section 1, items 2 and 5, and "done when" item 3.
 
