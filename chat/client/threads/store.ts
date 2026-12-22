@@ -520,6 +520,14 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   >()
 
   /**
+   * The local mark that a source will not take, by thread: it refused it
+   * with a 4xx, or kept a smaller mark (the mark is past its last entry).
+   * No write goes again until the local mark changes. A 5xx or a failed
+   * request goes again behind the 2s.
+   */
+  const seenRefused = new Map<string, number>()
+
+  /**
    * Writes the local seen mark of a thread to its source: the mark that the
    * owner saw, not the last `seq` now, as a write that waits goes out after
    * the owner may have left. The source keeps the larger mark.
@@ -530,6 +538,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     if (found.config.seenPath !== true) return
     const seq = marks.seen[thread] ?? 0
     if ((found.list.summary.seenSeq ?? 0) >= seq) return
+    if (seenRefused.get(thread) === seq) return
     const held = seenWrites.get(thread)
     const wait = held === undefined ? 0 : held.at + SEEN_WRITE_MS - now()
     if (held !== undefined && wait > 0) {
@@ -541,7 +550,14 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     }
     if (held !== undefined && held.timer !== null) clearTimeout(held.timer)
     seenWrites.set(thread, { at: now(), timer: null })
-    await writeSeen(fetch, found.config.baseUrl, thread, seq)
+    try {
+      const kept = await writeSeen(fetch, found.config.baseUrl, thread, seq)
+      if (kept !== null && kept < seq) seenRefused.set(thread, seq)
+    } catch (error) {
+      const status = error instanceof SourceError ? error.status : 0
+      if (status >= 400 && status < 500) seenRefused.set(thread, seq)
+      throw error
+    }
   }
 
   /**
@@ -557,7 +573,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     for (const row of snap.all) {
       if (row.place === "host") continue
       const id = row.summary.id
-      if ((marks.seen[id] ?? 0) <= (row.summary.seenSeq ?? 0)) continue
+      const seq = marks.seen[id] ?? 0
+      if (seq <= (row.summary.seenSeq ?? 0)) continue
+      if (seenRefused.get(id) === seq) continue
       if (states.get(row.source)?.config.seenPath !== true) continue
       void writeSourceSeen(id).catch(() => undefined)
     }
@@ -853,6 +871,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
             if (write.timer !== null) clearTimeout(write.timer)
           }
           seenWrites.clear()
+          seenRefused.clear()
           running = false
           tailStreams.stop()
           stopArchived()

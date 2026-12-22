@@ -89,7 +89,7 @@ export function attachmentRoutes(deps: {
           throw new HttpError(
             400,
             "bad_request",
-            "The name holds a control character.",
+            "The name holds a control character, line separator or bidi control.",
           )
         }
         const header = request.headers.get("content-length")

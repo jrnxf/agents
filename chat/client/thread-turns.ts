@@ -80,8 +80,17 @@ export type ThreadStep = {
   child: ChildStep | null
 }
 
-/** The live row: "Run `bun test`", or "Thinking", with the time of the turn. */
-export type LiveRow = { verb: string; argument: string; ms: number }
+/**
+ * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
+ * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
+ * call whose input comes after it opens stays the same row.
+ */
+export type LiveRow = {
+  key: string
+  verb: string
+  argument: string
+  ms: number
+}
 
 /**
  * Who sent a message that is not the owner's words (spec 5.8): a thread of
@@ -430,7 +439,7 @@ function liveStepOf(
     steps.findLast((s) => s.status === "running")
   if (open?.kind === "tool") {
     const { verb, argument } = threadStep(open, folder, waits, now, now)
-    return { verb, argument, ms: workMs }
+    return { key: `step:${open.step}`, verb, argument, ms: workMs }
   }
   if (open?.kind === "text" && open.text.trim() !== "") return null
   const last = steps.at(-1)
@@ -443,7 +452,7 @@ function liveStepOf(
   ) {
     return null
   }
-  return { verb: "Thinking", argument: "", ms: workMs }
+  return { key: "thinking", verb: "Thinking", argument: "", ms: workMs }
 }
 
 /** The first paragraph of a text, and the rest. */
