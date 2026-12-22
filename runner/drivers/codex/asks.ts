@@ -174,11 +174,12 @@ const fileChanges = z.looseObject({
 // and each Default_Ignorable_Code_Point (the variation selectors, the
 // Hangul fillers, the combining grapheme joiner, and the unassigned code
 // points that a font draws as nothing). The mark that opens an escape is
-// in the set too, so each "⟨" in the shown text starts an escape. A
-// combining mark after two others in a row is escaped as well, so a stack
-// of marks cannot draw over the text next to it.
+// in the set too, with the brackets that look like it, so each "⟨" in the
+// shown text starts an escape. A non-spacing mark after three others in a
+// row is escaped as well, so a stack of marks cannot draw over the text
+// next to it. Pointed Hebrew, Hindi and vowelled Arabic use up to three.
 const hidden =
-  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}⟨]|(?<=\p{M}\p{M})\p{M}/gu
+  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}\u27E8\u2329\u3008\u276C\u27EA\uFE64]|(?<=[\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]/gu
 
 /** The escape of one character, such as `⟨U+202E⟩`. */
 function escapeOf(char: string): string {
@@ -220,6 +221,9 @@ export const EFFECT_MAX = 2000
 const SHORT_MAX = 200
 
 const line = (text: string) => capped(visible(text, true), EFFECT_MAX)
+// A path, a folder or a host never needs a newline, so it shows one as an
+// escape: a newline there cannot push the next line of the effect away.
+const flat = (text: string) => capped(visible(text), EFFECT_MAX)
 const short = (text: string) => capped(visible(text), SHORT_MAX)
 
 /** The kinds of a command approval that the card shows. */
@@ -270,7 +274,7 @@ export function approvalAsk(
     if (kind === "writeStdin") {
       const sent = one.data.stdin ?? command
       const effect = [
-        cwd ? line(`In ${cwd}`) : null,
+        cwd ? flat(`In ${cwd}`) : null,
         sent === null
           ? "Codex did not show the input."
           : capped(`Input: ${visible(sent)}`, EFFECT_MAX),
@@ -306,10 +310,10 @@ export function approvalAsk(
       ...(host === null ? {} : { host }),
     }
     const effect = [
-      cwd ? line(`In ${cwd}`) : null,
+      cwd ? flat(`In ${cwd}`) : null,
       command === null ? null : line(`$ ${command}`),
       networkApprovalContext
-        ? line(
+        ? flat(
             `Network access to ${networkApprovalContext.host} (${networkApprovalContext.protocol})`,
           )
         : null,
@@ -354,8 +358,8 @@ export function approvalAsk(
     const effect = [
       ...(changes.length === 0
         ? ["Codex did not name the files."]
-        : changes.map(({ path, kind }) => line(`${kind} ${path}`))),
-      ...(grantRoot ? [line(`Write access to ${grantRoot}`)] : []),
+        : changes.map(({ path, kind }) => flat(`${kind} ${path}`))),
+      ...(grantRoot ? [flat(`Write access to ${grantRoot}`)] : []),
     ]
     return {
       turnId,
