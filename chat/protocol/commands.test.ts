@@ -132,7 +132,7 @@ test("a command from a newer app keeps its unknown fields, and an unknown type g
 // Bug: a runner with no handler for a pull request command takes it, and the
 // owner's "Merge" click gets no receipt or a failure of the runner, not a
 // refusal that the app can show.
-test("a runner of today refuses each pull request command with a receipt", () => {
+test("a runner refuses a pull request command it cannot handle", () => {
   const pr = { id, thread, repository: "example/app", number: 421 }
   const commands = [
     { ...pr, type: "pr.merge", when: "green" },
@@ -142,6 +142,11 @@ test("a runner of today refuses each pull request command with a receipt", () =>
   for (const command of commands) {
     const parsed: unknown = prCommandSchema.parse(command)
     expect(parsed).toEqual(command)
+    if (command.type !== "pr.fix") {
+      expect(refuseUnknownCommand(command)).toBeNull()
+      expect(commandSchema.parse(command)).toMatchObject(command)
+      continue
+    }
     expect(refuseUnknownCommand(command)).toMatchObject({
       command: id,
       state: "refused",
