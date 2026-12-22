@@ -24,6 +24,7 @@ import {
 } from "@/api/queries"
 import { useLive } from "@/app/live-runs"
 import { AgentDiagram, DiagramSkeleton } from "@/components/agent-diagram"
+import { AgentOutcomes, OutcomesStrip } from "@/components/agent-outcomes"
 import {
   BudgetPanel,
   PolicyPanel,
@@ -184,6 +185,7 @@ function TabSkeleton({ tab }: { tab: AgentTab }) {
     case "runs":
       return (
         <>
+          <OutcomesStrip />
           <FeedToolbar className={runsToolbar} />
           <RunsFeedSkeleton className="flex-1" />
         </>
@@ -208,6 +210,7 @@ function RunsTab({ agentId }: { agentId: string }) {
   const state = useFeedState(scope)
   return (
     <>
+      <AgentOutcomes agentId={agentId} />
       <FeedToolbar state={state} className={runsToolbar} />
       <FeedBody state={state} empty="This agent has no thread yet." />
     </>

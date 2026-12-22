@@ -7,6 +7,7 @@
 // allows no script. The app shows it only in an img tag.
 
 import { imageTypeOf, sniff } from "../../attachments/sniff"
+import { listCurrentProfiles } from "../../db/profile-images"
 import {
   deleteUploadedMark,
   getRepositoryMark,
@@ -18,8 +19,12 @@ import { HttpError, json, type Route } from "../router"
 import { repositoryParam } from "./repositories"
 
 import type { Db } from "../../db/pool"
+import type { ProfileImages } from "../../profile/image"
 import type { MarkLookup } from "../../repo/marks"
-import type { RepositoryMarksResponse } from "../api-types"
+import type {
+  RepositoryImagesResponse,
+  RepositoryMarksResponse,
+} from "../api-types"
 
 /** The formats of an upload: PNG, JPEG or WebP. */
 const uploadTypes: ReadonlySet<string> = new Set([
@@ -40,6 +45,7 @@ export const markHeaders = {
 
 export function repositoryMarkRoutes(deps: {
   db: Db
+  profileImages?: Pick<ProfileImages, "states">
   /** With none, the GitHub App is not set up: a removal reads no file. */
   lookup?: Pick<MarkLookup, "check">
 }): Route[] {
@@ -48,7 +54,14 @@ export function repositoryMarkRoutes(deps: {
     {
       method: "GET",
       path: "/api/repository-marks",
-      async handler() {
+      async handler({ url }) {
+        // Only Repositories needs Podman. Keep it off the sidebar read.
+        if (url.searchParams.get("images") === "1") {
+          const images =
+            (await deps.profileImages?.states(await listCurrentProfiles(db))) ??
+            {}
+          return json({ images } satisfies RepositoryImagesResponse)
+        }
         const body: RepositoryMarksResponse = {
           marks: await listRepositoryMarks(db),
         }

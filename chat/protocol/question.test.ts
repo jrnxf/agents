@@ -43,7 +43,8 @@ function asked(qid: string): StoredEventBody {
 // Bug: a reload shows an answered or skipped question as open again, so the
 // owner answers it a second time, or cannot see what they answered.
 test("a reload shows each question in the state it ended, with its answers", () => {
-  const answers = [{ labels: ["Temporal"] }, { text: "Only the tests." }]
+  // Version 1 accepted answers longer than the current command limit.
+  const answers = [{ labels: ["Temporal"] }, { text: "a".repeat(3001) }]
   const log: StoredEventBody[] = [
     asked("q1"),
     asked("q2"),

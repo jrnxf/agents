@@ -53,6 +53,7 @@ import type { PickModel } from "../model-pick/router"
 import type { NotificationChannel } from "../notify/channel"
 import type { RunWatchers } from "../notify/watchers"
 import type { ProfileHeads } from "../profile/heads"
+import type { ProfileImages } from "../profile/image"
 import type { Registry } from "../registry"
 import type { MarkLookup } from "../repo/marks"
 import type { CredentialHealth } from "../runs/credential-health"
@@ -115,6 +116,7 @@ export type ServerDeps = {
   // The run profiles of the repositories (run profile spec 3.2). With none,
   // the profile routes answer 503.
   profiles?: ProfileHeads
+  profileImages?: Pick<ProfileImages, "states">
 }
 
 export type ServerOptions = {
@@ -218,6 +220,9 @@ export function defaultRoutes(
     ...repositoryRoutes(deps),
     ...repositoryMarkRoutes({
       db: deps.db,
+      ...(deps.profileImages === undefined
+        ? {}
+        : { profileImages: deps.profileImages }),
       ...(deps.markLookup === undefined ? {} : { lookup: deps.markLookup }),
     }),
     ...pushRoutes({

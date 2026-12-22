@@ -2,18 +2,18 @@
 // the 5-hour window and the week of the plan, one for the API credits, and
 // the spend of each agent against its budget. It reads the host API
 // (`/api/usage`), so the shell shows "Pair a hub to see this." in its place.
-// Runs per day has no source yet (a gap, spec 5.24), so the screen leaves it
-// out.
 import { formatDuration } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
 
 import { useSuspenseUsage } from "@/api/queries"
 import { planWindow, resetLabel, wholePercent } from "@/api/usage-view"
 import { AT_BUDGET, formatCost } from "@/api/view"
+import { usageDays } from "@/api/workspace-view"
 import { Meter } from "@/components/chat/meter"
 import { PageHeader, SectionLabel } from "@/components/page"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkspaceColumn } from "@/components/workspace/parts"
+import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -35,7 +35,7 @@ export const meterBox = {
 
 /** The columns of a row of spend: the agent, the bar, the cost, the budget. */
 export const spendGrid =
-  "grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_4.5rem] items-center gap-x-4 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_4.5rem_8.5rem]"
+  "grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_4.5rem] items-center gap-x-2 @min-[22rem]:grid-cols-[minmax(0,7rem)_minmax(0,1fr)_3.75rem_7rem]"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -187,7 +187,7 @@ function SpendRow({ budget, top }: { budget: ApiAgentBudget; top: number }) {
       <span className={cn("text-right text-ui num", over && "text-attn")}>
         {formatCost(budget.spentUsd)}
       </span>
-      <span className="hidden truncate text-right text-xs text-muted-foreground num sm:block">
+      <span className="hidden truncate text-right text-xs text-muted-foreground num @min-[22rem]:block">
         of {budgetCost(budget.limitUsd)} a {budget.period}
       </span>
     </Link>
@@ -211,7 +211,7 @@ function SpendGroup({
     ...sorted.map((budget) => Math.max(budget.spentUsd, budget.limitUsd)),
   )
   return (
-    <section data-panel="spend" className="min-w-0">
+    <section data-panel="spend" className="@container min-w-0">
       <div className="flex h-7 items-center justify-between px-2">
         <SectionLabel>{title}</SectionLabel>
         <span className="text-xs text-muted-foreground">{note}</span>
@@ -237,6 +237,44 @@ function agentShareWords(usage: UsageResponse): string {
     : `Agents ${formatCost(spentUsd)} of ${formatCost(capUsd)}`
 }
 
+const breakdown = "mt-6 grid gap-7 @min-[44rem]:grid-cols-2"
+const chart = "mt-1.5 grid h-[150px] grid-cols-7 items-end gap-2 px-2"
+
+function DailyRuns({ usage }: { usage: UsageResponse }) {
+  const days = usageDays(usage, useMinute())
+  const total = usage.runsPerDay.reduce((sum, count) => sum + count, 0)
+  return (
+    <section data-panel="runs-per-day">
+      <div className="flex h-7 items-center justify-between px-2">
+        <SectionLabel>Runs per day</SectionLabel>
+        <span className="text-xs text-muted-foreground num">
+          {total} this week
+        </span>
+      </div>
+      <ol className={chart}>
+        {days.map((day) => (
+          <li
+            key={day.start}
+            title={new Date(day.start).toLocaleString()}
+            className="flex flex-col items-center gap-1 text-xs leading-4 text-muted-foreground num"
+          >
+            <span>{day.count}</span>
+            <span
+              aria-hidden
+              className={cn(
+                "h-(--bar) w-full max-w-7 rounded-t-xs bg-foreground",
+                day.current ? "opacity-80" : "opacity-22",
+              )}
+              style={{ "--bar": `${110 * day.share}px` } as React.CSSProperties}
+            />
+            <span>{day.label}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
 // "Week of Dec 14", as the owner's mock writes it.
 const weekFormat = new Intl.DateTimeFormat("en-US", {
   day: "numeric",
@@ -255,7 +293,7 @@ export function UsageScreen() {
           {weekFormat.format(new Date(usage.plan.agentShare.periodStart))}
         </span>
       </PageHeader>
-      <WorkspaceColumn>
+      <WorkspaceColumn className="@container">
         <div className={meterBox.grid}>
           <PlanMeter
             usage={usage}
@@ -271,17 +309,20 @@ export function UsageScreen() {
           <ApiMeter usage={usage} />
         </div>
         <SafetyLine usage={usage} />
-        <div className="mt-6 flex flex-col gap-5">
-          <SpendGroup
-            title="Plan spend by agent"
-            note="this week"
-            budgets={plan}
-          />
-          <SpendGroup
-            title="API spend by agent"
-            note="this month"
-            budgets={api}
-          />
+        <div className={breakdown}>
+          <DailyRuns usage={usage} />
+          <div className="flex min-w-0 flex-col gap-5">
+            <SpendGroup
+              title="Plan spend by agent"
+              note="this week"
+              budgets={plan}
+            />
+            <SpendGroup
+              title="API spend by agent"
+              note="this month"
+              budgets={api}
+            />
+          </div>
         </div>
       </WorkspaceColumn>
     </div>
@@ -295,7 +336,7 @@ export function UsageSkeleton() {
       <PageHeader title="Usage">
         <Skeleton className="h-3.5 w-24" />
       </PageHeader>
-      <WorkspaceColumn>
+      <WorkspaceColumn className="@container">
         <div className={meterBox.grid}>
           {[0, 1, 2].map((card) => (
             <div key={card} className={meterBox.card}>
@@ -315,18 +356,37 @@ export function UsageSkeleton() {
         <div className="mt-2.5 flex h-5 items-center">
           <Skeleton className="h-3 w-96 max-w-full" />
         </div>
-        <div className="mt-6">
-          <div className="flex h-7 items-center px-2">
-            <Skeleton className="h-3 w-32" />
-          </div>
-          {[0, 1, 2, 3].map((row) => (
-            <div key={row} className={cn(spendGrid, "h-8 px-2")}>
-              <Skeleton className="h-3.5 w-20" />
-              <Skeleton className="h-1.5" />
-              <Skeleton className="h-3.5 w-12 justify-self-end" />
-              <Skeleton className="hidden h-3 w-20 justify-self-end sm:block" />
+        <div className={breakdown}>
+          <div>
+            <div className="flex h-7 items-center justify-between px-2">
+              <Skeleton className="h-3 w-20" />
+              <Skeleton className="h-3 w-16" />
             </div>
-          ))}
+            <div className={chart}>
+              {[56, 78, 100, 65, 112, 86, 52].map((height) => (
+                <div key={height} className="flex flex-col items-center gap-1">
+                  <Skeleton
+                    className="h-(--bar) w-full max-w-7"
+                    style={{ "--bar": `${height}px` } as React.CSSProperties}
+                  />
+                  <Skeleton className="h-4 w-6" />
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="@container">
+            <div className="flex h-7 items-center px-2">
+              <Skeleton className="h-3 w-32" />
+            </div>
+            {[0, 1, 2, 3].map((row) => (
+              <div key={row} className={cn(spendGrid, "h-8 px-2")}>
+                <Skeleton className="h-3.5 w-20" />
+                <Skeleton className="h-1.5" />
+                <Skeleton className="h-3.5 w-12 justify-self-end" />
+                <Skeleton className="hidden h-3 w-20 justify-self-end @min-[22rem]:block" />
+              </div>
+            ))}
+          </div>
         </div>
       </WorkspaceColumn>
     </div>

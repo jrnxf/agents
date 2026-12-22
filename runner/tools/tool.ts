@@ -6,6 +6,8 @@
 import type {
   Command,
   Entry,
+  GithubSignIn,
+  PrLinkEvent,
   Receipt,
   ThreadState,
   ThreadSummary,
@@ -13,12 +15,14 @@ import type {
 import type { z } from "zod"
 
 import type { Children } from "../core/children"
+import type { GithubClient, PullRequestRead } from "../github/client"
 import type {
   ApprovalAsk,
   ApprovalReply,
   DriverChoice,
   DriverModes,
 } from "../queue/types"
+import type { StoredPullRequest } from "../store/store"
 
 /** The MCP paths of the tool server. Each one is one MCP server. */
 export const TOOL_SERVERS = ["thread", "pr"] as const
@@ -49,6 +53,27 @@ export type ThreadMode = {
   setting: string
   /** The mode that the turn that runs started in, or null. */
   running: string | null
+}
+
+/** The pull requests of the threads, for the `pr` tools (spec 5.9). */
+export type PullRequestAccess = {
+  /** The GitHub client of the runner: `gh` with the owner's sign-in. */
+  github: GithubClient
+  /** The sign-in of the last check, or undefined before the first one. */
+  signIn(): GithubSignIn | undefined
+  /** The pull request rows of a thread, oldest link first. */
+  rows(thread: string): StoredPullRequest[]
+  /**
+   * Links a pull request to a thread: the `pr.link` entry and the row in
+   * one step. False when the thread has it already or is gone.
+   */
+  link(
+    thread: string,
+    event: PrLinkEvent,
+    read: PullRequestRead,
+  ): Promise<boolean>
+  /** Asks the watch to read the pull requests of a thread at once. */
+  poke(thread: string): void
 }
 
 /** The part of the runner core that the tools read and drive. */
@@ -85,6 +110,8 @@ export type ToolRunner = {
   watch(listener: () => void): () => void
   /** The waits, the notices and the chains of the child threads. */
   children: Children
+  /** The pull requests, or null for a runner with no GitHub client. */
+  pulls: PullRequestAccess | null
 }
 
 export type ToolContext = {

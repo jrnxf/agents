@@ -3,6 +3,7 @@
 // a socket there, and talks to it with `fetch` and `unix`, as the app does.
 import {
   firstGap,
+  PROTOCOL_VERSION,
   threadSummarySchema,
   type Command,
   type Receipt,
@@ -102,17 +103,70 @@ function harness(options: { wrap?: (core: Runner) => Runner } = {}): Harness {
   })
   cleanups.push(() => h.server.stop())
   const unix = h.server.path
-  h.get = (path, init = {}) =>
-    fetch(`http://runner${path}`, { ...init, unix } as RequestInit)
+  h.get = (path, init = {}) => {
+    const headers = new Headers(init.headers)
+    if (!headers.has("Protocol-Version"))
+      headers.set("Protocol-Version", String(PROTOCOL_VERSION))
+    return fetch(`http://runner${path}`, {
+      ...init,
+      headers,
+      unix,
+    } as RequestInit)
+  }
   h.post = (path, body) =>
     fetch(`http://runner${path}`, {
       method: "POST",
       body: JSON.stringify(body),
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        "Protocol-Version": String(PROTOCOL_VERSION),
+      },
       unix,
     } as RequestInit)
   return h
 }
+
+test("an app of version 1 shows a blank thread on a runner of version 2", async () => {
+  const h = harness()
+  const old = await h.get("/v1/threads", {
+    headers: { "Protocol-Version": "1" },
+  })
+  expect(old.status).toBe(400)
+  expect(await old.json()).toMatchObject({
+    code: "version_app",
+    message: expect.stringContaining("update the app"),
+  })
+  const info = await h.get("/v1/info")
+  expect(await info.json()).toMatchObject({ versions: { min: 2, max: 2 } })
+})
+
+test("an invalid question answer gives the owner a correction instead of validation JSON", async () => {
+  const h = harness()
+  const thread = crypto.randomUUID()
+  const submit = (reply: unknown) =>
+    h.post(`/v1/threads/${thread}/commands`, {
+      id: crypto.randomUUID(),
+      thread,
+      type: "question.answer",
+      question: "q1",
+      answer: { answers: [reply] },
+    })
+
+  for (const [reply, correction] of [
+    [{ text: " " }, /skip/],
+    [{ text: 42 }, /skip/],
+    [{ text: "a".repeat(3001) }, /3000 characters/],
+  ] as const) {
+    const response = await submit(reply)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      code: "command_invalid",
+      message: expect.stringMatching(correction),
+    })
+  }
+  // A full-length reply reaches the runner, which knows no such thread.
+  expect((await submit({ text: "a".repeat(3000) })).status).toBe(200)
+})
 
 function create(thread: string, text: string): Command {
   return {
@@ -315,7 +369,10 @@ describe("the server on the Unix socket", () => {
       {
         unix: socket,
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "Protocol-Version": String(PROTOCOL_VERSION),
+        },
         body: JSON.stringify(command),
       } as RequestInit,
     )
@@ -575,7 +632,7 @@ describe("the server on the Unix socket", () => {
     await other.return(undefined)
 
     const newer = await h.get("/v1/threads", {
-      headers: { "Protocol-Version": "2" },
+      headers: { "Protocol-Version": String(PROTOCOL_VERSION + 1) },
     })
     expect(newer.status).toBe(400)
     expect(await newer.json()).toMatchObject({ code: "version_server" })

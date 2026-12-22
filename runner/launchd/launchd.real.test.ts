@@ -8,6 +8,7 @@
 // from a plist in a temporary folder (`bootstrap` takes any path), with the
 // data, the log and the binary in that folder too, and the fake driver. It
 // boots the label out at the end, and checks that `print` then gives 113.
+import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { afterAll, describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
@@ -222,9 +223,10 @@ describe.skipIf(!enabled)("the launch agent on this Mac", () => {
     // A live turn of the fake driver.
     const unix = join(data, SOCKET_FILE)
     const thread = randomUUID()
+    const headers = { "Protocol-Version": String(PROTOCOL_VERSION) }
     const created = await fetch(`http://runner/v1/threads/${thread}/commands`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { ...headers, "content-type": "application/json" },
       body: JSON.stringify({
         id: randomUUID(),
         thread,
@@ -264,7 +266,7 @@ describe.skipIf(!enabled)("the launch agent on this Mac", () => {
         if (!(await link.info())) return null
         const response = await fetch(
           `http://runner/v1/threads/${thread}/events`,
-          { unix } as RequestInit,
+          { unix, headers } as RequestInit,
         )
         const reader = response.body
           ?.pipeThrough(new TextDecoderStream())

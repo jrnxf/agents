@@ -7,6 +7,7 @@ import type { ApiPlanWindow, UsageResponse } from "@platform/http/api-types"
 
 function usage(window: Partial<ApiPlanWindow> | null): UsageResponse {
   return {
+    runsPerDay: [0, 0, 0, 0, 0, 0, 0],
     plan: {
       windows:
         window === null

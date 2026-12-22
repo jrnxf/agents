@@ -12,7 +12,7 @@
 "a string is not an event"
 null
 {"type":"question","id":"q-1","step":4,"toolUseId":"toolu_05","questions":[],"state":"pending","seq":12}
-{"type":"question","id":"q-1","step":4,"toolUseId":"toolu_05","questions":[{"question":"Which one?","header":"Pick","options":[{"label":"Only","description":"The one option."}],"multiSelect":false}],"state":"pending","seq":12}
+{"type":"question","id":"q-1","step":4,"toolUseId":"toolu_05","questions":[{"question":"When should I run it?","header":"Time","options":[],"multiSelect":true}],"state":"pending","seq":12}
 {"type":"question.update","id":"q-1","state":"pending","answers":null,"seq":13}
 {"type":"question.update","id":"q-1","state":"answered","answers":[{"labels":[]}],"seq":13}
 {"type":"question.update","id":"q-1","state":"answered","answers":[{"text":"  "}],"seq":13}

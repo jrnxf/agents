@@ -27,6 +27,7 @@ import type {
   Entry,
   GithubSignIn,
   LogCursor,
+  PrLinkEvent,
   Receipt,
   ThreadPlace,
   ThreadState,
@@ -41,7 +42,7 @@ import type {
   DriverChoice,
   DriverModes,
 } from "../queue/types"
-import type { Caller, ThreadMode } from "../tools/tool"
+import type { Caller, PullRequestAccess, ThreadMode } from "../tools/tool"
 
 export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
@@ -121,6 +122,8 @@ export type Runner = {
   watch(listener: () => void): () => void
   /** The waits, the notices and the chains of the child threads. */
   readonly children: Children
+  /** The pull requests for the `pr` tools, or null with no GitHub client. */
+  readonly pulls: PullRequestAccess | null
   /**
    * Resolves when the runner sent each notice that a crash lost (build
    * plan, gap 15), after `ready`.
@@ -373,6 +376,35 @@ export function startRunner(options: RunnerOptions): Runner {
     return groups
   }
 
+  /** Links a pull request: the `pr.link` entry and the row in one step. */
+  async function linkPullRequest(
+    thread: string,
+    event: PrLinkEvent,
+    read: unknown,
+  ): Promise<boolean> {
+    const host = hosts.get(thread)
+    if (host === undefined || host.closed || host.deleting) return false
+    return host.link(event, read).catch(() => false)
+  }
+
+  const github = options.github
+  const pulls: PullRequestAccess | null =
+    github === undefined
+      ? null
+      : {
+          github,
+          signIn: () => watch?.github(),
+          rows: (thread) => (stopped ? [] : store.pullRequests(thread)),
+          async link(thread, event, read) {
+            const linked = await linkPullRequest(thread, event, read)
+            if (linked) show(thread)
+            return linked
+          },
+          poke(thread) {
+            watch?.poke(thread)
+          },
+        }
+
   if (options.github !== undefined) {
     watch = startWatch({
       github: options.github,
@@ -395,11 +427,7 @@ export function startRunner(options: RunnerOptions): Runner {
             },
           ]
         }),
-      async link(thread, event, read) {
-        const host = hosts.get(thread)
-        if (host === undefined || host.closed || host.deleting) return false
-        return host.link(event, read).catch(() => false)
-      },
+      link: linkPullRequest,
       changed(thread) {
         if (thread !== null) {
           show(thread)
@@ -509,6 +537,7 @@ export function startRunner(options: RunnerOptions): Runner {
     ready,
     recovered,
     children,
+    pulls,
     command,
     threads: () => list.summaries(),
     followThreads: (cursor) => list.follow(cursor),

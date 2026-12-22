@@ -429,9 +429,7 @@ export const questionStateSchema = z.enum([
   "cancelled",
 ])
 
-// The bounds are the ones that Claude Code checks on the input of
-// AskUserQuestion: 1 to 4 questions, 2 to 4 options. It does not check the
-// length of `header`, so neither does this schema.
+// Version 2 also accepts questions with no choices (more drivers, 5.12).
 export const questionOptionSchema = z.looseObject({
   label: z.string(),
   description: z.string(),
@@ -440,12 +438,20 @@ export const questionOptionSchema = z.looseObject({
 
 export const questionItemSchema = z
   .looseObject({
+    id: z.string().optional(),
     question: z.string(),
     header: z.string(),
-    options: z.array(questionOptionSchema).min(2).max(4),
+    options: z.array(questionOptionSchema).max(4),
     multiSelect: z.boolean(),
   })
   .superRefine((item, ctx) => {
+    if (item.options.length === 0 && item.multiSelect) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["multiSelect"],
+        message: "A question without options cannot allow multiple choices.",
+      })
+    }
     const seen = new Set<string>()
     for (const [index, option] of item.options.entries()) {
       if (seen.has(option.label)) {
@@ -467,7 +473,7 @@ export const questionItemSchema = z
 // single choice) are in `./question`.
 const REPLY_KINDS = ["labels", "text", "skipped"] as const
 
-export const questionReplySchema = z
+const storedReplySchema = z
   .union([
     z.looseObject({ labels: z.array(z.string()).min(1) }),
     z.looseObject({ text: z.string().regex(/\S/) }),
@@ -483,6 +489,17 @@ export const questionReplySchema = z
       })
     }
   })
+
+// Version 1 logs can hold longer replies. Limit new commands only.
+const MAX_ANSWER_LENGTH = 3000
+export const questionReplySchema = storedReplySchema.refine(
+  (reply) =>
+    typeof reply.text !== "string" || reply.text.length <= MAX_ANSWER_LENGTH,
+  {
+    path: ["text"],
+    message: `Keep each answer to at most ${MAX_ANSWER_LENGTH} characters.`,
+  },
+)
 
 // The questions of one event, 1 to 4. The question texts are unique: the
 // Claude driver keys each answer by its text, as the Agent SDK does.
@@ -520,7 +537,7 @@ export const questionUpdateEventSchema = z.discriminatedUnion("state", [
     type: z.literal("question.update"),
     id: z.string(),
     state: z.literal("answered"),
-    answers: z.array(questionReplySchema).min(1).max(4),
+    answers: z.array(storedReplySchema).min(1).max(4),
   }),
   z.looseObject({
     type: z.literal("question.update"),

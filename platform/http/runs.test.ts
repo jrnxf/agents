@@ -3,6 +3,7 @@ import { z } from "zod"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { createRun } from "../db/runs"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { startServer, type HttpServer } from "./server"
@@ -24,6 +25,7 @@ import echo from "@/tests/fixtures/agents/echo/agent"
 
 import type { Registry } from "../registry"
 import type {
+  AgentOutcomesResponse,
   ApiError,
   RunDetailResponse,
   AllRunsResponse,
@@ -499,4 +501,34 @@ describe("after a restart", () => {
     ).json()) as RunListResponse
     expect(listAfter).toEqual(listBefore)
   })
+})
+
+// A preset must not trim older history or silently override explicit dates.
+test("all outcomes include a 400-day-old run and reject mixed date ranges", async () => {
+  const agentId = "historical"
+  const { id } = await createRun(db, {
+    agentId,
+    trigger: { kind: "manual" },
+    title: "Work",
+    pool: "plan",
+  })
+  await db.query(
+    "UPDATE runs SET state = 'succeeded', created_at = now() - interval '400 days', ended_at = now() - interval '400 days' WHERE id = $1",
+    [id],
+  )
+  const read = (query: string) =>
+    fetch(`${base}/api/agents/${agentId}/outcomes?${query}`)
+  const all = await read("window=all")
+  expect(all.status).toBe(200)
+  expect(
+    ((await all.json()) as AgentOutcomesResponse).outcomes.runs,
+  ).toMatchObject({ total: 1, succeeded: 1 })
+  for (const query of [
+    "window=all&from=2025-01-01",
+    "window=all&to=2026-01-01",
+    "from=2025-01-01&to=2026-01-03",
+  ]) {
+    expect((await read(query)).status).toBe(400)
+  }
+  expect((await read("from=2025-01-01&to=2026-01-02")).status).toBe(200)
 })

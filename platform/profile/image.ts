@@ -171,6 +171,8 @@ export type ProfileImageDeps = {
    * without the repository.
    */
   listTags(): Promise<string[]>
+  /** Full profile tags and their creation times on this instance. */
+  imageDates(): Promise<ReadonlyMap<string, Date>>
   /** What the image must hold: the labels of the base. Throws when unknown. */
   expected(): ExpectedImage
   /** The time in milliseconds. Default: `Date.now`. */
@@ -207,7 +209,16 @@ export type EnsureOptions = {
   onBuild?: () => void
 }
 
+export type ProfileImageState =
+  | { state: "none" }
+  | { state: "building" }
+  | { state: "ready"; createdAt: string }
+
 export type ProfileImages = {
+  /** A read only. Never starts or waits for a build. */
+  states(
+    profiles: readonly ProfileImageSource[],
+  ): Promise<Record<string, ProfileImageState>>
   /**
    * The image of a profile: the base when it has no image file, else its
    * tag, built when it is missing. Two calls for one tag share one build.
@@ -302,6 +313,27 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
   }
 
   return {
+    async states(profiles) {
+      const states: Record<string, ProfileImageState> = {}
+      const custom = profiles.filter(
+        (profile) => profile.containerfile !== null,
+      )
+      for (const profile of profiles)
+        states[profile.repository] = { state: "none" }
+      if (custom.length === 0) return states
+      const base = await deps.baseImageId()
+      if (base === undefined) return states
+      const dates = await deps.imageDates()
+      for (const { repository, hash } of custom) {
+        const tag = profileImageTag(profileBuildKey(hash, base, deps.instance))
+        const date = dates.get(tag)
+        if (building.has(tag)) states[repository] = { state: "building" }
+        else if (date !== undefined)
+          states[repository] = { state: "ready", createdAt: date.toISOString() }
+      }
+      return states
+    },
+
     async ensure(profile, options = {}) {
       const { containerfile } = profile
       if (containerfile === null) {
