@@ -71,6 +71,11 @@ export type SummaryFold = {
    * `result` before it to it. Null when the last `result` has a turn.
    */
   looseEnd: Segment | null
+  /**
+   * The last text step after the last `result`: the reply of the agent so
+   * far. A `result` with the status `success` shows it in place of itself.
+   */
+  reply: LatestEvent | null
 }
 
 export function emptySummaryFold(): SummaryFold {
@@ -81,6 +86,7 @@ export function emptySummaryFold(): SummaryFold {
     tools: new Map(),
     segment: { fold: EMPTY_TURN_FOLD, more: { resultAt: null } },
     looseEnd: null,
+    reply: null,
   }
 }
 
@@ -213,12 +219,29 @@ function latestOf(event: { type: string }): LatestEvent | null {
   }
 }
 
+/**
+ * The latest event of an entry, with the reply of the agent for a turn that
+ * ended well: a done row shows the start of the last reply, as the thread
+ * lists of ChatGPT, Claude and Codex do (spec 5.17). The state says "Done".
+ */
+function replyOf(
+  fold: SummaryFold,
+  latest: LatestEvent | null,
+): LatestEvent | null {
+  if (latest?.kind === "text") fold.reply = latest
+  if (latest?.kind !== "result") return latest
+  const { reply } = fold
+  fold.reply = null
+  return latest.status === "success" && reply !== null ? reply : latest
+}
+
 function noteMore(more: TurnMore, entry: Entry) {
   const { event } = entry
   if (event.type === "result") more.resultAt = entry.at
   if (event.type === "run.cancel") {
     const { cause } = event as RunCancelEvent
-    if (cause !== undefined) more.cause = cause
+    if (cause === undefined) delete more.cause
+    else more.cause = cause
   }
 }
 
@@ -295,7 +318,7 @@ export function summaryFacts(fold: SummaryFold, entry: Entry): SummaryFacts {
     fold.looseEnd = turn === undefined ? fold.segment : null
     fold.segment = { fold: EMPTY_TURN_FOLD, more: { resultAt: null } }
   }
-  const latest = latestOf(event)
+  const latest = replyOf(fold, latestOf(event))
   fold.facts = {
     latestEvent: latest ?? fold.facts.latestEvent,
     ...endFacts(fold),

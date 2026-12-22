@@ -87,3 +87,36 @@ test("an unknown kind of latest event blanks the row", () => {
     isTitle: true,
   })
 })
+
+// Bug: the latest event of a done turn was its result, so the row read
+// "Done 1h · Done" and lost the last reply of the agent.
+test("a done turn shows the start of the last reply of the agent", () => {
+  const turn = "turn-1"
+  const end = (status: "success" | "error", subtype: string): Entry[] => [
+    { seq: 1, at: 1_000, event: { type: "user.message", text: "Fix it" } },
+    {
+      seq: 2,
+      at: 2_000,
+      turn,
+      event: { type: "step.end", step: 1, kind: "text", text: "Fixed.\nMore" },
+    },
+    {
+      seq: 3,
+      at: 3_000,
+      turn,
+      event: {
+        type: "tool.input",
+        step: 2,
+        toolName: "Bash",
+        toolUseId: "t1",
+        input: { command: "bun test" },
+      },
+    },
+    { seq: 4, at: 4_000, turn, event: { type: "result", status, subtype } },
+  ]
+  const line = (entries: Entry[]) =>
+    latestLineOf(summaryFactsOf(entries).latestEvent)
+  expect(line(end("success", "success"))).toBe("Fixed.")
+  // A turn that did not end well keeps the line of its end.
+  expect(line(end("error", "error_during_execution"))).toBe("Failed")
+})
