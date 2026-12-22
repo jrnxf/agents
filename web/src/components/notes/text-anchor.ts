@@ -109,6 +109,53 @@ export function useSourceMap(text: string, base: number | undefined) {
   )
 }
 
+/** A part of a shown line, with its offset in the stored text, if any. */
+export type ShownPiece = { text: string; start: number | null }
+
+// The characters that `firstLine` (chat/protocol/title.ts) drops from a
+// stored text: the marks of Markdown and the blank space around them.
+const DROPPED = /[\s*_#>+\-\d.]/
+
+/**
+ * The parts of `shown`, a line that a row shows for the stored text `text`
+ * with its Markdown marks dropped (`firstLine`), each with its offset in
+ * `text`. A row draws each part as its own span, so a selection maps back
+ * as in a Markdown text. A cut "…" at the end has no offset. Null when
+ * `shown` holds characters that `text` does not have there, as the name
+ * that a thread reference shows.
+ */
+export function shownPieces(text: string, shown: string): ShownPiece[] | null {
+  const pieces: ShownPiece[] = []
+  const chars = [...shown]
+  let at = 0
+  for (const [index, char] of chars.entries()) {
+    let found = at
+    while (found < text.length && !text.startsWith(char, found)) {
+      // Only a dropped mark may sit between two shown characters.
+      if (!DROPPED.test(text.charAt(found))) found = text.length
+      else found += 1
+    }
+    if (found >= text.length) {
+      const cut = char === "…" && index === chars.length - 1
+      if (!cut || pieces.length === 0) return null
+      pieces.push({ text: char, start: null })
+      return pieces
+    }
+    const last = pieces.at(-1)
+    if (
+      last !== undefined &&
+      last.start !== null &&
+      last.start + last.text.length === found
+    ) {
+      last.text += char
+    } else {
+      pieces.push({ text: char, start: found })
+    }
+    at = found + char.length
+  }
+  return pieces.length === 0 ? null : pieces
+}
+
 /**
  * The anchor of the source range `start` to `end` of an entry, with the
  * quote and up to 32 characters of the source on each side.
@@ -286,11 +333,20 @@ export function markNotes(owner: Element, ranges: readonly Range[]): void {
   else CSS.highlights.set(NOTE_MARK, new Highlight(...all))
 }
 
-/** Marks the selection of an open popover, or clears it with null. */
-export function markPending(range: Range | null): void {
-  if (!canMark()) return
-  if (range === null) CSS.highlights.delete(PENDING_MARK)
-  else CSS.highlights.set(PENDING_MARK, new Highlight(range))
+/**
+ * Marks the selection of an open popover. The returned function clears the
+ * mark, but only while it is still this one: a popover of another target
+ * that opened since keeps its mark.
+ */
+export function markPending(range: Range): () => void {
+  if (!canMark()) return () => undefined
+  const mark = new Highlight(range)
+  CSS.highlights.set(PENDING_MARK, mark)
+  return () => {
+    if (CSS.highlights.get(PENDING_MARK) === mark) {
+      CSS.highlights.delete(PENDING_MARK)
+    }
+  }
 }
 
 /** A selection in a target, with its anchor. */
