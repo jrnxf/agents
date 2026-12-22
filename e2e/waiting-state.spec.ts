@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext } from "@playwright/test"
 
+import { grows } from "./support/live-checks"
+
 // The guard of the waiting state (live run stability, wave 4). When a run
 // starts to wait for the owner, and when the owner answers, the page must go
 // to its new state in one step. On main the header said "Running" for 67ms
@@ -223,7 +225,9 @@ function answerStep(run: Run): string[] {
 /**
  * Each state of a call row shows for one fixation, while the run is live.
  * The state that the owner ends with the answer is not counted: the owner
- * chose when it went.
+ * chose when it went. Text that only grows is not a new state, as in
+ * e2e/live-states.spec.ts: a call shows its name while the model writes
+ * its input, and the input joins it.
  */
 function shortRowStates(run: Run): string[] {
   const { frames, clickAt } = run
@@ -241,7 +245,8 @@ function shortRowStates(run: Run): string[] {
       }
       if (shape(current.text) === shape(row.text)) continue
       const answered = current.from <= clickAt && clickAt <= frame.at
-      if (!answered && frame.at - current.from < fixationMs) {
+      const short = frame.at - current.from < fixationMs
+      if (!answered && short && !grows(current.text, row.text)) {
         found.push(
           `step ${row.step} showed "${current.text}" for ${ms(frame.at - current.from)}, then "${row.text}"`,
         )
