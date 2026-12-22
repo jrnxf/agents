@@ -128,6 +128,8 @@ function threadMessage(frame: StreamFrame): string | null {
       return sse("session", { ...frame.state, type: "session" })
     case "delta":
       return sse(frame.delta.type, frame.delta)
+    case "snapshot":
+      return sse("snapshot", { type: "snapshot", open: frame.open })
     case "live":
       return sse("live", { type: "live" })
     case "reset":
