@@ -120,3 +120,45 @@ test("a done turn shows the start of the last reply of the agent", () => {
   // A turn that did not end well keeps the line of its end.
   expect(line(end("error", "error_during_execution"))).toBe("Failed")
 })
+
+// Bug: a turn cut with no result left its text, so the next turn that
+// ended well with no text showed the reply of the turn before.
+test("a done turn shows the reply of another turn", () => {
+  const text = (seq: number, turn: string, said: string): Entry => ({
+    seq,
+    at: seq * 1_000,
+    turn,
+    event: { type: "step.end", step: 1, kind: "text", text: said },
+  })
+  const { latestEvent } = summaryFactsOf([
+    { seq: 1, at: 1_000, event: { type: "user.message", text: "a" } },
+    text(2, "turn-a", "Half done."),
+    {
+      seq: 3,
+      at: 3_000,
+      turn: "turn-a",
+      event: { type: "run.cancel", from: "running", step: 1 },
+    },
+    { seq: 4, at: 4_000, event: { type: "user.message", text: "b" } },
+    {
+      seq: 5,
+      at: 5_000,
+      turn: "turn-b",
+      event: { type: "result", status: "success", subtype: "success" },
+    },
+  ])
+  expect(latestLineOf(latestEvent)).toBe("Done")
+})
+
+// Bug: a done row showed the raw markdown of the first line of the reply.
+test("the latest line shows the markdown marks of a reply", () => {
+  const line = (text: string) => latestLineOf({ kind: "text", text })
+  expect(line("Fixed `login.ts` in **two** places")).toBe(
+    "Fixed login.ts in two places",
+  )
+  expect(line("## See [the PR](https://example.com/pr/1) ~~now~~")).toBe(
+    "See the PR now",
+  )
+  // A name with underscores keeps them.
+  expect(line("Ran snake_case_name")).toBe("Ran snake_case_name")
+})

@@ -75,7 +75,7 @@ export type SummaryFold = {
    * The last text step after the last `result`: the reply of the agent so
    * far. A `result` with the status `success` shows it in place of itself.
    */
-  reply: LatestEvent | null
+  reply: { turn: string | undefined; event: LatestEvent } | null
 }
 
 export function emptySummaryFold(): SummaryFold {
@@ -226,13 +226,18 @@ function latestOf(event: { type: string }): LatestEvent | null {
  */
 function replyOf(
   fold: SummaryFold,
+  turn: string | undefined,
   latest: LatestEvent | null,
 ): LatestEvent | null {
-  if (latest?.kind === "text") fold.reply = latest
+  if (latest?.kind === "text") fold.reply = { turn, event: latest }
   if (latest?.kind !== "result") return latest
   const { reply } = fold
   fold.reply = null
-  return latest.status === "success" && reply !== null ? reply : latest
+  // A turn cut with no result leaves its text: only the reply of the turn of
+  // this result counts.
+  return latest.status === "success" && reply !== null && reply.turn === turn
+    ? reply.event
+    : latest
 }
 
 function noteMore(more: TurnMore, entry: Entry) {
@@ -318,7 +323,7 @@ export function summaryFacts(fold: SummaryFold, entry: Entry): SummaryFacts {
     fold.looseEnd = turn === undefined ? fold.segment : null
     fold.segment = { fold: EMPTY_TURN_FOLD, more: { resultAt: null } }
   }
-  const latest = replyOf(fold, latestOf(event))
+  const latest = replyOf(fold, turn, latestOf(event))
   fold.facts = {
     latestEvent: latest ?? fold.facts.latestEvent,
     ...endFacts(fold),
