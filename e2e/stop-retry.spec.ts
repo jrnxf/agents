@@ -461,8 +461,8 @@ test("a queued steer leaves the transcript and the composer in place", async ({
     timeout: 20_000,
   })
   const { frames, shifts, marks } = await recorded(page)
-  // The end of the run closes its work, which is the fold of another guard,
-  // so the window ends with the last live frame.
+  // The end of the run belongs to the guard of e2e/end-of-run.spec.ts, so
+  // the window ends with the last live frame.
   const end =
     frames.findLast((frame) => frame.state === "running")?.at ?? Infinity
   const steered = marks.steer ?? 0
