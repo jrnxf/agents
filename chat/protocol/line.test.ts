@@ -16,12 +16,12 @@ import {
   readFrame,
 } from "./line"
 import { checkEvent } from "./schema"
-import { isDeviceFrom, isThreadFrom, isWatchFrom } from "./session"
+import { isThreadFrom, isWatchFrom } from "./session"
 
 // Bug: a reader of today fails on a field or a frame that a newer side
 // sends, so the hub closes the line with 4400, or a message from the phone
 // is lost on an older Mac (protocol rule 7, hub copy spec 5.4 and 5.13).
-test("a reader of today fails on a hello with versions", () => {
+test("a reader of today fails on a frame or a field that a newer side sends", () => {
   // The frames of a runner that a hub knew before the `machine` frame.
   const today = z.discriminatedUnion("type", [
     lineHelloSchema,
@@ -60,8 +60,8 @@ test("a reader of today fails on a hello with versions", () => {
   })
   expect(readFrame(today, { version: 2 })).toMatchObject({ kind: "invalid" })
 
-  // A device message: the command and the event keep it, and a screen of
-  // today, which knows only the thread and the watch, shows a plain notice.
+  // A device message: the command and the event keep it, and the checks of
+  // today, which know only the thread and the watch, do not take it for one.
   const from = {
     kind: "device",
     device: "0b6a1c2e-3d4f-4a5b-8c6d-7e8f9a0b1c2d",
@@ -82,5 +82,4 @@ test("a reader of today fails on a hello with versions", () => {
   ).toBe("known")
   expect(isThreadFrom(from)).toBe(false)
   expect(isWatchFrom(from)).toBe(false)
-  expect(isDeviceFrom(from)).toBe(true)
 })

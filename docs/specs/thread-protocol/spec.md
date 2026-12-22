@@ -292,7 +292,7 @@ The rules of the copy:
 - After a connect, the runner sends entries only from a `seq` that a `want` or an `ack` names. The hub keeps at most one open `want` for each thread.
 - A side that hears nothing for some time closes the line. The time is a part of the build of the hub copy. No data for a number exists today.
 
-The `machine` frame: `turns` is the count of turns that run now, `cpu` the share of all the cores in use from 0 to 1, `memory` the memory in use and the whole memory in bytes, and `disk.free` the free bytes of the disk of the data folder of the runner. The schema is `lineMachineSchema` in `chat/protocol/line.ts`.
+The `machine` frame: `turns` is the count of turns that run now, `cpu` the share of all the cores in use from 0 to 1, `memory` the memory in use and the whole memory in bytes, and `disk.free` the free bytes of the disk of the data folder of the runner. The schema is `lineMachineSchema` in `chat/protocol/line.ts`. The runner keeps each number in its range (it clamps `cpu` to 0 to 1), because a frame that fails its schema closes the whole line with 4400.
 
 A frame of a type that a side does not know (from a newer side) is no error: the side logs it once and skips it (rule 7). A frame of a known type that fails its schema closes the line (section 5.11). `readFrame` in `chat/protocol/line.ts` gives the three cases.
 
