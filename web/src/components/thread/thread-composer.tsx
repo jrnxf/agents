@@ -605,9 +605,6 @@ export function ThreadComposer({
                 placeOf={(note) =>
                   notePlace(note, { entries: log.entries, turns })
                 }
-                // The popover of the note opens here with issue 04. Until
-                // then the title of the chip shows its place and words.
-                onEdit={() => undefined}
                 onRemove={(note) => {
                   removeDraftNote(appDrafts, threadId, note.id)
                   // A refusal of the limits goes with the note that broke it.
