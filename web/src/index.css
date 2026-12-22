@@ -850,7 +850,8 @@
    (desktop/main/window.ts puts them 16px from the left, on its center line),
    so its title starts at 88px, after them. That row and the top bar of each
    screen are the drag area. A control in them still takes clicks: each
-   element opts out, as a wrapper of `display: contents` has no box. */
+   element opts out, as a wrapper of `display: contents` has no box. A picture
+   (role="img", as the lockup) is not a control, so it stays a drag area. */
 :root[data-shell] [data-slot="sidebar-top"] {
   padding-left: 88px;
 }
@@ -859,7 +860,15 @@
 }
 :root[data-shell]
   :is([data-slot="sidebar-top"], [data-slot="main"] header)
-  :is(a, button, input, select, textarea, [role], [tabindex]) {
+  :is(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    [role]:not([role="img"]),
+    [tabindex]
+  ) {
   -webkit-app-region: no-drag;
 }
 /* With the sidebar hidden (⌘B), the top bar of the screen holds the
