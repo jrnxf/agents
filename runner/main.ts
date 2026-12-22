@@ -24,8 +24,11 @@ import {
   type Runner,
   type RunnerOptions,
 } from "./core/core"
-import { isClaudeMode } from "./drivers/claude/choices"
-import { isClaudeData, makeClaudeDriver } from "./drivers/claude/driver"
+import {
+  claudeThreadOptions,
+  isClaudeData,
+  makeClaudeDriver,
+} from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
@@ -187,13 +190,7 @@ async function makeDriver(
       ...(cli === null
         ? {}
         : { pathToClaudeCodeExecutable: cli.path, beforeQuery: cli.restore }),
-      options: () => {
-        const { model, permissionMode } = settings()
-        return {
-          ...(model === "" ? {} : { model }),
-          ...(isClaudeMode(permissionMode) ? { mode: permissionMode } : {}),
-        }
-      },
+      options: () => claudeThreadOptions(settings()),
       ...(data !== null && isClaudeData(data) ? { data } : {}),
     })
   }

@@ -64,7 +64,7 @@ import {
 import { randomUUID, type UUID } from "node:crypto"
 
 import { stoppedResult } from "../../queue/types"
-import { claudeModels, claudeModes } from "./choices"
+import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { isReadBack, makeInput, type Input } from "./input"
 import {
   endProcessGroup,
@@ -82,6 +82,7 @@ import type {
   QuestionAnswer,
   ToolServerAccess,
 } from "../../queue/types"
+import type { ThreadSettings } from "../../thread/host"
 
 /** The options of a thread that reach each query. */
 export type ClaudeThreadOptions = {
@@ -89,6 +90,22 @@ export type ClaudeThreadOptions = {
   effort?: EffortLevel
   /** The mode that the owner set. With none, Claude decides (runner rule 5). */
   mode?: PermissionMode
+}
+
+/** Read the host settings anew for each SDK query, including a resume. */
+export function claudeThreadOptions({
+  model,
+  permissionMode,
+  effort,
+}: ThreadSettings): ClaudeThreadOptions {
+  const level = claudeModelOptions
+    .find((m) => m.value === model)
+    ?.efforts.find((value) => value === effort)
+  return {
+    ...(model === "" ? {} : { model }),
+    ...(isClaudeMode(permissionMode) ? { mode: permissionMode } : {}),
+    ...(level === undefined ? {} : { effort: level }),
+  }
 }
 
 /** What the driver saves to resume the thread. */
@@ -814,7 +831,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   return {
     modes: claudeModes,
-    models: claudeModels,
+    models: claudeModelOptions,
     async start(turn, message) {
       // The query goes on in the session of the turn before, which may
       // still end now: run() reads the session after that end.

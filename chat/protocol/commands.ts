@@ -39,6 +39,7 @@ export const threadCreateSchema = z.looseObject({
   place: threadPlaceSchema,
   provider: z.string(),
   model: z.string(),
+  effort: z.string().optional(),
   // A free string: the permission mode is an open question of the runner spec.
   permissionMode: z.string(),
   message: draftSchema,
@@ -151,6 +152,24 @@ export const commandSchema = z.discriminatedUnion("type", [
   threadUpdateSchema,
   threadDeleteSchema,
 ])
+
+/** An invalid answer reaches the owner in the question card. */
+export function commandErrorMessage(body: unknown, error: z.ZodError): string {
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("type" in body) ||
+    body.type !== "question.answer"
+  )
+    return error.message
+  const length = error.issues.find(
+    (issue) => issue.code === "custom" && issue.path.at(-1) === "text",
+  )
+  return (
+    length?.message ??
+    "Choose an option, enter a nonblank answer or skip the question."
+  )
+}
 
 export type Command = z.infer<typeof commandSchema>
 export type CommandType = Command["type"]

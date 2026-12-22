@@ -70,7 +70,31 @@ export function outcomeRoutes(deps: {
       handler: async ({ url, params }) => {
         const agentId = params.id ?? ""
         const at = now()
-        const window = parseWindow(url, at)
+        // Presets use the service clock, including the full history of one
+        // agent. Explicit date ranges keep the 366-day limit.
+        const preset = url.searchParams.get("window")
+        if (
+          preset !== null &&
+          (url.searchParams.has("from") ||
+            url.searchParams.has("to") ||
+            (preset !== "30d" && preset !== "all"))
+        ) {
+          throw new HttpError(
+            400,
+            "bad_request",
+            "Choose 30d or all without a date range.",
+          )
+        }
+        const window =
+          preset === null
+            ? parseWindow(url, at)
+            : {
+                from:
+                  preset === "all"
+                    ? new Date(0)
+                    : new Date(at.getTime() - 30 * DAY_MS),
+                to: at,
+              }
         // A removed agent keeps its runs, so it keeps its numbers.
         if (
           deps.registry.get(agentId) === undefined &&

@@ -1,6 +1,8 @@
 // The new thread page as plain data (thread screens spec 5.13, issue 06):
 // the items of the repository chip, the picks before a thread exists,
 // and the `thread.create` that Send makes. Pure, so `bun test` covers it.
+import { effortOption } from "../protocol"
+import { withEffort } from "./composer"
 import { repositoryLabel } from "./thread-turns"
 
 import type {
@@ -94,15 +96,20 @@ export function newThreadModePick(
 export function newThreadModelPick(
   provider: ProviderInfo,
   model: string | null,
+  effort?: string,
 ): PickView {
   const value = model ?? provider.defaultModel
-  return {
-    option: "model",
-    value,
-    label: provider.models.find((m) => m.value === value)?.label ?? value,
-    choices: provider.models,
-    waiting: null,
-  }
+  const current = provider.models.find((m) => m.value === value)
+  return withEffort(
+    {
+      option: "model",
+      value,
+      label: current?.label ?? value,
+      choices: provider.models,
+      waiting: null,
+    },
+    effortOption(current, effort),
+  )
 }
 
 export type NewThreadDraft = {
@@ -111,6 +118,7 @@ export type NewThreadDraft = {
   place: ThreadPlace
   provider: ProviderInfo
   model: string
+  effort?: string
   /** The picked mode, or the mode of the repository. Null: neither. */
   mode: string | null
   text: string
@@ -139,6 +147,7 @@ export function createCommand(
     place: draft.place,
     provider: provider.id,
     model: draft.model,
+    ...(draft.effort ? { effort: draft.effort } : {}),
     permissionMode: draft.mode ?? provider.defaultMode,
     message: { id: makeId(), text: draft.text.trim() },
   }
@@ -153,6 +162,7 @@ function sameDraft(kept: ThreadCreate, draft: NewThreadDraft): boolean {
     kept.place.repository === draft.place.repository &&
     kept.provider === provider.id &&
     kept.model === draft.model &&
+    kept.effort === draft.effort &&
     kept.permissionMode === (draft.mode ?? provider.defaultMode) &&
     kept.message.text === draft.text.trim()
   )

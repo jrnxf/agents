@@ -1,5 +1,7 @@
 # The effort
 
+Status: built in PR 538.
+
 Wave 2. Spec: [more drivers](../spec.md), section 5.7.
 
 ## What
@@ -8,6 +10,12 @@ Wave 2. Spec: [more drivers](../spec.md), section 5.7.
 2. `runner/thread/host.ts`: `ThreadSettings` keeps `effort`. `option.set` of `effort` writes `thread.update` with the new effort and passes it to the driver on the next turn. A change of model to one that has no such effort sets the effort to the default effort of the new model.
 3. The Claude driver gets the effort from the thread host (`ClaudeThreadOptions.effort` exists, and the host never sets it today).
 4. The composer (`web/src/components/thread/thread-composer.tsx`, `chat/client/composer.ts`) shows the efforts as a second column inside the model menu. The trigger shows both: "Opus 5.5 · high". The new thread screen does the same.
+
+## Implementation notes
+
+- The runner records the initial effort in `thread.start` and the effort after a model change in the same `thread.update` as the model. A model change without an effort clears the old one on replay.
+- When the provider gives no default effort, "Default" leaves the choice to the agent. Its value is the empty string, as for the default model. A model with no levels has no effort column.
+- The phone shows the columns in the plus sheet. A change of effort also makes a new draft for a retry, so Send cannot reuse a command with the old effort.
 
 ## Why
 

@@ -263,11 +263,9 @@ export function ProtocolNewThreadPage({
       : (listed.find((i) => i.folder === picked.folder) ?? picked)
   const [providerId, setProviderId] = React.useState<string | null>(null)
   const provider = providers.find((p) => p.id === providerId) ?? providers[0]
-  const [model, setModel] = React.useState<string | null>(null)
   const [pickedMode, setPickedMode] = React.useState<string | null>(null)
   function pickProvider(id: string) {
     setProviderId(id)
-    setModel(null)
     setPickedMode(null)
   }
   const mode = provider
@@ -276,15 +274,24 @@ export function ProtocolNewThreadPage({
   const providerPick = provider
     ? newThreadProviderPick(providers, provider)
     : null
-  // The pick of this page, else the last pick of the owner, while the
-  // provider lists it, else the default model of the provider.
-  const chosenModel = provider ? (model ?? lastModel(saved, provider)) : null
+  const chosenModel = provider ? lastModel(saved, provider) : null
   const modePick = provider ? newThreadModePick(provider, mode) : null
-  const modelPick = provider ? newThreadModelPick(provider, chosenModel) : null
-  function pickModel(next: string) {
-    setModel(next)
-    if (provider)
-      settings.write(withLastModel(settings.read(), provider.id, next))
+  const modelPick = provider
+    ? newThreadModelPick(
+        provider,
+        chosenModel,
+        chosenModel === null ? undefined : saved.lastEfforts[provider.id],
+      )
+    : null
+  function pickModel(next: string, option: string) {
+    if (!provider || !modelPick) return
+    const model = option === "effort" ? modelPick.value : next
+    const effort =
+      option === "effort"
+        ? next
+        : newThreadModelPick(provider, model, modelPick.effort?.value).effort
+            ?.value
+    settings.write(withLastModel(settings.read(), provider.id, model, effort))
   }
   const reason =
     provider?.ready === false
@@ -320,6 +327,7 @@ export function ProtocolNewThreadPage({
       place: placeOf(item),
       provider,
       model: chosenModel ?? provider.defaultModel,
+      ...(modelPick?.effort?.value ? { effort: modelPick.effort.value } : {}),
       mode,
       text,
     })
@@ -491,7 +499,7 @@ export function ProtocolNewThreadPage({
             onPick={(option, value) => {
               if (option === providerPick?.option) pickProvider(value)
               else if (option === modePick?.option) setPickedMode(value)
-              else pickModel(value)
+              else pickModel(value, option)
             }}
             addFiles={null}
             opener={plusButton}

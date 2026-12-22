@@ -473,7 +473,7 @@ export const questionItemSchema = z
 // single choice) are in `./question`.
 const REPLY_KINDS = ["labels", "text", "skipped"] as const
 
-export const questionReplySchema = z
+const storedReplySchema = z
   .union([
     z.looseObject({ labels: z.array(z.string()).min(1) }),
     z.looseObject({ text: z.string().regex(/\S/) }),
@@ -489,6 +489,17 @@ export const questionReplySchema = z
       })
     }
   })
+
+// Version 1 logs can hold longer replies. Limit new commands only.
+const MAX_ANSWER_LENGTH = 3000
+export const questionReplySchema = storedReplySchema.refine(
+  (reply) =>
+    typeof reply.text !== "string" || reply.text.length <= MAX_ANSWER_LENGTH,
+  {
+    path: ["text"],
+    message: `Keep each answer to at most ${MAX_ANSWER_LENGTH} characters.`,
+  },
+)
 
 // The questions of one event, 1 to 4. The question texts are unique: the
 // Claude driver keys each answer by its text, as the Agent SDK does.
@@ -526,7 +537,7 @@ export const questionUpdateEventSchema = z.discriminatedUnion("state", [
     type: z.literal("question.update"),
     id: z.string(),
     state: z.literal("answered"),
-    answers: z.array(questionReplySchema).min(1).max(4),
+    answers: z.array(storedReplySchema).min(1).max(4),
   }),
   z.looseObject({
     type: z.literal("question.update"),
@@ -940,6 +951,7 @@ export const threadStartEventSchema = z.looseObject({
   place: threadPlaceSchema,
   provider: z.string(),
   model: z.string(),
+  effort: z.string().optional(),
   // A free string: the permission mode is an open question of the runner spec.
   permissionMode: z.string(),
   /** The id of the parent thread, for a child thread. */
@@ -956,6 +968,7 @@ export const threadUpdateEventSchema = z.looseObject({
   type: z.literal("thread.update"),
   title: z.string().optional(),
   model: z.string().optional(),
+  effort: z.string().optional(),
   permissionMode: z.string().optional(),
   archived: z.boolean().optional(),
 })

@@ -254,18 +254,23 @@ export function QuestionCardView({
   const draft = drafts[tab] ?? EMPTY_DRAFT
   const answer = answerOf(drafts)
 
-  // The composer hid, so its focus went nowhere: the card takes it, and
-  // its keys work at once.
+  const textOnly = item?.options.length === 0
+  const textTab = textOnly ? tab : null
+
+  // Keep focus outside the card if the owner is using another control.
+  // A text-only tab takes typing immediately, including after a tab change.
   React.useEffect(() => {
     const active = document.activeElement
     if (
       active === null ||
       active === document.body ||
+      (textTab !== null && cardRef.current?.contains(active)) ||
       (active instanceof HTMLElement && !active.checkVisibility())
     ) {
-      cardRef.current?.focus({ preventScroll: true })
+      const target = textTab === null ? cardRef.current : inputRef.current
+      target?.focus({ preventScroll: true })
     }
-  }, [])
+  }, [textTab])
 
   const setDraft = (index: number, next: QuestionDraft) =>
     setDrafts((all) => all.map((d, i) => (i === index ? next : d)))
@@ -496,7 +501,7 @@ export function QuestionCardView({
               ))}
             </ul>
           )}
-          {(many || item?.multiSelect === true) && (
+          {(many || item?.multiSelect === true || textOnly) && (
             <div className="flex items-center gap-2 pt-1.5">
               {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the mock of the question card sets this size, between two steps of the scale */}
               <span className="flex-1 text-[12.5px] text-muted-foreground num">
@@ -534,7 +539,7 @@ export function QuestionCardView({
         <span>
           {many
             ? "Answer each question, or type your own answer."
-            : item?.options.length === 0
+            : textOnly
               ? "Press Enter to send your answer."
               : "Pick an option, or type your own answer."}
         </span>

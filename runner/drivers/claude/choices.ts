@@ -3,7 +3,10 @@
 // test or a fake runner shows what the real one shows. This file imports no
 // code of the SDK, so the fake driver reads it with no SDK loaded.
 
-import type { PermissionMode } from "@anthropic-ai/claude-agent-sdk"
+import type {
+  EffortLevel,
+  PermissionMode,
+} from "@anthropic-ai/claude-agent-sdk"
 
 import type { DriverChoice, DriverModes } from "../../queue/types"
 
@@ -61,3 +64,10 @@ export const claudeModels: readonly DriverChoice[] = [
   { value: "claude-sonnet-5-5", label: "Sonnet 5.5" },
   { value: "claude-haiku-5-5", label: "Haiku 5.5" },
 ]
+
+const levels: EffortLevel[] = ["low", "medium", "high", "xhigh", "max"]
+
+export const claudeModelOptions = claudeModels.map((model) => ({
+  ...model,
+  efforts: levels,
+}))

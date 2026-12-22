@@ -5,12 +5,15 @@
 // instance or the image of a run that starts now, one failed removal stops
 // the sweep, or two builds of one image run at once.
 
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { readdir, rm } from "node:fs/promises"
 import { dirname } from "node:path"
 
 import { defaultImage } from "../define/agent"
-import { prepareBuildDir } from "../sandbox/podman-profile-image"
+import {
+  parseImageDates,
+  prepareBuildDir,
+} from "../sandbox/podman-profile-image"
 import {
   createProfileImages,
   ENSURE_GRACE_MS,
@@ -32,6 +35,20 @@ const CONTAINERFILE = `ARG AGENTS_BASE
 FROM \${AGENTS_BASE}
 RUN echo hi
 `
+
+// Podman's imageReporter embeds ImageSummary.Created in Unix seconds.
+// https://github.com/containers/podman/blob/v5.4.2/cmd/podman/images/list.go#L318-L336
+test("Podman image ages use Unix seconds and warn on an unreadable line", () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    const tag = "localhost/agents-profile:0123456789abcdef"
+    const dates = parseImageDates(`${tag} 1704067200\n${tag} 2 days ago\n\n`)
+    expect(dates.get(tag)).toEqual(new Date("2024-01-01T00:00:00Z"))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("2 days ago"))
+  } finally {
+    warn.mockRestore()
+  }
+})
 
 describe("the build key and the tag", () => {
   test("a new base, a new profile or another instance gives a new tag", () => {
@@ -110,6 +127,7 @@ function fakePodman(base: string | undefined) {
       images.delete(image)
       return true
     },
+    imageDates: async () => new Map(),
     listTags: async () =>
       [...images.keys()]
         .filter((image) => image.startsWith("localhost/agents-profile:"))

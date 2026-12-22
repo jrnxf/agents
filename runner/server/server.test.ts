@@ -140,6 +140,34 @@ test("an app of version 1 shows a blank thread on a runner of version 2", async 
   expect(await info.json()).toMatchObject({ versions: { min: 2, max: 2 } })
 })
 
+test("an invalid question answer gives the owner a correction instead of validation JSON", async () => {
+  const h = harness()
+  const thread = crypto.randomUUID()
+  const submit = (reply: unknown) =>
+    h.post(`/v1/threads/${thread}/commands`, {
+      id: crypto.randomUUID(),
+      thread,
+      type: "question.answer",
+      question: "q1",
+      answer: { answers: [reply] },
+    })
+
+  for (const [reply, correction] of [
+    [{ text: " " }, /skip/],
+    [{ text: 42 }, /skip/],
+    [{ text: "a".repeat(3001) }, /3000 characters/],
+  ] as const) {
+    const response = await submit(reply)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      code: "command_invalid",
+      message: expect.stringMatching(correction),
+    })
+  }
+  // A full-length reply reaches the runner, which knows no such thread.
+  expect((await submit({ text: "a".repeat(3000) })).status).toBe(200)
+})
+
 function create(thread: string, text: string): Command {
   return {
     id: crypto.randomUUID(),
