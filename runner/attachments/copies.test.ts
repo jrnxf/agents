@@ -78,9 +78,20 @@ test("a name cannot start a second Attached line", async () => {
   expect(line.startsWith('Attached: "r.pdf (1 B) at \\"')).toBe(true)
 })
 
-/** Runs a command, and throws with its output when it fails. */
+/**
+ * Runs a command, and throws with its output when it fails or passes 20s,
+ * so a hung `hdiutil` fails the test and does not block the run.
+ */
 function run(command: string[]): void {
-  const done = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe" })
+  const done = Bun.spawnSync(command, {
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 20_000,
+    killSignal: "SIGKILL",
+  })
+  if (done.exitedDueToTimeout) {
+    throw new Error(`${command.join(" ")}: no end in 20s.`)
+  }
   if (done.exitCode !== 0) {
     throw new Error(`${command.join(" ")}: ${done.stderr.toString()}`)
   }
