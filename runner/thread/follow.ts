@@ -9,6 +9,7 @@ import type {
   DeltaEvent,
   Entry,
   LogCursor,
+  OpenState,
   ThreadState,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -21,6 +22,11 @@ export type StreamFrame =
   | { type: "entry"; entry: Entry; cursor: LogCursor }
   | { type: "state"; state: ThreadState }
   | { type: "delta"; turn: string; delta: DeltaEvent }
+  /**
+   * What is open after the replay, for a reader that joins in the middle of
+   * a step (protocol 5.4). It replaces the partial text and output.
+   */
+  | { type: "snapshot"; open: OpenState }
   /** The replay is complete: each frame after it is live. */
   | { type: "live" }
   /** The owner deleted the thread. The stream ends. */
@@ -34,8 +40,9 @@ export type Follow = {
 
 /**
  * The stream of a thread: the state, the entries after the cursor (or the
- * whole log with no cursor), the live mark, then each live frame. Null for a thread that
- * the store does not hold.
+ * whole log with no cursor), what is open when a step streams, the live
+ * mark, then each live frame. Null for a thread that the store does not
+ * hold.
  */
 export function follow(input: {
   store: Store
@@ -73,6 +80,10 @@ export function follow(input: {
     start.push({ type: "entry", entry, cursor: { log: id, seq: entry.seq } })
     last = entry.seq
   }
+  // Read in the same task as the log and the subscribe, so the next delta
+  // goes on from this text.
+  const open = host.open()
+  if (open !== null) start.push({ type: "snapshot", open })
   start.push({ type: "live" })
   for (const frame of start) push(frame)
 
