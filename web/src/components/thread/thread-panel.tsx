@@ -1038,14 +1038,18 @@ export function ThreadPanel({
   )
   if (view === null) return null
   const { log, info, now, turns } = view
-  const repository = start?.place.repository
+  // A tail (thread protocol 5.13) holds no `thread.start` until its first
+  // page loads: the summary gives the place, the model and the runner.
+  const summary = summaries.find((thread) => thread.id === threadId)
+  const repository = start?.place.repository ?? summary?.place.repository
   const optionModel = log.state?.options.find((option) => option.id === "model")
   const model =
     typeof optionModel?.value === "string"
       ? optionModel.value
-      : (start?.model ?? null)
+      : (start?.model ?? summary?.model ?? null)
+  const runner = start?.runner ?? summary?.runner
   const place =
-    start !== null && info !== null && start.runner === info.id
+    runner !== undefined && info !== null && runner === info.id
       ? "This Mac"
       : "Mac"
   // "Open PR" names the pull request of the open card, the one in view.

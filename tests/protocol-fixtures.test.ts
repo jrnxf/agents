@@ -7,6 +7,8 @@ import {
   commandSchema,
   entrySchema,
   followEntries,
+  gapFrameSchema,
+  historyPageSchema,
   hubFrameSchema,
   lastSeq,
   prCommandSchema,
@@ -36,6 +38,8 @@ const schemas: Record<string, z.ZodType> = {
   info: sourceInfoSchema,
   settings: runnerSettingsSchema,
   "settings-patch": runnerSettingsPatchSchema,
+  gap: gapFrameSchema,
+  history: historyPageSchema,
 }
 
 function lines(file: string): unknown[] {

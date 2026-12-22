@@ -53,6 +53,14 @@ export function ProtocolThreadPage({
     () => client.thread(threadId),
     [client, threadId],
   )
+  // The pages before the tail of the view (thread protocol 5.14), and the
+  // summary that gives the title and the place until the first page loads.
+  const history = React.useCallback(
+    (before: string, signal: AbortSignal) =>
+      client.history(threadId, before, signal),
+    [client, threadId],
+  )
+  const summary = summaries.find((thread) => thread.id === threadId)
   const slots = React.useMemo(
     () => ({
       cards: <ThreadCards client={client} threadId={threadId} />,
@@ -77,6 +85,8 @@ export function ProtocolThreadPage({
     <ThreadActionsProvider client={client} threadId={threadId}>
       <ThreadView
         source={source}
+        history={history}
+        summary={summary}
         info={info}
         threadId={threadId}
         slots={withDown}

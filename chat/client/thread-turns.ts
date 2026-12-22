@@ -186,7 +186,12 @@ export type ThreadTurn = {
 }
 
 export type ThreadTurnsInput = {
-  log: Pick<ThreadLog, "entries" | "turns" | "state">
+  /**
+   * The log. With `before` (a tail, thread protocol 5.13), a turn whose
+   * start the log does not hold yet stays out until its page loads.
+   */
+  log: Pick<ThreadLog, "entries" | "turns" | "state"> &
+    Partial<Pick<ThreadLog, "before">>
   /** The time now, on the clock of the runner. */
   now: number
   /** Formats a reset time ("18:00"). Unset: the local hour and minute. */
@@ -638,6 +643,16 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
   return turns
 }
 
+/**
+ * The entry is a turn start (thread protocol 5.13): the `user.message` of a
+ * turn, or the `run.start` of a resumed turn. A tail can hold the late
+ * `result` of a stopped turn whose start is before the gap.
+ */
+function startsTurn(entry: ThreadEntry | undefined): boolean {
+  const type = entry?.event.type
+  return type === "user.message" || type === "run.start"
+}
+
 /** The event ends its turn: a stop, or a result that the runner did not defer. */
 function endsTurn(event: { type: string }): boolean {
   return (
@@ -693,7 +708,10 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     [...questions.values()].map((card) => card.event.toolUseId),
   )
   const queued = log.state?.queued.length ?? 0
-  const grouped = [...byTurn(log.entries)]
+  const tail = (log.before ?? null) !== null
+  const grouped = [...byTurn(log.entries)].filter(
+    ([, entries]) => !tail || startsTurn(entries[0]),
+  )
   return grouped.map(([id, entries], index): ThreadTurn => {
     const view = log.turns.get(id)
     const running = working && !isEnded(entries)

@@ -14,7 +14,10 @@ import {
   type AttachmentRef,
   type Command,
   type CommandAnswer,
+  historyPageSchema,
+  VIEW_TAIL,
   type Cursor,
+  type HistoryPage,
   type ProviderInfo,
   type SessionFrame,
   type SessionSource,
@@ -43,8 +46,21 @@ export type ProtocolClient = {
    * A command that the hub sent throws `mailbox_sent`.
    */
   takeBack(thread: string, command: string): Promise<void>
-  /** The source of one thread for the chat stream. */
+  /**
+   * The source of one thread for the chat stream. It opens with the tail of
+   * the view (`tail=1`, thread protocol 5.13). A source that does not know
+   * `tail` sends the whole log.
+   */
   thread(id: string): SessionSource
+  /**
+   * A history page of a thread (`GET /v1/threads/:thread/history`, thread
+   * protocol 5.14): the turns before the cursor, 5 when `turns` is left out.
+   */
+  history(
+    thread: string,
+    before: Cursor,
+    signal?: AbortSignal,
+  ): Promise<HistoryPage>
   /**
    * Sends the bytes of a file (`POST /v1/attachments`), and gives back the
    * reference that a draft holds.
@@ -179,11 +195,20 @@ export function makeProtocolClient(
       )
       return uploadSchema.parse(body).attachment
     },
+    async history(thread, before, signal) {
+      const page = await json(
+        `/v1/threads/${encodeURIComponent(thread)}/history?before=${encodeURIComponent(before)}`,
+        signal === undefined ? {} : { signal },
+      )
+      return historyPageSchema.parse(page)
+    },
     thread(id) {
       return {
         async *subscribe(from, signal): AsyncGenerator<SessionFrame> {
+          // The tail goes with each request: a cursor wins over it, and a
+          // reset then sends the tail of the new log.
           const response = await request(
-            `/v1/threads/${encodeURIComponent(id)}/events`,
+            `/v1/threads/${encodeURIComponent(id)}/events?tail=${VIEW_TAIL}`,
             {
               cursor: from,
               signal,

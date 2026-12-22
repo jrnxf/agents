@@ -27,3 +27,6 @@ export * from "./thread-reference"
 
 // More drivers, issue 01.
 export * from "./providers"
+
+// The thread protocol, issue 07: the tail read and the history pages.
+export * from "./history"

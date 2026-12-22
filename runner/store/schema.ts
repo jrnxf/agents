@@ -1,6 +1,12 @@
 // The tables of the store (runner spec 5.2), as Drizzle tables. `migrate.ts`
 // creates them. A change here needs a new schema version there.
-import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core"
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+} from "drizzle-orm/sqlite-core"
 
 /** One row for each thread that the runner owns. */
 export const threads = sqliteTable("threads", {
@@ -27,7 +33,11 @@ export const entries = sqliteTable(
     /** The whole entry, as JSON text. */
     body: text("body").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.thread, t.seq] })],
+  (t) => [
+    primaryKey({ columns: [t.thread, t.seq] }),
+    // The turn starts of a log (schema version 4).
+    index("entries_turn").on(t.thread, t.turn, t.seq),
+  ],
 )
 
 /** Each command and its receipt, for the life of the thread (protocol rule 6). */

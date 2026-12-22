@@ -9,7 +9,9 @@ import {
   formatCursor,
   parseCursor,
   PROTOCOL_VERSION,
+  readPageTurns,
   readRequestVersion,
+  readTail,
   refuseUnknownCommand,
   type SourceInfo,
 } from "@jrnxf/agents/chat/protocol"
@@ -130,6 +132,13 @@ function threadMessage(frame: StreamFrame): string | null {
       return sse("live", { type: "live" })
     case "reset":
       return sse("reset", { type: "reset" })
+    // No `id:`: a gap is no entry, so a reader keeps no cursor of it.
+    case "gap":
+      return sse("gap", {
+        type: "gap",
+        before: formatCursor(frame.before),
+        turns: frame.turns,
+      })
     case "gone":
       return null
   }
@@ -305,7 +314,9 @@ export function startServer(options: ServerOptions): RunnerServer {
         "The cursor is not one of this runner.",
       )
     }
-    const source = core.follow(thread, cursor)
+    const tail = readTail(url.searchParams.get("tail"))
+    if (!tail.ok) return problem(400, "query_invalid", tail.message)
+    const source = core.follow(thread, cursor, tail.value)
     if (source === null) {
       return problem(404, "thread_unknown", "This runner holds no such thread.")
     }
@@ -359,6 +370,39 @@ export function startServer(options: ServerOptions): RunnerServer {
       if (match[2] === "commands" && method === "POST") {
         return command(request, thread)
       }
+    }
+    // The history pages of a thread (thread protocol 5.14).
+    const history = /^\/v1\/threads\/([^/]+)\/history$/.exec(url.pathname)
+    if (history !== null && method === "GET") {
+      let thread: string
+      try {
+        thread = decodeURIComponent(history[1] ?? "")
+      } catch {
+        return problem(404, "path_unknown", "No such path.")
+      }
+      const turns = readPageTurns(url.searchParams.get("turns"))
+      if (!turns.ok) return problem(400, "query_invalid", turns.message)
+      const text = url.searchParams.get("before")
+      const before = text === null ? null : parseCursor(text)
+      const page =
+        before === null
+          ? "cursor_invalid"
+          : core.history(thread, before, turns.value)
+      if (page === null) {
+        return problem(
+          404,
+          "thread_unknown",
+          "This runner holds no such thread.",
+        )
+      }
+      if (page === "cursor_invalid") {
+        return problem(
+          400,
+          "cursor_invalid",
+          "The cursor is not one of the log of this thread.",
+        )
+      }
+      return Response.json(page)
     }
     return problem(404, "path_unknown", "No such path.")
   }

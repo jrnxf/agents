@@ -1,3 +1,9 @@
+import {
+  cutPage,
+  lastStarts,
+  turnStarts,
+  type LastStarts,
+} from "@jrnxf/agents/chat/protocol"
 // The store of the runner (runner spec 5.2): one SQLite database that holds
 // the log, the receipts, the queue and the driver data of each thread.
 //
@@ -6,7 +12,18 @@
 // receipt, the queue and the driver data in one transaction. After a crash,
 // the store holds all of them or none.
 import { Database } from "bun:sqlite"
-import { and, asc, eq, gt, isNull, notInArray, or, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  between,
+  eq,
+  gt,
+  isNotNull,
+  isNull,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -172,6 +189,20 @@ export type Store = {
   readAfter(thread: string, cursor: LogCursor, limit?: number): ReadAfter | null
   /** The whole log of a thread, or null. */
   log(thread: string): { id: string; entries: Entry[] } | null
+  /** The id of the log of a thread and its last `seq`, or null. */
+  head(thread: string): { id: string; lastSeq: number } | null
+  /**
+   * The `seq` of the last `n` turn starts before the entry `before`, in
+   * `seq` order, and the count of turn starts before the first of them
+   * (thread protocol 5.13). A turn start is the first entry of a turn id.
+   */
+  turnStarts(thread: string, before: number, n: number): LastStarts
+  /**
+   * The entries from `from` to `to`, in order. The byte stop of a history
+   * page (thread protocol 5.14) cuts it at a turn start, so it holds the
+   * newest turns that fit, and at least one turn start.
+   */
+  page(thread: string, from: number, to: number): Entry[]
   /** Each command of a thread with its receipt, in no fixed order. */
   receipts(thread: string): KeptCommand[]
   queue(thread: string): SavedQueue | null
@@ -577,6 +608,19 @@ export function openStore(options: StoreOptions): Store {
     return lane
   }
 
+  /** The `seq` of each turn start of a log, through the `entries_turn` index. */
+  function startsOf(thread: string): number[] {
+    const rows = run(() =>
+      orm
+        .select({ seq: sql<number>`min(${entries.seq})`, turn: entries.turn })
+        .from(entries)
+        .where(and(eq(entries.thread, thread), isNotNull(entries.turn)))
+        .groupBy(entries.turn)
+        .all(),
+    )
+    return turnStarts(rows)
+  }
+
   function threadRow(thread: string) {
     return run(() =>
       orm.select().from(threads).where(eq(threads.id, thread)).get(),
@@ -629,6 +673,53 @@ export function openStore(options: StoreOptions): Store {
           .all(),
       )
       return { id: row.logId, entries: parseEntries(rows) }
+    },
+
+    head(thread) {
+      const row = threadRow(thread)
+      return row ? { id: row.logId, lastSeq: row.lastSeq } : null
+    },
+
+    turnStarts(thread, before, n) {
+      return lastStarts(startsOf(thread), before, n)
+    },
+
+    page(thread, from, to) {
+      if (to < from) return []
+      const range = and(
+        eq(entries.thread, thread),
+        between(entries.seq, from, to),
+      )
+      // The size of each body, from the index of the table, so the stop reads
+      // no body that the page leaves out. The body is the JSON of the entry,
+      // so its size is the size of the entry in the page.
+      const sizes = run(() =>
+        orm
+          .select({
+            seq: entries.seq,
+            bytes: sql<number>`length(CAST(${entries.body} AS BLOB))`,
+          })
+          .from(entries)
+          .where(range)
+          .orderBy(asc(entries.seq))
+          .all(),
+      )
+      const first = cutPage({
+        from,
+        sizes: sizes.map((row) => row.bytes),
+        starts: startsOf(thread).filter((seq) => seq >= from && seq <= to),
+      })
+      const rows = run(() =>
+        orm
+          .select({ body: entries.body })
+          .from(entries)
+          .where(
+            and(eq(entries.thread, thread), between(entries.seq, first, to)),
+          )
+          .orderBy(asc(entries.seq))
+          .all(),
+      )
+      return parseEntries(rows)
     },
 
     receipts(thread) {

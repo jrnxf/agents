@@ -1,0 +1,311 @@
+// The hidden Electron check of a history page that lands above the turns
+// the owner reads (thread protocol 5.13 and 5.14, issue 07). Value score:
+// 65. The view opens with the last 2 turns and loads the earlier turns one
+// page at a time when the owner scrolls up. When a page lands, the turn at
+// the top must stay where it was: a view that jumps loses the place of the
+// reader. Only a real layout proves it, because the scroller keeps the
+// place from the heights that the browser measures.
+//
+// The fake runner serves the tail and the pages of a log of its own, cut by
+// the same functions as the runner, and holds the first page until the
+// check lets it go.
+
+import {
+  formatCursor,
+  pageOf,
+  parseCursor,
+  readPageTurns,
+  readTail,
+  tailOf,
+  threadStateSchema,
+  type Entry,
+} from "@jrnxf/agents/chat/protocol"
+import { expect, test, type Page } from "@playwright/test"
+
+import {
+  fakeSummary,
+  sse,
+  startFakeRunner,
+  type FakeRoute,
+  type FakeRunner,
+} from "../test/fake-runner"
+import { startHiddenApp, type HiddenApp } from "./app"
+
+const ID = "8a4c2e6f-1b3d-4f5a-9c7e-2d4f6a8b0c1e"
+const MODEL = "claude-opus-5-5"
+const START = Date.UTC(2026, 11, 20, 9)
+const TURNS = 30
+
+const PARAGRAPH =
+  "The split timer reads the clock of the first rider, and the second rider waits for it. "
+
+const USAGE = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  thinkingTokens: 0,
+}
+
+/** A log of `TURNS` turns, each with a long answer, as the runner writes it. */
+function entries(): Entry[] {
+  type Line = {
+    turn?: string
+    event: { type: string } & Record<string, unknown>
+  }
+  const lines: Line[] = [
+    {
+      event: {
+        type: "thread.start",
+        runner: "runner-fake",
+        title: "A long thread",
+        place: { repository: "example/race-timer", branch: "main" },
+        provider: "claude",
+        model: MODEL,
+        permissionMode: "default",
+      },
+    },
+  ]
+  for (let n = 0; n < TURNS; n++) {
+    const turn = `t${n}`
+    lines.push(
+      { turn, event: { type: "user.message", text: `Question ${n}: why?` } },
+      {
+        turn,
+        event: {
+          type: "run.start",
+          model: MODEL,
+          tools: ["Read"],
+          sessionId: `session-${turn}`,
+          resumed: false,
+        },
+      },
+      { turn, event: { type: "step.start", step: 1, kind: "text" } },
+      {
+        turn,
+        event: {
+          type: "step.end",
+          step: 1,
+          kind: "text",
+          status: "done",
+          durationMs: 1000,
+          text: PARAGRAPH.repeat(30),
+        },
+      },
+      {
+        turn,
+        event: {
+          type: "result",
+          status: "success",
+          subtype: "success",
+          stopReason: null,
+          terminalReason: null,
+          totalCostUsd: null,
+          costIsEstimate: true,
+          usage: USAGE,
+          text: null,
+          structuredOutput: null,
+          errors: [],
+        },
+      },
+    )
+  }
+  return lines.map(({ turn, event }, index) => ({
+    seq: index + 1,
+    at: START + (index + 1) * 1000,
+    event,
+    ...(turn === undefined ? {} : { turn }),
+  }))
+}
+
+const LOG = { id: "log-1", entries: entries() }
+
+function fail(
+  call: Parameters<FakeRoute["handle"]>[0],
+  status: number,
+  code: string,
+) {
+  call.response.writeHead(status, { "content-type": "application/json" })
+  call.response.end(JSON.stringify({ code, message: code }))
+}
+
+/** `GET /v1/threads/:thread/events?tail=<n>`: the gap, the tail, `live`. */
+const threadEvents: FakeRoute = {
+  method: "GET",
+  path: /^\/v1\/threads\/([^/]+)\/events$/,
+  handle: (call) => {
+    const { request, response, match } = call
+    if (match[1] !== ID) return fail(call, 404, "thread_unknown")
+    const tail = readTail(
+      new URL(request.path, "http://runner").searchParams.get("tail"),
+    )
+    if (!tail.ok || tail.value === null) return fail(call, 400, "query_invalid")
+    const { entries: shown, gap } = tailOf(LOG, tail.value)
+    const state = threadStateSchema.parse({
+      state: "idle",
+      can: {
+        send: { whileBusy: "queue", interrupt: true },
+        cancel: false,
+        approvals: true,
+        attachments: false,
+      },
+      options: [],
+      queued: [],
+    })
+    response.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+    })
+    response.write(sse("clock", { type: "clock", now: Date.now() }))
+    if (gap !== null) {
+      response.write(
+        sse("gap", {
+          type: "gap",
+          before: formatCursor(gap.before),
+          turns: gap.turns,
+        }),
+      )
+    }
+    response.write(sse("session", { ...state, type: "session" }))
+    for (const entry of shown) {
+      // `turnId`, not `turn`: a `step.start` has a `turn` of its own.
+      const frame = {
+        ...entry.event,
+        seq: entry.seq,
+        loggedAt: entry.at,
+        ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
+      }
+      response.write(
+        sse(
+          entry.event.type,
+          frame,
+          formatCursor({ log: LOG.id, seq: entry.seq }),
+        ),
+      )
+    }
+    response.write(sse("live", { type: "live" }))
+  },
+}
+
+let release: () => void = () => {}
+const released = new Promise<void>((resolve) => {
+  release = resolve
+})
+
+let pages = 0
+
+/**
+ * `GET /v1/threads/:thread/history`: the first page waits for `release`, and
+ * a later page gets no answer, so the check sees one page land.
+ */
+const threadHistory: FakeRoute = {
+  method: "GET",
+  path: /^\/v1\/threads\/([^/]+)\/history$/,
+  handle: (call) => {
+    const { request, response, match } = call
+    if (match[1] !== ID) return fail(call, 404, "thread_unknown")
+    const query = new URL(request.path, "http://runner").searchParams
+    const turns = readPageTurns(query.get("turns"))
+    const before = parseCursor(query.get("before") ?? "")
+    if (!turns.ok) return fail(call, 400, "query_invalid")
+    if (before === null || before.log !== LOG.id)
+      return fail(call, 400, "cursor_invalid")
+    pages += 1
+    if (pages > 1) return
+    void released.then(() => {
+      response.writeHead(200, { "content-type": "application/json" })
+      response.end(JSON.stringify(pageOf(LOG, before.seq, turns.value)))
+    })
+  },
+}
+
+let runner: FakeRunner
+let hidden: HiddenApp
+let page: Page
+
+test.beforeAll(async () => {
+  runner = await startFakeRunner({
+    routes: [threadEvents, threadHistory],
+    script: true,
+    threads: [
+      fakeSummary({
+        id: ID,
+        title: "A long thread",
+        place: { repository: "example/race-timer", branch: "main" },
+        lastAt: START + 60_000,
+      }),
+    ],
+  })
+  hidden = await startHiddenApp({
+    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+  })
+  ;({ page } = hidden)
+})
+
+test.afterAll(async () => {
+  release()
+  await hidden?.close()
+  await runner?.stop()
+})
+
+/** The top of a message, from the top of the view, in CSS pixels. */
+function messageTop(id: string): Promise<number | null> {
+  return page.evaluate((id) => {
+    const view = document.querySelector<HTMLElement>(
+      '[data-slot="thread-view"] [aria-label="Thread"]',
+    )
+    const item = view?.querySelector<HTMLElement>(`[data-message-id="${id}"]`)
+    if (
+      view === null ||
+      view === undefined ||
+      item === null ||
+      item === undefined
+    ) {
+      return null
+    }
+    return item.getBoundingClientRect().top - view.getBoundingClientRect().top
+  }, id)
+}
+
+test("a page that lands above the view keeps the turn at the top in place", async () => {
+  await page.goto(`app://app/threads/${ID}`)
+  const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
+  await expect(view.locator("[data-message-id]")).toHaveCount(2)
+  const earlier = view.locator('[data-slot="earlier-turns"]')
+  await expect(earlier).toHaveAttribute("aria-label", "28 earlier turns")
+
+  // Scroll to the top, where the skeleton of the earlier turns shows. The
+  // 2 turns of the tail are taller than the view, so the view scrolls.
+  await expect
+    .poll(() => view.evaluate((e) => e.scrollHeight - e.clientHeight))
+    .toBeGreaterThan(0)
+  await view.hover()
+  await using scroll = await view.evaluateHandle((element) => ({
+    ended: new Promise<void>((resolve) => {
+      element.addEventListener("scrollend", () => resolve(), { once: true })
+    }),
+  }))
+  await page.mouse.wheel(0, -20_000)
+  await scroll.evaluate(({ ended }) => ended)
+  await expect(earlier).toBeInViewport()
+  await expect
+    .poll(() => runner.requests.some((r) => r.path.includes("/history")))
+    .toBe(true)
+  const first = `t${TURNS - 2}`
+  const top = await messageTop(first)
+  expect(top).not.toBeNull()
+
+  release()
+  await expect(view.locator("[data-message-id]")).toHaveCount(7)
+  await expect(earlier).toHaveAttribute("aria-label", "23 earlier turns")
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  )
+  // The turn that was at the top stays there, to the pixel.
+  const after = await messageTop(first)
+  expect(after).not.toBeNull()
+  expect(Math.abs((after ?? 0) - (top ?? 0))).toBeLessThanOrEqual(1)
+})

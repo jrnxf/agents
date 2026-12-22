@@ -310,6 +310,10 @@ function reduceFrame(
         queuedSent: view.queuedSent,
         replaying: true,
       }
+    // A tail stream (thread protocol 5.13): the session view shows what the
+    // stream sends, and loads no earlier page.
+    case "gap":
+      return view
     case "live": {
       const next =
         view.live && !view.replaying
@@ -605,6 +609,7 @@ export function parseSseFrame(
     case "end":
     case "clock":
     case "reset":
+    case "gap":
       return data as SessionFrame
     default:
       return null

@@ -5,11 +5,12 @@
 // The store is synchronous and the host shows an entry to its readers in
 // the same task as its commit. So a reader that subscribes and reads the
 // store in one task sees each entry one time, with no gap.
-import type {
-  DeltaEvent,
-  Entry,
-  LogCursor,
-  ThreadState,
+import {
+  rangeStart,
+  type DeltaEvent,
+  type Entry,
+  type LogCursor,
+  type ThreadState,
 } from "@jrnxf/agents/chat/protocol"
 
 import type { Store } from "../store/store"
@@ -18,6 +19,11 @@ import type { HostFrame, ThreadHost } from "./host"
 export type StreamFrame =
   /** The cursor is from another log: the reader starts from the beginning. */
   | { type: "reset" }
+  /**
+   * The first frame of a tail (thread protocol 5.13): the entries before
+   * `before` stay out, and `turns` turns start among them.
+   */
+  | { type: "gap"; before: LogCursor; turns: number }
   | { type: "entry"; entry: Entry; cursor: LogCursor }
   | { type: "state"; state: ThreadState }
   | { type: "delta"; turn: string; delta: DeltaEvent }
@@ -35,14 +41,18 @@ export type Follow = {
 /**
  * The stream of a thread: the state, the entries after the cursor (or the
  * whole log with no cursor), the live mark, then each live frame. Null for a thread that
- * the store does not hold.
+ * the store does not hold. With `tail` and no cursor that the log holds,
+ * the entries start at the turn `tail` turns before the last one, after a
+ * `gap` (thread protocol 5.13).
  */
 export function follow(input: {
   store: Store
   host: ThreadHost
   cursor: LogCursor | null
+  tail?: number | null
 }): Follow | null {
   const { store, host, cursor } = input
+  const tail = input.tail ?? null
   const pending: StreamFrame[] = []
   let wake: (() => void) | null = null
   let done = false
@@ -54,16 +64,32 @@ export function follow(input: {
     wake?.()
   }
 
-  const log = store.log(host.thread)
-  if (log === null) return null
-  const id = log.id
+  const head = store.head(host.thread)
+  if (head === null) return null
+  const { id } = head
   let last = 0
   const replay = cursor === null ? null : store.readAfter(host.thread, cursor)
   const start: StreamFrame[] = []
   let entries: Entry[]
   if (replay === null || replay.kind === "reset") {
     if (replay?.kind === "reset") start.push({ type: "reset" })
-    entries = log.entries
+    // The whole log, or its tail. A reset sends the tail of the new log,
+    // with its own gap.
+    let from = 1
+    if (tail !== null) {
+      const found = store.turnStarts(host.thread, head.lastSeq + 1, tail + 1)
+      from = rangeStart(found)
+      if (from > 1) {
+        start.push({
+          type: "gap",
+          before: { log: id, seq: from - 1 },
+          turns: found.earlier,
+        })
+      }
+    }
+    const read = store.readAfter(host.thread, { log: id, seq: from - 1 })
+    entries = read?.kind === "entries" ? read.entries : []
+    last = from - 1
   } else {
     entries = replay.entries
     last = cursor?.seq ?? 0

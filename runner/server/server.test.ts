@@ -637,4 +637,133 @@ describe("the server on the Unix socket", () => {
     expect(newer.status).toBe(400)
     expect(await newer.json()).toMatchObject({ code: "version_server" })
   })
+
+  // Thread protocol 5.13 and 5.24, item 2: the app opens a thread with
+  // `tail=1`, and a stream that drops comes back from its cursor with no
+  // second gap. The pages then give the turns before the gap.
+  test("a tail stream that drops starts again from the tail", async () => {
+    const h = harness()
+    const thread = crypto.randomUUID()
+    const results = () =>
+      (h.core.log(thread) ?? []).filter((e) => e.event.type === "result").length
+    for (let turn = 1; turn <= 30; turn++) {
+      await h.post(
+        `/v1/threads/${thread}/commands`,
+        turn === 1
+          ? create(thread, `turn ${turn}`)
+          : send(thread, `turn ${turn}`),
+      )
+      await waitFor(() => results() === turn, `turn ${turn} ended`)
+    }
+    const whole = h.core.log(thread) ?? []
+    const starts = whole
+      .filter((e) => e.event.type === "user.message")
+      .map((e) => e.seq)
+    expect(starts).toHaveLength(30)
+
+    const away = new AbortController()
+    const first = await readUntil(
+      messages(
+        await h.get(`/v1/threads/${thread}/events?tail=1`, {
+          signal: away.signal,
+        }),
+      ),
+      (m) => m.name === "live",
+    )
+    away.abort()
+    // After the clock, the gap comes first, with no id, then the last 2
+    // turns, then live.
+    expect(first.slice(0, 2).map((m) => m.name)).toEqual(["clock", "gap"])
+    expect(first[1]?.id).toBeNull()
+    const gap = first[1]?.data as unknown as { before: string; turns: number }
+    expect(gap.turns).toBe(28)
+    const tail = entries(first)
+    expect(tail[0]?.data.seq).toBe(starts[28])
+    expect(gap.before).toEndWith(`:${(starts[28] ?? 0) - 1}`)
+    expect(tail.map((m) => m.data.seq)).toEqual(
+      whole.slice((starts[28] ?? 0) - 1).map((e) => e.seq),
+    )
+
+    // A cursor wins over the tail: no second gap, and no entry twice.
+    const last = tail.at(-1)?.id ?? ""
+    const live = messages(
+      await h.get(`/v1/threads/${thread}/events?tail=1`, {
+        headers: { "last-event-id": last },
+      }),
+    )
+    const back = await readUntil(live, (m) => m.name === "live")
+    expect(back.some((m) => m.name === "gap")).toBe(false)
+    expect(entries(back)).toEqual([])
+    await h.post(`/v1/threads/${thread}/commands`, send(thread, "turn 31"))
+    const more = entries(await readUntil(live, (m) => m.name === "result"))
+    expect(more[0]?.data.seq).toBe((whole.at(-1)?.seq ?? 0) + 1)
+    await live.return(undefined)
+
+    // A cursor of an old log gets a reset, then the tail of the log with
+    // its own gap.
+    const reset = await readUntil(
+      messages(
+        await h.get(`/v1/threads/${thread}/events?tail=0`, {
+          headers: { "last-event-id": "old-log:3" },
+        }),
+      ),
+      (m) => m.name === "live",
+    )
+    expect(reset.slice(0, 3).map((m) => m.name)).toEqual([
+      "clock",
+      "reset",
+      "gap",
+    ])
+
+    // The pages, 5 turns each, give the rest of the log back to seq 1.
+    const shown = whole.slice(0, (starts[28] ?? 0) - 1)
+    const paged: typeof whole = []
+    let before: string | null = gap.before
+    const counts: number[] = []
+    while (before !== null) {
+      const answer = await h.get(
+        `/v1/threads/${thread}/history?before=${encodeURIComponent(before)}`,
+      )
+      expect(answer.status).toBe(200)
+      const page = (await answer.json()) as {
+        entries: typeof whole
+        before: string | null
+        turns: number
+      }
+      paged.unshift(...page.entries)
+      counts.push(page.turns)
+      before = page.before
+    }
+    expect(paged).toEqual(shown)
+    expect(counts).toEqual([23, 18, 13, 8, 3, 0])
+  })
+
+  // The answers of the history path for a bad query (thread protocol 5.11
+  // and 5.14). A cursor of an old log is the case of each reset.
+  test("the history page answers 500 for a cursor of an old log", async () => {
+    const h = harness()
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    await waitFor(
+      () => (h.core.log(thread) ?? []).some((e) => e.event.type === "result"),
+      "the turn ended",
+    )
+    const path = `/v1/threads/${thread}/history`
+    const code = async (query: string) => {
+      const answer = await h.get(`${path}${query}`)
+      return [answer.status, ((await answer.json()) as { code: string }).code]
+    }
+    expect(await code("?before=old-log:2")).toEqual([400, "cursor_invalid"])
+    expect(await code("")).toEqual([400, "cursor_invalid"])
+    const tail = await h.get(`/v1/threads/${thread}/events?tail=-1`)
+    expect(tail.status).toBe(400)
+    expect(await code("?before=old-log:2&turns=21")).toEqual([
+      400,
+      "query_invalid",
+    ])
+    const unknown = await h.get(
+      `/v1/threads/${crypto.randomUUID()}/history?before=old-log:2`,
+    )
+    expect(unknown.status).toBe(404)
+  })
 })

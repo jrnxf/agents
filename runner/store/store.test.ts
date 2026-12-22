@@ -290,6 +290,7 @@ describe("the store", () => {
     // The tables that came after version 1.
     side.exec("DROP TABLE runner")
     side.exec("DROP TABLE pull_requests")
+    side.exec("DROP INDEX entries_turn")
     side.exec("PRAGMA user_version = 1")
     side.close()
 
@@ -360,5 +361,54 @@ describe("the store", () => {
       const rest = s.readAfter(THREAD, { log: LOG, seq })
       expect(rest).toEqual({ kind: "entries", entries: whole.slice(seq) })
     }
+  })
+
+  // Thread protocol 5.14: a page holds whole turns. The byte stop falls at a
+  // turn start, and a late entry of a stopped turn stays in its range.
+  test("a page cuts a turn in half", () => {
+    const s = store(folder())
+    create(s)
+    const lane = s.lane(THREAD)
+    const big = "x".repeat(50_000)
+    // 5 turns of about 400 KB: a message and 8 results of 50 KB each.
+    for (let turn = 1; turn <= 5; turn++) {
+      lane.append(`t${turn}`, { type: "user.message", text: `turn ${turn}` })
+      // Turn 4 stopped: its result comes after the start of turn 5.
+      if (turn === 5) lane.append("t4", { type: "result", subtype: "stopped" })
+      for (let i = 0; i < 8; i++) {
+        lane.append(`t${turn}`, { type: "tool.result", output: big })
+      }
+    }
+    lane.commit()
+    const whole = s.log(THREAD)?.entries ?? []
+    const starts = whole
+      .filter((entry) => entry.event.type === "user.message")
+      .map((entry) => entry.seq)
+    expect(starts).toEqual([2, 11, 20, 29, 38])
+    const last = whole.at(-1)?.seq ?? 0
+
+    // The last 2 turn starts, and the 3 before them.
+    expect(s.turnStarts(THREAD, last + 1, 2)).toEqual({
+      starts: [29, 38],
+      earlier: 3,
+    })
+    // `before` leaves out its own entry.
+    expect(s.turnStarts(THREAD, 29, 10)).toEqual({
+      starts: [2, 11, 20],
+      earlier: 0,
+    })
+
+    // Turn 5 and turn 4 fit in 1,000,000 bytes. Turn 3 passes it, so the
+    // page stops after it: it holds the third turn back, whole.
+    const page = s.page(THREAD, 2, last)
+    expect(page[0]?.seq).toBe(20)
+    expect(page.map((entry) => entry.seq)).toEqual(
+      whole.slice(19).map((entry) => entry.seq),
+    )
+    expect(page.find((entry) => entry.seq === 39)?.turn).toBe("t4")
+    // A turn larger than the stop still comes whole.
+    expect(s.page(THREAD, 38, last)).toEqual(whole.slice(37))
+    // Small turns come in whole, with no stop.
+    expect(s.page(THREAD, 1, 12)).toEqual(whole.slice(0, 12))
   })
 })

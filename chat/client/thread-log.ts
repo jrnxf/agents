@@ -14,6 +14,7 @@ import {
   type ApiRunDelta,
   type ApiToolOutput,
   type Cursor,
+  type HistoryPage,
   type SessionEvent,
   type SessionFrame,
   type SessionInfo,
@@ -60,6 +61,14 @@ export type ThreadLog = {
   live: boolean
   /** The clock of the runner less the clock of the browser. */
   clockOffsetMs: number
+  /**
+   * The cursor of the page before the first entry (thread protocol 5.13 and
+   * 5.14): from the `gap` of a tail stream, then from each page. Null when
+   * the log holds its entries from `seq` 1.
+   */
+  before: Cursor | null
+  /** The count of turns before the first entry, from the gap or a page. */
+  earlier: number
 }
 
 export function initialThreadLog(): ThreadLog {
@@ -71,15 +80,28 @@ export function initialThreadLog(): ThreadLog {
     state: null,
     live: false,
     clockOffsetMs: 0,
+    before: null,
+    earlier: 0,
   }
 }
 
-export type ThreadLogAction = {
-  type: "frame"
-  frame: SessionFrame
-  /** The browser clock when the frame came. */
-  at?: number
-}
+export type ThreadLogAction =
+  | {
+      type: "frame"
+      frame: SessionFrame
+      /** The browser clock when the frame came. */
+      at?: number
+    }
+  | {
+      /**
+       * A history page (thread protocol 5.14), asked with the cursor `from`.
+       * A page of a cursor that the log no longer holds as `before` (a
+       * reset came, or the page came twice) changes nothing.
+       */
+      type: "page"
+      from: Cursor
+      page: HistoryPage
+    }
 
 function num(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null
@@ -153,28 +175,76 @@ function onEvent(
   const turn = turnOf(raw)
   const at = num(raw.loggedAt) ?? num(raw.at)
   const entry: ThreadEntry = { seq, at, turn, event: raw }
-  let next: ThreadLog = {
-    ...log,
-    cursor: frame.cursor,
-    entries: [...log.entries, entry],
-  }
-  if (turn === null || !isRunEvent(raw)) return next
-  if (raw.type === "step.start") {
-    const step = num(raw.step)
+  return withRun(
+    { ...log, cursor: frame.cursor, entries: [...log.entries, entry] },
+    entry,
+  )
+}
+
+/** Gives a run event of an entry to the run view of its turn. */
+function withRun(log: ThreadLog, entry: ThreadEntry): ThreadLog {
+  const { seq, at, turn, event } = entry
+  if (turn === null || !isRunEvent(event)) return log
+  let next = log
+  if (event.type === "step.start") {
+    const step = num((event as Record<string, unknown>).step)
     if (step !== null) {
       const stepTurn = new Map(next.stepTurn)
       stepTurn.set(step, turn)
       next = { ...next, stepTurn }
     }
   }
-  const data = { ...raw, seq, loggedAt: at ?? undefined } as StoredFrame
-  return onTurn(next, turn, { event: raw.type, id: seq, data })
+  const data = { ...event, seq, loggedAt: at ?? undefined } as StoredFrame
+  return onTurn(next, turn, { event: event.type, id: seq, data })
+}
+
+/**
+ * Puts a history page before the entries. Each entry gets the shape of an
+ * entry frame, so a page and the stream give the same entry. A turn that
+ * the page touches gets its run view again from all its entries in `seq`
+ * order: a stopped turn can write its `result` after the start of the next
+ * turn, so the stream can hold the end of a turn whose start the page holds.
+ */
+function onPage(log: ThreadLog, from: Cursor, page: HistoryPage): ThreadLog {
+  if (log.before !== from) return log
+  const first = log.entries[0]?.seq ?? Number.POSITIVE_INFINITY
+  const added: ThreadEntry[] = page.entries
+    .filter((entry) => entry.seq < first)
+    .map((entry) => ({
+      seq: entry.seq,
+      at: entry.at,
+      turn: entry.turn ?? null,
+      event: {
+        ...entry.event,
+        seq: entry.seq,
+        loggedAt: entry.at,
+        ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
+      } as SessionEvent,
+    }))
+  const touched = new Set(
+    added.flatMap((entry) => (entry.turn === null ? [] : [entry.turn])),
+  )
+  const entries = [...added, ...log.entries]
+  let next: ThreadLog = {
+    ...log,
+    entries,
+    turns: new Map([...log.turns].filter(([turn]) => !touched.has(turn))),
+    before: page.before,
+    earlier: page.turns,
+  }
+  for (const entry of entries) {
+    if (entry.turn !== null && touched.has(entry.turn)) {
+      next = withRun(next, entry)
+    }
+  }
+  return next
 }
 
 export function reduceThreadLog(
   log: ThreadLog,
   action: ThreadLogAction,
 ): ThreadLog {
+  if (action.type === "page") return onPage(log, action.from, action.page)
   const { frame, at } = action
   switch (frame.type) {
     case "event":
@@ -227,6 +297,12 @@ export function reduceThreadLog(
     }
     case "reset":
       return initialThreadLog()
+    // The first frame of a tail stream: the log holds the tail, and a page
+    // of history gives the turns before it (thread protocol 5.13).
+    case "gap":
+      return log.entries.length > 0
+        ? log
+        : { ...log, before: frame.before, earlier: frame.turns }
     // The runner writes no end frame: a thread takes new turns for its
     // whole life.
     case "end":
@@ -234,14 +310,38 @@ export function reduceThreadLog(
   }
 }
 
+/** Loads a history page of the thread (thread protocol 5.14). */
+export type LoadHistory = (
+  before: Cursor,
+  signal: AbortSignal,
+) => Promise<HistoryPage>
+
+/** The turns before the first entry of a tail, and their load. */
+export type EarlierTurns = {
+  /** The count of turns before the first entry, from the gap or a page. */
+  count: number
+  /** True while a page loads. */
+  loading: boolean
+  /** True when the last load failed. A new `load` tries again. */
+  failed: boolean
+  /** Loads the next page, once: a second call while it loads does nothing. */
+  load(): void
+}
+
 /**
  * The log of one thread, followed from its source: it subscribes, and
  * subscribes again from its last cursor when the frames end. The caller
  * keys the component by the thread, and passes one source per thread.
+ * With `history`, `earlier` loads the turns before a tail, one page at a
+ * time. It is null when the log holds its entries from `seq` 1.
  */
-export function useThreadLog(source: SessionSource): {
+export function useThreadLog(
+  source: SessionSource,
+  history?: LoadHistory,
+): {
   log: ThreadLog
   connection: Connection
+  earlier: EarlierTurns | null
 } {
   const [log, dispatch] = React.useReducer(
     reduceThreadLog,
@@ -257,5 +357,40 @@ export function useThreadLog(source: SessionSource): {
     })
     return () => controller.abort()
   }, [source])
-  return { log, connection }
+  // The cursor of the page that loads, and of the page whose load failed.
+  // A page that lands moves `before`, so the load of that cursor ends.
+  const [asked, setAsked] = React.useState<Cursor | null>(null)
+  const [failed, setFailed] = React.useState<Cursor | null>(null)
+  React.useEffect(() => {
+    if (asked === null || history === undefined) return
+    const controller = new AbortController()
+    history(asked, controller.signal).then(
+      (page) => dispatch({ type: "page", from: asked, page }),
+      () => {
+        if (controller.signal.aborted) return
+        setFailed(asked)
+        setAsked(null)
+      },
+    )
+    return () => controller.abort()
+  }, [asked, history])
+  const { before } = log
+  const load = React.useCallback(() => {
+    if (before === null) return
+    setFailed(null)
+    setAsked(before)
+  }, [before])
+  const earlier = React.useMemo(
+    () =>
+      history === undefined || before === null
+        ? null
+        : {
+            count: log.earlier,
+            loading: asked === before,
+            failed: failed === before,
+            load,
+          },
+    [history, before, log.earlier, asked, failed, load],
+  )
+  return { log, connection, earlier }
 }

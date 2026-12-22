@@ -1,0 +1,6 @@
+{"entries":[{"seq":42,"at":1420,"turn":"t24","event":{"type":"user.message","text":"a"}},{"seq":44,"at":1440,"turn":"t24","event":{"type":"result"}}],"before":"log-1:41","turns":23}
+{"entries":[{"seq":5,"at":1050,"turn":"t2","event":{"type":"user.message","text":"a"}}],"before":null,"turns":1}
+{"entries":[{"seq":40,"at":1400,"turn":"t24","event":{"type":"user.message","text":"a"}}],"before":"log-1:41","turns":23}
+{"entries":[{"seq":42,"at":1420,"turn":"t24","event":{"type":"user.message","text":"a"}}],"before":"log-1:41"}
+{"entries":[{"seq":42,"turn":"t24","event":{"type":"user.message","text":"a"}}],"before":"log-1:41","turns":23}
+{"entries":{},"before":null,"turns":0}

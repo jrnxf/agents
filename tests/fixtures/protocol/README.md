@@ -23,6 +23,8 @@ The name of a file is `<kind>.<what>.<outcome>.jsonl`. The last part says what t
 | `info`          | One answer of `GET /v1/info`                                   |
 | `settings`      | One answer of `GET /v1/settings`                               |
 | `settings-patch` | One body of `PATCH /v1/settings`                              |
+| `gap`           | One `gap` frame of a tail stream (spec 5.13)                   |
+| `history`       | One answer of `GET /v1/threads/:thread/history` (spec 5.14)    |
 
 Rules of the files:
 
@@ -39,3 +41,4 @@ Rules of the files:
 - A `from` of a kind that a reader does not know passes (line 5 of `commands.thread-tools.valid.jsonl`). A known kind must fit its shape.
 - Any text passes as `github` of `info` (line 4 of `info.valid.jsonl`). A reader treats a value that it does not know as not known.
 - A fixture holds no real host name, path or address.
+- A `history` page is a range of `seq` with no hole. It starts one after the `seq` of its `before`, or at `seq` 1 when `before` is null (lines 1 to 3 of `history.invalid.jsonl`). Line 1 of `history.valid.jsonl` holds the late `result` of an older turn: a page holds each entry of its range.

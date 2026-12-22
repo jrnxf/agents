@@ -1,18 +1,24 @@
-// One thread (protocol 5.4 and 5.5): `GET /v1/threads/:thread/events` and
-// `POST /v1/threads/:thread/commands`, as `runner/server/server.ts` serves
-// them. The stream takes its cursor from `after=` or the `Last-Event-ID`
-// header. A command gets its receipt, and writes its entries to the log.
+// One thread (protocol 5.4, 5.5, 5.13 and 5.14): `GET
+// /v1/threads/:thread/events`, `POST /v1/threads/:thread/commands` and `GET
+// /v1/threads/:thread/history`, as `runner/server/server.ts` serves them.
+// The stream takes its cursor from `after=` or the `Last-Event-ID` header,
+// and its tail from `tail=`. A command gets its receipt, and writes its
+// entries to the log.
 import {
   commandErrorMessage,
   commandSchema,
   decide,
   effortOption,
   formatCursor,
+  pageOf,
   parseCursor,
+  readPageTurns,
+  readTail,
   receiptSchema,
   refuseUnknownCommand,
   REFUSAL,
   sendHow,
+  tailOf,
   type Command,
   type Entry,
   type Receipt,
@@ -29,7 +35,7 @@ import type { FakeStore, FakeThread, ThreadFrame } from "./store"
 /** The refusal code of the runner for a thread it does not hold (`CORE_REFUSAL`). */
 const THREAD_UNKNOWN = "thread_unknown"
 
-const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
+const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history)$/
 
 function entryMessage(thread: FakeThread, entry: Entry): string {
   // `turnId`, not `turn`: a `step.start` has a `turn` of its own.
@@ -71,21 +77,70 @@ function events(
       "The cursor is not one of this runner.",
     )
   }
-  // A cursor of another log, or past the end, reads the log again.
+  const tail = readTail(url.searchParams.get("tail"))
+  if (!tail.ok) return problem(400, "query_invalid", tail.message)
+  // A cursor of another log, or past the end, reads the log again: the
+  // whole log, or its tail after a gap.
   const known =
     cursor !== null &&
     cursor.log === thread.log &&
     cursor.seq <= thread.entries.length
-  const entries = known ? thread.entries.slice(cursor.seq) : thread.entries
+  const read =
+    known || tail.value === null
+      ? null
+      : tailOf({ id: thread.log, entries: thread.entries }, tail.value)
+  const entries = known
+    ? thread.entries.slice(cursor.seq)
+    : (read?.entries ?? thread.entries)
+  const gap = read?.gap ?? null
   const first = [
     sse("clock", { type: "clock", now: Date.now() }),
     ...(cursor !== null && !known ? [sse("reset", { type: "reset" })] : []),
+    ...(gap === null
+      ? []
+      : [
+          sse("gap", {
+            type: "gap",
+            before: formatCursor(gap.before),
+            turns: gap.turns,
+          }),
+        ]),
     sse("session", { ...thread.state, type: "session" }),
     ...entries.map((entry) => entryMessage(thread, entry)),
     sse("live", { type: "live" }),
   ]
   return stream(request, first, (send) =>
     store.subscribe(thread.id, (frame) => send(frameMessage(thread, frame))),
+  )
+}
+
+/** A history page of the log in memory (thread protocol 5.14). */
+function history(url: URL, thread: FakeThread | undefined): Response {
+  if (thread === undefined) {
+    return problem(404, "thread_unknown", "This runner holds no such thread.")
+  }
+  const turns = readPageTurns(url.searchParams.get("turns"))
+  if (!turns.ok) return problem(400, "query_invalid", turns.message)
+  const text = url.searchParams.get("before")
+  const before = text === null ? null : parseCursor(text)
+  if (
+    before === null ||
+    before.log !== thread.log ||
+    before.seq < 1 ||
+    before.seq > thread.entries.length
+  ) {
+    return problem(
+      400,
+      "cursor_invalid",
+      "The cursor is not one of the log of this thread.",
+    )
+  }
+  return Response.json(
+    pageOf(
+      { id: thread.log, entries: thread.entries },
+      before.seq,
+      turns.value,
+    ),
   )
 }
 
@@ -480,6 +535,9 @@ export const threadModule: FakeModule = {
     }
     if (match[2] === "commands" && request.method === "POST") {
       return commands(request, id, store, thread)
+    }
+    if (match[2] === "history" && request.method === "GET") {
+      return history(url, thread)
     }
     return null
   },

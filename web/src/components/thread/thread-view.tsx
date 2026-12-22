@@ -11,6 +11,8 @@ import {
   threadTitle,
   threadTurns,
   useThreadLog,
+  type EarlierTurns,
+  type LoadHistory,
   type ThreadLog,
   type ThreadStatus,
   type ThreadTurn,
@@ -59,7 +61,11 @@ import {
 import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
-import type { SessionSource, SourceInfo } from "@jrnxf/agents/chat/protocol"
+import type {
+  SessionSource,
+  SourceInfo,
+  ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
 
 /**
  * The parts that later issues give the view. Each is a plain slot: the view
@@ -331,6 +337,18 @@ function Shape({ className }: { className: string }) {
   )
 }
 
+/** The shape of one turn: the message, the fold, and two lines of answer. */
+function TurnSkeleton() {
+  return (
+    <div className="flex flex-col gap-3">
+      <Shape className="h-9 w-3/5 self-end rounded-xl" />
+      <Shape className="h-[30px] w-44 rounded-lg" />
+      <Skeleton className="h-4 w-4/5" />
+      <Skeleton className="h-4 w-2/3" />
+    </div>
+  )
+}
+
 /** The shape of three turns while the replay of the log loads. */
 export function ThreadTurnsSkeleton() {
   return (
@@ -340,13 +358,62 @@ export function ThreadTurnsSkeleton() {
       className={cn("mx-auto flex w-full flex-col justify-end px-7", COLUMN)}
     >
       {[0, 1, 2].map((turn) => (
-        <div key={turn} className="flex flex-col gap-3">
-          <Shape className="h-9 w-3/5 self-end rounded-xl" />
-          <Shape className="h-[30px] w-44 rounded-lg" />
-          <Skeleton className="h-4 w-4/5" />
-          <Skeleton className="h-4 w-2/3" />
-        </div>
+        <TurnSkeleton key={turn} />
       ))}
+    </div>
+  )
+}
+
+/**
+ * The turns before the tail (thread protocol 5.13 and 5.14), at the top of
+ * the conversation: two turns in the shape of a turn. The next page loads
+ * when they come into view, so the same shapes show while it loads, and
+ * the page takes their place. A failed load keeps them, with a retry.
+ */
+function EarlierTurnsSkeleton({
+  earlier,
+  viewport,
+}: {
+  earlier: EarlierTurns
+  viewport: React.RefObject<HTMLDivElement | null>
+}) {
+  const shape = React.useRef<HTMLDivElement>(null)
+  const { load, failed } = earlier
+  React.useEffect(() => {
+    const element = shape.current
+    if (element === null || failed) return
+    const observer = new IntersectionObserver(
+      (seen) => {
+        if (seen.some((entry) => entry.isIntersecting)) load()
+      },
+      // A page loads a screen before the owner reaches the top.
+      { root: viewport.current, rootMargin: "100% 0px 0px 0px" },
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [load, failed, viewport])
+  return (
+    <div
+      ref={shape}
+      data-slot="earlier-turns"
+      data-loading={earlier.loading ? "" : undefined}
+      aria-busy={earlier.loading}
+      aria-label={`${earlier.count} earlier turns`}
+      className="order-first flex flex-col gap-7"
+    >
+      {failed ? (
+        <div className="flex items-center justify-center gap-2 text-ui text-muted-foreground">
+          <span>The earlier turns did not load.</span>
+          <Button variant="ghost" size="sm" onClick={load}>
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <>
+          <TurnSkeleton />
+          <TurnSkeleton />
+        </>
+      )}
     </div>
   )
 }
@@ -446,9 +513,12 @@ function RestoreScroll({ anchor }: { anchor: string }) {
 function Turns({
   turns,
   threadId,
+  earlier,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
+  /** The turns before a tail, or null when the log holds them all. */
+  earlier: EarlierTurns | null
 }) {
   // Read once: the view opens where the owner left it.
   const [restore] = React.useState(() =>
@@ -489,6 +559,11 @@ function Turns({
               <ThreadTurnView turn={turn} />
             </ConversationItem>
           ))}
+          {/* After the turns, and first on screen: the scroller keeps the
+              place when a page lands only when its first child moves down. */}
+          {earlier !== null && (
+            <EarlierTurnsSkeleton earlier={earlier} viewport={viewport} />
+          )}
         </ConversationContent>
       </Conversation>
       {restore !== undefined && <RestoreScroll anchor={restore} />}
@@ -498,18 +573,27 @@ function Turns({
 
 export function ThreadView({
   source,
+  history,
+  summary,
   info,
   threadId,
   slots = {},
 }: {
   source: SessionSource
+  /** Loads the pages before the tail of the view (thread protocol 5.14). */
+  history?: LoadHistory
+  /**
+   * The summary of the thread: its title and place while the view holds a
+   * tail with no `thread.start`.
+   */
+  summary?: ThreadSummary
   /** The id of the thread, for the open state of its panel. */
   threadId?: string
   /** The source that serves the view, for the place pill. */
   info: SourceInfo | null
   slots?: ThreadSlots
 }) {
-  const { log, connection } = useThreadLog(source)
+  const { log, connection, earlier } = useThreadLog(source, history)
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
   const now = useRunnerNow(working, log.clockOffsetMs)
@@ -526,11 +610,20 @@ export function ThreadView({
   const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
 
   const start = threadStartOf(log.entries)
-  const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")
+  // A tail holds no `thread.start` until its first page loads, and its
+  // first message is not the first of the thread: the summary has the
+  // title and the place (thread protocol 5.13).
+  const tail = start === null && log.before !== null
+  const title =
+    (tail ? summary?.title : undefined) ??
+    threadTitle(log.entries) ??
+    (log.live ? "New thread" : "")
+  const runner = start?.runner ?? summary?.runner
+  const threadPlace = start?.place ?? summary?.place
   // "This Mac" for a thread of the own runner. Else "Mac": each thread of
   // the protocol runs on a Mac until the host runner moves to it (5.2).
   const place =
-    start !== null && info !== null && start.runner === info.id
+    runner !== undefined && info !== null && runner === info.id
       ? "This Mac"
       : "Mac"
 
@@ -551,7 +644,7 @@ export function ThreadView({
   // The follow subscribes again from its cursor after a drop. Until then
   // the turns stay, with a notice in place of the state pill.
   const reconnecting = connection === "connecting"
-  const label = repositoryLabel(start?.place)
+  const label = repositoryLabel(threadPlace)
   const status = log.state === null ? null : threadStatus(log, turns)
 
   return (
@@ -565,7 +658,7 @@ export function ThreadView({
                 line={
                   <PlaceLine
                     label={label}
-                    repository={start?.place.repository}
+                    repository={threadPlace?.repository}
                     rest={
                       <>
                         <span className="shrink-0">{place}</span>
@@ -589,7 +682,7 @@ export function ThreadView({
             ) : (
               <TopBar
                 title={title}
-                repository={start?.place.repository}
+                repository={threadPlace?.repository}
                 label={label}
                 place={place}
                 status={status}
@@ -604,7 +697,12 @@ export function ThreadView({
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">
                 {log.live ? (
-                  <Turns key={threadId} turns={turns} threadId={threadId} />
+                  <Turns
+                    key={threadId}
+                    turns={turns}
+                    threadId={threadId}
+                    earlier={earlier}
+                  />
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
                     <ThreadTurnsSkeleton />
