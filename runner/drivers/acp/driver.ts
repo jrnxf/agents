@@ -128,6 +128,9 @@ export type AcpDriverOptions = {
 /** How the agent takes a pick: a session mode, or a config option. */
 type Setter = { via: "mode" } | { via: "config"; id: string }
 
+/** A value that the driver set, and the value of the agent before it. */
+type Pick = { value: string; before: string | null }
+
 type Proc = {
   child: ChildProcess
   connection: acp.ClientConnection
@@ -140,8 +143,6 @@ type Proc = {
   signIn: string
   /** The mode and the model that the agent holds. */
   held: { mode: string | null; model: string | null }
-  /** The mode and the model that the session started with. */
-  initial: { mode: string | null; model: string | null }
   /** The last turn that used it. */
   owner: string
   gone: boolean
@@ -157,8 +158,8 @@ type Turn = {
   proc: Proc | null
   /** True while `session/prompt` waits for its answer. */
   prompting: boolean
-  /** Answers the permission request that waits, as a stop does. */
-  cancelAsk: (() => void) | null
+  /** Each answers one permission request that waits, as a stop does. */
+  cancels: Set<() => void>
   stopTimer: unknown
   done: ReturnType<typeof Promise.withResolvers<void>>
 }
@@ -304,6 +305,10 @@ export function makeAcpDriver(
   let models: DriverChoice[] = config.data?.models ?? []
   let modeSetter: Setter | null = null
   let modelSetter: Setter | null = null
+  // The picks that the driver set in the session, each with the value of
+  // the agent before it. "Default" undoes only these: a value that the
+  // agent switched to by itself stays.
+  const set: Record<"mode" | "model", Pick | null> = { mode: null, model: null }
   // The cost of the session so far, from `usage_update` (unstable ACP).
   let sessionCost: number | null = null
   let proc: Proc | null = null
@@ -478,7 +483,8 @@ export function makeAcpDriver(
       ...(options.length > 0 ? { options } : {}),
     }
     const stop = Promise.withResolvers<null>()
-    turn.cancelAsk = () => stop.resolve(null)
+    const cancelAsk = () => stop.resolve(null)
+    turn.cancels.add(cancelAsk)
     try {
       const reply = await Promise.race([
         sink.approval(turn.id, ask),
@@ -497,7 +503,7 @@ export function makeAcpDriver(
       // The approval closed with no answer.
       return cancelled
     } finally {
-      turn.cancelAsk = null
+      turn.cancels.delete(cancelAsk)
     }
   }
 
@@ -593,7 +599,6 @@ export function makeAcpDriver(
       canLoad: false,
       signIn: `Sign in to ${agent.name} in a terminal.`,
       held: { mode: null, model: null },
-      initial: { mode: null, model: null },
       owner: turn.id,
       gone: false,
       handled: Promise.resolve(),
@@ -608,7 +613,13 @@ export function makeAcpDriver(
 
   // The process of the thread and its session, started when there is none.
   async function ensure(turn: Turn): Promise<Proc> {
-    if (proc !== null && !proc.gone) return proc
+    const kept = proc
+    if (kept !== null) {
+      if (!kept.gone && !kept.connection.signal.aborted) return kept
+      // Its connection closed before its exit: wait until the driver has
+      // handled the exit, so it ends no turn of the new process.
+      await close(kept)
+    }
     let started: Proc
     try {
       started = startProcess(turn)
@@ -657,9 +668,11 @@ export function makeAcpDriver(
           peer.request("session/new", { cwd: config.cwd, mcpServers: [] }),
         )
         started.sessionId = opened.sessionId
+        // A new session holds no pick of the driver.
+        set.mode = null
+        set.model = null
         readSession(started, opened)
       }
-      started.initial = { ...started.held }
       sessionId = started.sessionId
       save()
       return started
@@ -672,7 +685,8 @@ export function makeAcpDriver(
   }
 
   // Sets a pick that differs from what the agent holds. The empty value
-  // goes back to the pick that the session started with.
+  // ("Default") undoes the value that the driver set, if the agent still
+  // holds it, and keeps any other value of the agent.
   async function pick(
     p: Proc,
     what: "mode" | "model",
@@ -680,12 +694,18 @@ export function makeAcpDriver(
     setter: Setter | null,
     choices: readonly DriverChoice[],
   ) {
-    const want =
+    const held = p.held[what]
+    // The agent switched away from the pick of the driver by itself.
+    const mine = set[what]
+    if (mine !== null && mine.value !== held) set[what] = null
+    const isDefault =
       value === "" ||
       (choices.length > 0 && !choices.some((one) => one.value === value))
-        ? p.initial[what]
-        : value
-    if (want === null || want === p.held[what]) return
+    const want = isDefault ? (set[what]?.before ?? null) : value
+    if (want === null || want === held) {
+      if (isDefault) set[what] = null
+      return
+    }
     if (setter === null) {
       once(`runner: ${agent.name} takes no ${what} pick, so it keeps its own`)
       return
@@ -707,6 +727,9 @@ export function makeAcpDriver(
       readSession(p, answer)
     }
     p.held[what] = want
+    set[what] = isDefault
+      ? null
+      : { value: want, before: set[what]?.before ?? held }
   }
 
   function result(turn: Turn, stopReason: string, usage: TokenCounts) {
@@ -800,8 +823,15 @@ export function makeAcpDriver(
       const p = turn.proc
       if (p !== null && p.connection.signal.aborted) await p.handled
       if (!turn.finished) {
-        emit(turn, map.close("error"))
-        finish(turn, errorResult("driver_error", messageOf(error)))
+        // A stop during a slow `initialize` or `session/new` closes the
+        // process, and the start fails: the turn ends as a stop.
+        emit(turn, map.close(turn.stopped ? "stopped" : "error"))
+        finish(
+          turn,
+          turn.stopped
+            ? stoppedEnd()
+            : errorResult("driver_error", messageOf(error)),
+        )
       }
     }
   }
@@ -819,7 +849,7 @@ export function makeAcpDriver(
       finished: false,
       proc: null,
       prompting: false,
-      cancelAsk: null,
+      cancels: new Set(),
       stopTimer: null,
       done: Promise.withResolvers<void>(),
     }
@@ -864,7 +894,7 @@ export function makeAcpDriver(
       if (turn === undefined) return
       if (!turn.stopped) {
         turn.stopped = true
-        turn.cancelAsk?.()
+        for (const cancelAsk of turn.cancels) cancelAsk()
         const p = turn.proc
         if (turn.prompting && p !== null && !p.gone) {
           p.connection.agent
