@@ -291,6 +291,7 @@ type ProviderInfo = {
   kind: "claude" | "codex" | "acp"
   ready: boolean        // installed and signed in
   reason?: string       // why it is not ready: "Run `codex login` in a terminal."
+  notReady?: "not_installed" | "signed_out" | "outdated" | "unresponsive" // the same, for a client that acts on it
   models: { value: string; label: string; efforts: string[]; defaultEffort?: string }[]
   defaultModel: string
   modes: { value: string; label: string }[]

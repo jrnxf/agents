@@ -7,6 +7,14 @@ export const providerInfoSchema = z.looseObject({
   kind: z.enum(["claude", "codex", "acp"]),
   ready: z.boolean(),
   reason: z.string().optional(),
+  /**
+   * Why the provider is not ready, for a client that acts on it: the CLI is
+   * not installed, is signed out, is too old, or did not respond. A runner
+   * before this field leaves it out.
+   */
+  notReady: z
+    .enum(["not_installed", "signed_out", "outdated", "unresponsive"])
+    .optional(),
   models: z.array(
     z.looseObject({
       value: z.string(),

@@ -797,7 +797,7 @@ export function makeCodexDriver(
     const startup = timers.set(() => void rpc.close(), startupMs)
     try {
       const refused = await checkCodex(rpc)
-      if (refused !== null) throw new Error(refused)
+      if (refused !== null) throw new Error(refused.reason)
       const { model, mode } = turn.options
       const preset = presetOf(mode)
       const common = {

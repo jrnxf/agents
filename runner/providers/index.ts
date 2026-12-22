@@ -41,6 +41,7 @@ export function claudeProvider(): ProviderInfo {
       : {
           reason:
             "Install Claude Code, then run `claude` in a terminal to sign in.",
+          notReady: "not_installed" as const,
         }),
     models: claudeModelOptions,
     defaultModel: "",

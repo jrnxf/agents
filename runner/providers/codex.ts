@@ -39,12 +39,18 @@ const base = {
   defaultMode: codexModes.default,
 } satisfies Partial<ProviderInfo>
 
-function unavailable(reason: string): Probe {
+type NotReady = NonNullable<ProviderInfo["notReady"]>
+
+/** Why Codex is not ready, and the line that names what to do. */
+export type CodexRefusal = { notReady: NotReady; reason: string }
+
+function unavailable({ notReady, reason }: CodexRefusal): Probe {
   return {
     provider: {
       ...base,
       ready: false,
       reason,
+      notReady,
       models: [],
       defaultModel: "",
     },
@@ -72,12 +78,12 @@ export const loginCodex = "Run `codex login` in a terminal."
 
 /**
  * The checks of a new app-server process (more drivers spec, section 5.2):
- * the version of the CLI, then the sign-in. It gives the line that names
- * what to do, or null when Codex is ready.
+ * the version of the CLI, then the sign-in. It gives why Codex is not ready
+ * with the line that names what to do, or null when Codex is ready.
  */
 export async function checkCodex(
   rpc: ReturnType<typeof startCodex>,
-): Promise<string | null> {
+): Promise<CodexRefusal | null> {
   const { userAgent } = await rpc.read(
     "initialize",
     {
@@ -88,7 +94,7 @@ export async function checkCodex(
   )
   const version = userAgent.match(/\/(\d+\.\d+\.\d+[^\s]*)/)?.[1]
   if (!version || Bun.semver.order(version, MIN_CODEX_VERSION) < 0) {
-    return updateCodex
+    return { notReady: "outdated", reason: updateCodex }
   }
   rpc.notify("initialized")
   const auth = await rpc.read(
@@ -96,7 +102,9 @@ export async function checkCodex(
     { refreshToken: false },
     accountRead,
   )
-  if (auth.account === null && auth.requiresOpenaiAuth) return loginCodex
+  if (auth.account === null && auth.requiresOpenaiAuth) {
+    return { notReady: "signed_out", reason: loginCodex }
+  }
   return null
 }
 
@@ -159,7 +167,10 @@ export async function probeCodex(path: string): Promise<Probe> {
       await rpc.close()
     }
   } catch {
-    return unavailable("Codex CLI did not respond. Run `codex` in a terminal.")
+    return unavailable({
+      notReady: "unresponsive",
+      reason: "Codex CLI did not respond. Run `codex` in a terminal.",
+    })
   }
 }
 
@@ -227,7 +238,7 @@ export function codexProvider() {
   const path = codexPath()
   if (!path) {
     cached = undefined
-    return unavailable(installCodex)
+    return unavailable({ notReady: "not_installed", reason: installCodex })
   }
   if (!cached || cached.path !== path || Date.now() >= cached.until) {
     const entry: NonNullable<typeof cached> = {
