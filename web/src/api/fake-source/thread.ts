@@ -101,7 +101,25 @@ function approvals(thread: FakeThread): Map<string, "open" | "answered"> {
   return map
 }
 
-/** A deny, or an option of a `reject_*` kind, denies the approval. */
+/** The option ids of each approval that offers a list, as the runner. */
+function approvalOptions(thread: FakeThread): Map<string, string[]> {
+  const map = new Map<string, string[]>()
+  for (const { event } of thread.entries) {
+    if (event.type !== "approval") continue
+    const { id, options } = event as {
+      id?: unknown
+      options?: { id: string }[]
+    }
+    if (typeof id === "string" && options !== undefined) {
+      map.set(
+        id,
+        options.map((option) => option.id),
+      )
+    }
+  }
+  return map
+}
+
 /** The rule of the runner: only "approve" or a known allow option allows. */
 function answerDenies(
   thread: FakeThread,
@@ -218,7 +236,12 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
   const turn = runningTurn(thread)
   const decision = decide(
     thread.kept,
-    { turn, approvals: approvals(thread), questions: questionViews(thread) },
+    {
+      turn,
+      approvals: approvals(thread),
+      approvalOptions: approvalOptions(thread),
+      questions: questionViews(thread),
+    },
     command,
   )
   if (decision !== null && decision.kind !== "new") return decision.receipt
@@ -277,6 +300,10 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
             ? "denied"
             : "approved",
           note: command.note ?? null,
+          // The option that the owner chose, as the runner keeps it.
+          ...(typeof command.answer === "object"
+            ? { option: command.answer.option }
+            : {}),
         },
         { turn: turn ?? undefined },
       )
