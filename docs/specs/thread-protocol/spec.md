@@ -105,6 +105,7 @@ The additions to events that exist:
 
 - `user.message` gets `command`, the id of the command that sent it, and `notes`, the notes on parts of the output. The notes spec gives the shape of a note.
 - `user.message` gets an optional `from` (tools for threads spec 5.8): who sent a message that is not the owner's words. It is `{ kind: "thread", thread, toolUseId }` for a tool of another thread, or `{ kind: "watch", repository, number }` for the watch of a pull request. A screen shows a message with `from` as a notice, never as a message of the owner. A `from` of a kind that a reader does not know passes the schema: the reader keeps the message and shows a plain notice. A known kind must fit its shape. One schema, `messageFromSchema` in `chat/protocol/schema.ts`, serves `user.message`, `thread.create` and `message.send`.
+- `from` gets a third kind (hub copy spec 6.1.4): `{ kind: "device", device, name, client }`, a message of the owner that came through the hub from one of their devices. `device` is the id of the credential of the device (a UUID), `name` its name, and `client` its kind of client (`browser`, `mac-app` or `phone-app` today, any text passes). The hub writes it from the credential of the command, and the runner keeps it on the `user.message` that the command writes. Unlike the other kinds, it is the owner's words: a screen shows the message as the owner's, with the device ("From your phone"). `isDeviceFrom` in `chat/protocol/session.ts` tells it apart. A reader older than the kind shows the message as a plain notice: the accepted cost of rule 7.
 - `approval` gets `options`, a list of `{ id, label, kind }` with a kind of `allow_once`, `allow_always`, `reject_once` or `reject_always`. With no list, the two answers of today stand. Codex and ACP both give such a list.
 
 ### 5.3 The state of a thread
@@ -117,7 +118,7 @@ The hub adds three fields when it serves a thread from its copy:
 
 | Field | Meaning |
 |---|---|
-| `owner` | The runner of the thread, whether its line is open now, and when the hub last heard from it |
+| `owner` | The runner of the thread, its name (`name`, optional: hub copy spec 5.12), whether its line is open now, and when the hub last heard from it |
 | `copy` | The `seq` and the time of the last entry that the hub holds |
 | `mailbox` | The commands for this thread that wait on the hub, or that the runner refused. The whole list, as `queued` |
 
@@ -236,7 +237,7 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `pr.ready` | `repository` and `number`. The pull request leaves the draft state | New (tools for threads spec 5.9) |
 | `pr.fix` | `repository`, `number` and `on`, a boolean: auto-fix of the pull request on or off | New (tools for threads spec 5.9) |
 
-The three `pr.*` commands have their own schema, `prCommandSchema` in `chat/protocol/commands.ts`. No runner runs them yet, so they are not in `commandSchema`: a runner of today answers each one with a refused receipt, code `command_unknown`. The task that adds their handler moves them into `commandSchema`. Only the tool server and the watch may set `from`. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
+The three `pr.*` commands have their own schema, `prCommandSchema` in `chat/protocol/commands.ts`. No runner runs them yet, so they are not in `commandSchema`: a runner of today answers each one with a refused receipt, code `command_unknown`. The task that adds their handler moves them into `commandSchema`. Only the tool server, the watch and the hub may set `from`. The hub sets only the `device` kind (section 5.2), from the credential of the command. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
 
 A receipt is `{ command, state, reason?, seq? }`. The state is `accepted` or `refused`. A refusal has a code and a message. `seq` is the last entry that the command wrote, when it wrote one.
 
@@ -265,7 +266,7 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 
 | Direction | Frame | Meaning |
 |---|---|---|
-| Runner to hub | `hello` | The version, and the id and the name of the runner |
+| Runner to hub | `hello` | The version, and the id and the name of the runner. Optional: `versions: { min, max }`, each version that the runner speaks (section 5.10) |
 | Hub to runner | `welcome` | The version |
 | Runner to hub | `index` | For each thread: its log id, its last `seq` and its summary |
 | Hub to runner | `want` | A thread, and the `seq` that the copy holds |
@@ -277,6 +278,7 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 | Hub to runner | `command` | A command from the mailbox |
 | Runner to hub | `receipt` | The receipt of a command |
 | Runner to hub | `gone` | The owner deleted this thread |
+| Runner to hub | `machine` | The numbers of the Mac, each 60s: `{ turns, cpu, memory: { used, total }, disk: { free } }` (hub copy spec 5.12). The hub keeps the last one |
 | Both | `seen` | The seen mark of a thread grew on this side (section 5.16) |
 | Both | `ping`, `pong` | The line is alive |
 
@@ -289,6 +291,10 @@ The rules of the copy:
 - After a drop, the runner connects again and sends `index`. The hub asks for what it does not have. Nothing else is needed, because of rule 5.
 - After a connect, the runner sends entries only from a `seq` that a `want` or an `ack` names. The hub keeps at most one open `want` for each thread.
 - A side that hears nothing for some time closes the line. The time is a part of the build of the hub copy. No data for a number exists today.
+
+The `machine` frame: `turns` is the count of turns that run now, `cpu` the share of all the cores in use from 0 to 1, `memory` the memory in use and the whole memory in bytes, and `disk.free` the free bytes of the disk of the data folder of the runner. The schema is `lineMachineSchema` in `chat/protocol/line.ts`. The runner keeps each number in its range (it clamps `cpu` to 0 to 1), because a frame that fails its schema closes the whole line with 4400.
+
+A frame of a type that a side does not know (from a newer side) is no error: the side logs it once and skips it (rule 7). A frame of a known type that fails its schema closes the line (section 5.11). `readFrame` in `chat/protocol/line.ts` gives the three cases.
 
 These rules are pure functions in `chat/protocol`, and one contract test proves them for each side, as `runner-contract.ts` does for the two runners of today.
 
@@ -304,7 +310,7 @@ These rules are pure functions in `chat/protocol`, and one contract test proves 
 - With no cursor, the stream gives each thread, then `live`. With a cursor (`after=` or `Last-Event-ID`), it gives the changes after it, then `live`.
 - A summary holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq`, the archived mark and, from the watch of a runner, the pull requests of the thread.
 - The hub adds whether the line of the owner is open, and how many commands wait in the mailbox.
-- The schema is `threadSummarySchema` in `chat/protocol/thread.ts` (the owner's decision 7, 2026-12-20). Its fields: `id`, `runner`, `title` (optional: a runner gives the first line of the first `user.message` when the log holds no title, and leaves it out when that line has no words), `state` (the state names of section 5.3), `needsYou`, `place`, `provider`, `model`, `parent` (optional), `firstAt` and `lastAt` (the `at` of the first and the last entry, null for a log with no entry), `seq` (0 for a log with no entry) and `archived`. The hub adds `owner` (the same object as in the state of section 5.3, with `open`) and `mailboxWaiting` (the count of the commands that wait in the mailbox). A runner leaves the two out. The second round adds six optional fields: `seenSeq`, `stateSince`, `latestEvent`, `lastResult`, `lastCardAnswer` and `limit` (section 5.17).
+- The schema is `threadSummarySchema` in `chat/protocol/thread.ts` (the owner's decision 7, 2026-12-20). Its fields: `id`, `runner`, `title` (optional: a runner gives the first line of the first `user.message` when the log holds no title, and leaves it out when that line has no words), `state` (the state names of section 5.3), `needsYou`, `place`, `provider`, `model`, `parent` (optional), `firstAt` and `lastAt` (the `at` of the first and the last entry, null for a log with no entry), `seq` (0 for a log with no entry) and `archived`. The hub adds `owner` (the same object as in the state of section 5.3, with `open` and the optional `name` of the runner) and `mailboxWaiting` (the count of the commands that wait in the mailbox). A runner leaves the two out. The second round adds six optional fields: `seenSeq`, `stateSince`, `latestEvent`, `lastResult`, `lastCardAnswer` and `limit` (section 5.17).
 - `turn` (optional) names the active turn, including one waiting for an answer. It is absent when idle. Stop on a child row sends `turn.cancel` with that summary's `turn`. If a new turn has started, the runner refuses the stale id with `turn_ended` (section 5.5).
 - `pullRequests` (optional, tools for threads spec 5.9): the pull requests of the thread, merged and closed ones too, each in the shape of `pullRequestViewSchema` in `chat/protocol/thread.ts`. A view holds `number`, `title`, `state` (`open`, `merged` or `closed`), `checks` (each with `name`, `state` of `passed`, `failed` or `running`, `startedAt` and `endedAt`), `fixer` (`agent` or null), `tries`, `triesLimit` (or null), and the optional `mergeWhenGreen`, `mergeWhenGreenBy` (`github` or `runner`: who merges when the checks pass), `url`, `draft`, `repository`, `autoFix`, `merge` (`clean`, `blocked`, `conflicts` or `unknown`: whether GitHub lets it merge now), `review` (`approved`, `changes_requested`, `required`, or null when the repository asks for none) and `head` (the head commit that the watch read). A runner with no watch, or with no GitHub sign-in, leaves `pullRequests` out. The `index` frame of section 5.7 carries the same summary.
   - As with a new field (rule 7), an unfamiliar string in a value list must never cost a reader a thread, a list page or an `index` frame. Read it as `unknown` for a required field (pull request state, check state or `fixer`) and as absent for an optional field (`mergeWhenGreenBy`, `merge` or `review`). Keep an explicit null where allowed.
@@ -324,6 +330,7 @@ An event keeps a reference to a file, never its bytes, as today. An app uploads 
 - `GET /v1/info` gives the kind of the source (a runner or the hub), its id and its name, and the lowest and the highest version that it speaks.
 - A runner adds an optional `github`, its GitHub sign-in (tools for threads spec 5.9): `signed_in`, `signed_out`, or `missing` (the runner finds no `gh` in the `PATH` of the owner's shell). Any text passes the schema, so a later runner can add a value. A reader treats a value that it does not know, and a missing field, as "not known" (`githubSignInOf` in `chat/protocol/version.ts`).
 - An app sends its version with each request, in the header `Protocol-Version: <n>` (the owner's decision 8, 2026-12-20). A request with no header counts as version 1. A source that does not speak it answers with an error that says "update the app" or "update the server". A value that is not a whole number above 0 is refused too. `readRequestVersion` in `chat/protocol/version.ts` reads the header and gives the version or the refusal, so the runner and the hub give the same words. The runner and the hub do the same in `hello` and `welcome`.
+- On the line (hub copy spec 5.4), `hello` gets an optional `versions: { min, max }`: each version that the runner speaks. A runner with no field speaks only `version`. With the field, `version` must be in the range (the runner sends the highest). The hub picks the highest version that both sides speak (`pickVersion` in `chat/protocol/version.ts`, with `helloVersions` in `chat/protocol/line.ts`) and names it in `welcome`. With none, it closes the line with 4426 (section 5.11). A runner that gets a `welcome` with a version that it does not speak closes the line and says "Update the hub".
 - A change that breaks rule 7 takes the next version number. How long a source speaks the version before it is a part of the spec of the phone app. A build from a store works for 90 days.
 - The schemas are zod 4 schemas in `chat/protocol`. The types of the new messages come from their schemas. Each type that exists gets a schema, and the type checker proves that the two are equal.
 - A part checks a message where the message enters it:
@@ -373,9 +380,21 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `command_invalid` | 400 | The body does not pass `commandSchema` |
   | `host_stopped` | 503 | The thread stopped after a failure. It opens again from the store at once, or at the next start of the runner after a failed restart check. A client sends the command again |
   | `runner_failed` | 500 | The runner failed to do the command |
+  | `runner_removed` | 409 | Hub only: the owner removed the runner of the thread (hub copy spec 5.9). The hub refuses each command of its mailbox with the same code |
+  | `file_pending` | 404 | Hub only: `GET /v1/attachments/:id` of a file whose bytes the runner has not sent yet (hub copy spec 5.10) |
 
 - A client reads `code` before it treats a 4xx answer of a stream as "the thread is gone". A version error is a 400 too.
 - A command that the runner refuses is no error: the answer is 200 with a receipt in the state `refused` (section 5.5).
+- The hub closes the line of a runner (`GET /v1/runner/line`) with a code and a reason of its own (hub copy spec 5.2). RFC 6455 keeps 4000 to 4999 for an application. The constants are `LINE_CLOSE` in `chat/protocol/line.ts`:
+
+  | Code | Reason | When | The runner then |
+  |---|---|---|---|
+  | 4400 | `frame_invalid` | A frame of a known type fails its schema, or a frame comes before `welcome` | Connects again with the backoff |
+  | 4401 | `signin_required` | The credential was removed while the line was open | Stops |
+  | 4403 | `runner_mismatch` | The credential belongs to another runner (sign-in spec) | Stops |
+  | 4409 | `replaced` | A newer line of the same runner opened | Does not connect again from this line |
+  | 4426 | `version_runner` | The hub speaks no version of the runner (section 5.10) | Stops, and says "Update the runner" |
+  | 1001 | | The hub stops for a restart | Connects again with the backoff |
 
 The paths of the host runs of today stay as they are. The sign-in spec says what each request carries.
 

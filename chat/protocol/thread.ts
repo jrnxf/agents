@@ -118,6 +118,11 @@ export function parseCursor(text: Cursor): LogCursor | null {
 export const threadOwnerSchema = z.looseObject({
   /** The id of the runner. */
   runner: z.string(),
+  /**
+   * The name of the runner, as its `hello` gives it, such as "Studio Mac"
+   * (hub copy spec 5.12). A hub of today leaves it out.
+   */
+  name: z.string().optional(),
   /** Whether the line of the runner to the hub is open now. */
   open: z.boolean(),
   /** When the hub last heard from the runner, in ms, or null for never. */
