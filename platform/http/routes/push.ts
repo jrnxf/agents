@@ -71,7 +71,7 @@ export function pushRoutes(deps: {
     {
       method: "POST",
       path: "/api/push/subscriptions",
-      handler: async ({ request }) => {
+      handler: async ({ request, credentialId }) => {
         if (deps.push === undefined) {
           throw new HttpError(
             503,
@@ -83,7 +83,9 @@ export function pushRoutes(deps: {
           subscribeBody,
           await readBody(request),
         )
-        await addPushSubscription(deps.db, { endpoint, keys })
+        // The row names the device that sent it, so the removal of that
+        // device ends its push (sign-in spec 5.10).
+        await addPushSubscription(deps.db, { endpoint, keys }, credentialId)
         const body: PushSubscribeResponse = { subscribed: true }
         return json(body, { status: 201 })
       },
