@@ -49,6 +49,7 @@ import {
 import * as React from "react"
 
 import { ChildMark } from "./child-mark"
+import { holdLive, type LiveHold, type LiveWant } from "./live-hold"
 import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
@@ -240,20 +241,86 @@ function SystemLine({ line }: { line: ThreadLine }) {
   )
 }
 
+/** What the live step row says: the verb, the argument and the time. */
+type LiveLabel = { verb: string; argument: string; ms: number }
+
+/**
+ * What the live row of the turn wants to show now: the step that runs, or
+ * "Working" with the time of the turn between two steps, or its end (null)
+ * once the turn ended or a card waits.
+ */
+function liveWant(turn: ThreadTurn): LiveWant<LiveLabel | null> {
+  if (!turn.running || turn.waiting) {
+    return { key: "end", value: null, final: true }
+  }
+  const step = turn.liveStep
+  return step === null
+    ? {
+        key: "working",
+        value: { verb: "Working", argument: "", ms: turn.workMs },
+        final: false,
+      }
+    : {
+        key: `step:${step.step.step}`,
+        value: { verb: step.verb, argument: step.argument, ms: step.ms },
+        final: false,
+      }
+}
+
+function sameHold(
+  a: LiveHold<LiveLabel | null>,
+  b: LiveHold<LiveLabel | null> | null,
+): boolean {
+  if (b === null) return false
+  const [x, y] = [a.shown.value, b.shown.value]
+  return (
+    a.shown.key === b.shown.key &&
+    a.shown.since === b.shown.since &&
+    a.next?.key === b.next?.key &&
+    a.next?.since === b.next?.since &&
+    (x === null || y === null
+      ? x === y
+      : x.verb === y.verb && x.argument === y.argument && x.ms === y.ms)
+  )
+}
+
+/**
+ * The label of the live row by the hold rule of `holdLive`, or null when
+ * the row shows the end of the turn. A timer draws the row again when the
+ * label that waits can show.
+ */
+function useLiveLabel(turn: ThreadTurn): LiveLabel | null {
+  // The browser clock of the edge that the last timer woke for, so a timer
+  // that fires early still draws past its edge.
+  const [clock, setClock] = React.useState(0)
+  const [prev, setPrev] = React.useState<LiveHold<LiveLabel | null> | null>(
+    null,
+  )
+  // oxlint-disable-next-line react/purity -- a label stamps the time it first draws, and its hold counts from it
+  const now = Math.max(clock, Date.now())
+  const { state, wakeAt } = holdLive(prev, liveWant(turn), now)
+  if (!sameHold(state, prev)) setPrev(state)
+  React.useEffect(() => {
+    if (wakeAt === null) return
+    // One millisecond late, so the clock is past the edge when it draws.
+    const timer = setTimeout(
+      () => setClock(Math.max(Date.now(), wakeAt + 1)),
+      Math.max(0, wakeAt - Date.now() + 1),
+    )
+    return () => clearTimeout(timer)
+  }, [wakeAt])
+  return state.shown.value
+}
+
 /**
  * The step that runs now. Between two steps no step is open, so the row
  * says "Working" with the time of the turn, and the turn does not jump.
+ * It has the height of the fold that takes its place at the end.
  */
-function LiveStep({ turn }: { turn: ThreadTurn }) {
-  const step = turn.liveStep
+function LiveStep({ label }: { label: LiveLabel }) {
   return (
     <div data-slot="thread-live-step" className="-mx-2 flex flex-col">
-      <StepRow
-        verb={step?.verb ?? "Working"}
-        argument={step?.argument ?? ""}
-        ms={step?.ms ?? turn.workMs}
-        live
-      />
+      <StepRow verb={label.verb} argument={label.argument} ms={label.ms} live />
     </div>
   )
 }
@@ -452,6 +519,11 @@ function ChildSteps({
 
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   const summaries = useSummaries()
+  // The live row holds its last label until it showed long enough, also
+  // past the end of the turn. The end (the fold, the answer and the lines)
+  // then shows in one draw, in place of the row.
+  const live = useLiveLabel(turn)
+  const ended = live === null
   return (
     <div data-slot="thread-turn" className="flex flex-col gap-3">
       {turn.notices.map((notice, index) => (
@@ -478,7 +550,9 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
         </React.Fragment>
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
-      {turn.fold !== null && <Fold fold={turn.fold} steps={turn.steps} />}
+      {ended && turn.fold !== null && (
+        <Fold fold={turn.fold} steps={turn.steps} />
+      )}
       <ChildSteps steps={turn.steps} summaries={summaries} />
       {turn.pullRequests.map((line) => (
         <PullRequestRow key={`${line.repository}#${line.number}`} line={line} />
@@ -491,8 +565,8 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           <SystemLine key={index} line={line} />
         ),
       )}
-      {turn.running && !turn.waiting && <LiveStep turn={turn} />}
-      {turn.answer !== null && (
+      {live !== null && <LiveStep label={live} />}
+      {ended && turn.answer !== null && (
         <div
           data-slot="thread-answer"
           // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
@@ -506,11 +580,12 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           {turn.answer.body !== "" && <MarkdownText text={turn.answer.body} />}
         </div>
       )}
-      {turn.cut !== null && <CutTurnLine turn={turn.id} line={turn.cut} />}
-      {turn.lines.map((line, index) => (
-        <SystemLine key={index} line={line} />
-      ))}
-      {turn.failed !== null && <FailedTurnLine line={turn.failed} />}
+      {ended && turn.cut !== null && (
+        <CutTurnLine turn={turn.id} line={turn.cut} />
+      )}
+      {ended &&
+        turn.lines.map((line, index) => <SystemLine key={index} line={line} />)}
+      {ended && turn.failed !== null && <FailedTurnLine line={turn.failed} />}
     </div>
   )
 }
