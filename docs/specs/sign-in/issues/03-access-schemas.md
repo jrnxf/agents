@@ -30,6 +30,8 @@ Each app (the web app, the Mac app, the runner and the Expo app later) uses one 
 
 New: `chat/protocol/access.ts`. Changed: `chat/protocol/index.ts`, `chat/protocol/commands.ts` (the code list, beside `command_unknown`), `docs/specs/thread-protocol/spec.md` (section 5.11).
 
+As built: the five codes are `ACCESS_REFUSAL` in `chat/protocol/access.ts`, not in `commands.ts`, as the copy codes are `COPY_REFUSAL` in `copy.ts`. `commands.ts` did not change.
+
 ## Dependencies
 
 None. It can land beside issue 01.

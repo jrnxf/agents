@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test"
 
-import { deviceRowSchema, runnerAccessRowSchema } from "./access"
+import {
+  deviceRowSchema,
+  runnerAccessRowSchema,
+  runnerHubPairSchema,
+} from "./access"
 
-// A hub that leaks a secret into a row of the access list must not get it
-// to a screen, where a script that agent HTML injects could read it.
+// A secret that a hub puts in a row of the access list by mistake must stay
+// out of the state of the app. The parse is a second wall only: the real
+// guard is what the hub sends (sign-in issue 04 and later).
 const secrets = {
   credential: "agd_c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3JldA",
   digest: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
@@ -35,4 +40,15 @@ test("a runner access row passes a credential field through to the app", () => {
     lineOpen: true,
   }
   expect(runnerAccessRowSchema.parse({ ...row, ...secrets })).toEqual(row)
+})
+
+test("a runner pairs with a hub URL that is not https", () => {
+  const code = "K7M29QXAP4TB"
+  expect(
+    runnerHubPairSchema.safeParse({ url: "https://hub.example.com", code })
+      .success,
+  ).toBe(true)
+  for (const url of ["http://hub.example.com", "javascript:alert(1)"]) {
+    expect(runnerHubPairSchema.safeParse({ url, code }).success).toBe(false)
+  }
 })

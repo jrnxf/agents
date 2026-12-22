@@ -4,11 +4,14 @@
 // and the codes live here, so each app reads them with one client code.
 //
 // A secret leaves the hub one time: the credential, in the answer of a
-// redeem. A row of a list, a pairing state and a device that used a pairing
-// are plain objects, not loose ones. A parse drops each field that the
-// schema does not name, so a hub that leaks a `credential`, a `digest` or a
-// `code` into a row cannot pass it on to a screen. Dropping a field is how a
+// redeem. The lists and their rows, a pairing state, a device that used a
+// pairing and the hub state of a runner are plain objects, not loose ones.
+// A parse drops each field that the schema does not name, so a stray
+// `credential`, `digest` or `code` stays out of the state of the app. The
+// real guard is what the hub and the runner send. Dropping a field is how a
 // reader ignores it (rule 7), so a newer optional field breaks no reader.
+//
+// Each URL of a hub is `https:`. A credential goes to that URL as a bearer.
 //
 // A delete path of the hub answers 204 with no body.
 import { z } from "zod"
@@ -49,6 +52,8 @@ export function deviceClientOf(value: string): DeviceClient | "unknown" {
 const name = z.string().trim().min(1).max(100)
 /** A time in ms on the clock of the hub. */
 const time = z.number()
+/** The URL of a hub. Never `http:`: the line and each request carry a credential. */
+const httpsUrl = z.url({ protocol: /^https$/ })
 
 // --- The pairings -------------------------------------------------------------
 
@@ -66,7 +71,7 @@ export const pairingSchema = z.looseObject({
   /** The 12 characters of the code, with no dashes. */
   code: z.string().min(1),
   /** `https://<hub>/pair#<code>`. The code sits in the fragment. */
-  link: z.url(),
+  link: httpsUrl,
   expiresAt: time,
 })
 export type Pairing = z.infer<typeof pairingSchema>
@@ -123,7 +128,7 @@ export const deviceRedeemSchema = z.looseObject({
 export const runnerRedeemSchema = z.looseObject({
   code: z.string().min(1).max(64),
   kind: z.literal("runner"),
-  runner: z.looseObject({ id: z.string().min(1), name }),
+  runner: z.looseObject({ id: z.string().min(1).max(36), name }),
 })
 
 /** The body of `POST /v1/pair/redeem`. */
@@ -166,7 +171,7 @@ export const deviceRowSchema = z.object({
 export type DeviceRow = z.infer<typeof deviceRowSchema>
 
 /** The answer of `GET /v1/devices`. */
-export const deviceListSchema = z.looseObject({
+export const deviceListSchema = z.object({
   devices: z.array(deviceRowSchema),
 })
 export type DeviceList = z.infer<typeof deviceListSchema>
@@ -191,7 +196,7 @@ export const runnerAccessRowSchema = z.object({
 export type RunnerAccessRow = z.infer<typeof runnerAccessRowSchema>
 
 /** The answer of `GET /v1/runners/access`. */
-export const runnerAccessListSchema = z.looseObject({
+export const runnerAccessListSchema = z.object({
   runners: z.array(runnerAccessRowSchema),
 })
 export type RunnerAccessList = z.infer<typeof runnerAccessListSchema>
@@ -208,16 +213,16 @@ export type RunnerAccessList = z.infer<typeof runnerAccessListSchema>
  *   The runner stops its tries and keeps its threads.
  */
 export const runnerHubSchema = z.discriminatedUnion("state", [
-  z.looseObject({ state: z.literal("none") }),
-  z.looseObject({
+  z.object({ state: z.literal("none") }),
+  z.object({
     state: z.literal("paired"),
-    url: z.url(),
-    hub: z.looseObject({ id: z.string().min(1), name: z.string() }),
+    url: httpsUrl,
+    hub: z.object({ id: z.string().min(1), name: z.string() }),
     line: z.boolean(),
   }),
-  z.looseObject({
+  z.object({
     state: z.literal("refused"),
-    url: z.url(),
+    url: httpsUrl,
     code: z.string(),
   }),
 ])
@@ -228,7 +233,7 @@ export type RunnerHub = z.infer<typeof runnerHubSchema>
  * redeems the code, keeps its credential and opens the line.
  */
 export const runnerHubPairSchema = z.looseObject({
-  url: z.url(),
+  url: httpsUrl,
   code: z.string().min(1).max(64),
 })
 export type RunnerHubPair = z.infer<typeof runnerHubPairSchema>
