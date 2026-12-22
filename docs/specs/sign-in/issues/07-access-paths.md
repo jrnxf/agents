@@ -1,6 +1,6 @@
 # The access paths, the close on a removal, and the push of a new pairing
 
-Status: not built.
+Status: built in PR 601.
 
 Wave 3. Spec: [sign-in and pairing](../spec.md), section 5.10, decision 6.2 item 9, and "done when" item 5 (its device half).
 
