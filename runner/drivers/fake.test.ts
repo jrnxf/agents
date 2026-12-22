@@ -1,4 +1,6 @@
 // The fake driver keeps the driver contract. See ./contract.ts.
+import { spawn } from "node:child_process"
+
 import { driverContract, type DriverScenario } from "./contract"
 import { makeFakeDriver, type FakeStep, type FakeTurn } from "./fake"
 
@@ -121,7 +123,17 @@ const approvalHeld: FakeStep[] = toolHeld.map((step) =>
     : step,
 )
 
-const scripts: Record<DriverScenario, FakeTurn> = {
+// The fake keeps the process of a turn and never ends it, as a driver with
+// one agent process for the thread does: its stop ends the turn only.
+function processHeld(): FakeTurn {
+  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" })
+  child.unref()
+  const pid = child.pid
+  if (pid === undefined) throw new Error("No sleep.")
+  return { steps: [{ kind: "process", pid }, ...toolHeld], result: success }
+}
+
+const scripts: Record<Exclude<DriverScenario, "process-held">, FakeTurn> = {
   answer: { steps: answer(false), result: success },
   "tool-held": { steps: toolHeld, result: success },
   silent: { steps: [{ kind: "hold" }], result: success },
@@ -130,7 +142,11 @@ const scripts: Record<DriverScenario, FakeTurn> = {
 }
 
 driverContract("the fake driver", (scenario, sink) => {
-  const driver = makeFakeDriver({ sink, script: () => scripts[scenario] })
+  const driver = makeFakeDriver({
+    sink,
+    script: () =>
+      scenario === "process-held" ? processHeld() : scripts[scenario],
+  })
   return {
     driver,
     release: () => driver.release(),
