@@ -1,0 +1,89 @@
+// The latest event of a summary (thread protocol issue 10): the runner folds
+// it from the log, and the app words it with the words of the step lines.
+import { expect, test } from "bun:test"
+
+import {
+  summaryFactsOf,
+  threadSummarySchema,
+  toolArgument,
+  type Entry,
+  type JsonObject,
+} from "../protocol"
+import { latestLineOf } from "./latest-line"
+import { latestEventOf } from "./threads/band"
+import { gapSummary } from "./threads/summaries.fixtures"
+import { callArgument } from "./turns"
+
+import type { StreamStep } from "./run-stream"
+
+function call(toolName: string, input: JsonObject): Entry[] {
+  return [
+    {
+      seq: 1,
+      at: 1_000,
+      turn: "turn-1",
+      event: { type: "tool.input", step: 1, toolName, toolUseId: "t1", input },
+    },
+  ]
+}
+
+// Bug: the row named the first plain value of the input, and the step line
+// of the same call names its command, its path or its subagent.
+test("the latest event of a tool call names another argument than its step line", () => {
+  const calls: [string, JsonObject][] = [
+    ["Bash", { description: "Run the tests", command: "cd app && bun test" }],
+    ["Read", { limit: 40, file_path: "src/login.ts" }],
+    ["Grep", { path: "src", pattern: "login" }],
+    ["Agent", { description: "Find the form", subagent_type: "Explore" }],
+    ["pr.open", { title: "Fix the login test", draft: true }],
+  ]
+  for (const [toolName, input] of calls) {
+    const { latestEvent } = summaryFactsOf(call(toolName, input))
+    // The step line of the thread view, for the same call.
+    const step = { toolName, input } as StreamStep
+    expect({ toolName, line: latestLineOf(latestEvent) }).toEqual({
+      toolName,
+      line: `${toolName} ${callArgument(step)}`,
+    })
+  }
+
+  // The acceptance check of the issue: a Bash call as `claude` writes it.
+  const input = { command: "bun test login", description: "Run the tests" }
+  const { latestEvent } = summaryFactsOf(call("Bash", input))
+  expect(latestEvent).toEqual({
+    kind: "tool",
+    tool: "Bash",
+    arg: toolArgument(input),
+  })
+})
+
+// Bug: the runner put the whole first line on the summary, so one message
+// made each summary of the list larger than its batch.
+test("a long first line makes the summary larger than its batch", () => {
+  // A pair of surrogates sits on the cut.
+  const text = `${"a".repeat(158)}😀${"b".repeat(100_000)}\nsecond line`
+  const { latestEvent } = summaryFactsOf([
+    { seq: 1, at: 1_000, event: { type: "user.message", text } },
+  ])
+  expect(latestEvent).toEqual({ kind: "message", text: `${"a".repeat(158)}…` })
+  expect(
+    threadSummarySchema.safeParse(gapSummary({ latestEvent })).success,
+  ).toBe(true)
+})
+
+// Bug: a newer runner sent a kind that this app does not know, and the row
+// showed nothing in place of its title.
+test("an unknown kind of latest event blanks the row", () => {
+  const summary = threadSummarySchema.parse(
+    gapSummary({
+      title: "Fix the login test",
+      latestEvent: { kind: "poll", options: ["a", "b"] },
+    }),
+  )
+  // A hub that stores the summary keeps the kind (rule 7).
+  expect(summary.latestEvent).toEqual({ kind: "poll", options: ["a", "b"] })
+  expect(latestEventOf(summary)).toEqual({
+    text: "Fix the login test",
+    isTitle: true,
+  })
+})

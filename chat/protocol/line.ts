@@ -102,6 +102,12 @@ export const lineStateSchema = z.looseObject({
   seq,
   /** The state as the runner keeps it: without the fields of the hub. */
   state: sessionInfoSchema,
+  /**
+   * The time in ms that the state got its name, by the runner clock
+   * (`stateSince` of the summary, spec 5.17). The hub copies it, so it never
+   * uses the time that the frame came.
+   */
+  since: z.number().optional(),
 })
 export type LineState = z.infer<typeof lineStateSchema>
 

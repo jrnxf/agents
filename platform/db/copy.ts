@@ -146,6 +146,7 @@ export async function copyIndex(
                 seq: 0,
                 state: null,
                 stateSeq: 0,
+                stateSince: null,
                 gaps: null,
                 goneAt: null,
               }
@@ -201,7 +202,9 @@ export async function copyEntries(
           change: nextChange,
           // The `seq` of a state and the gap fields belong to the log that
           // the hub dropped.
-          ...(move.dropped ? { state: null, stateSeq: 0, gaps: null } : {}),
+          ...(move.dropped
+            ? { state: null, stateSeq: 0, stateSince: null, gaps: null }
+            : {}),
         })
         .where(eq(threadCopies.threadId, frame.thread)),
     )
@@ -225,14 +228,24 @@ export async function copyState(
       return { kind: "refused", reason: notOwner }
     }
     if (frame.seq < row.stateSeq) return { kind: "old" }
-    if (frame.seq === row.stateSeq && Bun.deepEquals(row.state, frame.state)) {
+    const since = frame.since ?? null
+    if (
+      frame.seq === row.stateSeq &&
+      since === row.stateSince &&
+      Bun.deepEquals(row.state, frame.state)
+    ) {
       return { kind: "stored" }
     }
     await lockChanges(tx)
     await run(
       tx
         .update(threadCopies)
-        .set({ state: frame.state, stateSeq: frame.seq, change: nextChange })
+        .set({
+          state: frame.state,
+          stateSeq: frame.seq,
+          stateSince: since,
+          change: nextChange,
+        })
         .where(eq(threadCopies.threadId, frame.thread)),
     )
     return { kind: "stored" }
@@ -271,6 +284,7 @@ export async function copyGone(
             seq: 0,
             state: null,
             stateSeq: 0,
+            stateSince: null,
             gaps: null,
             goneAt: now,
             change: nextChange,

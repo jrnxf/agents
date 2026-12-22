@@ -555,14 +555,14 @@ The owner picked six flat fields that the source works out (section 6, the picks
   |---|---|---|
   | `message` | `user.message` | `text`: its first line |
   | `text` | `step.end` with text | `text`: the first line of the text |
-  | `tool` | `tool.input` | `tool`: the tool name. `arg`: its main argument (`toolArgument`), or null |
-  | `approval` | `approval` | `tool`: the tool of the card. `arg`: its main argument, or null |
+  | `tool` | `tool.input` | `tool`: the tool name. `arg`: the argument of its step line (`stepArgument`), or null |
+  | `approval` | `approval` | `tool`: the tool of the card. `arg`: the argument of its step line, or null |
   | `question` | `question` | `text`: the first question |
   | `result` | `result` | `status` and `subtype` of the `result` |
 
 - Each text value is one line, with no line break, and at most 160 characters (UTF-16 code units, the `length` of a string). The source cuts a longer value between two characters and adds `…`. A kind has at most two text values, and a code unit is at most 3 bytes in UTF-8. So the field is about 360 bytes for plain text, and at most about 1 KB.
-- `toolArgument` moves from `chat/client/steps.ts` to `chat/protocol`, so the runner and the step lines pick the same argument.
-- A reader maps a kind that it does not know to absent. The row then shows the title, as with no field (rule 7). A later round can add a kind.
+- `toolArgument` moves from `chat/client/steps.ts` to `chat/protocol`, with `stepArgument`: the field of a built-in tool (the command of Bash, the path of Read, the pattern of Grep, the subagent and the task of Agent), else `toolArgument`. The runner and the step lines both read `stepArgument`, so a row names the argument of its step.
+- A reader maps a kind that it does not know to absent. The row then shows the title, as with no field (rule 7). The schema keeps such a value as it came, so a hub that stores the summary keeps it. A later round can add a kind.
 - The app words each kind with the function that words its step lines (`chat/client`). The push of the hub uses the same function. So a change of words needs no new runner, and a row and its thread view never differ.
 
 ### 5.18 The "needs you" mark

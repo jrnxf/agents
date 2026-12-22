@@ -1,0 +1,311 @@
+// The four facts of the log that a summary carries (spec 5.17): the latest
+// event, the last result, the last card answer and the limit. One fold, so
+// the runner, the hub copy and the screens of the app give the same values.
+import {
+  emptyTurnEnds,
+  foldTurnEvent,
+  EMPTY_TURN_FOLD,
+  lastTurnEnd,
+  noteTurnEntry,
+  type ThreadTurnEnds,
+  type TurnFold,
+} from "./failed-turn"
+import {
+  LATEST_TEXT_MAX,
+  type CardAnswer,
+  type Entry,
+  type LastResult,
+  type LatestEvent,
+  type LimitStop,
+} from "./thread"
+
+import type {
+  ApprovalEvent,
+  Json,
+  JsonObject,
+  QuestionEvent,
+  ResultEvent,
+  RunCancelEvent,
+  StepEndEvent,
+  ToolInputEvent,
+} from "./events"
+import type { UserMessageEvent } from "./session"
+
+/** The four facts of the log. Null: the log holds none. */
+export type SummaryFacts = {
+  latestEvent: LatestEvent | null
+  lastResult: LastResult | null
+  lastCardAnswer: CardAnswer | null
+  limit: LimitStop | null
+}
+
+export const NO_SUMMARY_FACTS: SummaryFacts = Object.freeze({
+  latestEvent: null,
+  lastResult: null,
+  lastCardAnswer: null,
+  limit: null,
+})
+
+/** What a fold keeps of a turn beside its `TurnFold`. */
+type TurnMore = {
+  /** The `at` of the newest `result` of the turn. */
+  resultAt: number | null
+  /** The cause of the last `run.cancel` of the turn. */
+  cause?: string
+}
+
+/** The events since the last `result`, for a `result` outside a turn. */
+type Segment = { fold: TurnFold; more: TurnMore }
+
+/** The state of the fold of one log. `summaryFacts` changes it in place. */
+export type SummaryFold = {
+  facts: SummaryFacts
+  ends: ThreadTurnEnds
+  more: Map<string, TurnMore>
+  /** The tool of each card of the log, by the id of the card. */
+  tools: Map<string, string>
+  /** The events after the last `result`, in any turn or none. */
+  segment: Segment
+  /**
+   * The end of the last `result` when it has no turn: the events from the
+   * `result` before it to it. Null when the last `result` has a turn.
+   */
+  looseEnd: Segment | null
+}
+
+export function emptySummaryFold(): SummaryFold {
+  return {
+    facts: NO_SUMMARY_FACTS,
+    ends: emptyTurnEnds(),
+    more: new Map(),
+    tools: new Map(),
+    segment: { fold: EMPTY_TURN_FOLD, more: { resultAt: null } },
+    looseEnd: null,
+  }
+}
+
+// --- One line ----------------------------------------------------------------
+
+/**
+ * The first line of a text, cut to `max` code units with `…` when it is
+ * longer. The cut falls between two characters, never inside a pair of
+ * surrogates. Leading blank lines and spaces do not count.
+ */
+export function oneLine(text: string, max = LATEST_TEXT_MAX): string {
+  const line = (text.trimStart().split(/\r\n|\r|\n/, 1)[0] ?? "").trimEnd()
+  if (line.length <= max) return line
+  let end = max - 1
+  const last = line.charCodeAt(end - 1)
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1
+  return `${line.slice(0, end)}…`
+}
+
+// --- The argument of a tool --------------------------------------------------
+
+function isPlain(value: Json | undefined): value is string | number {
+  return typeof value === "string" || typeof value === "number"
+}
+
+/** What a tool line shows after the tool name: the first plain input value. */
+export function toolArgument(input: JsonObject | null): string {
+  if (input === null) return ""
+  const value = Object.values(input).find(isPlain)
+  return value === undefined ? "" : String(value)
+}
+
+/**
+ * The fields of the input that the step line of a built-in tool of `claude`
+ * shows, by tool: the command, the path, the pattern or the skill.
+ */
+export const STEP_ARGUMENT_KEYS: Readonly<Record<string, readonly string[]>> = {
+  Bash: ["command"],
+  Edit: ["file_path"],
+  Write: ["file_path"],
+  Read: ["file_path"],
+  Grep: ["pattern"],
+  Glob: ["pattern"],
+  Skill: ["skill"],
+  Agent: ["description", "subagent_type"],
+}
+
+/** A string field of an input, or null when it is empty or not a string. */
+function field(input: JsonObject, key: string): string | null {
+  const value = input[key]
+  return typeof value === "string" && value !== "" ? value : null
+}
+
+/**
+ * The argument that the step line of a call names, before the app words it:
+ * the subagent and the task of an Agent call, the field of a built-in tool
+ * (`STEP_ARGUMENT_KEYS`), else the first plain input value. The step lines
+ * and `latestEvent` both read it, so a row names the argument of its step.
+ */
+export function stepArgument(
+  toolName: string | null,
+  input: JsonObject | null,
+): string {
+  if (input === null) return ""
+  if (toolName === "Agent") {
+    return [field(input, "subagent_type"), field(input, "description")]
+      .filter((part) => part !== null)
+      .join(" ")
+  }
+  const keys =
+    toolName !== null && Object.hasOwn(STEP_ARGUMENT_KEYS, toolName)
+      ? STEP_ARGUMENT_KEYS[toolName]
+      : undefined
+  for (const key of keys ?? []) {
+    const value = field(input, key)
+    if (value !== null) return value
+  }
+  return toolArgument(input)
+}
+
+function argumentOf(toolName: string, input: JsonObject): string | null {
+  const arg = oneLine(stepArgument(toolName, input))
+  return arg === "" ? null : arg
+}
+
+// --- The fold ----------------------------------------------------------------
+
+/** The latest event that one event gives, or null for a type with none. */
+function latestOf(event: { type: string }): LatestEvent | null {
+  switch (event.type) {
+    case "user.message":
+      return {
+        kind: "message",
+        text: oneLine((event as UserMessageEvent).text),
+      }
+    case "step.end": {
+      const { kind, text } = event as StepEndEvent
+      return kind === "text" && text !== undefined && text.trim() !== ""
+        ? { kind: "text", text: oneLine(text) }
+        : null
+    }
+    case "tool.input": {
+      const { toolName, input } = event as ToolInputEvent
+      return {
+        kind: "tool",
+        tool: oneLine(toolName),
+        arg: argumentOf(toolName, input),
+      }
+    }
+    case "approval": {
+      const { toolName, input } = event as ApprovalEvent
+      return {
+        kind: "approval",
+        tool: oneLine(toolName),
+        arg: argumentOf(toolName, input),
+      }
+    }
+    case "question": {
+      const first = (event as QuestionEvent).questions[0]
+      return first === undefined
+        ? null
+        : { kind: "question", text: oneLine(first.question) }
+    }
+    case "result": {
+      const { status, subtype } = event as ResultEvent
+      return { kind: "result", status, subtype }
+    }
+    default:
+      return null
+  }
+}
+
+function noteMore(more: TurnMore, entry: Entry) {
+  const { event } = entry
+  if (event.type === "result") more.resultAt = entry.at
+  if (event.type === "run.cancel") {
+    const { cause } = event as RunCancelEvent
+    if (cause !== undefined) more.cause = cause
+  }
+}
+
+/** The facts of the end of the last turn that ended, as `ownerOf` reads them. */
+function endFacts(fold: SummaryFold): Omit<SummaryFacts, "latestEvent"> {
+  let end: Segment | null = fold.looseEnd
+  let turn: string | null = null
+  if (end === null) {
+    const ended = lastTurnEnd(fold.ends)
+    turn = fold.ends.lastEnded
+    const more = turn === null ? undefined : fold.more.get(turn)
+    end = ended === null || more === undefined ? null : { fold: ended, more }
+  }
+  const result = end?.fold.result ?? null
+  if (end === null || result === null || end.more.resultAt === null) {
+    return { lastResult: null, lastCardAnswer: null, limit: null }
+  }
+  const { cancelled, limit, answer } = end.fold
+  return {
+    lastResult: {
+      turn,
+      status: result.status,
+      subtype: result.subtype,
+      at: end.more.resultAt,
+      ...(cancelled ? { cancelled: true } : {}),
+      ...(cancelled && end.more.cause !== undefined
+        ? { cause: end.more.cause }
+        : {}),
+    },
+    lastCardAnswer:
+      answer === null
+        ? null
+        : {
+            answer: answer.state === "approved" ? "approve" : "deny",
+            toolName: fold.tools.get(answer.approval) ?? null,
+          },
+    limit:
+      limit === null
+        ? null
+        : { window: limit.window, resetsAt: limit.resetsAt },
+  }
+}
+
+/**
+ * Folds one more entry of the log, in `seq` order, and gives the four facts
+ * after it. It changes `fold` in place, as `noteTurnEntry` does: the runner
+ * keeps one fold for the life of a thread, and a copy at each entry would
+ * cost a copy of each turn.
+ *
+ * The rules are those of the screens: the last `result` by its turn, which
+ * a stopped turn keeps after the next turn starts, and none while the
+ * newest turn has no `result`. A `result` outside a turn takes the events
+ * after the `result` before it.
+ */
+export function summaryFacts(fold: SummaryFold, entry: Entry): SummaryFacts {
+  const { event } = entry
+  if (event.type === "approval") {
+    const { id, toolName } = event as ApprovalEvent
+    fold.tools.set(id, toolName)
+  }
+  const { turn } = entry
+  if (turn !== undefined) {
+    noteTurnEntry(fold.ends, entry)
+    const more = fold.more.get(turn) ?? { resultAt: null }
+    noteMore(more, entry)
+    fold.more.set(turn, more)
+  }
+  fold.segment = {
+    fold: foldTurnEvent(fold.segment.fold, event),
+    more: { ...fold.segment.more },
+  }
+  noteMore(fold.segment.more, entry)
+  if (event.type === "result") {
+    fold.looseEnd = turn === undefined ? fold.segment : null
+    fold.segment = { fold: EMPTY_TURN_FOLD, more: { resultAt: null } }
+  }
+  const latest = latestOf(event)
+  fold.facts = {
+    latestEvent: latest ?? fold.facts.latestEvent,
+    ...endFacts(fold),
+  }
+  return fold.facts
+}
+
+/** The four facts of the entries of a log, in order. */
+export function summaryFactsOf(entries: Iterable<Entry>): SummaryFacts {
+  const fold = emptySummaryFold()
+  for (const entry of entries) summaryFacts(fold, entry)
+  return fold.facts
+}
