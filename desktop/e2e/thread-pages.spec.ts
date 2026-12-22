@@ -9,7 +9,9 @@
 // The second check: the view opens again at the message the owner left at
 // the top (decision 0013) when that message is in a turn before the tail.
 // Value score: 62. The view must load the pages up to that turn, and a
-// view that opens at the end loses the place on each long thread.
+// view that opens at the end loses the place on each long thread. A page
+// that lands just after the jump must not take the view back (a race that
+// the Linux CI found), so the check forces that order.
 //
 // The fake runner serves the tail and the pages of a log of its own, cut by
 // the same functions as the runner, and holds the first page until the
@@ -333,12 +335,12 @@ function topMessage(): Promise<string | null> {
   })
 }
 
-test("a thread opens at the end when the owner left it at an older turn", async () => {
+test("a thread opens at the older turn the owner left it at", async () => {
   answerAll = true
   await page.goto(`app://app/threads/${ID}`)
   const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
   const messages = view.locator("[data-message-id]")
-  await expect(messages).toHaveCount(2)
+  await expect(messages.first()).toBeVisible()
   // Scroll to the top until each page has landed.
   await view.hover()
   await expect(async () => {
@@ -347,19 +349,43 @@ test("a thread opens at the end when the owner left it at an older turn", async 
   }).toPass()
   await expect(view.locator('[data-slot="earlier-turns"]')).toHaveCount(0)
 
-  // The owner reads turn 10, far before the tail.
+  // The owner reads turn 8, far before the tail. It is the first turn of
+  // its page, so after the jump back the skeleton of the earlier turns is
+  // right above it, in reach of a load on any screen.
   await view.evaluate((element) => {
-    const item = element.querySelector<HTMLElement>('[data-message-id="t10"]')
+    const item = element.querySelector<HTMLElement>('[data-message-id="t8"]')
     if (item === null) return
     element.scrollTop +=
       item.getBoundingClientRect().top - element.getBoundingClientRect().top
   })
-  await expect.poll(topMessage).toBe("t10")
+  await expect.poll(topMessage).toBe("t8")
+
+  // A slow frame (as on the Linux CI) sends the scroll event of the jump
+  // late, and a page can land before it. Force that order: hold each scroll
+  // event of the view for 300ms.
+  await page.evaluate(() => {
+    const hold = (event: Event) => {
+      const target = event.target
+      if (
+        !event.isTrusted ||
+        !(target instanceof HTMLElement) ||
+        target.getAttribute("aria-label") !== "Thread"
+      ) {
+        return
+      }
+      event.stopImmediatePropagation()
+      setTimeout(() => target.dispatchEvent(new Event("scroll")), 300)
+    }
+    window.addEventListener("scroll", hold, { capture: true })
+  })
 
   // Another screen, then back, in the window.
   await page.getByRole("link", { name: "Workspace" }).click()
   await page.waitForURL("app://app/agents")
   await page.getByRole("link", { name: /^Threads/ }).click()
   await page.waitForURL(`app://app/threads/${ID}`)
-  await expect.poll(topMessage, { timeout: 10_000 }).toBe("t10")
+  await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
+  // The next page lands after the jump: the view stays at turn 8.
+  await expect(view.locator('[data-message-id="t7"]')).toBeAttached()
+  await expect.poll(topMessage).toBe("t8")
 })

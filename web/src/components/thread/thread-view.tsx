@@ -373,15 +373,18 @@ export function ThreadTurnsSkeleton() {
 function EarlierTurnsSkeleton({
   earlier,
   viewport,
+  paused,
 }: {
   earlier: EarlierTurns
   viewport: React.RefObject<HTMLDivElement | null>
+  /** The view opens at a kept message: no page loads until it shows. */
+  paused: boolean
 }) {
   const shape = React.useRef<HTMLDivElement>(null)
   const { load, failed } = earlier
   React.useEffect(() => {
     const element = shape.current
-    if (element === null || failed) return
+    if (element === null || failed || paused) return
     const observer = new IntersectionObserver(
       (seen) => {
         if (seen.some((entry) => entry.isIntersecting)) load()
@@ -391,7 +394,7 @@ function EarlierTurnsSkeleton({
     )
     observer.observe(element)
     return () => observer.disconnect()
-  }, [load, failed, viewport])
+  }, [load, failed, paused, viewport])
   return (
     <div
       ref={shape}
@@ -502,20 +505,34 @@ function topMessage(view: HTMLElement): string | null {
  * so a resize or a new line does not move the view, and a cut turn line
  * does not take the focus (spec 5.9). It runs before the first paint, after
  * the items are in place.
+ *
+ * `onDone` runs when the scroller has seen the jump. The scroller keeps the
+ * place of the message that was at the top at its last scroll event, so a
+ * page that lands before the scroll event of the jump would take the view
+ * back to the old place. The skeleton of the earlier turns loads no page
+ * until then.
  */
 function RestoreScroll({
   anchor,
   shown,
   earlier,
+  viewport,
+  onDone,
 }: {
   anchor: string
   /** The view holds the turn of the kept message. */
   shown: boolean
   earlier: EarlierTurns | null
+  viewport: React.RefObject<HTMLDivElement | null>
+  onDone: () => void
 }) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
   const done = React.useRef(false)
   const waited = React.useRef(false)
+  // The wait for the scroll event of the jump. A later run of the effect
+  // must not end it, so only the unmount does.
+  const stopWait = React.useRef<(() => void) | null>(null)
+  React.useEffect(() => () => stopWait.current?.(), [])
   const more = earlier !== null && !earlier.failed
   const load = earlier?.load
   React.useLayoutEffect(() => {
@@ -530,7 +547,17 @@ function RestoreScroll({
     // A message that is gone (a log that the runner cut) opens at the end.
     const jump = () => {
       done.current = true
+      const view = viewport.current
+      const top = view?.scrollTop
       if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
+      // No move, so no scroll event: the scroller holds the place already.
+      if (view === null || view.scrollTop === top) return onDone()
+      const seen = () => {
+        stopWait.current = null
+        onDone()
+      }
+      view.addEventListener("scroll", seen, { once: true, passive: true })
+      stopWait.current = () => view.removeEventListener("scroll", seen)
     }
     if (!waited.current) {
       jump()
@@ -540,7 +567,16 @@ function RestoreScroll({
     // lands, in a task after this effect: jump after it.
     const frame = requestAnimationFrame(jump)
     return () => cancelAnimationFrame(frame)
-  }, [anchor, shown, more, load, scrollToMessage, scrollToEnd])
+  }, [
+    anchor,
+    shown,
+    more,
+    load,
+    scrollToMessage,
+    scrollToEnd,
+    viewport,
+    onDone,
+  ])
   return null
 }
 
@@ -559,6 +595,21 @@ function Turns({
     threadId === undefined ? undefined : scrollAnchors.get(threadId),
   )
   const viewport = React.useRef<HTMLDivElement>(null)
+  // The view opens at a kept message, and no page of earlier turns loads by
+  // itself until the scroller has seen the jump, or until the owner scrolls.
+  const [restoring, setRestoring] = React.useState(restore !== undefined)
+  const restored = React.useCallback(() => setRestoring(false), [])
+  React.useEffect(() => {
+    const view = viewport.current
+    if (view === null || !restoring) return
+    const events = ["wheel", "touchmove", "keydown"] as const
+    for (const name of events) {
+      view.addEventListener(name, restored, { passive: true })
+    }
+    return () => {
+      for (const name of events) view.removeEventListener(name, restored)
+    }
+  }, [restoring, restored])
   // The place of each scroll, kept when the view closes: the element is out
   // of the page by then. It starts at the kept place, so a view that closes
   // before a scroll (the second mount of React dev) keeps it.
@@ -589,7 +640,11 @@ function Turns({
           viewportRef={viewport}
           before={
             earlier !== null && (
-              <EarlierTurnsSkeleton earlier={earlier} viewport={viewport} />
+              <EarlierTurnsSkeleton
+                earlier={earlier}
+                viewport={viewport}
+                paused={restoring}
+              />
             )
           }
         >
@@ -605,6 +660,8 @@ function Turns({
           anchor={restore}
           shown={turns.some((turn) => turn.id === restore)}
           earlier={earlier}
+          viewport={viewport}
+          onDone={restored}
         />
       )}
     </ConversationProvider>
