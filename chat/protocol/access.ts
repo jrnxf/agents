@@ -49,7 +49,21 @@ export function deviceClientOf(value: string): DeviceClient | "unknown" {
   return DEVICE_CLIENTS.find((client) => client === value) ?? "unknown"
 }
 
-const name = z.string().trim().min(1).max(100)
+// A name prints in a terminal (`agents devices list`) and in sentences of the
+// app, such as "A new device paired: <name>." A control character (an escape
+// sequence) could forge another row. A format character could reverse the
+// text after the name (an unclosed U+202E) or make a name look blank (U+200B).
+// A line or paragraph separator could break a line. So a name has none of
+// these. The zero-width joiner (U+200D) stays: an emoji such as a family
+// joins its parts with it.
+const name = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .refine((value) => !/[\p{Cc}\p{Zl}\p{Zp}]|(?!\u200D)\p{Cf}/u.test(value), {
+    message: "A name has no control, format or separator characters",
+  })
 /** A time in ms on the clock of the hub. */
 const time = z.number()
 /** The URL of a hub. Never `http:`: the line and each request carry a credential. */
