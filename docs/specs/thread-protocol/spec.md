@@ -373,7 +373,14 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `command_invalid` | 400 | The body does not pass `commandSchema` |
   | `host_stopped` | 503 | The thread stopped after a failure. It opens again from the store at once, or at the next start of the runner after a failed restart check. A client sends the command again |
   | `runner_failed` | 500 | The runner failed to do the command |
+  | `signin_required` | 401 | The request carries no valid credential, or an expired one (sign-in spec 5.12) |
+  | `credential_kind` | 403 | A runner credential on a device path, or the reverse |
+  | `pairing_invalid` | 400 | The code is not a code of an open pairing of that kind. One code for a wrong, used and ended code |
+  | `pairing_limit` | 429 | Too many failed redeems in the last minute |
+  | `runner_mismatch` | 403 | The runner id of `hello` is not the id of the credential |
 
+- The sign-in codes are `ACCESS_REFUSAL` in `chat/protocol/access.ts`. A reader that does not know one still reads the `{ code, message }` of the error.
+- The paths of sign-in and pairing (sign-in spec 5.5 to 5.8 and 5.10) are additions to this protocol. Their bodies and answers are the schemas of `chat/protocol/access.ts`: the pairings, `POST /v1/pair/redeem`, the access list of the hub (`/v1/devices` and `/v1/runners/access`), and `GET`, `PUT` and `DELETE /v1/hub` on the socket of a runner. Only the answer of a redeem holds a credential, and a browser gets that credential in its cookie, not in the body. A row of the access list and the state of a pairing are plain objects: a parse drops each field that the schema does not name, so a secret that a hub puts in a row by mistake never reaches a screen. A dropped field is an ignored field, so this fits rule 7.
 - A client reads `code` before it treats a 4xx answer of a stream as "the thread is gone". A version error is a 400 too.
 - A command that the runner refuses is no error: the answer is 200 with a receipt in the state `refused` (section 5.5).
 

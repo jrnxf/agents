@@ -1,0 +1,234 @@
+// Sign-in and pairing (sign-in spec 5.5 to 5.8, 5.10 and 5.12): the bodies
+// and answers of the access paths of the hub, of `POST /v1/pair/redeem`, and
+// of the three `/v1/hub` paths on the socket of a runner. Only the schemas
+// and the codes live here, so each app reads them with one client code.
+//
+// A secret leaves the hub one time: the credential, in the answer of a
+// redeem. A row of a list, a pairing state and a device that used a pairing
+// are plain objects, not loose ones. A parse drops each field that the
+// schema does not name, so a hub that leaks a `credential`, a `digest` or a
+// `code` into a row cannot pass it on to a screen. Dropping a field is how a
+// reader ignores it (rule 7), so a newer optional field breaks no reader.
+//
+// A delete path of the hub answers 204 with no body.
+import { z } from "zod"
+
+/** The codes of the errors of sign-in (sign-in spec 5.12). The list only grows. */
+export const ACCESS_REFUSAL = {
+  /** 401: the request carries no valid credential, or an expired one. */
+  signinRequired: "signin_required",
+  /** 403: a runner credential on a device path, or the reverse. */
+  credentialKind: "credential_kind",
+  /**
+   * 400: the code is not a code of an open pairing of that kind. One code
+   * for a wrong, a used and an ended code, so the answer tells nothing.
+   */
+  pairingInvalid: "pairing_invalid",
+  /** 429: too many failed redeems in the last minute. */
+  pairingLimit: "pairing_limit",
+  /** 403: the runner id of `hello` is not the id of the credential. */
+  runnerMismatch: "runner_mismatch",
+} as const
+
+/** What holds a credential: a device of the owner, or a runner. */
+export const accessKindSchema = z.enum(["device", "runner"])
+export type AccessKind = z.infer<typeof accessKindSchema>
+
+/** The programs that redeem a device pairing (sign-in spec 5.5 to 5.7). */
+export const DEVICE_CLIENTS = ["browser", "mac-app", "phone-app"] as const
+export type DeviceClient = (typeof DEVICE_CLIENTS)[number]
+
+/**
+ * The client of a device row, or `unknown` for a value that this reader does
+ * not know. A row takes any text, so a client of a newer hub costs no row.
+ */
+export function deviceClientOf(value: string): DeviceClient | "unknown" {
+  return DEVICE_CLIENTS.find((client) => client === value) ?? "unknown"
+}
+
+const name = z.string().trim().min(1).max(100)
+/** A time in ms on the clock of the hub. */
+const time = z.number()
+
+// --- The pairings -------------------------------------------------------------
+
+/** The body of `POST /v1/pairings`. */
+export const pairingCreateSchema = z.looseObject({ kind: accessKindSchema })
+export type PairingCreate = z.infer<typeof pairingCreateSchema>
+
+/**
+ * The answer of `POST /v1/pairings`. The device that made the pairing shows
+ * the code and the link. The hub keeps only the digest of the code.
+ */
+export const pairingSchema = z.looseObject({
+  id: z.uuid(),
+  kind: accessKindSchema,
+  /** The 12 characters of the code, with no dashes. */
+  code: z.string().min(1),
+  /** `https://<hub>/pair#<code>`. The code sits in the fragment. */
+  link: z.url(),
+  expiresAt: time,
+})
+export type Pairing = z.infer<typeof pairingSchema>
+
+/** The device or the runner that a redeem made. Never its credential. */
+export const pairedBySchema = z.object({
+  id: z.uuid(),
+  kind: accessKindSchema,
+  name: z.string(),
+  /** The client of a device, or `runner`. Read it with `deviceClientOf`. */
+  client: z.string(),
+})
+export type PairedBy = z.infer<typeof pairedBySchema>
+
+/** The states of a pairing that this reader knows. */
+export const PAIRING_STATES = ["open", "used", "ended"] as const
+export type PairingState = (typeof PAIRING_STATES)[number]
+
+/** The state of a pairing, or `unknown` for a value of a newer hub. */
+export function pairingStateOf(value: string): PairingState | "unknown" {
+  return PAIRING_STATES.find((state) => state === value) ?? "unknown"
+}
+
+/**
+ * The answer of `GET /v1/pairings/:id`. It holds no code: the device that
+ * made the pairing has it already. `usedBy` is null until a redeem uses it.
+ */
+export const pairingStatusSchema = z.object({
+  id: z.uuid(),
+  kind: accessKindSchema,
+  /** Read it with `pairingStateOf`. */
+  state: z.string(),
+  expiresAt: time,
+  usedBy: pairedBySchema.nullable(),
+})
+export type PairingStatus = z.infer<typeof pairingStatusSchema>
+
+// --- The redeem ---------------------------------------------------------------
+
+/** The body of `POST /v1/pair/redeem` for a device. */
+export const deviceRedeemSchema = z.looseObject({
+  /** The code as typed: the hub ignores case, dashes and spaces. */
+  code: z.string().min(1).max(64),
+  kind: z.literal("device"),
+  client: z.enum(DEVICE_CLIENTS),
+  /** Such as "Safari on iPhone". The owner can rename it. */
+  name,
+})
+
+/**
+ * The body of `POST /v1/pair/redeem` for a runner. The hub binds the
+ * credential to `runner.id`, the runner id of the runner spec.
+ */
+export const runnerRedeemSchema = z.looseObject({
+  code: z.string().min(1).max(64),
+  kind: z.literal("runner"),
+  runner: z.looseObject({ id: z.string().min(1), name }),
+})
+
+/** The body of `POST /v1/pair/redeem`. */
+export const redeemSchema = z.discriminatedUnion("kind", [
+  deviceRedeemSchema,
+  runnerRedeemSchema,
+])
+export type Redeem = z.infer<typeof redeemSchema>
+
+/**
+ * The answer of `POST /v1/pair/redeem`, and the only schema with a raw
+ * credential. A browser gets no `credential` here: the hub sets it in the
+ * `HttpOnly` cookie, so no script of the page can read it.
+ */
+export const redeemAnswerSchema = z.looseObject({
+  /** The id of the new credential. It is public. */
+  id: z.uuid(),
+  kind: accessKindSchema,
+  /** `agd_…` or `agr_…`. Absent for a browser. */
+  credential: z.string().min(1).optional(),
+})
+export type RedeemAnswer = z.infer<typeof redeemAnswerSchema>
+
+// --- The access list ----------------------------------------------------------
+
+/** One row of `GET /v1/devices`. It has no field for a secret. */
+export const deviceRowSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  /** Read it with `deviceClientOf`. */
+  client: z.string(),
+  createdAt: time,
+  lastUsedAt: time.nullable(),
+  lastAddress: z.string().nullable(),
+  /** No use for 30 days: the credential no longer works. */
+  expired: z.boolean(),
+  /** The device that asks. */
+  current: z.boolean(),
+})
+export type DeviceRow = z.infer<typeof deviceRowSchema>
+
+/** The answer of `GET /v1/devices`. */
+export const deviceListSchema = z.looseObject({
+  devices: z.array(deviceRowSchema),
+})
+export type DeviceList = z.infer<typeof deviceListSchema>
+
+/** The body of `PATCH /v1/devices/:id`. The answer is the new row. */
+export const deviceRenameSchema = z.looseObject({ name })
+export type DeviceRename = z.infer<typeof deviceRenameSchema>
+
+/** One row of `GET /v1/runners/access`. It has no field for a secret. */
+export const runnerAccessRowSchema = z.object({
+  /** The runner id, which `DELETE /v1/runners/:id/access` takes. */
+  runner: z.string().min(1),
+  name: z.string(),
+  pairedAt: time,
+  lastUsedAt: time.nullable(),
+  lastAddress: z.string().nullable(),
+  /** No use for 30 days: the credential no longer works. */
+  expired: z.boolean(),
+  /** The line of the runner is open now. */
+  lineOpen: z.boolean(),
+})
+export type RunnerAccessRow = z.infer<typeof runnerAccessRowSchema>
+
+/** The answer of `GET /v1/runners/access`. */
+export const runnerAccessListSchema = z.looseObject({
+  runners: z.array(runnerAccessRowSchema),
+})
+export type RunnerAccessList = z.infer<typeof runnerAccessListSchema>
+
+// --- The hub of a runner, on its socket ---------------------------------------
+
+/**
+ * The answer of `GET /v1/hub`, `PUT /v1/hub` and `DELETE /v1/hub` on the
+ * socket of a runner (sign-in spec 5.8). Only the socket serves them.
+ * - none: the runner has no hub.
+ * - paired: `line` says whether the line is open now.
+ * - refused: the hub refused the line (`signin_required`), or the hub has
+ *   another id than the one that the runner paired with (`hub_mismatch`).
+ *   The runner stops its tries and keeps its threads.
+ */
+export const runnerHubSchema = z.discriminatedUnion("state", [
+  z.looseObject({ state: z.literal("none") }),
+  z.looseObject({
+    state: z.literal("paired"),
+    url: z.url(),
+    hub: z.looseObject({ id: z.string().min(1), name: z.string() }),
+    line: z.boolean(),
+  }),
+  z.looseObject({
+    state: z.literal("refused"),
+    url: z.url(),
+    code: z.string(),
+  }),
+])
+export type RunnerHub = z.infer<typeof runnerHubSchema>
+
+/**
+ * The body of `PUT /v1/hub`. The runner reads `GET /v1/info` of the URL,
+ * redeems the code, keeps its credential and opens the line.
+ */
+export const runnerHubPairSchema = z.looseObject({
+  url: z.url(),
+  code: z.string().min(1).max(64),
+})
+export type RunnerHubPair = z.infer<typeof runnerHubPairSchema>
