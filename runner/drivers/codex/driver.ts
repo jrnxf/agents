@@ -1,0 +1,702 @@
+// The Codex driver (more drivers spec, section 5.2). It runs one
+// `codex app-server` for each thread and keeps it across turns, so a turn
+// needs no cold start and no `thread/resume`. The process ends 2m after the
+// last turn ended, or when it exits by itself; the next turn then starts a
+// new process that resumes the Codex thread.
+//
+// Approvals and questions get a decline here, with a log line. Issue 07 of
+// the spec asks the owner.
+import { codexModes, checkCodex } from "../../providers/codex"
+import { endProcessGroup } from "../claude/process"
+import { makeCodexMap, noTokens, turnMethods, type MapOut } from "./map"
+import { startCodex } from "./rpc"
+import { threadOpened, turnNotice, turnStarted } from "./schema"
+
+import type {
+  Draft,
+  ResultEvent,
+  TokenCounts,
+} from "@jrnxf/agents/chat/protocol"
+
+import type { Driver, DriverData, DriverSink } from "../../queue/types"
+import type { ThreadSettings } from "../../thread/host"
+
+const defaultIdleMs = 120_000
+const defaultStopGraceMs = 5_000
+const defaultStartupMs = 60_000
+
+export type CodexOptions = { model: string; effort?: string; mode: string }
+
+/**
+ * The settings of a thread as the driver reads them. A mode of another
+ * provider becomes the default of Codex, and an effort that the model does
+ * not list stays out, so Codex picks its own.
+ */
+export function codexThreadOptions(
+  { model, permissionMode, effort }: ThreadSettings,
+  models: Driver["models"] = [],
+): CodexOptions {
+  const efforts = models.find((one) => one.value === model)?.efforts
+  const level =
+    effort !== undefined && (efforts === undefined || efforts.includes(effort))
+      ? effort
+      : undefined
+  const mode = codexModes.modes.some((one) => one.value === permissionMode)
+    ? permissionMode
+    : codexModes.default
+  return { model, mode, ...(level === undefined ? {} : { effort: level }) }
+}
+
+/** The saved data of a Codex thread. */
+export type CodexData = { threadId: string; nextStep: number }
+
+export function isCodexData(data: DriverData): data is CodexData {
+  return (
+    typeof data["threadId"] === "string" &&
+    data["threadId"] !== "" &&
+    typeof data["nextStep"] === "number"
+  )
+}
+
+/** The timers of the driver. A test passes a fake clock. */
+export type Timers = {
+  set(run: () => void, ms: number): unknown
+  clear(handle: unknown): void
+}
+
+const realTimers: Timers = {
+  set: (run, ms) => setTimeout(run, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+}
+
+export type CodexDriverOptions = {
+  sink: DriverSink
+  /** The `codex` executable. */
+  path: string
+  /** The place of the thread. */
+  cwd: string
+  /** The settings of the thread, read at the start of each turn. */
+  options: () => CodexOptions
+  /** The models of `model/list`, as the provider list knows them. */
+  models?: () => Driver["models"]
+  /** The saved data of the thread, for a driver made after a restart. */
+  data?: CodexData
+  /** The folder of the shell records (`runner/drivers/claude/process.ts`). */
+  records?: string
+  now?: () => number
+  timers?: Timers
+  idleMs?: number
+  stopGraceMs?: number
+  startupMs?: number
+  log?: (line: string) => void
+}
+
+type Rpc = ReturnType<typeof startCodex>
+
+type Proc = {
+  rpc: Rpc
+  pid: number
+  /** When it started, on the wall clock, for the end of its group. */
+  since: number
+  threadId: string | null
+  model: string
+  /** The settings that Codex holds for the thread. */
+  applied: CodexOptions
+  /** The last turn that used it. */
+  owner: string
+  gone: boolean
+  /** Resolves when the driver handled the exit. */
+  handled: Promise<void>
+}
+
+type Turn = {
+  id: string
+  options: CodexOptions
+  stopped: boolean
+  finished: boolean
+  proc: Proc | null
+  /** The id of the Codex turn, once Codex gave it. */
+  codexTurn: string | null
+  /** True once `turn/start` went out. */
+  requested: boolean
+  /** The notifications of a turn that came before Codex named the turn. */
+  early: { method: string; params: unknown }[]
+  /** The last error that Codex sent for the turn. */
+  error: string | null
+  stopTimer: unknown
+  adopted: Deferred<string>
+  done: Deferred<void>
+}
+
+type Deferred<T> = {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (error: Error) => void
+}
+
+function deferred<T>(): Deferred<T> {
+  const one = Promise.withResolvers<T>()
+  // A steer may never wait for it.
+  one.promise.catch(() => undefined)
+  return one
+}
+
+type Preset = {
+  sandbox: string
+  approvalPolicy: string
+  sandboxPolicy: { [key: string]: unknown }
+}
+
+const autoPreset: Preset = {
+  sandbox: "workspace-write",
+  approvalPolicy: "on-request",
+  sandboxPolicy: {
+    type: "workspaceWrite",
+    writableRoots: [],
+    networkAccess: false,
+    excludeTmpdirEnvVar: false,
+    excludeSlashTmp: false,
+  },
+}
+
+/** The sandbox and the approval policy of each mode (spec section 5.2). */
+const presets: Partial<Record<string, Preset>> = {
+  "read-only": {
+    sandbox: "read-only",
+    approvalPolicy: "on-request",
+    sandboxPolicy: { type: "readOnly", networkAccess: false },
+  },
+  auto: autoPreset,
+  "full-access": {
+    sandbox: "danger-full-access",
+    approvalPolicy: "never",
+    sandboxPolicy: { type: "dangerFullAccess" },
+  },
+}
+
+function presetOf(mode: string) {
+  return presets[mode] ?? autoPreset
+}
+
+function input(text: string) {
+  return [{ type: "text", text, text_elements: [] }]
+}
+
+function errorResult(
+  subtype: string,
+  error: string,
+  usage: TokenCounts = noTokens(),
+  terminalReason: string | null = null,
+): ResultEvent {
+  return {
+    type: "result",
+    status: "error",
+    subtype,
+    stopReason: null,
+    terminalReason,
+    totalCostUsd: null,
+    costIsEstimate: true,
+    usage,
+    text: null,
+    structuredOutput: null,
+    errors: [error],
+  }
+}
+
+const stoppedEnd = (usage?: TokenCounts) =>
+  errorResult(
+    "error_during_execution",
+    "The turn was stopped.",
+    usage,
+    "aborted_streaming",
+  )
+
+function messageOf(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function noAttachments(message: Draft) {
+  if ((message.attachments?.length ?? 0) > 0) {
+    throw new Error(
+      "The Codex driver sends no attachments yet (thread protocol 5.9).",
+    )
+  }
+}
+
+// The server requests that issue 07 answers. Until then each one gets a
+// decline, in the shape that its method takes.
+const declines: Record<string, unknown> = {
+  "item/commandExecution/requestApproval": { decision: "decline" },
+  "item/fileChange/requestApproval": { decision: "decline" },
+  "item/permissions/requestApproval": { permissions: {}, scope: "turn" },
+  "item/tool/requestUserInput": { answers: {} },
+  "mcpServer/elicitation/request": {
+    action: "decline",
+    content: null,
+    _meta: null,
+  },
+}
+
+// Notifications that need no event.
+const quiet = new Set(["thread/started", "thread/status/changed"])
+
+export function makeCodexDriver(
+  config: CodexDriverOptions,
+): Driver & { dispose(): Promise<void> } {
+  const { sink } = config
+  const now = config.now ?? Date.now
+  const timers = config.timers ?? realTimers
+  const idleMs = config.idleMs ?? defaultIdleMs
+  const stopGraceMs = config.stopGraceMs ?? defaultStopGraceMs
+  const startupMs = config.startupMs ?? defaultStartupMs
+  const log = config.log ?? ((line: string) => console.warn(line))
+
+  let threadId: string | null = config.data?.threadId ?? null
+  const map = makeCodexMap({
+    now,
+    nextStep: config.data?.nextStep ?? 1,
+    log,
+  })
+  let proc: Proc | null = null
+  let live: Turn | null = null
+  const turns = new Map<string, Turn>()
+  // The Codex turns that ended. A notification of one of them is late.
+  const endedTurns = new Set<string>()
+  let last: Promise<void> = Promise.resolve()
+  let idle: unknown = null
+  let disposed = false
+
+  function save() {
+    if (threadId !== null) {
+      sink.saved({ threadId, nextStep: map.nextStep() })
+    }
+  }
+
+  function emit(turn: Turn, out: readonly MapOut[]) {
+    for (const one of out) {
+      if (one.kind === "event") sink.event(turn.id, one.event)
+      else sink.live(turn.id, one.delta)
+    }
+  }
+
+  function cancelIdle() {
+    if (idle !== null) timers.clear(idle)
+    idle = null
+  }
+
+  function scheduleIdle() {
+    cancelIdle()
+    const kept = proc
+    if (kept === null || disposed) return
+    idle = timers.set(() => {
+      idle = null
+      if (live === null && proc === kept) void kept.rpc.close()
+    }, idleMs)
+  }
+
+  function finish(turn: Turn, result: ResultEvent) {
+    if (turn.finished) return
+    turn.finished = true
+    timers.clear(turn.stopTimer)
+    turns.delete(turn.id)
+    if (live === turn) live = null
+    if (turn.codexTurn !== null) endedTurns.add(turn.codexTurn)
+    turn.adopted.reject(new Error(`The turn ${turn.id} ended.`))
+    sink.ended(turn.id, { result })
+    turn.done.resolve()
+    if (live === null && proc !== null && !proc.gone) scheduleIdle()
+  }
+
+  // The turn that runs in the process, if any.
+  function turnOn(p: Proc): Turn | null {
+    return live !== null && live.proc === p && !live.finished ? live : null
+  }
+
+  function interrupt(turn: Turn) {
+    const { proc: p, codexTurn } = turn
+    if (p === null || codexTurn === null || p.gone) return
+    p.rpc
+      .request("turn/interrupt", { threadId: p.threadId, turnId: codexTurn })
+      .catch(() => undefined)
+  }
+
+  // The id comes only from the answer of `turn/start` or a `turn/started`
+  // after it: after `thread/resume`, Codex sends the token usage of the last
+  // turn of the thread, with the id of that turn.
+  function adopt(turn: Turn, codexTurn: string) {
+    if (turn.codexTurn !== null) return
+    turn.codexTurn = codexTurn
+    turn.adopted.resolve(codexTurn)
+    const early = turn.early
+    turn.early = []
+    for (const { method, params } of early) onTurn(turn, method, params)
+    // A stop came before Codex named the turn.
+    if (turn.stopped) interrupt(turn)
+  }
+
+  // A notification of a turn, once the driver knows the Codex turn id.
+  function onTurn(turn: Turn, method: string, params: unknown) {
+    if (turn.finished) return
+    if (method === "turn/started" || method === "turn/completed") {
+      const one = turnNotice.safeParse(params)
+      if (!one.success || one.data.turn.id !== turn.codexTurn) return
+      if (method === "turn/completed") complete(turn, one.data.turn)
+      return
+    }
+    const turnId = (params as { turnId?: unknown } | undefined)?.turnId
+    if (turnId !== turn.codexTurn) return
+    emit(turn, map.notification(method, params) ?? [])
+  }
+
+  function complete(
+    turn: Turn,
+    codex: { status: string; error?: { message: string } | null },
+  ) {
+    if (codex.status === "completed") {
+      emit(turn, map.close("dropped"))
+      save()
+      const result: ResultEvent = {
+        type: "result",
+        status: "success",
+        subtype: "success",
+        stopReason: "end_turn",
+        terminalReason: "completed",
+        totalCostUsd: null,
+        costIsEstimate: true,
+        usage: map.usage(),
+        text: map.text(),
+        structuredOutput: null,
+        errors: [],
+      }
+      // The answer came before Codex read the stop: the turn reads as
+      // stopped all the same.
+      finish(
+        turn,
+        turn.stopped
+          ? { ...stoppedEnd(map.usage()), text: map.text() }
+          : result,
+      )
+      return
+    }
+    if (codex.status === "interrupted") {
+      emit(turn, map.close("stopped"))
+      save()
+      finish(
+        turn,
+        turn.stopped
+          ? stoppedEnd(map.usage())
+          : errorResult(
+              "error_during_execution",
+              "Codex interrupted the turn.",
+              map.usage(),
+            ),
+      )
+      return
+    }
+    emit(turn, map.close("error"))
+    save()
+    finish(
+      turn,
+      errorResult(
+        "error_during_execution",
+        codex.error?.message ?? turn.error ?? "The Codex turn failed.",
+        map.usage(),
+      ),
+    )
+  }
+
+  function answer(p: Proc, method: string, id: string | number) {
+    const decline = declines[method]
+    if (decline === undefined) return false
+    log(`runner: declined Codex ${method}, which this runner does not ask yet`)
+    if (!p.gone) {
+      try {
+        p.rpc.reply(id, { result: decline })
+      } catch {
+        // The process exited.
+      }
+    }
+    return true
+  }
+
+  function handle(
+    p: Proc,
+    message: { method: string; id?: string | number; params?: unknown },
+  ): boolean {
+    const { method, id, params } = message
+    if (id !== undefined) return answer(p, method, id)
+    if (quiet.has(method)) return true
+    const turn = turnOn(p)
+    const isTurn = method === "turn/started" || method === "turn/completed"
+    if (isTurn || turnMethods.has(method)) {
+      const one = isTurn ? turnNotice.safeParse(params) : null
+      if (one?.success === false) return false
+      if (turn === null) return true
+      const codexTurn =
+        one?.data?.turn.id ??
+        (params as { turnId?: unknown } | undefined)?.turnId
+      if (typeof codexTurn !== "string" || endedTurns.has(codexTurn)) {
+        return true
+      }
+      if (turn.codexTurn === null) {
+        // Before `turn/start`, a notice names an earlier turn.
+        if (!turn.requested) return true
+        if (method !== "turn/started") {
+          turn.early.push({ method, params })
+          return true
+        }
+        adopt(turn, codexTurn)
+      }
+      onTurn(turn, method, params)
+      return true
+    }
+    if (method === "error") {
+      const error = (params as { error?: { message?: unknown } } | undefined)
+        ?.error?.message
+      if (turn !== null && typeof error === "string") turn.error = error
+      return true
+    }
+    return false
+  }
+
+  async function exited(p: Proc) {
+    p.gone = true
+    if (proc === p) {
+      proc = null
+      cancelIdle()
+    }
+    // Codex is gone, so no process of it starts after now.
+    const at = Date.now()
+    const left = await endProcessGroup(p.pid, {
+      since: p.since,
+      until: at,
+      ...(config.records === undefined ? {} : { records: config.records }),
+    }).catch(() => [p.pid])
+    sink.exited(p.owner, p.pid, { at, gone: left.length === 0 })
+    const turn = turnOn(p)
+    if (turn === null) return
+    emit(turn, map.close(turn.stopped ? "stopped" : "error"))
+    save()
+    finish(
+      turn,
+      turn.stopped
+        ? stoppedEnd(map.usage())
+        : errorResult(
+            "error_during_execution",
+            "Codex exited during the turn.",
+            map.usage(),
+          ),
+    )
+  }
+
+  // The process of the thread, started and checked when there is none.
+  async function ensure(turn: Turn): Promise<Proc> {
+    if (proc !== null && !proc.gone) return proc
+    let p: Proc | null = null
+    const rpc = startCodex(config.path, {
+      cwd: config.cwd,
+      handle: (message) => (p === null ? false : handle(p, message)),
+      log,
+    })
+    if (rpc.pid === undefined) {
+      await rpc.exited
+      throw new Error("Codex CLI did not start. Run `codex` in a terminal.")
+    }
+    const started: Proc = {
+      rpc,
+      pid: rpc.pid,
+      since: Date.now(),
+      threadId: null,
+      model: "",
+      applied: { ...turn.options },
+      owner: turn.id,
+      gone: false,
+      handled: Promise.resolve(),
+    }
+    p = started
+    proc = started
+    started.handled = rpc.exited.then(() => exited(started))
+    sink.process(turn.id, started.pid)
+    const startup = timers.set(() => void rpc.close(), startupMs)
+    try {
+      const refused = await checkCodex(rpc)
+      if (refused !== null) throw new Error(refused)
+      const { model, mode } = turn.options
+      const preset = presetOf(mode)
+      const common = {
+        cwd: config.cwd,
+        ...(model === "" ? {} : { model }),
+        sandbox: preset.sandbox,
+        approvalPolicy: preset.approvalPolicy,
+      }
+      const opened =
+        threadId === null
+          ? await rpc.read("thread/start", common, threadOpened)
+          : await rpc.read(
+              "thread/resume",
+              { threadId, ...common },
+              threadOpened,
+            )
+      started.threadId = opened.thread.id
+      started.model = opened.model ?? model
+      // `thread/start` takes no effort, so the first turn sends it.
+      started.applied = { model, mode }
+      threadId = opened.thread.id
+      save()
+      return started
+    } catch (error) {
+      await rpc.close()
+      await started.handled
+      throw error
+    } finally {
+      timers.clear(startup)
+    }
+  }
+
+  async function run(turn: Turn, text: string, resumed: boolean) {
+    try {
+      if (turn.stopped) return finish(turn, stoppedEnd())
+      // The turn goes on in a Codex thread of an earlier turn.
+      const known = threadId !== null
+      const p = await ensure(turn)
+      turn.proc = p
+      p.owner = turn.id
+      // A stop during the start of the process starts no Codex turn.
+      if (turn.stopped) return finish(turn, stoppedEnd())
+      map.reset()
+      // The runner writes the `run.start` of a resume itself.
+      if (!resumed) {
+        sink.event(turn.id, {
+          type: "run.start",
+          model: turn.options.model || p.model,
+          tools: [],
+          sessionId: p.threadId ?? "",
+          resumed: known,
+        })
+      }
+      const { model, effort, mode } = turn.options
+      const applied = p.applied
+      const preset = presetOf(mode)
+      turn.requested = true
+      const answer = await p.rpc.read(
+        "turn/start",
+        {
+          threadId: p.threadId,
+          input: input(text),
+          ...(model !== "" && model !== applied.model ? { model } : {}),
+          ...(effort !== undefined && effort !== applied.effort
+            ? { effort }
+            : {}),
+          ...(mode !== applied.mode
+            ? {
+                approvalPolicy: preset.approvalPolicy,
+                sandboxPolicy: preset.sandboxPolicy,
+              }
+            : {}),
+        },
+        turnStarted,
+      )
+      p.applied = { ...turn.options }
+      if (!turn.finished) adopt(turn, answer.turn.id)
+      await turn.done.promise
+    } catch (error) {
+      if (!turn.finished) {
+        emit(turn, map.close("error"))
+        finish(turn, errorResult("driver_error", messageOf(error)))
+      }
+    }
+  }
+
+  // It throws before it changes any state, so a rejected request did nothing.
+  function begin(id: string, message: Draft, resumed: boolean) {
+    noAttachments(message)
+    if (disposed) throw new Error("The Codex driver is closed.")
+    if (turns.has(id)) throw new Error(`The turn ${id} exists already.`)
+    if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
+    const turn: Turn = {
+      id,
+      options: { ...config.options() },
+      stopped: false,
+      finished: false,
+      proc: null,
+      codexTurn: null,
+      requested: false,
+      early: [],
+      error: null,
+      stopTimer: null,
+      adopted: deferred(),
+      done: deferred(),
+    }
+    turns.set(id, turn)
+    live = turn
+    cancelIdle()
+    last = last.then(() => run(turn, message.text, resumed))
+  }
+
+  return {
+    modes: codexModes,
+    get models() {
+      return config.models?.() ?? []
+    },
+    async start(turn, message) {
+      begin(turn, message, false)
+    },
+    async resume(turn, data, note) {
+      if (!isCodexData(data)) {
+        throw new Error("The saved data names no Codex thread.")
+      }
+      if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
+      if (proc === null) {
+        threadId = data.threadId
+      }
+      begin(turn, { id: turn, text: note }, true)
+    },
+    // The steer joins the Codex turn that runs (`turn/steer`). A turn
+    // whose id Codex has not given yet takes it once Codex gives it.
+    async steer(id, message) {
+      const turn = turns.get(id)
+      if (turn === undefined || turn.stopped || turn.finished) {
+        throw new Error(`The turn ${id} takes no more input.`)
+      }
+      noAttachments(message)
+      const codexTurn = await turn.adopted.promise
+      const p = turn.proc
+      if (turn.stopped || turn.finished || p === null || p.gone) {
+        throw new Error(`The turn ${id} takes no more input.`)
+      }
+      await p.rpc.request("turn/steer", {
+        threadId: p.threadId,
+        input: input(message.text),
+        expectedTurnId: codexTurn,
+      })
+    },
+    // It resolves when the turn has ended. The process stays for the next
+    // turn (spec section 5.6), unless Codex did not stop in time.
+    async stop(id) {
+      const turn = turns.get(id)
+      if (turn === undefined) return
+      if (!turn.stopped) {
+        turn.stopped = true
+        interrupt(turn)
+        turn.stopTimer = timers.set(() => {
+          const p = turn.proc ?? proc
+          if (!turn.finished && p !== null) void p.rpc.close()
+        }, stopGraceMs)
+      }
+      await turn.done.promise
+    },
+    // The runner tracks no task of Codex in the background. The thread host
+    // ends the kept process group when it halts (runner spec 5.5), so
+    // nothing is left to end here.
+    async endTasks() {},
+    async dispose() {
+      disposed = true
+      cancelIdle()
+      const p = proc
+      if (p !== null) {
+        await p.rpc.close()
+        await p.handled
+      }
+    },
+  }
+}

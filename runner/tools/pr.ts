@@ -1,5 +1,6 @@
 // The pull request tools: `pr.open`, `pr.link`, `pr.read`, `pr.check_log`,
-// `pr.update` and `pr.merge` (tools for threads spec, sections 5.5 and 5.9). Each one
+// `pr.update`, `pr.watch` and `pr.merge` (tools for threads spec, sections 5.5 and
+// 5.9). Each one
 // runs `gh` through the GitHub client of the runner, with the owner's
 // sign-in, and `pr.open` pushes with git and the owner's git credentials.
 //
@@ -22,6 +23,7 @@ import {
   type Repository,
 } from "../github/client"
 import { currentBranch, GitError, originOf, pushBranch } from "../github/git"
+import { FIX_TRIES } from "../watch/watch"
 import { causeId } from "./ids"
 import {
   defineTool,
@@ -441,6 +443,54 @@ export const prUpdate = defineTool({
   },
 })
 
+export const prWatch = defineTool({
+  name: "watch",
+  description:
+    "Turns auto-fix on or off for a linked pull request of this thread. With it on, the runner sends you each failed check of the pull request to fix, at most 3 tries in a row. Gives the watch state.",
+  input: z.strictObject({
+    number: numberInput,
+    fix: z.boolean().describe("True turns auto-fix on, false turns it off."),
+  }),
+  changes: true,
+  handler(input, context) {
+    return guarded(async () => {
+      const { runner, caller, toolUseId } = context
+      const pulls = pullsOf(context)
+      const repository = await repositoryOf(placeOf(context))
+      const thread = caller.thread
+      const number = numberOf(pulls, thread, repository, input.number)
+      const name = formatRepository(repository).toLowerCase()
+      const rowOf = () =>
+        pulls
+          .rows(thread)
+          .find((r) => r.repository === name && r.number === number)
+      if (rowOf() === undefined)
+        return fail("This pull request is not linked to this thread.")
+      const receipt = await runner.command({
+        type: "pr.fix",
+        thread,
+        repository: name,
+        number,
+        on: input.fix,
+        // The agent's turn: it keeps the tries of the pull request.
+        from: { kind: "thread", thread, toolUseId: toolUseId ?? "" },
+        id:
+          toolUseId === null
+            ? crypto.randomUUID()
+            : causeId(`pr.watch:${thread}:${toolUseId}`),
+      })
+      if (receipt.state === "refused") return fail(receipt.reason.message)
+      const row = rowOf()
+      return ok({
+        number,
+        fix: row?.autoFix ?? input.fix,
+        tries: row?.tries ?? 0,
+        triesLimit: row?.autoFix === true ? FIX_TRIES : null,
+      })
+    })
+  },
+})
+
 export const prMerge = defineTool({
   name: "merge",
   description:
@@ -524,4 +574,12 @@ export const prMerge = defineTool({
 })
 
 /** The pull request tools, in the order of `tools/list`. */
-export const prTools = [prOpen, prLink, prRead, prCheckLog, prUpdate, prMerge]
+export const prTools = [
+  prOpen,
+  prLink,
+  prRead,
+  prCheckLog,
+  prUpdate,
+  prWatch,
+  prMerge,
+]

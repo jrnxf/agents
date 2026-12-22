@@ -69,6 +69,31 @@ export type MadeDriver = {
   held(): Promise<void>
   /** The saved data that a `resume` case passes. */
   data: DriverData
+  /**
+   * Moves the clock of the driver past its idle time. Only a driver that
+   * keeps its process across turns has one.
+   */
+  idle?: () => Promise<void>
+  /**
+   * True while a turn of the agent runs in the kept process. Only a driver
+   * that keeps its process across turns has one.
+   */
+  running?: () => boolean
+}
+
+/** What a driver can do (more drivers spec, section 5.6). */
+export type ContractOptions = {
+  /**
+   * The driver starts a process for each turn, and `stop` resolves after
+   * that process is gone. With false, one process serves the turns of the
+   * thread, `stop` resolves when no turn runs, and the process ends after
+   * its idle time. True by default.
+   */
+  processPerTurn?: boolean
+  /** The driver takes a steer into the turn that runs. True by default. */
+  canSteer?: boolean
+  /** The driver asks for approvals and questions. True by default. */
+  approvals?: boolean
 }
 
 /**
@@ -205,7 +230,35 @@ async function settle() {
   }
 }
 
-export function driverContract(name: string, make: DriverMaker) {
+// Waits for a sink call that may come after a promise of the driver.
+async function until(check: () => boolean, ms = 5_000) {
+  const deadline = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("The call never came.")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+export function driverContract(
+  name: string,
+  make: DriverMaker,
+  options: ContractOptions = {},
+) {
+  const { processPerTurn = true, canSteer = true, approvals = true } = options
+
+  // After a stop, no turn runs in the kept process: the queue can start the
+  // next turn at once. A driver with a process for each turn proves that its
+  // stop waits for the end of that process in its own tests, with a real
+  // process ("a stopped turn ends while its process still runs" in
+  // claude/process.test.ts). The fake driver has no process to wait for.
+  function nothingRuns(made: MadeDriver) {
+    if (processPerTurn) return
+    if (made.running === undefined) {
+      throw new Error("The maker cannot see the turns of its process.")
+    }
+    expect(made.running()).toBe(false)
+  }
+
   describe(`${name} keeps the driver contract`, () => {
     afterEach(killReported)
 
@@ -251,8 +304,10 @@ export function driverContract(name: string, make: DriverMaker) {
       ).toBe(true)
       await made.driver.stop("turn-1")
       // Bug: the stop resolves while the agent still runs, so the thread
-      // host opens a new driver that resumes the session beside it.
+      // host opens a new driver that resumes the session beside it, or
+      // starts the next turn beside it in the kept process.
       expect(record.endsOf("turn-1")).toHaveLength(1)
+      nothingRuns(made)
       const outcome = await record.ended("turn-1")
       await settle()
 
@@ -267,19 +322,22 @@ export function driverContract(name: string, make: DriverMaker) {
 
     // Bug: a stop while an approval waits never ends the turn, so the
     // thread host, which closes the approval at the end, waits on itself.
-    test("a stop during an approval ends the turn one time", async () => {
-      const record = recordingSink(() => new Promise(() => {}))
-      const made = make("approval", record.sink)
-      await made.driver.start("turn-1", draft("d1", "Read the note."))
-      await record.asked()
-      await made.driver.stop("turn-1")
-      const outcome = await record.ended("turn-1")
-      await settle()
+    test.skipIf(!approvals)(
+      "a stop during an approval ends the turn one time",
+      async () => {
+        const record = recordingSink(() => new Promise(() => {}))
+        const made = make("approval", record.sink)
+        await made.driver.start("turn-1", draft("d1", "Read the note."))
+        await record.asked()
+        await made.driver.stop("turn-1")
+        const outcome = await record.ended("turn-1")
+        await settle()
 
-      expect(outcome.result.status).toBe("error")
-      expect(record.endsOf("turn-1")).toHaveLength(1)
-      expect(record.calls.at(-1)?.kind).toBe("ended")
-    })
+        expect(outcome.result.status).toBe("error")
+        expect(record.endsOf("turn-1")).toHaveLength(1)
+        expect(record.calls.at(-1)?.kind).toBe("ended")
+      },
+    )
 
     test("a stop before the first event leaves the turn open", async () => {
       const record = recordingSink()
@@ -287,6 +345,7 @@ export function driverContract(name: string, make: DriverMaker) {
       await made.driver.start("turn-1", draft("d1", "Say hi."))
       await made.held()
       await made.driver.stop("turn-1")
+      nothingRuns(made)
       const outcome = await record.ended("turn-1")
       await settle()
 
@@ -294,19 +353,22 @@ export function driverContract(name: string, make: DriverMaker) {
       expect(record.endsOf("turn-1")).toHaveLength(1)
     })
 
-    test("a steer during a tool call joins the turn that runs", async () => {
-      const record = recordingSink()
-      const made = make("tool-held", record.sink)
-      await made.driver.start("turn-1", draft("d1", "Read the note."))
-      await made.held()
-      await made.driver.steer("turn-1", draft("d2", "Then say bye."))
-      made.release()
-      const outcome = await record.ended("turn-1")
-      await settle()
+    test.skipIf(!canSteer)(
+      "a steer during a tool call joins the turn that runs",
+      async () => {
+        const record = recordingSink()
+        const made = make("tool-held", record.sink)
+        await made.driver.start("turn-1", draft("d1", "Read the note."))
+        await made.held()
+        await made.driver.steer("turn-1", draft("d2", "Then say bye."))
+        made.release()
+        const outcome = await record.ended("turn-1")
+        await settle()
 
-      expect(outcome.result.status).toBe("success")
-      expect(record.endsOf("turn-1")).toHaveLength(1)
-    })
+        expect(outcome.result.status).toBe("success")
+        expect(record.endsOf("turn-1")).toHaveLength(1)
+      },
+    )
 
     test("a request that names no running turn does nothing", async () => {
       const record = recordingSink()
@@ -358,6 +420,36 @@ export function driverContract(name: string, make: DriverMaker) {
       await driver.endTasks()
       expect(record.endsOf("turn-1")).toHaveLength(1)
     })
+
+    // Bug: a kept process outlives its thread, so each thread that ever
+    // ran holds a process until the runner stops.
+    test.skipIf(processPerTurn)(
+      "an idle process ends after its idle time",
+      async () => {
+        const record = recordingSink()
+        const made = make("answer", record.sink)
+        await made.driver.start("turn-1", draft("d1", "Say hi."))
+        await record.ended("turn-1")
+        await settle()
+        const started = record.calls.flatMap((call) =>
+          call.kind === "process" ? [call.pid] : [],
+        )
+        expect(started).toHaveLength(1)
+        expect(record.calls.some((call) => call.kind === "exited")).toBe(false)
+
+        if (made.idle === undefined) throw new Error("The maker has no clock.")
+        await made.idle()
+        await until(() =>
+          record.calls.some(
+            (call) =>
+              call.kind === "exited" &&
+              call.pid === started[0] &&
+              call.end.gone,
+          ),
+        )
+        expect(record.endsOf("turn-1")).toHaveLength(1)
+      },
+    )
 
     // Bug: a stop of the runner during a turn left the agent process group
     // running when the driver keeps one process for the thread. Its stop
