@@ -53,7 +53,8 @@ export const LINE_PATH = "/v1/runner/line"
 /**
  * The largest message of the line. A batch is at most 1 MB, and a `state` or
  * a `snapshot` fits in the rest (spec 5.2). Bun ends a line that sends a
- * larger message. Measured on Bun 1.4.3: both sides see 1006, not 1009.
+ * larger message: on Bun 1.4.3 the runner sees 1009 or 1006, as the close
+ * frame and the end of the socket race.
  */
 export const LINE_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 

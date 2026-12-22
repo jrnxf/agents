@@ -286,8 +286,9 @@ test("a message over 4 MB keeps the line open", async () => {
   runner.sendText(
     JSON.stringify({ type: "ping", pad: "x".repeat(LINE_MAX_PAYLOAD_BYTES) }),
   )
-  // Bun 1.4.3 ends the socket with no close frame: 1006, not 1009.
-  expect((await runner.closed).code).toBe(1006)
+  // Bun 1.4.3 sends 1009 and ends the socket at once, so the runner sees
+  // 1009 when the close frame comes first and 1006 when the end comes first.
+  expect([1006, 1009]).toContain((await runner.closed).code)
   expect(line.isOpen("mac-big")).toBe(false)
 })
 

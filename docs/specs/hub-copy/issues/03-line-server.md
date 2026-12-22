@@ -41,7 +41,7 @@ Checks:
 - A second line of the same runner closes the first with 4409.
 - A frame before `welcome` closes the line with 4400. A frame that fails its schema after `welcome` closes it with 4400 too.
 - A stop of the hub closes each open line with 1001.
-- A message over 4 MB closes the line. (Bun 1.4.3 ends it with 1006, not 1009: see below.)
+- A message over 4 MB closes the line. (Bun 1.4.3 ends it with 1009 or 1006: see below.)
 - A runner of version 1 works on a hub that speaks 1 and 2. A runner that speaks only 3 gets 4426. ("Done when" item 4.)
 - `bun preflight` passes.
 
@@ -63,7 +63,7 @@ Issues 01 and 02. Sign-in issues 01, 04 and 12 (the credential, the proof and th
 
 - **Two seams for the sign-in issues.** `LineCheck` in `platform/hub/line.ts` checks the `hello` against the credential that proved the upgrade, and answers ok or a close code. Its default (`defaultLineCheck`) asks for a runner credential whose runner id is the runner id of `hello`, else 4403. Sign-in issue 12 sets its own check there. `JoinConnections` joins each open line to the map from credential id to connections, with a close that ends the line with 4401. Its default holds nothing, because no code removes a credential in the hub process yet. Sign-in issue 07 sets its map there. Neither change touches a caller.
 - **The route context.** `RouteContext` gets `credential`, the whole checked credential (id, kind and runner id), beside `credentialId`. `RouteContext.server` is `Bun.Server<unknown>`, so the line route can upgrade with the data of its socket.
-- **1009 is 1006 on Bun.** Bun 1.4.3 ends a line that sends a message over `maxPayloadLength` with no close frame. Both sides see 1006, measured with the Bun client and server. The runner treats it as each other drop: it connects again with the backoff.
+- **1009 can be 1006 on Bun.** Bun 1.4.3 sends 1009 to a line that sends a message over `maxPayloadLength`, and ends the socket at once. The runner sees 1009 when the close frame comes first and 1006 when the end comes first. Alone, the Bun client saw 1006 in 21 of 21 runs. In the full test suite it saw 1009 once. The runner treats both as each other drop: it connects again with the backoff.
 - **A stop sends 1001 itself.** `server.stop(true)` of Bun ends each socket with 1006. The server closes each line with 1001 first, and waits up to 1s for the closes.
 - **The `seen` frame.** Item 10 needs the `seen` frame of protocol spec 5.7 and 5.16, which protocol issue 09 lists and had not built. This issue adds `lineSeenSchema` (`{ type, thread, seq }`) to both frame unions of `chat/protocol/line.ts`, with a fixture each way, valid and invalid. The rest of protocol issue 09 stays open. The hub reads `seenSeq` of an `index` summary as a loose field until issue 09 adds it to the schema.
 - **Frames after `hello`.** The hub reads the frames of a line one at a time, in order. So a frame that the runner sends right after its `hello`, before it gets `welcome`, comes after that `welcome` and is taken. A first frame that is not `hello` closes the line with 4400.
