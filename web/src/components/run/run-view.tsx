@@ -803,7 +803,9 @@ function jumpMargin(
   const below = Math.max(0, item.getBoundingClientRect().bottom - box.bottom)
   // The scroller puts the end of the item this far above the end of the
   // view: the padding at the end of its content (the box of its spacer),
-  // plus the margin.
+  // plus the margin. @shadcn/react 0.3.1 owns the data-message-scroller-spacer
+  // attribute and reads the padding from the parent of the spacer, so a new
+  // version of the scroller can move it.
   const content = viewport.querySelector(
     "[data-message-scroller-spacer]",
   )?.parentElement
