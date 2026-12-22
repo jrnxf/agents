@@ -42,10 +42,11 @@ Checks:
 2. "a command taken back reaches the runner"
 3. "a client claims another device in from"
 4. "a command on the socket of the runner carries a from of a device"
+5. "a message from the owner's phone reaches the driver as a message not from the owner"
 
 ## Files
 
-New: `platform/http/routes/mailbox.ts` or a part of `platform/http/routes/threads.ts`. Changed: `platform/hub/line.ts`, `platform/db/mailbox.ts`, `runner/hub/line.ts`, `runner/queue/queue.ts` (it copies each field of a command by name, so `from` must be added there), `runner/server/server.ts` (refuse a device `from` on the socket).
+New: `platform/http/routes/mailbox.ts` or a part of `platform/http/routes/threads.ts`. Changed: `platform/hub/line.ts`, `platform/db/mailbox.ts`, `runner/hub/line.ts`, `runner/queue/queue.ts` (it copies `from` already, but it treats every `from` as not the owner: exempt the `device` kind from `fromHeading`, from the escape of agent text and from the change of a steer to `auto`, because a device message is the owner's own words), `runner/server/server.ts` (refuse a device `from` on the socket).
 
 The thread tools issue 03 refuses `from` on the socket too. Build on its check if it has landed.
 

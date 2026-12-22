@@ -246,6 +246,7 @@ Each agent uses one pool, and the service gives its process exactly one credenti
 
 - [Agents](docs/agents.md): how to write an agent, a tool and its tests
 - [Run it on your own server](docs/host.md): what the machine must provide, the install, the update, the backups and the logs
+- [The Mac app](docs/desktop.md): build the package, install it, the first open, the runner, the logs, stop and remove
 - [Spec](SPEC.md): the source of truth for every behaviour
 - [Event watcher spec](docs/specs/m2-event-watcher.md): the relay, the read tools and the agent
 - [Host](docs/host.md): what the machine must provide, the install, the update, the logs and the setup for GitHub events
