@@ -87,6 +87,10 @@ Across specs:
 - The schema keeps a kind of `latestEvent` and an `answer` that it does not know, as they came (rule 7: the fixture test parses each valid line back to itself). `latestLineOf` and `ownerOf` read them as absent.
 - Tests 4 and 5 keep their names. Test 4 checks that a restart that keeps the state name keeps `stateSince`, and that a new name starts a new time. Test 5 checks that a thread of a store from before the step gets each fact.
 - The hub stores the `since` of a `state` frame in `thread_copies.state_since` (migration 0083), so hub copy issue 02 needs no new column.
+- No producer sends `since` yet, and nothing reads `thread_copies.state_since` yet. The schema of the `state` frame and the hub column are ready. The issue that builds the line must add `since` to each `state` frame that the runner sends, from `stateSince` of the host.
+- Until the restart rule ran, the host gives the stored `stateSince`. Before it, the queue has no turn, so a turn that the restart cut read idle, and a running row read "Running 0s" after each restart (fix round 1 of the review).
+- A host that stopped shows `failed` with the time that it stopped, not the time of the state before. It does not store that mark, so the next start reads the stored name again.
+- A `result` with the status `success` gives the last text step of its turn as `latestEvent` (fix round 1 of the review). Before, a done row read "Done 1h · Done" and lost the last reply of the agent. The thread lists of ChatGPT, Claude and Codex show the last reply. A failed or a cut turn keeps the `result` kind. Spec section 5.17 says so now.
 
 ## Rollback
 
