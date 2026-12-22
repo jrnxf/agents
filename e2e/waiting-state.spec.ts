@@ -229,8 +229,10 @@ function answerStep(run: Run): string[] {
 /**
  * Each state of a call row shows for one fixation, while the run is live.
  * The state that the owner ends with the answer is not counted: the owner
- * chose when it went. A row that the card hid starts a new state when it
- * shows again, so a frame with no status after the answer counts. Text that
+ * chose when it went. A row that the card hid while the owner answered
+ * starts a new state when it shows again, so a frame with no status after
+ * the answer counts. A row that went and came back with no answer between
+ * keeps its state. Text that
  * only grows, with the same status, is not a new state: a call shows its
  * name while the model writes its input, and the input joins it.
  */
@@ -244,10 +246,19 @@ function shortRowStates(run: Run): string[] {
     string,
     { text: string; status: string; from: number }
   >()
+  // The first frame with no row of the step.
+  const left = new Map<string, number>()
   for (const frame of live) {
     const steps = new Set(frame.rows.map((row) => row.step))
-    for (const step of shown.keys()) if (!steps.has(step)) shown.delete(step)
+    for (const step of shown.keys()) {
+      if (!steps.has(step) && !left.has(step)) left.set(step, frame.at)
+    }
     for (const row of frame.rows) {
+      const gone = left.get(row.step)
+      left.delete(row.step)
+      if (gone !== undefined && gone <= clickAt && clickAt <= frame.at) {
+        shown.delete(row.step)
+      }
       const current = shown.get(row.step)
       const next = { text: row.text, status: row.status, from: frame.at }
       if (current === undefined) {
