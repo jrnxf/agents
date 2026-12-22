@@ -156,7 +156,13 @@ test("a send request from a page frame sends a message", async ({ page }) => {
 
   // A press in the clobbering form, with Pick on. The app stays responsive,
   // and the pick has a plain path. The form clobbers the checks of a
-  // Playwright click too, so the mouse presses the box of the label.
+  // Playwright click too, so the mouse presses the box of the label. The
+  // frame is short, and the form can sit below its fold (on Linux it does).
+  await frame.evaluate(() => {
+    const label = document.querySelector("label")
+    if (label === null) throw new Error("The page has no label.")
+    Element.prototype.scrollIntoView.call(label, { block: "center" })
+  })
   const label = await frame.locator("label").boundingBox()
   if (label === null) throw new Error("The label has no box.")
   await page.mouse.click(label.x + 4, label.y + label.height / 2)
