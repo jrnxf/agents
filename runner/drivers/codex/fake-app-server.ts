@@ -25,10 +25,16 @@ export type FakeCodexStep = ({ method: string } | { reply: unknown }) & {
   /** Before the exit, start a child that keeps stdout open for 30s. */
   grandchild?: boolean
   /**
-   * Before the answer, calls this tool of `mcp_servers.thread` of the
+   * Before the answer, calls this tool of the `thread` server of the
    * `config` of the request, as Codex does (`tool-calls.jsonl`).
    */
   callTool?: string
+  /**
+   * The stdio MCP servers of the owner's Codex config. A `config` entry of
+   * the request with the same name fails the request, as Codex 0.167.1
+   * does: it merges the two and refuses a stdio server with a `url`.
+   */
+  ownerStdio?: string[]
 }
 
 type ServerConfig = { url?: unknown; http_headers?: unknown }
@@ -133,12 +139,22 @@ if (import.meta.main) {
     const step = steps[index]
     if (!step) process.exit(2)
     appendFileSync(usedPath, `${index}\n`)
+    const config = (
+      message as { params?: { config?: Record<string, unknown> } }
+    ).params?.config
+    const clash = step.ownerStdio?.find(
+      (name) => config?.[`mcp_servers.${name}`] !== undefined,
+    )
+    if (clash !== undefined) {
+      const text = `failed to load configuration: url is not supported for stdio\nin \`mcp_servers.${clash}\`\n`
+      print({ id, error: { code: -32600, message: text } }, folder)
+      continue
+    }
     for (const one of step.send ?? []) print(one, folder)
     if (step.callTool !== undefined) {
-      const config = (
-        message as { params?: { config?: Record<string, unknown> } }
-      ).params?.config
-      const server = (config?.["mcp_servers.thread"] ?? {}) as ServerConfig
+      const server = (Object.values(config ?? {}).find((entry) =>
+        String((entry as ServerConfig).url).endsWith("/thread"),
+      ) ?? {}) as ServerConfig
       await callTool(
         folder,
         {

@@ -596,14 +596,14 @@ test.each(["http", "stdio"] as const)(
 )
 
 // Bug: an ACP agent echoes its MCP config, which holds the bearer token of
-// the thread, and the token reaches the thread log, a failure line, its
-// stderr tail or the log of the runner.
+// the thread, and the token reaches the thread log, a failure line or its
+// stderr tail.
 test.each([
   ["an exit", "exit"],
   ["an error reply", "error"],
   ["a stderr tail cut inside the token", "cut"],
 ] as const)(
-  "no event, failure line or log line of an ACP thread holds its bearer token, after %s",
+  "no event or failure line of an ACP thread holds its bearer token, after %s",
   async (_, how) => {
     const registry = makeTokenRegistry()
     const token = registry.issue("thread-a")

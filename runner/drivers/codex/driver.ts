@@ -1,4 +1,3 @@
-import { redactedSink, tokenRedactor } from "../../mcp/redact"
 // The Codex driver (more drivers spec, section 5.2). It runs one
 // `codex app-server` for each thread and keeps it across turns, so a turn
 // needs no cold start and no `thread/resume`. The process ends 2m after the
@@ -9,6 +8,8 @@ import { redactedSink, tokenRedactor } from "../../mcp/redact"
 // owner (section 5.5). Each answer that the owner did not give is a decline
 // or a cancel: a stop, a closed card and a lost answer never let a command
 // run.
+
+import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
   codexModes,
   checkCodex,
@@ -28,7 +29,13 @@ import {
   SECRET_LINE,
   UNFIT_QUESTION_LINE,
 } from "./asks"
-import { makeCodexMap, noTokens, turnMethods, type MapOut } from "./map"
+import {
+  codexServerName,
+  makeCodexMap,
+  noTokens,
+  turnMethods,
+  type MapOut,
+} from "./map"
 import { startCodex } from "./rpc"
 import {
   rateLimitSnapshot,
@@ -234,8 +241,10 @@ const toolTimeoutSec = 3900
  * The servers of the tools for threads, as `config` entries of `thread/start`
  * and `thread/resume` (tools for threads spec, section 5.4). Each key is a
  * dotted path, as a `-c` override of the Codex CLI, so it sets one server
- * and names no other. `approve` pre-approves the tools, as `allowedTools` does for
- * Claude: the tool server refuses a change in the narrowest mode itself.
+ * and names no other. The name of each has a prefix, so it does not merge
+ * with a server of the owner's Codex config (`codexServerName`). `approve`
+ * pre-approves the tools, as `allowedTools` does for Claude: the tool server
+ * refuses a change in the narrowest mode itself.
  */
 function mcpConfig(tools: ToolServerAccess | undefined) {
   if (tools === undefined) return {}
@@ -248,7 +257,7 @@ function mcpConfig(tools: ToolServerAccess | undefined) {
   return {
     config: Object.fromEntries(
       TOOL_SERVERS.map((name) => [
-        `mcp_servers.${name}`,
+        `mcp_servers.${codexServerName(name)}`,
         server(tools.urls[name]),
       ]),
     ),
@@ -332,7 +341,7 @@ export function makeCodexDriver(
   // Codex can echo its config, and the config holds the token, so each
   // value and each log line of the driver drops it first.
   const redact = tokenRedactor(config.threadTools)
-  const sink = redactedSink(config.sink, redact)
+  const sink = redactedSink(config.sink, config.threadTools)
   const now = config.now ?? Date.now
   const timers = config.timers ?? realTimers
   const idleMs = config.idleMs ?? defaultIdleMs

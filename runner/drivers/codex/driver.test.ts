@@ -19,6 +19,7 @@ import {
   receivedBy,
   type FakeCodexStep,
 } from "./fake-app-server"
+import { codexServerName } from "./map"
 
 import type { DriverSink } from "../../queue/types"
 
@@ -789,10 +790,59 @@ test("a Codex thread acts as another thread with the token of that thread", asyn
   }
 })
 
+// Bug: the owner has a Codex MCP server of their own named `pr`, so Codex
+// merges the runner's server into it, refuses `thread/start`, and no Codex
+// thread of the owner starts.
+test("a Codex thread starts with its tools when the owner's Codex has servers named thread, pr and chat", async () => {
+  const { server } = startFakeToolServer()
+  try {
+    const record = recordingSink()
+    const tool = (status: string) => ({
+      type: "mcpToolCall",
+      id: "x1",
+      server: codexServerName("thread"),
+      tool: "whoami",
+      status,
+      arguments: {},
+      result: status === "completed" ? { content: [] } : null,
+      error: null,
+    })
+    const { driver, dir } = make(
+      [
+        ...boot().map((step) =>
+          "method" in step && step.method === "thread/start"
+            ? {
+                ...step,
+                callTool: "whoami",
+                ownerStdio: ["thread", "pr", "chat"],
+              }
+            : step,
+        ),
+        startTurn("t1", [
+          turnStarted("t1"),
+          item("started", "t1", tool("inProgress")),
+          item("completed", "t1", tool("completed")),
+          turnCompleted("t1"),
+        ]),
+      ],
+      record.sink,
+      { threadTools: server.access("thread-a") },
+    )
+    await driver.start("turn-1", draft("d1", "Hi."))
+    expect((await record.ended("turn-1")).result.status).toBe("success")
+    expect(calledAs(toolCallsOf(dir)[0])).toBe("thread-a")
+    // The stored events name the tool as a Claude thread does.
+    const events = JSON.stringify(record.calls)
+    expect(events).toContain('"mcp__thread__whoami"')
+    expect(events).not.toContain(codexServerName("thread"))
+  } finally {
+    await server.stop()
+  }
+})
+
 // Bug: Codex echoes its MCP config, which holds the bearer token of the
-// thread, and the token reaches the thread log, a failure line or the log
-// of the runner.
-test("no event, failure line or log line of a Codex thread holds its bearer token", async () => {
+// thread, and the token reaches the thread log or a failure line.
+test("no event or failure line of a Codex thread holds its bearer token", async () => {
   const registry = makeTokenRegistry()
   const token = registry.issue("thread-a")
   const other = registry.issue("thread-b")

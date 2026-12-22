@@ -15,6 +15,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
   isInitializeRequest,
+  isJSONRPCErrorResponse,
   isJSONRPCRequest,
   isJSONRPCResultResponse,
   type JSONRPCMessage,
@@ -25,6 +26,12 @@ import type { Readable, Writable } from "node:stream"
 
 /** The JSON-RPC code of an internal error. */
 const internalError = -32_603
+
+/**
+ * How long the bridge waits for the answers of open requests after stdin
+ * ends, as the drivers wait 5s for an agent to stop.
+ */
+const drainMs = 5_000
 
 export type BridgeOptions = {
   env?: Readonly<Record<string, string | undefined>>
@@ -72,12 +79,29 @@ export async function runBridge(options: BridgeOptions = {}): Promise<number> {
   // answer goes on each later request, as an MCP client sends it.
   const initializing = new Set<RequestId>()
 
+  // The ids of the requests that have no answer yet.
+  const pending = new Set<RequestId>()
+  let drained: (() => void) | null = null
+  function answered(id: RequestId) {
+    pending.delete(id)
+    if (pending.size === 0) drained?.()
+  }
+
   const done = Promise.withResolvers<void>()
   let closed = false
-  function end() {
+  // A request that went out before stdin ended still gets its answer, up
+  // to a short limit, before the bridge closes its connection.
+  async function end() {
     if (closed) return
     closed = true
-    void remote.close().catch(() => undefined)
+    if (pending.size > 0) {
+      const all = Promise.withResolvers<void>()
+      drained = all.resolve
+      const limit = setTimeout(all.resolve, drainMs)
+      await all.promise
+      clearTimeout(limit)
+    }
+    await remote.close().catch(() => undefined)
     done.resolve()
   }
 
@@ -98,9 +122,11 @@ export async function runBridge(options: BridgeOptions = {}): Promise<number> {
         },
       })
       .catch(() => undefined)
+      .finally(() => answered(message.id))
   }
 
   local.onmessage = (message) => {
+    if (isJSONRPCRequest(message)) pending.add(message.id)
     if (isInitializeRequest(message) && isJSONRPCRequest(message)) {
       initializing.add(message.id)
     }
@@ -112,12 +138,21 @@ export async function runBridge(options: BridgeOptions = {}): Promise<number> {
       const version = message.result["protocolVersion"]
       if (typeof version === "string") remote.setProtocolVersion(version)
     }
-    void local.send(message).catch(() => undefined)
+    const id =
+      isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)
+        ? message.id
+        : undefined
+    void local
+      .send(message)
+      .catch(() => undefined)
+      .finally(() => {
+        if (id !== undefined) answered(id)
+      })
   }
   remote.onerror = (error) => warn(firstLine(error))
 
-  stdin.once("end", end)
-  stdin.once("close", end)
+  stdin.once("end", () => void end())
+  stdin.once("close", () => void end())
   await remote.start()
   await local.start()
   await done.promise

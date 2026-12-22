@@ -1,0 +1,78 @@
+import { expect, test } from "bun:test"
+
+import { noTokens } from "../drivers/codex/map"
+import { recordingSink } from "../drivers/contract"
+import { stoppedResult } from "../queue/types"
+import { redactedSink } from "./redact"
+import { makeTokenRegistry } from "./registry"
+
+import type { DeltaEvent, ResultEvent } from "@jrnxf/agents/chat/protocol"
+
+const success: ResultEvent = {
+  type: "result",
+  status: "success",
+  subtype: "success",
+  stopReason: null,
+  terminalReason: null,
+  totalCostUsd: null,
+  costIsEstimate: true,
+  usage: noTokens(),
+  text: null,
+  structuredOutput: null,
+  errors: [],
+}
+
+// Bug: an agent writes the token of its thread, its driver sends it in two
+// live deltas, and each client gets the whole token, as neither delta holds
+// all of it to redact. A tail that the sink holds back must still reach the
+// client, after a stop as after the end of the step.
+test.each([
+  ["a text, cut by a stop", "text.delta"],
+  ["a command, up to its input", "command.delta"],
+] as const)(
+  "a token in two live deltas of %s never reaches a client",
+  async (_, type) => {
+    const registry = makeTokenRegistry()
+    const token = registry.issue("thread-a")
+    const record = recordingSink()
+    const sink = redactedSink(record.sink, {
+      urls: { thread: "", pr: "", chat: "" },
+      token,
+      redact: registry.redact,
+    })
+    const parts = [
+      `curl -H 'Bearer ${token.slice(0, 20)}`,
+      `${token.slice(20)}' x`,
+    ]
+    let at = 0
+    for (const text of parts) {
+      const delta: DeltaEvent =
+        type === "text.delta"
+          ? { type, step: 1, text, stored: false }
+          : { type, step: 1, toolUseId: "u1", at, text, stored: false }
+      sink.live("turn-1", delta)
+      at += text.length
+    }
+    if (type === "command.delta") {
+      sink.event("turn-1", {
+        type: "tool.input",
+        step: 1,
+        toolUseId: "u1",
+        toolName: "Bash",
+        input: {},
+      })
+    }
+    // The result of a stop, as each driver ends a stopped turn.
+    sink.ended("turn-1", { result: stoppedResult(success) })
+    // What a client shows: the texts joined, and a command delta only where
+    // its offset meets the text so far.
+    let shown = ""
+    for (const call of record.calls) {
+      if (call.kind !== "live") continue
+      const delta = call.delta
+      if (delta.type === "command.delta" && delta.at !== shown.length) continue
+      shown += "text" in delta ? delta.text : ""
+    }
+    expect(shown).toBe("curl -H 'Bearer [redacted]' x")
+  },
+)

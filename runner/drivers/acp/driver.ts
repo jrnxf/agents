@@ -365,7 +365,7 @@ export function makeAcpDriver(
   // The MCP config of the agent holds the token, and an agent can echo it,
   // so each value and each log line of the driver drops it first.
   const redact = tokenRedactor(config.threadTools)
-  const sink = redactedSink(config.sink, redact)
+  const sink = redactedSink(config.sink, config.threadTools)
   const now = config.now ?? Date.now
   const timers = config.timers ?? realTimers
   const idleMs = config.idleMs ?? defaultIdleMs
