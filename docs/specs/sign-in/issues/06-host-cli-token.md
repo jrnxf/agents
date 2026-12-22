@@ -1,6 +1,6 @@
 # The command line of the host sends the runs token
 
-Status: not built.
+Status: built in the pull request of the branch `feat/host-cli-token`. It merges before issue 04.
 
 Wave 2. Spec: [sign-in and pairing](../spec.md), section 5.13, decision 6.2 item 10, and "done when" item 8.
 
@@ -36,6 +36,15 @@ Checks:
 ## Files
 
 Changed: `platform/runs/service-client.ts`, `platform/runs/cli.ts`, `platform/reminders/cli.ts`, `platform/tickets/cli.ts`, `platform/service-address.ts`, `scripts/tape.ts`, the route files whose routes the commands call, `docs/host.md`.
+
+## What the build changed
+
+- The commands read the token from their environment, as the service reads its config. On the host, bun reads the env file of the service with `--env-file`, as for `agents migrate`. systemd reads the same file for the service. So the build adds no parser of its own. An empty value counts as not set, as in the config.
+- `platform/cli.ts` is not changed, because issue 02 changes it at the same time. It still reads `AGENTS_RUNS_TOKEN_FILE`, and that file comes before `RUNS_API_TOKEN`. Each command falls back to `RUNS_API_TOKEN` through `hostToken` of `platform/service-address.ts`. `platform/cli.ts` passes no file token to `agents tickets`, so `propose` reads only `RUNS_API_TOKEN`.
+- `agents tickets list` sends `TICKETS_API_TOKEN`, because `GET /api/ticket-lists` takes only the ticket token. A route with both marks compares a bearer with the ticket token alone (`platform/http/guards.ts`), so a second mark would not help. Without the ticket token, the command prints "Set TICKETS_API_TOKEN in the env file of the host. The hub needs it since the sign-in."
+- `POST /api/ticket-lists` had no mark. It now takes the runs token, for `agents tickets propose`. A proposal waits for the answer of the owner, so it is not an owner control. The other routes of the commands had their mark already.
+- The runs and reminders tests send the token to a service that has `RUNS_API_TOKEN`, so a command that calls a route without the mark fails there.
+- Not changed, outside the files of this issue: `scripts/fake-service.ts` sets no `RUNS_API_TOKEN`, so `agents runs` against `agents dev` now stops (no token) or gets 404 (a token that the fake service does not have). The README, `.env.example` and `skills/agents-runs/SKILL.md` do not yet say that the command line needs the token.
 
 ## Dependencies
 
