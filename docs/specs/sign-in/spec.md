@@ -436,6 +436,7 @@ The 13 issue files are in `issues/`, one pull request each. A wave starts when t
 1. A request with no credential gets 401 `signin_required` on each route of the hub but the public paths of section 5.9, from loopback too. A test walks the route table and checks each route.
 2. `agents pair` prints a link. The browser opens it, gets the cookie, and the console works. The same link fails a second time with `pairing_invalid`.
 3. A typed code signs in a page with no fragment, in a WebKit browser test, as the installed web app does.
+   The typed-code test runs in Chromium. WebKit is not in CI.
 4. The Mac app pairs a hub from one pasted link, and its runner shows `paired` in `GET /v1/hub`. The renderer holds no credential: a test reads each storage of the window and finds none.
 5. A removal of a device closes its open stream within 1s, and its next request gets 401. A removal of a runner closes its line, and its next connect gets 401.
 6. A runner credential gets 403 `credential_kind` on `GET /v1/threads`.
