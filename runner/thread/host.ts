@@ -802,7 +802,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         if (closed) throw new HostStopped(thread)
         // After the copies, so a mark taken back while they run stops it.
         const reason = untrusted()
-        if (reason !== null) throw new StartRefused(trustResult(reason))
+        if (reason !== null) throw new StartRefused(reason, trustResult(reason))
         return needDriver().start(turn, draft)
       },
       resume: async (turn, data, note) => {

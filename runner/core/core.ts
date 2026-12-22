@@ -341,16 +341,34 @@ export function startRunner(options: RunnerOptions): Runner {
 
   /**
    * A trust mark went: the turn of each thread whose folder no mark covers
-   * now stops. The command id comes from the cause, so a second call for the
-   * same turn gets the first receipt.
+   * now stops, and the queue of a thread with no turn empties. A queued
+   * message that failed to start waits with no turn, and must not start
+   * later in a folder that the owner no longer trusts. The command id comes
+   * from the cause, so a second call for the same turn gets the first
+   * receipt.
    */
   function stopUntrustedTurns() {
     if (stopped) return
     for (const thread of list.summaries()) {
       const { turn } = thread
       const folder = thread.place.folder
-      if (turn === undefined || folder === undefined) continue
+      if (folder === undefined) continue
+      const queued =
+        turn === undefined ? (hosts.get(thread.id)?.state().queued ?? []) : []
+      if (turn === undefined && queued.length === 0) continue
       if (repositories.trusted(folder).kind === "trusted") continue
+      const failed = () => {
+        console.log(`The stop of the thread ${thread.id} failed.`)
+      }
+      for (const message of queued) {
+        void command({
+          id: causeId(`untrust:${thread.id}:${message.id}`),
+          thread: thread.id,
+          type: "queue.remove",
+          queued: message.id,
+        }).catch(failed)
+      }
+      if (turn === undefined) continue
       // TODO(PR 561): also call driver.endTasks() for this thread, so its
       // background tasks stop with the turn, once PR 561 lands.
       void command({
@@ -358,9 +376,7 @@ export function startRunner(options: RunnerOptions): Runner {
         thread: thread.id,
         type: "turn.cancel",
         turn,
-      }).catch(() => {
-        console.log(`The cancel of the thread ${thread.id} failed.`)
-      })
+      }).catch(failed)
     }
   }
 

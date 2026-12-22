@@ -14,6 +14,7 @@ import type {
   QuestionReply,
   QueuedDraft,
   Receipt,
+  Refusal,
   ResultEvent,
   RunCancelEvent,
   RunStartEvent,
@@ -266,11 +267,15 @@ export type QueueEvent =
  * must fix first, such as a folder whose mark the owner took back (runner
  * spec 5.11). The queue ends a turn for each waiting message with `result`,
  * so each one shows why it did not run, and the queue empties: a message
- * never starts later on its own, after the owner fixed the reason.
+ * never starts later on its own, after the owner fixed the reason. A
+ * message that would start at once gets `refusal` as its receipt instead.
  */
 export class StartRefused extends Error {
-  constructor(readonly result: ResultEvent) {
-    super(result.errors[0] ?? "The start was refused.")
+  constructor(
+    readonly refusal: Refusal,
+    readonly result: ResultEvent,
+  ) {
+    super(refusal.message)
     this.name = "StartRefused"
   }
 }

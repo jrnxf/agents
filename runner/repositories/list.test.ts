@@ -13,6 +13,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import {
   chmodSync,
   copyFileSync,
@@ -24,8 +25,9 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { homedir, tmpdir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
@@ -39,6 +41,7 @@ import { startServer } from "../server/server"
 import { openStore, STORE_FILE } from "../store/store"
 import { makeRepositories } from "./list"
 import { markableTempdir } from "./markable-temp"
+import { privateGroup } from "./path"
 
 const cleanups: (() => void | Promise<void>)[] = []
 
@@ -81,8 +84,8 @@ function tempFolder(prefix: string): string {
 
 /**
  * A new folder strictly below the home folder, at its real path. The first
- * start marks only such a folder, and Bun reads the home folder of the user
- * (not `HOME`), so it is the real one.
+ * start marks only such a folder. The rule and this helper both read
+ * `homedir()`, which follows `HOME`, so they agree on the home folder.
  */
 function homeFolder(prefix: string): string {
   const folder = realpathSync(mkdtempSync(join(homedir(), prefix)))
@@ -499,6 +502,15 @@ describe("the trust mark", () => {
       subtype: REFUSAL.folderUntrusted,
       errors: ["Trust this folder on the Mac first."],
     })
+    // The stopped turn ends after the refused one, and the row still reads
+    // failed: the refused turn is the newer one.
+    const stopped = entries.find((e) => e.event.type === "run.cancel")?.turn
+    await until(() =>
+      (h.core.log(first.thread) ?? []).some(
+        (e) => e.turn === stopped && e.event.type === "result",
+      ),
+    )
+    expect(h.core.state(first.thread)?.state).toBe("failed")
     // A new mark starts no old message on its own.
     await trust(h, folder)
     await Bun.sleep(50)
@@ -529,7 +541,8 @@ describe("the trust mark", () => {
     const open = tempFolder("runner-trust-open-")
     const inOpen = join(open, "repository")
     mkdirSync(inOpen)
-    for (const mode of [0o777, 0o1777]) {
+    // 0o1703 is world write with the sticky bit and no group write.
+    for (const mode of [0o777, 0o1777, 0o1703]) {
       chmodSync(open, mode)
       expect(await post(inOpen)).toEqual([400, "folder_too_wide"])
     }
@@ -564,11 +577,21 @@ describe("the trust mark", () => {
       )
       chmodSync(folder, 0o755)
     }
+    // Above a mark: a folder that another user can write now.
+    const outer = tempFolder("runner-trust-outer-")
+    const marked = join(outer, "marked")
+    mkdirSync(marked)
+    await trust(h, marked)
+    expect(h.core.repositories.trusted(marked).kind).toBe("trusted")
+    chmodSync(outer, 0o777)
+    expect(h.core.repositories.trusted(marked).kind).toBe("untrusted")
+    chmodSync(outer, 0o755)
     // Group write: each local user of macOS is in the group `staff`. On
-    // Linux the user's own group holds no one else.
+    // Linux only a private group of the user holds no one else.
     chmodSync(leaf, 0o775)
+    const groupAlone = process.platform !== "darwin" && privateGroup()
     expect(h.core.repositories.trusted(leaf).kind).toBe(
-      process.platform === "darwin" ? "untrusted" : "trusted",
+      groupAlone ? "trusted" : "untrusted",
     )
 
     // A folder that another user owns is not trusted below a mark.
@@ -577,6 +600,60 @@ describe("the trust mark", () => {
     store.putRepository({ folder: "/", repository: null, trust: true })
     if (statSync("/usr").uid !== process.getuid?.()) {
       expect(makeRepositories(store).trusted("/usr").kind).toBe("untrusted")
+    }
+  })
+
+  test("a file that Claude Code loads, or an ACL, lets another user in", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-loaded-")
+    mkdirSync(join(folder, ".claude"))
+    mkdirSync(join(folder, ".git", "hooks"), { recursive: true })
+    const files = [
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      ".mcp.json",
+      "CLAUDE.md",
+      "CLAUDE.local.md",
+      ".git/config",
+    ]
+    for (const name of files) writeFileSync(join(folder, name), "{}")
+    await trust(h, folder)
+    const trusted = () => h.core.repositories.trusted(folder).kind
+    expect(trusted()).toBe("trusted")
+    // Another user who can write one of them puts a hook in the next turn.
+    for (const name of [".claude", ".git", ".git/hooks", ...files]) {
+      const path = join(folder, name)
+      const mode = statSync(path).mode & 0o7777
+      chmodSync(path, mode | 0o002)
+      expect({ name, kind: trusted() }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, mode)
+    }
+    expect(trusted()).toBe("trusted")
+
+    // An ACL lets a user write a folder that the mode bits keep closed.
+    const run = (...args: string[]) =>
+      expect(spawnSync(args[0] ?? "", args.slice(1)).status).toBe(0)
+    if (process.platform === "darwin") {
+      const me = userInfo().username
+      run("/bin/chmod", "+a", `user:${me} allow add_file`, folder)
+      run("/bin/chmod", "+a", "everyone deny delete", folder)
+      expect(trusted()).toBe("trusted")
+      run("/bin/chmod", "+a", "everyone allow add_file,delete_child", folder)
+      expect(trusted()).toBe("untrusted")
+      run("/bin/chmod", "-N", folder)
+      const memory = join(folder, "CLAUDE.md")
+      run("/bin/chmod", "+a", "group:staff allow write", memory)
+      expect(trusted()).toBe("untrusted")
+      run("/bin/chmod", "-N", memory)
+      expect(trusted()).toBe("trusted")
+    } else {
+      const setfacl = Bun.which("setfacl")
+      if (setfacl !== null) {
+        run(setfacl, "-m", "u:nobody:rwx", folder)
+        expect(trusted()).toBe("untrusted")
+        run(setfacl, "-b", folder)
+        expect(trusted()).toBe("trusted")
+      }
     }
   })
 

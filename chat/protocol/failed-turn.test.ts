@@ -188,6 +188,20 @@ const CASES: [name: string, lines: Line[], failed: boolean][] = [
     true,
   ],
   [
+    // Bug: a take-back stops a turn and refuses the queued message at once,
+    // so the refused turn ends before the stopped turn, and the row read
+    // idle (runner spec 5.11).
+    "a refused queued message, then the late end of the stopped turn",
+    [
+      ["t1", message],
+      ["t1", cancel],
+      ["t2", { ...message, queuedId: "q1" }],
+      ["t2", end("error", "folder_untrusted")],
+      ["t1", error],
+    ],
+    true,
+  ],
+  [
     "a deny of an older turn does not hide a later failure",
     [
       ["t1", card("a1", "denied")],

@@ -364,11 +364,16 @@ export function makeQueue(options: {
             doing.entries.length > 0 ||
             turn !== before.turn ||
             waiting !== before.waiting
+          // A start that the driver refused for a reason of the owner, such
+          // as a mark taken back after the command's own check, says why.
           if (!changed) {
-            refusal = {
-              code: QUEUE_REFUSAL.agentFailed,
-              message: "The agent failed to take the command.",
-            }
+            refusal =
+              thrown.reason instanceof StartRefused
+                ? { ...thrown.reason.refusal }
+                : {
+                    code: QUEUE_REFUSAL.agentFailed,
+                    message: "The agent failed to take the command.",
+                  }
           }
         }
         const receipt = receiptOf(command, doing, refusal)

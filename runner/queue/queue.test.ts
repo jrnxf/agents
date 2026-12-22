@@ -4,7 +4,7 @@ import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { fromHeading, makeQueue } from "./queue"
-import { QUEUE_REFUSAL } from "./types"
+import { QUEUE_REFUSAL, StartRefused } from "./types"
 
 import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
 
@@ -17,7 +17,7 @@ type Call = { kind: "start" | "steer" | "stop"; turn: string; text?: string }
 function fakeDriver() {
   const calls: Call[] = []
   let held: Promise<void> | null = null
-  let failNext = false
+  let failNext: Error | null = null
   const driver: Driver = {
     modes: {
       modes: [{ value: "ask", label: "Ask" }],
@@ -27,8 +27,9 @@ function fakeDriver() {
     models: [],
     start: async (turn, message) => {
       if (failNext) {
-        failNext = false
-        throw new Error("the agent did not start")
+        const error = failNext
+        failNext = null
+        throw error
       }
       const wait = held
       held = null
@@ -57,8 +58,8 @@ function fakeDriver() {
       })
       return release
     },
-    failNextStart() {
-      failNext = true
+    failNextStart(error = new Error("the agent did not start")) {
+      failNext = error
     },
   }
 }
@@ -300,6 +301,19 @@ describe("the queue of a thread", () => {
     // The failed command left no turn, so the next one starts.
     expect(taken.state.turn).not.toBeNull()
     expect(started()).toEqual(["two"])
+  })
+
+  // Bug: the owner took the mark back between the host's check of the send
+  // and the start, and the sender read "agent_failed" (runner spec 5.11).
+  test("a send that the driver refuses to start says why", async () => {
+    const { queue, failNextStart, log } = setup()
+    const reason = { code: REFUSAL.folderUntrusted, message: "Trust it." }
+    failNextStart(new StartRefused(reason, { type: "result" } as never))
+
+    const taken = await queue.take(send("one"))
+
+    expect(taken.receipt).toMatchObject({ state: "refused", reason })
+    expect(log.entries).toEqual([])
   })
 
   test("an interrupt loses its message when the new start fails", async () => {

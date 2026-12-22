@@ -147,12 +147,18 @@ export type ThreadTurnEnds = {
   turns: Map<string, TurnFold>
   /** The newest turn: the turn of the last entry that started a turn. */
   newest: string | null
-  /** The turn of the newest `result`. */
+  /** The place of each turn in the log: 0 for the first turn, and so on. */
+  order: Map<string, number>
+  /**
+   * The newest turn with a `result`. A late `result` of an older turn does
+   * not take its place: a stop commits its `run.cancel` before the
+   * `result`, and a turn that starts or fails in the gap is newer.
+   */
   lastEnded: string | null
 }
 
 export function emptyTurnEnds(): ThreadTurnEnds {
-  return { turns: new Map(), newest: null, lastEnded: null }
+  return { turns: new Map(), newest: null, order: new Map(), lastEnded: null }
 }
 
 /**
@@ -165,9 +171,14 @@ export function noteTurnEntry(ends: ThreadTurnEnds, entry: TurnEntry): void {
   const { turn, event } = entry
   if (turn === undefined || turn === null) return
   const fold = ends.turns.get(turn)
-  if (fold === undefined) ends.newest = turn
+  if (fold === undefined) {
+    ends.newest = turn
+    ends.order.set(turn, ends.order.size)
+  }
   ends.turns.set(turn, foldTurnEvent(fold ?? EMPTY_TURN_FOLD, event))
-  if (event.type === "result") ends.lastEnded = turn
+  if (event.type !== "result") return
+  const last = ends.lastEnded === null ? -1 : ends.order.get(ends.lastEnded)
+  if ((ends.order.get(turn) ?? 0) >= (last ?? -1)) ends.lastEnded = turn
 }
 
 /** The turn ends of the entries of a log, in order. */
@@ -178,7 +189,7 @@ export function turnEndsOf(entries: Iterable<TurnEntry>): ThreadTurnEnds {
 }
 
 /**
- * The fold of the last turn that ended: the turn of the newest `result`.
+ * The fold of the last turn that ended: the newest turn with a `result`.
  * Null when no turn ended, and when the newest turn has no `result` yet: a
  * stop commits its `run.cancel` before the `result`, and the `result` of an
  * older turn does not speak for a newer one.
