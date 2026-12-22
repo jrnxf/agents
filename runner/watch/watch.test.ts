@@ -618,9 +618,9 @@ async function linkedMerge(pace = { ...PACE, fast: 60_000, slow: 60_000 }) {
   }
   const gh = makeFakeGh(tempFolder(), state)
   const runner = startCore(gh, { folder, pace })
-  await runner.command(
-    create(thread, { folder: gitFolder("feature"), repository: REPOSITORY }),
-  )
+  const work = gitFolder("feature")
+  await runner.repositories.add(work, true)
+  await runner.command(create(thread, { folder: work, repository: REPOSITORY }))
   await waitFor(
     () => summaryOf(runner, thread)?.pullRequests?.[0]?.head === mergeHead,
     "linked pull request",
