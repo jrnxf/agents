@@ -350,10 +350,11 @@ export function cutEvent<T extends { type: string }>(
 }
 
 /**
- * The deepest nesting of objects and arrays that the runner stores. SQLite
- * calls JSON nested deeper than 1,000 levels malformed (JSON_MAX_DEPTH),
- * and a fixed bound does not hang on the stack that is left at each place
- * that writes the entry (the store, a frame, a copy).
+ * The deepest nesting of objects and arrays that the runner stores. The
+ * real ceiling is `JSON.stringify` of Bun, which throws at about 40,000
+ * levels, and less where the stack is already deep. Each place that writes
+ * the entry (the store, a frame, a copy) runs on a stack of its own, so
+ * 1,000 is a margin that does not hang on any one of them.
  */
 export const MAX_DEPTH = 1000
 
@@ -412,7 +413,8 @@ export function standInResult(result: ResultEvent): ResultEvent {
     totalCostUsd:
       typeof result.totalCostUsd === "number" ? result.totalCostUsd : null,
     costIsEstimate: true,
-    usage: writable(result.usage)
+    // Measured as a field, so the stand-in stays within `MAX_DEPTH`.
+    usage: writable({ usage: result.usage })
       ? result.usage
       : {
           inputTokens: 0,

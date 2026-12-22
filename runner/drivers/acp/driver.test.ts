@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { AskRefused, type DriverSink } from "../../queue/types"
 import {
   driverContract,
   recordingSink,
@@ -16,8 +17,6 @@ import {
   receivedBy,
   type FakeAcpStep,
 } from "./fake-agent"
-
-import type { DriverSink } from "../../queue/types"
 
 const folders: string[] = []
 const drivers: { dispose(): Promise<void> }[] = []
@@ -414,6 +413,54 @@ test("Approve on an ACP agent with only allow-always makes a permanent rule", as
   expect(replies).toEqual([
     { id: "perm-1", result: { outcome: { outcome: "cancelled" } } },
   ])
+})
+
+// Bug: an ask that the store cannot write picks the reject-always option,
+// so the agent denies each later call of the tool, and the owner sees no
+// reason.
+test("a refused ACP ask makes a permanent rule and tells the owner nothing", async () => {
+  const why = "The runner cannot store it."
+  const record = recordingSink(() => Promise.reject(new AskRefused(why)))
+  const always = {
+    ...permission,
+    params: {
+      ...permission.params,
+      options: [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "never", name: "Always reject", kind: "reject_always" },
+      ],
+    },
+  }
+  const { driver, dir } = make(
+    [
+      ...boot(),
+      heldPrompt([readCall("pending"), always]),
+      {
+        ...permissionReply({ outcome: "cancelled" }),
+        answer: [
+          {
+            method: "session/prompt",
+            send: [readCall("failed"), say("Skipped.")],
+            result: { stopReason: "end_turn" },
+          },
+        ],
+      },
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Read the note."))
+  await record.ended("turn-1")
+
+  const replies = receivedBy(dir).filter((one) => one["id"] === "perm-1")
+  expect(replies).toEqual([
+    { id: "perm-1", result: { outcome: { outcome: "cancelled" } } },
+  ])
+  const lines = record.calls.flatMap((call) =>
+    call.kind === "event" && call.event.type === "tool.result"
+      ? [call.event.output]
+      : [],
+  )
+  expect(lines).toContain(why)
 })
 
 // Bug risk: the stderr tail of an agent goes into a failure line that the

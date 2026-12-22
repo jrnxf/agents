@@ -425,7 +425,11 @@ test("a deep event is dropped, a deep ask is refused, and the turn ends", async 
     ],
     {
       approval,
-      result: { ...done, text: output, structuredOutput: nested(100_000) },
+      result: {
+        ...stoppedResult,
+        text: output,
+        structuredOutput: nested(100_000),
+      },
     },
   )
   const logged = spyOn(console, "error").mockImplementation(() => undefined)
@@ -468,7 +472,7 @@ test("a deep event is dropped, a deep ask is refused, and the turn ends", async 
   expect(entries.at(-1)?.event).toMatchObject({
     type: "result",
     status: "error",
-    terminalReason: done.terminalReason,
+    terminalReason: stoppedResult.terminalReason,
     text: output,
     structuredOutput: null,
     errors: ["The result of the turn could not be stored."],

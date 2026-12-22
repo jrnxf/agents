@@ -389,6 +389,31 @@ export function makeAcpMap(options: {
         out,
       }
     },
+    /**
+     * A line for the owner, as a tool step that failed: the runner
+     * answered a request of the agent by itself. The same shape as the line
+     * of the Codex driver.
+     */
+    notice(toolName: string, toolUseId: string, text: string): MapOut[] {
+      const out = flush()
+      const step = nextStep++
+      const events: StoredEventBody[] = [
+        { type: "step.start", step, kind: "tool", toolName, toolUseId },
+        { type: "tool.input", step, toolName, toolUseId, input: {} },
+        { type: "tool.result", step, toolUseId, isError: true, output: text },
+        {
+          type: "step.end",
+          step,
+          kind: "tool",
+          status: "error",
+          durationMs: 0,
+        },
+      ]
+      return [
+        ...out,
+        ...events.map((event) => ({ kind: "event" as const, event })),
+      ]
+    },
     /** The usage of a turn, on the last model step. */
     usage(counts: TokenCounts): MapOut[] {
       if (lastModelStep === null) return []
