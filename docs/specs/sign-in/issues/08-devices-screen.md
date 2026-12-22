@@ -7,6 +7,7 @@ Wave 3. Spec: [sign-in and pairing](../spec.md), section 5.11. The owner's pick:
 ## What
 
 1. Settings → Devices, a new group in `web/src/routes/settings.tsx`, shown when a hub is paired, in the shell and in the browser build. A row for each device: the name, the client icon (a laptop, a browser, a phone), "This device" on the current one, "Last used 2d ago" or "Now", and the last address. "Expired" in grey on an expired one.
+   A name can still look blank: the schema of issue 03 refuses control and format characters, but a character such as U+3164 or U+2800 passes and draws nothing. So the row always shows the client icon and the date beside the name, and the pairing sheet and the push of issue 07 add the client after the name, so the owner can tell such a device apart.
 2. The row menu: Rename (`PATCH /v1/devices/:id`) and Remove (`DELETE /v1/devices/:id`). The confirm of the last device says: "You will need the command line of the host to pair again."
 3. "Pair a device" opens the pairing sheet: the QR code, the code in groups of four, Copy link, "9m left", then "Paired: Safari on iPhone" when a redeem used it. A line: "Open the link on the new device, or type the code in its sign-in page." The sheet reads `GET /v1/pairings/:id` to see the redeem. Closing an open sheet sends `DELETE /v1/pairings/:id`.
 4. Machines (`web/src/routes/machines.tsx`): "Pair a machine" shows, and opens the same sheet for a runner. Each runner card gets a menu with "Remove from the hub".

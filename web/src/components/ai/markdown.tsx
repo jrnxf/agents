@@ -168,7 +168,7 @@ const markdownProse = cn(
   "[&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground",
   "[&_hr]:my-6",
   "[&_a]:underline [&_a]:underline-offset-3",
-  "[&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-ui",
+  "[&_:not(pre)>code]:rounded [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-ui [&_:not(pre)>code]:leading-none",
   "[&_pre]:my-3 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:bg-subtle [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5",
   "[&_table]:w-full [&_table]:border-collapse [&_table]:text-ui",
   "[&_th]:border-b [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-medium [&_th]:text-muted-foreground",
@@ -230,6 +230,35 @@ function withCaret(plugins: Plugins): Plugins {
 const lastCaretOnly =
   "[&>:not(:last-child)_.caret]:hidden [&>.caret:not(:last-child)]:hidden"
 
+// Words fade in over 300ms, in the 150 to 600ms range of the streaming
+// survey. They start at 40% (sd-wordIn in index.css), not 0, so the first
+// word of a text shows at once where the live step was.
+const fadeInWords = { animation: "wordIn", duration: 300, sep: "word" } as const
+
+const tableRow = /^ {0,3}\|/
+const tableDivider = /^ {0,3}\|?(?:\s*:?-+:?\s*\|)+\s*(?::?-+:?\s*)?$/
+
+/**
+ * Holds back table text while it streams: a row with no line end yet, and a
+ * header row until its divider row ends. So the pipes never show as text, and
+ * the table grows one whole row at a time.
+ */
+export function holdPartialTableRow(text: string): string {
+  const lines = text.split("\n")
+  // The last line has no line end yet (it is "" when the text ends in one).
+  const partial = lines.pop() ?? ""
+  if (partial !== "" && !tableRow.test(partial)) return text
+  let kept = text.length - partial.length
+  let first = lines.length
+  while (first > 0 && tableRow.test(lines[first - 1] ?? "")) first--
+  const rows = lines.slice(first)
+  if (rows.length >= 2 && tableDivider.test(rows[1] ?? "")) {
+    return text.slice(0, kept)
+  }
+  for (const row of rows) kept -= row.length + 1
+  return text.slice(0, kept)
+}
+
 /**
  * Markdown text from an agent, rendered with GitHub's extensions (tables,
  * task lists, strikethrough). It loads nothing and renders no raw HTML.
@@ -243,6 +272,8 @@ export function MarkdownText({
   streaming = false,
   static: whole = false,
   breaks = true,
+  caret = true,
+  fadeIn = false,
   rehypePlugins,
   className,
 }: {
@@ -260,8 +291,13 @@ export function MarkdownText({
    */
   static?: boolean
   rehypePlugins?: Plugins
+  /** A caret blinks at the end of the text while it streams. */
+  caret?: boolean
+  /** New words fade in while the text streams. */
+  fadeIn?: boolean
   className?: string
 }) {
+  const shown = streaming ? holdPartialTableRow(text) : text
   return (
     <>
       <Streamdown
@@ -270,17 +306,27 @@ export function MarkdownText({
         remend={remendOptions}
         remarkPlugins={breaks ? remarkPluginsWithBreaks : remarkPlugins}
         rehypePlugins={
-          streaming ? withCaret(rehypePlugins ?? none) : (rehypePlugins ?? none)
+          streaming && caret
+            ? withCaret(rehypePlugins ?? none)
+            : (rehypePlugins ?? none)
         }
+        animated={fadeIn ? fadeInWords : undefined}
+        isAnimating={streaming && fadeIn}
         components={components}
         controls={false}
         linkSafety={noLinkDialog}
-        className={cn(markdownProse, streaming && lastCaretOnly, className)}
+        className={cn(
+          markdownProse,
+          streaming && caret && lastCaretOnly,
+          className,
+        )}
       >
-        {text}
+        {shown}
       </Streamdown>
       {/* No text yet, so no block holds the caret. */}
-      {streaming && text === "" && <span className="caret" data-slot="caret" />}
+      {streaming && caret && text === "" && (
+        <span className="caret" data-slot="caret" />
+      )}
     </>
   )
 }
