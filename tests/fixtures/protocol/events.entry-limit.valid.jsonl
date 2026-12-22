@@ -1,0 +1,2 @@
+{"type":"tool.result","step":3,"toolUseId":"toolu_01","isError":false,"output":"PASS tests/login.test.ts\n\n[… 412 KB cut …]\nTests: 1204 passed, 1204 total","cut":[{"path":["output"],"bytes":469504,"file":"3f5a0c9e7b2d4186a1c3e5f7092b4d6e8a0c2e4f6183a5c7e9b1d3f5072a4c6e"}]}
+{"type":"tool.input","step":4,"toolName":"Edit","toolUseId":"toolu_02","input":{"file_path":"/home/user/app/data.json","edits":[{"old_string":"{}","new_string":"{\"rows\": [\n\n[… 60 MB cut …]\n]}"}]},"cut":[{"path":["input","edits",0,"new_string"],"bytes":62914560,"file":null}]}
