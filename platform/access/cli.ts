@@ -16,7 +16,7 @@
 import { renderUnicodeCompact } from "uqr"
 
 import { listCredentials, removeCredential } from "../db/access"
-import { CREDENTIAL_IDLE_LIMIT_MS } from "./credential"
+import { isIdle } from "./credential"
 import { createPairing, formatPairingCode } from "./pairing"
 
 import type { AccessListRow } from "../db/access"
@@ -36,15 +36,28 @@ type Deps = { db: Db; now?: () => Date }
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/**
+ * Text that a device chose, such as its name, made safe for a terminal. A
+ * control or format character (an escape sequence, a carriage return, a
+ * right-to-left override) could move the cursor, recolor the screen or forge
+ * another row, so each one prints as U+FFFD.
+ */
+function printable(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, "\uFFFD")
+}
+
 /** A time for the terminal, in UTC to the minute: `2026-12-22 17:40 UTC`. */
 function timeOf(date: Date): string {
   return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`
 }
 
 /**
- * `agents pair`: makes a pairing and prints its link, its code and a QR code
- * of the link. The code sits in the fragment of the link, which a browser
- * does not send to the server.
+ * `agents pair`: makes a pairing. For a device, it prints a link, the code
+ * and a QR code of the link. The code sits in the fragment of the link, which
+ * a browser does not send to the server. For a runner, it prints the hub URL
+ * and the code, which the runner takes (spec 5.7 and 5.8). A runner has no
+ * use for the link, and a phone that scans a runner QR code would spend a
+ * failed redeem.
  */
 export async function runPairCommand(
   args: readonly string[],
@@ -59,41 +72,72 @@ export async function runPairCommand(
     createdBy: null,
     now,
   })
+  const head = `A pairing for a ${kind}. It works one time and ends at ${timeOf(pairing.expiresAt)}.`
+  const code = `  Code: ${formatPairingCode(pairing.code)}`
+  if (runner) {
+    const output = [
+      head,
+      "Give the hub URL and the code to the runner. A Mac app pairs its own runner, so it needs no runner pairing.",
+      "",
+      `  Hub: ${new URL(deps.origin).origin}`,
+      code,
+    ].join("\n")
+    return { output, code: 0 }
+  }
   const link = new URL("/pair", deps.origin)
   link.hash = pairing.code
-  const what = runner
-    ? "Give the link, or the hub URL and the code, to the runner that pairs."
-    : "Open the link on the new device, or type the code in its sign-in page."
   const output = [
-    `A pairing for a ${kind}. It works one time and ends at ${timeOf(pairing.expiresAt)}.`,
-    what,
+    head,
+    "Open the link on the new device, or type the code where it asks for one.",
     "",
     `  ${link.href}`,
     "",
-    `  Code: ${formatPairingCode(pairing.code)}`,
+    code,
     "",
     renderUnicodeCompact(link.href, { border: 2 }),
   ].join("\n")
   return { output, code: 0 }
 }
 
-function expired(row: AccessListRow, now: Date): boolean {
-  const lastUse = row.lastUsedAt ?? row.createdAt
-  return now.getTime() - lastUse.getTime() >= CREDENTIAL_IDLE_LIMIT_MS
-}
+const listHeader = [
+  "id",
+  "kind",
+  "name",
+  "client",
+  "made",
+  "last use",
+  "address",
+  "state",
+]
 
-/** One line of the access list. It holds metadata only, never a digest. */
-function rowLine(row: AccessListRow, now: Date): string {
+/** One row of the access list. It holds metadata only, never a digest. */
+function rowCells(row: AccessListRow, now: Date): string[] {
   return [
     row.id,
     row.kind,
-    row.name,
-    row.client,
-    `made ${timeOf(row.createdAt)}`,
-    row.lastUsedAt === null ? "never used" : `used ${timeOf(row.lastUsedAt)}`,
-    row.lastAddress ?? "-",
-    ...(expired(row, now) ? ["Expired"] : []),
-  ].join("\t")
+    printable(row.name),
+    printable(row.client),
+    timeOf(row.createdAt),
+    row.lastUsedAt === null ? "never" : timeOf(row.lastUsedAt),
+    row.lastAddress === null ? "-" : printable(row.lastAddress),
+    isIdle(row, now) ? "expired" : "active",
+  ]
+}
+
+/** Rows as columns padded to their widest cell, as `docker ps` prints. */
+function table(rows: readonly string[][]): string {
+  const widths = listHeader.map((_, column) =>
+    Math.max(...rows.map((cells) => cells[column]?.length ?? 0)),
+  )
+  return rows
+    .map((cells) =>
+      cells
+        .map((cell, column) =>
+          column === cells.length - 1 ? cell : cell.padEnd(widths[column] ?? 0),
+        )
+        .join("  "),
+    )
+    .join("\n")
 }
 
 /** `agents devices list` and `agents devices remove <id>`. */
@@ -111,7 +155,8 @@ export async function runDevicesCommand(
       }
     }
     const now = deps.now?.() ?? new Date()
-    return { output: rows.map((row) => rowLine(row, now)).join("\n"), code: 0 }
+    const cells = rows.map((row) => rowCells(row, now))
+    return { output: table([listHeader, ...cells]), code: 0 }
   }
   if (command === "remove" && id !== undefined && rest.length === 0) {
     if (!uuidPattern.test(id)) {
@@ -121,10 +166,11 @@ export async function runDevicesCommand(
     if (removed === null) {
       return { output: `No device or runner has the id ${id}.`, code: 1 }
     }
-    return {
-      output: `Removed the ${removed.kind} ${removed.name} (${id}).`,
-      code: 0,
-    }
+    const output = [
+      `Removed the ${removed.kind} ${printable(removed.name)} (${id}).`,
+      `Open connections of this ${removed.kind} stay open until it reconnects or the service restarts.`,
+    ].join("\n")
+    return { output, code: 0 }
   }
   return { output: devicesUsage, code: 1 }
 }

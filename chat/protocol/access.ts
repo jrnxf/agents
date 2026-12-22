@@ -49,7 +49,18 @@ export function deviceClientOf(value: string): DeviceClient | "unknown" {
   return DEVICE_CLIENTS.find((client) => client === value) ?? "unknown"
 }
 
-const name = z.string().trim().min(1).max(100)
+// A name prints in a terminal (`agents devices list`) and in the app. A
+// control character there, such as an escape sequence, could forge another
+// row, so a name has none. Format characters stay: an emoji such as a family
+// joins its parts with one (U+200D). The terminal prints them as U+FFFD.
+const name = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .refine((value) => !/\p{Cc}/u.test(value), {
+    message: "A name has no control characters",
+  })
 /** A time in ms on the clock of the hub. */
 const time = z.number()
 /** The URL of a hub. Never `http:`: the line and each request carry a credential. */

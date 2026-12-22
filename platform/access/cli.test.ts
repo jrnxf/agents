@@ -2,7 +2,8 @@
 // the query of the link, where the log of the reverse proxy keeps it) or
 // stores the code, `agents devices list` prints a digest, and `agents devices
 // remove` leaves the push subscriptions of the device, so it still gets
-// pushes.
+// pushes. A runner pairing prints a QR code that a phone scans and spends,
+// and a device name with an escape sequence rewrites the list.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { eq } from "drizzle-orm"
@@ -78,15 +79,24 @@ test("agents pair puts the code in the path of the link", async () => {
   )
   expect(rows).toHaveLength(1)
   expect(JSON.stringify(rows)).not.toContain(code)
-  expect((await pairLink(["--runner"])).hash).toMatch(/^#[0-9A-Z]{12}$/)
+})
+
+test("agents pair --runner prints a link that a phone can scan", async () => {
+  const result = await runPairCommand(["--runner"], { db, origin })
+  expect(result.code).toBe(0)
+  expect(result.output).toContain(`Hub: ${origin}`)
+  expect(result.output).toMatch(/Code: [0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}/)
+  expect(result.output).not.toContain("/pair")
 })
 
 test("agents devices list prints the digest of a credential", async () => {
-  const credential = await pairBrowser("Firefox on Linux")
+  // A name that moves the cursor up and clears the line could hide a row.
+  const credential = await pairBrowser("Firefox on Linux\u001b[1A\u001b[2K")
   const result = await runDevicesCommand(["list"], { db })
   expect(result.code).toBe(0)
   expect(result.output).toContain(credential.id)
   expect(result.output).toContain("Firefox on Linux")
+  expect(result.output).not.toContain("\u001b")
   expect(result.output).not.toContain(credential.secret)
   expect(result.output).not.toContain(secretDigest(credential.secret))
 })
