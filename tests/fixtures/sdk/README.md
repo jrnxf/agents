@@ -17,6 +17,7 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 | `thread-list`       | `thread.list` of the runner tool server, over HTTP with a token     |
 | `child-threads`     | `thread.start` 2 times, then `thread.wait` for both children        |
 | `thread-reference`  | `thread.read` of the thread that a reference block names            |
+| `pr-merge`          | `pr.open`, then `pr.merge` with green and one owner approval in bypass mode |
 | `pr-tools`          | `pr.open` of a draft, `pr.read`, then `pr.update` with ready        |
 | `echo-read`         | `demo.read_note` one time. The script has no scenario.              |
 | `notes-plan`        | `demo.read_note` 7 times. The script has no scenario.               |
@@ -34,7 +35,9 @@ No recording file calls the `pr.open` tool of the service (`pr-tools` calls the 
 
 ## Record again
 
-Each name is one scenario of `scripts/record-sdk.ts`. The script runs real queries under the stored Claude login of the machine. With no name it records every scenario.
+`pr-merge` was recorded on a separate runner in a private scratch repository with no pull request checks, under the earlier GitHub auto-merge path: GitHub merged on approval. The runner now refuses merge when green on a pull request with no checks, so no test plays the result of that call. The recording holds the tool calls and results. The runner tests cover the approval, the wait for checks, the restart and a push after the approval.
+
+The other names are scenarios of `scripts/record-sdk.ts`. The script runs real queries under the stored Claude login of the machine. With no name it records every scenario.
 
 ```sh
 bun run scripts/record-sdk.ts tool-call defer-allow

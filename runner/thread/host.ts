@@ -23,6 +23,7 @@ import {
   type KeptCommand,
   type MessageFrom,
   type PrLinkEvent,
+  type PrMergeCancelledEvent,
   type QuestionEvent,
   type QuestionUpdateEvent,
   type QuestionView,
@@ -162,6 +163,7 @@ export type ThreadHost = {
    * entry, and the call gives false.
    */
   link(event: PrLinkEvent, read: unknown): Promise<boolean>
+  mergeCancelled(number: number): Promise<void>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
    * the lane, so no job writes after it. Later calls throw. It resolves
@@ -177,6 +179,9 @@ export type ThreadHost = {
 }
 
 export type HostOptions = {
+  pullRequest?: (
+    command: Extract<Command, { type: "pr.ready" | "pr.merge" }>,
+  ) => Promise<Refusal | null>
   store: Store
   thread: string
   makeDriver: MakeDriver
@@ -1212,6 +1217,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           command.archived === undefined ? {} : { archived: command.archived },
         )
       }
+      case "pr.ready":
+      case "pr.merge": {
+        const reason = options.pullRequest
+          ? await options.pullRequest(command)
+          : {
+              code: "github_unavailable",
+              message: "GitHub is unavailable on this runner.",
+            }
+        const receipt: Receipt = reason
+          ? refused(command, reason)
+          : { command: command.id, state: "accepted" }
+        keepReceipt(command, receipt)
+        return receipt
+      }
       case "thread.delete": {
         // The turn, the kept process group and each wait for an answer
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
@@ -1452,6 +1471,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       lastAt: facts.lastAt,
       seq: facts.seq,
     }),
+    mergeCancelled: (number) =>
+      serial(async () => {
+        const event: PrMergeCancelledEvent = {
+          type: "pr.merge.cancelled",
+          number,
+        }
+        commit({}, [append(queueState.turn ?? undefined, event)])
+      }),
     link: (event, read) =>
       serial(async () => {
         // GitHub names a repository in any case: the row keeps one form.
