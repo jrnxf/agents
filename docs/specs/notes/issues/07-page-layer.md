@@ -1,6 +1,6 @@
 # The page layer, the Pick switch and the page anchor
 
-Status: not built.
+Status: built in PR 606.
 
 Wave 3. Spec: [notes on any output](../spec.md), sections 5.5 and 5.6 (step 3), rule 4, the owner's pick 7.4, spec section 1, item 4, and "done when" item 5.
 
