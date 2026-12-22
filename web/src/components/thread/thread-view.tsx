@@ -32,6 +32,7 @@ import {
   usePanelOpen,
 } from "./thread-context"
 import { ThreadLogContext } from "./thread-log-context"
+import { ThreadPanelSkeleton } from "./thread-panel"
 import {
   MoreButton,
   PhoneHeader,
@@ -528,8 +529,11 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
           panel={{ open: panelOpen, toggle: togglePanel }}
         />
       )}
-      <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
-        <ThreadTurnsSkeleton />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col justify-end overflow-hidden">
+          <ThreadTurnsSkeleton />
+        </div>
+        {panelOpen && <ThreadPanelSkeleton />}
       </div>
     </div>
   )
