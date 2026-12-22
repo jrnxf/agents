@@ -428,10 +428,10 @@ The notes spec needs an agent page: an `.html` attachment that the agent made (n
 - The tool server of the tools spec (its section 5.2) gets a third MCP path: `/mcp/chat`, with one tool `show`. The tool name is `mcp__chat__show`, as on the host. The Claude driver adds `mcp__chat__*` to `allowedTools`.
 - The input is `{path, caption?}`, as on the host.
 - The path is resolved with `realpath`. It must be inside the folder of the place of the thread, or inside `threads/<thread>/files`. Otherwise the tool returns "The file is outside the folder of this thread." So a link cannot show a file from elsewhere on the Mac. A relative path starts at the folder where the agent works.
-- `threads/<thread>/files` counts only when its real path is its own path, so a link that the agent puts there names no folder. `/` and the home folder are no folder of a thread: a thread in either shows no file from it.
-- The open follows no link in any part of the path, and the file must be a plain file with one hard link.
+- `threads/<thread>/files` counts only when its real path is its own path, so a link that the agent puts there names no folder. A show never makes that folder. The home folder, and each folder that holds it (such as `/Users` or `/`), is no folder of a thread: a thread in one shows no file from it.
+- The open follows no link in any part of the path, and the file must be a plain file with one hard link. An empty file is refused, as on the host.
 - A dot file, such as `.env` or `.git/config`, can be shown: the agent can already read it. The hub copy (section 5.9) copies a shown file as it copies any other.
-- The runner stores the file through the code of the upload, with its limits, and the name of the file as the name. The files that one thread shows are at most 100 MiB in all, as the host limits a chat.
+- The runner stores the file through the code of the upload, with its limits, and the name of the file as the name. The files that one thread shows are at most 100 MiB in all, as the host limits a chat. A show that runs keeps its bytes of the total until it ends, so two shows at once cannot both pass it.
 - It writes a `chat.show` event with the reference and the caption, at the tool use of the call, as the host does. The model gets one line back: "Shown to the owner: <name>".
 - The token and the gate of a live turn of the tools spec (its section 5.3) hold.
 

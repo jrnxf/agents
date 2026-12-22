@@ -14,16 +14,18 @@ import {
   writeFileSync,
 } from "node:fs"
 import * as fsPromises from "node:fs/promises"
+import * as os from "node:os"
 import { tmpdir } from "node:os"
 import { join, sep } from "node:path"
 
 import { FILES_FOLDER, THREADS_FOLDER } from "../attachments/copies"
+import { attachmentLimits, MIB } from "../attachments/limits"
 import { ATTACHMENTS_FOLDER } from "../attachments/store"
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
-import { NOT_A_FILE, OUTSIDE } from "./chat"
+import { NO_FOLDER, NOT_A_FILE, OUTSIDE } from "./chat"
 import { threadTools, toolInstructions } from "./index"
 
 import type { ChatShowEvent, Command } from "@jrnxf/agents/chat/protocol"
@@ -256,12 +258,20 @@ test("the agent shows a hard link or a FIFO of its folder", async () => {
   linkSync(join(away, "id_ed25519"), join(place, "key"))
   expect(Bun.spawnSync(["mkfifo", join(place, "pipe")]).exitCode).toBe(0)
   mkdirSync(join(place, "folder"))
+  writeFileSync(join(place, "empty.txt"), "")
+  symlinkSync(join(place, "loop"), join(place, "loop"))
   const thread = await threadIn(s, place)
 
   expect((await show(s, thread, { path: "key" })).error).toContain("hard link")
   for (const path of ["pipe", "folder", "."]) {
     expect((await show(s, thread, { path })).error).toBe(NOT_A_FILE)
   }
+  expect((await show(s, thread, { path: "empty.txt" })).error).toBe(
+    "empty.txt is empty, so it has nothing to show.",
+  )
+  expect((await show(s, thread, { path: "loop" })).error).toContain(
+    "loop of links",
+  )
   expect(shown(s, thread)).toEqual([])
   expect(await s.runner.attachments.open(hashOf(secret))).toBeNull()
 })
@@ -340,6 +350,52 @@ test("a link in place of the files folder does not widen the roots", async () =>
     value: null,
   })
   expect(shown(s, thread)).toHaveLength(1)
+})
+
+// Bug: the total was read before each put, so shows at the same time each
+// passed it. Three files of 34 MiB pass 100 MiB, so one must be refused.
+test("parallel shows store more than the total of a thread", async () => {
+  const s = setup()
+  const place = tempFolder("chat-show-place-")
+  const size = 34 * MIB
+  expect(3 * size).toBeGreaterThan(attachmentLimits.chatFileBytes)
+  for (const n of [1, 2, 3]) {
+    writeFileSync(join(place, `part-${n}.bin`), Buffer.alloc(size, n))
+  }
+  const thread = await threadIn(s, place)
+
+  const answers = await Promise.all(
+    [1, 2, 3].map((n) => show(s, thread, { path: `part-${n}.bin` })),
+  )
+  const refused = answers.flatMap((answer) =>
+    answer.error === null ? [] : [answer.error],
+  )
+  expect(refused).toHaveLength(1)
+  expect(refused[0]).toContain("100 MiB in all")
+  const total = shown(s, thread).reduce((sum, e) => sum + e.file.bytes, 0)
+  expect(total).toBe(2 * size)
+})
+
+// Bug: only `/` and the home folder itself were refused, so a place at
+// `/Users` (or `/private` on macOS) showed any file of the Mac.
+test("a place that holds the home folder shows a file of the owner", async () => {
+  const s = setup()
+  const parent = tempFolder("chat-show-parent-")
+  const home = join(parent, "owner")
+  mkdirSync(home)
+  writeFileSync(join(parent, "hosts"), "a file of the Mac")
+  const realOs = { ...os }
+  mock.module("node:os", () => ({ ...realOs, homedir: () => home }))
+  try {
+    const thread = await threadIn(s, parent)
+    expect(await show(s, thread, { path: "hosts" })).toEqual({
+      error: NO_FOLDER,
+      value: null,
+    })
+    expect(shown(s, thread)).toEqual([])
+  } finally {
+    mock.module("node:os", () => realOs)
+  }
 })
 
 test("a shown file is removed by the sweep while the thread still names it", async () => {

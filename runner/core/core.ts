@@ -608,8 +608,9 @@ export function startRunner(options: RunnerOptions): Runner {
       }
       const { folder } = host.facts().place
       const place = folder === undefined || folder === "" ? null : folder
-      // A link that the agent put in place of `files` names no root.
-      const files = await copies.ownFolder(thread).catch(() => null)
+      // A link that the agent put in a part of the path of `files` names
+      // no root, and a show makes no folder.
+      const files = await copies.realFolder(thread).catch(() => null)
       return {
         cwd: place ?? homedir(),
         roots: [place, files].filter((root) => root !== null),

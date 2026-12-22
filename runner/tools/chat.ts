@@ -8,8 +8,8 @@
 // `threads/<thread>/files` when that is a real folder at its own path):
 // 1. The folders and the path go through `realpath`, so `../`, an absolute
 //    path, a link and a link to a folder all end at the real file. A real
-//    path outside each folder is refused. `/` and the home folder are no
-//    folder of a thread.
+//    path outside each folder is refused. The home folder, and each folder
+//    that holds it (`/` too), is no folder of a thread.
 // 2. The open of that real path follows no link in any part of it: on macOS
 //    with `O_NOFOLLOW_ANY`. So a folder of the path swapped for a link after
 //    the check fails the open. On Linux, which has no such flag, the kernel
@@ -48,6 +48,9 @@ export const NOT_A_FILE =
 const HARD_LINK =
   "The file has more than one hard link, so it may be a file of another folder. Copy it into the folder of this thread, then show the copy."
 const NO_SUCH = "No file is at this path."
+const LOOP = "The path has a loop of links, so it names no file."
+const NO_PROC =
+  "The runner could not check where the open file is (/proc/self/fd), so it shows no file."
 
 /** The chunk of one read of the file. */
 const CHUNK = 256 * 1024
@@ -116,16 +119,19 @@ async function realOrNull(path: string): Promise<string | null> {
 }
 
 /**
- * The real folders of the thread that exist. `/` and the home folder are
- * no folder of a thread: each file of the Mac, or of the owner, is in them.
+ * The real folders of the thread that exist. The home folder and each
+ * folder that holds it (`/Users`, `/`) are no folder of a thread: each file
+ * of the owner is in them. With no real home folder, no folder counts.
  */
 async function realFolders(folders: readonly string[]): Promise<string[]> {
   const home = await realOrNull(homedir())
+  if (home === null) return []
   const real: string[] = []
   for (const folder of folders) {
     if (!isAbsolute(folder)) continue
     const path = await realOrNull(folder)
-    if (path === null || path === sep || path === home) continue
+    if (path === null || path === sep) continue
+    if (path === home || inside(path, home)) continue
     real.push(path)
   }
   return real
@@ -160,6 +166,8 @@ async function openInside(
   try {
     real = await realpath(resolve(cwd, path))
   } catch (error) {
+    // Here a loop, not a swap: the open has not run.
+    if (codeOf(error) === "ELOOP") return { ok: false, message: LOOP }
     const message = refusalOf(error)
     if (message === null) throw error
     return { ok: false, message }
@@ -181,7 +189,10 @@ async function openInside(
     if (opened.nlink !== 1) return await closed(handle, HARD_LINK)
     // Linux has no O_NOFOLLOW_ANY: the kernel names the file that is open.
     if (process.platform === "linux") {
-      const named = await readlink(`/proc/self/fd/${handle.fd}`)
+      const named = await readlink(`/proc/self/fd/${handle.fd}`).catch(
+        () => null,
+      )
+      if (named === null) return await closed(handle, NO_PROC)
       if (!inside(root, named)) return await closed(handle, OUTSIDE)
     }
     return { ok: true, handle, real, size: opened.size }
@@ -213,13 +224,31 @@ function shownBytes(log: readonly Entry[] | null): number {
 }
 
 /**
- * The bytes of the open file as a stream. It stops one byte past the limit
- * of a file, so the store refuses a file that grew after the check, and
- * never reads more.
+ * The bytes kept for the shows that run now, per thread: two calls at once
+ * must not both pass the total. The host locks the chat for the same check.
  */
-function streamOf(handle: FileHandle): ReadableStream<Uint8Array> {
+const reserved = new Map<string, number>()
+
+/** Keeps `bytes` of the total of `thread` until the release. */
+function reserve(thread: string, bytes: number): () => void {
+  reserved.set(thread, (reserved.get(thread) ?? 0) + bytes)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const left = (reserved.get(thread) ?? 0) - bytes
+    if (left > 0) reserved.set(thread, left)
+    else reserved.delete(thread)
+  }
+}
+
+/**
+ * The bytes of the open file as a stream. It stops at `cap` bytes, one past
+ * the checked size, so a file that grew after the check is seen, and the
+ * stream never reads more.
+ */
+function streamOf(handle: FileHandle, cap: number): ReadableStream<Uint8Array> {
   let read = 0
-  const cap = attachmentLimits.fileBytes + 1
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       const size = Math.min(CHUNK, cap - read)
@@ -239,14 +268,17 @@ function streamOf(handle: FileHandle): ReadableStream<Uint8Array> {
   })
 }
 
-/** Why a file of this size is not shown, or null. */
+/**
+ * Why a file of this size is not shown, or null. `shown` counts the files
+ * that the thread showed and the shows that run now.
+ */
 function tooLarge(size: number, name: string, shown: number): string | null {
   if (size > attachmentLimits.fileBytes) {
     return `${name} was not shown: a file can be at most ${attachmentLimits.fileBytes / MIB} MiB.`
   }
   const limit = attachmentLimits.chatFileBytes
   if (shown + size > limit) {
-    return `${name} was not shown: the files that a thread shows can be at most ${limit / MIB} MiB in all, and this thread showed ${(shown / MIB).toFixed(1)} MiB.`
+    return `${name} was not shown: the files that a thread shows can be at most ${limit / MIB} MiB in all, and this thread showed or is showing ${(shown / MIB).toFixed(1)} MiB.`
   }
   return null
 }
@@ -264,43 +296,57 @@ export const chatShow = defineTool({
     const opened = await openInside(roots, folders.cwd, path)
     if (!opened.ok) return fail(opened.message)
     const name = basename(opened.real)
-    let stored
+    const { size } = opened
+    const thread = caller.thread
+    const empty = `${name} is empty, so it has nothing to show.`
+    let release: (() => void) | null = null
     try {
-      const over = tooLarge(
-        opened.size,
-        name,
-        shownBytes(runner.log(caller.thread)),
-      )
-      if (over !== null) return fail(over)
-      stored = await runner.shows.put(streamOf(opened.handle), name)
-    } catch (error) {
-      if (error instanceof AttachmentRefused) {
-        return fail(`${name} was not shown: ${error.message}`)
+      let stored
+      try {
+        if (size === 0) return fail(empty)
+        // No await between the check and the reserve.
+        const busy =
+          shownBytes(runner.log(thread)) + (reserved.get(thread) ?? 0)
+        const over = tooLarge(size, name, busy)
+        if (over !== null) return fail(over)
+        release = reserve(thread, size)
+        stored = await runner.shows.put(streamOf(opened.handle, size + 1), name)
+      } catch (error) {
+        if (error instanceof AttachmentRefused) {
+          return fail(`${name} was not shown: ${error.message}`)
+        }
+        throw error
+      } finally {
+        await opened.handle.close()
       }
-      throw error
+      // The stored file is the checked file, or a part of it.
+      if (stored.bytes > size) {
+        return fail(`${name} was not shown: it grew while the runner read it.`)
+      }
+      if (stored.bytes === 0) return fail(empty)
+      const event: ChatShowEvent = {
+        type: "chat.show",
+        // Claude Code always sends the id of the call. Another client may not:
+        // the entry then has an id of its own, at no call.
+        toolUseId: toolUseId ?? `show_${crypto.randomUUID()}`,
+        file: {
+          id: stored.id,
+          name: stored.name,
+          kind: stored.kind,
+          bytes: stored.bytes,
+        },
+        caption: caption ?? null,
+      }
+      const recorded = await runner.shows.record(
+        caller.thread,
+        caller.turn,
+        event,
+      )
+      if (!recorded) return fail("The calling turn ended.")
+      return ok(`Shown to the owner: ${name}`)
     } finally {
-      await opened.handle.close()
+      release?.()
     }
-    const event: ChatShowEvent = {
-      type: "chat.show",
-      // Claude Code always sends the id of the call. Another client may not:
-      // the entry then has an id of its own, at no call.
-      toolUseId: toolUseId ?? `show_${crypto.randomUUID()}`,
-      file: {
-        id: stored.id,
-        name: stored.name,
-        kind: stored.kind,
-        bytes: stored.bytes,
-      },
-      caption: caption ?? null,
-    }
-    const recorded = await runner.shows.record(
-      caller.thread,
-      caller.turn,
-      event,
-    )
-    if (!recorded) return fail("The calling turn ended.")
-    return ok(`Shown to the owner: ${name}`)
   },
 })
 
