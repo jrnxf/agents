@@ -43,13 +43,31 @@ test("a runner access row passes a credential field through to the app", () => {
   expect(runnerAccessRowSchema.parse({ ...row, ...secrets })).toEqual(row)
 })
 
+// http carries the credential in the clear, so only a host that names this
+// computer may use it: 127.0.0.0/8, [::1] or localhost.
 test("a runner pairs with a hub URL that is not https", () => {
   const code = "K7M29QXAP4TB"
-  expect(
-    runnerHubPairSchema.safeParse({ url: "https://hub.example.com", code })
-      .success,
-  ).toBe(true)
-  for (const url of ["http://hub.example.com", "javascript:alert(1)"]) {
+  for (const url of [
+    "https://hub.example.com",
+    "http://127.0.0.1:3000",
+    "http://127.10.20.30",
+    "http://[::1]:3000",
+    "http://LOCALHOST:3000",
+  ]) {
+    expect(runnerHubPairSchema.safeParse({ url, code }).success).toBe(true)
+  }
+  for (const url of [
+    "http://hub.example.com",
+    "http://127.0.0.1.example.com",
+    "http://localhost.example.com",
+    "http://localhost@evil.example",
+    "http://127.0.0.1@evil.example",
+    "http://localhost.",
+    "http://128.0.0.1",
+    "http://[::ffff:127.0.0.1]",
+    "javascript:alert(1)",
+    "ftp://127.0.0.1",
+  ]) {
     expect(runnerHubPairSchema.safeParse({ url, code }).success).toBe(false)
   }
 })

@@ -327,9 +327,17 @@ describe("loadConfig", () => {
         .publicOrigin,
     ).toBe("https://example.com")
     expect(
-      loadConfig({ ...base, PUBLIC_ORIGIN: "http://example.com:8080" })
+      loadConfig({ ...base, PUBLIC_ORIGIN: "http://127.0.0.1:3000" })
         .publicOrigin,
-    ).toBe("http://example.com:8080")
+    ).toBe("http://127.0.0.1:3000")
+  })
+
+  // A browser drops the Secure `__Host-` cookie of the sign-in on such an
+  // origin, so no device could sign in.
+  test("accepts an http origin on a host that is not loopback", () => {
+    const error = failure({ ...base, PUBLIC_ORIGIN: "http://example.com:8080" })
+    expect(error.variables).toEqual(["PUBLIC_ORIGIN"])
+    expect(error.message).toContain("https")
   })
 
   test("rejects an origin with a path or credentials", () => {

@@ -154,7 +154,7 @@ Copy `.env.example` to `.env` in your project. Bun reads `.env` from the current
 | Variable | Required | Default | What it is |
 |---|---|---|---|
 | `DATABASE_URL` | Yes | | The database, for example `postgres://agents:PASSWORD@127.0.0.1:5432/agents` |
-| `PUBLIC_ORIGIN` | Yes | | The origin where your browser opens the console, for example `http://127.0.0.1:3000`. No path |
+| `PUBLIC_ORIGIN` | Yes | | The origin where your browser opens the console, for example `http://127.0.0.1:3000`. No path. Any host other than `127.0.0.1`, `[::1]` or `localhost` needs `https` |
 | `ANTHROPIC_API_KEY` | For the `api` pool | | Your Anthropic API key |
 | `CLAUDE_CODE_OAUTH_TOKEN` | For the `plan` pool | | A token from `claude setup-token` |
 | `LISTEN_HOST` | No | `127.0.0.1` | The address that the service listens on |
