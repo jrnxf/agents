@@ -3,9 +3,9 @@
 // whose line server has the seams that the service sets (lineSeams), with a
 // real runner credential in a real Postgres.
 //
-// The line tests of the hub (platform/hub/line.test.ts) run the default
-// check of the line server. These run the checks of the sign-in spec, which
-// the service runs in their place.
+// Test 1 of the issue, "a runner credential opens the line of another
+// runner", is platform/hub/line.test.ts: the check of `hello` is the default
+// check of the line server.
 
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
@@ -118,24 +118,6 @@ async function waitFor(check: () => Promise<boolean>): Promise<void> {
   }
   throw new Error("The wait ran out.")
 }
-
-// Spec 5.8: "The runner id of `hello` is the id bound to the credential.
-// Else the hub closes the line with the code `runner_mismatch`." The hub
-// test of this bug runs the default check of the line server. This one runs
-// the check that the service sets.
-test("a runner credential opens the line of another runner", async () => {
-  await signIn(db, { runner: "mac-owner" })
-  const thief = await signIn(db, { runner: "mac-thief" })
-  const line = await connectFakeRunner(url, {
-    authorization: thief.authorization,
-    hello: hello("mac-owner"),
-  })
-  expect(await withinOneSecond(line.closed)).toEqual({
-    code: 4403,
-    reason: "runner_mismatch",
-  })
-  expect(line.received).toEqual([])
-})
 
 // "Done when" item 5, its runner half: a removal of a runner closes its
 // line within 1s, and its next connect gets 401. Each path of the removal:
