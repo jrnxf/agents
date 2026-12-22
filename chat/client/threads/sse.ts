@@ -34,12 +34,20 @@ export async function* sseMessages(
 ): AsyncGenerator<SseMessage> {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ""
+  // A chunk that ended in CR: an LF at the start of the next chunk is the
+  // rest of one CRLF, not a second line end. An empty chunk keeps it.
+  let skipLf = false
   try {
     for (;;) {
       const chunk = await reader.read()
       if (chunk.done) return
-      // On the whole buffer, so a CRLF cut between two chunks joins first.
-      buffer = (buffer + chunk.value).replaceAll("\r\n", "\n")
+      let text = chunk.value
+      if (text === "") continue
+      // CRLF, a lone CR and LF each end a line (the SSE standard), as a
+      // browser EventSource reads them.
+      if (skipLf && text.startsWith("\n")) text = text.slice(1)
+      skipLf = text.endsWith("\r")
+      buffer += text.replaceAll("\r\n", "\n").replaceAll("\r", "\n")
       for (;;) {
         const cut = buffer.indexOf("\n\n")
         if (cut === -1) break

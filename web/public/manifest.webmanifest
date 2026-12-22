@@ -1,6 +1,6 @@
 {
-  "name": "agents",
-  "short_name": "agents",
+  "name": "tiller",
+  "short_name": "tiller",
   "description": "Your agents, their runs and their approvals.",
   "start_url": "/",
   "scope": "/",

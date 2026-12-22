@@ -86,10 +86,23 @@ export function kindIcon(kind: CallKind, step: StreamStep) {
 /**
  * The clock of a call row that runs now, from its first whole second, so a
  * fast call never shows "0s" and then no time.
+ *
+ * An approval holds the call: the stream drops its start until the resume,
+ * and keeps the time that it ran before (`ranMs`). The clock stops there,
+ * and after the resume it counts on from that time, as Codex CLI keeps its
+ * count across an approval view. The time is in the stream, so a row that
+ * comes back after the card, or after a reload, keeps it.
  */
-export function LiveTimer({ startedAt }: { startedAt: number | null }) {
-  const secs = useElapsedSecs(startedAt)
-  if (secs === null || secs < 1) return null
+export function LiveTimer({
+  startedAt,
+  ranMs,
+}: {
+  /** Where the clock counts from (`callClockStart`). */
+  startedAt: number | null
+  ranMs: number
+}) {
+  const secs = useElapsedSecs(startedAt) ?? Math.floor(ranMs / 1000)
+  if (secs < 1) return null
   return <span className="text-live">{formatDuration(secs)}</span>
 }
 
