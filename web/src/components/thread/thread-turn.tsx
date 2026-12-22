@@ -279,7 +279,14 @@ function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
   const row = turn.liveStep
   return row === null
     ? { key: "blank", value: null, kind: "blank" }
-    : { key: `${row.verb} ${row.argument}`, value: row, kind: "label" }
+    : { key: row.key, value: row, kind: "label" }
+}
+
+/** Whether two rows say the same words: the clock of the turn aside. */
+function sameWords(a: LiveRow | null, b: LiveRow | null): boolean {
+  return a === null || b === null
+    ? a === b
+    : a.verb === b.verb && a.argument === b.argument
 }
 
 /**
@@ -296,7 +303,7 @@ function useLiveRow(turn: ThreadTurn): LiveRow | null {
   // oxlint-disable-next-line react/purity -- a label stamps the time it first draws, and its hold counts from it
   const now = Math.max(clock, Date.now())
   const want = liveWant(turn)
-  const { state, wakeAt } = holdLive(prev, want, now)
+  const { state, wakeAt } = holdLive(prev, want, now, sameWords)
   if (state !== prev) setPrev(state)
   React.useEffect(() => {
     if (wakeAt === null) return

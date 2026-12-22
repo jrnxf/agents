@@ -324,6 +324,28 @@ describe("threadTurns", () => {
     expect(later?.liveStep?.verb).toBe("Thinking")
   })
 
+  test("a call whose input comes late keeps its live row, so its argument shows at once", () => {
+    // A real Claude call opens its step before its input. Keyed on its
+    // words, the row took the argument for a new label: a bare "Run" for
+    // about 740ms, and a call that ends within 300ms of its input never
+    // showed its argument.
+    const [open, input] = bash("a", 1, "bun test", 1 * s)
+    if (open === undefined || input === undefined) throw new Error("no call")
+    const start: Line[] = [
+      { turn: "a", at: 0, body: message("Run the tests") },
+      { turn: "a", at: 0, body: runStart() },
+      open,
+    ]
+    const [bare] = threadTurns({ log: play(start), now: 1 * s, clock })
+    const [full] = threadTurns({
+      log: play([...start, { ...input, at: 1 * s + 250 }]),
+      now: 1 * s + 300,
+      clock,
+    })
+    expect(full?.liveStep?.argument).toContain("bun test")
+    expect(full?.liveStep?.key).toBe(bare?.liveStep?.key ?? "")
+  })
+
   test("a waiting question shows once: no live row repeats the card", () => {
     // The shape of a real Claude turn (runner, Haiku): a text step, the
     // AskUserQuestion call, then the question event that opens the card.

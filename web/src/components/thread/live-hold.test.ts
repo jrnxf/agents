@@ -102,7 +102,10 @@ test("the live row shows no label for less than the minimum display, and ends wi
   // A call of 1.4s, then a burst of twelve calls of 180ms, with a gap of
   // "Thinking" after each. No call of the burst lasts the reveal, but the
   // row must not keep the first call, which ended: the newest call shows
-  // once the row wanted to leave it for the reveal delay.
+  // once the row wanted to leave it for the reveal delay. Here the row
+  // shows calls only, so each "Thinking" gap is a new state too. A row that
+  // shows "Thinking" when a burst starts keeps it, as each gap wants the
+  // shown state again.
   const burst = play(
     [
       [0, call(1)],
@@ -121,6 +124,26 @@ test("the live row shows no label for less than the minimum display, and ends wi
     [2300 + MIN_DISPLAY_MS, "call 10"],
     [2900 + MIN_DISPLAY_MS, "call 13"],
     [3500 + MIN_DISPLAY_MS, "end"],
+  ])
+
+  // A call opens before its input, so its argument comes later. It is the
+  // same call: the argument shows at once, and the hold keeps it to the end.
+  const bare: LiveWant<string> = { key: "call:5", value: "Run", kind: "label" }
+  const full: LiveWant<string> = { ...bare, value: "Run ls" }
+  const late = play(
+    [
+      [0, blank],
+      [100, bare],
+      [500, full],
+      [700, end],
+    ],
+    2000,
+  )
+  expect(late).toEqual([
+    [0, "blank"],
+    [100 + REVEAL_MS, "Run"],
+    [500, "Run ls"],
+    [400 + MIN_DISPLAY_MS, "end"],
   ])
 
   // The end draws no row to hold: a turn that goes on after a card (or a
