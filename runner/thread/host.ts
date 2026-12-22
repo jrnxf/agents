@@ -15,6 +15,7 @@ import {
   decide,
   effortOption,
   REFUSAL,
+  type AttachmentCapability,
   type AttachmentRef,
   type ApprovalEvent,
   type ApprovalUpdateEvent,
@@ -45,6 +46,7 @@ import {
   isDeviceFrom,
   lastTurnFailed,
   noteTurnEntry,
+  notesProblem,
   raiseSeen,
   type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
@@ -65,12 +67,14 @@ import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { endIfSame, type ProcessTable } from "./process"
 import { trackOpen } from "./snapshot"
 
+import type { AttachmentCopies } from "../attachments/copies"
 import type {
   ApprovalAsk,
   ApprovalReply,
   Driver,
   DriverChoice,
   DriverData,
+  DriverDraft,
   DriverSink,
   QuestionAnswer,
   QuestionAsk,
@@ -232,6 +236,12 @@ export type HostOptions = {
   titleOf?: (thread: string) => string | undefined
   /** The times of the reads of the changes of the place. A test makes them short. */
   changesTiming?: Partial<ChangesTiming>
+  /**
+   * The copies of the files of a draft, which the driver gets (runner spec
+   * 5.9). With none, a driver gets no copy, and the Claude driver refuses a
+   * draft with files.
+   */
+  copies?: AttachmentCopies
 }
 
 /**
@@ -408,6 +418,7 @@ function observe(facts: Facts, entry: Entry) {
         id: event.draftId ?? crypto.randomUUID(),
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
+        ...(event.notes ? { notes: event.notes } : {}),
       }
       facts.lastFrom = event.from
       return
@@ -469,6 +480,15 @@ function refused(command: Command, reason: Refusal): Receipt {
 const optionRefusal: Refusal = {
   code: HOST_REFUSAL.option,
   message: "The thread has no such option or value.",
+}
+
+/** The files that a thread takes when its driver takes files (spec 5.9). */
+const attachmentsCan: AttachmentCapability = {
+  kinds: ["image", "file"],
+  maxBytes: attachmentLimits.fileBytes,
+  maxImageBytes: attachmentLimits.imageBytes,
+  maxMessageBytes: attachmentLimits.messageBytes,
+  maxFiles: attachmentLimits.messageFiles,
 }
 
 const attachmentsRefusal: Refusal = {
@@ -671,6 +691,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return driver
   }
 
+  /**
+   * The draft with a copy of each of its files, made before the driver gets
+   * it (runner spec 5.9). The queue keeps the draft without them.
+   */
+  async function withCopies(message: Draft): Promise<DriverDraft> {
+    const refs = message.attachments ?? []
+    if (refs.length === 0 || options.copies === undefined) return message
+    return { ...message, files: await options.copies.files(thread, refs) }
+  }
+
   const queue = makeQueue({
     driver: {
       get modes() {
@@ -683,13 +713,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // turn once, so nothing would stop it (issue 07, item 1).
       start: async (turn, message) => {
         if (closed) throw new HostStopped(thread)
-        return needDriver().start(turn, message)
+        const draft = await withCopies(message)
+        if (closed) throw new HostStopped(thread)
+        return needDriver().start(turn, draft)
       },
       resume: async (turn, data, note) => {
         if (closed) throw new HostStopped(thread)
         return needDriver().resume(turn, data, note)
       },
-      steer: (turn, message) => needDriver().steer(turn, message),
+      steer: async (turn, message) =>
+        needDriver().steer(turn, await withCopies(message)),
       stop: (turn) => needDriver().stop(turn),
     },
     append(turn, event) {
@@ -777,7 +810,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         send: { whileBusy: "queue", interrupt: true },
         cancel: turn !== null,
         approvals: true,
-        attachments: false,
+        attachments: driver?.attachments === true ? attachmentsCan : false,
       },
       options: [
         {
@@ -1220,6 +1253,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           keepReceipt(command, receipt)
           return receipt
         }
+        const overLimit = notesProblem(command.draft)
+        if (overLimit !== undefined) {
+          const receipt = refused(command, overLimit)
+          keepReceipt(command, receipt)
+          return receipt
+        }
         const queued = {
           ...command,
           draft: withRefs(command.draft, checked.refs),
@@ -1246,6 +1285,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             code: HOST_REFUSAL.nothingToRetry,
             message: "The thread has no message to start again.",
           })
+          keepReceipt(command, receipt)
+          return receipt
+        }
+        // A guard: a stored message passed the limits of its own runner,
+        // which may be looser than the limits of this one.
+        const overLimit = notesProblem(message)
+        if (overLimit !== undefined) {
+          const receipt = refused(command, overLimit)
           keepReceipt(command, receipt)
           return receipt
         }
@@ -1398,6 +1445,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           // owner asked to end the thread, so its cut turn does not resume.
           fail(error, { resume: false })
         }
+        // The copies go in the same step as the rows (spec 5.9, "The
+        // sweep"). A delete whose rows stay keeps them.
+        if (deleting) {
+          await options.copies?.remove(thread).catch((error: unknown) => {
+            console.error(`The copies of the thread ${thread} stay.`, error)
+          })
+        }
         emit({ type: "gone" })
         options.onChange?.()
         return receipt
@@ -1428,6 +1482,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (checked.refusal !== undefined) {
       closed = true
       return refused(command, checked.refusal)
+    }
+    const overLimit = notesProblem(command.message)
+    if (overLimit !== undefined) {
+      closed = true
+      return refused(command, overLimit)
     }
     const start: ThreadStartEvent = {
       type: "thread.start",

@@ -15,7 +15,7 @@ Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.16, and the owne
 3. `PUT /v1/threads/:thread/seen` in `runner/server/server.ts`. A body that does not parse answers 400 `body_invalid`. An unknown thread answers 404 `thread_unknown`. The answer is 200 with `{ seq }`, the mark after the write.
 4. The summary. `summaryOf` in `runner/core/core.ts` sets `seenSeq`. A write that raises the mark sets the summary again in the thread list (`runner/core/list.ts`), so the list stream sends it to each app of the source. A write that does not raise it sends nothing.
 5. The owner's own message. When the thread host (`runner/thread/host.ts`) appends a `user.message` with no `from`, or with the `from` of a device, it raises the mark to the `seq` of that message.
-6. The line rule. The `seen` frame and its rule go in the contract test (`chat/protocol/copy.contract.test.ts`), with no socket: each side sends `seen` when its mark grows, the `index` carries `seenSeq`, and the larger mark wins. The runner side of the socket is hub copy issues 03 to 05.
+6. The line rule. The `seen` frame and its rule go in the contract test (`platform/db/copy.contract.test.ts`), with no socket: each side sends `seen` when its mark grows, the `index` carries `seenSeq`, and the larger mark wins. The runner side of the socket is hub copy issues 03 to 05.
 7. The app:
    - The runner source sets `seenPath: true` in `chat/client/threads/sources.ts`. `writeSeen` in `chat/client/threads/wire.ts` exists already.
    - `useMarkSeen` in `web/src/components/shell.tsx` writes the mark only when the view is open, the window has focus and the last entry is in view. It writes at most once each 2s for each thread.
@@ -52,7 +52,7 @@ The owner picked one mark that the runner and the hub keep in step (spec section
 
 ## Files
 
-Changed: `chat/protocol/thread.ts`, `chat/protocol/line.ts`, `chat/protocol/copy.contract.test.ts`, `runner/store/schema.ts`, `runner/store/migrate.ts`, `runner/store/store.ts`, `runner/server/server.ts`, `runner/core/core.ts`, `runner/core/list.ts`, `runner/thread/host.ts`, `chat/client/threads/sources.ts`, `chat/client/threads/store.ts`, `chat/client/threads/needs-you.ts`, `web/src/components/shell.tsx`, and the fixtures in `tests/fixtures/protocol/`.
+Changed: `chat/protocol/thread.ts`, `chat/protocol/line.ts`, `platform/db/copy.contract.test.ts`, `runner/store/schema.ts`, `runner/store/migrate.ts`, `runner/store/store.ts`, `runner/server/server.ts`, `runner/core/core.ts`, `runner/core/list.ts`, `runner/thread/host.ts`, `chat/client/threads/sources.ts`, `chat/client/threads/store.ts`, `chat/client/threads/needs-you.ts`, `web/src/components/shell.tsx`, and the fixtures in `tests/fixtures/protocol/`.
 
 ## Dependencies
 

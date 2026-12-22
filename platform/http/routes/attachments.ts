@@ -5,7 +5,7 @@
 // with the type that its bytes show, any other file as a download, both with
 // nosniff and a sandbox CSP.
 
-import { disposition } from "@jrnxf/agents/chat/server"
+import { disposition, nameBreaksLine } from "@jrnxf/agents/chat/server"
 
 import { attachmentLimits } from "../../attachments/limits"
 import { UploadError, type AttachmentStore } from "../../attachments/store"
@@ -84,8 +84,8 @@ export function attachmentRoutes(deps: {
           )
         }
         // The UI shows the name as text, and a line break in it would
-        // look like a second line.
-        if (/\p{Cc}/u.test(name)) {
+        // look like a second line. The runner takes the same names.
+        if (nameBreaksLine(name)) {
           throw new HttpError(
             400,
             "bad_request",
