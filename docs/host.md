@@ -33,7 +33,7 @@ Contents:
 | Processors | 1 for each live agent process. The default limit is 4 live runs |
 | Disk | Room for your project, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.7 GB, with the browser not measured). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
-| Network in | The private network only. The browser and the phone reach the service there. No public path. A relay takes the GitHub events, and the service pulls them. The console has no login, see [Access to the console](#access-to-the-console) |
+| Network in | The private network only. The browser and the phone reach the service there. No public path. A relay takes the GitHub events, and the service pulls them. The console has a sign-in, and it is a second wall inside the network gate, see [Access to the console](#access-to-the-console) |
 | HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
 | Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. For a run with a workspace, HTTPS to the hosts of its network level: the platform list and the egress list of the agent at `limited`, and any public host at `full`. HTTPS to `github.com`, if an agent has a workspace. For GitHub events: HTTPS to the Cloudflare API, to the GitHub API and to the address that GitHub gives for a job log. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
@@ -461,7 +461,7 @@ A GitHub App has one webhook URL. When a second agent needs the events of the sa
 | `GITHUB_OWNER_EMAIL` | The owner's commit email, with `GITHUB_OWNER_NAME`. Use an email that is verified on the owner's GitHub account, or GitHub links the commit to no one |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
 | `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app, and of `agents tickets list` on the host. See [Ticket API token](#ticket-api-token) |
-| `TRUSTED_PEERS` | Optional. The addresses that may call every route with no token, split by commas. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
+| `TRUSTED_PEERS` | Optional. The addresses that may call every route, each with its proof, split by commas. Any other address reaches only the run routes, with the runs token. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
 | `RUNS_API_TOKEN` | Required for the command line, on the host too. The bearer token of `agents runs`, `agents reminders` and `agents tickets propose`. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
 
 Four sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
@@ -497,9 +497,9 @@ An approval or a release makes the dispatcher start runs, so keep the token secr
 
 ### The runs token and trusted peers
 
-The Host and Origin checks stop a browser page. They do not stop a machine that reaches the port of the service: it can send the listen address of the service as its Host and its Origin, and so call every route, the owner controls included. To let such a machine run `agents runs` and `agents reminders`, but not answer an approval, set two keys:
+The Host and Origin checks stop a browser page. They do not stop a machine that reaches the port of the service: it can send the listen address of the service as its Host and its Origin. The sign-in stops it unless it holds a credential, and `TRUSTED_PEERS` stops a stolen device credential that comes from another address. To let such a machine run `agents runs` and `agents reminders`, but not answer an approval, set two keys:
 
-- `TRUSTED_PEERS`: the IP addresses that may call every route with no token, split by commas. Name the reverse proxy here. Loopback and `LISTEN_HOST` are always trusted. With no value, every address is trusted, as before.
+- `TRUSTED_PEERS`: the IP addresses that may call every route, each with its proof (a device credential or a token), split by commas. Any other address reaches only the run routes, and only with the runs token: a device credential from there gets 403. Name the reverse proxy here. Loopback and `LISTEN_HOST` are always trusted. With no value, every address is trusted, as before.
 - `RUNS_API_TOKEN`: the bearer token of the command line. Make it with `openssl rand -hex 32`. It must have at least 32 characters.
 
 The runs token is required for the command line, on the host too. Since the sign-in, loopback no longer proves the owner. So `agents runs`, `agents reminders` and `agents tickets propose` send `RUNS_API_TOKEN` with each request from any machine. The command reads the token from its environment. On the host, run it as the account with the env file of the service, as in step 7 of the install. Then the command and the service read the same value:
