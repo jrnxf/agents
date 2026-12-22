@@ -8,6 +8,9 @@
 // - AGENTS_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
 //   FakeTurn }`. The core then plays it with the fake driver instead of
 //   Claude Code, so a test needs no agent and no account.
+//
+// `runner mcp-bridge` runs the stdio bridge of the tools for threads
+// instead (`mcp-bridge/bridge.ts`), for an ACP agent that takes only stdio.
 import {
   approvalEventSchema,
   deltaEventSchema,
@@ -216,6 +219,9 @@ async function makeDriver(
         cwd: place.folder ?? homedir(),
         records,
         models: codexModels,
+        // A new driver of the thread gets a new token (tools for threads
+        // spec, section 5.3).
+        threadTools: tools.access(thread),
         options: () => codexThreadOptions(settings(), codexModels()),
         ...(data !== null && isCodexData(data) ? { data } : {}),
       })
@@ -229,6 +235,8 @@ async function makeDriver(
       data,
       settings,
       records,
+      threadTools: () => tools.access(thread),
+      bridge: bridgeCommand(),
     })
     if (acp !== null) return acp
     if (provider !== "claude") throw new UnknownProvider(provider)
@@ -248,6 +256,19 @@ async function makeDriver(
       options: () => claudeThreadOptions(settings()),
       ...(data !== null && isClaudeData(data) ? { data } : {}),
     })
+  }
+}
+
+/**
+ * The stdio bridge of the tools for threads: this runner with the argument
+ * `mcp-bridge`. In the compiled binary, `Bun.main` is a path inside the
+ * binary, so the binary takes the argument itself.
+ */
+function bridgeCommand(): { command: string; args: string[] } {
+  const compiled = Bun.main.startsWith("/$bunfs/")
+  return {
+    command: process.execPath,
+    args: compiled ? ["mcp-bridge"] : [Bun.main, "mcp-bridge"],
   }
 }
 
@@ -344,9 +365,15 @@ async function main() {
   console.log(`The runner serves ${server.path}.`)
 }
 
-try {
-  await main()
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error))
-  process.exit(1)
+if (process.argv[2] === "mcp-bridge") {
+  // stdout carries JSON-RPC only, so no log line goes there.
+  const { runBridge } = await import("./mcp-bridge/bridge")
+  process.exit(await runBridge())
+} else {
+  try {
+    await main()
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  }
 }
