@@ -25,6 +25,7 @@ import { HostStopped, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
+import { runnerCommand } from "./runner-commands"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
@@ -466,7 +467,10 @@ export function startServer(options: ServerOptions): RunnerServer {
       return problem(400, `version_${version.update}`, version.message)
     }
     if (url.pathname === "/v1/providers" && method === "GET") {
-      return Response.json({ providers: await providers() })
+      return Response.json({ providers: await providers(core.acpAgents) })
+    }
+    if (url.pathname === "/v1/commands" && method === "POST") {
+      return runnerCommand(core.acpAgents, request)
     }
     if (url.pathname === "/v1/limits" && method === "GET") {
       return Response.json({ limits: await readLimits() })
