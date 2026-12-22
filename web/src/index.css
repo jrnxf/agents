@@ -1,6 +1,19 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+/* The keyframes of streamdown's word fade (MarkdownText fadeIn). */
+@import "streamdown/styles.css";
+
+/* MarkdownText fadeIn: a new word starts at 40%, so a text that takes the
+   place of the live step never leaves a blank line. */
+@keyframes sd-wordIn {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 1;
+  }
+}
 
 /* Fonts: Latin subsets only, inlined by the build. */
 @font-face {
