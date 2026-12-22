@@ -725,7 +725,7 @@ export function Pick({
             key={choice.value}
             value={choice.value}
             closeOnClick={item !== pick || !pick.effort}
-            title={choice.value}
+            title={item.option === "provider" ? undefined : choice.value}
           >
             <span className="truncate">{choice.label}</span>
           </DropdownMenuRadioItem>
