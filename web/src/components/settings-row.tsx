@@ -113,6 +113,9 @@ export function ChoiceControl<T extends string>({
           value={choice.value}
           data-choice={choice.value}
           {...(choice.title === undefined ? {} : { title: choice.title })}
+          // The item is a native <button>, so Base UI must not add the
+          // button role and key handling of a <span>.
+          nativeButton
           // 24px items in a 2px frame: 28px, as the buttons and selects of
           // the rows.
           render={<SegmentedControlItem className="h-6 sm:h-6" />}
