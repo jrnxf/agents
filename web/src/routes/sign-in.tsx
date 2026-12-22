@@ -105,10 +105,26 @@ function errorLine(error: unknown): string {
   return "The hub could not sign you in. Try again."
 }
 
-/** The page after a sign-in: the page that asked for it, or home. */
-function pageAfter(): string {
-  const { pathname, search } = window.location
-  return pathname === PAIR_PATH ? "/" : `${pathname}${search}`
+/**
+ * The page after a sign-in, as an absolute URL of the hub: the page that
+ * asked for it, or home. A path that starts with `//` or `/\` names another
+ * host to the browser, and `/.//host/` turns into `//host/` once the dot
+ * goes. So the answer is an absolute URL, and it is home for each such path.
+ */
+export function pageAfter(
+  location: Pick<Location, "origin" | "pathname" | "search">,
+): string {
+  const home = new URL("/", location.origin).href
+  const { pathname, search } = location
+  if (pathname === PAIR_PATH || /^[/\\]{2}/.test(pathname)) return home
+  let page: URL
+  try {
+    page = new URL(pathname + search, location.origin)
+  } catch {
+    return home
+  }
+  const sameHub = page.origin === new URL(location.origin).origin
+  return sameHub && !page.pathname.startsWith("//") ? page.href : home
 }
 
 function SignInSkeleton() {
@@ -177,7 +193,7 @@ function SignInForm({ hubName }: { hubName: string | undefined }) {
         name: thisDeviceName(),
       })
       // A full load: the page and its preloads now carry the cookie.
-      window.location.replace(pageAfter())
+      window.location.replace(pageAfter(window.location))
     } catch (caught) {
       setError(errorLine(caught))
       setSending(false)
