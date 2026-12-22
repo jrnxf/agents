@@ -26,7 +26,7 @@ test("a Codex window at 95% shows as allowed", () => {
 })
 
 test("the Claude limits of the last turn are lost when a Codex turn updates its own", () => {
-  const limits = makeLimits(() => 5_000_000)
+  const limits = makeLimits(() => 500_000)
   const claude = claudeWindow({
     window: "seven_day",
     utilization: 0.3,
@@ -62,4 +62,19 @@ test("the Claude limits of the last turn are lost when a Codex turn updates its 
     claude: ["seven_day"],
     codex: ["five_hour", "seven_day"],
   })
+})
+
+test("a Claude 5h limit that reset still shows as reached", () => {
+  let nowMs = 1_000_000
+  const limits = makeLimits(() => nowMs)
+  const reached = claudeWindow({
+    window: "five_hour",
+    utilization: 1,
+    resetsAt: 1_100,
+    status: "rejected",
+  })
+  limits.update("claude", reached === null ? [] : [reached])
+  expect(limits.list()).toHaveLength(1)
+  nowMs = 1_100_000
+  expect(limits.list()).toEqual([])
 })

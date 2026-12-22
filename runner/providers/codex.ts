@@ -54,16 +54,20 @@ function unavailable(reason: string): Probe {
 /**
  * Keeps the windows of a Codex snapshot (more drivers spec, section 5.8).
  * The read gives the bucket `codex`, the plan of the account. A bucket of
- * another id has its own windows, so it stays out of the plan limits.
+ * another id has its own windows, so it stays out of the plan limits. A
+ * full read (`account/rateLimits/read`) replaces the windows. An update
+ * (`account/rateLimits/updated`) changes only the windows it names.
  */
 export function recordCodexLimits(
   snapshot: Limits,
-  limits: Pick<typeof planLimits, "update"> = planLimits,
+  read: "full" | "update",
+  limits: Pick<typeof planLimits, "update" | "replace"> = planLimits,
 ) {
   const id = snapshot.limitId ?? "codex"
   if (id !== "codex") return []
   const windows = codexWindows(snapshot)
-  limits.update("codex", windows)
+  if (read === "full") limits.replace("codex", windows)
+  else limits.update("codex", windows)
   return windows
 }
 
@@ -128,7 +132,7 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
   const limits = await rpc
     .read("account/rateLimits/read", undefined, rateLimitsRead)
     .catch(() => null)
-  if (limits) recordCodexLimits(limits.rateLimits)
+  if (limits) recordCodexLimits(limits.rateLimits, "full")
   return {
     provider: {
       ...base,

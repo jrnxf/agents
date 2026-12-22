@@ -95,9 +95,13 @@ export function claudeWindow(
 
 export type Limits = {
   /** Keeps each window by its name. A provider keeps the windows that the
-   * reading does not name. */
+   * reading does not name (a sparse update). */
   update(provider: string, windows: readonly PlanLimitWindow[]): void
-  /** The providers with a reading. */
+  /** Sets all the windows of a provider (a full reading). With no window,
+   * the provider has no reading. */
+  replace(provider: string, windows: readonly PlanLimitWindow[]): void
+  /** The providers with a window that did not reset yet. A window whose
+   * reset time passed stays out, and a provider with no window left too. */
   list(): PlanLimits[]
 }
 
@@ -106,20 +110,31 @@ export function makeLimits(now: () => number = Date.now): Limits {
     string,
     { windows: Map<string, PlanLimitWindow>; at: number }
   >()
+  function keep(
+    provider: string,
+    windows: readonly PlanLimitWindow[],
+    entry = kept.get(provider) ?? { windows: new Map(), at: 0 },
+  ) {
+    for (const window of windows) entry.windows.set(window.window, window)
+    entry.at = Math.floor(now() / 1000)
+    kept.set(provider, entry)
+  }
   return {
     update(provider, windows) {
-      if (windows.length === 0) return
-      const entry = kept.get(provider) ?? { windows: new Map(), at: 0 }
-      for (const window of windows) entry.windows.set(window.window, window)
-      entry.at = Math.floor(now() / 1000)
-      kept.set(provider, entry)
+      if (windows.length > 0) keep(provider, windows)
+    },
+    replace(provider, windows) {
+      if (windows.length === 0) kept.delete(provider)
+      else keep(provider, windows, { windows: new Map(), at: 0 })
     },
     list() {
-      return [...kept].map(([provider, { windows, at }]) => ({
-        provider,
-        windows: [...windows.values()],
-        at,
-      }))
+      const seconds = now() / 1000
+      return [...kept].flatMap(([provider, { windows, at }]) => {
+        const open = [...windows.values()].filter(
+          (window) => window.resetsAt > seconds,
+        )
+        return open.length === 0 ? [] : [{ provider, windows: open, at }]
+      })
     },
   }
 }

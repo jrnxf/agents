@@ -476,7 +476,7 @@ export function makeCodexDriver(
   function onRateLimits(p: Proc, params: unknown): boolean {
     const one = rateLimitsUpdated.safeParse(params)
     if (!one.success) return false
-    const windows = recordCodexLimits(one.data.rateLimits)
+    const windows = recordCodexLimits(one.data.rateLimits, "update")
     const turn = turnOn(p)
     if (turn === null) return true
     for (const { window, utilization, resetsAt, status } of windows) {
