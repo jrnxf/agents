@@ -1,6 +1,6 @@
 # The redeem, the cookie and the sign-in page
 
-Status: not built.
+Status: built in PR 588.
 
 Wave 2. Spec: [sign-in and pairing](../spec.md), sections 5.3 (items 5 to 7 and the note on the fragment), 5.5 and 5.6, and "done when" items 2 and 3. The owner's pick: section 6.1.2.
 
