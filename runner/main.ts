@@ -38,6 +38,8 @@ import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
 import { readShellPath } from "./launchd/shell-path"
 import { makeTokenRegistry } from "./mcp/registry"
 import { startToolServer, type ToolServer } from "./mcp/server"
+import { claudeProvider } from "./providers"
+import { codexPath, installCodex } from "./providers/codex"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
 import { threadTools, toolInstructions } from "./tools"
 
@@ -179,7 +181,12 @@ async function makeDriver(
     if (script !== null && (provider === "fake" || provider === "claude")) {
       return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
     }
+    if (provider === "codex" && !codexPath()) {
+      throw new UnknownProvider(provider, installCodex)
+    }
     if (provider !== "claude") throw new UnknownProvider(provider)
+    const claude = claudeProvider()
+    if (!claude.ready) throw new UnknownProvider(provider, claude.reason)
     return makeClaudeDriver({
       sink,
       // A thread with no folder runs in the home folder with no trust mark,
