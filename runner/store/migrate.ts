@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -80,13 +80,19 @@ CREATE TABLE pull_requests (
 ) STRICT, WITHOUT ROWID;
 `
 
-// Version 4: the seen mark of each thread (protocol 5.16).
+// Version 4: the head commit that the owner approved for the runner's own
+// merge when green mark, so the mark survives a restart (spec 5.9).
 const VERSION_4 = `
+ALTER TABLE pull_requests ADD COLUMN approved_head TEXT;
+`
+
+// Version 5: the seen mark of each thread (protocol 5.16).
+const VERSION_5 = `
 ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 `
 
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
-const STEPS = [VERSION_1, VERSION_2, VERSION_3, VERSION_4]
+const STEPS = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5]
 
 /**
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each

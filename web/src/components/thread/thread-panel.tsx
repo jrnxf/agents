@@ -17,6 +17,7 @@ import {
   formatTokens,
   formatUsd,
   pullRequestPanel,
+  pullRequestAction,
   pullRequestRowWord,
   pullRequestSum,
   runningTurnOf,
@@ -218,7 +219,8 @@ function OpenCard({
   const failed = pr.checks.find((check) => check.state === "failed")
   const line = checkLine(pr)
   const box = fixBox(pr, state)
-  const url = pullRequestUrl(repository, pr.number)
+  const url = pullRequestUrl(pr.repository ?? repository, pr.number)
+  const action = pullRequestAction({ pr, state })
   return (
     <div
       data-slot="thread-panel-card"
@@ -237,11 +239,15 @@ function OpenCard({
                 : "text-pass",
           )}
         >
-          {state === "running"
-            ? "Checks run"
-            : failed !== undefined
-              ? `${failed.name} failed`
-              : "Ready"}
+          {pr.draft
+            ? "Draft"
+            : pr.merge === "conflicts"
+              ? "Conflicts"
+              : state === "running"
+                ? "Checks run"
+                : failed !== undefined
+                  ? `${failed.name} failed`
+                  : "Ready"}
         </span>
         {url !== null && (
           <a
@@ -313,49 +319,61 @@ function OpenCard({
           </span>
         </div>
       )}
-      <div className="mt-1 flex gap-1.5 [&>*]:flex-1">
-        {state === "agent-fixing" && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!canStop || pending}
-            onClick={() => onCommand({ type: "turn.cancel" })}
-          >
-            Stop the fix
-          </Button>
-        )}
-        {state === "waits-on-you" && (
-          <Button
-            size="sm"
-            // A second click while the first is in flight would queue a
-            // second fix message.
-            disabled={pending}
-            onClick={() => onCommand(askToFixCommand(pr))}
-          >
-            Ask to fix #{pr.number}
-          </Button>
-        )}
-        {/* The two merges act on GitHub: they wait on the tools for
-            threads spec, so they show but stay off (spec 5.14). */}
-        {state === "running" && (
-          <Button size="sm" disabled>
-            {pr.mergeWhenGreen === true ? (
-              <>
-                <CheckIcon />
-                Merges when green
-              </>
-            ) : (
-              "Merge when green"
-            )}
-          </Button>
-        )}
-        {state === "ready" && (
-          <Button size="sm" disabled>
-            <GitMergeIcon />
-            Merge #{pr.number}
-          </Button>
-        )}
-      </div>
+      {(state === "agent-fixing" || state === "waits-on-you") && (
+        <div className="mt-1 flex gap-1.5 [&>*]:flex-1">
+          {state === "agent-fixing" && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canStop || pending}
+              onClick={() => onCommand({ type: "turn.cancel" })}
+            >
+              Stop the fix
+            </Button>
+          )}
+          {state === "waits-on-you" && (
+            <Button
+              size="sm"
+              // A second click while the first is in flight would queue a
+              // second fix message.
+              disabled={pending}
+              onClick={() => onCommand(askToFixCommand(pr))}
+            >
+              Ask to fix #{pr.number}
+            </Button>
+          )}
+        </div>
+      )}
+      {action && (
+        <Button
+          size="sm"
+          variant={
+            action.type === "pr.merge" && action.when === "off"
+              ? "outline"
+              : "default"
+          }
+          disabled={pending}
+          onClick={() => onCommand(action)}
+        >
+          {action.type === "pr.ready" ? (
+            "Ready for review"
+          ) : action.when === "off" ? (
+            <>
+              <CheckIcon />
+              {pr.mergeWhenGreenBy === "runner"
+                ? "Merges when green on this Mac"
+                : "Merges when green"}
+            </>
+          ) : action.when === "green" ? (
+            "Merge when green"
+          ) : (
+            <>
+              <GitMergeIcon />
+              Merge #{pr.number}
+            </>
+          )}
+        </Button>
+      )}
     </div>
   )
 }
@@ -413,6 +431,7 @@ function PrRow({
 
 /** A command that the panel sends, less its id and its thread. */
 type PanelCommand =
+  | NonNullable<ReturnType<typeof pullRequestAction>>
   | { type: "turn.cancel" }
   | { type: "message.send"; text: string }
 
@@ -978,14 +997,14 @@ export function ThreadPanel({
         // No turn runs: nothing to stop. The button is off then.
         if (turn === null) return
         command = { ...base, type: "turn.cancel", turn }
-      } else {
+      } else if (body.type === "message.send") {
         command = {
           ...base,
           type: "message.send",
           how: "auto",
           draft: { id: crypto.randomUUID(), text: body.text },
         }
-      }
+      } else command = { ...base, ...body }
       inFlight.current = true
       setFailure(null)
       setPending(true)
@@ -1051,7 +1070,9 @@ export function ThreadPanel({
   // "Open PR" names the pull request of the open card, the one in view.
   const reviewPr = panel.open ?? panel.items[0] ?? panel.merged.at(-1) ?? null
   const reviewUrl =
-    reviewPr === null ? null : pullRequestUrl(repository, reviewPr.pr.number)
+    reviewPr === null
+      ? null
+      : pullRequestUrl(reviewPr.pr.repository ?? repository, reviewPr.pr.number)
 
   return (
     <aside

@@ -22,7 +22,9 @@ import {
   type Entry,
   type KeptCommand,
   type MessageFrom,
+  type OpenState,
   type PrLinkEvent,
+  type PrMergeCancelledEvent,
   type QuestionEvent,
   type QuestionUpdateEvent,
   type QuestionView,
@@ -58,6 +60,7 @@ import {
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { endIfSame, type ProcessTable } from "./process"
+import { trackOpen } from "./snapshot"
 
 import type {
   ApprovalAsk,
@@ -144,6 +147,8 @@ export type ThreadHost = {
    */
   create(command: ThreadCreate): Promise<Receipt>
   state(): ThreadState
+  /** What is open now, for a reader that joins in a step, or null. */
+  open(): OpenState | null
   /** The turn that runs, or null. */
   turn(): string | null
   /**
@@ -170,6 +175,7 @@ export type ThreadHost = {
    * entry, and the call gives false.
    */
   link(event: PrLinkEvent, read: unknown): Promise<boolean>
+  mergeCancelled(number: number): Promise<void>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
    * the lane, so no job writes after it. Later calls throw. It resolves
@@ -185,6 +191,9 @@ export type ThreadHost = {
 }
 
 export type HostOptions = {
+  pullRequest?: (
+    command: Extract<Command, { type: "pr.ready" | "pr.merge" }>,
+  ) => Promise<Refusal | null>
   store: Store
   thread: string
   makeDriver: MakeDriver
@@ -474,6 +483,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const facts = emptyFacts()
   const kept = new Map<string, KeptCommand>()
   const readers = new Set<HostReader>()
+  const opened = trackOpen()
   const changes = watchChanges()
   let closed = false
   let deleting = false
@@ -674,6 +684,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   function emit(frame: HostFrame) {
+    opened.see(frame)
     for (const reader of readers) reader(frame)
   }
 
@@ -753,6 +764,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    */
   function halt({ group }: { group: boolean }): Promise<void> {
     closed = true
+    // A host that stopped keeps no open state from before the stop.
+    opened.clear()
     changes.stop()
     halting ??= (async () => {
       for (const approval of facts.approvals.values()) {
@@ -1241,6 +1254,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           command.archived === undefined ? {} : { archived: command.archived },
         )
       }
+      case "pr.ready":
+      case "pr.merge": {
+        const reason = options.pullRequest
+          ? await options.pullRequest(command)
+          : {
+              code: "github_unavailable",
+              message: "GitHub is unavailable on this runner.",
+            }
+        const receipt: Receipt = reason
+          ? refused(command, reason)
+          : { command: command.id, state: "accepted" }
+        keepReceipt(command, receipt)
+        return receipt
+      }
       case "thread.delete": {
         // The turn, the kept process group and each wait for an answer
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
@@ -1468,6 +1495,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }),
     create: (command) => serial(() => create(command)),
     state,
+    open: () => opened.open(),
     turn: () => queueState.turn,
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({
@@ -1495,6 +1523,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       options.onChange?.()
       return stored
     },
+    mergeCancelled: (number) =>
+      serial(async () => {
+        const event: PrMergeCancelledEvent = {
+          type: "pr.merge.cancelled",
+          number,
+        }
+        commit({}, [append(queueState.turn ?? undefined, event)])
+      }),
     link: (event, read) =>
       serial(async () => {
         // GitHub names a repository in any case: the row keeps one form.
