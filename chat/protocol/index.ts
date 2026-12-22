@@ -33,3 +33,6 @@ export * from "./limits"
 
 // Sign-in, issue 03.
 export * from "./access"
+
+// Thread protocol issue 09: the seen mark.
+export * from "./seen"
