@@ -395,22 +395,24 @@ function Shape({ className }: { className: string }) {
   )
 }
 
-/** The shape of three turns while the replay of the log loads. */
+/**
+ * The shape of three turns while the replay of the log loads. The gutter
+ * and the column are those of `ConversationContent`, so each turn comes in
+ * at the edges of its shape.
+ */
 export function ThreadTurnsSkeleton() {
   return (
-    <div
-      data-slot="thread-skeleton"
-      aria-hidden
-      className={cn("mx-auto flex w-full flex-col justify-end px-7", COLUMN)}
-    >
-      {[0, 1, 2].map((turn) => (
-        <div key={turn} className="flex flex-col gap-3">
-          <Shape className="h-9 w-3/5 self-end rounded-xl" />
-          <Shape className="h-[30px] w-44 rounded-lg" />
-          <Skeleton className="h-4 w-4/5" />
-          <Skeleton className="h-4 w-2/3" />
-        </div>
-      ))}
+    <div data-slot="thread-skeleton" aria-hidden className="px-4 md:px-5">
+      <div className={cn("mx-auto flex w-full flex-col justify-end", COLUMN)}>
+        {[0, 1, 2].map((turn) => (
+          <div key={turn} className="flex flex-col gap-3">
+            <Shape className="h-9 w-3/5 self-end rounded-xl" />
+            <Shape className="h-[30px] w-44 rounded-lg" />
+            <Skeleton className="h-4 w-4/5" />
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
