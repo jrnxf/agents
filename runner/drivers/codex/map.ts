@@ -1,7 +1,6 @@
 // The map of Codex app-server notifications to the events of a turn (more
 // drivers spec, section 5.4). It reads with loose schemas, and it skips a
 // kind that it does not know, with one log line per kind (rule 4).
-import { innerCommand } from "./asks"
 import {
   agentMessageItem,
   commandItem,
@@ -75,6 +74,64 @@ function asObject(value: unknown): JsonObject {
   return value === undefined || value === null
     ? {}
     : ({ arguments: value } as unknown as JsonObject)
+}
+
+// Codex runs each command as `<shell> -lc <script>`, with the script quoted
+// as one shell word only where it needs quotes, and its own client shows the
+// script.
+const loginShell = /^(?:\/\S*\/)?(?:ba|z)?sh -lc (.+)$/s
+
+/**
+ * The script of a login shell command, as Codex shows it. Anything that is
+ * not one plain shell word after `-lc` shows in full, so the owner never
+ * reads a wrong command.
+ */
+export function innerCommand(command: string): string {
+  const word = loginShell.exec(command)?.[1]
+  return (word === undefined ? null : shellWord(word)) || command
+}
+
+// The value of one shell word with no expansion: safe bare characters,
+// '...', "..." and a backslash escape. Null for anything else.
+function shellWord(text: string): string | null {
+  let out = ""
+  let at = 0
+  while (at < text.length) {
+    const char = text.charAt(at)
+    if (char === "'") {
+      const end = text.indexOf("'", at + 1)
+      if (end < 0) return null
+      out += text.slice(at + 1, end)
+      at = end + 1
+    } else if (char === '"') {
+      at += 1
+      for (;;) {
+        const one = text.charAt(at)
+        if (one === "" || one === "$" || one === "`") return null
+        at += 1
+        if (one === '"') break
+        const next = text.charAt(at)
+        if (one === "\\" && next === "\n") return null
+        if (one === "\\" && /^[$`"\\]$/.test(next)) {
+          out += next
+          at += 1
+        } else {
+          out += one
+        }
+      }
+    } else if (char === "\\") {
+      const next = text.charAt(at + 1)
+      if (next === "" || next === "\n") return null
+      out += next
+      at += 2
+    } else if (/^[\w@%+=:,./-]$/.test(char)) {
+      out += char
+      at += 1
+    } else {
+      return null
+    }
+  }
+  return out
 }
 
 function stringify(value: unknown) {

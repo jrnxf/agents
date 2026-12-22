@@ -4,13 +4,13 @@
 // cursor of a stream in the `Last-Event-ID` header, as the runner reads it.
 import { parseSseFrame, readProviders } from "@jrnxf/agents/chat/client"
 import {
-  attachmentRefSchema,
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
   commandAnswerSchema,
   SessionGoneError,
   sourceInfoSchema,
   threadSummarySchema,
+  uploadAnswerSchema,
   type AttachmentRef,
   type Command,
   type CommandAnswer,
@@ -65,8 +65,6 @@ export class ProtocolError extends Error {
 }
 
 const problemSchema = z.looseObject({ code: z.string(), message: z.string() })
-
-const uploadSchema = z.looseObject({ attachment: attachmentRefSchema })
 
 const listSchema = z.looseObject({
   threads: z.array(threadSummarySchema),
@@ -177,7 +175,7 @@ export function makeProtocolClient(
           ...(signal === undefined ? {} : { signal }),
         },
       )
-      return uploadSchema.parse(body).attachment
+      return uploadAnswerSchema.parse(body).attachment
     },
     thread(id) {
       return {

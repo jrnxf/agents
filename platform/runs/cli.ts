@@ -17,6 +17,7 @@
 import { parseArgs } from "node:util"
 
 import { efforts } from "../define/run-model"
+import { hostToken, missingRunsToken } from "../service-address"
 import { credentialFact } from "./credential-fact"
 import { feedFilters } from "./feed"
 import {
@@ -55,7 +56,8 @@ Each command takes:
 
 show prints the transcript so far. watch follows the run to its end, and so does --wait.
 A command with --wait also takes --timeout <seconds>.
-With AGENTS_RUNS_TOKEN_FILE set, each request carries the runs token in that file.
+Each request carries the runs token: the one in the file of AGENTS_RUNS_TOKEN_FILE,
+else RUNS_API_TOKEN. On the host, run the command with the env file of the service.
 
 watch and --wait exit with:
   0  The run succeeded
@@ -66,7 +68,10 @@ watch and --wait exit with:
 export type RunsCommandDeps = {
   /** The origin of the service, such as http://127.0.0.1:3000. */
   url: string
-  /** The runs token, for a machine that the service does not trust. */
+  /**
+   * The runs token from AGENTS_RUNS_TOKEN_FILE. Without it, the command sends
+   * RUNS_API_TOKEN of its environment, and refuses to run with neither.
+   */
   token?: string
   /** Prints one line of the answer. */
   out: (line: string) => void
@@ -167,10 +172,17 @@ export async function runRunsCommand(
     return 1
   }
 
+  // Since the sign-in, the service proves each request, from loopback too
+  // (sign-in spec 5.13). So a command with no token calls nothing.
+  const token = deps.token ?? hostToken(process.env, "RUNS_API_TOKEN")
+  if (token === undefined) {
+    deps.err(missingRunsToken)
+    return 1
+  }
   const json = flags.json === true
   const client = createClient(
     (flags.url ?? deps.url).replace(/\/+$/, ""),
-    deps.token,
+    token,
   )
   const retryMs = deps.retryMs ?? 1000
   const print = (value: unknown, text: string) =>

@@ -1,5 +1,5 @@
-// The pull request tools: `pr.open`, `pr.link`, `pr.read`, `pr.check_log`
-// and `pr.update` (tools for threads spec, sections 5.5 and 5.9). Each one
+// The pull request tools: `pr.open`, `pr.link`, `pr.read`, `pr.check_log`,
+// `pr.update` and `pr.merge` (tools for threads spec, sections 5.5 and 5.9). Each one
 // runs `gh` through the GitHub client of the runner, with the owner's
 // sign-in, and `pr.open` pushes with git and the owner's git credentials.
 //
@@ -9,6 +9,7 @@
 // through a shell. A failure comes back as one sentence of the runner,
 // never the output of `gh` or git: it can hold a URL with a token.
 
+import { commitShaSchema } from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
 
 import {
@@ -21,6 +22,7 @@ import {
   type Repository,
 } from "../github/client"
 import { currentBranch, GitError, originOf, pushBranch } from "../github/git"
+import { causeId } from "./ids"
 import {
   defineTool,
   fail,
@@ -439,5 +441,87 @@ export const prUpdate = defineTool({
   },
 })
 
+export const prMerge = defineTool({
+  name: "merge",
+  description:
+    "Ask the owner to merge a linked pull request now or when checks pass. Each call needs a new approval.",
+  input: z.strictObject({
+    number: numberInput,
+    when: z.enum(["now", "green"]),
+  }),
+  // Even a driver that allows all tools needs the owner’s approval here.
+  changes: "approval",
+  handler(input, context) {
+    return guarded(async () => {
+      const { runner, caller, toolUseId, signal } = context
+      const pulls = pullsOf(context)
+      const repository = await repositoryOf(placeOf(context))
+      const thread = caller.thread
+      const number = numberOf(pulls, thread, repository, input.number)
+      const name = formatRepository(repository).toLowerCase()
+      const linked = pulls
+        .rows(thread)
+        .some((r) => r.repository === name && r.number === number)
+      if (!linked)
+        return fail("This pull request is not linked to this thread.")
+      const read = await pulls.github.read(repository, number)
+      const head = read.head
+      if (
+        read.state !== "open" ||
+        !head ||
+        !commitShaSchema.safeParse(head).success
+      )
+        return fail("GitHub gave no open pull request with a head commit.")
+      const { when } = input
+      if (signal.aborted) return fail("The calling turn ended.")
+      try {
+        const reply = await runner.ask(thread, caller.turn, {
+          step: null,
+          toolName: "mcp__pr__merge",
+          toolUseId: toolUseId ?? "",
+          input: { number, when },
+          reason: null,
+          question: `Merge ${name}#${number} ${when === "green" ? "when checks pass" : "now"}?`,
+          effect:
+            when === "green"
+              ? "This Mac merges this commit when its checks pass. A later push cancels it."
+              : "This merges the pull request on GitHub.",
+          fields: [],
+          body: null,
+          calls: 1,
+          pullRequest: {
+            repository: name,
+            number,
+            title: read.title,
+            head,
+            base: null,
+            body: "",
+          },
+        })
+        if (reply.answer !== "approve")
+          return fail("The owner did not approve the merge.")
+      } catch {
+        return fail("The merge approval closed without an answer.")
+      }
+      if (signal.aborted) return fail("The calling turn ended.")
+      const receipt = await runner.command({
+        type: "pr.merge",
+        thread,
+        repository: name,
+        number,
+        when,
+        head,
+        id:
+          toolUseId === null
+            ? crypto.randomUUID()
+            : causeId(`pr.merge:${thread}:${toolUseId}`),
+      })
+      return receipt.state === "refused"
+        ? fail(receipt.reason.message)
+        : ok({ number, when, head })
+    })
+  },
+})
+
 /** The pull request tools, in the order of `tools/list`. */
-export const prTools = [prOpen, prLink, prRead, prCheckLog, prUpdate]
+export const prTools = [prOpen, prLink, prRead, prCheckLog, prUpdate, prMerge]

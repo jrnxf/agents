@@ -18,6 +18,8 @@ import type {
   QuestionAnswer,
 } from "../../queue/types"
 
+import { innerCommand } from "./map"
+
 /** The answers of a command or a file change approval. */
 export type Decision = "accept" | "acceptForSession" | "decline" | "cancel"
 
@@ -111,15 +113,6 @@ const userInput = z.looseObject({
     }),
   ),
 })
-
-// Codex runs each command as `<shell> -lc '<command>'`, and its own client
-// shows the inner command.
-const loginShell = /^(?:\/\S*\/)?(?:ba|z)?sh -lc '((?:[^']|'\\'')*)'$/s
-
-export function innerCommand(command: string): string {
-  const inner = loginShell.exec(command)?.[1]
-  return inner === undefined ? command : inner.replaceAll("'\\''", "'")
-}
 
 /** The place of an item in the thread: its step, if the map has one. */
 export type ItemLookup = (itemId: string) => {

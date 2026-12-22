@@ -139,6 +139,8 @@ export const pullRequests: FakeFixture = {
         number: 214,
         title: "Show the start list in each rider's time zone",
         state: "open",
+        repository: REPOSITORY,
+        head: "a".repeat(40),
         checks: [
           check("lint", "passed", 19),
           check("typecheck", "passed", 38),
@@ -153,6 +155,8 @@ export const pullRequests: FakeFixture = {
         number: 215,
         title: "Add the time zone to the start list export",
         state: "open",
+        repository: REPOSITORY,
+        head: "a".repeat(40),
         checks: [
           check("lint", "passed", 20),
           check("typecheck", "passed", 40),
@@ -167,6 +171,8 @@ export const pullRequests: FakeFixture = {
         number: 216,
         title: "Show the zone name in the date header",
         state: "open",
+        repository: REPOSITORY,
+        head: "a".repeat(40),
         checks: [
           check("lint", "passed", 18),
           check("typecheck", "passed", 37),

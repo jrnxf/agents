@@ -12,6 +12,7 @@ import {
 import { makeCodexDriver, type Timers } from "./driver"
 import {
   makeFakeCodex,
+  openTurnsOf,
   receivedBy,
   type FakeCodexStep,
 } from "./fake-app-server"
@@ -156,11 +157,6 @@ const heldCommand = (turn: string) => [
   turnStarted(turn),
   item("started", turn, command("c1", "inProgress")),
 ]
-// The turn of the contract case that starts after a stop.
-const nextTurn = [
-  startTurn("t-next", [turnStarted("t-next")]),
-  interruptTurn("t-next"),
-]
 // Codex asks before it runs the held command.
 const commandApproval = (turn: string, id = 50) => ({
   id,
@@ -195,7 +191,6 @@ const askOne = (
   options: unknown[] | null,
   isSecret = false,
 ) => ({ id, header: id, question, isOther: true, isSecret, options })
-
 function scriptOf(scenario: DriverScenario): FakeCodexStep[] {
   switch (scenario) {
     case "answer":
@@ -213,12 +208,11 @@ function scriptOf(scenario: DriverScenario): FakeCodexStep[] {
         },
         { reply: { id: 50, result: { decision: "cancel" } } },
         interruptTurn("t1"),
-        ...nextTurn,
       ]
     case "resume":
       return [...boot("resume"), startTurn("t1", answer("t1", "Back."))]
     case "silent":
-      return [...boot(), startTurn("t1"), interruptTurn("t1"), ...nextTurn]
+      return [...boot(), startTurn("t1"), interruptTurn("t1")]
     case "tool-held":
       return [
         ...boot(),
@@ -232,7 +226,6 @@ function scriptOf(scenario: DriverScenario): FakeCodexStep[] {
           ],
         },
         interruptTurn("t1"),
-        ...nextTurn,
       ]
   }
 }
@@ -259,14 +252,28 @@ function make(
   return { driver, clock, dir }
 }
 
+// Resolves when the fake app-server reported a Codex turn open.
+async function opened(dir: string) {
+  const deadline = Date.now() + 5_000
+  while (openTurnsOf(dir).length === 0) {
+    if (Date.now() > deadline) throw new Error("Codex opened no turn.")
+    await Bun.sleep(10)
+  }
+}
+
 driverContract(
   "the Codex driver",
   (scenario, sink): MadeDriver => {
     // The stream stands still at the tool call, or before the first event.
     let seen: () => void = () => {}
     const still = new Promise<void>((resolve) => (seen = resolve))
+    let gone = false
     const watched: DriverSink = {
       ...sink,
+      exited(turn, pid, end) {
+        sink.exited(turn, pid, end)
+        gone = true
+      },
       event(turn, event) {
         sink.event(turn, event)
         if (
@@ -279,14 +286,20 @@ driverContract(
         }
       },
     }
-    const { driver, clock } = make(scriptOf(scenario), watched)
+    const { driver, clock, dir } = make(scriptOf(scenario), watched)
     return {
       driver,
       // The steer of the fake Codex ends the command.
       release: () => {},
-      held: () => still,
+      // The silent turn stands still once Codex took it: a stop before
+      // that could not tell a stop that waits from one that does not.
+      held: () =>
+        scenario === "silent" ? still.then(() => opened(dir)) : still,
       data: { threadId: thread, nextStep: 4 },
       idle: async () => clock.advance(120_000),
+      // A Codex turn that the fake app-server reported open still runs,
+      // unless its process is gone.
+      running: () => !gone && openTurnsOf(dir).length > 0,
     }
   },
   { processPerTurn: false },
@@ -503,8 +516,13 @@ test("a stop that Codex does not answer ends its process, and the next turn resu
   await driver.start("turn-1", draft("d1", "Read the note."))
   await still
   const stopped = driver.stop("turn-1")
-  // Let the interrupt go out before the clock passes the grace time.
-  await Bun.sleep(50)
+  // Codex got the interrupt and does not answer it. Then the clock passes
+  // the grace time.
+  const deadline = Date.now() + 5_000
+  while (!receivedBy(dir).some((one) => one.method === "turn/interrupt")) {
+    if (Date.now() > deadline) throw new Error("No interrupt.")
+    await Bun.sleep(10)
+  }
   clock.advance(5_000)
   await stopped
   const first = record.calls.flatMap((call) =>
