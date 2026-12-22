@@ -14,6 +14,7 @@ import {
   refuseUnknownCommand,
   repositoryAddSchema,
   repositoryPatchSchema,
+  runnerSettingsPatchSchema,
   type SourceInfo,
 } from "@jrnxf/agents/chat/protocol"
 import { disposition } from "@jrnxf/agents/chat/server"
@@ -525,6 +526,26 @@ export function startServer(options: ServerOptions): RunnerServer {
     }
     if (url.pathname === "/v1/providers" && method === "GET") {
       return Response.json({ providers: await providers() })
+    }
+    // The settings of the runner (tools for threads spec 5.11).
+    if (url.pathname === "/v1/settings" && method === "GET") {
+      return Response.json(core.settings())
+    }
+    if (url.pathname === "/v1/settings" && method === "PATCH") {
+      const patch = runnerSettingsPatchSchema.safeParse(
+        await request.json().catch(() => null),
+      )
+      if (!patch.success) {
+        return problem(
+          400,
+          "settings_invalid",
+          "The body is not a settings patch.",
+        )
+      }
+      const { autoFix } = patch.data
+      return Response.json(
+        core.changeSettings(autoFix === undefined ? {} : { autoFix }),
+      )
     }
     if (
       (url.pathname === "/v1/threads" ||

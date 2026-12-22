@@ -206,7 +206,7 @@ export type ThreadHost = {
 
 export type HostOptions = {
   pullRequest?: (
-    command: Extract<Command, { type: "pr.ready" | "pr.merge" }>,
+    command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
   ) => Promise<Refusal | null>
   store: Store
   /**
@@ -1489,7 +1489,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         )
       }
       case "pr.ready":
-      case "pr.merge": {
+      case "pr.merge":
+      case "pr.fix": {
         const reason = options.pullRequest
           ? await options.pullRequest(command)
           : {

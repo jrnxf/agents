@@ -10,7 +10,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -111,9 +111,22 @@ CREATE TABLE attachment_refs (
 CREATE INDEX attachment_refs_hash ON attachment_refs (hash);
 `
 
-// Version 6: the `repositories` table of the trust mark (runner spec 5.11
+// Version 6: auto-fix of a failed check (tools for threads issue 07). The
+// `settings` table holds one row, made here, with the default of each new
+// pull request. `fix_head` is the head commit of the last fix notice of a
+// pull request, so one commit gets one notice.
+const VERSION_6 = `
+CREATE TABLE settings (
+  key INTEGER PRIMARY KEY NOT NULL CHECK (key = 1),
+  auto_fix INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO settings (key) VALUES (1);
+ALTER TABLE pull_requests ADD COLUMN fix_head TEXT;
+`
+
+// Version 7: the `repositories` table of the trust mark (runner spec 5.11
 // and 5.16), and the marks of the first start of this round.
-const VERSION_6_TABLE = `
+const VERSION_7_TABLE = `
 CREATE TABLE repositories (
   id TEXT PRIMARY KEY NOT NULL,
   folder TEXT NOT NULL UNIQUE,
@@ -132,7 +145,7 @@ CREATE TABLE repositories (
  * that does not hold the temp folder (`canHoldMark`): a mark covers each
  * folder below it, so a mark on a shared folder such as `/tmp` would trust
  * a folder that another user makes there. A folder that is gone gets no
- * row. The step runs once, when the store reaches version 6, so it never
+ * row. The step runs once, when the store reaches version 7, so it never
  * marks a folder again.
  */
 function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
@@ -180,7 +193,8 @@ const STEPS: Step[][] = [
   [VERSION_3],
   [VERSION_4],
   [VERSION_5],
-  [VERSION_6_TABLE, markFirstFolders],
+  [VERSION_6],
+  [VERSION_7_TABLE, markFirstFolders],
 ]
 
 /**

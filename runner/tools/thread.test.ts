@@ -169,6 +169,7 @@ async function ownerThread(
   s: Setup,
   permissionMode: string,
   text = "Go.",
+  provider = "fake",
   place: ThreadPlace = {},
 ) {
   const thread = crypto.randomUUID()
@@ -178,7 +179,7 @@ async function ownerThread(
     type: "thread.create",
     runner: s.runner.id,
     place,
-    provider: "fake",
+    provider,
     model: "claude-haiku-5-5",
     permissionMode,
     message: { id: crypto.randomUUID(), text },
@@ -330,7 +331,9 @@ describe("the child thread tools", () => {
     const work = mkdtempSync(join(markableTempdir(), "thread-tools-work-"))
     cleanups.push(() => rmSync(work, { recursive: true, force: true }))
     const mark = await s.runner.repositories.add(work, true)
-    const parent = await ownerThread(s, "default", "Go.", { folder: work })
+    const parent = await ownerThread(s, "default", "Go.", "fake", {
+      folder: work,
+    })
     s.runner.repositories.trust(mark.id, false)
 
     const started = await call(s, parent, "start", {
@@ -502,6 +505,45 @@ describe("the child thread tools", () => {
       from: { kind: "thread", thread: caller },
     })
   })
+  // Bug: the ranks of two providers do not compare, so a Claude agent in
+  // acceptEdits sends work to a Codex thread in Full Access with no ask.
+  test("a Claude agent sends work to a wider Codex thread with no approval", async () => {
+    const s = setup()
+    const caller = await ownerThread(s, "acceptEdits", "Go.", "claude")
+    const same = await ownerThread(s, "auto", "Go.", "codex")
+    const wide = await ownerThread(s, "full-access", "Go.", "codex")
+    for (const target of [same, wide]) {
+      await s.drivers.get(target)?.held()
+      s.drivers.get(target)?.release()
+      await waitFor(() => s.runner.caller(target) === null, "the turn ends")
+    }
+
+    // Default (auto) has the rank of acceptEdits, so the send needs no ask.
+    const sent = await call(s, caller, "send", { thread: same, text: "Edit." })
+    expect(sent.error).toBeNull()
+    await waitFor(
+      () => fromThreads(s.runner.log(same)).length === 1,
+      "the message",
+    )
+
+    const denied = call(s, caller, "send", { thread: wide, text: "Push." })
+    const card = () =>
+      (s.runner.log(caller) ?? []).find(
+        (entry) => entry.event.type === "approval",
+      )
+    await waitFor(() => card() !== undefined, "the approval card")
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread: caller,
+      type: "approval.answer",
+      approval: String(card()?.event.id),
+      answer: "deny",
+    })
+    expect(receipt.state).toBe("accepted")
+    expect((await denied).error).toContain("Nothing was sent")
+    expect(fromThreads(s.runner.log(wide))).toHaveLength(0)
+  })
+
   // Bug: an unranked mode counted as the widest for the caller too, so a
   // thread with the empty mode (Claude Code then runs the mode of its own
   // settings) could start a child in bypassPermissions.
