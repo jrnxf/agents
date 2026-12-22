@@ -1,3 +1,8 @@
+import {
+  ENTRY_MAX_BYTES,
+  messageFits,
+  REFUSAL,
+} from "@jrnxf/agents/chat/protocol"
 import { join } from "node:path"
 
 import { attachmentLimits } from "../attachments/limits"
@@ -175,6 +180,30 @@ function unknown(command: Command): Receipt {
   }
 }
 
+// Protocol issue 08: the size limit of an entry (spec 5.15).
+/**
+ * The refusal of a `message.send` or a `thread.create` whose message would
+ * be over the size limit of an entry, or null. The runner never cuts the
+ * words of the owner, and the log gets no entry of the refused command.
+ */
+function refuseLargeMessage(command: Command): Receipt | null {
+  const draft =
+    command.type === "thread.create"
+      ? command.message
+      : command.type === "message.send"
+        ? command.draft
+        : null
+  if (draft === null || messageFits(draft)) return null
+  return {
+    command: command.id,
+    state: "refused",
+    reason: {
+      code: REFUSAL.messageTooLarge,
+      message: `The message is over the size limit of an entry, ${ENTRY_MAX_BYTES / 1024} KiB. Send the text as a file.`,
+    },
+  }
+}
+
 function modeOf(host: ThreadHost) {
   return (
     host.state().options.find((option) => option.id === "permissionMode")
@@ -329,6 +358,7 @@ export function startRunner(options: RunnerOptions): Runner {
     const host = makeThreadHost({
       ...(watch ? { pullRequest: watch.command } : {}),
       store,
+      files: attachments,
       thread,
       makeDriver(input) {
         const driver = options.makeDriver({ ...input, records })
@@ -501,6 +531,8 @@ export function startRunner(options: RunnerOptions): Runner {
 
   async function command(command: Command): Promise<Receipt> {
     if (stopped) throw new Error("The runner stopped.")
+    const tooLarge = refuseLargeMessage(command)
+    if (tooLarge !== null) return tooLarge
     const thread = command.thread
     const host = hosts.get(thread)
     if (host !== undefined) {

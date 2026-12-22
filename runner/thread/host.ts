@@ -19,6 +19,7 @@ import {
   type ApprovalEvent,
   type ApprovalUpdateEvent,
   type Command,
+  type Cut,
   type DeltaEvent,
   type Draft,
   type Entry,
@@ -48,6 +49,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
+import { AttachmentRefused, type AttachmentStore } from "../attachments/store"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
@@ -60,6 +62,7 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
+import { cutEvent, cutFileName, type CutPart } from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
 import { trackOpen } from "./snapshot"
 
@@ -224,6 +227,12 @@ export type HostOptions = {
   titleOf?: (thread: string) => string | undefined
   /** The times of the reads of the changes of the place. A test makes them short. */
   changesTiming?: Partial<ChangesTiming>
+  // Protocol issue 08.
+  /**
+   * The file store that keeps the whole string of each cut of an event over
+   * the size limit (spec 5.15). With none, each cut gets `file: null`.
+   */
+  files?: Pick<AttachmentStore, "put">
 }
 
 /**
@@ -879,6 +888,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (batch === items) batch = null
     const staged: Entry[] = []
     const after: HostFrame[] = []
+    const holds: string[] = []
     let data: DriverData | undefined
     for (const item of items) {
       if (item.kind === "saved") {
@@ -892,7 +902,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }
       // The result comes through `ended` only.
       if (item.event.type === "result") continue
-      staged.push(append(item.turn, item.event))
+      const fitted = await fitEvent(item.event)
+      holds.push(...fitted.holds)
+      staged.push(append(item.turn, fitted.event))
     }
     if (staged.length === 0 && data === undefined && after.length === 0) {
       return
@@ -902,7 +914,59 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return
     }
     // A delta goes only to the readers, after the entries before it.
-    commit(data === undefined ? {} : { driver: { data } }, staged, after)
+    commit(
+      {
+        ...(data === undefined ? {} : { driver: { data } }),
+        ...(holds.length > 0 ? { holds } : {}),
+      },
+      staged,
+      after,
+    )
+  }
+
+  /**
+   * The event cut to the size limit of an entry (protocol issue 08, spec
+   * 5.15), with the whole string of each cut in the file store. The file is
+   * written before its entry, and the commit of the entry holds it for the
+   * thread. A crash between the two leaves a file that no row holds, and
+   * the sweep removes it after 24h. A string over the file limit, or a host
+   * with no file store, gets `file: null`.
+   */
+  async function fitEvent<T extends { type: string }>(
+    event: T,
+  ): Promise<{ event: T; holds: string[] }> {
+    const { event: fitted, parts } = cutEvent(event)
+    if (parts.length === 0) return { event, holds: [] }
+    const holds: string[] = []
+    const cuts: Cut[] = []
+    for (const part of parts) {
+      const file = await storeWhole(event.type, part)
+      if (file !== null) holds.push(file)
+      cuts.push({ path: part.path, bytes: part.bytes, file })
+    }
+    return { event: { ...fitted, cut: cuts }, holds }
+  }
+
+  async function storeWhole(
+    type: string,
+    part: CutPart,
+  ): Promise<string | null> {
+    if (
+      options.files === undefined ||
+      part.bytes > attachmentLimits.fileBytes
+    ) {
+      return null
+    }
+    try {
+      const stored = await options.files.put(
+        new TextEncoder().encode(part.whole),
+        cutFileName(type, part.path),
+      )
+      return stored.id
+    } catch (error) {
+      if (error instanceof AttachmentRefused) return null
+      throw error
+    }
   }
 
   /** The approval updates that close each open approval of a turn. */

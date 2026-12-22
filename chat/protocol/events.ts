@@ -775,3 +775,29 @@ export type PlatformEvent = StoredEvent | DeltaEvent
 export function isStored(event: PlatformEvent): event is StoredEvent {
   return "seq" in event
 }
+
+// Protocol issue 08: the size limit of an entry (spec 5.15).
+
+/** The most bytes of the JSON of one event, in UTF-8 (spec 5.15). */
+export const ENTRY_MAX_BYTES = 65_536
+
+/** The size of the JSON of one event, in UTF-8. */
+export function eventBytes(event: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(event)).byteLength
+}
+
+/**
+ * One cut string of an event. A runner that cut an event over the limit
+ * lists each cut string in the `cut` field of the event.
+ */
+export type Cut = {
+  /** The place of the string, as keys and indexes: `["output"]`. */
+  path: (string | number)[]
+  /** The size of the whole string, in UTF-8 bytes. */
+  bytes: number
+  /**
+   * The id of the whole string in the file store of the runner
+   * (`GET /v1/attachments/:id`), or null when the store refused it.
+   */
+  file: string | null
+}
