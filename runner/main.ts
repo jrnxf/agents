@@ -185,6 +185,7 @@ async function makeDriver(
     data,
     settings,
     records,
+    files,
     trusted,
   }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
@@ -204,6 +205,7 @@ async function makeDriver(
       cwd: place.folder ?? homedir(),
       projectSettings: trusted,
       records,
+      files,
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),

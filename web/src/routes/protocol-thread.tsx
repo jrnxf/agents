@@ -5,9 +5,12 @@
 import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
-import { protocolThreadsQuery } from "@/api/protocol-source"
+import {
+  protocolArchivedThreadsQuery,
+  protocolThreadsQuery,
+} from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
-import { useThreadListSnapshot } from "@/app/thread-list"
+import { useThreadList, useThreadListSnapshot } from "@/app/thread-list"
 import {
   blocksThread,
   RunnerDownNotice,
@@ -38,13 +41,29 @@ export function ProtocolThreadPage({
   const info =
     snapshot.sources.find((state) => state.config.kind === "runner")?.info ??
     null
-  const summaries = React.useMemo(
-    () =>
-      snapshot.all
-        .filter((thread) => thread.sourceKind === "runner")
-        .map((thread) => thread.summary),
-    [snapshot.all],
+  // The default list leaves archived threads out (protocol 5.21). An
+  // archived thread that the list does not hold follows the archived list
+  // while it is open, so its panel has its own summary.
+  const list = useThreadList()
+  const { data: archivedAtLoad } = useQuery({
+    ...protocolArchivedThreadsQuery,
+    enabled: false,
+  })
+  const inList = snapshot.all.some((thread) => thread.summary.id === threadId)
+  const followsArchived =
+    !inList && Boolean(archivedAtLoad?.some((one) => one.id === threadId))
+  React.useEffect(
+    () => (followsArchived ? list.followArchived() : undefined),
+    [list, followsArchived],
   )
+  const summaries = React.useMemo(() => {
+    const byId = new Map(
+      [...snapshot.archived, ...snapshot.all]
+        .filter((thread) => thread.sourceKind === "runner")
+        .map((thread) => [thread.summary.id, thread.summary]),
+    )
+    return [...byId.values()]
+  }, [snapshot.all, snapshot.archived])
   const runner = useRunnerView()
   const down = blocksThread(runner) ? (
     <RunnerDownNotice view={runner} />
@@ -92,15 +111,21 @@ export function ProtocolThreadPage({
  * owner never sees one skeleton swap for another.
  */
 export function ThreadPending({ threadId }: { threadId: string }) {
-  // The loader fetches the list. This reads the cache only.
+  // The loader fetches the list, then the archived list when the thread
+  // is not in it. This reads the cache only.
   const { data: threads } = useQuery({
     ...protocolThreadsQuery,
     enabled: false,
   })
-  if (threads === undefined) return <div aria-busy className="h-full" />
-  return threads.some((thread) => thread.id === threadId) ? (
-    <ThreadViewSkeleton />
-  ) : (
-    <RunSkeleton />
-  )
+  const { data: archived } = useQuery({
+    ...protocolArchivedThreadsQuery,
+    enabled: false,
+  })
+  const holds = (list: readonly { id: string }[] | undefined) =>
+    list?.some((thread) => thread.id === threadId) ?? false
+  if (holds(threads) || holds(archived)) return <ThreadViewSkeleton />
+  if (threads === undefined || archived === undefined) {
+    return <div aria-busy className="h-full" />
+  }
+  return <RunSkeleton />
 }
