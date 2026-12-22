@@ -351,26 +351,31 @@ async function hubPath(
   url: URL,
 ): Promise<Response | null> {
   if (url.pathname !== "/v1/hub") return null
-  if (request.method === "GET") return Response.json(await hub.state())
-  if (request.method === "DELETE") return Response.json(await hub.leave())
-  if (request.method !== "PUT") return null
-  const body = runnerHubPairSchema.safeParse(
-    await request.json().catch(() => null),
-  )
-  if (!body.success) {
-    return problem(
-      400,
-      "body_invalid",
-      "The body must be { url, code }, with an https URL.",
-    )
-  }
   try {
+    if (request.method === "GET") return Response.json(await hub.state())
+    if (request.method === "DELETE") return Response.json(await hub.leave())
+    if (request.method !== "PUT") return null
+    const body = runnerHubPairSchema.safeParse(
+      await request.json().catch(() => null),
+    )
+    if (!body.success) {
+      return problem(
+        400,
+        "body_invalid",
+        "The body must be { url, code }, with an https URL.",
+      )
+    }
     return Response.json(await hub.pair(body.data))
   } catch (error) {
     if (error instanceof HubPairingError) {
       return problem(error.status, error.code, error.message)
     }
-    throw error
+    // A data folder that the runner cannot read or write.
+    return problem(
+      500,
+      "runner_failed",
+      error instanceof Error ? error.message : String(error),
+    )
   }
 }
 
