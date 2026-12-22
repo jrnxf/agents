@@ -10,6 +10,7 @@ import {
   MessageScrollerViewport,
   useMessageScroller,
 } from "@/components/ui/message-scroller"
+import { useScrollMotion } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 /**
@@ -226,14 +227,17 @@ export function ConversationItem({
  * view is away from the end. It hides while the pinned bar of a run shows,
  * so one control shows above the composer at a time, at every width. It sits
  * above the queue of the composer (--conversation-overlay), which lies over
- * the end of the transcript.
+ * the end of the transcript. Under reduced motion it jumps to the end at
+ * once, as the scroller scrolls smooth by default.
  */
 export function ConversationScrollButton({
   className,
   ...props
 }: React.ComponentProps<typeof MessageScrollerButton>) {
+  const behavior = useScrollMotion()
   return (
     <MessageScrollerButton
+      behavior={behavior}
       variant="outline"
       size="sm"
       className={cn(

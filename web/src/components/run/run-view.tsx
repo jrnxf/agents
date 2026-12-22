@@ -73,7 +73,7 @@ import { ReviewProvider, useReview } from "@/components/review/review-state"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Collapsible } from "@/components/ui/collapsible"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
-import { reducedMotion } from "@/hooks/use-media-query"
+import { scrollMotion } from "@/hooks/use-media-query"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
 
@@ -563,7 +563,7 @@ function RunViewInner({
               align: "end",
               // The browser scrolls smooth even when the owner asks for
               // less motion, so the jump asks for it only then.
-              behavior: reducedMotion() ? "auto" : "smooth",
+              behavior: scrollMotion(),
               scrollMargin: jumpMargin(anchors, pinned),
             }),
           )

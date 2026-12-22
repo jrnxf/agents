@@ -30,6 +30,19 @@ export function reducedMotion(): boolean {
   return window.matchMedia(REDUCED_MOTION_QUERY).matches
 }
 
+/**
+ * The behavior of a scroll that moves the page for the owner: smooth, or at
+ * once under reduced motion. For code outside a render.
+ */
+export function scrollMotion(): ScrollBehavior {
+  return reducedMotion() ? "auto" : "smooth"
+}
+
+/** The behavior of a scroll, as `scrollMotion`, for a render. */
+export function useScrollMotion(): ScrollBehavior {
+  return useMediaQuery(REDUCED_MOTION_QUERY) ? "auto" : "smooth"
+}
+
 /** The `md` breakpoint of Tailwind: the sidebar shows, not the sheet. */
 export const WIDE_QUERY = "(min-width: 48rem)"
 
