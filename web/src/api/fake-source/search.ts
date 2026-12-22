@@ -23,7 +23,7 @@ export const searchModule: FakeModule = {
       return problem(
         400,
         "query_invalid",
-        "q must have 3 to 200 characters, and archived must be exclude or only.",
+        "q must have 3 to 200 characters and no control character, and archived must be exclude or only.",
       )
     }
     const words = query.q.toLowerCase()

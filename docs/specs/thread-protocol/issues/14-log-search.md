@@ -2,15 +2,15 @@
 
 Status: built in the pull request of the branch `feat/protocol-log-search`.
 
-Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new path, and the index is a cache that the runner can drop and build again.
+Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new path, and the index is a cache that the runner can drop and build again. A runner of version 7 refuses a store of version 8, so a step back first runs `DROP TABLE search_index; DROP TABLE search_threads; PRAGMA user_version = 7;` on the store.
 
 ## What
 
 1. The protocol, in a new file `chat/protocol/search.ts`:
-   - The query: `q`, 3 to 200 characters, and `archived`, with the parser of issue 12. A `q` of another length answers 400 `query_invalid`. There is no cursor (spec section 5.22).
+   - The query: `q`, 3 to 200 characters, and `archived`, with the parser of issue 12. The path cuts the white space of each end and counts code points. A `q` of another length, or with a control character such as a NUL, answers 400 `query_invalid`. There is no cursor (spec section 5.22).
    - The answer: `{ hits, more }`. A hit is `{ thread, seq, snippet }`. `snippet` is at most 240 characters. `more` is true when more than 50 threads match.
 2. The index of the runner store:
-   - An FTS5 table with the trigram tokenizer, in the next schema version of `runner/store/migrate.ts`. A row is `(thread, seq, text)`.
+   - An FTS5 table with the trigram tokenizer, in the next schema version of `runner/store/migrate.ts`. It is contentless (`content=''`, `contentless_delete=1`), so the text lives only in `entries`. The rowid of a row is `(key << 32) | seq`, with the key of the thread in the table `search_threads`. The snippet reads the text of each hit from `entries`, at most 50 reads.
    - The text is that of `user.message`, of `step.end`, of `question` and of the title. Tool output is not in it.
    - The store (`runner/store/store.ts`) adds the rows of an entry in the same transaction as the entry. A title change replaces the row of the title.
    - The migration fills the table from the entries that the store holds already.
@@ -21,7 +21,8 @@ Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new pat
    - `chat/client/threads/wire.ts` calls the path. A source that answers `path_unknown` gets only the search of the summaries, as today (`chat/client/threads/search.ts`).
    - The palette (`web/src/components/palette-view.ts`, `web/src/components/palette.tsx`) shows a group of text hits after the summary hits. A hit opens its thread at its `seq`.
    - With `more`, the group ends with "Refine your search".
-   - While the search runs, the group shows skeleton rows in the shape of a hit. It shows no "Loading" text.
+   - Before the first answer, the group shows skeleton rows in the shape of a hit. It shows no "Loading" text. After it, the last answer stays while the next one runs.
+   - Base UI draws no group with no items, so the group of hits is the last one, and its skeleton and "Refine your search" rows sit just below the list.
 
 ## Why
 
@@ -44,13 +45,24 @@ The trigram tokenizer matches a part of a word, as in a file name or a branch na
 
 The name of each test says what it asserts. The bug that it guards is in parentheses.
 
-1. `runner/server/server.test.ts`: "a query with a quote mark answers 200 and reads it as text" (a quote mark or `NEAR(` answers 500).
-2. `runner/store/store.test.ts`: "a deleted thread does not show in the search" (a deleted thread shows in the search).
+1. `runner/server/server.test.ts`: "a query with a quote mark answers 200 and reads it as text, and one with a NUL answers 400" (a quote mark or `NEAR(` answers 500, a NUL reaches SQLite and answers 500, and a blank or 2-emoji `q` runs a search that cannot match).
+2. `runner/store/store.test.ts`: "a deleted thread does not show in the search and leaves no row in the index" (a delete leaves the rows of the thread, which the join hides).
 3. `runner/store/store.test.ts`: "a search leaves out archived threads unless it asks for only them, and gives at most 50 threads" (a hit opens an archived thread that the palette cannot show).
-4. `runner/store/store.test.ts`: "a search finds a message that the runner wrote before the index existed" (the migration leaves old messages out of the index).
+4. `runner/store/store.test.ts`: "a search finds a message that the runner wrote before the index existed" (the migration leaves old messages out of the index, or joins the questions in another order than the store).
 5. `runner/store/store.test.ts`: "a search finds part of a word in one of three threads, with its seq and the text around the match" (a search finds tool output, or gives a snippet with no match in it).
 6. `runner/store/store.test.ts`: "a renamed thread shows under its new title and not under its old one" (an old title still finds a renamed thread).
-7. `web/src/components/palette-view.test.ts`: "the text hits come after the summary hits, once for each thread, from a little before the match" (a text hit repeats a thread row, or cuts the match off the row).
+7. `runner/store/store.test.ts`: "a thread with two matches gives one hit, at its better entry" (a thread shows twice, or at a worse entry that is newer).
+8. `web/src/components/palette-view.test.ts`: "the text hits come last, once for each thread, from a little before the match" (a text hit repeats a thread row, or cuts the match off the row).
+
+## Measured cost
+
+A bench store of 100,000 entries over 500 threads, written through the store API, on a Mac (Bun 1.4.3, SQLite 3.51.0). It holds 197.1MB without the search tables. About 35% of its entries are tool steps of 300 words, which the index leaves out.
+
+- The index adds 89.6MB. The first design copied the text into a table of its own and added 105.3MB.
+- A search for a word in almost every entry ("the") takes a median of 99ms (max 128ms), down from 434ms. A rare word takes 2ms. "check the" takes 36ms.
+- The migration fills the index of the 100,000 entries in 4.5s, once, when the runner opens the store.
+
+Open question: a search runs on the event loop of the runner, so a common word holds it for about 100ms at this size. This is accepted for now. A worker thread or a cap on matched rows would remove it if a store grows past this.
 
 ## Files
 
@@ -59,6 +71,8 @@ New: `chat/protocol/search.ts`, `runner/store/search.ts`, `web/src/api/fake-sour
 Changed: `chat/protocol/index.ts`, `runner/store/migrate.ts`, `runner/store/schema.ts`, `runner/store/store.ts`, `runner/store/store.test.ts`, `runner/core/core.ts`, `runner/server/server.ts`, `runner/server/server.test.ts`, `chat/client/threads/wire.ts`, `chat/client/threads/store.ts`, `web/src/api/fake-source/index.ts`, `web/src/components/palette-view.ts`, `web/src/components/palette-view.test.ts`, `web/src/components/palette.tsx`, `web/src/components/thread/thread-view.tsx`, `web/src/routes/protocol-thread.tsx`, `web/src/router.tsx`, `tests/protocol-fixtures.test.ts`, `tests/fixtures/protocol/README.md`.
 
 The store version of the index is the next free step of `runner/store/migrate.ts` when this lands. Other open branches claim versions too, so the step renumbers at the merge.
+
+To step back to a runner of version 7, run this on the store first: `DROP TABLE search_index; DROP TABLE search_threads; PRAGMA user_version = 7;`.
 
 ## Dependencies
 

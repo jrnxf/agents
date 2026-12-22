@@ -295,7 +295,7 @@ describe("the store", () => {
     side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
     side.exec("DROP TABLE search_index")
-    side.exec("DROP TABLE search_rows")
+    side.exec("DROP TABLE search_threads")
     side.exec("PRAGMA user_version = 1")
     side.close()
 
@@ -486,8 +486,9 @@ describe("the store", () => {
       ])
     })
 
-    test("a deleted thread does not show in the search", () => {
-      const made = store(folder())
+    test("a deleted thread does not show in the search and leaves no row in the index", () => {
+      const at = folder()
+      const made = store(at)
       create(made)
       create(made, OTHER)
       say(made, THREAD, "Deploy the hub.")
@@ -496,6 +497,34 @@ describe("the store", () => {
 
       const { hits } = made.search({ q: "Deploy", archived: "exclude" })
       expect(hits.map((hit) => hit.thread)).toEqual([OTHER])
+      // The search joins the threads that exist, so it hides a row that the
+      // delete left. Read the index itself.
+      open.pop()?.close()
+      const side = new Database(join(at, STORE_FILE), { readonly: true })
+      const left = side
+        .query("SELECT count(*) AS n FROM search_index")
+        .get() as { n: number }
+      const keys = side.query("SELECT thread FROM search_threads").all()
+      side.close()
+      expect(left.n).toBe(1)
+      expect(keys).toEqual([{ thread: OTHER }])
+    })
+
+    test("a thread with two matches gives one hit, at its better entry", () => {
+      const made = store(folder())
+      create(made)
+      const better = say(made, THREAD, "Fix the flaky test, the flaky one.")
+      say(
+        made,
+        THREAD,
+        `${"Some other words of the log. ".repeat(10)}One flaky run.`,
+      )
+
+      expect(
+        made
+          .search({ q: "flaky", archived: "exclude" })
+          .hits.map((hit) => [hit.thread, hit.seq]),
+      ).toEqual([[THREAD, better]])
     })
 
     test("a search leaves out archived threads unless it asks for only them, and gives at most 50 threads", () => {
@@ -547,6 +576,12 @@ describe("the store", () => {
             options: [],
             multiSelect: false,
           },
+          {
+            question: "Drop the old index?",
+            header: "Index",
+            options: [],
+            multiSelect: false,
+          },
         ],
       })
       lane.commit()
@@ -554,7 +589,7 @@ describe("the store", () => {
       // The store as a runner of version 7 left it: no search tables.
       const side = new Database(join(at, STORE_FILE))
       side.exec("DROP TABLE search_index")
-      side.exec("DROP TABLE search_rows")
+      side.exec("DROP TABLE search_threads")
       side.exec("PRAGMA user_version = 7")
       side.close()
 
@@ -566,6 +601,10 @@ describe("the store", () => {
       }
       expect(seqs("trigram")).toEqual([[THREAD, said.seq]])
       expect(seqs("old column")).toEqual([[THREAD, asked.seq]])
+      // The step joins the questions in order, as the store does.
+      expect(
+        again.search({ q: "old index", archived: "exclude" }).hits[0]?.snippet,
+      ).toBe("Keep the old column? Drop the old index?")
       expect(seqs("Migrate")).toEqual([[THREAD, titled.seq]])
     })
   })

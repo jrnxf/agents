@@ -9,9 +9,12 @@ import { z } from "zod"
 
 import { readArchived, type ArchivedFilter } from "./thread"
 
-/** The fewest characters of `q`: a trigram index matches no shorter text. */
+/**
+ * The fewest characters of `q`, counted as code points: a trigram index
+ * matches no shorter text.
+ */
 export const SEARCH_QUERY_MIN = 3
-/** The most characters of `q`. */
+/** The most characters of `q`, counted as code points. */
 export const SEARCH_QUERY_MAX = 200
 /** The most threads of one answer. Past it, `more` is true. */
 export const SEARCH_THREADS_MAX = 50
@@ -22,14 +25,29 @@ export const SEARCH_SNIPPET_MAX = 240
 export type SearchQuery = { q: string; archived: ArchivedFilter }
 
 /**
+ * The words of a search as the path takes them, with the white space of each
+ * end cut off. Null for words of fewer than 3 or more than 200 characters,
+ * or with a control character: SQLite refuses a NUL in a `MATCH` string, and
+ * no word of a log needs one.
+ */
+export function searchWords(q: string): string | null {
+  const words = q.trim()
+  const size = [...words].length
+  if (size < SEARCH_QUERY_MIN || size > SEARCH_QUERY_MAX) return null
+  if (/\p{Cc}/u.test(words)) return null
+  return words
+}
+
+/**
  * The query of `GET /v1/search`, or null for a value that the path does not
- * take (400 `query_invalid`): a `q` that is left out, or of fewer than 3 or
- * more than 200 characters, or an `archived` that the list does not take.
+ * take (400 `query_invalid`): a `q` that is left out or that `searchWords`
+ * refuses, or an `archived` that the list does not take.
  */
 export function readSearchQuery(params: URLSearchParams): SearchQuery | null {
-  const q = params.get("q")
+  const raw = params.get("q")
+  if (raw === null) return null
+  const q = searchWords(raw)
   if (q === null) return null
-  if (q.length < SEARCH_QUERY_MIN || q.length > SEARCH_QUERY_MAX) return null
   const archived = readArchived(params.get("archived"))
   if (archived === null) return null
   return { q, archived }

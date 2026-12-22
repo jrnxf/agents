@@ -194,21 +194,15 @@ export const settings = sqliteTable("settings", {
 })
 
 /**
- * The text of the log search (thread protocol 5.22): one row for each entry
- * that has text to find, and one for the title of each thread. The FTS5
- * table `search_index` indexes `text`, and triggers of `migrate.ts` keep it
- * in step with this table. Drizzle cannot declare a virtual table.
+ * The key of each thread in the log search (thread protocol 5.22). The FTS5
+ * table `search_index` of `migrate.ts` holds no text of its own: the rowid
+ * of a row is `(id << 32) | seq`, so it names the thread and the entry, and
+ * the snippet reads the text from `entries`. Drizzle cannot declare a
+ * virtual table.
  */
-export const searchRows = sqliteTable(
-  "search_rows",
-  {
-    id: integer("id").primaryKey(),
-    thread: text("thread").notNull(),
-    /** The entry of the text. For the title, the entry that set it. */
-    seq: integer("seq").notNull(),
-    /** The row of the title: a title change replaces it. */
-    title: integer("title", { mode: "boolean" }).notNull().default(false),
-    text: text("text").notNull(),
-  },
-  (t) => [index("search_rows_thread").on(t.thread, t.title)],
-)
+export const searchThreads = sqliteTable("search_threads", {
+  id: integer("id").primaryKey(),
+  thread: text("thread").notNull().unique(),
+  /** The entry of the title in the index, or null for no title. */
+  titleSeq: integer("title_seq"),
+})

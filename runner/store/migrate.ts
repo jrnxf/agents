@@ -127,35 +127,42 @@ const VERSION_7 = `
 ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 `
 
-// Version 8: the index of the log search (thread protocol 5.22). The rows
-// live in `search_rows`, which Drizzle writes. The FTS5 table indexes their
-// text with the trigram tokenizer, and the triggers keep it in step. The
-// step fills the rows from the entries that the store holds already, with
-// the same text as `searchText` and `titleText` of ./search.ts.
+// Version 8: the index of the log search (thread protocol 5.22). The FTS5
+// table is contentless, so the text lives only in `entries`. The rowid of a
+// row is `(id << 32) | seq`, with the `id` of the thread in
+// `search_threads`. The step fills the index from the entries that the
+// store holds already, with the same text as `searchText` and `titleText`
+// of chat/protocol/search.ts. To go back to version 7: `DROP TABLE
+// search_index; DROP TABLE search_threads; PRAGMA user_version = 7;`.
 const VERSION_8 = `
-CREATE TABLE search_rows (
+CREATE TABLE search_threads (
   id INTEGER PRIMARY KEY,
-  thread TEXT NOT NULL,
-  seq INTEGER NOT NULL,
-  title INTEGER NOT NULL DEFAULT 0,
-  text TEXT NOT NULL
+  thread TEXT NOT NULL UNIQUE,
+  title_seq INTEGER
 ) STRICT;
-CREATE INDEX search_rows_thread ON search_rows (thread, title);
 CREATE VIRTUAL TABLE search_index USING fts5(
   text,
-  content = 'search_rows',
-  content_rowid = 'id',
+  content = '',
+  contentless_delete = 1,
   tokenize = 'trigram'
 );
-CREATE TRIGGER search_rows_insert AFTER INSERT ON search_rows BEGIN
-  INSERT INTO search_index (rowid, text) VALUES (new.id, new.text);
-END;
-CREATE TRIGGER search_rows_delete AFTER DELETE ON search_rows BEGIN
-  INSERT INTO search_index (search_index, rowid, text)
-  VALUES ('delete', old.id, old.text);
-END;
-INSERT INTO search_rows (thread, seq, title, text)
-SELECT thread, seq, 0, text FROM (
+INSERT INTO search_threads (thread) SELECT id FROM threads ORDER BY id;
+UPDATE search_threads SET title_seq = (
+  SELECT seq FROM entries
+  WHERE entries.thread = search_threads.thread
+    AND json_extract(body, '$.event.type') IN ('thread.start', 'thread.update')
+    AND typeof(json_extract(body, '$.event.title')) = 'text'
+  ORDER BY seq DESC
+  LIMIT 1
+);
+UPDATE search_threads SET title_seq = NULL
+WHERE (
+  SELECT json_extract(body, '$.event.title') FROM entries
+  WHERE entries.thread = search_threads.thread
+    AND entries.seq = search_threads.title_seq
+) = '';
+INSERT INTO search_index (rowid, text)
+SELECT (search_threads.id << 32) | found.seq, found.text FROM (
   SELECT thread, seq, CASE json_extract(body, '$.event.type')
     WHEN 'user.message' THEN json_extract(body, '$.event.text')
     WHEN 'step.end' THEN iif(
@@ -163,24 +170,27 @@ SELECT thread, seq, 0, text FROM (
       NULL,
       json_extract(body, '$.event.text')
     )
-    WHEN 'question' THEN (
-      SELECT group_concat(json_extract(item.value, '$.question'), char(10))
+    WHEN 'question' THEN iif(
+      json_type(body, '$.event.questions') != 'array',
+      NULL,
+      (SELECT group_concat(
+        json_extract(item.value, '$.question'),
+        char(10) ORDER BY item.key
+      )
       FROM json_each(body, '$.event.questions') AS item
+      WHERE typeof(json_extract(item.value, '$.question')) = 'text')
     )
   END AS text
   FROM entries
-)
-WHERE typeof(text) = 'text' AND text != ''
-ORDER BY thread, seq;
-INSERT INTO search_rows (thread, seq, title, text)
-SELECT thread, seq, 1, text FROM (
-  SELECT thread, seq, json_extract(body, '$.event.title') AS text,
-    row_number() OVER (PARTITION BY thread ORDER BY seq DESC) AS place
-  FROM entries
-  WHERE json_extract(body, '$.event.type') IN ('thread.start', 'thread.update')
-    AND typeof(json_extract(body, '$.event.title')) = 'text'
-)
-WHERE place = 1 AND text != '';
+) AS found
+JOIN search_threads ON search_threads.thread = found.thread
+WHERE typeof(found.text) = 'text' AND found.text != '';
+INSERT INTO search_index (rowid, text)
+SELECT (search_threads.id << 32) | search_threads.title_seq,
+  json_extract(entries.body, '$.event.title')
+FROM search_threads
+JOIN entries ON entries.thread = search_threads.thread
+  AND entries.seq = search_threads.title_seq;
 `
 
 // The step to each version, in order: STEPS[n] takes version n to n + 1.

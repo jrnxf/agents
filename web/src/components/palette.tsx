@@ -1,12 +1,13 @@
 // The palette (desktop shell spec 5.11, issue 08): ⌘K and the search row
-// open it. Groups "Go to", then threads, then the hits of the log search,
-// then agents. The thread search runs in the shared core over the
+// open it. Groups "Go to", then threads, then agents, then the hits of the
+// log search. The thread search runs in the shared core over the
 // summaries the window holds. The log search (thread protocol 5.22) asks
 // each source a moment after the last key press. ↑ and ↓ move, Enter
 // opens, Esc closes.
 import { Autocomplete as AutocompletePrimitive } from "@base-ui/react/autocomplete"
 import { Dialog } from "@base-ui/react/dialog"
-import { useQuery } from "@tanstack/react-query"
+import { searchWords } from "@jrnxf/agents/chat/protocol"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { useNavigate, useRouter } from "@tanstack/react-router"
 import { BotIcon } from "lucide-react"
 import * as React from "react"
@@ -32,6 +33,7 @@ import { Command, CommandDialog } from "@/components/ui/command"
 import { Skeleton } from "@/components/ui/skeleton"
 import { isPhoneNow } from "@/hooks/use-media-query"
 import { keyLabel, keyRow } from "@/lib/keys"
+import { cn } from "@/lib/utils"
 
 /**
  * The handlers of the "Go to" items that are not a route. A handler that
@@ -62,36 +64,77 @@ function HitSkeleton({ text }: { text: React.ReactNode }) {
 }
 
 /**
- * The log search of a query (thread protocol 5.22): off for a query of
- * fewer than 3 or more than 200 characters, or when no source serves the
- * path. It asks a moment after the last key press, and is pending until
- * the answer of the query in the field comes.
+ * The log search of a query (thread protocol 5.22): off for words that the
+ * path refuses (`searchWords`), or when no source serves the path. It asks
+ * a moment after the last key press. It is pending only until the first
+ * answer: after it, the last answer stays while the next one runs, so the
+ * list does not empty and fill again on each key press.
  */
 function useLogSearch(query: string): PaletteLogSearch {
   const list = useThreadList()
-  const q = query.trim()
-  const valid = q.length >= 3 && q.length <= 200
+  const q = searchWords(query)
   const [asked, setAsked] = React.useState(q)
   React.useEffect(() => {
     const timer = setTimeout(() => setAsked(q), LOG_SEARCH_WAIT_MS)
     return () => clearTimeout(timer)
   }, [q])
-  const result = useQuery({
+  const { data } = useQuery({
     queryKey: ["log-search", asked],
-    queryFn: ({ signal }) => list.searchLog(asked, signal),
-    enabled: valid && asked === q,
+    queryFn: ({ signal }) => list.searchLog(asked ?? "", signal),
+    enabled: q !== null && asked !== null,
+    placeholderData: keepPreviousData,
     staleTime: 0,
     gcTime: 30_000,
   })
-  const waits = asked !== q || result.isPending
-  const { data } = result
   // One object for each state, so the groups do not change on each render.
   return React.useMemo(() => {
-    if (!valid) return { state: "off" }
-    if (waits) return { state: "pending" }
-    if (data === null || data === undefined) return { state: "off" }
+    if (q === null || data === null) return { state: "off" }
+    if (data === undefined) return { state: "pending" }
     return { state: "done", search: data }
-  }, [valid, waits, data])
+  }, [q, data])
+}
+
+/**
+ * The rows of the log search that are not hits: skeleton rows before the
+ * first answer, and "Refine your search". Base UI draws no group with no
+ * items, so they sit below the list, after the group of hits. With no hit,
+ * they draw the label of the group too.
+ */
+function LogSearchTail({
+  group,
+  afterList,
+}: {
+  group: PaletteGroup
+  /** The list draws rows above: its end padding is the gap already. */
+  afterList: boolean
+}) {
+  return (
+    <div
+      data-slot="palette-log-tail"
+      className={cn("px-1.5 pb-1.5", afterList ? "-mt-1.5" : "pt-1.5")}
+    >
+      {group.items.length === 0 && (
+        <div className="px-2.5 pt-2 pb-1 text-xs leading-4 font-semibold text-muted-foreground">
+          {group.value}
+        </div>
+      )}
+      {group.pending === true && (
+        <div aria-hidden>
+          <HitSkeleton text={<Skeleton className="h-3 w-3/5 min-w-0" />} />
+          <HitSkeleton text={<Skeleton className="h-3 w-1/2 min-w-0" />} />
+          <HitSkeleton text={<Skeleton className="h-3 w-2/3 min-w-0" />} />
+        </div>
+      )}
+      {group.refine === true && (
+        <div
+          data-slot="palette-more"
+          className="flex h-8.5 items-center px-2.5 text-xs text-muted-foreground"
+        >
+          Refine your search
+        </div>
+      )}
+    </div>
+  )
 }
 
 function ItemBody({ item }: { item: PaletteItem }) {
@@ -174,10 +217,20 @@ function PaletteBody({
       logSearch,
     ],
   )
-  const pending = logSearch.state === "pending"
+  // Base UI draws no group with no items: the rows of the log search that
+  // are not hits go below the list.
+  const listed = React.useMemo(
+    () => groups.filter((group) => group.items.length > 0),
+    [groups],
+  )
+  const tail = groups.find(
+    (group) =>
+      group.value === "Messages" &&
+      (group.pending === true || group.refine === true),
+  )
   return (
     <Command
-      items={groups}
+      items={listed}
       mode="none"
       // A pick fills the field with the label while the palette fades out,
       // so the list keeps the picked row (the value stays the React key).
@@ -193,7 +246,7 @@ function PaletteBody({
         className="block h-12 w-full shrink-0 border-b bg-transparent px-4 text-sm text-foreground outline-none placeholder:text-muted-foreground"
       />
       <AutocompletePrimitive.Empty className="px-4 text-ui text-muted-foreground not-empty:py-4">
-        {pending ? null : "No match."}
+        {tail === undefined ? "No match." : null}
       </AutocompletePrimitive.Empty>
       <AutocompletePrimitive.List
         data-slot="palette-list"
@@ -221,27 +274,6 @@ function PaletteBody({
                 </AutocompletePrimitive.Item>
               )}
             </AutocompletePrimitive.Collection>
-            {group.pending === true && (
-              <>
-                <HitSkeleton
-                  text={<Skeleton className="h-3 w-3/5 min-w-0" />}
-                />
-                <HitSkeleton
-                  text={<Skeleton className="h-3 w-1/2 min-w-0" />}
-                />
-                <HitSkeleton
-                  text={<Skeleton className="h-3 w-2/3 min-w-0" />}
-                />
-              </>
-            )}
-            {group.refine === true && (
-              <div
-                data-slot="palette-more"
-                className="flex h-8.5 items-center px-2.5 text-xs text-muted-foreground"
-              >
-                Refine your search
-              </div>
-            )}
             {group.more > 0 && (
               <div
                 data-slot="palette-more"
@@ -253,6 +285,9 @@ function PaletteBody({
           </AutocompletePrimitive.Group>
         )}
       </AutocompletePrimitive.List>
+      {tail !== undefined && (
+        <LogSearchTail group={tail} afterList={listed.length > 0} />
+      )}
     </Command>
   )
 }

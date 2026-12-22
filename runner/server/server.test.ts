@@ -736,7 +736,7 @@ describe("the server on the Unix socket", () => {
 
 // Thread protocol issue 09: the seen mark (spec 5.16).
 describe("the log search", () => {
-  test("a query with a quote mark answers 200 and reads it as text", async () => {
+  test("a query with a quote mark answers 200 and reads it as text, and one with a NUL answers 400", async () => {
     const h = harness()
     const thread = crypto.randomUUID()
     await h.post(
@@ -759,7 +759,9 @@ describe("the log search", () => {
           .hits.map((hit) => hit.thread),
       ).toEqual([thread])
     }
-    for (const q of ["NE", "x".repeat(201)]) {
+    // A NUL reached SQLite and answered 500. Blank ends and code points
+    // count as the palette counts them.
+    for (const q of ["NE", "x".repeat(201), "ab\0", "  ab  ", "😀😀"]) {
       const refused = await search(q)
       expect(refused.status).toBe(400)
       expect(await refused.json()).toMatchObject({ code: "query_invalid" })

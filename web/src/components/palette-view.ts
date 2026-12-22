@@ -119,9 +119,16 @@ export type PaletteGroup = {
   items: PaletteItem[]
   /** The matches past the cap that the group does not draw. */
   more: number
-  /** The log search runs: the group draws skeleton rows. */
+  /**
+   * The log search runs and has no answer yet: skeleton rows. Base UI draws
+   * no group with no items, so the palette draws them below its list, and
+   * the group of hits is the last one.
+   */
   pending?: boolean
-  /** The log search has more threads than it gave: "Refine your search". */
+  /**
+   * The log search has more threads than it gave: "Refine your search",
+   * below the list too.
+   */
   refine?: boolean
 }
 
@@ -267,6 +274,7 @@ export function paletteGroups(input: {
       items: threads,
       more: Math.max(0, found.length - PALETTE_THREADS),
     },
+    { value: "Agents", items: agents, more: 0 },
     {
       value: "Messages",
       items: hits,
@@ -274,7 +282,9 @@ export function paletteGroups(input: {
       pending: logSearch.state === "pending",
       refine: logSearch.state === "done" && logSearch.search.more,
     },
-    { value: "Agents", items: agents, more: 0 },
   ]
-  return groups.filter((group) => group.items.length > 0 || group.pending)
+  return groups.filter(
+    (group) =>
+      group.items.length > 0 || group.pending === true || group.refine === true,
+  )
 }

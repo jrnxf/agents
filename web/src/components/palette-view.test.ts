@@ -116,7 +116,7 @@ describe("palette", () => {
     ])
   })
 
-  test("the text hits come after the summary hits, once for each thread, from a little before the match", () => {
+  test("the text hits come last, once for each thread, from a little before the match", () => {
     const byTitle = thread("t", "Rebase the agent branch", "main")
     const byText = thread("x", "Fix the login form", "fix/login")
     const hit = (id: string, seq: number, snippet: string) => ({
@@ -144,8 +144,8 @@ describe("palette", () => {
     expect(found.map((group) => group.value)).toEqual([
       "Go to",
       "Threads",
-      "Messages",
       "Agents",
+      "Messages",
     ])
     const messages = found.find((group) => group.value === "Messages")
     expect(

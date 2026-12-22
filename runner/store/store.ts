@@ -23,11 +23,11 @@ import {
   queued,
   receipts,
   runner,
-  searchRows,
+  searchThreads,
   settings,
   threads,
 } from "./schema"
-import { searchLog } from "./search"
+import { searchLog, searchRowid } from "./search"
 
 import type {
   Command,
@@ -296,34 +296,80 @@ type Tx = Parameters<Parameters<BunSQLiteDatabase["transaction"]>[0]>[0]
 
 /**
  * The rows of the log search for the entries of one step (thread protocol
- * 5.22), in the transaction of the entries. A title replaces the row of the
- * title, and an empty title only removes it.
+ * 5.22), in the transaction of the entries. The index holds no text of its
+ * own: the rowid names the thread and the entry (./search.ts). A title
+ * replaces the row of the title, and an empty title only removes it.
  */
 function writeSearchRows(
   tx: Tx,
   thread: string,
   staged: StoredEntry<{ type: string }>[],
 ): void {
-  const rows: (typeof searchRows.$inferInsert)[] = []
+  const rows: { seq: number; text: string }[] = []
   let title: { seq: number; text: string } | undefined
   for (const entry of staged) {
     const text = searchText(entry.event)
-    if (text !== null) rows.push({ thread, seq: entry.seq, text })
+    if (text !== null) rows.push({ seq: entry.seq, text })
     const next = titleText(entry.event)
     if (next !== undefined) title = { seq: entry.seq, text: next }
   }
-  if (title !== undefined) {
+  if (rows.length === 0 && title === undefined) return
+  const [found] = run(() =>
+    tx
+      .select({ id: searchThreads.id, titleSeq: searchThreads.titleSeq })
+      .from(searchThreads)
+      .where(eq(searchThreads.thread, thread))
+      .all(),
+  )
+  const key =
+    found ??
     run(() =>
       tx
-        .delete(searchRows)
-        .where(and(eq(searchRows.thread, thread), eq(searchRows.title, true)))
+        .insert(searchThreads)
+        .values({ thread })
+        .returning({ id: searchThreads.id, titleSeq: searchThreads.titleSeq })
+        .get(),
+    )
+  if (title !== undefined) {
+    if (key.titleSeq !== null) {
+      const old = searchRowid(key.id, key.titleSeq)
+      run(() => tx.run(sql`DELETE FROM search_index WHERE rowid = ${old}`))
+    }
+    if (title.text !== "") rows.push(title)
+    const titleSeq = title.text === "" ? null : title.seq
+    run(() =>
+      tx
+        .update(searchThreads)
+        .set({ titleSeq })
+        .where(eq(searchThreads.id, key.id))
         .run(),
     )
-    if (title.text !== "") {
-      rows.push({ thread, seq: title.seq, title: true, text: title.text })
-    }
   }
-  if (rows.length > 0) run(() => tx.insert(searchRows).values(rows).run())
+  if (rows.length === 0) return
+  const values = sql.join(
+    rows.map((row) => sql`(${searchRowid(key.id, row.seq)}, ${row.text})`),
+    sql`, `,
+  )
+  run(() =>
+    tx.run(sql`INSERT INTO search_index (rowid, text) VALUES ${values}`),
+  )
+}
+
+/** Removes the rows of a thread from the log search, and its key. */
+function deleteSearchRows(tx: Tx, thread: string): void {
+  const [found] = run(() =>
+    tx
+      .delete(searchThreads)
+      .where(eq(searchThreads.thread, thread))
+      .returning({ id: searchThreads.id })
+      .all(),
+  )
+  if (found === undefined) return
+  run(() =>
+    tx.run(
+      sql`DELETE FROM search_index WHERE rowid >= ${searchRowid(found.id, 0)} AND rowid < ${searchRowid(found.id + 1, 0)}`,
+    ),
+  )
 }
 
 function parseEntries(rows: { body: string }[]): Entry[] {
@@ -1066,9 +1112,7 @@ export function openStore(options: StoreOptions): Store {
       orm.transaction(
         (tx) => {
           run(() => tx.delete(entries).where(eq(entries.thread, thread)).run())
-          run(() =>
-            tx.delete(searchRows).where(eq(searchRows.thread, thread)).run(),
-          )
+          deleteSearchRows(tx, thread)
           run(() =>
             tx.delete(receipts).where(eq(receipts.thread, thread)).run(),
           )
