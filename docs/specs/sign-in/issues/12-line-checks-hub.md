@@ -39,7 +39,7 @@ Checks:
 
 ## Files
 
-New: `platform/access/line.ts`. Changed: `platform/main.ts`, which sets the checks on the line server. Hub copy issue 03 calls them from the line server.
+New: `platform/access/line.ts`. Changed: the two default seams of `platform/hub/line.ts`, which hub copy issue 03 made. `platform/access/connections.ts` does not change.
 
 ## Dependencies
 

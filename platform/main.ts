@@ -16,7 +16,6 @@
 import { join, resolve } from "node:path"
 
 import { watchCredentialRemovals } from "./access/connections"
-import { lineSeams } from "./access/line"
 import { createAttachments } from "./attachments/service"
 import { createAttachmentStore } from "./attachments/store"
 import {
@@ -37,7 +36,6 @@ import { createGitHubGraphQL } from "./github/app"
 import { createGitHubClient } from "./github/app"
 import { handoffOf } from "./http/routes/run-extras"
 import { startServer, type HttpServer } from "./http/server"
-import { createLineServer } from "./hub/line"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { createModelPicker } from "./model-pick/router"
 import { createSdkRouterCall } from "./model-pick/sdk-call"
@@ -501,10 +499,6 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         credentialHealth,
         profiles: profileHeads,
         profileImages,
-        // The line of each runner, with the checks of the sign-in spec: a
-        // runner credential holds the line of its own runner, and a removal
-        // closes the line at once.
-        line: createLineServer({ db, ...lineSeams() }),
         ...(github === undefined ? {} : { github }),
         ...(markLookup === undefined ? {} : { markLookup }),
       },

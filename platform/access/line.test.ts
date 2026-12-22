@@ -1,7 +1,7 @@
 // The checks of the sign-in spec on the line of a runner (sign-in spec 5.8,
 // issue 12), end to end: a fake runner opens the real WebSocket of a server
-// whose line server has the seams that the service sets (lineSeams), with a
-// real runner credential in a real Postgres.
+// with its default line server, with a real runner credential in a real
+// Postgres.
 //
 // Test 1 of the issue, "a runner credential opens the line of another
 // runner", is platform/hub/line.test.ts: the check of `hello` is the default
@@ -16,11 +16,10 @@ import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { startServer, type HttpServer } from "../http/server"
 import { connectFakeRunner } from "../hub/fake-runner"
-import { createLineServer, LINE_PATH } from "../hub/line"
+import { LINE_PATH } from "../hub/line"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { watchCredentialRemovals } from "./connections"
-import { lineSeams } from "./line"
 import { loadConfig } from "@/platform/config"
 import { loadRegistry } from "@/platform/registry"
 import {
@@ -60,7 +59,6 @@ beforeAll(async () => {
       registry,
       db,
       executor,
-      line: createLineServer({ db, log: () => {}, ...lineSeams() }),
     },
     port: 0,
   })

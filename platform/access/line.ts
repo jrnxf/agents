@@ -1,8 +1,8 @@
 // The checks of the sign-in spec on the line of a runner (sign-in spec 5.8,
 // issue 12). The line server of the hub copy spec (platform/hub/line.ts)
 // calls them through its two seams: `LineCheck` on `hello`, and
-// `JoinConnections` for each open line. `lineSeams` gives both, and the
-// service sets them where it makes the line server (platform/main.ts).
+// `JoinConnections` for each open line. They are the defaults of those
+// seams, so each line server runs them.
 //
 // The three checks of spec 5.8, and where each one runs:
 // 1. The upgrade carries a valid runner credential. The guard checks it
@@ -26,7 +26,7 @@ import { LINE_CLOSE } from "@jrnxf/agents/chat/protocol"
 
 import { connections, type Connections } from "./connections"
 
-import type { JoinConnections, LineCheck, LineServerOptions } from "../hub/line"
+import type { JoinConnections, LineCheck } from "../hub/line"
 
 /**
  * The `hello` check: the credential is a runner credential, and the runner
@@ -46,11 +46,4 @@ export const lineCheck: LineCheck = (credential, hello) => {
  */
 export function joinLine(map: Connections = connections): JoinConnections {
   return (credentialId, close) => map.join(credentialId, close)
-}
-
-/** The two seams of the line server, with the checks of the sign-in spec. */
-export function lineSeams(
-  map: Connections = connections,
-): Required<Pick<LineServerOptions, "check" | "connections">> {
-  return { check: lineCheck, connections: joinLine(map) }
 }
