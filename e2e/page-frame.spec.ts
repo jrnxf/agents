@@ -118,13 +118,13 @@ test("a script of an agent page runs in the page frame", async ({ page }) => {
   // place before the frame, so a broken policy fails fast here, and no
   // request leaves the machine.
   let outsideRequests = 0
-  let markLoaded: (result: string) => void = () => {}
+  let markLoaded: ((result: string) => void) | undefined
   const loaded = new Promise<string>((done) => {
     markLoaded = done
   })
   await page.route(`${OUTSIDE}**`, (route) => {
     outsideRequests += 1
-    markLoaded("loaded")
+    markLoaded?.("loaded")
     return route.fulfill({
       contentType: "text/html",
       body: `<script>parent.postMessage({ source: "outside", type: "loaded" }, "*")</script>`,
