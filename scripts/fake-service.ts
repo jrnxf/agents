@@ -228,11 +228,12 @@ async function writeNoResult(dir: string): Promise<void> {
 export const liveRunInput = "live-run"
 
 // The input of an echo run that plays live-run and holds its second model
-// call until a test opens its gate (gatePath). The model reads a steer at
-// its next call, and the first command fails at once: the call after it
-// starts about 0.7s after the command. A steer in that command could be read
-// before a slow page showed it in the queue. The gate keeps it queued until
-// the test has seen it.
+// call until a test opens its gate (gatePath). In live-run.jsonl that call
+// is the one after the result of the first Bash command (`number === 2`
+// below). The model reads a steer at its next call, and the first command
+// fails at once: the call after it starts about 0.7s after the command. A
+// steer in that command could be read before a slow page showed it in the
+// queue. The gate keeps it queued until the test has seen it.
 export const heldSteerInput = "live-run-held"
 
 // The input of an echo run that plays the tape of the options.

@@ -1,6 +1,9 @@
 # Text notes and the note popover
 
-Status: not built.
+Status: built in PR 581, with two gaps:
+
+- Item 2, tool output: the thread view shows no tool output yet, so it offers no note. A note on it waits for a view that shows it.
+- Item 8, the phone menu: no web API adds an item to the text menu of iOS or Android. A long press selects text, and an "Add note" button shows under the selection, as Medium's mobile web does.
 
 Wave 2. Spec: [notes on any output](../spec.md), sections 5.3 and 5.6, decisions 6 items 2, 3, 6 and 7, and spec section 1, item 1.
 
