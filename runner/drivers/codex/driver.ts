@@ -4,10 +4,22 @@
 // last turn ended, or when it exits by itself; the next turn then starts a
 // new process that resumes the Codex thread.
 //
-// Approvals and questions get a decline here, with a log line. Issue 07 of
-// the spec asks the owner.
+// A command or a file change approval and a question of Codex go to the
+// owner (section 5.5). Each answer that the owner did not give is a decline
+// or a cancel: a stop, a closed card and a lost answer never let a command
+// run.
 import { codexModes, checkCodex } from "../../providers/codex"
 import { endProcessGroup } from "../claude/process"
+import {
+  approvalAsk,
+  decisionOf,
+  declineLines,
+  declines,
+  questionPlan,
+  questionResult,
+  SECRET_LINE,
+  UNFIT_QUESTION_LINE,
+} from "./asks"
 import { makeCodexMap, noTokens, turnMethods, type MapOut } from "./map"
 import { startCodex } from "./rpc"
 import { threadOpened, turnNotice, turnStarted } from "./schema"
@@ -109,6 +121,15 @@ type Proc = {
   handled: Promise<void>
 }
 
+/** A request of Codex that waits for the answer of the owner. */
+type Ask = {
+  proc: Proc
+  id: string | number
+  /** The answer that a stop gives. */
+  cancel: unknown
+  answered: boolean
+}
+
 type Turn = {
   id: string
   options: CodexOptions
@@ -124,6 +145,8 @@ type Turn = {
   /** The last error that Codex sent for the turn. */
   error: string | null
   stopTimer: unknown
+  /** The requests of Codex in the turn that wait for the owner. */
+  asks: Map<string | number, Ask>
   adopted: Deferred<string>
   done: Deferred<void>
 }
@@ -223,22 +246,22 @@ function noAttachments(message: Draft) {
   }
 }
 
-// The server requests that issue 07 answers. Until then each one gets a
-// decline, in the shape that its method takes.
-const declines: Record<string, unknown> = {
-  "item/commandExecution/requestApproval": { decision: "decline" },
-  "item/fileChange/requestApproval": { decision: "decline" },
-  "item/permissions/requestApproval": { permissions: {}, scope: "turn" },
-  "item/tool/requestUserInput": { answers: {} },
-  "mcpServer/elicitation/request": {
-    action: "decline",
-    content: null,
-    _meta: null,
-  },
+// Notifications that need no event.
+const quiet = new Set([
+  "thread/started",
+  "thread/status/changed",
+  "serverRequest/resolved",
+])
+
+function turnIdOf(params: unknown) {
+  const turnId = (params as { turnId?: unknown } | undefined)?.turnId
+  return typeof turnId === "string" ? turnId : null
 }
 
-// Notifications that need no event.
-const quiet = new Set(["thread/started", "thread/status/changed"])
+const approvalMethods = new Set([
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+])
 
 export function makeCodexDriver(
   config: CodexDriverOptions,
@@ -297,6 +320,8 @@ export function makeCodexDriver(
   function finish(turn: Turn, result: ResultEvent) {
     if (turn.finished) return
     turn.finished = true
+    // Codex gets an answer to each request of the turn before it ends.
+    cancelAsks(turn)
     timers.clear(turn.stopTimer)
     turns.delete(turn.id)
     if (live === turn) live = null
@@ -318,6 +343,19 @@ export function makeCodexDriver(
     p.rpc
       .request("turn/interrupt", { threadId: p.threadId, turnId: codexTurn })
       .catch(() => undefined)
+  }
+
+  // Stops a turn: each open request of Codex gets its cancel, then the
+  // interrupt goes out. A process that does not end the turn in time ends.
+  function halt(turn: Turn) {
+    if (turn.stopped) return
+    turn.stopped = true
+    cancelAsks(turn)
+    interrupt(turn)
+    turn.stopTimer = timers.set(() => {
+      const p = turn.proc ?? proc
+      if (!turn.finished && p !== null) void p.rpc.close()
+    }, stopGraceMs)
   }
 
   // The id comes only from the answer of `turn/start` or a `turn/started`
@@ -405,17 +443,131 @@ export function makeCodexDriver(
     )
   }
 
-  function answer(p: Proc, method: string, id: string | number) {
+  /** Sends the one answer of a request. A later answer does nothing. */
+  function respond(turn: Turn | null, ask: Ask, result: unknown) {
+    if (ask.answered) return
+    ask.answered = true
+    if (turn?.asks.get(ask.id) === ask) turn.asks.delete(ask.id)
+    if (ask.proc.gone) return
+    try {
+      ask.proc.rpc.reply(ask.id, { result })
+    } catch {
+      // The process exited.
+    }
+  }
+
+  function cancelAsks(turn: Turn) {
+    // A delete of the entry that the loop is on is safe in a Map.
+    for (const ask of turn.asks.values()) respond(turn, ask, ask.cancel)
+  }
+
+  // The turn that a request of Codex belongs to, or null for a request of
+  // no turn that runs.
+  function turnFor(p: Proc, turnId: string | null): Turn | null {
+    const turn = turnOn(p)
+    if (turn === null || !turn.requested || turnId === null) return null
+    if (endedTurns.has(turnId)) return null
+    if (turn.codexTurn !== null && turn.codexTurn !== turnId) return null
+    return turn
+  }
+
+  // A line for the owner in the turn, and in the log of the runner.
+  function notice(turn: Turn | null, toolUseId: string, line: string) {
+    log(`runner: ${line}`)
+    if (turn !== null && !turn.finished) {
+      emit(turn, map.notice("Codex", `${toolUseId}:runner`, line))
+    }
+  }
+
+  /**
+   * Asks the owner a command or a file change approval. A request of no
+   * live turn gets a decline, and one of a stopped turn a cancel.
+   */
+  async function approve(
+    p: Proc,
+    method: string,
+    id: string | number,
+    params: unknown,
+  ) {
+    const asked = approvalAsk(method, params, map.lookup)
+    const turn = turnFor(p, asked?.turnId ?? turnIdOf(params))
+    const ask: Ask = {
+      proc: p,
+      id,
+      cancel: { decision: "cancel" },
+      answered: false,
+    }
+    if (turn === null || asked === null) {
+      log(`runner: declined Codex ${method}, which names no turn that runs`)
+      return respond(null, ask, { decision: "decline" })
+    }
+    if (turn.stopped) return respond(null, ask, ask.cancel)
+    turn.asks.set(id, ask)
+    let decision: string = "cancel"
+    try {
+      decision = decisionOf(await sink.approval(turn.id, asked.ask))
+    } catch {
+      // The card closed with no answer, as at the end of the turn.
+    }
+    respond(turn, ask, { decision })
+    // "Deny and stop" ends the turn, as a stop does.
+    if (decision === "cancel" && !turn.finished) halt(turn)
+  }
+
+  /**
+   * Asks the owner a question of Codex. A secret question never reaches
+   * the card: it gets an empty list and a line (spec rule 6).
+   */
+  async function askUser(p: Proc, id: string | number, params: unknown) {
+    const { plan, ids, turnId } = questionPlan(params)
+    const turn = turnFor(p, turnId)
+    const empty = questionResult(ids, [], null)
+    const ask: Ask = { proc: p, id, cancel: empty, answered: false }
+    if (turn === null) {
+      log("runner: skipped a Codex question, which names no turn that runs")
+      return respond(null, ask, empty)
+    }
+    if (turn.stopped) return respond(null, ask, empty)
+    if (plan === null) {
+      notice(turn, String(id), UNFIT_QUESTION_LINE)
+      return respond(null, ask, empty)
+    }
+    if (plan.secret) notice(turn, plan.itemId, SECRET_LINE)
+    if (plan.shown.length === 0) return respond(null, ask, empty)
+    turn.asks.set(id, ask)
+    let answer: Awaited<ReturnType<typeof sink.question>> | null = null
+    try {
+      answer = await sink.question(turn.id, {
+        step: map.lookup(plan.itemId).step,
+        toolUseId: plan.itemId,
+        questions: plan.shown,
+      })
+    } catch {
+      // The card closed with no answer, as at the end of the turn.
+    }
+    respond(turn, ask, questionResult(plan.ids, plan.shown, answer))
+  }
+
+  /** Answers a request of Codex. False for a method it does not know. */
+  function request(
+    p: Proc,
+    method: string,
+    id: string | number,
+    params: unknown,
+  ): boolean {
+    if (approvalMethods.has(method)) {
+      void approve(p, method, id, params)
+      return true
+    }
+    if (method === "item/tool/requestUserInput") {
+      void askUser(p, id, params)
+      return true
+    }
     const decline = declines[method]
     if (decline === undefined) return false
-    log(`runner: declined Codex ${method}, which this runner does not ask yet`)
-    if (!p.gone) {
-      try {
-        p.rpc.reply(id, { result: decline })
-      } catch {
-        // The process exited.
-      }
-    }
+    const line = declineLines[method] ?? `The runner declined Codex ${method}.`
+    notice(turnFor(p, turnIdOf(params)), String(id), line)
+    respond(null, { proc: p, id, cancel: decline, answered: false }, decline)
     return true
   }
 
@@ -424,7 +576,7 @@ export function makeCodexDriver(
     message: { method: string; id?: string | number; params?: unknown },
   ): boolean {
     const { method, id, params } = message
-    if (id !== undefined) return answer(p, method, id)
+    if (id !== undefined) return request(p, method, id, params)
     if (quiet.has(method)) return true
     const turn = turnOn(p)
     const isTurn = method === "turn/started" || method === "turn/completed"
@@ -624,6 +776,7 @@ export function makeCodexDriver(
       early: [],
       error: null,
       stopTimer: null,
+      asks: new Map(),
       adopted: deferred(),
       done: deferred(),
     }
@@ -675,14 +828,7 @@ export function makeCodexDriver(
     async stop(id) {
       const turn = turns.get(id)
       if (turn === undefined) return
-      if (!turn.stopped) {
-        turn.stopped = true
-        interrupt(turn)
-        turn.stopTimer = timers.set(() => {
-          const p = turn.proc ?? proc
-          if (!turn.finished && p !== null) void p.rpc.close()
-        }, stopGraceMs)
-      }
+      halt(turn)
       await turn.done.promise
     },
     async dispose() {

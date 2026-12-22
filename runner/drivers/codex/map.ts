@@ -1,6 +1,7 @@
 // The map of Codex app-server notifications to the events of a turn (more
 // drivers spec, section 5.4). It reads with loose schemas, and it skips a
 // kind that it does not know, with one log line per kind (rule 4).
+import { innerCommand } from "./asks"
 import {
   agentMessageItem,
   commandItem,
@@ -74,15 +75,6 @@ function asObject(value: unknown): JsonObject {
   return value === undefined || value === null
     ? {}
     : ({ arguments: value } as unknown as JsonObject)
-}
-
-// Codex runs each command as `<shell> -lc '<command>'`, and its own client
-// shows the inner command.
-const loginShell = /^(?:\/\S*\/)?(?:ba|z)?sh -lc '((?:[^']|'\\'')*)'$/s
-
-function innerCommand(command: string): string {
-  const inner = loginShell.exec(command)?.[1]
-  return inner === undefined ? command : inner.replaceAll("'\\''", "'")
 }
 
 function stringify(value: unknown) {
@@ -190,6 +182,8 @@ export function makeCodexMap(options: {
   const { now, log } = options
   let nextStep = options.nextStep
   const open = new Map<string, Step>()
+  // The last payload of each open item, for the approval that names it.
+  const items = new Map<string, unknown>()
   let lastModelStep: number | null = null
   let text: string | null = null
   let usage = noTokens()
@@ -202,6 +196,7 @@ export function makeCodexMap(options: {
   }
 
   function begin(id: string, type: string, item: unknown): MapOut[] {
+    items.set(id, item)
     if (open.has(id)) return []
     if (type === "agentMessage" || type === "reasoning") {
       const kind = type === "agentMessage" ? "text" : "thinking"
@@ -244,6 +239,7 @@ export function makeCodexMap(options: {
   function end(id: string, type: string, item: unknown): MapOut[] {
     const out = begin(id, type, item)
     const step = open.get(id)
+    items.delete(id)
     if (step === undefined) return out
     open.delete(id)
     const durationMs = Math.max(0, now() - step.startedAt)
@@ -428,11 +424,40 @@ export function makeCodexMap(options: {
         })
       }
       open.clear()
+      items.clear()
       return out
+    },
+    /** The step and the last payload of an open item. */
+    lookup(itemId: string): { step: number | null; item: unknown } {
+      return {
+        step: open.get(itemId)?.step ?? null,
+        item: items.get(itemId) ?? null,
+      }
+    },
+    /**
+     * A line for the owner, as a tool step that failed: the runner
+     * answered a request of Codex by itself.
+     */
+    notice(toolName: string, toolUseId: string, text: string): MapOut[] {
+      const step = nextStep++
+      const events: StoredEventBody[] = [
+        { type: "step.start", step, kind: "tool", toolName, toolUseId },
+        { type: "tool.input", step, toolName, toolUseId, input: {} },
+        { type: "tool.result", step, toolUseId, isError: true, output: text },
+        {
+          type: "step.end",
+          step,
+          kind: "tool",
+          status: "error",
+          durationMs: 0,
+        },
+      ]
+      return events.map((event) => ({ kind: "event", event }))
     },
     /** Starts the count of a new turn. */
     reset() {
       open.clear()
+      items.clear()
       lastModelStep = null
       text = null
       usage = noTokens()

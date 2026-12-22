@@ -2,6 +2,8 @@
 
 Wave 4. Spec: [more drivers](../spec.md), section 5.5.
 
+Status: built on the branch `feat/codex-approvals`. Its PR waits for PR 559.
+
 ## What
 
 1. A command approval and a file change approval each become one `approval` event with four options: Allow (`allow_once`, `accept`), Allow for this session (`allow_always`, `acceptForSession`), Deny (`reject_once`, `decline`), Deny and stop (`reject_once`, `cancel`). The question is the reason of Codex, or "Codex wants to run `<command>`." The effect is the folder and the command, or the files with their change kinds.
@@ -33,3 +35,12 @@ An approval and a question must reach the owner, or the turn waits forever. The 
 ## Dependencies
 
 Issues 03 and 06.
+
+## What the build changed
+
+- The line for the owner (a decline, a secret) is a tool step named "Codex" that failed, with the line as its output. No event type fits a plain line, and rule 5 adds none. The runner log gets the same line.
+- A question counts as secret unless its `isSecret` is `false`. A missing or odd value never shows the question.
+- A question that does not fit the card (more than four questions or options, the same text or id twice) gets an empty list for each question, and a line.
+- A card that closes with no answer (the end of the turn, a stop of the host) answers `cancel`. "Deny and stop" also stops the turn as a stop does: the interrupt goes out, and the process ends if Codex does not end the turn in 5s.
+- The old v1 methods `execCommandApproval` and `applyPatchApproval` get the v1 deny, `{ "denied": { "rejection": … } }`, and a line.
+- The real check (Codex CLI 0.167.1, `auto` mode): Codex asked before `curl`, "Allow" ran it in place, and "Deny and stop" ended the next turn. Codex starts the command item before it asks, so the card has the step of the call. A real file change approval was not seen: the model answered in text and did not call `apply_patch`.
