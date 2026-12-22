@@ -30,6 +30,7 @@ import {
   type FakeDriver,
   type FakeTurn,
 } from "../drivers/fake"
+import { installCodex } from "../providers/codex"
 import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
 import { HOST_REFUSAL, makeThreadHost } from "../thread/host"
@@ -2082,10 +2083,39 @@ test("a stored thread of an unknown provider stops the runner start", async () =
   await runner.ready
   expect(runner.threads()[0]?.state).toBe("failed")
   expect(runner.state(h.thread)?.reason).toContain("fake")
-  expect((await runner.command(send(h, "again"))).state).toBe("refused")
   h.make = null
   const another = { thread: crypto.randomUUID() }
   expect((await runner.command(create(another, "ok"))).state).toBe("accepted")
-  expect((await runner.command(send(h, "installed"))).state).toBe("accepted")
+})
+
+// Bug: the host makes the driver of a stored thread only at the start of
+// the runner, so a Codex thread stays refused after the owner installs
+// Codex CLI, until the runner restarts.
+test("a stored Codex thread is refused until a runner restart", async () => {
+  const h = harness()
+  const first = await h.start()
+  await first.command({ ...create(h, "a"), provider: "codex" })
+  await driver(h).held()
+  await settle(h)
+  h.make = ({ provider }) => {
+    throw new UnknownProvider(provider, installCodex)
+  }
+  const runner = await h.start()
+  await runner.ready
+  expect(runner.state(h.thread)?.reason).toBe(installCodex)
+  const retry = () =>
+    runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.retry",
+    })
+  expect((await retry()).state).toBe("refused")
+  expect((await runner.command(send(h, "again"))).state).toBe("refused")
+
+  // The owner installs Codex CLI. The runner keeps running.
+  h.make = null
+  expect((await retry()).state).toBe("accepted")
   expect(runner.state(h.thread)?.reason).toBeUndefined()
+  await driver(h).held()
+  await stateIs(h, "running")
 })

@@ -1,0 +1,579 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import {
+  driverContract,
+  recordingSink,
+  type DriverScenario,
+  type MadeDriver,
+} from "../contract"
+import { makeCodexDriver, type Timers } from "./driver"
+import {
+  makeFakeCodex,
+  receivedBy,
+  type FakeCodexStep,
+} from "./fake-app-server"
+
+import type { DriverSink } from "../../queue/types"
+
+const folders: string[] = []
+const drivers: { dispose(): Promise<void> }[] = []
+
+afterEach(async () => {
+  for (const driver of drivers.splice(0)) await driver.dispose()
+  for (const path of folders.splice(0)) rmSync(path, { recursive: true })
+})
+
+function folder() {
+  const path = mkdtempSync(join(tmpdir(), "codex-driver-"))
+  folders.push(path)
+  return path
+}
+
+/** Timers that run only when the test moves the clock. */
+function fakeClock() {
+  let at = 0
+  let due: { at: number; run: () => void }[] = []
+  const timers: Timers = {
+    set(run, ms) {
+      const timer = { at: at + ms, run }
+      due.push(timer)
+      return timer
+    },
+    clear(handle) {
+      due = due.filter((timer) => timer !== handle)
+    },
+  }
+  return {
+    timers,
+    now: () => at,
+    advance(ms: number) {
+      at += ms
+      const ready = due.filter((timer) => timer.at <= at)
+      due = due.filter((timer) => timer.at > at)
+      for (const timer of ready.toSorted((a, b) => a.at - b.at)) timer.run()
+    },
+  }
+}
+
+// --- The wire of the fake Codex ------------------------------------------
+
+const thread = "thr-1"
+const note = (method: string, params: unknown) => ({ method, params })
+const turnOf = (id: string, status = "inProgress", error: unknown = null) => ({
+  id,
+  items: [],
+  status,
+  error,
+  durationMs: null,
+})
+const turnStarted = (turn: string) =>
+  note("turn/started", { threadId: thread, turn: turnOf(turn) })
+const turnCompleted = (turn: string, status = "completed") =>
+  note("turn/completed", { threadId: thread, turn: turnOf(turn, status) })
+const item = (phase: "started" | "completed", turn: string, one: unknown) =>
+  note(`item/${phase}`, { threadId: thread, turnId: turn, item: one })
+const agentMessage = (id: string, text: string) => ({
+  type: "agentMessage",
+  id,
+  text,
+  phase: null,
+})
+const command = (
+  id: string,
+  status: string,
+  output: string | null = null,
+  exitCode: number | null = null,
+) => ({
+  type: "commandExecution",
+  id,
+  // Codex 0.167.1 runs each command in a login shell.
+  command: "/bin/zsh -lc 'cat note.txt'",
+  cwd: "/home/user",
+  status,
+  aggregatedOutput: output,
+  exitCode,
+})
+const delta = (method: string, turn: string, itemId: string, text: string) =>
+  note(method, { threadId: thread, turnId: turn, itemId, delta: text })
+
+function boot(how: "start" | "resume" = "start"): FakeCodexStep[] {
+  return [
+    {
+      method: "initialize",
+      result: { userAgent: "codex_cli_rs/0.167.1 (Mac OS 26.1.0; arm64)" },
+    },
+    { method: "initialized" },
+    {
+      method: "account/read",
+      result: { account: { type: "chatgpt" }, requiresOpenaiAuth: true },
+    },
+    {
+      method: how === "start" ? "thread/start" : "thread/resume",
+      result: { thread: { id: thread }, model: "gpt-test" },
+    },
+  ]
+}
+
+function answer(turn: string, text: string): unknown[] {
+  return [
+    turnStarted(turn),
+    item("started", turn, agentMessage(`m-${turn}`, "")),
+    delta("item/agentMessage/delta", turn, `m-${turn}`, text),
+    item("completed", turn, agentMessage(`m-${turn}`, text)),
+    note("thread/tokenUsage/updated", {
+      threadId: thread,
+      turnId: turn,
+      tokenUsage: {
+        last: {
+          totalTokens: 120,
+          inputTokens: 100,
+          cachedInputTokens: 40,
+          cacheWriteInputTokens: 0,
+          outputTokens: 20,
+          reasoningOutputTokens: 5,
+        },
+      },
+    }),
+    turnCompleted(turn),
+  ]
+}
+
+const startTurn = (turn: string, after: unknown[] = []): FakeCodexStep => ({
+  method: "turn/start",
+  result: { turn: turnOf(turn) },
+  after,
+})
+const interruptTurn = (turn: string): FakeCodexStep => ({
+  method: "turn/interrupt",
+  result: {},
+  after: [turnCompleted(turn, "interrupted")],
+})
+// The command waits for its result until a steer or a stop.
+const heldCommand = (turn: string) => [
+  turnStarted(turn),
+  item("started", turn, command("c1", "inProgress")),
+]
+// The turn of the contract case that starts after a stop.
+const nextTurn = [
+  startTurn("t-next", [turnStarted("t-next")]),
+  interruptTurn("t-next"),
+]
+
+function scriptOf(scenario: DriverScenario): FakeCodexStep[] {
+  switch (scenario) {
+    case "answer":
+    case "approval":
+      return [...boot(), startTurn("t1", answer("t1", "Hi."))]
+    case "resume":
+      return [...boot("resume"), startTurn("t1", answer("t1", "Back."))]
+    case "silent":
+      return [...boot(), startTurn("t1"), interruptTurn("t1"), ...nextTurn]
+    case "tool-held":
+      return [
+        ...boot(),
+        startTurn("t1", heldCommand("t1")),
+        {
+          method: "turn/steer",
+          result: { turnId: "t1" },
+          after: [
+            item("completed", "t1", command("c1", "completed", "a note", 0)),
+            ...answer("t1", "Bye.").slice(1),
+          ],
+        },
+        interruptTurn("t1"),
+        ...nextTurn,
+      ]
+  }
+}
+
+function make(
+  steps: FakeCodexStep[],
+  sink: DriverSink,
+  extra: Partial<Parameters<typeof makeCodexDriver>[0]> = {},
+) {
+  const dir = folder()
+  const clock = fakeClock()
+  const driver = makeCodexDriver({
+    sink,
+    path: makeFakeCodex(dir, steps),
+    cwd: dir,
+    options: () => ({ model: "", mode: "auto" }),
+    records: join(dir, "shells"),
+    now: clock.now,
+    timers: clock.timers,
+    log: () => {},
+    ...extra,
+  })
+  drivers.push(driver)
+  return { driver, clock, dir }
+}
+
+driverContract(
+  "the Codex driver",
+  (scenario, sink): MadeDriver => {
+    // The stream stands still at the tool call, or before the first event.
+    let seen: () => void = () => {}
+    const still = new Promise<void>((resolve) => (seen = resolve))
+    const watched: DriverSink = {
+      ...sink,
+      event(turn, event) {
+        sink.event(turn, event)
+        if (
+          (scenario === "tool-held" &&
+            event.type === "step.start" &&
+            event.kind === "tool") ||
+          (scenario === "silent" && event.type === "run.start")
+        ) {
+          seen()
+        }
+      },
+    }
+    const { driver, clock } = make(scriptOf(scenario), watched)
+    return {
+      driver,
+      // The steer of the fake Codex ends the command.
+      release: () => {},
+      held: () => still,
+      data: { threadId: thread, nextStep: 4 },
+      idle: async () => clock.advance(120_000),
+    }
+  },
+  { processPerTurn: false, approvals: false },
+)
+
+const draft = (id: string, text: string) => ({ id, text })
+
+// Bug: a steer while a command runs goes out as `turn/start`, which Codex
+// takes as a second turn, so the owner sees two answers for one turn.
+test("a steer during a Codex command starts a second turn", async () => {
+  const record = recordingSink()
+  let held: () => void = () => {}
+  const still = new Promise<void>((resolve) => (held = resolve))
+  const { driver, dir } = make(scriptOf("tool-held"), {
+    ...record.sink,
+    event(turn, event) {
+      record.sink.event(turn, event)
+      if (event.type === "tool.input") held()
+    },
+  })
+  await driver.start("turn-1", draft("d1", "Read the note."))
+  await still
+  await driver.steer("turn-1", draft("d2", "Then say bye."))
+  const outcome = await record.ended("turn-1")
+
+  expect(outcome.result).toMatchObject({ status: "success", text: "Bye." })
+  const sent = receivedBy(dir)
+  expect(sent.filter((one) => one.method === "turn/start")).toHaveLength(1)
+  expect(sent.find((one) => one.method === "turn/steer")?.params).toEqual({
+    threadId: thread,
+    input: [{ type: "text", text: "Then say bye.", text_elements: [] }],
+    expectedTurnId: "t1",
+  })
+  const tool = record
+    .eventsOf("turn-1")
+    .find((event) => event.type === "tool.result")
+  expect(tool).toMatchObject({ isError: false, output: "a note" })
+  // The owner reads the command as Codex shows it, with no shell around it.
+  expect(
+    record.eventsOf("turn-1").find((event) => event.type === "tool.input"),
+  ).toMatchObject({ input: { command: "cat note.txt" } })
+})
+
+// Bug: Codex sends the end of a command after `turn/completed` of an
+// interrupt, and the driver writes it into a turn that already ended.
+test("a stop leaves a Codex turn that writes after its result", async () => {
+  const record = recordingSink()
+  let held: () => void = () => {}
+  const still = new Promise<void>((resolve) => (held = resolve))
+  const { driver } = make(
+    [
+      ...boot(),
+      startTurn("t1", heldCommand("t1")),
+      {
+        method: "turn/interrupt",
+        result: {},
+        after: [
+          turnCompleted("t1", "interrupted"),
+          delta("item/commandExecution/outputDelta", "t1", "c1", "late"),
+          item("completed", "t1", command("c1", "failed", "late", 130)),
+          turnCompleted("t1"),
+        ],
+      },
+      startTurn("t2", answer("t2", "Hi.")),
+    ],
+    {
+      ...record.sink,
+      event(turn, event) {
+        record.sink.event(turn, event)
+        if (event.type === "tool.input") held()
+      },
+    },
+  )
+  await driver.start("turn-1", draft("d1", "Read the note."))
+  await still
+  await driver.stop("turn-1")
+  // The next turn starts at once in the same process. Its answer comes
+  // after each late line of the turn before.
+  await driver.start("turn-2", draft("d2", "Say hi."))
+  await record.ended("turn-2")
+
+  const end = record.calls.findIndex(
+    (call) => call.kind === "ended" && call.turn === "turn-1",
+  )
+  expect(
+    record.calls
+      .slice(end + 1)
+      .filter((call) => "turn" in call && call.turn === "turn-1"),
+  ).toEqual([])
+  expect(record.endsOf("turn-1")).toHaveLength(1)
+  const first = record.endsOf("turn-1")[0]
+  expect(first?.kind === "ended" && first.outcome.result.status).toBe("error")
+  // The open command step ends as stopped, with no late result.
+  expect(
+    record.eventsOf("turn-1").filter((event) => event.type === "tool.result"),
+  ).toEqual([])
+  expect(record.eventsOf("turn-1").at(-1)).toMatchObject({
+    type: "step.end",
+    kind: "tool",
+    status: "stopped",
+  })
+})
+
+// Bug: the kept process never ends, so each thread that ever ran holds a
+// Codex process of about 100 MB until the runner stops.
+test("an idle Codex process stays after the thread is done", async () => {
+  const record = recordingSink()
+  const { driver, clock, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      startTurn("t2", answer("t2", "Hi again.")),
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  clock.advance(60_000)
+  // The second turn uses the same process and the same Codex thread.
+  await driver.start("turn-2", draft("d2", "Say hi again."))
+  await record.ended("turn-2")
+  const pids = record.calls.flatMap((call) =>
+    call.kind === "process" ? [call.pid] : [],
+  )
+  expect(pids).toHaveLength(1)
+  const sent = receivedBy(dir).map((one) => one.method)
+  expect(sent.filter((method) => method === "initialize")).toHaveLength(1)
+  expect(sent).not.toContain("thread/resume")
+
+  // The idle time counts from the end of the last turn.
+  clock.advance(119_999)
+  await Bun.sleep(50)
+  expect(record.calls.some((call) => call.kind === "exited")).toBe(false)
+  clock.advance(1)
+  const pid = pids[0] ?? 0
+  const deadline = Date.now() + 5_000
+  while (!record.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > deadline) throw new Error("No exit.")
+    await Bun.sleep(10)
+  }
+  expect(record.calls.at(-1)).toMatchObject({
+    kind: "exited",
+    turn: "turn-2",
+    pid,
+    end: { gone: true },
+  })
+  expect(() => process.kill(pid, 0)).toThrow()
+})
+
+// Bug: the plan of Codex goes nowhere, so the owner never sees the steps
+// that Codex works through.
+test("a Codex plan does not show above the composer", async () => {
+  const record = recordingSink()
+  const { driver } = make(
+    [
+      ...boot(),
+      startTurn("t1", [
+        turnStarted("t1"),
+        note("turn/plan/updated", {
+          threadId: thread,
+          turnId: "t1",
+          explanation: "Two steps.",
+          plan: [
+            { step: "Read the note", status: "completed" },
+            { step: "Answer", status: "inProgress" },
+            { step: "Check", status: "pending" },
+          ],
+        }),
+        ...answer("t1", "Done.").slice(1),
+      ]),
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Plan it."))
+  await record.ended("turn-1")
+
+  expect(
+    record.eventsOf("turn-1").filter((event) => event.type === "plan"),
+  ).toEqual([
+    {
+      type: "plan",
+      items: [
+        { text: "Read the note", state: "completed" },
+        { text: "Answer", state: "in_progress" },
+        { text: "Check", state: "pending" },
+      ],
+      note: "Two steps.",
+    },
+  ])
+})
+
+// Bug: Codex never answers the interrupt, so the stop and the thread wait
+// forever, and the next turn finds the old process.
+test("a stop that Codex does not answer ends its process, and the next turn resumes", async () => {
+  const record = recordingSink()
+  let held: () => void = () => {}
+  const still = new Promise<void>((resolve) => (held = resolve))
+  const { driver, clock, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", heldCommand("t1")),
+      { method: "turn/interrupt" },
+      ...boot("resume"),
+      startTurn("t2", answer("t2", "Back.")),
+    ],
+    {
+      ...record.sink,
+      event(turn, event) {
+        record.sink.event(turn, event)
+        if (event.type === "tool.input") held()
+      },
+    },
+  )
+  await driver.start("turn-1", draft("d1", "Read the note."))
+  await still
+  const stopped = driver.stop("turn-1")
+  // Let the interrupt go out before the clock passes the grace time.
+  await Bun.sleep(50)
+  clock.advance(5_000)
+  await stopped
+  const first = record.calls.flatMap((call) =>
+    call.kind === "process" ? [call.pid] : [],
+  )
+  expect(first).toHaveLength(1)
+  expect(record.calls.some((call) => call.kind === "exited")).toBe(true)
+
+  await driver.start("turn-2", draft("d2", "Go on."))
+  const outcome = await record.ended("turn-2")
+  expect(outcome.result).toMatchObject({ status: "success", text: "Back." })
+  const pids = record.calls.flatMap((call) =>
+    call.kind === "process" ? [call.pid] : [],
+  )
+  expect(pids).toHaveLength(2)
+  expect(
+    receivedBy(dir).find((one) => one.method === "thread/resume")?.params,
+  ).toMatchObject({ threadId: thread })
+})
+
+// Bug: after `thread/resume`, Codex 0.167.1 sends the token usage of the
+// last turn of the thread. The driver took its turn id as the id of the new
+// turn, dropped each event of the new turn, and the resume never ended.
+test("a resumed Codex thread drops its new turn after the usage of its last turn", async () => {
+  const record = recordingSink()
+  // Real Codex sends it a moment after the answer, here before the answer
+  // of `turn/start`.
+  const old = note("thread/tokenUsage/updated", {
+    threadId: thread,
+    turnId: "t-old",
+    tokenUsage: {
+      last: {
+        totalTokens: 10,
+        inputTokens: 8,
+        cachedInputTokens: 0,
+        outputTokens: 2,
+        reasoningOutputTokens: 0,
+      },
+    },
+  })
+  const { driver } = make(
+    [
+      ...boot("resume"),
+      { ...startTurn("t2", answer("t2", "Back.")), send: [old] },
+    ],
+    record.sink,
+  )
+  await driver.resume("turn-1", { threadId: thread, nextStep: 4 }, "Go on.")
+  const outcome = await Promise.race([
+    record.ended("turn-1"),
+    Bun.sleep(3_000).then(() => null),
+  ])
+  expect(outcome?.result).toMatchObject({ status: "success", text: "Back." })
+  // The usage of the old turn counts in no turn of the runner.
+  expect(outcome?.result.usage).toMatchObject({
+    inputTokens: 60,
+    outputTokens: 20,
+  })
+})
+
+// Bug: an approval of Codex gets no answer, so the turn waits forever.
+test("a Codex approval gets a decline until the runner can ask", async () => {
+  const record = recordingSink()
+  const lines: string[] = []
+  const { driver } = make(
+    [
+      ...boot(),
+      startTurn("t1", [
+        turnStarted("t1"),
+        item("started", "t1", command("c1", "inProgress")),
+        {
+          id: 50,
+          method: "item/commandExecution/requestApproval",
+          params: { threadId: thread, turnId: "t1", itemId: "c1" },
+        },
+      ]),
+      {
+        reply: { id: 50, result: { decision: "decline" } },
+        after: [
+          item("completed", "t1", command("c1", "declined")),
+          ...answer("t1", "I may not.").slice(1),
+        ],
+      },
+    ],
+    record.sink,
+    { log: (line) => lines.push(line) },
+  )
+  await driver.start("turn-1", draft("d1", "Run it."))
+  const outcome = await record.ended("turn-1")
+
+  expect(outcome.result.status).toBe("success")
+  expect(record.calls.some((call) => call.kind === "approval")).toBe(false)
+  expect(lines).toContain(
+    "runner: declined Codex item/commandExecution/requestApproval, which this runner does not ask yet",
+  )
+})
+
+test("a Codex CLI with no sign-in fails the turn with the line to sign in", async () => {
+  const record = recordingSink()
+  const { driver } = make(
+    [
+      boot()[0] ?? { method: "initialize" },
+      { method: "initialized" },
+      {
+        method: "account/read",
+        result: { account: null, requiresOpenaiAuth: true },
+      },
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  const outcome = await record.ended("turn-1")
+
+  expect(outcome.result.errors).toEqual(["Run `codex login` in a terminal."])
+  // The process of the failed check is gone before the turn ends.
+  const end = record.calls.findIndex((call) => call.kind === "ended")
+  const exit = record.calls.findIndex((call) => call.kind === "exited")
+  expect(exit).toBeGreaterThan(-1)
+  expect(exit).toBeLessThan(end)
+})

@@ -50,7 +50,17 @@ function unavailable(reason: string): Probe {
   }
 }
 
-async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
+export const updateCodex = `Update Codex CLI to ${MIN_CODEX_VERSION} or later.`
+export const loginCodex = "Run `codex login` in a terminal."
+
+/**
+ * The checks of a new app-server process (more drivers spec, section 5.2):
+ * the version of the CLI, then the sign-in. It gives the line that names
+ * what to do, or null when Codex is ready.
+ */
+export async function checkCodex(
+  rpc: ReturnType<typeof startCodex>,
+): Promise<string | null> {
   const { userAgent } = await rpc.read(
     "initialize",
     {
@@ -61,7 +71,7 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
   )
   const version = userAgent.match(/\/(\d+\.\d+\.\d+[^\s]*)/)?.[1]
   if (!version || Bun.semver.order(version, MIN_CODEX_VERSION) < 0) {
-    return unavailable(`Update Codex CLI to ${MIN_CODEX_VERSION} or later.`)
+    return updateCodex
   }
   rpc.notify("initialized")
   const auth = await rpc.read(
@@ -69,9 +79,13 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
     { refreshToken: false },
     accountRead,
   )
-  if (auth.account === null && auth.requiresOpenaiAuth) {
-    return unavailable("Run `codex login` in a terminal.")
-  }
+  if (auth.account === null && auth.requiresOpenaiAuth) return loginCodex
+  return null
+}
+
+async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
+  const refused = await checkCodex(rpc)
+  if (refused !== null) return unavailable(refused)
 
   const models: ProviderInfo["models"] = []
   let defaultModel = ""
@@ -137,6 +151,15 @@ export function codexPath() {
 }
 
 let cached: { path: string; until: number; answer: Promise<Probe> } | undefined
+// The models of the last probe that answered ready. The thread host reads
+// the models of a new driver at once, to check the effort of the create.
+let lastModels: ProviderInfo["models"] = []
+
+/** The models of the last ready probe, or none before one answered. */
+export function codexModels(): ProviderInfo["models"] {
+  return lastModels
+}
+
 export function codexProvider() {
   const path = codexPath()
   if (!path) {
@@ -148,6 +171,7 @@ export function codexProvider() {
     cached = entry
     void entry.answer.then(({ provider }) => {
       entry.until = Date.now() + (provider.ready ? 600_000 : 15_000)
+      if (provider.ready) lastModels = provider.models
     })
   }
   return cached.answer

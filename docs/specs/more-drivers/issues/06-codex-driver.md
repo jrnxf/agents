@@ -2,6 +2,8 @@
 
 Wave 3. Spec: [more drivers](../spec.md), sections 5.2, 5.4, 5.6 and 6.
 
+Status: built in PR PRNUM.
+
 ## What
 
 1. `runner/drivers/codex/driver.ts`: the `Driver` of `runner/queue/types.ts` over the client of issue 05. One process for each thread, kept across turns, ended 2m after the last turn ended (spec section 5.2). `start`, `resume`, `steer` (`turn/steer` with the running turn id), `stop` (`turn/interrupt`, then the process group after 5s) and `modes`.
@@ -25,13 +27,25 @@ Codex is a full driver (decision 0013). A process kept for each thread is what T
 - A runner restart in the middle of a Codex turn resumes the thread with `thread/resume`.
 - `bun preflight` passes.
 
+## Changes to the plan
+
+- Item 2: the output of a command goes out as `tool.output`, not `command.delta`. In the protocol, `command.delta` is the text of the command as the model writes it, so a client would show the output as the command line. `tool.output` is the live output of a tool, and both clients read it.
+- The effort goes on `turn/start`. Codex CLI 0.167.1 takes no effort on `thread/start`. A turn sends the model, the effort and the mode only when they differ from what the Codex thread holds.
+- A Bash step shows the command inside the login shell (`cat notes.txt`, not `/bin/zsh -lc 'cat notes.txt'`), as Codex shows it.
+- Item 4: `driverContract` also gets `canSteer` and `approvals`. The Codex driver turns approvals off until issue 07.
+- After `thread/resume`, Codex sends the token usage of the last turn, with the id of that turn. The driver takes the id of its turn only from the answer of `turn/start` or a `turn/started` after it. The real restart check found this: the resumed turn ran in Codex, and the runner showed nothing.
+- The models of a new driver come from the last ready probe of the provider list, and the probe starts with the runner. The thread host checks the effort of a create against them at once.
+- The PR 541 reviews: the client ends the process group when the leader exits, a stored Codex thread has its own restart test with `turn.retry`, and a Claude agent cannot send work to a Codex thread of a higher mode rank with no approval.
+- Not here: the context window (no protocol field yet), `account/rateLimits/updated` (issue 08), and the MCP config of Codex (issue 12).
+
 ## Tests
 
 1. "a steer during a Codex command starts a second turn"
 2. "a stop leaves a Codex turn that writes after its result"
 3. "an idle Codex process stays after the thread is done"
 4. "a Codex plan does not show above the composer"
+5. "a resumed Codex thread drops its new turn after the usage of its last turn"
 
 ## Dependencies
 
-Issues 02, 04 and 05. Issue 04 gives the `effort` that `thread/start` passes.
+Issues 02, 04 and 05. Issue 04 gives the `effort` that the first `turn/start` passes.

@@ -1,0 +1,444 @@
+// The map of Codex app-server notifications to the events of a turn (more
+// drivers spec, section 5.4). It reads with loose schemas, and it skips a
+// kind that it does not know, with one log line per kind (rule 4).
+import {
+  agentMessageItem,
+  commandItem,
+  deltaNotice,
+  dynamicToolItem,
+  fileChangeItem,
+  itemNotice,
+  mcpToolItem,
+  planNotice,
+  reasoningItem,
+  tokenUsageNotice,
+  webSearchItem,
+} from "./schema"
+
+import type {
+  DeltaEvent,
+  JsonObject,
+  PlanEvent,
+  StoredEventBody,
+  TokenCounts,
+} from "@jrnxf/agents/chat/protocol"
+
+export type MapOut =
+  | { kind: "event"; event: StoredEventBody }
+  | { kind: "live"; delta: DeltaEvent }
+
+type Step = {
+  step: number
+  kind: "text" | "thinking" | "tool"
+  toolUseId: string
+  startedAt: number
+}
+
+/** The notifications of a turn, each with the turn id it names. */
+export const turnMethods = new Set([
+  "item/started",
+  "item/completed",
+  "item/agentMessage/delta",
+  "item/reasoning/summaryTextDelta",
+  "item/reasoning/textDelta",
+  "item/reasoning/summaryPartAdded",
+  "item/commandExecution/outputDelta",
+  "item/fileChange/outputDelta",
+  "turn/plan/updated",
+  "turn/diff/updated",
+  "thread/tokenUsage/updated",
+])
+
+// The kinds that need no event: the message of the user is the entry of the
+// queue, and the plan item holds the steps of `turn/plan/updated`.
+const silent = new Set(["userMessage", "plan"])
+
+const planStates: Record<string, PlanEvent["items"][number]["state"]> = {
+  pending: "pending",
+  inProgress: "in_progress",
+  completed: "completed",
+}
+
+export const noTokens = (): TokenCounts => ({
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheCreationTokens: 0,
+  thinkingTokens: 0,
+})
+
+function asObject(value: unknown): JsonObject {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    return value as JsonObject
+  }
+  return value === undefined || value === null
+    ? {}
+    : ({ arguments: value } as unknown as JsonObject)
+}
+
+// Codex runs each command as `<shell> -lc '<command>'`, and its own client
+// shows the inner command.
+const loginShell = /^(?:\/\S*\/)?(?:ba|z)?sh -lc '((?:[^']|'\\'')*)'$/s
+
+function innerCommand(command: string): string {
+  const inner = loginShell.exec(command)?.[1]
+  return inner === undefined ? command : inner.replaceAll("'\\''", "'")
+}
+
+function stringify(value: unknown) {
+  return typeof value === "string" ? value : JSON.stringify(value)
+}
+
+/** The tool name, input, output and error of a tool item, by its kind. */
+function toolOf(
+  type: string,
+  item: unknown,
+): {
+  name: string
+  input: JsonObject
+  output: string
+  isError: boolean
+} | null {
+  switch (type) {
+    case "commandExecution": {
+      const one = commandItem.safeParse(item)
+      if (!one.success) return null
+      const { command, status, aggregatedOutput, exitCode } = one.data
+      const code = exitCode ?? null
+      return {
+        name: "Bash",
+        input: { command: innerCommand(command) },
+        output: aggregatedOutput ?? "",
+        isError:
+          status === "failed" ||
+          status === "declined" ||
+          (code !== null && code !== 0),
+      }
+    }
+    case "fileChange": {
+      const one = fileChangeItem.safeParse(item)
+      if (!one.success) return null
+      const changes = one.data.changes.map(({ path, kind, diff }) => ({
+        path,
+        kind: kind.type,
+        diff,
+      }))
+      const only = changes.length === 1 ? changes[0] : undefined
+      return {
+        name: only ? "Edit" : "MultiEdit",
+        input: only ? { file_path: only.path, changes } : { changes },
+        output: changes.map((c) => `${c.kind} ${c.path}`).join("\n"),
+        isError: one.data.status === "failed" || one.data.status === "declined",
+      }
+    }
+    case "mcpToolCall": {
+      const one = mcpToolItem.safeParse(item)
+      if (!one.success) return null
+      const { server, tool, result, error, status } = one.data
+      return {
+        name: `mcp__${server}__${tool}`,
+        input: asObject(one.data.arguments),
+        output:
+          error?.message ??
+          (result?.content ?? [])
+            .map((part) =>
+              typeof part === "object" &&
+              part !== null &&
+              "text" in part &&
+              typeof part.text === "string"
+                ? part.text
+                : stringify(part),
+            )
+            .join("\n"),
+        isError: Boolean(error) || status === "failed",
+      }
+    }
+    case "dynamicToolCall": {
+      const one = dynamicToolItem.safeParse(item)
+      if (!one.success) return null
+      const { tool, contentItems, success, status } = one.data
+      return {
+        name: tool,
+        input: asObject(one.data.arguments),
+        output: (contentItems ?? [])
+          .map((part) => part.text ?? `[${part.type}]`)
+          .join("\n"),
+        isError: success === false || status === "failed",
+      }
+    }
+    case "webSearch": {
+      const one = webSearchItem.safeParse(item)
+      if (!one.success) return null
+      return {
+        name: "WebSearch",
+        input: { query: one.data.query },
+        output: "",
+        isError: false,
+      }
+    }
+    default:
+      return null
+  }
+}
+
+export function makeCodexMap(options: {
+  now: () => number
+  /** The number of the first step. Steps count across the turns. */
+  nextStep: number
+  log: (line: string) => void
+}) {
+  const { now, log } = options
+  let nextStep = options.nextStep
+  const open = new Map<string, Step>()
+  let lastModelStep: number | null = null
+  let text: string | null = null
+  let usage = noTokens()
+  const skipped = new Set<string>()
+
+  function skip(kind: string) {
+    if (skipped.has(kind)) return
+    skipped.add(kind)
+    log(`runner: skipped Codex ${kind}`)
+  }
+
+  function begin(id: string, type: string, item: unknown): MapOut[] {
+    if (open.has(id)) return []
+    if (type === "agentMessage" || type === "reasoning") {
+      const kind = type === "agentMessage" ? "text" : "thinking"
+      const step = nextStep++
+      open.set(id, { step, kind, toolUseId: id, startedAt: now() })
+      lastModelStep = step
+      return [{ kind: "event", event: { type: "step.start", step, kind } }]
+    }
+    const tool = toolOf(type, item)
+    if (tool === null) {
+      if (!silent.has(type)) skip(type)
+      return []
+    }
+    const step = nextStep++
+    open.set(id, { step, kind: "tool", toolUseId: id, startedAt: now() })
+    return [
+      {
+        kind: "event",
+        event: {
+          type: "step.start",
+          step,
+          kind: "tool",
+          toolName: tool.name,
+          toolUseId: id,
+        },
+      },
+      {
+        kind: "event",
+        event: {
+          type: "tool.input",
+          step,
+          toolName: tool.name,
+          toolUseId: id,
+          input: tool.input,
+        },
+      },
+    ]
+  }
+
+  function end(id: string, type: string, item: unknown): MapOut[] {
+    const out = begin(id, type, item)
+    const step = open.get(id)
+    if (step === undefined) return out
+    open.delete(id)
+    const durationMs = Math.max(0, now() - step.startedAt)
+    if (step.kind === "tool") {
+      const tool = toolOf(type, item)
+      const isError = tool?.isError ?? false
+      out.push(
+        {
+          kind: "event",
+          event: {
+            type: "tool.result",
+            step: step.step,
+            toolUseId: id,
+            isError,
+            output: tool?.output ?? "",
+          },
+        },
+        {
+          kind: "event",
+          event: {
+            type: "step.end",
+            step: step.step,
+            kind: "tool",
+            status: isError ? "error" : "done",
+            durationMs,
+          },
+        },
+      )
+      return out
+    }
+    let body: string | undefined
+    if (step.kind === "text") {
+      const one = agentMessageItem.safeParse(item)
+      if (one.success) {
+        body = one.data.text
+        text = body
+      }
+    } else {
+      const one = reasoningItem.safeParse(item)
+      if (one.success) body = one.data.summary.join("\n\n")
+    }
+    out.push({
+      kind: "event",
+      event: {
+        type: "step.end",
+        step: step.step,
+        kind: step.kind,
+        status: "done",
+        durationMs,
+        ...(body === undefined ? {} : { text: body }),
+      },
+    })
+    return out
+  }
+
+  function delta(params: unknown, kind: "text" | "thinking" | "tool") {
+    const one = deltaNotice.safeParse(params)
+    const step = one.success ? open.get(one.data.itemId) : undefined
+    if (!one.success || step === undefined || step.kind !== kind) return []
+    const out: MapOut[] = [
+      kind === "tool"
+        ? {
+            kind: "live",
+            delta: {
+              type: "tool.output",
+              step: step.step,
+              toolUseId: step.toolUseId,
+              text: one.data.delta,
+              stored: false,
+            },
+          }
+        : {
+            kind: "live",
+            delta: {
+              type: kind === "text" ? "text.delta" : "thinking.delta",
+              step: step.step,
+              text: one.data.delta,
+              stored: false,
+            },
+          },
+    ]
+    return out
+  }
+
+  return {
+    /**
+     * The events of one notification of a turn. Null for a method that the
+     * map does not know.
+     */
+    notification(method: string, params: unknown): MapOut[] | null {
+      switch (method) {
+        case "item/started":
+        case "item/completed": {
+          const one = itemNotice.safeParse(params)
+          if (!one.success) {
+            skip(method)
+            return []
+          }
+          const { id, type } = one.data.item
+          return method === "item/started"
+            ? begin(id, type, one.data.item)
+            : end(id, type, one.data.item)
+        }
+        case "item/agentMessage/delta":
+          return delta(params, "text")
+        case "item/reasoning/summaryTextDelta":
+          return delta(params, "thinking")
+        case "item/commandExecution/outputDelta":
+        case "item/fileChange/outputDelta":
+          return delta(params, "tool")
+        // The summary is the text that Codex shows the user.
+        case "item/reasoning/textDelta":
+        case "item/reasoning/summaryPartAdded":
+          return []
+        case "turn/plan/updated": {
+          const one = planNotice.safeParse(params)
+          if (!one.success) {
+            skip(method)
+            return []
+          }
+          const { plan, explanation } = one.data
+          const event: PlanEvent = {
+            type: "plan",
+            items: plan.map(({ step, status }) => ({
+              text: step,
+              state: planStates[status] ?? "pending",
+            })),
+            ...(explanation ? { note: explanation } : {}),
+          }
+          return [{ kind: "event", event }]
+        }
+        case "thread/tokenUsage/updated": {
+          const one = tokenUsageNotice.safeParse(params)
+          if (!one.success) {
+            skip(method)
+            return []
+          }
+          const last = one.data.tokenUsage.last
+          const counts: TokenCounts = {
+            inputTokens: Math.max(0, last.inputTokens - last.cachedInputTokens),
+            outputTokens: last.outputTokens,
+            cacheReadTokens: last.cachedInputTokens,
+            cacheCreationTokens: last.cacheWriteInputTokens ?? 0,
+            thinkingTokens: last.reasoningOutputTokens,
+          }
+          usage = {
+            inputTokens: usage.inputTokens + counts.inputTokens,
+            outputTokens: usage.outputTokens + counts.outputTokens,
+            cacheReadTokens: usage.cacheReadTokens + counts.cacheReadTokens,
+            cacheCreationTokens:
+              usage.cacheCreationTokens + counts.cacheCreationTokens,
+            thinkingTokens: usage.thinkingTokens + counts.thinkingTokens,
+          }
+          if (lastModelStep === null) return []
+          return [
+            {
+              kind: "event",
+              event: { type: "step.usage", step: lastModelStep, ...counts },
+            },
+          ]
+        }
+        case "turn/diff/updated":
+          skip(method)
+          return []
+        default:
+          return null
+      }
+    },
+    /** Ends each step that is still open, at the end of the turn. */
+    close(status: "stopped" | "error" | "dropped"): MapOut[] {
+      const out: MapOut[] = []
+      for (const step of open.values()) {
+        out.push({
+          kind: "event",
+          event: {
+            type: "step.end",
+            step: step.step,
+            kind: step.kind,
+            status,
+            durationMs: Math.max(0, now() - step.startedAt),
+          },
+        })
+      }
+      open.clear()
+      return out
+    },
+    /** Starts the count of a new turn. */
+    reset() {
+      open.clear()
+      lastModelStep = null
+      text = null
+      usage = noTokens()
+    },
+    text: () => text,
+    usage: () => usage,
+    nextStep: () => nextStep,
+  }
+}
