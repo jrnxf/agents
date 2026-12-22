@@ -15,17 +15,21 @@ export const TITLE_MAX = 120
  */
 export const RENAME_MAX = 60
 
+/**
+ * The mark at the start of a line that `firstLine` drops: a heading, a list
+ * item or a quote. The thinking row of a note maps its line back with it.
+ */
+export const LINE_MARK = /^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+\.\s+)/
+
+/** The bold marks that `firstLine` drops, each place of them. */
+export const BOLD_MARK = /\*\*|__/g
+
 /** The first line of a text with words, without markdown marks. */
 export function firstLine(text: string): string {
   const line =
     text
       .split("\n")
-      .map((l) =>
-        l
-          .replace(/^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+\.\s+)/, "")
-          .replace(/\*\*|__/g, "")
-          .trim(),
-      )
+      .map((l) => l.replace(LINE_MARK, "").replace(BOLD_MARK, "").trim())
       .find((l) => l !== "") ?? ""
   const title = threadReferenceParts(line)
     .map((part) => (typeof part === "string" ? part : part.title))

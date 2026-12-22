@@ -21,6 +21,7 @@ import { liveThinking, useRowHold } from "./end-hold"
 import { causeOf } from "./failure-view"
 import { HoldBlock } from "./hold-block"
 import {
+  overlayHeight,
   PinnedBar,
   useBarRoom,
   useFollowToTarget,
@@ -559,11 +560,10 @@ function RunViewInner({
           requestAnimationFrame(() =>
             scrollToMessage(pinned.itemId, {
               align: "end",
-              behavior: "smooth",
-              // The queue of the composer lies over the end of the view,
-              // so the buttons land above it, not under it.
-              scrollMargin:
-                overlayHeight(anchors, pinned) - belowAnchor(anchors, pinned),
+              // The browser scrolls smooth even when the owner asks for
+              // less motion, so the jump asks for it only then.
+              behavior: reducedMotion() ? "auto" : "smooth",
+              scrollMargin: jumpMargin(anchors, pinned),
             }),
           )
         }}
@@ -774,11 +774,15 @@ function SendFailure({
 }
 
 /**
- * How far the end of the item is below the buttons of the target. A turn
- * can hold more than one card, and its end can be far below the buttons.
- * A jump to the end of the item minus this lands on the buttons.
+ * The scroll margin of the jump to the buttons of the target, with the end
+ * of the item at the end of the view. A turn can hold more than one card,
+ * and its end can be far below the buttons, so the margin takes back that
+ * part. The queue of the composer lies over the end of the view, so the
+ * buttons land above it. A short view holds less than the queue and the
+ * buttons: then the top of the buttons stays at the top of the view, as a
+ * jump past it hid them under the header.
  */
-function belowAnchor(
+function jumpMargin(
   anchors: ReadonlyMap<string, HTMLElement>,
   pinned: PinnedTarget,
 ): number {
@@ -786,28 +790,26 @@ function belowAnchor(
   const item = anchor?.closest(
     `[data-message-id="${CSS.escape(pinned.itemId)}"]`,
   )
-  if (anchor === undefined || item == null) return 0
-  return Math.max(
-    0,
-    item.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom,
-  )
+  const viewport = anchor?.closest("[data-slot=message-scroller-viewport]")
+  if (anchor === undefined || item == null || viewport == null) return 0
+  const box = anchor.getBoundingClientRect()
+  const below = Math.max(0, item.getBoundingClientRect().bottom - box.bottom)
+  // The scroller puts the end of the item this far above the end of the
+  // view: the padding at the end of its content (the box of its spacer),
+  // plus the margin.
+  const content = viewport.querySelector(
+    "[data-message-scroller-spacer]",
+  )?.parentElement
+  const padding =
+    content == null
+      ? 0
+      : Number.parseFloat(getComputedStyle(content).paddingBottom) || 0
+  const room = viewport.clientHeight - padding - box.height
+  return Math.min(overlayHeight(anchor), room) - below
 }
 
-/**
- * The height of the queue of the composer over the end of the transcript
- * (--conversation-overlay, which the queue sets on a box above the
- * transcript), or 0 with no queue.
- */
-function overlayHeight(
-  anchors: ReadonlyMap<string, HTMLElement>,
-  pinned: PinnedTarget,
-): number {
-  const anchor = anchors.get(pinned.anchorId)
-  if (anchor === undefined) return 0
-  const value = getComputedStyle(anchor).getPropertyValue(
-    "--conversation-overlay",
-  )
-  return Number.parseFloat(value) || 0
+function reducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
 /** The run screen: the header, the transcript and the steer composer. */
