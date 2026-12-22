@@ -499,6 +499,27 @@ async function onTop(locator: Locator): Promise<boolean> {
   })
 }
 
+/**
+ * Waits until the transcript stops its scroll: the same scroll top for five
+ * frames in a row. A smooth jump passes over other places on its way.
+ */
+async function scrollSettled(page: Page): Promise<void> {
+  await page.locator("[data-slot=message-scroller-viewport]").evaluate(
+    (viewport) =>
+      new Promise<void>((done) => {
+        let last = viewport.scrollTop
+        let still = 0
+        const step = () => {
+          still = viewport.scrollTop === last ? still + 1 : 0
+          last = viewport.scrollTop
+          if (still >= 5) done()
+          else requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }),
+  )
+}
+
 for (const viewport of [
   { width: 390, height: 480 },
   { width: 1280, height: 420 },
@@ -541,18 +562,15 @@ for (const viewport of [
     // The bar brings the buttons back, clear of the queue.
     await bar.click()
     await expect(bar).toHaveCount(0)
+    // The jump scrolls smoothly, and on its way the buttons pass over open
+    // space. Only the place where it ends counts.
+    await scrollSettled(page)
     const approve = cards.nth(0).getByRole("button", { name: "Approve" })
-    await expect
-      .poll(() => onTop(approve), { message: "the queue covers the buttons" })
-      .toBe(true)
+    expect(await onTop(approve), "the queue covers the buttons").toBe(true)
     // The buttons are away from the end, so the Latest pill shows in the
     // fade, above the queue that lies over the end of the transcript.
     const latest = page.getByRole("button", { name: "Latest" })
     await expect(latest).toBeVisible()
-    await expect
-      .poll(() => onTop(latest), {
-        message: "the queue covers the Latest pill",
-      })
-      .toBe(true)
+    expect(await onTop(latest), "the queue covers the Latest pill").toBe(true)
   })
 }
