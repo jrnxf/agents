@@ -1,6 +1,6 @@
 // The tests of the GitHub client (thread-tools issue 04). Each one runs the
 // real client on a program in a temp folder.
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, jest, test } from "bun:test"
 import {
   chmodSync,
   mkdtempSync,
@@ -8,8 +8,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { watch } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { scheduler } from "node:timers/promises"
 
 import { GithubError, makeGithubClient } from "./client"
 
@@ -17,6 +19,7 @@ const folders: string[] = []
 const leftovers: number[] = []
 
 afterEach(() => {
+  jest.useRealTimers()
   for (const pid of leftovers.splice(0)) {
     try {
       process.kill(pid, "SIGKILL")
@@ -44,29 +47,42 @@ test("a gh call whose child holds its output ends at the time limit and leaves n
   const gh = join(folder, "gh")
   writeFileSync(
     gh,
-    `#!/bin/sh\ntrap '' TERM\necho $$ > "$(dirname "$0")/pids"\n(trap '' TERM; sleep 30) &\necho $! >> "$(dirname "$0")/pids"\nwait\n`,
+    `#!/bin/sh
+trap '' TERM
+sleep 30 &
+echo "$$ $!" > "$PIDS"
+: > "$PIDS.ready"
+wait`,
   )
   chmodSync(gh, 0o755)
-  // The limit leaves time for `sh` to start and write the pids, even on a
-  // busy machine. At 300ms the kill came first in about one run of two.
-  const client = makeGithubClient({ gh, limitMs: 1_000 })
+  const file = join(folder, "pids")
+  const limitMs = 1_000
+  const client = makeGithubClient({ gh, limitMs, env: { PIDS: file } })
 
-  const started = Date.now()
-  const outcome = await Promise.race([
-    client.read({ owner: "acme", name: "widgets" }, 1).then(
-      () => "answered",
-      (error: unknown) => (error instanceof GithubError ? error.kind : "other"),
-    ),
-    Bun.sleep(5_000).then(() => "still waiting"),
-  ])
-  const pids = readFileSync(join(folder, "pids"), "utf8")
-    .trim()
-    .split("\n")
-    .map(Number)
+  // Start the real process group, but only advance the deadline once the
+  // shell has written both pids. Starting the script can outlast the limit.
+  // Under 48 concurrent starts the fixture alone can take nearly 5s.
+  const events = watch(folder, { signal: AbortSignal.timeout(8_000) })
+  jest.useFakeTimers()
+  const outcome = client.read({ owner: "acme", name: "widgets" }, 1).then(
+    () => "answered",
+    (error: unknown) => (error instanceof GithubError ? error.kind : "other"),
+  )
+  for await (const event of events) {
+    if (event.filename === "pids.ready") break
+  }
+  const pids = readFileSync(file, "utf8").trim().split(" ").map(Number)
+  expect(pids).toHaveLength(2)
   leftovers.push(...pids)
-  expect(outcome).toBe("timeout")
-  expect(Date.now() - started).toBeLessThan(3_000)
-  await Bun.sleep(300)
-  // No zombie and no live process of the group is left.
-  expect(pids.map(stateOf)).toEqual(pids.map(() => ""))
-})
+  jest.advanceTimersByTime(limitMs)
+  expect(await outcome).toBe("timeout")
+  jest.useRealTimers()
+
+  // SIGKILL returns before the OS reaps the group. Wait for both entries
+  // to disappear, including any zombies.
+  const deadline = performance.now() + 1_000
+  while (pids.some(stateOf) && performance.now() < deadline) {
+    await scheduler.yield()
+  }
+  expect(pids.map(stateOf)).toEqual(["", ""])
+}, 10_000)
