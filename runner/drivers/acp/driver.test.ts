@@ -396,3 +396,43 @@ test("an ACP tool call whose input comes in a later update shows no path", async
     },
   ])
 })
+
+// Bug: Approve on the card picks the allow-always option of an agent that
+// offers no allow-once, so the agent keeps a rule that the owner never saw.
+test("Approve on an ACP agent with only allow-always makes a permanent rule", async () => {
+  const record = recordingSink()
+  const always = {
+    ...permission,
+    params: {
+      ...permission.params,
+      options: [
+        { optionId: "always", name: "Always allow", kind: "allow_always" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    },
+  }
+  const { driver, dir } = make(
+    [
+      ...boot(),
+      heldPrompt([readCall("pending"), always]),
+      {
+        ...permissionReply({ outcome: "cancelled" }),
+        answer: [
+          {
+            method: "session/prompt",
+            send: [readCall("failed"), say("Skipped.")],
+            result: { stopReason: "end_turn" },
+          },
+        ],
+      },
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Read the note."))
+  await record.ended("turn-1")
+
+  const replies = receivedBy(dir).filter((one) => one["id"] === "perm-1")
+  expect(replies).toEqual([
+    { id: "perm-1", result: { outcome: { outcome: "cancelled" } } },
+  ])
+})

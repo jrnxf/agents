@@ -246,7 +246,11 @@ const approvalKinds = new Set<string>([
   "reject_always",
 ])
 
-/** The option of the agent that an answer of the owner names. */
+/**
+ * The option of the agent that an answer of the owner names. Approve takes
+ * only an allow-once option: the card shows Approve and Deny, so the owner
+ * never sees a permanent rule, and Approve never makes one.
+ */
 function chosen(
   reply: ApprovalReply,
   options: readonly acp.PermissionOption[],
@@ -258,14 +262,19 @@ function chosen(
       : null
   }
   const kinds =
-    answer === "approve"
-      ? ["allow_once", "allow_always"]
-      : ["reject_once", "reject_always"]
+    answer === "approve" ? ["allow_once"] : ["reject_once", "reject_always"]
   for (const kind of kinds) {
     const one = options.find((option) => option.kind === kind)
     if (one !== undefined) return one.optionId
   }
   return null
+}
+
+/** Why an answer of the owner names no option of the agent. */
+function unmatched(reply: ApprovalReply) {
+  const { answer } = reply
+  if (typeof answer === "object") return `no option ${answer.option}`
+  return answer === "approve" ? "no allow-once option" : "no reject option"
 }
 
 const cancelled: acp.RequestPermissionResponse = {
@@ -477,9 +486,13 @@ export function makeAcpDriver(
       ])
       if (reply === null || turn.stopped || turn.finished) return cancelled
       const optionId = chosen(reply, params.options)
-      return optionId === null
-        ? cancelled
-        : { outcome: { outcome: "selected", optionId } }
+      if (optionId === null) {
+        log(
+          `runner: ${agent.name} offered ${unmatched(reply)}, so the permission request answers cancelled`,
+        )
+        return cancelled
+      }
+      return { outcome: { outcome: "selected", optionId } }
     } catch {
       // The approval closed with no answer.
       return cancelled
