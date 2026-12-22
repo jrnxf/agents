@@ -1,6 +1,6 @@
 # The checks of the line on the hub
 
-Status: not built.
+Status: built in PR 622.
 
 Wave "Later". Spec: [sign-in and pairing](../spec.md), sections 5.8 ("The line") and 5.12, and "done when" item 5 (its runner half).
 
