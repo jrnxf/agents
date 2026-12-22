@@ -773,11 +773,15 @@ describe("the attachment paths", () => {
 
   test("a file name with a line break shows as two lines", async () => {
     const h = harness()
-    for (const name of ["a\nb.txt", "a\u0000.txt", "../a.txt", ".env", ""]) {
+    for (const name of ["a\nb.txt", "a\u0000.txt", "../a.txt", ""]) {
       const answer = await upload(h, name, new Uint8Array([1]))
       expect(answer.status).toBe(400)
       expect(await answer.json()).toMatchObject({ code: "name_invalid" })
     }
     expect(storedFiles(h)).toEqual([])
+    // The name names no file, so a device file such as `.gitignore` uploads.
+    expect((await upload(h, ".gitignore", new Uint8Array([1]))).status).toBe(
+      201,
+    )
   })
 })

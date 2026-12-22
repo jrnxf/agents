@@ -371,7 +371,7 @@ The owner decided where the bytes live and the first limits on 2026-12-21 (secti
 **The upload: `POST /v1/attachments?name=<name>`.**
 
 - The body is the raw bytes. `Content-Length` is required: with none, the answer is 411. An empty body answers 400, as on the host. The runner does not read the `Content-Type` of the request.
-- `name` is required: 1 to 255 characters, with no `/`, no control character (`\p{Cc}`, which covers NUL) and no leading `.`, as the host checks (`platform/http/routes/attachments.ts`). Otherwise the answer is 400 `name_invalid`.
+- `name` is required: 1 to 255 characters, with no `/` and no control character (`\p{Cc}`, which covers NUL), as the host checks (`platform/http/routes/attachments.ts`). Otherwise the answer is 400 `name_invalid`.
 - A `Content-Length` over 50 MiB answers 413 `file_too_large` before the runner reads the body.
 - The runner writes the body to a temp file in `attachments/` and hashes it as it reads. Then it finds the kind from the first bytes, as `platform/attachments/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script.
 - An image over 10 MiB answers 413 `image_too_large`, and the temp file goes.

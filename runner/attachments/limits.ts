@@ -23,11 +23,11 @@ export const attachmentLimits = {
 } as const
 
 /**
- * Whether a name from the app may name a file: 1 to 255 characters, no
- * `/`, no control character (`\p{Cc}`, which covers NUL and a line break)
- * and no leading `.`. The name never names a file on the Mac: the bytes
- * live under their hash. The UI shows the name, and a line break in it
- * would look like a second line.
+ * Whether the runner takes a name from the app: 1 to 255 characters, no
+ * `/` and no control character (`\p{Cc}`, which covers NUL and a line
+ * break). The name never names a file on the Mac: the bytes live under
+ * their hash, so `.gitignore` is a good name. The UI shows the name, and a
+ * line break in it would look like a second line.
  */
 export function nameIsValid(name: string): boolean {
   const length = [...name].length
@@ -35,7 +35,6 @@ export function nameIsValid(name: string): boolean {
     length >= 1 &&
     length <= attachmentLimits.nameLength &&
     !name.includes("/") &&
-    !name.startsWith(".") &&
     !/\p{Cc}/u.test(name)
   )
 }
