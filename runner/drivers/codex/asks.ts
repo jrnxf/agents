@@ -46,7 +46,9 @@ export function approvalOptions(session: string | null): ApprovalOption[] {
 }
 
 // Codex keeps a session grant in its process, and the driver keeps that
-// process 2m after the last turn (driver.ts).
+// process 2m after the last turn (driver.ts). The line is a fact of the
+// card, not a line of the effect: the effect box scrolls, and a long
+// command would hide the line below its fold.
 export const SESSION_LINE =
   "A session grant lasts until the Codex process ends (2m after the last turn, or a runner restart), across turns."
 
@@ -165,40 +167,53 @@ const fileChanges = z.looseObject({
   ),
 })
 
-// Bidi controls and marks (U+202A-U+202E, U+2066-U+2069, U+200E/F,
-// U+061C), the line and paragraph separators, the C0 and C1 controls and
-// DEL. A newline and a tab stay where the text keeps its lines.
+// Each character that shows nothing or changes how the text around it
+// reads: the C0 and C1 controls and DEL (Cc), the format characters (Cf:
+// the bidi controls and marks, the zero-width characters, the soft hyphen,
+// the tag characters), the line and paragraph separators, lone surrogates,
+// and each Default_Ignorable_Code_Point (the variation selectors, the
+// Hangul fillers, the combining grapheme joiner, and the unassigned code
+// points that a font draws as nothing). The mark that opens an escape is
+// in the set too, with the brackets that look like it, so each "⟨" in the
+// shown text starts an escape. A non-spacing mark after three others in a
+// row is escaped as well, so a stack of marks cannot draw over the text
+// next to it. Pointed Hebrew, Hindi and vowelled Arabic use up to three.
 const hidden =
-  // oxlint-disable-next-line eslint/no-control-regex -- it finds the controls to show them
-  /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g
-const hiddenInLines =
-  // oxlint-disable-next-line eslint/no-control-regex -- it finds the controls to show them
-  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g
+  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}\u27E8\u2329\u3008\u276C\u27EA\uFE64]|(?<=[\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]/gu
 
-const escapes: Partial<Record<string, string>> = {
-  "\n": "\\n",
-  "\r": "\\r",
-  "\t": "\\t",
+/** The escape of one character, such as `⟨U+202E⟩`. */
+function escapeOf(char: string): string {
+  const code = (char.codePointAt(0) ?? 0).toString(16).toUpperCase()
+  return `⟨U+${code.padStart(4, "0")}⟩`
 }
 
 /**
- * Model text as the owner can read it: each control or bidi character
- * shows as an escape such as `\u202e`, so the text cannot hide or reorder
- * what it says. With `lines`, a newline and a tab stay.
+ * Model text as the owner can read it: each character that shows nothing
+ * or reorders the text shows as an escape such as `⟨U+202E⟩`, so the text
+ * cannot hide or reorder what it says. A literal "⟨" is escaped too, so
+ * the text cannot pass off its own words as an escape. With `lines`, a
+ * newline and a tab stay; else they show as escapes as well.
  */
 export function visible(text: string, lines = false): string {
-  return text.replace(
-    lines ? hiddenInLines : hidden,
-    (char) =>
-      escapes[char] ?? `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  return text.replace(hidden, (char) =>
+    lines && (char === "\n" || char === "\t") ? char : escapeOf(char),
   )
 }
 
 const CUT = " (cut)"
 
-/** The text, cut at `max` characters with a mark. */
+/**
+ * The text, cut at `max` characters with a mark. The cut never splits a
+ * surrogate pair or an escape.
+ */
 export function capped(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max - CUT.length) + CUT
+  if (text.length <= max) return text
+  let kept = text.slice(0, max - CUT.length)
+  const last = kept.charCodeAt(kept.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) kept = kept.slice(0, -1)
+  const open = kept.lastIndexOf("⟨")
+  if (open > kept.lastIndexOf("⟩")) kept = kept.slice(0, open)
+  return kept + CUT
 }
 
 /** The longest line of an effect, and of a value in a title or a label. */
@@ -206,6 +221,9 @@ export const EFFECT_MAX = 2000
 const SHORT_MAX = 200
 
 const line = (text: string) => capped(visible(text, true), EFFECT_MAX)
+// A path, a folder or a host never needs a newline, so it shows one as an
+// escape: a newline there cannot push the next line of the effect away.
+const flat = (text: string) => capped(visible(text), EFFECT_MAX)
 const short = (text: string) => capped(visible(text), SHORT_MAX)
 
 /** The kinds of a command approval that the card shows. */
@@ -220,6 +238,11 @@ export function unknownKindLine(kind: string) {
 function whyField(reason: string | null | undefined) {
   const text = reason?.trim()
   return text ? [{ label: "Why", value: line(text) }] : []
+}
+
+/** The facts of a card that offers a session grant. */
+function sessionFields(reason: string | null | undefined) {
+  return [...whyField(reason), { label: "Session", value: SESSION_LINE }]
 }
 
 /** A request that the card shows, or one that the runner declines. */
@@ -251,7 +274,7 @@ export function approvalAsk(
     if (kind === "writeStdin") {
       const sent = one.data.stdin ?? command
       const effect = [
-        cwd ? line(`In ${cwd}`) : null,
+        cwd ? flat(`In ${cwd}`) : null,
         sent === null
           ? "Codex did not show the input."
           : capped(`Input: ${visible(sent)}`, EFFECT_MAX),
@@ -287,14 +310,13 @@ export function approvalAsk(
       ...(host === null ? {} : { host }),
     }
     const effect = [
-      cwd ? line(`In ${cwd}`) : null,
+      cwd ? flat(`In ${cwd}`) : null,
       command === null ? null : line(`$ ${command}`),
       networkApprovalContext
-        ? line(
+        ? flat(
             `Network access to ${networkApprovalContext.host} (${networkApprovalContext.protocol})`,
           )
         : null,
-      SESSION_LINE,
     ]
     return {
       turnId,
@@ -305,11 +327,13 @@ export function approvalAsk(
         input,
         reason: null,
         question:
-          command === null
-            ? "Codex wants to run a command."
-            : `Codex wants to run \`${short(command)}\`.`,
+          command !== null
+            ? `Codex wants to run \`${short(command)}\`.`
+            : host !== null
+              ? `Codex wants network access to \`${short(host)}\`.`
+              : "Codex wants to run a command.",
         effect: effect.filter((one) => one !== null).join("\n"),
-        fields: whyField(reason),
+        fields: sessionFields(reason),
         body: null,
         calls: 1,
         options: approvalOptions(
@@ -334,9 +358,8 @@ export function approvalAsk(
     const effect = [
       ...(changes.length === 0
         ? ["Codex did not name the files."]
-        : changes.map(({ path, kind }) => line(`${kind} ${path}`))),
-      ...(grantRoot ? [line(`Write access to ${grantRoot}`)] : []),
-      SESSION_LINE,
+        : changes.map(({ path, kind }) => flat(`${kind} ${path}`))),
+      ...(grantRoot ? [flat(`Write access to ${grantRoot}`)] : []),
     ]
     return {
       turnId,
@@ -352,7 +375,7 @@ export function approvalAsk(
             ? `Codex wants to change ${changes.length} files.`
             : "Codex wants to change files.",
         effect: effect.join("\n"),
-        fields: whyField(reason),
+        fields: sessionFields(reason),
         body: null,
         calls: 1,
         options: approvalOptions(

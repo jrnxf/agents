@@ -69,6 +69,12 @@ export type AttachmentCopies = {
   files(thread: string, refs: readonly AttachmentRef[]): Promise<DriverFile[]>
   /** Removes the copies of a thread (spec 5.9, "The sweep"). */
   remove(thread: string): Promise<void>
+  /**
+   * The real path of the folder of the copies of a thread, or null when it
+   * is missing or a link of the agent is in a part of its path. It makes
+   * nothing, so a link at `threads/<thread>` gets no folder in its target.
+   */
+  realFolder(thread: string): Promise<string | null>
 }
 
 export type AttachmentCopiesOptions = {
@@ -254,6 +260,23 @@ export function makeAttachmentCopies(
 
   return {
     folder,
+    async realFolder(thread) {
+      const expected = join(
+        await realpath(options.folder),
+        THREADS_FOLDER,
+        thread,
+        FILES_FOLDER,
+      )
+      try {
+        return (await realpath(folder(thread))) === expected ? expected : null
+      } catch (error) {
+        const code = codeOf(error)
+        if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") {
+          return null
+        }
+        throw error
+      }
+    },
     async files(thread, refs) {
       const files: DriverFile[] = []
       for (const ref of refs) files.push(await copyOf(thread, ref))
