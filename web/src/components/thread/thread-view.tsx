@@ -314,10 +314,10 @@ function TopBar({
 }
 
 /**
- * The column of the conversation: 540px, as round 12 draws it, with 28px
+ * The column of the conversation: 728px, near the width of comparable chat apps, with 28px
  * between two turns. A turn keeps 12px between its own parts.
  */
-const COLUMN = "max-w-[540px] gap-7 pt-5 pb-5 md:pt-6"
+const COLUMN = "max-w-[728px] gap-7 pt-5 pb-5 md:pt-6"
 
 /** A short thread sits at the bottom, by the composer, as in round 12. */
 const AT_END = "justify-end"

@@ -492,7 +492,7 @@ export function ThreadComposer({
       data-slot="thread-composer"
       hidden={question}
       className={cn(
-        "mx-auto flex w-full max-w-[580px] flex-col gap-2 px-5 pb-4.5",
+        "mx-auto flex w-full max-w-[768px] flex-col gap-2 px-5 pb-4.5",
         phone && PHONE_COMPOSER,
       )}
     >

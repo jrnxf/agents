@@ -380,7 +380,7 @@ export function ApprovalCardView({
 function CardsColumn({ children }: { children: React.ReactNode }) {
   return (
     <div data-slot="thread-cards" className="shrink-0 px-4 md:px-5">
-      <div className="mx-auto w-full max-w-[540px] pt-1 pb-3">{children}</div>
+      <div className="mx-auto w-full max-w-[728px] pt-1 pb-3">{children}</div>
     </div>
   )
 }
@@ -393,7 +393,7 @@ function QuestionColumn({ children }: { children: React.ReactNode }) {
   return (
     <div
       data-slot="thread-cards"
-      className="mx-auto w-full max-w-[580px] shrink-0 px-5 pt-1 pb-4.5"
+      className="mx-auto w-full max-w-[768px] shrink-0 px-5 pt-1 pb-4.5"
     >
       {children}
     </div>
