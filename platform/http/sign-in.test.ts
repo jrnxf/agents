@@ -155,6 +155,7 @@ test("a route with no public mark answers a request with no credential", async (
   expect(publicRoutes.toSorted()).toEqual([
     "GET /v1/info",
     "POST /hooks/:agent",
+    "POST /v1/pair/redeem",
   ])
 
   // A path or a method with no route tells nothing without a credential.

@@ -213,8 +213,10 @@ export type LinePong = z.infer<typeof linePongSchema>
 // --- The seen mark (spec 5.16) ----------------------------------------------
 
 /**
- * The seen mark of a thread grew on the side that sends it. Each side keeps
- * the larger mark (`raiseSeen`), so a drop or a repeat loses nothing.
+ * The seen mark of a thread grew on the side that sends it. The side that
+ * gets it keeps the larger mark as it is (`takeSeen`), so a drop or a repeat
+ * loses nothing. A side limits only a write of its own devices, by its own
+ * last entry (`raiseSeen`): the sender limited this mark already.
  */
 export const lineSeenSchema = z.looseObject({
   type: z.literal("seen"),

@@ -26,6 +26,7 @@ import {
   type Route,
   type RouteContext,
 } from "./router"
+import { accessRoutes } from "./routes/access"
 import { agentRoutes } from "./routes/agents"
 import { attachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
@@ -268,6 +269,7 @@ export function defaultRoutes(
     }),
     ...infoRoutes(deps, config.publicOrigin),
     ...(deps.line?.routes ?? []),
+    ...accessRoutes(deps),
   ]
 }
 

@@ -354,6 +354,10 @@ export async function readCopy(db: Db, thread: string): Promise<Log | null> {
  * `change`, so the list stream sends the summary again (protocol spec
  * 5.16). Gives the mark that the hub holds after, or null when the hub
  * holds no copy of the thread.
+ *
+ * A `seen` frame or an `index` mark of the runner must not come here: the
+ * copy can lag the log, so it goes through `takeRunnerSeen` with no limit
+ * by the copy.
  */
 export async function raiseSeen(
   db: Db,
