@@ -746,8 +746,9 @@ async function startApp(
     const config = loadConfig({
       DATABASE_URL: databaseUrl,
       // The origin check takes the local hosts at the bound port, so the
-      // public origin is a name that no request uses.
-      PUBLIC_ORIGIN: "http://fake-service.invalid",
+      // public origin is a name that no request uses. It is https as a real
+      // hub is: the client refuses a pairing link that is not.
+      PUBLIC_ORIGIN: "https://fake-service.invalid",
       // The Usage screen needs a cap to show the agent plan dollars against.
       AGENT_PLAN_USD_PER_WEEK: "20",
       // loadConfig drops an empty value, so a dev run with no token stays
