@@ -169,11 +169,23 @@
   }
 }
 
+/* The chat width setting (Settings > General), as in T3 Code: how wide the
+   messages and the composer of a thread can grow. src/lib/chat-width.ts sets
+   the mark. The default, 48rem (max-w-3xl), is in the :root block below. */
+:root[data-chat-width="wide"] {
+  --chat-width: 72rem; /* max-w-6xl */
+}
+:root[data-chat-width="full"] {
+  --chat-width: 100%;
+}
+
 /* The Graphite tokens (desktop shell spec section 5.20), the look of the
    settled mocks. The Graphite names hold the values. The shadcn names of the
    components point at them where they mean the same thing, so one value
    changes both. Components use these names, never a raw colour. */
 :root {
+  /* The chat width: Comfortable, as max-w-3xl. */
+  --chat-width: 48rem;
   /* Graphite. The window behind the panes, the main pane, a card on it. */
   --page: oklch(0.975 0 0);
   --bg: oklch(1 0 0);

@@ -493,7 +493,7 @@ export function ThreadComposer({
       hidden={question}
       className={cn("w-full px-5 pb-4.5", phone && PHONE_COMPOSER)}
     >
-      <div className="mx-auto flex max-w-3xl flex-col gap-2">
+      <div className="mx-auto flex max-w-(--chat-width) flex-col gap-2">
         {shown.map((message) => {
           const own = sentCommands.find((s) => s.command === message.command.id)
           const delivery =

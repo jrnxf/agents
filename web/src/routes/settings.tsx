@@ -30,6 +30,7 @@ import { ThreadDefaultsSetting } from "@/components/thread-defaults-setting"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
 import { PairHubLine, WorkspaceColumn } from "@/components/workspace/parts"
+import { setChatWidth, useChatWidth, type ChatWidth } from "@/lib/chat-width"
 import { readsHost, shell } from "@/lib/shell"
 import { setTheme, useTheme, type Theme } from "@/lib/theme"
 import {
@@ -59,6 +60,30 @@ function ThemeSetting() {
         value={theme}
         choices={themes}
         onChange={setTheme}
+      />
+    </SettingRow>
+  )
+}
+
+const chatWidths: readonly Choice<ChatWidth>[] = [
+  { value: "comfortable", label: "Comfortable" },
+  { value: "wide", label: "Wide" },
+  { value: "full", label: "Full" },
+]
+
+function ChatWidthSetting() {
+  const width = useChatWidth()
+  return (
+    <SettingRow
+      data-slot="chat-width-setting"
+      title="Chat width"
+      description="How wide messages and the composer can grow on a large screen."
+    >
+      <ChoiceControl
+        label="Chat width"
+        value={width}
+        choices={chatWidths}
+        onChange={setChatWidth}
       />
     </SettingRow>
   )
@@ -253,6 +278,7 @@ export function SettingsScreen() {
       <WorkspaceColumn className="flex flex-col gap-5">
         <SettingsGroup label="General" data-slot="general">
           <ThemeSetting />
+          <ChatWidthSetting />
           {shell && <ShowInSetting api={shell} />}
           <RunsOnSetting />
           {shell && <OpenAtLoginSetting api={shell} />}
