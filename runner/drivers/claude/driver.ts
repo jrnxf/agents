@@ -71,6 +71,7 @@ import {
 import { randomUUID, type UUID } from "node:crypto"
 import { lstatSync, mkdirSync } from "node:fs"
 
+import { claudeWindow, planLimits } from "../../limits"
 import { stoppedResult } from "../../queue/types"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
@@ -593,6 +594,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       return
     }
     const body = withoutSeq(event)
+    // The plan limits of the runner keep the windows of the stream.
+    if (body.type === "rate_limit.sample") {
+      const window = claudeWindow(body)
+      if (window !== null) planLimits.update("claude", [window])
+    }
     if (body.type === "result") {
       turn.result = body
       return

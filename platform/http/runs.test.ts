@@ -22,6 +22,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 import echo from "@/tests/fixtures/agents/echo/agent"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { Registry } from "../registry"
 import type {
@@ -88,6 +89,8 @@ const registry: Registry = {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 let base: string
@@ -117,6 +120,7 @@ beforeAll(async () => {
   await migrate(postgres.url)
   db = createDb(postgres.url)
   boot()
+  api = fetchAs(await signIn(db))
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -127,7 +131,7 @@ afterAll(async () => {
 })
 
 function post(path: string, body?: unknown, raw?: string) {
-  return fetch(`${base}${path}`, {
+  return api(`${base}${path}`, {
     method: "POST",
     headers: {
       origin: `http://127.0.0.1:${server.port}`,
@@ -164,7 +168,7 @@ describe("POST /api/runs", () => {
     expect(run).not.toHaveProperty("mapperState")
     await executor.idle()
 
-    const read = await fetch(`${base}/api/runs/${run.id}`)
+    const read = await api(`${base}/api/runs/${run.id}`)
     const detail = (await read.json()) as RunDetailResponse
     expect(detail.run.state).toBe("succeeded")
     expect(detail.run.resultSentence).toBeTruthy()
@@ -188,7 +192,7 @@ describe("POST /api/runs", () => {
     const one = await post("/api/runs", { agentId: "nope" })
     expect(one.status).toBe(404)
     expect((await errorOf(one)).code).toBe("not_found")
-    const empty = await fetch(`${base}/api/agents/later/runs`)
+    const empty = await api(`${base}/api/agents/later/runs`)
     expect(empty.status).toBe(200)
     expect(await empty.json()).toEqual({
       runs: [],
@@ -206,7 +210,7 @@ describe("POST /api/runs", () => {
         missed: 0,
       },
     })
-    const missing = await fetch(`${base}/api/agents/nope/runs`)
+    const missing = await api(`${base}/api/agents/nope/runs`)
     expect(missing.status).toBe(404)
   })
 
@@ -248,7 +252,7 @@ describe("the body limit", () => {
     const withLength = await post("/api/runs", undefined, big)
     expect(withLength.status).toBe(413)
     // A stream has no Content-Length, so the reader must count the bytes.
-    const stream = await fetch(`${base}/api/runs`, {
+    const stream = await api(`${base}/api/runs`, {
       method: "POST",
       headers: {
         origin: `http://127.0.0.1:${server.port}`,
@@ -282,7 +286,7 @@ describe("a service that shuts down", () => {
       port: 0,
     })
     await closing.close()
-    const response = await fetch(`http://127.0.0.1:${other.port}/api/runs`, {
+    const response = await api(`http://127.0.0.1:${other.port}/api/runs`, {
       method: "POST",
       headers: {
         origin: `http://127.0.0.1:${other.port}`,
@@ -298,11 +302,11 @@ describe("a service that shuts down", () => {
 
 describe("GET /api/runs/:id", () => {
   test("answers 404 for an unknown run and for a bad id", async () => {
-    const missing = await fetch(
+    const missing = await api(
       `${base}/api/runs/00000000-0000-4000-8000-000000000099`,
     )
     expect(missing.status).toBe(404)
-    const bad = await fetch(`${base}/api/runs/not-an-id`)
+    const bad = await api(`${base}/api/runs/not-an-id`)
     expect(bad.status).toBe(404)
     expect((await errorOf(bad)).code).toBe("not_found")
   })
@@ -319,14 +323,14 @@ describe("GET /api/agents/:id/runs", () => {
     }
     await executor.idle()
 
-    const first = await fetch(`${base}/api/agents/echo/runs?limit=3`)
+    const first = await api(`${base}/api/agents/echo/runs?limit=3`)
     const page = (await first.json()) as RunListResponse
     const numbers = page.runs.map((run) => run.number)
     expect(numbers).toEqual([...numbers].toSorted((a, b) => b - a))
     expect(page.runs).toHaveLength(3)
     expect(page.nextCursor).toBe(numbers.at(-1) ?? null)
 
-    const second = await fetch(
+    const second = await api(
       `${base}/api/agents/echo/runs?limit=100&before=${page.nextCursor}`,
     )
     const rest = (await second.json()) as RunListResponse
@@ -352,7 +356,7 @@ describe("GET /api/agents/:id/runs", () => {
     await executor.idle()
 
     const all = (await (
-      await fetch(`${base}/api/runs?limit=200`)
+      await api(`${base}/api/runs?limit=200`)
     ).json()) as AllRunsResponse
     expect(new Set(all.runs.map((run) => run.agentId))).toEqual(
       new Set(["echo", "no-input"]),
@@ -370,7 +374,7 @@ describe("GET /api/agents/:id/runs", () => {
     let pages = 0
     do {
       const url: string = `${base}/api/runs?limit=3${cursor ? `&before=${cursor}` : ""}`
-      const page = (await (await fetch(url)).json()) as AllRunsResponse
+      const page = (await (await api(url)).json()) as AllRunsResponse
       expect(page.runs.length).toBeLessThanOrEqual(3)
       seen.push(...page.runs.map((run) => run.id))
       cursor = page.nextCursor
@@ -387,7 +391,7 @@ describe("GET /api/agents/:id/runs", () => {
                '2026-06-11T07:00[Europe/Berlin]', '2026-06-12T07:00[Europe/Berlin]')`,
     )
     const first = (await (
-      await fetch(`${base}/api/agents/echo/runs`)
+      await api(`${base}/api/agents/echo/runs`)
     ).json()) as RunListResponse
     expect(first.missed).toHaveLength(1)
     expect(first.missed[0]).toMatchObject({
@@ -399,21 +403,21 @@ describe("GET /api/agents/:id/runs", () => {
       lastSlot: "2026-06-12T07:00[Europe/Berlin]",
     })
     const later = (await (
-      await fetch(`${base}/api/agents/echo/runs?before=1`)
+      await api(`${base}/api/agents/echo/runs?before=1`)
     ).json()) as RunListResponse
     expect(later.missed).toEqual([])
     {
       const first = (await (
-        await fetch(`${base}/api/runs`)
+        await api(`${base}/api/runs`)
       ).json()) as AllRunsResponse
       expect(first.missed.map((entry) => entry.agentId)).toEqual(["echo"])
       expect(first.counts.missed).toBe(1)
       const other = (await (
-        await fetch(`${base}/api/runs?agent=no-input`)
+        await api(`${base}/api/runs?agent=no-input`)
       ).json()) as AllRunsResponse
       expect(other.missed).toEqual([])
       const withCursor = (await (
-        await fetch(
+        await api(
           `${base}/api/runs?limit=1&before=${first.runs[0] ? `${Date.parse(first.runs[0].createdAt)}_${first.runs[0].id}` : ""}`,
         )
       ).json()) as AllRunsResponse
@@ -431,7 +435,7 @@ describe("GET /api/agents/:id/runs", () => {
       "before=0",
       "before=abc",
     ]) {
-      const response = await fetch(`${base}/api/agents/echo/runs?${query}`)
+      const response = await api(`${base}/api/agents/echo/runs?${query}`)
       expect([query, response.status]).toEqual([query, 400])
     }
   })
@@ -440,27 +444,27 @@ describe("GET /api/agents/:id/runs", () => {
 describe("GET /api/runs", () => {
   test("cuts the runs and the counts to an agent, a trigger and a state", async () => {
     const mine = (await (
-      await fetch(`${base}/api/runs?agent=no-input&limit=200`)
+      await api(`${base}/api/runs?agent=no-input&limit=200`)
     ).json()) as AllRunsResponse
     expect(mine.runs.length).toBeGreaterThan(0)
     expect(mine.runs.every((run) => run.agentId === "no-input")).toBe(true)
     expect(mine.counts.all).toBe(mine.runs.length)
 
     const hooks = (await (
-      await fetch(`${base}/api/runs?trigger=webhook`)
+      await api(`${base}/api/runs?trigger=webhook`)
     ).json()) as AllRunsResponse
     expect(hooks.runs).toEqual([])
     expect(hooks.counts.all).toBe(0)
 
     const failed = (await (
-      await fetch(`${base}/api/runs?filter=failed`)
+      await api(`${base}/api/runs?filter=failed`)
     ).json()) as AllRunsResponse
     expect(failed.feed).toEqual([])
     expect(failed.runs.length).toBeGreaterThan(0)
   })
 
   test("answers 404 for an unknown agent and 400 for a bad query", async () => {
-    expect((await fetch(`${base}/api/runs?agent=nope`)).status).toBe(404)
+    expect((await api(`${base}/api/runs?agent=nope`)).status).toBe(404)
     for (const query of [
       "limit=0",
       "limit=201",
@@ -469,7 +473,7 @@ describe("GET /api/runs", () => {
       "trigger=email",
       "filter=sad",
     ]) {
-      const response = await fetch(`${base}/api/runs?${query}`)
+      const response = await api(`${base}/api/runs?${query}`)
       expect([query, response.status]).toEqual([query, 400])
     }
   })
@@ -481,10 +485,10 @@ describe("after a restart", () => {
     const { run } = (await response.json()) as RunResponse
     await executor.idle()
     const before = (await (
-      await fetch(`${base}/api/runs/${run.id}`)
+      await api(`${base}/api/runs/${run.id}`)
     ).json()) as RunDetailResponse
     const listBefore = (await (
-      await fetch(`${base}/api/agents/echo/runs?limit=200`)
+      await api(`${base}/api/agents/echo/runs?limit=200`)
     ).json()) as RunListResponse
 
     await server.stop()
@@ -492,12 +496,12 @@ describe("after a restart", () => {
     boot()
 
     const after = (await (
-      await fetch(`${base}/api/runs/${run.id}`)
+      await api(`${base}/api/runs/${run.id}`)
     ).json()) as RunDetailResponse
     expect(after).toEqual(before)
     expect(after.steps.length).toBeGreaterThan(0)
     const listAfter = (await (
-      await fetch(`${base}/api/agents/echo/runs?limit=200`)
+      await api(`${base}/api/agents/echo/runs?limit=200`)
     ).json()) as RunListResponse
     expect(listAfter).toEqual(listBefore)
   })
@@ -517,7 +521,7 @@ test("all outcomes include a 400-day-old run and reject mixed date ranges", asyn
     [id],
   )
   const read = (query: string) =>
-    fetch(`${base}/api/agents/${agentId}/outcomes?${query}`)
+    api(`${base}/api/agents/${agentId}/outcomes?${query}`)
   const all = await read("window=all")
   expect(all.status).toBe(200)
   expect(

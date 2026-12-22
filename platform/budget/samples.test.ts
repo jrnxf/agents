@@ -26,6 +26,7 @@ import {
 } from "@/platform/testing/postgres"
 import { resetDb } from "@/platform/testing/reset-db"
 import { listRunSamples } from "@/tests/support/samples"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { RateLimitSampleEvent } from "@jrnxf/agents/chat/protocol"
 
@@ -94,6 +95,8 @@ async function loadLines(dir: string, name: string): Promise<unknown[]> {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 
 beforeAll(async () => {
   postgres = await startPostgres()
@@ -679,6 +682,7 @@ describe("GET /api/usage", () => {
   beforeAll(async () => {
     own = createDb(postgres.url)
     await resetDb(own)
+    api = fetchAs(await signIn(own))
     const agent = planAgent("usage-route", 5)
     const registry = registryOf([agent])
     executor = createExecutor({
@@ -743,7 +747,7 @@ describe("GET /api/usage", () => {
   })
 
   test("returns the plan window of the run, the API credits and the budget", async () => {
-    const response = await fetch(`http://127.0.0.1:${server.port}/api/usage`)
+    const response = await api(`http://127.0.0.1:${server.port}/api/usage`)
     expect(response.status).toBe(200)
     expect(response.headers.get("cache-control")).toBe("no-store")
     const body = (await response.json()) as UsageResponse

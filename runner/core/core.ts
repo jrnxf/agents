@@ -514,11 +514,21 @@ export function startRunner(options: RunnerOptions): Runner {
   // The sweep of the attachments, at the start and then each hour (spec
   // 5.9). A file that a thread or the hub holds stays.
   let sweeping: Promise<unknown> = Promise.resolve()
+  let sweepRuns = false
+  const sweepStop = new AbortController()
   function sweep() {
-    if (stopped) return
-    sweeping = attachments.sweep(clock()).catch((error: unknown) => {
-      console.error("The sweep of the attachments failed.", error)
-    })
+    // A sweep that hashes a large store can take more than an hour. The
+    // next one waits for the next tick, so stop awaits the only sweep.
+    if (stopped || sweepRuns) return
+    sweepRuns = true
+    sweeping = attachments
+      .sweep(clock(), sweepStop.signal)
+      .catch((error: unknown) => {
+        console.error("The sweep of the attachments failed.", error)
+      })
+      .finally(() => {
+        sweepRuns = false
+      })
   }
   sweep()
   const sweepMs = options.sweepMs ?? attachmentLimits.sweepMs
@@ -692,6 +702,7 @@ export function startRunner(options: RunnerOptions): Runner {
       stopping ??= (async () => {
         stopped = true
         if (sweepTimer !== null) clearInterval(sweepTimer)
+        sweepStop.abort()
         watch?.stop()
         watchers.clear()
         const open = [...hosts.values()]

@@ -13,6 +13,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { Registry } from "../registry"
 import type {
@@ -68,6 +69,8 @@ const registry: Registry = {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 let base: string
@@ -90,6 +93,7 @@ beforeAll(async () => {
     port: 0,
   })
   base = `http://127.0.0.1:${server.port}`
+  api = fetchAs(await signIn(db))
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -100,7 +104,7 @@ afterAll(async () => {
 })
 
 function post(path: string, headers: Record<string, string> = {}) {
-  return fetch(`${base}${path}`, {
+  return api(`${base}${path}`, {
     method: "POST",
     headers: { origin: `http://127.0.0.1:${server.port}`, ...headers },
   })
@@ -114,7 +118,7 @@ describe("GET /api/machine", () => {
       liveRunLimit: 3,
       version: null,
     })
-    const response = await fetch(`${base}/api/machine`)
+    const response = await api(`${base}/api/machine`)
     expect(response.status).toBe(200)
     const body = (await response.json()) as MachineResponse
     expect(body.cpu.cpus).toBeGreaterThan(0)
@@ -131,7 +135,7 @@ describe("GET /api/machine", () => {
 
 describe("the schedule routes", () => {
   test("GET /api/schedule lists the schedule and the agents with none", async () => {
-    const response = await fetch(`${base}/api/schedule`)
+    const response = await api(`${base}/api/schedule`)
     expect(response.status).toBe(200)
     const body = (await response.json()) as ScheduleResponse
     expect(body.unscheduled).toEqual([
@@ -169,7 +173,7 @@ describe("the schedule routes", () => {
     expect(resumed.schedule.nextRun?.key).not.toBe(resumed.schedule.next?.key)
 
     const listed = (await (
-      await fetch(`${base}/api/schedule`)
+      await api(`${base}/api/schedule`)
     ).json()) as ScheduleResponse
     expect(listed.schedules[0]?.next?.skipped).toBe(true)
   })
@@ -201,10 +205,10 @@ describe("the schedule routes", () => {
     for (const headers of wrong) {
       // The two that matter most: the one that stops and the one that costs.
       for (const action of ["pause", "run"]) {
-        const response = await fetch(
-          `${base}/api/schedule/digest-s1/${action}`,
-          { method: "POST", headers },
-        )
+        const response = await api(`${base}/api/schedule/digest-s1/${action}`, {
+          method: "POST",
+          headers,
+        })
         expect(response.status).toBe(403)
       }
     }
