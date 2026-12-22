@@ -39,6 +39,7 @@ export const threadCreateSchema = z.looseObject({
   place: threadPlaceSchema,
   provider: z.string(),
   model: z.string(),
+  effort: z.string().optional(),
   // A free string: the permission mode is an open question of the runner spec.
   permissionMode: z.string(),
   message: draftSchema,

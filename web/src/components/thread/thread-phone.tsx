@@ -357,7 +357,16 @@ export function PlusSheet({
         <PickGroup pick={mode} label="Mode" onPick={pick(mode.option)} />
       )}
       {model !== null && (
-        <PickGroup pick={model} label="Model" onPick={pick(model.option)} />
+        <div className={model.effort ? "grid grid-cols-2 gap-2" : undefined}>
+          <PickGroup pick={model} label="Model" onPick={pick(model.option)} />
+          {model.effort && (
+            <PickGroup
+              pick={model.effort}
+              label="Effort"
+              onPick={pick(model.effort.option)}
+            />
+          )}
+        </div>
       )}
     </PhoneSheet>
   )

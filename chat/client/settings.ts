@@ -29,12 +29,15 @@ export type AppSettings = {
    * id. The empty string is the default model of the provider.
    */
   lastModels: Readonly<Record<string, string>>
+  /** Effort for the last model of each provider. Empty means Default. */
+  lastEfforts: Readonly<Record<string, string>>
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
   newThreadRunsOn: "mac",
   repositories: {},
   lastModels: {},
+  lastEfforts: {},
 }
 
 /** Where the settings live. Sync, as `localStorage` is. */
@@ -62,6 +65,7 @@ const settingsSchema = z.object({
     )
     .catch({}),
   lastModels: z.record(z.string(), z.string()).catch({}),
+  lastEfforts: z.record(z.string(), z.string()).catch({}),
 })
 
 function parse(text: string | null): AppSettings {
@@ -80,6 +84,7 @@ function parse(text: string | null): AppSettings {
       newThreadRunsOn: parsed.data.newThreadRunsOn,
       repositories,
       lastModels: parsed.data.lastModels,
+      lastEfforts: parsed.data.lastEfforts,
     }
   } catch {
     return DEFAULT_SETTINGS
@@ -179,15 +184,17 @@ export function lastModel(
     : null
 }
 
-/** The settings with the model that the owner picked for a provider. */
+/** The settings with the model and effort that the owner picked for a provider. */
 export function withLastModel(
   settings: AppSettings,
   providerId: string,
   model: string,
+  effort = "",
 ): AppSettings {
   return {
     ...settings,
     lastModels: { ...settings.lastModels, [providerId]: model },
+    lastEfforts: { ...settings.lastEfforts, [providerId]: effort },
   }
 }
 

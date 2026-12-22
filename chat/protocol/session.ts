@@ -51,6 +51,28 @@ export type SessionOption = {
   choices: { value: string; label: string }[]
 }
 
+/**
+ * The effort of the current model, before or after thread creation. Like
+ * the default model, "" leaves the choice to the agent when the provider
+ * names no default. Never carry an unsupported value to another model.
+ */
+export function effortOption(
+  model: { efforts?: readonly string[]; defaultEffort?: string } | undefined,
+  effort?: string,
+): SessionOption | undefined {
+  const levels = model?.efforts
+  if (!levels?.length) return undefined
+  const fallback = levels.find((level) => level === model?.defaultEffort) ?? ""
+  const choices = levels.map((value) => ({ value, label: value }))
+  if (!fallback) choices.unshift({ value: "", label: "Default" })
+  return {
+    id: "effort",
+    label: "Effort",
+    value: effort && levels.includes(effort) ? effort : fallback,
+    choices,
+  }
+}
+
 /** A message that the page sends. The page makes its id. */
 export type Draft = {
   id: string

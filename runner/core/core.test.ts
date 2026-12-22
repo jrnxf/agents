@@ -18,7 +18,11 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { isClaudeData, makeClaudeDriver } from "../drivers/claude/driver"
+import {
+  claudeThreadOptions,
+  isClaudeData,
+  makeClaudeDriver,
+} from "../drivers/claude/driver"
 import { fakeQuery, load } from "../drivers/claude/fake-query"
 import {
   makeFakeDriver,
@@ -354,9 +358,129 @@ describe("the thread host", () => {
     expect(mode?.choices).toEqual([...driver(h).modes.modes])
     expect(mode?.choices).toContainEqual({ value: "default", label: "Ask" })
     expect(model?.value).toBe("")
-    expect(model?.choices).toEqual([...driver(h).models])
+    expect(model?.choices).toEqual(
+      driver(h).models.map(({ value, label }) => ({ value, label })),
+    )
     expect(model?.choices[0]).toEqual({ value: "", label: "Default" })
     driver(h).release()
+  })
+
+  test("a new thread with an effort the model refuses starts at another effort", async () => {
+    const h = harness()
+    h.wrap = (fake) => ({
+      ...fake,
+      models: [
+        { value: "m", label: "M", efforts: ["low"], defaultEffort: "low" },
+      ],
+    })
+    const runner = await h.start()
+    expect(
+      await runner.command({ ...create(h, "a"), effort: "high" }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: HOST_REFUSAL.option },
+    })
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    expect(
+      runner.state(h.thread)?.options.find((o) => o.id === "effort")?.value,
+    ).toBe("low")
+    driver(h).release()
+  })
+
+  // Claude forgets the effort on resume. Check each query, including the
+  // first one after the runner reads the changed effort from the log.
+  test("the effort that the owner picked never reaches the agent", async () => {
+    const h = harness()
+    const sdk = fakeQuery([1, 2, 3, 4].map(() => ({ messages: load("text") })))
+    h.make = ({ sink, settings, data }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+        ...(data !== null && isClaudeData(data) ? { data } : {}),
+      })
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "first"),
+      provider: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+    })
+    const idle = () =>
+      waitFor(
+        () => h.runner.state(h.thread)?.state === "idle",
+        "Claude finishes",
+      )
+    await idle()
+    expect(sdk.calls[0]?.options.effort).toBe("high")
+    await runner.command(send(h, "again"))
+    await idle()
+    expect(sdk.calls[1]?.options.effort).toBe("high")
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "option.set",
+      option: "effort",
+      value: "low",
+    })
+    await runner.command(send(h, "after the change"))
+    await idle()
+    expect(sdk.calls[2]?.options.effort).toBe("low")
+    expect((await storedLog(h)).map((entry) => entry.event)).toContainEqual({
+      type: "thread.update",
+      effort: "low",
+    })
+    const restarted = await h.start()
+    await restarted.ready
+    await restarted.command(send(h, "last"))
+    await idle()
+    expect(sdk.calls[3]?.options.effort).toBe("low")
+  })
+
+  test("a model change keeps an effort that the new model refuses", async () => {
+    const h = harness()
+    h.wrap = (fake) => ({
+      ...fake,
+      models: [
+        { value: "m", label: "M", efforts: ["high"] },
+        {
+          value: "n",
+          label: "N",
+          efforts: ["low", "medium"],
+          defaultEffort: "medium",
+        },
+        { value: "p", label: "P", efforts: [] },
+      ],
+    })
+    const runner = await h.start()
+    await runner.command({ ...create(h, "a"), effort: "high" })
+    await driver(h).held()
+    const set = (option: string, value: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "option.set",
+        option,
+        value,
+      })
+    const effort = () =>
+      runner.state(h.thread)?.options.find((o) => o.id === "effort")
+    await set("model", "n")
+    expect(effort()?.value).toBe("medium")
+    expect((await set("effort", "high")).state).toBe("refused")
+    await set("effort", "low")
+    await set("model", "p")
+    expect(effort()).toBeUndefined()
+    await set("model", "n")
+    expect(effort()?.value).toBe("medium")
+    driver(h).release()
+    expect((await storedLog(h)).map((entry) => entry.event)).toContainEqual({
+      type: "thread.update",
+      model: "n",
+      effort: "medium",
+    })
   })
 
   // Bug: `option.set` refused the empty model, so the owner could not go
