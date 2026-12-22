@@ -305,8 +305,15 @@ function withSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers)
   for (const [name, value] of Object.entries(securityHeaders)) {
     // A route may set a stricter policy of its own, as the read of an upload
-    // does (interactive session spec 4.3).
-    if (name === "Content-Security-Policy" && headers.has(name)) continue
+    // does (interactive session spec 4.3), or a resource policy of its own,
+    // as the page layer file does.
+    if (
+      (name === "Content-Security-Policy" ||
+        name === "Cross-Origin-Resource-Policy") &&
+      headers.has(name)
+    ) {
+      continue
+    }
     headers.set(name, value)
   }
   return new Response(response.body, {
@@ -335,6 +342,11 @@ async function isFile(path: string): Promise<boolean> {
     return false
   }
 }
+
+// The page layer file of the web build (web/src/components/notes/
+// page-document.ts names the same path). The browser test of the page frame
+// fails when the two differ.
+const PAGE_LAYER_PATH = "/page-layer.js"
 
 async function serveStatic(
   root: string,
@@ -365,6 +377,12 @@ async function serveStatic(
       ? "public, max-age=31536000, immutable"
       : "no-cache",
   })
+  // The page frame loads the page layer from an opaque origin (notes spec
+  // 5.5), and to that origin a `same-origin` resource policy blocks the file.
+  // The file is public code of the build, as each other script is.
+  if (decoded === PAGE_LAYER_PATH) {
+    headers.set("Cross-Origin-Resource-Policy", "cross-origin")
+  }
   // A page names the API reads that it makes on load, so the browser starts
   // them with the script (platform/http/page-reads.ts).
   if (!isFileRequest) {
