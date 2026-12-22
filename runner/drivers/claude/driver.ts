@@ -38,6 +38,10 @@
 // `additionalDirectories`, so the agent reads a copy in each mode. A draft
 // whose files have no copy rejects, so the log never shows a file that the
 // agent never saw.
+//
+// The notes of a draft go as the notes block after its text (notes spec
+// 5.8), in the first message of `begin` and in a steer, with the place of
+// each note that the thread host read from the log (`../../notes/prompt.ts`).
 
 import {
   query as sdkQuery,
