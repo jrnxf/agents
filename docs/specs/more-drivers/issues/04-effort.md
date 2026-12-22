@@ -1,5 +1,7 @@
 # The effort
 
+Status: built in PR 538.
+
 Wave 2. Spec: [more drivers](../spec.md), section 5.7.
 
 ## What
