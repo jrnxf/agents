@@ -23,6 +23,7 @@ import { recentQuery, runQuery } from "@/api/queries"
 import { ago } from "@/api/tickets-view"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { reducedMotion } from "@/hooks/use-media-query"
 import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
@@ -218,9 +219,6 @@ function firstShow(agentId: string): boolean {
     return true
   }
 }
-
-const reducedMotion = () =>
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches
 
 const delayOf = (id: string) =>
   entranceDelay[entranceOrder.indexOf(id as DiagramNodeId)] ?? 0
