@@ -44,6 +44,11 @@ export type Quota = {
   atCeiling: boolean
   /** "41% of week". */
   label: string
+  /**
+   * The text beside the bar, when the label is too wide for the Workspace
+   * row: "Codex 41%". The row has about 100px for the bar and its text.
+   */
+  barLabel?: string
   /** "Weekly quota: 41% used. It resets Thu 09:00." */
   title: string
 }

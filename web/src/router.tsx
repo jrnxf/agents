@@ -86,7 +86,7 @@ import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
 import { PAIR_PATH, SignInPage } from "@/routes/sign-in"
 import { TicketsScreen } from "@/routes/tickets"
-import { UsageScreen, UsageSkeleton } from "@/routes/usage"
+import { UsageRoute, UsageSkeleton } from "@/routes/usage"
 
 // A page of the hub with no valid cookie shows the sign-in page in place of
 // its screen, at its own URL (sign-in spec 5.5). The shell reads no host, so
@@ -517,7 +517,8 @@ const usageRoute = createRoute({
       <ScreenError error={error} what="the usage" missing="No usage found." />
     </div>
   ),
-  component: hostScreen("Usage", UsageScreen),
+  // The shell shows the plan limits of this Mac (more drivers issue 10).
+  component: UsageRoute,
 })
 
 // T48 builds these three screens. Until then each one has its header and

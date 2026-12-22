@@ -1,12 +1,16 @@
 // The Usage screen of the Workspace (desktop shell spec 5.13): a meter for
 // the 5-hour window and the week of the plan, one for the API credits, and
 // the spend of each agent against its budget. It reads the host API
-// (`/api/usage`), so the shell shows "Pair a hub to see this." in its place.
-import { formatDuration } from "@jrnxf/agents/chat/client"
+// (`/api/usage`). A window with a runner adds "This Mac": each plan window of
+// each provider of the runner (more drivers spec 5.8). The shell has no hub,
+// so it shows "This Mac" alone.
 import { Link } from "@tanstack/react-router"
 
+import { usePlanLimits } from "@/api/limits"
+import { limitMeters } from "@/api/limits-view"
 import { useSuspenseUsage } from "@/api/queries"
-import { planWindow, resetLabel, wholePercent } from "@/api/usage-view"
+import { readsMacRunner } from "@/api/runner-settings"
+import { planWindow, resetWords, wholePercent } from "@/api/usage-view"
 import { AT_BUDGET, formatCost } from "@/api/view"
 import { usageDays } from "@/api/workspace-view"
 import { Meter } from "@/components/chat/meter"
@@ -14,6 +18,7 @@ import { PageHeader, SectionLabel } from "@/components/page"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkspaceColumn } from "@/components/workspace/parts"
 import { useMinute } from "@/hooks/use-minute"
+import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -36,18 +41,6 @@ export const meterBox = {
 /** The columns of a row of spend: the agent, the bar, the cost, the budget. */
 export const spendGrid =
   "grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_4.5rem] items-center gap-x-2 @min-[22rem]:grid-cols-[minmax(0,7rem)_minmax(0,1fr)_3.75rem_7rem]"
-
-const DAY_MS = 24 * 60 * 60 * 1000
-
-/** "Resets in 2h 10m" within a day, else "Resets Mon 09:00", as the mock. */
-function resetWords(iso: string, nowMs: number): string {
-  const left = Date.parse(iso) - nowMs
-  if (left < DAY_MS) {
-    // A minute at least: a reset in seconds reads as "1m".
-    return `Resets in ${formatDuration(Math.max(60, Math.round(left / 60_000) * 60))}`
-  }
-  return `Resets ${resetLabel(iso)}`
-}
 
 /** A budget in two decimals at most: "$1.25", or "<$0.01" for a tiny one. */
 function budgetCost(usd: number): string {
@@ -99,7 +92,7 @@ function PlanMeter({
           : window.resetsAt === null
             ? "No reset time yet."
             : // oxlint-disable-next-line react/purity -- the note names the time left at this render
-              resetWords(window.resetsAt, Date.now())}
+              resetWords(Date.parse(window.resetsAt), Date.now())}
       </p>
     </section>
   )
@@ -281,6 +274,111 @@ const weekFormat = new Intl.DateTimeFormat("en-US", {
   month: "short",
 })
 
+/** The grid of the meters of "This Mac": a provider has two windows. */
+const macGrid = "grid gap-3 sm:grid-cols-2"
+
+/** One card of the skeleton of a meter. */
+function MeterSkeleton() {
+  return (
+    <div className={meterBox.card}>
+      <span className="flex h-4 items-center">
+        <Skeleton className="h-3 w-28" />
+      </span>
+      <span className="mt-1.5 flex h-8 items-center">
+        <Skeleton className="h-6 w-14" />
+      </span>
+      <Skeleton className={meterBox.meter} />
+      <span className="mt-2.5 flex h-4 items-center">
+        <Skeleton className="h-3 w-24" />
+      </span>
+    </div>
+  )
+}
+
+/**
+ * "This Mac": each current plan window of each provider of the runner, with
+ * its use and its reset time. Claude gives its windows only after its first
+ * turn since the runner started, so the section may be empty.
+ */
+function MacLimits({ className }: { className?: string }) {
+  const limits = usePlanLimits()
+  const now = useMinute()
+  const meters = limits === undefined ? null : limitMeters(limits, now)
+  return (
+    <section
+      data-panel="this-mac"
+      aria-busy={meters === null || undefined}
+      className={className}
+    >
+      <div className="flex h-7 items-center px-2">
+        <SectionLabel>This Mac</SectionLabel>
+      </div>
+      {meters === null ? (
+        <div className={cn(macGrid, "mt-1")}>
+          <MeterSkeleton />
+          <MeterSkeleton />
+        </div>
+      ) : meters.length === 0 ? (
+        <p className="mt-1 px-2 text-ui leading-5 text-muted-foreground">
+          No plan limits yet. Claude gives its limits after its first turn on
+          this Mac.
+        </p>
+      ) : (
+        <div className={cn(macGrid, "mt-1")}>
+          {meters.map((meter) => (
+            <section
+              key={meter.key}
+              data-limit={meter.key}
+              className={meterBox.card}
+            >
+              <h4 className={meterBox.title}>{meter.title}</h4>
+              <span
+                className={cn(meterBox.value, meter.reached && "text-attn")}
+              >
+                {meter.percent}%
+              </span>
+              <Meter
+                value={meter.percent}
+                label={meter.title}
+                className={meterBox.meter}
+              />
+              <p className={meterBox.note}>
+                {meter.reached ? `Limit reached. ${meter.reset}` : meter.reset}
+              </p>
+            </section>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/**
+ * The Usage route: the host screen in the browser, and "This Mac" alone in
+ * the shell, which reads no hub (desktop shell spec 5.4).
+ */
+export function UsageRoute() {
+  return readsHost ? <UsageScreen /> : <MacUsageScreen />
+}
+
+/** Usage in the shell: the plan limits of this Mac, and no hub parts. */
+function MacUsageScreen() {
+  return (
+    <div data-screen="usage" className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Usage" />
+      <WorkspaceColumn className="@container">
+        <MacLimits />
+        <p
+          data-slot="pair-hub"
+          className="mt-6 px-2 text-ui leading-5 text-muted-foreground"
+        >
+          Pair a hub to see the runs and the spend of your agents.
+        </p>
+      </WorkspaceColumn>
+    </div>
+  )
+}
+
 export function UsageScreen() {
   const { data: usage } = useSuspenseUsage()
   const plan = usage.budgets.filter((budget) => budget.pool === "plan")
@@ -309,6 +407,7 @@ export function UsageScreen() {
           <ApiMeter usage={usage} />
         </div>
         <SafetyLine usage={usage} />
+        {readsMacRunner && <MacLimits className="mt-6" />}
         <div className={breakdown}>
           <DailyRuns usage={usage} />
           <div className="flex min-w-0 flex-col gap-5">
@@ -339,23 +438,23 @@ export function UsageSkeleton() {
       <WorkspaceColumn className="@container">
         <div className={meterBox.grid}>
           {[0, 1, 2].map((card) => (
-            <div key={card} className={meterBox.card}>
-              <span className="flex h-4 items-center">
-                <Skeleton className="h-3 w-28" />
-              </span>
-              <span className="mt-1.5 flex h-8 items-center">
-                <Skeleton className="h-6 w-14" />
-              </span>
-              <Skeleton className={meterBox.meter} />
-              <span className="mt-2.5 flex h-4 items-center">
-                <Skeleton className="h-3 w-24" />
-              </span>
-            </div>
+            <MeterSkeleton key={card} />
           ))}
         </div>
         <div className="mt-2.5 flex h-5 items-center">
           <Skeleton className="h-3 w-96 max-w-full" />
         </div>
+        {readsMacRunner && (
+          <div className="mt-6">
+            <div className="flex h-7 items-center px-2">
+              <Skeleton className="h-3 w-14" />
+            </div>
+            <div className={cn(macGrid, "mt-1")}>
+              <MeterSkeleton />
+              <MeterSkeleton />
+            </div>
+          </div>
+        )}
         <div className={breakdown}>
           <div>
             <div className="flex h-7 items-center justify-between px-2">

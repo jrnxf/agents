@@ -106,6 +106,8 @@ export type ComposerShellProps = (PlainField | HostField) & {
   above?: React.ReactNode
   /** Why the last action failed, under the field. */
   error?: React.ReactNode
+  /** A line under the field, as a plan limit that is close. */
+  note?: React.ReactNode
   /**
    * Why the session takes no message now. The field is off with it. An
    * empty string turns the field off with no line under it.
@@ -138,6 +140,7 @@ export function ComposerShell({
   options,
   above,
   error,
+  note,
   disabled,
   textarea,
   field,
@@ -323,6 +326,7 @@ export function ComposerShell({
       {disabled !== undefined && disabled !== "" && (
         <p className="px-3 text-xs text-muted-foreground">{disabled}</p>
       )}
+      {note}
       {error != null && error !== false && (
         <p
           role="alert"

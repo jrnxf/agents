@@ -24,6 +24,7 @@ import {
   retryOutgoing,
   sendCommand,
   sendHowOf,
+  threadStartOf,
   uniqueNotes,
   type Delivery,
   type Outgoing,
@@ -47,6 +48,8 @@ import { PlusSheet, plusSheetHasRows } from "./thread-phone"
 import { ThreadMessage } from "./thread-reference"
 import { useThreadView } from "./thread-view"
 import { attachmentKind, sizeLabel } from "@/api/attachments"
+import { usePlanLimits } from "@/api/limits"
+import { limitLine } from "@/api/limits-view"
 import { ProtocolError, type ProtocolClient } from "@/api/protocol-client"
 import { appDrafts } from "@/api/thread-drafts"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
@@ -73,6 +76,7 @@ import {
 import { InputGroupButton } from "@/components/ui/input-group"
 import { Spinner } from "@/components/ui/spinner"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { useMinute } from "@/hooks/use-minute"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -130,6 +134,18 @@ export function ThreadComposer({
   const state = log.state
   const controls = composerControls(state)
   const turn = cancelTurnOf(turns)
+  // A plan limit of the provider of the thread that is close or reached
+  // (more drivers spec 5.8), as one line under the field.
+  const provider = React.useMemo(
+    () => threadStartOf(log.entries)?.provider ?? null,
+    [log.entries],
+  )
+  const limits = usePlanLimits()
+  const now = useMinute()
+  const limit =
+    provider === null || limits === undefined
+      ? null
+      : limitLine(limits, provider, now)
   // The phone moves the mode and the model to the sheet of the plus button
   // (spec 5.12).
   const phone = useIsPhone()
@@ -665,6 +681,19 @@ export function ThreadComposer({
             </>
           }
           error={error}
+          note={
+            limit !== null && (
+              <p
+                data-slot="composer-limit"
+                className={cn(
+                  "px-3 text-xs text-muted-foreground num",
+                  limit.reached && "text-attn",
+                )}
+              >
+                {limit.text}
+              </p>
+            )
+          }
         />
         {phone && (
           <PlusSheet

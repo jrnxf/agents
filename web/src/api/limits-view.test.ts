@@ -1,0 +1,49 @@
+import { expect, test } from "bun:test"
+
+import { limitLine } from "./limits-view"
+
+import type { PlanLimits } from "@jrnxf/agents/chat/protocol"
+
+const now = Date.UTC(2030, 0, 1, 12, 0, 0)
+const inMinutes = (minutes: number) => now / 1000 + minutes * 60
+
+// The bug: "the composer warns about the limit of another provider" (more
+// drivers issue 10, test 1). The runner keeps the windows of every provider
+// of the Mac, so a Claude thread must not show the Codex 5h window, which
+// does not stop it. The sentence is fixed by spec 5.8.
+test("the composer warns only about the limit of the provider of the thread", () => {
+  const limits: PlanLimits[] = [
+    {
+      provider: "codex",
+      at: now / 1000,
+      windows: [
+        {
+          window: "five_hour",
+          label: "5h",
+          utilization: 0.92,
+          resetsAt: inMinutes(42),
+          status: "allowed_warning",
+        },
+      ],
+    },
+    {
+      provider: "claude",
+      at: now / 1000,
+      windows: [
+        {
+          window: "five_hour",
+          label: "5h",
+          utilization: 0.5,
+          resetsAt: inMinutes(180),
+          status: "allowed",
+        },
+      ],
+    },
+  ]
+
+  expect(limitLine(limits, "claude", now)).toBeNull()
+  expect(limitLine(limits, "codex", now)).toEqual({
+    text: "Codex: 5h limit at 92%. Resets in 42m.",
+    reached: false,
+  })
+})

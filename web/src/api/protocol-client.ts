@@ -2,7 +2,11 @@
 // 5.4, 5.5, 5.8 and 5.11): a runner, a hub, or the fake source of a dev
 // build. It sends the `Protocol-Version` header on each request, and the
 // cursor of a stream in the `Last-Event-ID` header, as the runner reads it.
-import { parseSseFrame, readProviders } from "@jrnxf/agents/chat/client"
+import {
+  parseSseFrame,
+  readLimits,
+  readProviders,
+} from "@jrnxf/agents/chat/client"
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
@@ -15,6 +19,7 @@ import {
   type Command,
   type CommandAnswer,
   type Cursor,
+  type PlanLimits,
   type ProviderInfo,
   type SessionFrame,
   type ArchivedFilter,
@@ -30,6 +35,11 @@ export type ProtocolFetch = (request: Request) => Promise<Response>
 export type ProtocolClient = {
   info(): Promise<SourceInfo>
   providers(): Promise<ProviderInfo[]>
+  /**
+   * The plan limits of each provider of the source (`GET /v1/limits`). Empty
+   * when the source has no such path.
+   */
+  limits(): Promise<PlanLimits[]>
   /**
    * The summaries of the threads of the source: those out of the archive,
    * or only the archived ones with `only` (protocol 5.21).
@@ -145,6 +155,7 @@ export function makeProtocolClient(
       return sourceInfoSchema.parse(await json("/v1/info"))
     },
     providers: () => readProviders(request),
+    limits: () => readLimits(request),
     async threads(archived = "exclude") {
       const path =
         archived === "only" ? "/v1/threads?archived=only" : "/v1/threads"

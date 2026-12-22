@@ -3,9 +3,12 @@
 // and the column of a screen.
 import * as React from "react"
 
+import { usePlanLimits } from "@/api/limits"
+import { quotaOfLimits } from "@/api/limits-view"
 import { useUsage } from "@/api/queries"
 import { quotaOf, type Quota } from "@/api/workspace-view"
 import { PageHeader } from "@/components/page"
+import { useMinute } from "@/hooks/use-minute"
 import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 
@@ -59,11 +62,18 @@ export function hostScreen<Props extends object>(
 
 /**
  * The quota of the plan week (spec 5.12): the 7-day window of `GET
- * /api/usage`, read each 30s. Null with no hub or no current sample.
+ * /api/usage`, read each 30s. With no hub, the weekly window of this Mac
+ * with the highest use, from `GET /v1/limits` of the runner (more drivers
+ * spec 5.8). Null with no current sample.
  */
 export function useQuota(): Quota | null {
   const { data } = useUsage(readsHost)
-  return readsHost ? quotaOf(data) : null
+  // Read in each window with a runner, so the composer line has the limits
+  // at hand when a thread opens.
+  const limits = usePlanLimits()
+  const now = useMinute()
+  if (readsHost) return quotaOf(data)
+  return limits === undefined ? null : quotaOfLimits(limits, now)
 }
 
 /**
@@ -97,7 +107,7 @@ export function QuotaMeta({ bar = true }: { bar?: boolean }) {
           />
         </span>
       )}
-      {quota.label}
+      {bar ? (quota.barLabel ?? quota.label) : quota.label}
     </span>
   )
 }
