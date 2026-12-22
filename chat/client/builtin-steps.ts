@@ -238,9 +238,11 @@ export function builtinDiff(
   const view = diffView({ ...step, output: body })
   if (view === null) return null
   if (step.toolName === "Edit") {
-    view.lines = view.lines.map((line) =>
-      "line" in line ? { ...line, line: null } : line,
-    )
+    // The diff is of the snippet, so its numbers are no lines of the file.
+    view.lines = view.lines.map((line) => {
+      if ("oldLine" in line) return { ...line, line: null, oldLine: null }
+      return "line" in line ? { ...line, line: null } : line
+    })
     // With replace_all, `claude` changed each place of the snippet, and the
     // input does not say how many, so the call shows no counts.
     if (input.replace_all === true) {

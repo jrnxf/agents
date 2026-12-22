@@ -112,7 +112,7 @@ describe("builtinDiff", () => {
     expect(diff?.view.added).toBe(1)
     expect(diff?.view.removed).toBe(1)
     expect(diff?.view.lines).toEqual([
-      { kind: "removed", text: "  return a - b", line: null },
+      { kind: "removed", text: "  return a - b", line: null, oldLine: null },
       { kind: "added", text: "  return a + b", line: null },
     ])
   })

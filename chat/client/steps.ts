@@ -223,12 +223,16 @@ export function terminalView(step: StreamStep): TerminalView {
    The diff block
 ------------------------------------------------------------------ */
 
+/**
+ * A line of a diff. `line` is its number in the new file, and `oldLine` its
+ * number in the old file. A line after a cut has null for both, because its
+ * numbers are not known. A diff note names lines with them (notes spec 5.4).
+ */
 export type DiffLine =
-  /**
-   * `line` is the number of the line in the new file. Null for a removed
-   * line, and for a line after a cut, whose number is not known.
-   */
-  | { kind: "same" | "added" | "removed"; text: string; line: number | null }
+  | { kind: "same"; text: string; line: number | null; oldLine: number | null }
+  | { kind: "added"; text: string; line: number | null }
+  /** A removed line has no line in the new file. */
+  | { kind: "removed"; text: string; line: null; oldLine: number | null }
   /** Lines that the diff leaves out, between two changed parts. */
   | { kind: "gap" }
   /** The middle of a long diff, which the model did not get. */
@@ -244,7 +248,7 @@ export type DiffView = {
   lines: DiffLine[]
 }
 
-const hunkHead = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/
+const hunkHead = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 const diffCutLine = /^\[The middle of the output is cut here\./
 
 /** The lines of the changed parts of a diff: the rows from the first `@@`. */
@@ -263,9 +267,10 @@ export function parseHunks(rows: readonly string[]): Hunks | null {
   let added = 0
   let removed = 0
   let cut = false
-  // The number of the next line of the new file. Null after a cut, until
-  // the next changed part states its first line.
+  // The numbers of the next line of the new and of the old file. Null after
+  // a cut, until the next changed part states its first lines.
   let next: number | null = null
+  let nextOld: number | null = null
   for (const row of rows) {
     const hunk = hunkHead.exec(row)
     // The first row after a cut can start in the middle of a line, so its
@@ -275,24 +280,36 @@ export function parseHunks(rows: readonly string[]): Hunks | null {
       if (lines.length > 0 && lines.at(-1)?.kind !== "cut") {
         lines.push({ kind: "gap" })
       }
-      next = Number(hunk[1])
+      nextOld = Number(hunk[1])
+      next = Number(hunk[2])
     } else if (partial) {
-      lines.push({ kind: "same", text: row, line: null })
+      lines.push({ kind: "same", text: row, line: null, oldLine: null })
     } else if (diffCutLine.test(row)) {
       lines.push({ kind: "cut" })
       cut = true
       next = null
+      nextOld = null
     } else if (row.startsWith("\\")) {
       lines.push({ kind: "note", text: row.slice(1).trim() })
     } else if (row.startsWith("-")) {
-      lines.push({ kind: "removed", text: row.slice(1), line: null })
+      lines.push({
+        kind: "removed",
+        text: row.slice(1),
+        line: null,
+        oldLine: nextOld,
+      })
       removed += 1
-    } else {
-      const kind = row.startsWith("+") ? "added" : "same"
-      const marked = kind === "added" || row.startsWith(" ")
-      lines.push({ kind, text: marked ? row.slice(1) : row, line: next })
-      if (kind === "added") added += 1
+      if (nextOld !== null) nextOld += 1
+    } else if (row.startsWith("+")) {
+      lines.push({ kind: "added", text: row.slice(1), line: next })
+      added += 1
       if (next !== null) next += 1
+    } else {
+      // A context line may have lost its leading space.
+      const text = row.startsWith(" ") ? row.slice(1) : row
+      lines.push({ kind: "same", text, line: next, oldLine: nextOld })
+      if (next !== null) next += 1
+      if (nextOld !== null) nextOld += 1
     }
   }
   return { lines, added, removed, cut }

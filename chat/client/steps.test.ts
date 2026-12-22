@@ -189,6 +189,28 @@ describe("diffView", () => {
     ])
   })
 
+  // Bug: a note on a removed line cannot name its line, because the old
+  // file has no numbers in the diff (notes spec 5.4).
+  test("a removed line has no old line number", () => {
+    const view = diffView(tool({ format: "diff", output: edit }))
+    expect(
+      view?.lines.map((line) =>
+        "oldLine" in line ? `${line.kind} ${line.oldLine}` : line.kind,
+      ),
+    ).toEqual([
+      "same 1",
+      "removed 2",
+      "added",
+      "added",
+      "same 3",
+      "gap",
+      "same 20",
+      "removed 21",
+      "added",
+      "note",
+    ])
+  })
+
   // Bug: a diff over 30 000 characters shows wrong line numbers after its
   // cut, and counts only the lines that are left.
   test("gives no number and no count after a cut", () => {
@@ -222,7 +244,7 @@ describe("diffView", () => {
     ].join("\n")
     const view = diffView(tool({ format: "diff", output }))
     expect(view?.lines.slice(-2)).toEqual([
-      { kind: "same", text: "-- a comment", line: null },
+      { kind: "same", text: "-- a comment", line: null, oldLine: null },
       { kind: "added", text: "select 2;", line: null },
     ])
   })
