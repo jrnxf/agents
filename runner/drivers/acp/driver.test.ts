@@ -3,12 +3,16 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { makeTokenRegistry } from "../../mcp/registry"
+import { TOOL_SERVERS } from "../../tools/tool"
 import {
   driverContract,
   recordingSink,
   type DriverScenario,
   type MadeDriver,
 } from "../contract"
+import { toolCallsOf } from "../fake-tool-call"
+import { calledAs, startFakeToolServer } from "../fake-tool-server"
 import { makeAcpDriver, scrubSecrets, type Timers } from "./driver"
 import {
   makeFakeAcp,
@@ -558,3 +562,127 @@ test("an ACP stderr tail cut inside a key shows no part of it", async () => {
   expect(line).toContain("x".repeat(100))
   expect(line).not.toContain(key.slice(10))
 })
+
+// The runner from source with the argument of the bridge, as `main.ts`
+// gives it to an ACP agent.
+const bridge = {
+  command: process.execPath,
+  args: [join(import.meta.dir, "..", "..", "main.ts"), "mcp-bridge"],
+}
+
+// Bug: an ACP agent gets no thread tools, or acts as another thread: the
+// driver leaves `mcpServers` empty, gives HTTP to an agent that takes only
+// stdio, or the bridge does not relay a call.
+test.each(["http", "stdio"] as const)(
+  "an ACP agent that takes %s gets no thread tools",
+  async (transport) => {
+    const { server } = startFakeToolServer()
+    try {
+      const record = recordingSink()
+      const steps: FakeAcpStep[] = [
+        {
+          method: "initialize",
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: {
+              loadSession: true,
+              mcpCapabilities: { http: transport === "http" },
+            },
+            authMethods: [],
+          },
+        },
+        {
+          method: "session/new",
+          callTool: { tool: "whoami", via: transport },
+          result: { sessionId: session },
+        },
+        prompt([say("Hi.")]),
+      ]
+      const access = server.access("thread-a")
+      const { driver, dir } = make(steps, record.sink, {
+        threadTools: access,
+        bridge,
+      })
+      await driver.start("turn-1", draft("d1", "Hi."))
+      expect((await record.ended("turn-1")).result.status).toBe("success")
+      expect(calledAs(toolCallsOf(dir)[0])).toBe("thread-a")
+      // The token of a bridge rides in its environment, never in its
+      // arguments, which `ps` shows.
+      const opened = receivedBy(dir).find(
+        (one) => one["method"] === "session/new",
+      )
+      const params = opened?.["params"] as
+        | { mcpServers?: unknown[] }
+        | undefined
+      const servers = params?.mcpServers ?? []
+      expect(servers).toHaveLength(TOOL_SERVERS.length)
+      for (const one of servers as { args?: string[] }[]) {
+        expect(JSON.stringify(one.args ?? [])).not.toContain(access.token)
+      }
+    } finally {
+      await server.stop()
+    }
+  },
+)
+
+// Bug: an ACP agent echoes its MCP config, which holds the bearer token of
+// the thread, and the token reaches the thread log, a failure line or its
+// stderr tail.
+test.each([
+  ["an exit", "exit"],
+  ["an error reply", "error"],
+  ["a stderr tail cut inside the token", "cut"],
+] as const)(
+  "no event or failure line of an ACP thread holds its bearer token, after %s",
+  async (_, how) => {
+    const registry = makeTokenRegistry()
+    const token = registry.issue("thread-a")
+    const other = registry.issue("thread-b")
+    const echo = `Authorization: Bearer ${token}, and ${other}`
+    // The tail keeps the last 4096 bytes, so the cut falls 10 characters
+    // into the token.
+    const after = `\n${"x".repeat(4096 - (token.length - 10) - 2)}\n`
+    const failing: FakeAcpStep =
+      how === "error"
+        ? {
+            method: "session/prompt",
+            send: [say(echo)],
+            error: { code: -32603, message: `upstream said ${echo}` },
+          }
+        : {
+            method: "session/prompt",
+            send: [say(echo)],
+            stderr:
+              how === "exit"
+                ? `401: ${echo}\n`
+                : `${"y".repeat(2000)}${token}${after}`,
+            exit: true,
+          }
+    const lines: string[] = []
+    const record = recordingSink()
+    const { driver } = make([...boot(), failing], record.sink, {
+      threadTools: {
+        urls: {
+          thread: "http://127.0.0.1:9/mcp/thread",
+          pr: "http://127.0.0.1:9/mcp/pr",
+          chat: "http://127.0.0.1:9/mcp/chat",
+        },
+        token,
+        redact: registry.redact,
+      },
+      log: (line) => lines.push(line),
+    })
+    await driver.start("turn-1", draft("d1", "Hi."))
+    const outcome = await record.ended("turn-1")
+    expect(outcome.result.status).toBe("error")
+    const all = `${JSON.stringify(record.calls)}\n${lines.join("\n")}`
+    if (how === "cut") expect(all).toContain("x".repeat(100))
+    else expect(JSON.stringify(outcome.result)).toContain("Bearer [redacted]")
+    // No part of a token: each run of 10 of its characters.
+    for (const one of [token, other]) {
+      for (let at = 0; at + 10 <= one.length; at += 1) {
+        expect(all).not.toContain(one.slice(at, at + 10))
+      }
+    }
+  },
+)

@@ -9,6 +9,20 @@ import { join } from "node:path"
 import { canHoldMark } from "./path"
 
 let root: string | undefined
+let homeRoot: string | undefined
+
+/**
+ * A private folder in the home folder that can hold a mark, outside the temp
+ * folder: for a test that must not make its folders in `/var/folders`, which
+ * macOS guards as a whole. The tests remove what they make in it.
+ */
+export function markableHomeDir(): string {
+  if (homeRoot !== undefined) return homeRoot
+  const folder = join(homedir(), ".cache", "agents-runner-tests")
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  homeRoot = realpathSync(folder)
+  return homeRoot
+}
 
 /**
  * The folder in which a test makes folders that it marks: the temp folder
@@ -20,10 +34,6 @@ export function markableTempdir(): string {
   const probe = realpathSync(mkdtempSync(join(tmpdir(), "markable-")))
   const markable = canHoldMark(probe, { underHome: false })
   rmdirSync(probe)
-  const folder = markable
-    ? tmpdir()
-    : join(homedir(), ".cache", "agents-runner-tests")
-  mkdirSync(folder, { recursive: true, mode: 0o700 })
-  root = realpathSync(folder)
+  root = markable ? realpathSync(tmpdir()) : markableHomeDir()
   return root
 }

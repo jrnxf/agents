@@ -26,18 +26,21 @@ import * as os from "node:os"
 import { dirname, join, sep } from "node:path"
 
 import { FILES_FOLDER, THREADS_FOLDER } from "../attachments/copies"
-import { attachmentLimits, MIB } from "../attachments/limits"
+import * as limits from "../attachments/limits"
+import { MIB } from "../attachments/limits"
 import { ATTACHMENTS_FOLDER } from "../attachments/store"
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
 import { FolderTooWide } from "../repositories/list"
-import { markableTempdir } from "../repositories/markable-temp"
+import { markableHomeDir, markableTempdir } from "../repositories/markable-temp"
 import { isGuarded, NO_FOLDER, NOT_A_FILE, OUTSIDE } from "./chat"
 import { threadTools, toolInstructions } from "./index"
 
 import type { ProcessTable } from "../thread/process"
+
+const KIB = 1024
 
 const processes: ProcessTable = {
   startedAt: async () => null,
@@ -407,44 +410,54 @@ test("a link in place of the files folder does not widen the roots", async () =>
 // Bug: the total was read before each put, so shows at the same time each
 // passed it. Here each record waits, so the shows overlap for sure: a show
 // keeps its bytes of the total until its record ends, then the log counts
-// them. Three files of 34 MiB pass 100 MiB, so one must be refused.
+// them. The total is 1 MiB here, so the files stay small: three files of
+// 350 KiB pass it, so one must be refused.
 test("parallel shows store more than the total of a thread", async () => {
-  const s = setup()
-  const place = tempFolder("chat-show-place-")
-  const size = 34 * MIB
-  expect(3 * size).toBeGreaterThan(attachmentLimits.chatFileBytes)
-  for (const n of [1, 2, 3]) {
-    writeFileSync(join(place, `part-${n}.bin`), Buffer.alloc(size, n))
-  }
-  // After the two, 30 MiB more fits in the total.
-  writeFileSync(join(place, "part-4.bin"), Buffer.alloc(30 * MIB, 4))
-  const thread = await threadIn(s, place)
-  const record = s.runner.shows.record
-  let reached = 0
-  let open = () => {}
-  const gate = new Promise<void>((resolve) => {
-    open = resolve
-  })
-  s.runner.shows.record = async (...args) => {
-    reached += 1
-    await gate
-    return record(...args)
-  }
+  const realLimits = { ...limits }
+  mock.module("../attachments/limits", () => ({
+    ...realLimits,
+    attachmentLimits: { ...realLimits.attachmentLimits, chatFileBytes: MIB },
+  }))
+  try {
+    const s = setup()
+    const place = tempFolder("chat-show-place-")
+    const size = 350 * KIB
+    expect(3 * size).toBeGreaterThan(MIB)
+    for (const n of [1, 2, 3]) {
+      writeFileSync(join(place, `part-${n}.bin`), Buffer.alloc(size, n))
+    }
+    // After the two, 300 KiB more fits in the total.
+    writeFileSync(join(place, "part-4.bin"), Buffer.alloc(300 * KIB, 4))
+    const thread = await threadIn(s, place)
+    const record = s.runner.shows.record
+    let reached = 0
+    let open = () => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    s.runner.shows.record = async (...args) => {
+      reached += 1
+      await gate
+      return record(...args)
+    }
 
-  const first = show(s, thread, { path: "part-1.bin" })
-  await waitFor(() => reached === 1, "the first show records")
-  const second = show(s, thread, { path: "part-2.bin" })
-  await waitFor(() => reached === 2, "the second show records")
-  expect((await show(s, thread, { path: "part-3.bin" })).error).toContain(
-    "100 MiB in all",
-  )
-  open()
-  expect((await first).error).toBeNull()
-  expect((await second).error).toBeNull()
-  // Each show gave its bytes back when it ended.
-  expect((await show(s, thread, { path: "part-4.bin" })).error).toBeNull()
-  const total = shown(s, thread).reduce((sum, e) => sum + e.file.bytes, 0)
-  expect(total).toBe(2 * size + 30 * MIB)
+    const first = show(s, thread, { path: "part-1.bin" })
+    await waitFor(() => reached === 1, "the first show records")
+    const second = show(s, thread, { path: "part-2.bin" })
+    await waitFor(() => reached === 2, "the second show records")
+    expect((await show(s, thread, { path: "part-3.bin" })).error).toContain(
+      "1 MiB in all",
+    )
+    open()
+    expect((await first).error).toBeNull()
+    expect((await second).error).toBeNull()
+    // Each show gave its bytes back when it ended.
+    expect((await show(s, thread, { path: "part-4.bin" })).error).toBeNull()
+    const total = shown(s, thread).reduce((sum, e) => sum + e.file.bytes, 0)
+    expect(total).toBe(2 * size + 300 * KIB)
+  } finally {
+    mock.module("../attachments/limits", () => realLimits)
+  }
 })
 
 // Bug: a show that the runner refused after its put left the bytes in the
@@ -485,27 +498,27 @@ test("a refused show keeps no file in the store", async () => {
 // the temp folder of the user on macOS (`getconf DARWIN_USER_TEMP_DIR`) is
 // `<vars>/user/T`.
 test("a place that holds the home, temp or data folder shows a file of the owner", async () => {
+  // Outside `/var/folders`, which macOS guards as a whole, and in a folder
+  // that a mark can cover.
+  const base = mkdtempSync(join(markableHomeDir(), "chat-show-"))
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }))
+  const folder = (prefix: string) => mkdtempSync(join(base, prefix))
   // The folder that holds the data folder of the runner, and no other.
-  const above = tempFolder("chat-show-above-")
+  const above = folder("above-")
   const s = setup(join(above, "data"))
-  const parent = tempFolder("chat-show-parent-")
+  const parent = folder("parent-")
   const owner = { home: join(parent, "owner"), getconf: true }
   mkdirSync(owner.home)
   writeFileSync(join(parent, "hosts"), "a file of the Mac")
-  // The folder of the user as macOS makes it: its temp folder `T`, its
-  // caches in `C`, and more in `0` and `X`.
-  const vars = tempFolder("chat-show-vars-")
+  // The folder of the user with its temp folder `T`, as macOS makes it.
+  const vars = folder("vars-")
   const user = join(vars, "user")
-  for (const name of ["T/app", "C", "X"]) {
-    mkdirSync(join(user, name), { recursive: true })
-  }
+  mkdirSync(join(user, "T", "app"), { recursive: true })
   writeFileSync(join(vars, "secret"), "a file of another user")
   writeFileSync(join(user, "T", "draft"), "a temp file of another app")
   writeFileSync(join(user, "T", "app", "page.html"), "<p>The page.</p>")
-  writeFileSync(join(user, "C", "cookies"), "a cache of the owner")
-  writeFileSync(join(user, "X", "clone"), "a code clone")
   writeFileSync(join(above, "beside"), "a file beside the data folder")
-  const place = tempFolder("chat-show-place-")
+  const place = folder("place-")
   writeFileSync(join(place, "notes.txt"), "the notes")
 
   const realOs = { ...os }
@@ -542,9 +555,13 @@ test("a place that holds the home, temp or data folder shows a file of the owner
       error: null,
       value: "Shown to the owner: page.html",
     })
+    await refused(user, "T/draft")
     if (process.platform === "darwin") {
-      await refused(join(user, "C"), "cookies")
-      await refused(join(user, "X"), "clone")
+      const thread = await threadIn(s, place)
+      expect(await show(s, thread, { path: "notes.txt" })).toEqual({
+        error: null,
+        value: "Shown to the owner: notes.txt",
+      })
       // With no temp folder of the user, no folder counts.
       owner.getconf = false
       await refused(place, "notes.txt")
@@ -562,9 +579,11 @@ test("a place that holds the home, temp or data folder shows a file of the owner
 // Bug: the guard took the temp folder from `tmpdir()`, which reads TMPDIR.
 // A runner started over ssh or from a bare shell has none, so `tmpdir()`
 // is `/tmp`, and a place at `/private/var` held the temp folders and caches
-// of each user of the Mac.
+// of each user of the Mac. Then the guard covered only the folder of this
+// user, so the folders of other users in `/var/folders` and the data volume
+// passed.
 test.if(process.platform === "darwin")(
-  "a runner with no TMPDIR shows a file of the folder of the user",
+  "a runner with no TMPDIR shows a file of the folders of the users",
   async () => {
     const bare = mkdtempSync("/tmp/chat-show-")
     cleanups.push(() => rmSync(bare, { recursive: true, force: true }))
@@ -584,7 +603,18 @@ test.if(process.platform === "darwin")(
             .trim(),
         ),
       )
-      for (const folder of ["/private/var", join(user, "C")]) {
+      const others = readdirSync("/private/var/folders")
+        .map((name) => join("/private/var/folders", name))
+        .filter((folder) => folder !== dirname(user))
+      expect(others.length).toBeGreaterThan(0)
+      const folders = [
+        "/private/var",
+        join(user, "C"),
+        ...others,
+        "/System/Volumes",
+        "/System/Volumes/Data",
+      ]
+      for (const folder of folders) {
         await noShowIn(s, folder, "any")
       }
     } finally {
@@ -622,9 +652,11 @@ test("a shown file is removed by the sweep while the thread still names it", asy
 // any file in it. The trust check now refuses a thread in most of these
 // folders first, so this case reads the guard alone.
 test("the guard refuses each folder that is or holds a guarded folder", () => {
-  const user = "/var/folders/ab/cd"
+  const user = "/private/var/folders/ab/cd"
+  const data = "/System/Volumes/Data"
+  const real = ["/home/user", `${user}/T`, "/srv/runner/data", user]
   const guards = {
-    held: ["/home/user", `${user}/T`, "/srv/runner/data", user],
+    held: [...real, ...real.map((path) => data + path)],
     userTemp: `${user}/T`,
   }
   const cases: [path: string, guarded: boolean][] = [
@@ -634,13 +666,19 @@ test("the guard refuses each folder that is or holds a guarded folder", () => {
     ["/home/user/work", false],
     ["/srv/runner", true],
     ["/srv/runner/data", true],
-    ["/var", true],
+    ["/private/var", true],
     [user, true],
     [`${user}/T`, true],
     [`${user}/T/app`, false],
     [`${user}/C`, true],
     [`${user}/X/clone`, true],
     ["/srv/work", false],
+    ["/private/var/folders/zz/yy", true],
+    ["/System/Volumes", true],
+    [data, true],
+    [`${data}/home/user/work`, false],
+    [`${data}${user}/C`, true],
+    [`${data}/private/var/folders/zz/yy`, true],
   ]
   for (const [path, guarded] of cases) {
     expect({ path, guarded: isGuarded(path, guards) }).toEqual({

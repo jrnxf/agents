@@ -11,8 +11,9 @@
 //    path outside each folder is refused. A folder that holds the home
 //    folder, the temp folder or the data folder of the runner (`/`,
 //    `/Users`, `/private` too) is no folder of a thread. On macOS neither
-//    is the folder of the user under `/var/folders`, or a folder in it,
-//    but a folder in its temp folder is.
+//    is `/System/Volumes/Data`, or any folder in `/var/folders` (the temp
+//    folders and caches of each user), but a folder in the temp folder of
+//    this user is.
 // 2. The open of that real path follows no link in any part of it: on macOS
 //    with `O_NOFOLLOW_ANY`. So a folder of the path swapped for a link after
 //    the check fails the open. On Linux, which has no such flag, the kernel
@@ -134,7 +135,8 @@ async function darwinUserTemp(): Promise<string | null> {
     const { stdout } = await promisify(execFile)(
       "/usr/bin/getconf",
       ["DARWIN_USER_TEMP_DIR"],
-      { encoding: "utf8" },
+      // A hung getconf gives null too, so no folder counts.
+      { encoding: "utf8", timeout: 2_000 },
     )
     const temp = stdout.trim()
     return isAbsolute(temp) ? await realOrNull(temp) : null
@@ -146,15 +148,26 @@ async function darwinUserTemp(): Promise<string | null> {
 export type Guards = {
   /** The real folders that no folder of a thread may be or hold. */
   held: string[]
-  /** On macOS, the real temp folder of the user: see `isGuarded`. */
+  /** On macOS, the real temp folder of this user: see `isGuarded`. */
   userTemp: string | null
 }
 
 /**
+ * The macOS volume that holds the data of each user. Its folders reach the
+ * same files as `/Users` and `/private`, through firmlinks.
+ */
+const DARWIN_DATA = "/System/Volumes/Data"
+
+/** The macOS folder that holds the temp folders and caches of each user. */
+const DARWIN_USER_FOLDERS = "/private/var/folders"
+
+/**
  * The guards of the folders of a thread: the home folder, the temp folder
- * and the data folder of the runner. On macOS the temp folder of the user
- * is `<folder>/T`, beside the caches in `<folder>/C` and more in `0` and
- * `X`. Null when one of these folders has no real path.
+ * and the data folder of the runner. On macOS also the folder of the temp
+ * folder of this user (`<folder>/T` in `/var/folders`), and each guard as a
+ * path through the data volume, so a guard does not depend on how
+ * `realpath` maps a firmlink. The data volume holds each of them, so it is
+ * refused too. Null when one of these folders has no real path.
  */
 async function guardsOf(data: string): Promise<Guards | null> {
   const held = [
@@ -162,27 +175,29 @@ async function guardsOf(data: string): Promise<Guards | null> {
     await realOrNull(tmpdir()),
     await realOrNull(data),
   ]
-  let userTemp: string | null = null
-  if (process.platform === "darwin") {
-    userTemp = await darwinUserTemp()
-    if (userTemp === null) return null
-    held.push(dirname(userTemp))
-  }
+  if (held.some((path) => path === null)) return null
   const real = held.filter((path) => path !== null)
-  return real.length === held.length ? { held: real, userTemp } : null
+  if (process.platform !== "darwin") return { held: real, userTemp: null }
+  const userTemp = await darwinUserTemp()
+  if (userTemp === null) return null
+  real.push(dirname(userTemp))
+  const throughData = real.map((path) => DARWIN_DATA + path)
+  return { held: [...real, ...throughData], userTemp }
 }
 
 /**
  * Whether a real folder may not be a folder of a thread: it is `/`, it is
- * or holds a held folder, or on macOS it is in the folder of the user and
- * not inside its temp folder.
+ * or holds a held folder, or on macOS it is in `/var/folders` and not
+ * inside the temp folder of this user.
  */
 export function isGuarded(path: string, guards: Guards): boolean {
   if (path === sep) return true
   if (guards.held.some((one) => path === one || inside(path, one))) return true
   const temp = guards.userTemp
   if (temp === null) return false
-  return inside(dirname(temp), path) && !inside(temp, path)
+  const userFolders = [DARWIN_USER_FOLDERS, DARWIN_DATA + DARWIN_USER_FOLDERS]
+  const inUserFolders = userFolders.some((one) => inside(one, path))
+  return inUserFolders && !inside(temp, path)
 }
 
 /**
