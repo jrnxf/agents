@@ -136,12 +136,14 @@ export function NewThreadSkeleton() {
         <div className={newThreadColumn}>
           <NewThreadHero />
           {/* The box of the composer at its size: the 48px text field, then
-              the foot, so the page does not move when the composer comes. */}
+              the foot. As in the composer, the right group wraps to a second
+              row when the two groups do not fit (a phone), so the page does
+              not move when the composer comes. */}
           <div className="flex flex-col rounded-xl border bg-card">
             <div className="h-12 px-4 pt-4">
               <Line bar="h-3 w-48" />
             </div>
-            <div className="flex items-center justify-between gap-1 px-2.5 pt-1.5 pb-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 pt-1.5 pb-2.5">
               <div className="flex h-8 items-center gap-1">
                 {SKELETON_TOOLS.map((bar) => (
                   <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
