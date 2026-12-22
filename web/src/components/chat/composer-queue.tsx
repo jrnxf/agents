@@ -29,6 +29,7 @@ import {
 } from "@/components/ai/queue"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import { cn } from "@/lib/utils"
 
 /**
  * A message in the queue. A queued draft of the session
@@ -39,6 +40,8 @@ export type QueueEntry = {
   text: string
   /** The files that the message sent, in order. */
   attachments?: readonly { id: string; name: string }[]
+  /** How many notes the message carries. Unset or 0: none. */
+  notes?: number
   /** A Send now of this message cut the turn, so it waits for its turn. */
   cut?: boolean
   /** A line after the text, as the delivery line of a held message. */
@@ -368,8 +371,30 @@ function OutgoingSteer({
   )
 }
 
-/** The text of a steer, or a quiet word for a steer of files only. */
-function SteerText({ item }: { item: { text: string } }) {
+/** "+ 1 note", "+ 2 notes": the notes of a message after its text. */
+export function notesLabel(count: number): string {
+  return `+ ${count} ${count === 1 ? "note" : "notes"}`
+}
+
+/**
+ * The text of a steer, then "+ 2 notes" (notes spec 5.7), or a quiet word
+ * for a steer of files only.
+ */
+function SteerText({ item }: { item: { text: string; notes?: number } }) {
+  const notes = item.notes ?? 0
+  if (notes > 0) {
+    return (
+      <>
+        {item.text}
+        <span
+          data-slot="queued-notes"
+          className={cn("text-muted-foreground", item.text !== "" && "ml-1.5")}
+        >
+          {notesLabel(notes)}
+        </span>
+      </>
+    )
+  }
   if (item.text !== "") return <>{item.text}</>
   return <span className="text-muted-foreground">Files only</span>
 }
@@ -382,7 +407,7 @@ function QueuedSteer({
   removing,
   waiting = false,
 }: {
-  item: Pick<QueueEntry, "text" | "cut" | "attachments" | "status">
+  item: Pick<QueueEntry, "text" | "cut" | "attachments" | "status" | "notes">
   /** Set for the first queued steer of a working run. */
   onSendNow: (() => void) | undefined
   sending: boolean
