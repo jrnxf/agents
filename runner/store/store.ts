@@ -279,6 +279,8 @@ export type Store = {
    * false, and writes nothing, for no thread.
    */
   setStateMark(thread: string, mark: StateMark): boolean
+  /** The time now, by the clock of the store (`StoreOptions.now`). */
+  now(): number
   /**
    * Removes each row of a thread in one transaction (`thread.delete`). The
    * receipt of the delete, when given, stays in the same transaction, so a
@@ -733,6 +735,7 @@ export function openStore(options: StoreOptions): Store {
   return {
     runnerId: () => id,
     attachments: files,
+    now,
 
     lane(thread) {
       const known = lanes.get(thread)

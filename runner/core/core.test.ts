@@ -1470,6 +1470,8 @@ describe("the thread host", () => {
       const first = drivers[0]
       if (first === undefined) throw new Error("No driver.")
       await first.held()
+      const running = host.facts().stateSince
+      await new Promise((resolve) => setTimeout(resolve, 5))
       await host.command(send({ thread }, "b"))
       armed = true
       first.release()
@@ -1496,6 +1498,9 @@ describe("the thread host", () => {
       )
       expect(ends).toEqual([])
       expect(host.closed).toBe(true)
+      // Bug: the stopped host showed failed with the age of the running state.
+      expect(host.state().state).toBe("failed")
+      expect(host.facts().stateSince).toBeGreaterThan(running)
     } finally {
       await host.close()
       store.close()
@@ -2713,6 +2718,23 @@ describe("the summary facts", () => {
     await driver(h).held()
     await stateIs(h, "running")
     expect(row(h)?.stateSince ?? 0).toBeGreaterThan(since)
+  })
+
+  // Bug: the host read the state before the restart rule resumed the cut
+  // turn, so a running row read "Running 0s" after each restart.
+  test("a restart during a turn resets the age of a running state", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await stateIs(h, "running")
+    const since = row(h)?.stateSince ?? 0
+    expect(since).toBeGreaterThan(0)
+
+    await tick()
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    await stateIs(h, "running")
+    expect(row(h)?.stateSince).toBe(since)
   })
 
   // Bug: a thread of an older runner had none of the facts of its log, so

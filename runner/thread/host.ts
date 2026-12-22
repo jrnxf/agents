@@ -623,6 +623,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let stateMark: StateMark | null = store.stateMark(thread)
   /** The store holds `stateMark`: a new thread has no row until its create. */
   let markStored = stateMark !== null
+  /**
+   * The restart rule ran. Until then the queue has no turn, so the name is
+   * not yet known: a turn cut by a restart reads idle before its resume.
+   */
+  let settled = log === null
   for (const one of store.receipts(thread)) kept.set(one.command.id, one)
   const saved = store.driver(thread)
 
@@ -826,6 +831,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   function stateName(): ThreadState["state"] {
+    // A stopped host shows as failed until a new host takes the thread.
+    if (closed) return "failed"
     const turn = queueState.turn
     const waiting = [
       ...facts.approvals.values(),
@@ -844,9 +851,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * entry: it writes outside the lane, as the seen mark does.
    */
   function stateSince(): number {
+    if (!settled && stateMark !== null) return stateMark.since
     const name = stateName()
     if (stateMark?.name !== name) {
-      stateMark = { name, since: Date.now() }
+      stateMark = { name, since: store.now() }
       markStored = false
     }
     if (!markStored && !closed && !deleting) {
@@ -1769,6 +1777,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           throw error
         } finally {
           recovering = false
+          settled = true
         }
       }),
     create: (command) => serial(() => create(command)),
