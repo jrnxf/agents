@@ -33,8 +33,12 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
 /** What `hub.json` holds. */
 const hubFileSchema = z.object({
-  /** The origin of the hub, such as `https://hub.example.com`. */
-  url: z.string(),
+  /**
+   * The origin of the hub, such as `https://hub.example.com`. Only `https:`,
+   * as `PUT /v1/hub` takes: a file with an `http:` URL holds no hub, so the
+   * runner never sends its credential in clear text.
+   */
+  url: z.url({ protocol: /^https$/ }),
   hub: z.object({ id: z.string().min(1), name: z.string() }),
   /** The public id of the runner credential on the hub. */
   credentialId: z.string(),
