@@ -31,10 +31,15 @@ import type {
 export type DriverFile = AttachmentRef & {
   /**
    * The copy, in `threads/<thread>/files/` of the data folder. Null when
-   * the agent put a file or a link where the folder of the copy goes: the
-   * runner makes no copy through it.
+   * the runner made no copy: see `noCopy`.
    */
   path: string | null
+  /**
+   * Why `path` is null. "blocked": the agent put a file or a link where the
+   * folder of the copy goes, and the runner makes no copy through it.
+   * "failed": the system refused the copy, or has no safe call for it.
+   */
+  noCopy?: "blocked" | "failed"
   /** The media type of an image, from its bytes. */
   mediaType?: string
   width?: number

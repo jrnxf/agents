@@ -2,8 +2,9 @@
 // 5.9, "What the driver gets"). The agent reads, changes or removes its
 // copy, and the stored file stays as it was (rule 8). Each copy is
 // `threads/<thread>/files/<first 12 hex of the id>/<name>` of the data
-// folder. On macOS a copy is a clone on APFS, so it costs no space. Linux
-// copies the bytes (`./copy-at.ts`).
+// folder. A copy is a clone where the file system has one (APFS, btrfs,
+// xfs), so it costs no space, and a plain copy of the bytes elsewhere
+// (`./copy-at.ts`).
 //
 // The runner reads only the stored file. `read` of a driver file reads the
 // bytes from the store, never from the copy: the agent can replace its copy
@@ -18,8 +19,8 @@
 //
 // A looping shell of the agent can swap the folder of a copy for a link
 // between the check and the copy (issue 20). So the runner opens the folder
-// with no link followed, checks the open folder, and copies into it by its
-// descriptor (`./copy-at.ts`), never by its path.
+// with no link followed, checks the path of the open folder, and copies
+// into it by its descriptor (`./copy-at.ts`), never by its path.
 import { constants } from "node:fs"
 import {
   lstat,
@@ -32,7 +33,7 @@ import {
 } from "node:fs/promises"
 import { extname, join } from "node:path"
 
-import { copyAt } from "./copy-at"
+import { folderCalls, type FolderCalls } from "./copy-at"
 import { isAttachmentId, type AttachmentStore } from "./store"
 
 import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
@@ -139,6 +140,7 @@ function changed(error: unknown): boolean {
 async function openOwnFolder(
   dir: string,
   expected: string,
+  calls: FolderCalls,
 ): Promise<FileHandle | null> {
   let handle: FileHandle
   try {
@@ -152,21 +154,12 @@ async function openOwnFolder(
     if (changed(error)) return null
     throw error
   }
-  try {
-    // The check comes after the open. A link at `files` that came and went
-    // gives an open folder with another inode than the folder at the path.
-    const real = await realpath(dir)
-    const at = await lstat(dir)
-    const opened = await handle.stat()
-    if (real === expected && at.dev === opened.dev && at.ino === opened.ino) {
-      return handle
-    }
-  } catch (error) {
-    if (!changed(error)) {
-      await handle.close()
-      throw error
-    }
-  }
+  // The check comes after the open, and reads the path of the open folder
+  // from the kernel, not the path again. A link at `files` or above it
+  // that came and went gives the path of the folder that the open reached.
+  // Two guards hold: the open refuses a link at `<12 hex>`, and the check
+  // refuses an open folder that is not at its own path.
+  if ((await calls.pathOf(handle.fd)) === expected) return handle
   await handle.close()
   return null
 }
@@ -211,15 +204,29 @@ export function makeAttachmentCopies(
     )
     const name = copyName(ref.name)
     let path: string | null = null
-    const copy = copyAt()
-    const handle = copy === null ? null : await openOwnFolder(dir, expected)
-    if (copy !== null && handle !== null) {
+    let noCopy: DriverFile["noCopy"]
+    const calls = folderCalls()
+    const handle =
+      calls === null ? null : await openOwnFolder(dir, expected, calls)
+    if (calls === null) {
+      noCopy = "failed"
+    } else if (handle === null) {
+      noCopy = "blocked"
+    } else {
       try {
         // A copy that came first stays, as the agent left it, and a link at
         // the name is never followed. An entry at the name keeps its path.
-        const done = await copy(source, handle.fd, name)
-        if (done === "copied" || (await kindAt(join(dir, name))) !== "none") {
+        const done = await calls.copy(source, handle.fd, name)
+        if (typeof done === "object") {
+          console.warn(`The copy of an attachment failed: ${done.fault}.`)
+          noCopy = "failed"
+        } else if (
+          done === "copied" ||
+          (await kindAt(join(dir, name))) !== "none"
+        ) {
           path = join(dir, name)
+        } else {
+          noCopy = "blocked"
         }
       } finally {
         await handle.close()
@@ -231,6 +238,7 @@ export function makeAttachmentCopies(
       kind: row.kind,
       bytes: row.bytes,
       path,
+      ...(noCopy === undefined ? {} : { noCopy }),
       ...(row.mediaType === null ? {} : { mediaType: row.mediaType }),
       ...(row.width === null ? {} : { width: row.width }),
       ...(row.height === null ? {} : { height: row.height }),

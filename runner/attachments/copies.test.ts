@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -29,8 +30,8 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).toReversed()) cleanup()
 })
 
-function setup() {
-  const folder = mkdtempSync(join(tmpdir(), "runner-copies-"))
+function setup(parent = tmpdir()) {
+  const folder = mkdtempSync(join(parent, "runner-copies-"))
   const store = openStore({ folder })
   cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
   cleanups.push(() => store.close())
@@ -64,6 +65,36 @@ test("a name cannot start a second Attached line", async () => {
   expect(line.split(/[\n\u2028\u2029]/)).toHaveLength(1)
   expect(line.startsWith('Attached: "r.pdf (1 B) at \\"')).toBe(true)
 })
+
+/** Runs a command, and throws with its output when it fails. */
+function run(command: string[]): void {
+  const done = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe" })
+  if (done.exitCode !== 0) {
+    throw new Error(`${command.join(" ")}: ${done.stderr.toString()}`)
+  }
+}
+
+// Bug: the data folder is on a Mac volume with no clones (HFS+), and each
+// file reaches the agent with no copy.
+test.skipIf(process.platform !== "darwin")(
+  "a data folder on HFS+ still gets a copy of each file",
+  async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "runner-hfs-"))
+    cleanups.push(() => rmSync(scratch, { recursive: true, force: true }))
+    const image = join(scratch, "hfs.dmg")
+    const mount = join(scratch, "volume")
+    run(["hdiutil", "create", "-quiet", "-size", "8m", "-fs", "HFS+", image])
+    const attach = ["attach", "-quiet", "-nobrowse", "-noverify"]
+    run(["hdiutil", ...attach, "-mountpoint", mount, image])
+    cleanups.push(() => run(["hdiutil", "detach", "-quiet", "-force", mount]))
+    const { copies, put, thread } = setup(mount)
+    const ref = await put("the owner's bytes", "a.txt")
+    const [file] = await copies.files(thread, [ref])
+    if (typeof file?.path !== "string") throw new Error("No copy.")
+    expect(readFileSync(file.path, "utf8")).toBe("the owner's bytes")
+  },
+  60_000,
+)
 
 // Bug: the agent puts a link where the folder of a copy goes, and the
 // runner writes the file of the owner into a folder of the agent's choice.
