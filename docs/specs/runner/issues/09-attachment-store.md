@@ -1,6 +1,6 @@
 # The attachment store and its two paths
 
-Status: not built.
+Status: built in PR 556.
 
 Wave 6. Spec: [the runner](../spec.md), rule 8, sections 5.9 and 5.16, and the owner's picks of 2026-12-21 (items 1 to 4). Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.9 and 5.11.
 
