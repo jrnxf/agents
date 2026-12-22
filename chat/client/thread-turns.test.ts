@@ -194,12 +194,17 @@ describe("threadTurns", () => {
       { turn: "a", at: 80 * s, body: result("success") },
     ])
     const [turn] = threadTurns({ log, now: 90 * s, clock })
-    expect(turn?.fold).toEqual({ workMs: 20 * s, steps: 1, children: 0 })
+    expect(turn?.fold).toEqual({
+      workMs: 20 * s,
+      steps: 1,
+      children: 0,
+      live: false,
+    })
     // The row of the call leaves the wait out too: 70s less 60s.
     expect(turn?.steps[0]?.ms).toBe(10 * s)
   })
 
-  test("a running turn shows a fold before it ends", () => {
+  test("a running turn shows a live fold, its text in view and the call that runs", () => {
     const log = play([
       { turn: "a", at: 0, body: message("Run the tests") },
       { turn: "a", at: 0, body: runStart() },
@@ -208,13 +213,115 @@ describe("threadTurns", () => {
     ])
     const [turn] = threadTurns({ log, now: 12 * s, clock })
     expect(turn?.running).toBe(true)
-    expect(turn?.fold).toBeNull()
+    // The fold line is in place from the start, so the end moves nothing.
+    expect(turn?.fold).toMatchObject({ live: true, steps: 1 })
+    expect(turn?.notes).toEqual([{ step: 1, text: "I will run the tests." }])
     expect(turn?.answer).toBeNull()
+    // The live row counts the time of the turn, as Codex and Claude Code do.
     expect(turn?.liveStep).toMatchObject({
       verb: "Run",
       argument: "bun test split-timer",
-      ms: 8 * s,
+      ms: turn?.workMs,
     })
+  })
+
+  test("a running turn streams its reply with no live row", () => {
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("Which is least loved?") },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 1 * s,
+        body: { type: "step.start", step: 1, kind: "text" },
+      },
+    ]
+    const log = reduceThreadLog(play(lines), {
+      type: "frame",
+      frame: {
+        type: "delta",
+        kind: "text",
+        step: 1,
+        text: "It depends.\n\nOn the",
+      },
+    })
+    const [streaming] = threadTurns({ log, now: 5 * s, clock })
+    expect(streaming?.answer).toEqual({
+      lead: "It depends.",
+      body: "On the",
+      streaming: true,
+    })
+    // The text shows the work, so no row shows under it.
+    expect(streaming?.liveStep).toBeNull()
+    expect(streaming?.steps).toEqual([])
+
+    // A call after the text keeps the text in view, above the call.
+    const [called] = threadTurns({
+      log: play([
+        ...lines,
+        {
+          turn: "a",
+          at: 3 * s,
+          body: {
+            type: "step.end",
+            step: 1,
+            kind: "text",
+            status: "done",
+            durationMs: 2 * s,
+            text: "It depends.\n\nOn the measure.",
+          },
+        },
+        ...bash("a", 2, "bun test", 4 * s),
+      ]),
+      now: 6 * s,
+      clock,
+    })
+    expect(called?.answer).toBeNull()
+    expect(called?.notes).toEqual([
+      { step: 1, text: "It depends.\n\nOn the measure." },
+    ])
+    expect(called?.liveStep?.verb).toBe("Run")
+  })
+
+  test("the live row stays until the first word, then waits 750ms after a text", () => {
+    const start: Line[] = [
+      { turn: "a", at: 0, body: message("Which is least loved?") },
+      { turn: "a", at: 0, body: runStart() },
+    ]
+    // No step yet: the row says Thinking.
+    const [fresh] = threadTurns({ log: play(start), now: 1 * s, clock })
+    expect(fresh?.liveStep?.verb).toBe("Thinking")
+    // A text with no word yet keeps the row, so the row and the first line
+    // swap in one frame.
+    const opened: Line[] = [
+      ...start,
+      {
+        turn: "a",
+        at: 1 * s,
+        body: { type: "step.start", step: 1, kind: "text" },
+      },
+    ]
+    const [empty] = threadTurns({ log: play(opened), now: 2 * s, clock })
+    expect(empty?.liveStep?.verb).toBe("Thinking")
+    // After the text ends, a short pause shows no word, then Thinking.
+    const ended = play([
+      ...opened,
+      {
+        turn: "a",
+        at: 3 * s,
+        body: {
+          type: "step.end",
+          step: 1,
+          kind: "text",
+          status: "done",
+          durationMs: 2 * s,
+          text: "Let me look.",
+        },
+      },
+    ])
+    const quiet = threadTurns({ log: ended, now: 3 * s + 500, clock })[0]
+    expect(quiet?.liveStep).toBeNull()
+    const later = threadTurns({ log: ended, now: 3 * s + 800, clock })[0]
+    expect(later?.liveStep?.verb).toBe("Thinking")
   })
 
   test("a waiting question shows once: no live row repeats the card", () => {
@@ -361,9 +468,13 @@ describe("threadTurns", () => {
     expect(turn?.answer).toEqual({
       lead: "The timer is fixed.",
       body: "It now stops at zero.\nThe test passes.",
+      streaming: false,
     })
-    // The fold holds the steps before the answer, and not the answer.
-    expect(turn?.steps.map((step) => step.verb)).toEqual(["Said", "Run"])
+    // The fold holds the calls. The text before the answer stays in view.
+    expect(turn?.steps.map((step) => step.verb)).toEqual(["Run"])
+    expect(turn?.notes.map((note) => note.text)).toEqual([
+      "I will read the timer first.\n\nThen I will fix it.",
+    ])
   })
 
   test("a resumed turn splits into two turns", () => {
@@ -598,7 +709,7 @@ describe("threadTurns", () => {
     expect(told?.fold).toMatchObject({ steps: 1 })
     const runs = threadTurns({ log: play(lines), now: 3 * s, clock })[0]
     expect(runs?.waiting).toBe(false)
-    expect(runs?.fold).toBeNull()
+    expect(runs?.fold).toMatchObject({ live: true })
     expect(runs?.liveStep?.argument).toContain("bun run notes")
     expect(runs?.answers).toEqual([
       { kind: "approved", text: "You approved `Bash`. It runs now." },
@@ -922,7 +1033,12 @@ describe("the stop time", () => {
       { turn: "a", at: 90 * s, body: result("error") },
     ])
     const [turn] = threadTurns({ log, now: 100 * s, clock })
-    expect(turn?.fold).toEqual({ workMs: 30 * s, steps: 1, children: 0 })
+    expect(turn?.fold).toEqual({
+      workMs: 30 * s,
+      steps: 1,
+      children: 0,
+      live: false,
+    })
     expect(turn?.steps.map((step) => step.ms)).toEqual([20 * s])
   })
 })

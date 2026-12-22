@@ -6,7 +6,7 @@ import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { providerModes } from "../providers"
-import { openStore, type Store } from "../store/store"
+import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
   HostStopped,
@@ -118,6 +118,10 @@ export type Runner = {
   github(): GithubSignIn | undefined
   /** Resolves when the first sign-in check ends: at once with no watch. */
   githubChecked(): Promise<void>
+  /** The settings of the runner (`GET /v1/settings`). */
+  settings(): StoredSettings
+  /** Changes the settings that the patch names (`PATCH /v1/settings`). */
+  changeSettings(patch: Partial<StoredSettings>): StoredSettings
   /**
    * What the tool server knows of a thread whose turn runs (tools for
    * threads spec, section 5.3). Null when the thread has no turn that runs,
@@ -470,6 +474,7 @@ export function startRunner(options: RunnerOptions): Runner {
         if (host && !host.closed && !host.deleting)
           await host.mergeCancelled(number)
       },
+      send: (notice) => command(notice),
       changed(thread) {
         if (thread !== null) {
           show(thread)
@@ -629,6 +634,8 @@ export function startRunner(options: RunnerOptions): Runner {
     },
     github: () => watch?.github(),
     githubChecked: () => watch?.checked ?? Promise.resolve(),
+    settings: () => store.settings(),
+    changeSettings: (patch) => store.changeSettings(patch),
     caller(thread) {
       if (stopped) return null
       const host = hosts.get(thread)
