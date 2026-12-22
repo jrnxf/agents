@@ -2,19 +2,21 @@
 // threads, in place of the thin sidebar. The palette entry "Archived
 // threads" opens it, and Esc or the back button goes back to the list. Its
 // row menu gives Unarchive in place of Archive, so an archived thread can
-// always come back.
-import {
-  archivedThreads,
-  modelLabel,
-  titleOf,
-  type ListThread,
-} from "@jrnxf/agents/chat/client"
+// always come back. The default list leaves archived threads out, so the
+// view follows `archived=only` of each source while it is open (thread
+// protocol 5.21).
+import { modelLabel, titleOf, type ListThread } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
 import { ArrowLeftIcon, LaptopIcon, ServerIcon } from "lucide-react"
 import * as React from "react"
 
-import { useThreadListSnapshot } from "@/app/thread-list"
+import { useThreadList, useThreadListSnapshot } from "@/app/thread-list"
 import { RowMenu } from "@/components/row-menu"
+import {
+  blocksThread,
+  RunnerBanner,
+  useRunnerView,
+} from "@/components/runner-state"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
@@ -102,11 +104,14 @@ export function ArchivedView({
   onNavigate?: () => void
   className?: string
 }) {
+  const list = useThreadList()
+  React.useEffect(() => list.followArchived(), [list])
   const snapshot = useThreadListSnapshot()
-  const archived = React.useMemo(
-    () => archivedThreads(snapshot.all),
-    [snapshot.all],
-  )
+  const { archived } = snapshot
+  // While the runner is down, the line of the runner says why the view is
+  // empty, as over the list: no skeleton that never ends, and no "No
+  // archived threads." after a read that failed.
+  const runner = useRunnerView()
   const back = React.useRef<HTMLButtonElement>(null)
   // The view takes the focus, so Esc and the keys of the list reach it.
   React.useEffect(() => {
@@ -139,29 +144,30 @@ export function ArchivedView({
           </span>
         )}
       </div>
+      <RunnerBanner />
       <nav
         aria-label="Archived threads"
         className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3"
       >
-        {!snapshot.loaded ? (
-          <SkeletonRows />
-        ) : archived.length === 0 ? (
-          <p
-            data-slot="archived-empty"
-            className="px-2 py-1 text-xs text-muted-foreground"
-          >
-            No archived threads.
-          </p>
-        ) : (
-          archived.map((thread) => (
-            <ArchivedRow
-              key={`${thread.source}:${thread.summary.id}`}
-              thread={thread}
-              selected={thread.summary.id === selectedThread}
-              onNavigate={onNavigate}
-            />
-          ))
-        )}
+        {!snapshot.archivedLoaded
+          ? !blocksThread(runner) && <SkeletonRows />
+          : archived.length === 0
+            ? runner.state === "ok" && (
+                <p
+                  data-slot="archived-empty"
+                  className="px-2 py-1 text-xs text-muted-foreground"
+                >
+                  No archived threads.
+                </p>
+              )
+            : archived.map((thread) => (
+                <ArchivedRow
+                  key={`${thread.source}:${thread.summary.id}`}
+                  thread={thread}
+                  selected={thread.summary.id === selectedThread}
+                  onNavigate={onNavigate}
+                />
+              ))}
       </nav>
     </div>
   )
