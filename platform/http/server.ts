@@ -269,7 +269,7 @@ export function defaultRoutes(
     }),
     ...infoRoutes(deps, config.publicOrigin),
     ...(deps.line?.routes ?? []),
-    ...accessRoutes(deps),
+    ...accessRoutes(deps, config.publicOrigin),
   ]
 }
 
