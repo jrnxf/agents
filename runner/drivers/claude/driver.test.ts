@@ -136,7 +136,37 @@ function playOf(scenario: DriverScenario): Play {
         messages: toolCall,
         ask: { at: toolHeldAt, toolName, toolUseID },
       }
+    case "process-held":
+      return heldTool
   }
+}
+
+/**
+ * The Claude driver of the `process-held` case: the SDK starts its process
+ * through the spawn of the driver, and that process is a `sleep` that does
+ * not exit when its input closes.
+ */
+function startsProcess(sink: DriverSink, records: string | undefined) {
+  const fake = fakeQuery([playOf("process-held")])
+  const driver = makeClaudeDriver({
+    sink,
+    cwd: "/home/user/project",
+    options: () => ({}),
+    now: () => 0,
+    exitGraceMs: 20,
+    readBackGraceMs: 50,
+    ...(records === undefined ? {} : { records }),
+    query: (params) => {
+      params.options?.spawnClaudeCodeProcess?.({
+        command: "sleep",
+        args: ["30"],
+        env: { ...process.env },
+        signal: new AbortController().signal,
+      })
+      return fake.query(params)
+    },
+  })
+  return { fake, driver }
 }
 
 function make(
@@ -202,8 +232,11 @@ function withAnswer(
   )
 }
 
-driverContract("the Claude driver", (scenario, sink) => {
-  const { fake, driver } = make([playOf(scenario)], sink)
+driverContract("the Claude driver", (scenario, sink, context) => {
+  const { fake, driver } =
+    scenario === "process-held"
+      ? startsProcess(sink, context?.records)
+      : make([playOf(scenario)], sink)
   return {
     driver,
     release: () => fake.release(),
