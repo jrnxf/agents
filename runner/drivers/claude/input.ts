@@ -7,10 +7,6 @@
 // file as an `Attached:` line with the path of its copy. A PDF goes by its
 // path too (the reversible pick of the second round, item 2): the Read tool
 // reads the pages that the agent needs.
-//
-// The notes of a message go as the notes block after its text (notes spec
-// 5.8), at the start of a turn and in a steer. The block is made here, at
-// the hand-off, and no entry holds it (notes spec rule 2).
 
 import {
   formatBytes,
@@ -20,8 +16,6 @@ import {
   type ImageBlock,
   type UserContent,
 } from "@jrnxf/agents/chat/server"
-
-import { withNotes } from "../../notes/prompt"
 
 import type {
   SDKMessage,
@@ -158,17 +152,15 @@ function fitsBlock(file: DriverFile): file is DriverFile & {
 }
 
 /**
- * The content of a user message: its text, then the notes block of its
- * notes. A message with no files and no notes keeps its text as it is. Each
- * file needs its copy: a draft whose files have none throws, so the log
- * never shows a file that the agent did not get.
+ * The content of a user message. A message with no files keeps its text as
+ * it is. Each file needs its copy: a draft whose files have none throws, so
+ * the log never shows a file that the agent did not get.
  */
 export async function userContent(
   message: DriverDraft,
 ): Promise<string | UserContent> {
-  const text = withNotes(message.text, message.notes, message.places)
   const refs = message.attachments ?? []
-  if (refs.length === 0) return text
+  if (refs.length === 0) return message.text
   const files = message.files ?? []
   if (
     files.length !== refs.length ||
@@ -196,5 +188,5 @@ export async function userContent(
     }
     lines.push(attachedLine(file))
   }
-  return messageContent(text, { images, lines })
+  return messageContent(message.text, { images, lines })
 }

@@ -183,13 +183,20 @@ export function escapeText(value: string): string {
 }
 
 /**
+ * A value on one line: each whitespace character but a plain space, and
+ * each control character, becomes a space. JavaScript's `\s` leaves out
+ * U+0085, so `\p{Cc}` takes it.
+ */
+function oneLine(value: string): string {
+  return value.replaceAll(/(?:[^\S ]|\p{Cc})+/gu, " ")
+}
+
+/**
  * An attribute value: one line, with `"` escaped too, so a file name or a
  * page name cannot end its quotes and add an attribute.
  */
 function attribute(value: string): string {
-  return escapeText(value)
-    .replaceAll('"', "&quot;")
-    .replaceAll(/[\r\n\p{Zl}\p{Zp}]+/gu, " ")
+  return oneLine(escapeText(value).replaceAll('"', "&quot;"))
 }
 
 /** One attribute of a note tag. One with no value is left out. */
@@ -244,15 +251,20 @@ function noteParts(
     }
     case "page": {
       const { page } = anchor
-      const missing: Attr[] =
-        place.page !== undefined
-          ? []
-          : "attachment" in page
-            ? [["attachment", page.attachment]]
-            : [
-                ["seq", page.seq],
-                ["block", page.block],
-              ]
+      // A diagram always gives its block: two diagrams of one turn have
+      // the same name.
+      const where: Attr[] =
+        "attachment" in page
+          ? [
+              [
+                "attachment",
+                place.page === undefined ? page.attachment : undefined,
+              ],
+            ]
+          : [
+              ["seq", place.page === undefined ? page.seq : undefined],
+              ["block", page.block],
+            ]
       const selected = anchor.quote ?? anchor.label
       const more = anchor.more ?? []
       return {
@@ -260,7 +272,7 @@ function noteParts(
           ["kind", "page"],
           ["page", place.page],
           ["turn", place.page === undefined ? undefined : place.turn],
-          ...missing,
+          ...where,
           ["selector", anchor.selector],
           ["tag", anchor.tag],
         ],
@@ -270,7 +282,11 @@ function noteParts(
             : [`<selected>${escapeText(selected)}</selected>`]),
           ...(more.length === 0
             ? []
-            : ["<others>", ...more.map(escapeText), "</others>"]),
+            : [
+                "<others>",
+                ...more.map((selector) => oneLine(escapeText(selector))),
+                "</others>",
+              ]),
         ],
       }
     }

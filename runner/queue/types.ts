@@ -22,8 +22,6 @@ import type {
   UserMessageEvent,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { NotePlace } from "../notes/prompt"
-
 /**
  * A file of a draft as a driver gets it (runner spec 5.9, "What the driver
  * gets"). The agent reads, changes or removes `path`, its own copy. `read`
@@ -47,15 +45,10 @@ export type DriverFile = AttachmentRef & {
 
 /**
  * A draft as a driver gets it: the thread host adds a copy for each of its
- * attachments, in their order, and the place of each of its notes, read
- * from the log, before the call. The queue never sees `files` or `places`,
- * so no entry and no saved queue holds a path or a notes block.
+ * attachments, in their order, before the call. The queue never sees
+ * `files`, so no entry and no saved queue holds a path.
  */
-export type DriverDraft = Draft & {
-  files?: readonly DriverFile[]
-  /** The place of each note, in the order of `notes` (notes spec 5.8). */
-  places?: readonly NotePlace[]
-}
+export type DriverDraft = Draft & { files?: readonly DriverFile[] }
 
 /** The commands that the queue does. The runner routes the others. */
 export type QueueCommand = Extract<
