@@ -38,12 +38,14 @@ const uuidPattern =
 
 /**
  * Text that a device chose, such as its name, made safe for a terminal. A
- * control or format character (an escape sequence, a carriage return, a
- * right-to-left override) could move the cursor, recolor the screen or forge
- * another row, so each one prints as U+FFFD.
+ * control character, a line or paragraph separator, or a format character (an
+ * escape sequence, a carriage return, a right-to-left override) could move
+ * the cursor, recolor the screen or forge another row, so each one prints as
+ * U+FFFD. The zero-width joiner (U+200D) stays: it moves nothing, and an
+ * emoji such as a family needs it.
  */
 function printable(text: string): string {
-  return text.replace(/[\p{Cc}\p{Cf}]/gu, "\uFFFD")
+  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]|(?!\u200D)\p{Cf}/gu, "\uFFFD")
 }
 
 /** A time for the terminal, in UTC to the minute: `2026-12-22 17:40 UTC`. */
@@ -124,16 +126,25 @@ function rowCells(row: AccessListRow, now: Date): string[] {
   ]
 }
 
-/** Rows as columns padded to their widest cell, as `docker ps` prints. */
+/**
+ * Rows as columns padded to their widest cell, as `docker ps` prints. Widths
+ * count terminal columns, so a wide character or a combining mark keeps the
+ * columns in line.
+ */
 function table(rows: readonly string[][]): string {
   const widths = listHeader.map((_, column) =>
-    Math.max(...rows.map((cells) => cells[column]?.length ?? 0)),
+    Math.max(...rows.map((cells) => Bun.stringWidth(cells[column] ?? ""))),
   )
   return rows
     .map((cells) =>
       cells
         .map((cell, column) =>
-          column === cells.length - 1 ? cell : cell.padEnd(widths[column] ?? 0),
+          column === cells.length - 1
+            ? cell
+            : cell +
+              " ".repeat(
+                Math.max(0, (widths[column] ?? 0) - Bun.stringWidth(cell)),
+              ),
         )
         .join("  "),
     )
