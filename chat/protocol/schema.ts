@@ -29,6 +29,7 @@ import type {
   CheckStepState,
   CommandDeltaEvent,
   CostEvent,
+  Cut,
   DeltaEvent,
   FileChange,
   Json,
@@ -1385,3 +1386,27 @@ export type SchemaProofs = [
   Expect<Proof<ApiSession, typeof apiSessionSchema>>,
   Expect<Proof<ApiReset, typeof apiResetSchema>>,
 ]
+
+// Protocol issue 08: the cut of an event over the size limit (spec 5.15).
+/**
+ * One cut string of an event: its path, its size and the file of the whole
+ * string. Each event may carry `cut`, a list of them. The event schemas are
+ * loose, so a reader that does not know `cut` keeps it and shows the cut
+ * text, with its cut line (rule 7).
+ */
+export const cutSchema = z.looseObject({
+  path: z.array(z.union([z.string(), z.number().int().nonnegative()])),
+  bytes: z.number().int().nonnegative(),
+  file: z.string().nullable(),
+})
+
+export const cutsSchema = z.array(cutSchema)
+
+export type CutProofs = [Expect<Proof<Cut, typeof cutSchema>>]
+
+/** The cuts of an event. A missing or invalid list reads as none. */
+export function cutsOf(event: object): Cut[] {
+  if (!("cut" in event)) return []
+  const parsed = cutsSchema.safeParse(event.cut)
+  return parsed.success ? parsed.data : []
+}
