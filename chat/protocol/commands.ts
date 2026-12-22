@@ -53,7 +53,8 @@ export const threadCreateSchema = z.looseObject({
   parent: z.uuid().optional(),
   /**
    * Who sent the first message, when it is not the owner. Only the tool
-   * server and the watch set it (tools for threads spec 5.8).
+   * server and the watch set it (tools for threads spec 5.8). The hub sets
+   * the `device` kind on a message of the owner (hub copy spec 6.1.4).
    */
   from: messageFromSchema.optional(),
   /**
@@ -70,7 +71,8 @@ export const messageSendSchema = z.looseObject({
   how: sendHowSchema,
   /**
    * Who sent the message, when it is not the owner. Only the tool server
-   * and the watch set it (tools for threads spec 5.8).
+   * and the watch set it (tools for threads spec 5.8). The hub sets the
+   * `device` kind on a message of the owner (hub copy spec 6.1.4).
    */
   from: messageFromSchema.optional(),
 })
@@ -238,7 +240,10 @@ export const refusalSchema = z.looseObject({
 })
 export type Refusal = z.infer<typeof refusalSchema>
 
-/** The codes of the refusals of a thread. This file decides the first five. */
+/**
+ * The codes of the refusals of a thread, and of the errors of the hub that
+ * name a thread or a file. This file decides the first five.
+ */
 export const REFUSAL = {
   /** The id of a known command came again with another body. */
   idReused: "id_reused",
@@ -261,6 +266,17 @@ export const REFUSAL = {
    * or more than one label for a question with a single choice.
    */
   answerInvalid: "answer_invalid",
+  /**
+   * The owner removed the runner of the thread from the hub (hub copy spec
+   * 5.9). The hub refuses each command of the mailbox of that runner, and
+   * answers a new command with 409.
+   */
+  runnerRemoved: "runner_removed",
+  /**
+   * The hub has no bytes of the file yet: the runner has not sent them
+   * (hub copy spec 5.10). `GET /v1/attachments/:id` answers 404.
+   */
+  filePending: "file_pending",
   // The repository list and the trust mark (runner spec 5.11).
   /**
    * `thread.create` names a folder that has no trust mark, and no folder

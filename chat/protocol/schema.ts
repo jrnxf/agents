@@ -77,6 +77,7 @@ import type {
 import type {
   Capabilities,
   Cursor,
+  DeviceFrom,
   Draft,
   MessageFrom,
   OpenBlock,
@@ -783,7 +784,18 @@ export const watchFromSchema = z.looseObject({
   number: z.number().int().positive(),
 })
 
-const KNOWN_FROM_KINDS: ReadonlySet<string> = new Set(["thread", "watch"])
+export const deviceFromSchema = z.looseObject({
+  kind: z.literal("device"),
+  device: z.uuid(),
+  name: z.string(),
+  client: z.string(),
+})
+
+const KNOWN_FROM_KINDS: ReadonlySet<string> = new Set([
+  "thread",
+  "watch",
+  "device",
+])
 
 /**
  * A kind of a newer runner passes, so the message stays. A known kind must
@@ -796,12 +808,14 @@ export const otherFromSchema = z.looseObject({
 })
 
 /**
- * Who sent a message that is not the owner's words. One shape for
- * `thread.create`, `message.send`, queued drafts and `user.message`.
+ * Who sent a message that is not the owner's words, or the device of a
+ * message of the owner (`device`). One shape for `thread.create`,
+ * `message.send`, queued drafts and `user.message`.
  */
 export const messageFromSchema = z.union([
   threadFromSchema,
   watchFromSchema,
+  deviceFromSchema,
   otherFromSchema,
 ])
 
@@ -1227,6 +1241,7 @@ export type SchemaProofs = [
   Expect<Proof<QueuedDraft, typeof queuedDraftSchema>>,
   Expect<Proof<ThreadFrom, typeof threadFromSchema>>,
   Expect<Proof<WatchFrom, typeof watchFromSchema>>,
+  Expect<Proof<DeviceFrom, typeof deviceFromSchema>>,
   Expect<Proof<OtherFrom, typeof otherFromSchema>>,
   Expect<Proof<MessageFrom, typeof messageFromSchema>>,
   Expect<Proof<UserMessageEvent, typeof userMessageEventSchema>>,
