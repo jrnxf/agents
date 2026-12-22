@@ -836,8 +836,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   /**
    * Makes the folder of the copies, and says whether it is a real folder.
    * The agent can put a file or a link in its place: a file blocks no turn,
-   * and a link never goes into `additionalDirectories`, where it would let
-   * the agent read what it names.
+   * and a link found by this check never goes into `additionalDirectories`,
+   * where it would let the agent read what it names. The check holds only
+   * at the time it runs: a swap of the folder for a link after it stays
+   * possible.
    */
   function filesFolder(): string | null {
     const files = config.files
