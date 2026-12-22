@@ -150,7 +150,13 @@ export function startToolServer(options: ToolServerOptions): ToolServer {
     for (const tool of tools) {
       mcp.registerTool(
         tool.name,
-        { description: tool.description, inputSchema: tool.input },
+        {
+          description: tool.description,
+          inputSchema: tool.input,
+          ...(tool.changes === "approval"
+            ? { annotations: { destructiveHint: true } }
+            : {}),
+        },
         async (input: unknown, extra: { _meta?: unknown }) => {
           // Parsing and validation can outlive a turn. A later turn of
           // this driver reuses the token but cannot inherit this call.

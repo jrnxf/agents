@@ -210,7 +210,7 @@ async function waitFor(check: () => boolean, what: string) {
 }
 
 /** A thread in the folder whose turn stands still. */
-async function thread(s: Setup): Promise<string> {
+async function thread(s: Setup, permissionMode = "default"): Promise<string> {
   const id = crypto.randomUUID()
   const command: Command = {
     id: crypto.randomUUID(),
@@ -220,7 +220,7 @@ async function thread(s: Setup): Promise<string> {
     place: { repository: REPOSITORY, folder: s.work },
     provider: "fake",
     model: "claude-haiku-5-5",
-    permissionMode: "default",
+    permissionMode,
     message: { id: crypto.randomUUID(), text: "Go." },
   }
   expect((await s.runner.command(command)).state).toBe("accepted")
@@ -673,4 +673,62 @@ test("pr.link takes a pull request of another repository", async () => {
   expect(
     s.runner.log(id)?.some((entry) => entry.event.type === "pr.link"),
   ).toBe(false)
+})
+
+test("pr.merge runs with no approval in bypassPermissions mode", async () => {
+  const s = setup()
+  const id = await thread(s, "bypassPermissions")
+  const head = "a".repeat(40)
+  s.gh.set({
+    auth: "signed_in",
+    pulls: {
+      "acme/widgets#42": {
+        title: "Fix the widgets",
+        url: CREATED_URL,
+        state: "OPEN",
+        headRefOid: head,
+      },
+    },
+  })
+  expect(
+    (await call(s, id, "merge", { number: 42, when: "now" })).error,
+  ).toContain("linked")
+  expect((await call(s, id, "link", { number: 42 })).error).toBeNull()
+  const merges = () => s.gh.calls().filter((c) => c.args[1] === "merge")
+  const cards = () =>
+    (s.runner.log(id) ?? []).flatMap(({ event }) =>
+      event.type === "approval" ? [event] : [],
+    )
+  for (const [index, answer] of (
+    ["deny", "approve", "deny"] as const
+  ).entries()) {
+    const request = call(s, id, "merge", { number: 42, when: "now" })
+    await waitFor(() => cards().length > index, "a new merge approval")
+    const card = cards()[index]
+    expect(card?.pullRequest).toMatchObject({
+      repository: REPOSITORY,
+      number: 42,
+      head,
+    })
+    expect(merges()).toHaveLength(index === 2 ? 1 : 0)
+    await s.runner.command({
+      type: "approval.answer",
+      thread: id,
+      id: crypto.randomUUID(),
+      approval: String(card?.id ?? ""),
+      answer,
+    })
+    expect((await request).error === null).toBe(answer === "approve")
+  }
+  expect(merges()).toHaveLength(1)
+  expect(merges()[0]?.args).toEqual(
+    expect.arrayContaining(["42", "--squash", `--match-head-commit=${head}`]),
+  )
+})
+
+test("pr.merge gets past the changing tool guard in plan mode", async () => {
+  const s = setup()
+  const id = await thread(s, "plan")
+  const result = await call(s, id, "merge", { number: 42, when: "now" })
+  expect(result.error).toContain('mode "plan"')
 })

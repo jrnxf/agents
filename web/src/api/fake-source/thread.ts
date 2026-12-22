@@ -409,6 +409,27 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
         "thread_exists",
         "The runner holds this thread already.",
       )
+    case "pr.ready":
+    case "pr.merge": {
+      const pulls = thread.gaps.pullRequests ?? []
+      store.setGaps(thread.id, {
+        pullRequests: pulls.map((pr) => {
+          if (
+            pr.repository !== command.repository ||
+            pr.number !== command.number
+          )
+            return pr
+          if (command.type === "pr.ready") return { ...pr, draft: false }
+          if (command.when === "now") return { ...pr, state: "merged" as const }
+          return {
+            ...pr,
+            mergeWhenGreen: command.when === "green",
+            mergeWhenGreenBy: "runner" as const,
+          }
+        }),
+      })
+      return accepted(command)
+    }
     case "turn.retry":
     case "thread.delete":
       return notYet(command)

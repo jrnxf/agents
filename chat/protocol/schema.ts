@@ -159,6 +159,21 @@ export const attachmentRefSchema = z.looseObject({
   bytes: z.number(),
 })
 
+// Runner issue 09: the upload answer.
+/**
+ * The answer of an upload (`POST /v1/attachments`, runner spec 5.9): the
+ * reference, with what the bytes showed. The host and the runner answer the
+ * same shape. The host sends null where the runner leaves a field out.
+ */
+export const uploadAnswerSchema = z.looseObject({
+  attachment: attachmentRefSchema.extend({
+    mediaType: z.string().nullable().optional(),
+    width: z.number().nullable().optional(),
+    height: z.number().nullable().optional(),
+  }),
+})
+export type UploadAnswer = z.infer<typeof uploadAnswerSchema>
+
 export const approvalStateSchema = z.enum([
   "pending",
   "approved",
@@ -1016,7 +1031,18 @@ export const prLinkEventSchema = z.looseObject({
 })
 export type PrLinkEvent = z.infer<typeof prLinkEventSchema>
 
-export type ThreadEvent = ThreadStartEvent | ThreadUpdateEvent | PrLinkEvent
+/** The watch cleared the runner's merge when green mark after a push. */
+export const prMergeCancelledEventSchema = z.looseObject({
+  type: z.literal("pr.merge.cancelled"),
+  number: z.number().int().positive(),
+})
+export type PrMergeCancelledEvent = z.infer<typeof prMergeCancelledEventSchema>
+
+export type ThreadEvent =
+  | ThreadStartEvent
+  | ThreadUpdateEvent
+  | PrLinkEvent
+  | PrMergeCancelledEvent
 
 // --- The run stream (stream.ts) ---------------------------------------------
 
@@ -1127,6 +1153,7 @@ const knownEventSchemas = new Map<string, z.ZodType>([
   ["thread.start", threadStartEventSchema],
   ["thread.update", threadUpdateEventSchema],
   ["pr.link", prLinkEventSchema],
+  ["pr.merge.cancelled", prMergeCancelledEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })

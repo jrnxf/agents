@@ -35,7 +35,7 @@ export const entries = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.thread, t.seq] }),
-    // The turn starts of a log (schema version 4).
+    // The turn starts of a log (schema version 6).
     index("entries_turn").on(t.thread, t.turn, t.seq),
   ],
 )
@@ -121,10 +121,58 @@ export const pullRequests = sqliteTable(
     autoFix: integer("auto_fix", { mode: "boolean" }).notNull().default(false),
     /** The tries of the agent to fix a failed check, in a row. */
     tries: integer("tries").notNull().default(0),
-    /** The runner's own "merge when green" mark (spec 5.9). */
+    /** The head commit of the mark: the runner merges only this one. */
+    approvedHead: text("approved_head"),
+    /**
+     * The runner's own "merge when green" mark (spec 5.9). It is set only
+     * with `approvedHead`.
+     */
     mergeMark: integer("merge_mark", { mode: "boolean" })
       .notNull()
       .default(false),
   },
   (t) => [primaryKey({ columns: [t.thread, t.repository, t.number] })],
+)
+
+// Runner issue 09: the attachment store (runner spec 5.9 and 5.16).
+/**
+ * Each stored file. The file is `attachments/<hash>` of the data folder,
+ * and its bytes never change (rule 8).
+ */
+export const attachments = sqliteTable("attachments", {
+  /** The lowercase hex SHA-256 of the bytes: the id of the attachment. */
+  hash: text("hash").primaryKey(),
+  /** `image` or `file`, from the first bytes. */
+  kind: text("kind").notNull(),
+  /** The media type of an image, or null for a file. */
+  mediaType: text("media_type"),
+  bytes: integer("bytes").notNull(),
+  width: integer("width"),
+  height: integer("height"),
+  /** The name of the first upload. */
+  name: text("name").notNull(),
+  /** When the first upload came, in ms. */
+  uploadedAt: integer("uploaded_at").notNull(),
+  /**
+   * When the last upload of the same bytes came, in ms. The sweep counts the
+   * 24h of an unsent upload from it, so a new upload of an old file stays.
+   */
+  lastUploadAt: integer("last_upload_at").notNull(),
+})
+
+/**
+ * Who holds a file: a thread that sent it, or `hub` while the line to the
+ * hub owes the hub the file. The sweep keeps each file that a row names.
+ */
+export const attachmentRefs = sqliteTable(
+  "attachment_refs",
+  {
+    /** The thread, or `hub`. */
+    owner: text("owner").notNull(),
+    hash: text("hash").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.owner, t.hash] }),
+    index("attachment_refs_hash").on(t.hash),
+  ],
 )
