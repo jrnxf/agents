@@ -142,10 +142,11 @@ function fakeRunner(threads: readonly ThreadRow[], { filters = true } = {}) {
           : 0
       seenBodies.push(seq)
       const row = changes.get(thread)?.row
-      if (row !== undefined && row !== null && seq > (row.seenSeq ?? 0)) {
-        set(thread, { ...row, seenSeq: seq })
-      }
-      return Response.json({ seq })
+      if (row === undefined || row === null) return Response.json({ seq })
+      // A seq past the last entry drops to the last entry (spec 5.16).
+      const held = Math.max(row.seenSeq ?? 0, Math.min(seq, row.seq))
+      if (held > (row.seenSeq ?? 0)) set(thread, { ...row, seenSeq: held })
+      return Response.json({ seq: held })
     }
     if (path === "/v1/threads/events") {
       const plan = nextStream
@@ -507,6 +508,36 @@ test("a local seen mark larger than the runner's goes out at the next load", asy
     snapshot.all.some((row) => row.summary.seenSeq === 14),
   )
   expect(runner.seenBodies).toEqual([14])
+})
+
+// Bug: a local mark past the runner's last entry went out again at each
+// change of the list, as the runner keeps only its last entry.
+test("a seen mark that the runner lowers goes out once until the local mark changes", async () => {
+  const thread = summary({ state: "idle", seq: 14, seenSeq: 12 })
+  const runner = fakeRunner([thread])
+  const storage = memoryStorage()
+  writeMarks(storage, { seen: { [thread.id]: 20 }, snoozes: {} })
+  let clock = NOW
+  const list = await liveSeenList(runner, storage, () => clock)
+  await until(list, (snapshot) =>
+    snapshot.all.some((row) => row.summary.seenSeq === 14),
+  )
+  expect(runner.seenBodies).toEqual([20])
+
+  clock += SEEN_WRITE_MS
+  runner.put({ ...thread, title: "Renamed", seenSeq: 14 })
+  await until(list, (snapshot) =>
+    snapshot.all.some((row) => row.summary.title === "Renamed"),
+  )
+  expect(runner.seenBodies).toEqual([20])
+
+  clock += SEEN_WRITE_MS
+  runner.put({ ...thread, seq: 22, seenSeq: 14 })
+  await until(list, (snapshot) =>
+    snapshot.all.some((row) => row.summary.seq === 22),
+  )
+  await list.markSeen(thread.id)
+  expect(runner.seenBodies).toEqual([20, 22])
 })
 
 // Risk of the runner update that sets `failed`: each old thread whose last
