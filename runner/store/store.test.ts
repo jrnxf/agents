@@ -290,6 +290,8 @@ describe("the store", () => {
     // The tables that came after version 1.
     side.exec("DROP TABLE runner")
     side.exec("DROP TABLE pull_requests")
+    side.exec("DROP TABLE attachments")
+    side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
     side.exec("PRAGMA user_version = 1")
     side.close()

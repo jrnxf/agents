@@ -11,9 +11,11 @@ import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 
+import { attachmentRows, type AttachmentRows } from "./attachments"
 import { migrate } from "./migrate"
 import { run } from "./run"
 import {
+  attachmentRefs,
   driver,
   entries,
   pullRequests,
@@ -132,6 +134,11 @@ export type StepWrite = {
    * same step. A pull request that the thread has keeps its row.
    */
   pullRequest?: NewPullRequest
+  /**
+   * The files that the thread now holds: a row of `attachment_refs` for
+   * each, with the `user.message` of the same step (runner spec 5.9).
+   */
+  holds?: readonly string[]
 }
 
 /** The serial lane of one thread (rule 3). */
@@ -244,6 +251,8 @@ export type Store = {
    * retry of the delete gets it, also after a restart (protocol rule 6).
    */
   deleteThread(thread: string, receipt?: KeptCommand): void
+  /** The rows of the attachment store (runner spec 5.16). */
+  readonly attachments: AttachmentRows
   close(): void
 }
 
@@ -600,6 +609,16 @@ export function openStore(options: StoreOptions): Store {
                 .run(),
             )
           }
+          const holds = [...new Set(step.holds ?? [])]
+          if (holds.length > 0) {
+            run(() =>
+              tx
+                .insert(attachmentRefs)
+                .values(holds.map((hash) => ({ owner: thread, hash })))
+                .onConflictDoNothing()
+                .run(),
+            )
+          }
           const saved = step.driver
           if (
             saved &&
@@ -672,8 +691,11 @@ export function openStore(options: StoreOptions): Store {
     )
   }
 
+  const files = attachmentRows(orm)
+
   return {
     runnerId: () => id,
+    attachments: files,
 
     lane(thread) {
       const known = lanes.get(thread)
@@ -954,6 +976,13 @@ export function openStore(options: StoreOptions): Store {
             tx
               .delete(pullRequests)
               .where(eq(pullRequests.thread, thread))
+              .run(),
+          )
+          // The next sweep removes each file that no other owner holds.
+          run(() =>
+            tx
+              .delete(attachmentRefs)
+              .where(eq(attachmentRefs.owner, thread))
               .run(),
           )
           run(() => tx.delete(threads).where(eq(threads.id, thread)).run())

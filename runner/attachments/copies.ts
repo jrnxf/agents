@@ -1,0 +1,218 @@
+// The copies of the attachments that a driver gets (runner issue 10, spec
+// 5.9, "What the driver gets"). The agent reads, changes or removes its
+// copy, and the stored file stays as it was (rule 8). Each copy is
+// `threads/<thread>/files/<first 12 hex of the id>/<name>` of the data
+// folder. `copyFile` with FICLONE clones the file on APFS, so a copy costs
+// no space, and copies the bytes elsewhere.
+//
+// The runner reads only the stored file. `read` of a driver file reads the
+// bytes from the store, never from the copy: the agent can replace its copy
+// with a link to any file, or with a larger file.
+//
+// The agent can write in the folder of the copies (the Bash sandbox of
+// Claude Code lets it write in `additionalDirectories`), and the runner runs
+// outside the sandbox. So the runner never writes or removes through a link
+// that the agent made: a copy goes only into a folder whose real path is
+// its own path, and the remove of a thread takes a link away, never what it
+// names. A file that gets no copy goes to the agent with no path.
+import { constants } from "node:fs"
+import { copyFile, lstat, mkdir, realpath, rm, rmdir } from "node:fs/promises"
+import { extname, join } from "node:path"
+
+import { isAttachmentId, type AttachmentStore } from "./store"
+
+import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
+
+import type { DriverFile } from "../queue/types"
+
+/** The folder of the folders of the threads, in the data folder. */
+export const THREADS_FOLDER = "threads"
+
+/** The folder of the copies of one thread, in the folder of the thread. */
+export const FILES_FOLDER = "files"
+
+/** The longest name of a file on APFS and most other file systems, in bytes. */
+const NAME_BYTES = 255
+
+/** The longest extension that a cut of a long name keeps. */
+const EXTENSION_BYTES = 32
+
+const THREAD = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export type AttachmentCopies = {
+  /**
+   * The folder of the copies of a thread. The Claude driver passes it in
+   * `additionalDirectories`, so the agent reads a copy in each mode.
+   */
+  folder(thread: string): string
+  /**
+   * The copy of each file, in the order of the refs, with the media type of
+   * each image. It makes the copy of an id and a name one time: a later
+   * message with the same file gets the same copy, as the agent left it.
+   * It throws when the store lost a file.
+   */
+  files(thread: string, refs: readonly AttachmentRef[]): Promise<DriverFile[]>
+  /** Removes the copies of a thread (spec 5.9, "The sweep"). */
+  remove(thread: string): Promise<void>
+}
+
+export type AttachmentCopiesOptions = {
+  /** The data folder of the runner. */
+  folder: string
+  store: AttachmentStore
+}
+
+function byteLength(text: string): number {
+  return Buffer.byteLength(text, "utf8")
+}
+
+/**
+ * The name of a copy. The upload takes up to 255 characters with no `/`
+ * and no control character (`./limits.ts`), so a name never leaves its
+ * folder. `.` and `..` name a folder, not a file. A name of over 255 bytes
+ * loses the end of its stem and keeps its extension, so the file system
+ * takes it.
+ */
+export function copyName(name: string): string {
+  const safe = name === "." || name === ".." ? name.replaceAll(".", "_") : name
+  if (byteLength(safe) <= NAME_BYTES) return safe
+  const found = extname(safe)
+  const extension = byteLength(found) <= EXTENSION_BYTES ? found : ""
+  const stem = Array.from(safe.slice(0, safe.length - extension.length))
+  while (stem.length > 0 && byteLength(stem.join("") + extension) > NAME_BYTES)
+    stem.pop()
+  return stem.join("") + extension
+}
+
+function codeOf(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException).code
+}
+
+/** What is at a path, with no link followed. */
+async function kindAt(path: string): Promise<"none" | "folder" | "other"> {
+  try {
+    // A link counts as "other": the copy is the agent's, whatever it made
+    // of it, and a folder that is a link is no folder of the runner.
+    const stat = await lstat(path)
+    return stat.isDirectory() ? "folder" : "other"
+  } catch (error) {
+    if (codeOf(error) === "ENOENT") return "none"
+    throw error
+  }
+}
+
+/**
+ * Makes a folder of copies, and says whether it is a real folder at its
+ * own path. A file or a link that the agent put in its place makes it
+ * false, and the runner writes nothing there.
+ */
+async function ownFolder(dir: string, expected: string): Promise<boolean> {
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+  } catch (error) {
+    // A file at `files` or at `<12 hex>`.
+    if (codeOf(error) === "EEXIST" || codeOf(error) === "ENOTDIR") return false
+    throw error
+  }
+  return (await realpath(dir)) === expected
+}
+
+export function makeAttachmentCopies(
+  options: AttachmentCopiesOptions,
+): AttachmentCopies {
+  const { store } = options
+
+  function threadFolder(thread: string): string {
+    // The thread names a folder: only a uuid does (protocol, `thread`).
+    if (!THREAD.test(thread)) throw new Error(`"${thread}" is not a thread id.`)
+    return join(options.folder, THREADS_FOLDER, thread)
+  }
+
+  function folder(thread: string): string {
+    return join(threadFolder(thread), FILES_FOLDER)
+  }
+
+  async function copyOf(
+    thread: string,
+    ref: AttachmentRef,
+  ): Promise<DriverFile> {
+    if (!isAttachmentId(ref.id))
+      throw new Error("An attachment id is not a hash.")
+    const opened = await store.open(ref.id)
+    if (opened === null) {
+      throw new Error(`The file ${ref.name} is gone from the runner.`)
+    }
+    const { row, file } = opened
+    const source = file.name
+    if (source === undefined) throw new Error("The stored file has no path.")
+    const hex = ref.id.slice(0, 12)
+    const dir = join(folder(thread), hex)
+    // The real path of the data folder: on macOS the temp folder is a link.
+    const expected = join(
+      await realpath(options.folder),
+      THREADS_FOLDER,
+      thread,
+      FILES_FOLDER,
+      hex,
+    )
+    let path: string | null = join(dir, copyName(ref.name))
+    if (!(await ownFolder(dir, expected))) {
+      path = null
+    } else if ((await kindAt(path)) === "none") {
+      try {
+        // EXCL: a copy that came first stays, and a link at the path is
+        // never followed. FICLONE: a clone on APFS, and a plain copy where
+        // the file system has no clone.
+        await copyFile(
+          source,
+          path,
+          constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
+        )
+      } catch (error) {
+        if (codeOf(error) !== "EEXIST") throw error
+      }
+    }
+    return {
+      id: row.id,
+      name: ref.name,
+      kind: row.kind,
+      bytes: row.bytes,
+      path,
+      ...(row.mediaType === null ? {} : { mediaType: row.mediaType }),
+      ...(row.width === null ? {} : { width: row.width }),
+      ...(row.height === null ? {} : { height: row.height }),
+      // The size goes first, so a stored file that changed is never read.
+      read: async () => {
+        const stored = Bun.file(source)
+        if (stored.size !== row.bytes) return null
+        const bytes = await stored.bytes()
+        return bytes.byteLength === row.bytes ? bytes : null
+      },
+    }
+  }
+
+  return {
+    folder,
+    async files(thread, refs) {
+      const files: DriverFile[] = []
+      for (const ref of refs) files.push(await copyOf(thread, ref))
+      return files
+    },
+    async remove(thread) {
+      const own = threadFolder(thread)
+      const kind = await kindAt(own)
+      if (kind === "none") return
+      // A link or a file in place of the folder of the thread: `rm` with
+      // no `recursive` takes it away, never what a link names.
+      if (kind === "other") return rm(own, { force: true })
+      // A link at `threads` makes the folder of the thread a real folder
+      // somewhere else: the runner removes nothing there.
+      const real = join(await realpath(options.folder), THREADS_FOLDER, thread)
+      if ((await realpath(own)) !== real) return
+      // `rm` removes a link inside the folder, never what it names.
+      await rm(join(own, FILES_FOLDER), { recursive: true, force: true })
+      // The folder of the thread goes when nothing else is in it.
+      await rmdir(own).catch(() => undefined)
+    },
+  }
+}

@@ -82,7 +82,7 @@ A pinned link to a public repository names its commit. The facts of other produc
 | The thread host refuses a draft with attachments (`attachments_unsupported`, "This runner sends no attachments to the agent yet."), and the `session` frame says `can.attachments: false`. The Claude driver refuses them too (`noAttachments`) | `runner/thread/host.ts` (`HOST_REFUSAL`), `runner/drivers/claude/driver.ts` |
 | A reference to a file is `{id, name, kind, bytes}`, with `kind` `image` or `file`. `can.attachments` is `false` or `{kinds, maxBytes}` | `chat/protocol/schema.ts` (`attachmentRefSchema`), `chat/protocol/session.ts` |
 | The protocol lists `POST /v1/attachments` and `GET /v1/attachments/:id` for a runner and for the hub. An event keeps a reference, never the bytes | Protocol sections 5.9 and 5.11 |
-| The host takes an upload as a raw body with `?name=` and a required `Content-Length`. It finds the kind from the bytes: PNG, JPEG, GIF or WebP with a size is an image, and all else is a file (an SVG too). Its limits: an image up to 5 MiB and 8,000 px a side, another file up to 25 MiB, 5 files a message, 24h for an unsent upload | `platform/http/routes/attachments.ts`, `platform/attachments/sniff.ts`, `platform/attachments/limits.ts` |
+| The host takes an upload as a raw body with `?name=` and a required `Content-Length`. It finds the kind from the bytes: PNG, JPEG, GIF or WebP with a size is an image, and all else is a file (an SVG too). Its limits: an image up to 5 MiB and 8,000 px a side, another file up to 25 MiB, 5 files a message, 24h for an unsent upload | `platform/http/routes/attachments.ts`, `chat/server/sniff.ts`, `platform/attachments/limits.ts` |
 | The host gives the agent each image as a base64 image block before the text, and each other file as an "Attached:" line with its path. The text block is always last | `platform/runtime/message.ts` |
 | The composer shrinks an image to a long edge of 2,576 px before the upload | `web/src/api/attachments.ts` |
 | The host tool `chat.show` takes `{path, caption?}`, stores the file, and writes a `chat.show` event with the reference. Its tool name is `mcp__chat__show` | `platform/tools/chat.ts`, `chat/protocol/events.ts` |
@@ -371,9 +371,9 @@ The owner decided where the bytes live and the first limits on 2026-12-21 (secti
 **The upload: `POST /v1/attachments?name=<name>`.**
 
 - The body is the raw bytes. `Content-Length` is required: with none, the answer is 411. An empty body answers 400, as on the host. The runner does not read the `Content-Type` of the request.
-- `name` is required: 1 to 255 characters, with no `/`, no control character (`\p{Cc}`, which covers NUL) and no leading `.`, as the host checks (`platform/http/routes/attachments.ts`). Otherwise the answer is 400 `name_invalid`.
+- `name` is required: 1 to 255 characters, with no `/` and no control character (`\p{Cc}`, which covers NUL), as the host checks (`platform/http/routes/attachments.ts`). Otherwise the answer is 400 `name_invalid`.
 - A `Content-Length` over 50 MiB answers 413 `file_too_large` before the runner reads the body.
-- The runner writes the body to a temp file in `attachments/` and hashes it as it reads. Then it finds the kind from the first bytes, as `platform/attachments/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script.
+- The runner writes the body to a temp file in `attachments/` and hashes it as it reads. Then it finds the kind from the first bytes, as `chat/server/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script.
 - An image over 10 MiB answers 413 `image_too_large`, and the temp file goes.
 - Then the runner renames the temp file to its hash and writes the row. When the hash exists, it removes the temp file and writes nothing. The same bytes always give the same id.
 - The answer is 201 with `{attachment}`: the reference, plus `mediaType`, and `width` and `height` for an image. The host route answers the same shape, and `upload` of `web/src/api/protocol-client.ts` reads it. The `name` of the answer is the name of this upload, so two uploads of the same bytes keep their own names.
@@ -394,15 +394,20 @@ The route follows the host route (`platform/http/routes/attachments.ts`), so the
 **The limits of a message.** At `message.send` and `thread.create`, the thread host checks the references of the draft before the queue sees it:
 
 - Each `id` names a row of `attachments`. Otherwise the refusal is `attachment_unknown`.
+- Each `name` passes the rule of the upload. Otherwise the refusal is `name_invalid`. The reference that the queue and the driver get takes `kind` and `bytes` from the row, never from the draft.
 - At most 100 references. At most 80 MiB in all, from the sizes of the rows, not the `bytes` of the draft. Otherwise the refusal is `attachments_too_large`.
 - The thread host writes a row in `attachment_refs` for each reference, in the same transaction as the `user.message` (rule 2).
 
 **What the driver gets.** The thread host gives the driver each reference with the path of a copy and the media type. The copy is in `threads/<thread>/files/<first 12 hex of the id>/<name>` of the data folder. The runner makes it with `clonefile` on APFS, so it costs no space, and with a plain copy elsewhere. The agent can change or remove its copy, and the stored file stays as it was (rule 8). The Claude driver passes `threads/<thread>/files` in `additionalDirectories` (section 2), so the agent can read the copies in each permission mode.
 
-The Claude driver then builds the user message as the host does (`platform/runtime/message.ts`):
+The agent can write in that folder too (the Bash sandbox of Claude Code lets it write in `additionalDirectories`), and the runner runs outside the sandbox. So the runner never writes or removes through a link there. A copy goes only into a folder whose real path is its own path. When the agent put a file or a link where the folder of a copy goes, the file goes to the agent with no copy and no path. A file or a link at `files` stays out of `additionalDirectories`, and the turn goes on. The delete of a thread takes a link at `threads/<thread>` away, never what it names.
+
+The Claude driver then builds the user message as the host does (`chat/server/message.ts`, which was `platform/runtime/message.ts`):
 
 - Each image that fits the API (5 MiB and 8,000 px a side, the host limits) goes as a base64 image block, before the text.
-- Each other file, and each larger image, goes as one line: `Attached: <name> (<size>) at "<path>"`. The quotes keep the space of `Application Support` in one path. The Read tool of Claude Code reads an image, a PDF or a text file from its path.
+- Each other file, and each larger image, goes as one line: `Attached: "<name>" (<size>) at "<path>"`. The name and the path are JSON strings, with U+2028, U+2029 and the bidi controls escaped too. The quotes keep the space of `Application Support` in one path, and a name cannot end its quotes or start a second line. A name with a control character, a line or paragraph separator or a bidi control never passes the upload or the thread host. The Read tool of Claude Code reads an image, a PDF or a text file from its path.
+- At most 20 image blocks and 16 MiB of images go in one message. Each image after that goes as a line. The Claude API docs ("Vision", read on 2026-12-22) say: one image takes up to 10 MB of base64 and 8,000 px a side, and one request of the Messages API up to 128 MB. Over 20 image blocks in one request, a smaller size a side holds, which the API names only in its error. The docs advise 3,000 px or less a side for such a request. The host limits the files of a whole chat. The runner limits each message, and the earlier messages of the session go in each request too.
+- The runner reads the bytes of an image block from the stored file, never from the copy. The agent can put a link to another file in place of its copy.
 - The text block is last, as on the host.
 
 A PDF goes by its path, not as a `document` block. T3 Code sends a small PDF as a block (section 2). A path keeps the prompt small, and the Read tool reads the pages that the agent needs. A reversible pick. The owner may change it.

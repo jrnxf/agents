@@ -269,6 +269,11 @@ export const REFUSAL = {
    * (hub copy spec 5.10). `GET /v1/attachments/:id` answers 404.
    */
   filePending: "file_pending",
+  // Runner issue 09: the limits of a message.
+  /** An attachment of the draft names no file that the runner holds. */
+  attachmentUnknown: "attachment_unknown",
+  /** The draft holds more than 100 attachments, or more than 80 MiB. */
+  attachmentsTooLarge: "attachments_too_large",
 } as const
 
 /**

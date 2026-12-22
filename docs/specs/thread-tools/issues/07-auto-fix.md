@@ -15,7 +15,7 @@ Wave 4. Spec: [tools for threads](../spec.md), sections 5.9, 5.11 and 5.12. The 
 
 ## What the build changed
 
-- One notice for each head commit, not one for each failed check. The notice names each failed check, and its command id is a v5 UUID (`causeId`) of `fix:<repository>#<number>:<head sha>:<first failed check>`. So two failed checks on one commit cost one try and one turn. The row keeps the head of the last notice in a new `fix_head` column (store version 5).
+- One notice for each head commit, not one for each failed check. The notice names each failed check, and its command id is a v5 UUID (`causeId`) of `fix:<repository>#<number>:<head sha>:<first failed check>`. So two failed checks on one commit cost one try and one turn. The row keeps the head of the last notice in a new `fix_head` column (store version 6: main took version 5 for the attachment store while this build ran).
 - The watch sends the notice first and then counts the try. A crash between the two sends the same command id again, and the receipt of the first send answers it.
 - One fixer for one pull request (gap 22 of the plan). Auto-fix on in one thread turns it off in the other rows of that pull request. A new row takes the default of Settings only when no other thread fixes that pull request.
 - Auto-fix on, from off, sets the tries to 0, so the owner gets 3 new tries.

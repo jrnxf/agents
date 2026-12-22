@@ -158,6 +158,21 @@ export const attachmentRefSchema = z.looseObject({
   bytes: z.number(),
 })
 
+// Runner issue 09: the upload answer.
+/**
+ * The answer of an upload (`POST /v1/attachments`, runner spec 5.9): the
+ * reference, with what the bytes showed. The host and the runner answer the
+ * same shape. The host sends null where the runner leaves a field out.
+ */
+export const uploadAnswerSchema = z.looseObject({
+  attachment: attachmentRefSchema.extend({
+    mediaType: z.string().nullable().optional(),
+    width: z.number().nullable().optional(),
+    height: z.number().nullable().optional(),
+  }),
+})
+export type UploadAnswer = z.infer<typeof uploadAnswerSchema>
+
 export const approvalStateSchema = z.enum([
   "pending",
   "approved",
@@ -753,6 +768,9 @@ export const capabilitiesSchema = z.looseObject({
     z.looseObject({
       kinds: z.array(z.enum(["image", "file"])),
       maxBytes: z.number(),
+      maxImageBytes: z.number().optional(),
+      maxMessageBytes: z.number().optional(),
+      maxFiles: z.number().optional(),
     }),
   ]),
 })

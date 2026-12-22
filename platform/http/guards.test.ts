@@ -134,7 +134,7 @@ describe("the caller rule and the runs token", () => {
       .replaceAll(":chain", id)
       .replaceAll(":agent", "coder")
 
-  test("a peer that is not trusted reaches the run, reminder, outcome and finding routes alone, and only with the token", () => {
+  test("a peer that is not trusted reaches the run, reminder, outcome, finding and proposal routes alone, and only with the token", () => {
     const taken = routes
       .filter(
         (route) =>
@@ -161,6 +161,7 @@ describe("the caller rule and the runs token", () => {
       "POST /api/runs/:id/follow-up",
       "POST /api/runs/:id/retry",
       "POST /api/runs/:id/steer",
+      "POST /api/ticket-lists",
     ])
     for (const route of routes) {
       const path = pathOf(route.path)

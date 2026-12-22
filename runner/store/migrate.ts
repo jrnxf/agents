@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -86,11 +86,34 @@ const VERSION_4 = `
 ALTER TABLE pull_requests ADD COLUMN approved_head TEXT;
 `
 
-// Version 5: auto-fix of a failed check (tools for threads issue 07). The
+// Version 5: the attachment store (runner issue 09, spec 5.16). A ref names
+// no foreign key: the `hub` owner is no thread, and the sweep reads refs
+// before it removes a file.
+const VERSION_5 = `
+CREATE TABLE attachments (
+  hash TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  media_type TEXT,
+  bytes INTEGER NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  name TEXT NOT NULL,
+  uploaded_at INTEGER NOT NULL,
+  last_upload_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE attachment_refs (
+  owner TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  PRIMARY KEY (owner, hash)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX attachment_refs_hash ON attachment_refs (hash);
+`
+
+// Version 6: auto-fix of a failed check (tools for threads issue 07). The
 // `settings` table holds one row, made here, with the default of each new
 // pull request. `fix_head` is the head commit of the last fix notice of a
 // pull request, so one commit gets one notice.
-const VERSION_5 = `
+const VERSION_6 = `
 CREATE TABLE settings (
   key INTEGER PRIMARY KEY NOT NULL CHECK (key = 1),
   auto_fix INTEGER NOT NULL DEFAULT 0
@@ -100,7 +123,7 @@ ALTER TABLE pull_requests ADD COLUMN fix_head TEXT;
 `
 
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
-const STEPS = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5]
+const STEPS = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5, VERSION_6]
 
 /**
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each

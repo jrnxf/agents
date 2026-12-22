@@ -5,6 +5,8 @@
 // with the type that its bytes show, any other file as a download, both with
 // nosniff and a sandbox CSP.
 
+import { disposition, nameBreaksLine } from "@jrnxf/agents/chat/server"
+
 import { attachmentLimits } from "../../attachments/limits"
 import { UploadError, type AttachmentStore } from "../../attachments/store"
 import { getAttachment, type AttachmentRecord } from "../../db/attachments"
@@ -82,8 +84,8 @@ export function attachmentRoutes(deps: {
           )
         }
         // The UI shows the name as text, and a line break in it would
-        // look like a second line.
-        if (/\p{Cc}/u.test(name)) {
+        // look like a second line. The runner takes the same names.
+        if (nameBreaksLine(name)) {
           throw new HttpError(
             400,
             "bad_request",
@@ -165,14 +167,4 @@ export function attachmentRoutes(deps: {
       },
     },
   ]
-}
-
-// The name from the browser, as an ASCII fallback and as UTF-8 (RFC 6266).
-function disposition(kind: "inline" | "attachment", name: string): string {
-  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_")
-  const encoded = encodeURIComponent(name).replace(
-    /['()*]/g,
-    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
-  )
-  return `${kind}; filename="${ascii}"; filename*=UTF-8''${encoded}`
 }

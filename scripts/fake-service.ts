@@ -99,6 +99,10 @@ export type FakeServiceOptions = {
   staticDir?: string
   /** The tape that a run of `echo` with the input "tape" plays. */
   tape?: Tape
+  /** RUNS_API_TOKEN of the service, so `agents runs` reaches `agents dev`. */
+  runsToken?: string
+  /** TICKETS_API_TOKEN of the service, for `agents tickets list`. */
+  ticketsToken?: string
 }
 
 export type FakeService = {
@@ -659,6 +663,10 @@ async function startApp(
       PUBLIC_ORIGIN: "http://fake-service.invalid",
       // The Usage screen needs a cap to show the agent plan dollars against.
       AGENT_PLAN_USD_PER_WEEK: "20",
+      // loadConfig drops an empty value, so a dev run with no token stays
+      // as it was.
+      RUNS_API_TOKEN: options.runsToken,
+      TICKETS_API_TOKEN: options.ticketsToken,
     })
     await migrate(config.databaseUrl)
     const registry = await loadRegistry(
