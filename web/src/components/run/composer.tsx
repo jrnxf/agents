@@ -15,7 +15,7 @@ import {
   useRemoveSteer,
   useSendNow,
   useSteerRun,
-  useSuspenseAgent,
+  useSuspenseListedAgent,
   type SentMessage,
 } from "@/api/queries"
 import { defaultPick, type RunPick } from "@/api/run-pick"
@@ -525,8 +525,8 @@ function PickMenu({
   onPick: (pick: RunPick) => void
   next: boolean
 }) {
-  const { data: agent } = useSuspenseAgent(run.agentId)
-  if (agent.kind !== "agent") return null
+  const { data: agent } = useSuspenseListedAgent(run.agentId)
+  if (agent?.kind !== "agent") return null
   const value: RunPick = pick ?? {
     model: run.model ?? defaultPick(agent).model,
     effort: run.effort,

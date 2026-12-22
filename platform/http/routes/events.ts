@@ -8,6 +8,7 @@ import {
   type SseStream,
 } from "@jrnxf/agents/chat/server"
 
+import { connections } from "../../access/connections"
 import {
   getRun,
   listLiveRuns,
@@ -449,7 +450,16 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
       keepaliveMs: deps.keepaliveMs,
       onError: logError(what),
     }
-    return sseResponse(context.request, options, write)
+    // The stream of a credential joins the map of open connections, so a
+    // removal of the credential ends it at once (sign-in spec 5.10). A token
+    // of today has no credential to remove.
+    const { credentialId } = context
+    return sseResponse(context.request, options, (stream) => {
+      if (credentialId !== null) {
+        stream.onClose(connections.join(credentialId, () => stream.close()))
+      }
+      return write(stream)
+    })
   }
   return [
     {

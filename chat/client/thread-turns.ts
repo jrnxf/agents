@@ -18,6 +18,7 @@ import {
   type ApprovalEvent,
   type QuestionCard,
   type SessionEvent,
+  type SessionState,
   type ThreadPlace,
   type PrLinkEvent,
   type ThreadStartEvent,
@@ -26,7 +27,12 @@ import {
 } from "../protocol"
 import { cutLineOf, type CutLine } from "./cut-turn"
 import { failedLineOf, type FailedLine } from "./failed-line"
-import { isApprovalEvent, isApprovalUpdateEvent, openCardOf } from "./open-card"
+import {
+  isApprovalEvent,
+  isApprovalUpdateEvent,
+  openCardOf,
+  type OpenCard,
+} from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
 import { limitWindowName, resetClockTime } from "./owner-label"
 import { closedQuestionOf, type AnsweredQuestion } from "./question-card"
@@ -401,7 +407,6 @@ function threadStep(
   step: StreamStep,
   folder: string | null,
   waits: readonly Wait[],
-  now: number,
   /** Where an open step ends: now while the turn runs, else its end. */
   end: number,
 ): ThreadStep {
@@ -411,7 +416,7 @@ function threadStep(
     step,
     verb: verbOf(step, folder),
     argument: argumentOf(step, folder),
-    ms: from === null || to === null ? 0 : activeMs(from, to, waits, now),
+    ms: from === null || to === null ? 0 : activeMs(from, to, waits),
     child: childStepOf(step),
   }
 }
@@ -438,7 +443,7 @@ function liveStepOf(
     steps.findLast((s) => s.kind === "tool" && s.status === "running") ??
     steps.findLast((s) => s.status === "running")
   if (open?.kind === "tool") {
-    const { verb, argument } = threadStep(open, folder, waits, now, now)
+    const { verb, argument } = threadStep(open, folder, waits, now)
     return { key: `step:${open.step}`, verb, argument, ms: workMs }
   }
   if (open?.kind === "text" && open.text.trim() !== "") return null
@@ -902,7 +907,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     const end = running
       ? now
       : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
-    const steps = shown.map((s) => threadStep(s, folder, waits, now, end))
+    const steps = shown.map((s) => threadStep(s, folder, waits, end))
     // The end of the turn, by the fold that the runner sets `failed` with.
     const turnEnd = foldTurn(entries.map((e) => e.event))
     const refusals = refusalLines(entries)
@@ -1075,6 +1080,38 @@ export type ThreadStatus =
 /** The tool of a question to the owner. */
 const QUESTION_TOOL = "AskUserQuestion"
 
+/** The state pill while a card waits. */
+function cardStatus(card: OpenCard): ThreadStatus {
+  return card.kind === "question" || card.toolName === QUESTION_TOOL
+    ? { kind: "question" }
+    : { kind: "approval" }
+}
+
+/**
+ * The state pill of a thread from its summary in the list, for the top bar
+ * before the log of the thread loads: the word of `threadStatus`, with no
+ * time, because the summary names no turn. `openCard` is the card that the
+ * list knows for the thread. Null for a thread that waits on a card that the
+ * list does not know: the word is "Approval" or "Question", but not which.
+ */
+export function summaryStatus(
+  state: SessionState,
+  openCard: OpenCard | null,
+): ThreadStatus | null {
+  if (openCard !== null) return cardStatus(openCard)
+  switch (state) {
+    case "running":
+      return { kind: "working", ms: null }
+    case "waiting":
+      return null
+    case "failed":
+      return { kind: "failed" }
+    case "idle":
+    case "ended":
+      return { kind: "done" }
+  }
+}
+
 /**
  * The state pill: "Approval" or "Question" while a card waits, "Working"
  * while the session state is `running` or `waiting`, else "Done" or
@@ -1088,11 +1125,7 @@ export function threadStatus(
 ): ThreadStatus {
   // The same open card as the owner label and the cards (spec 5.4).
   const card = openCardOf(log.entries)
-  if (card !== null) {
-    return card.kind === "question" || card.toolName === QUESTION_TOOL
-      ? { kind: "question" }
-      : { kind: "approval" }
-  }
+  if (card !== null) return cardStatus(card)
   const state = log.state?.state
   const running = turns.findLast((t) => t.running)
   // With no state yet, the entries are all the view has.

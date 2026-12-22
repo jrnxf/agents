@@ -161,8 +161,9 @@ async function readsOf(
   return []
 }
 
-// The run and the agent of its composer. A thread page shows the tip of the
-// thread (threadRunOf in web/src/routes/run.tsx).
+// The run. A thread page shows the tip of the thread (threadRunOf in
+// web/src/routes/run.tsx). The composer takes its agent from the agent list
+// of the shell.
 //
 // A page that shows a follow-up run also reads the runs of the chain before
 // it (earlierRuns in web/src/api/chat.ts). That is a thread page opened at
@@ -182,12 +183,7 @@ async function runReads(
   const shown = tip ?? id
   const at = chain.findIndex((entry) => entry.id === shown)
   const earlier = at === -1 ? [] : chain.slice(0, at).map((entry) => entry.id)
-  return [
-    runPath(id),
-    runPath(shown),
-    ...earlier.map(runPath),
-    agentPath(found.agentId),
-  ]
+  return [runPath(id), runPath(shown), ...earlier.map(runPath)]
 }
 
 /** The value of the Link header that names these reads. */
