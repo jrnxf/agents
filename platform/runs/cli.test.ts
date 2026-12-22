@@ -27,6 +27,8 @@ const registry: Registry = {
   source: () => undefined,
 }
 
+// A made-up token, in the shape that the config takes.
+const runsToken = "0123456789abcdef".repeat(4)
 let postgres: TestPostgres
 let db: Db
 let executor: Executor
@@ -52,6 +54,7 @@ beforeAll(async () => {
     config: loadConfig({
       DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
       PUBLIC_ORIGIN: "https://agents.example.com",
+      RUNS_API_TOKEN: runsToken,
     }),
     deps: { registry, db, executor },
     staticDir: "/nonexistent",
@@ -71,6 +74,9 @@ async function run(...args: string[]) {
   const err: string[] = []
   const code = await runRunsCommand(args, {
     url: `http://127.0.0.1:${server.port}`,
+    // Each call carries the token, so a call to a route that does not take
+    // it fails here (sign-in spec 5.13).
+    token: runsToken,
     out: (line) => out.push(line),
     err: (line) => err.push(line),
     retryMs: 10,
