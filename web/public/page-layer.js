@@ -20,7 +20,43 @@
 //
 // A classic script: its top-level names live in the script scope of the
 // frame, and no other script runs there (page-document.ts).
+//
+// The page is not trusted, also with no script. A named element clobbers a
+// property of its form or of the document: `<input name="parentElement">`
+// in a form, or `<img name="getSelection">`. So the layer reads the DOM
+// only through the getters and methods of the prototypes, taken as it
+// loads, and each walk up the tree stops after `DEPTH` steps.
 "use strict"
+
+const getter = (proto, name) => {
+  const get = Object.getOwnPropertyDescriptor(proto, name)?.get
+  if (get === undefined) throw new Error(`The DOM has no ${name}.`)
+  return (target) => get.call(target)
+}
+const bound = (proto, name) => {
+  const call = proto[name]
+  return (target, ...args) => call.call(target, ...args)
+}
+
+const parentOf = getter(Node.prototype, "parentElement")
+const textContentOf = getter(Node.prototype, "textContent")
+const textOf = (node) => textContentOf(node) ?? ""
+const nodeTypeOf = getter(Node.prototype, "nodeType")
+const contains = bound(Node.prototype, "contains")
+const localNameOf = getter(Element.prototype, "localName")
+const idOf = getter(Element.prototype, "id")
+const attributesOf = getter(Element.prototype, "attributes")
+const childrenOf = getter(Element.prototype, "children")
+const boxOf = bound(Element.prototype, "getBoundingClientRect")
+const selectionOf = bound(Document.prototype, "getSelection")
+const createRange = bound(Document.prototype, "createRange")
+const querySelectorAll = bound(Document.prototype, "querySelectorAll")
+const createElement = bound(Document.prototype, "createElement")
+const listen = bound(EventTarget.prototype, "addEventListener")
+const bodyOf = getter(Document.prototype, "body")
+const rootOf = getter(Document.prototype, "documentElement")
+const body = () => bodyOf(document)
+const root = () => rootOf(document)
 
 const SOURCE = "agents-page-layer"
 // The caps of the pick, as in NOTE_LIMITS and page-messages.ts of the app.
@@ -32,6 +68,8 @@ const MORE = 50
 const SELECTOR = 1000
 // A data-* value longer than this is likely made at random, not a name.
 const DATA_VALUE = 80
+// The most steps of a walk up the tree.
+const DEPTH = 256
 
 const post = (message) =>
   parent.postMessage({ source: SOURCE, ...message }, "*")
@@ -46,13 +84,13 @@ let current = null
 
 const unique = (selector) => {
   try {
-    return document.querySelectorAll(selector).length === 1
+    return querySelectorAll(document, selector).length === 1
   } catch {
     return false
   }
 }
 
-const tagOf = (element) => element.localName.toLowerCase()
+const tagOf = (element) => localNameOf(element).toLowerCase()
 
 /**
  * A CSS selector of one element: its id or a stable data-* attribute
@@ -60,30 +98,35 @@ const tagOf = (element) => element.localName.toLowerCase()
  * from the body.
  */
 const selectorOf = (element) => {
-  if (element.id !== "") {
-    const selector = `#${CSS.escape(element.id)}`
+  const id = idOf(element)
+  if (id !== "") {
+    const selector = `#${CSS.escape(id)}`
     if (unique(selector)) return selector
   }
-  for (const { name, value } of element.attributes) {
+  for (const { name, value } of attributesOf(element)) {
     if (!name.startsWith("data-") || value === "") continue
     if (value.length > DATA_VALUE) continue
     const selector = `${tagOf(element)}[${name}="${CSS.escape(value)}"]`
     if (unique(selector)) return selector
   }
   const parts = []
+  const top = body()
   let node = element
-  while (node !== null && node !== document.body) {
-    if (node !== element && node.id !== "") {
-      const id = `#${CSS.escape(node.id)}`
-      if (unique(id)) {
-        parts.unshift(id)
+  for (let depth = 0; node !== null && node !== top; depth += 1) {
+    // A path this deep is cut. The app drops a selector over its cap.
+    if (depth >= DEPTH) return parts.join(" > ")
+    if (node !== element && idOf(node) !== "") {
+      const nodeId = `#${CSS.escape(idOf(node))}`
+      if (unique(nodeId)) {
+        parts.unshift(nodeId)
         return parts.join(" > ")
       }
     }
-    const parentNode = node.parentElement
+    const parentNode = parentOf(node)
     if (parentNode === null) break
-    const same = [...parentNode.children].filter(
-      (child) => child.localName === node.localName,
+    const name = localNameOf(node)
+    const same = [...childrenOf(parentNode)].filter(
+      (child) => localNameOf(child) === name,
     )
     parts.unshift(
       same.length === 1
@@ -113,10 +156,10 @@ const send = (pick) => {
 // The boxes hang on the root element, not the body, so a path selector
 // from the body never counts them.
 const box = (color) => {
-  const element = document.createElement("div")
+  const element = createElement(document, "div")
   element.setAttribute("aria-hidden", "true")
   element.style.cssText = `position:fixed;pointer-events:none;z-index:2147483647;box-sizing:border-box;border:2px solid ${color};border-radius:2px;display:none`
-  document.documentElement.append(element)
+  root().append(element)
   return element
 }
 const place = (element, target) => {
@@ -124,7 +167,7 @@ const place = (element, target) => {
     element.style.display = "none"
     return
   }
-  const rect = target.getBoundingClientRect()
+  const rect = boxOf(target)
   element.style.display = "block"
   element.style.left = `${rect.left}px`
   element.style.top = `${rect.top}px`
@@ -145,7 +188,7 @@ const drawPicked = () => {
 
 const elementPick = () => {
   const [first, ...rest] = picked
-  const label = (first.textContent ?? "").replace(/\s+/g, " ").trim()
+  const label = textOf(first).replace(/\s+/g, " ").trim()
   const more = rest.map(selectorOf).filter((s) => s.length <= SELECTOR)
   return {
     kind: "element",
@@ -153,7 +196,7 @@ const elementPick = () => {
     tag: tagOf(first),
     label: label.slice(0, LABEL),
     ...(more.length > 0 ? { more } : {}),
-    rect: rectOf(first.getBoundingClientRect()),
+    rect: rectOf(boxOf(first)),
   }
 }
 
@@ -163,20 +206,22 @@ const textPick = (range) => () => {
   // that holds the whole quote.
   const quote = range.toString().trim()
   const start = range.startContainer
+  const top = body() ?? root()
   let target =
-    (start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement) ??
-    document.body
-  while (
-    target !== document.body &&
-    target.parentElement !== null &&
-    !(target.textContent ?? "").includes(quote)
+    (nodeTypeOf(start) === Node.ELEMENT_NODE ? start : parentOf(start)) ?? top
+  for (
+    let depth = 0;
+    depth < DEPTH && target !== top && !textOf(target).includes(quote);
+    depth += 1
   ) {
-    target = target.parentElement
+    const up = parentOf(target)
+    if (up === null) break
+    target = up
   }
-  const text = target.textContent ?? ""
+  const text = textOf(target)
   let lead = 0
-  if (target.contains(start)) {
-    const before = document.createRange()
+  if (contains(target, start)) {
+    const before = createRange(document)
     before.selectNodeContents(target)
     before.setEnd(start, range.startOffset)
     lead = before.toString().length
@@ -200,7 +245,7 @@ const textPick = (range) => () => {
 
 const reportSelection = () => {
   if (picking) return
-  const selection = document.getSelection()
+  const selection = selectionOf(document)
   if (
     selection === null ||
     selection.isCollapsed ||
@@ -216,7 +261,7 @@ const reportSelection = () => {
 const clearPick = () => {
   picked = []
   drawPicked()
-  document.getSelection()?.removeAllRanges()
+  selectionOf(document)?.removeAllRanges()
   if (current !== null) send(null)
 }
 
@@ -226,26 +271,26 @@ const setPicking = (on) => {
   picking = on
   if (on) {
     hover = box("#60a5fa")
-    document.documentElement.style.cursor = "crosshair"
+    root().style.cursor = "crosshair"
   } else {
     hover?.remove()
     hover = null
     hovered = null
-    document.documentElement.style.cursor = ""
+    root().style.cursor = ""
   }
 }
 
 // A pointer down and up ends a mouse selection. A key ends a keyboard
 // one. A selection change with no button down covers the rest.
 let pointerDown = false
-document.addEventListener("pointerdown", () => {
+listen(document, "pointerdown", () => {
   pointerDown = true
 })
-document.addEventListener("pointerup", () => {
+listen(document, "pointerup", () => {
   pointerDown = false
   setTimeout(reportSelection)
 })
-document.addEventListener("selectionchange", () => {
+listen(document, "selectionchange", () => {
   if (!pointerDown) reportSelection()
 })
 
@@ -257,26 +302,28 @@ const block = (event) => {
   event.stopPropagation()
 }
 for (const type of ["pointerdown", "mousedown", "mouseup", "dblclick"]) {
-  document.addEventListener(type, block, true)
+  listen(document, type, block, true)
 }
-document.addEventListener(
+listen(
+  document,
   "pointermove",
   (event) => {
     if (!picking || hover === null) return
     const target = event.target instanceof Element ? event.target : null
-    hovered = target === document.documentElement ? null : target
+    hovered = target === root() ? null : target
     place(hover, hovered)
   },
   true,
 )
-document.addEventListener(
+listen(
+  document,
   "click",
   (event) => {
     if (!picking) return
     block(event)
     const target = event.target
     if (!(target instanceof Element)) return
-    if (target === document.documentElement) return
+    if (target === root()) return
     if (event.shiftKey && picked.length > 0) {
       const at = picked.indexOf(target)
       if (at > 0) picked.splice(at, 1)
@@ -289,7 +336,7 @@ document.addEventListener(
   },
   true,
 )
-document.addEventListener("keydown", (event) => {
+listen(document, "keydown", (event) => {
   if (event.key === "Escape") clearPick()
 })
 

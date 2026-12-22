@@ -7,8 +7,13 @@
 //
 // No screen of the web build shows an agent page in a thread yet, so the
 // test builds a page of the real components (support/page-notes-harness.tsx)
-// and mounts it in a page of the service, with the real headers of the app. The frame loads the real page layer from the service. It runs at the
+// and mounts it in a page of the service, with the real headers of the
+// app. The frame loads the real page layer from the service. It runs at the
 // width of a phone, 390px.
+//
+// The page clobbers the DOM with no script (named controls in a form, an
+// image named getSelection). A layer that reads the DOM through the page
+// loops for good on a pick in that form, and the app freezes with it.
 
 import { expect, test, type Frame, type Page } from "@playwright/test"
 import { join } from "node:path"
@@ -148,4 +153,41 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+Enter")
   await expect(chips).toHaveCount(3)
   await expect.poll(() => sends(page)).toBe(1)
+
+  // A press in the clobbering form, with Pick on. The app stays responsive,
+  // and the pick has a plain path. The form clobbers the checks of a
+  // Playwright click too, so the mouse presses the box of the label.
+  const label = await frame.locator("label").boundingBox()
+  if (label === null) throw new Error("The label has no box.")
+  await page.mouse.click(label.x + 4, label.y + label.height / 2)
+  await addNote.click()
+  await expect(comment).toBeFocused()
+  await page.keyboard.type("Who holds the card?")
+  await page.keyboard.press("Enter")
+  await expect(chips).toHaveCount(4)
+  await expect(chips.nth(3)).toContainText("body > form > label | Card holder")
+
+  // A text selection from the form to the list, with Pick off.
+  await pick.click()
+  await expect(pick).not.toBeChecked()
+  // The layer clears the selection as it leaves pick mode.
+  await expect
+    .poll(() => frame.evaluate(() => document.documentElement.style.cursor))
+    .toBe("")
+  await frame.evaluate(() => {
+    const label = document.querySelector("label")?.firstChild
+    const item = document.querySelector("li")?.firstChild
+    if (!label || !item) throw new Error("No text to select.")
+    // The page hides document.getSelection, so the test reads it from the
+    // prototype too.
+    const selection = Document.prototype.getSelection.call(document)
+    selection?.setBaseAndExtent(label, 0, item, 5)
+  })
+  await addNote.click()
+  await expect(comment).toBeFocused()
+  await page.keyboard.type("Why here?")
+  await page.keyboard.press("Enter")
+  await expect(chips).toHaveCount(5)
+  await expect(chips.nth(4)).toContainText("body | Card holderNorth")
+  expect(await sends(page)).toBe(1)
 })

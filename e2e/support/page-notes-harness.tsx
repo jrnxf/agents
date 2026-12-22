@@ -29,11 +29,17 @@ export type HarnessState = { sends: number }
 const state: HarnessState = { sends: 0 }
 Object.assign(window, { harness: state })
 
-// An agent page with an id, a stable data attribute and a plain path.
+// An agent page with an id, a stable data attribute and a plain path. It
+// also clobbers the DOM with no script: each named control of the form
+// hides a property of the form, and the named image hides
+// `document.getSelection`.
 const agentPage = [
   "<!doctype html><html><head><title>May report</title></head><body>",
   '<h1 id="title">May report</h1>',
   '<p data-part="total">Here is the total of May: 1,204 orders.</p>',
+  '<form><input name="parentElement"><input name="children">',
+  '<input name="textContent"><label>Card holder</label></form>',
+  '<img name="getSelection" alt="">',
   "<ul><li>North</li><li>South</li></ul>",
   "</body></html>",
 ].join("")
