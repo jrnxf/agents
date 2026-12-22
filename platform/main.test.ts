@@ -39,6 +39,7 @@ import {
   until,
   type ServiceProcess,
 } from "@/tests/support/service-process"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { Subprocess } from "bun"
 
@@ -134,7 +135,8 @@ test("SIGTERM stops a live run at once and exits, and the next start resumes the
     { type: "hang" },
   ])
   const service = await start(port, first.executable)
-  const response = await fetch(`${service.url}/api/runs`, {
+  const api = fetchAs(await signIn(db))
+  const response = await api(`${service.url}/api/runs`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: service.url },
     body: JSON.stringify({ agentId: "plain" }),
@@ -215,8 +217,11 @@ test("a stop whose queue fails still stops the runs, the server and the pool", a
   await expect(ownDb.query("SELECT 1")).rejects.toThrow()
 })
 
-async function machineOf(url: string): Promise<MachineResponse> {
-  const response = await fetch(`${url}/api/machine`)
+async function machineOf(
+  url: string,
+  api: ReturnType<typeof fetchAs>,
+): Promise<MachineResponse> {
+  const response = await api(`${url}/api/machine`)
   expect(response.status).toBe(200)
   return (await response.json()) as MachineResponse
 }
@@ -228,6 +233,10 @@ test("with the relay settings the service pulls the queue and starts the run of 
   const ownUrl = await postgres.createDatabase()
   const ownDb = createDb(ownUrl)
   const queue = startFakeQueue({ clock: realClock })
+  // The service migrates the database at its start, so the sign-in waits
+  // for it.
+  let api: ReturnType<typeof fetchAs> | undefined
+  const signedIn = async () => (api ??= fetchAs(await signIn(ownDb)))
   const secret = "relay-wiring-secret"
   const body = JSON.stringify({ event: "pushed" })
   const deliveryId = "relay-wiring-delivery"
@@ -283,7 +292,7 @@ test("with the relay settings the service pulls the queue and starts the run of 
       )
       expect(runs.map((run) => run.agent_id)).toEqual(["webhook-agent"])
       // The Relay card reads the state of the puller from the API.
-      const { relay } = await machineOf(service.url)
+      const { relay } = await machineOf(service.url, await signedIn())
       expect(relay.status === "on" && relay.lastHour.started).toBe(1)
     } finally {
       await service.stop()
@@ -291,7 +300,9 @@ test("with the relay settings the service pulls the queue and starts the run of 
 
     const plain = await startService({ ...options, env: await env(false) })
     try {
-      expect((await machineOf(plain.url)).relay).toEqual({ status: "off" })
+      expect((await machineOf(plain.url, await signedIn())).relay).toEqual({
+        status: "off",
+      })
     } finally {
       await plain.stop()
     }
@@ -307,9 +318,10 @@ test("a service with an empty agents folder starts and lists no agent", async ()
   const agentsDir = join(root, "fresh", "agents")
   mkdirSync(agentsDir, { recursive: true })
   const port = await freePort()
+  const databaseUrl = await postgres.createDatabase()
   const service = await startService({
     env: {
-      DATABASE_URL: await postgres.createDatabase(),
+      DATABASE_URL: databaseUrl,
       DATA_DIR: join(root, "fresh", "data"),
       PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
       LISTEN_HOST: "127.0.0.1",
@@ -318,14 +330,17 @@ test("a service with an empty agents folder starts and lists no agent", async ()
     agentsDir,
     log: () => undefined,
   })
+  const ownDb = createDb(databaseUrl)
   try {
-    const response = await fetch(`${service.url}/api/agents`)
+    const api = fetchAs(await signIn(ownDb))
+    const response = await api(`${service.url}/api/agents`)
     expect(response.status).toBe(200)
     // The folder is outside the working folder of the test, so the response
     // holds no server path, and Home names the default agents/ folder.
     expect(await response.json()).toEqual({ agents: [], folder: null })
   } finally {
     await service.stop()
+    await ownDb.close()
   }
 }, 30_000)
 

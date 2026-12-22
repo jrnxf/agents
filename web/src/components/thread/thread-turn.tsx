@@ -50,6 +50,7 @@ import {
 import * as React from "react"
 
 import { ChildMark } from "./child-mark"
+import { holdLive, type LiveHold, type LiveWant } from "./live-hold"
 import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
@@ -63,7 +64,11 @@ import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
 import { NoteTarget } from "@/components/notes/add-note-button"
-import { useSourceMap } from "@/components/notes/text-anchor"
+import {
+  shownPieces,
+  useSourceMap,
+  type ShownPiece,
+} from "@/components/notes/text-anchor"
 import {
   Collapsible,
   CollapsibleContent,
@@ -117,10 +122,10 @@ function StepRow({
   ms: number
   live?: boolean
   /**
-   * Where the argument sits in the stored text of its step, for a text
-   * note on a thought. Unset when the argument is no slice of it.
+   * The parts of the argument with their places in the stored text of its
+   * step, for a text note on a thought. Unset when they have no place.
    */
-  source?: number
+  source?: ShownPiece[]
 }) {
   const Icon = verbIcons[verb] ?? WrenchIcon
   return (
@@ -156,16 +161,26 @@ function StepRow({
         )}
         {argument !== "" && (
           <span
-            data-src-start={source}
-            data-src-end={
-              source === undefined ? undefined : source + argument.length
-            }
             className={cn(
               "text-foreground/80",
               prose.has(verb) ? "text-ui" : "font-mono meta-size",
             )}
           >
-            {argument}
+            {source === undefined
+              ? argument
+              : source.map((piece, index) =>
+                  piece.start === null ? (
+                    <React.Fragment key={index}>{piece.text}</React.Fragment>
+                  ) : (
+                    <span
+                      key={index}
+                      data-src-start={piece.start}
+                      data-src-end={piece.start + piece.text.length}
+                    >
+                      {piece.text}
+                    </span>
+                  ),
+                )}
           </span>
         )}
       </span>
@@ -258,13 +273,7 @@ function Fold({
             )
             const thought =
               step.step.kind === "thinking" && entries !== undefined
-                ? stepSource(
-                    entries,
-                    turn,
-                    step.step.step,
-                    "thinking",
-                    step.argument,
-                  )
+                ? thoughtSource(entries, turn, step.step.step, step.argument)
                 : null
             return thought === null ? (
               <React.Fragment key={step.step.step}>{row}</React.Fragment>
@@ -274,7 +283,7 @@ function Fold({
                 seq={thought.seq}
                 source={thought.text}
               >
-                {React.cloneElement(row, { source: thought.start })}
+                {React.cloneElement(row, { source: thought.pieces })}
               </NoteTarget>
             )
           })}
@@ -291,14 +300,70 @@ function SystemLine({ line }: { line: ThreadLine }) {
     <p
       data-slot="thread-line"
       data-kind={line.kind}
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      className="flex items-start gap-1.5 text-xs text-muted-foreground"
     >
-      <Icon aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0">
+      {/* At the top, so a line that wraps keeps its icon on the first line. */}
+      <Icon aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span className="min-w-0 wrap-break-word">
         <CodeSpans text={line.text} />
       </span>
     </p>
   )
+}
+
+/**
+ * What the live row of the turn wants to show now: the call that runs or
+ * "Thinking", no row while a text streams in its place, or the end once the
+ * turn ended or a card waits.
+ */
+function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
+  if (!turn.running || turn.waiting) {
+    return { key: "end", value: null, kind: "end" }
+  }
+  const row = turn.liveStep
+  return row === null
+    ? { key: "blank", value: null, kind: "blank" }
+    : { key: row.key, value: row, kind: "label" }
+}
+
+/** Whether two rows say the same words: the clock of the turn aside. */
+function sameWords(a: LiveRow | null, b: LiveRow | null): boolean {
+  return a === null || b === null
+    ? a === b
+    : a.verb === b.verb && a.argument === b.argument
+}
+
+/**
+ * The live row by the hold rule of `holdLive`, or null for no row. A timer
+ * draws the row again when the state that waits can show. The state changes
+ * only when the row changes or a new state waits, so a tick of the clock of
+ * the turn draws once.
+ */
+function useLiveRow(turn: ThreadTurn): LiveRow | null {
+  // The browser clock of the edge that the last timer woke for, so a timer
+  // that fires early still draws past its edge.
+  const [clock, setClock] = React.useState(0)
+  const [prev, setPrev] = React.useState<LiveHold<LiveRow | null> | null>(null)
+  // oxlint-disable-next-line react/purity -- a label stamps the time it first draws, and its hold counts from it
+  const now = Math.max(clock, Date.now())
+  const want = liveWant(turn)
+  const { state, wakeAt } = holdLive(prev, want, now, sameWords)
+  if (state !== prev) setPrev(state)
+  React.useEffect(() => {
+    if (wakeAt === null) return
+    // One millisecond late, so the clock is past the edge when it draws.
+    const timer = setTimeout(
+      () => setClock(Math.max(Date.now(), wakeAt + 1)),
+      Math.max(0, wakeAt - Date.now() + 1),
+    )
+    return () => clearTimeout(timer)
+  }, [wakeAt])
+  const { key, value } = state.shown
+  if (key === want.key) return want.value
+  // A label that holds keeps the clock of the turn going while the next
+  // label waits.
+  if (value === null || want.value === null) return value
+  return { ...value, ms: want.value.ms }
 }
 
 /** The step that runs now, under the text, where new text comes. */
@@ -528,10 +593,23 @@ function storedText(
   return event.kind === kind ? event.text : null
 }
 
+/** The `step.end` entry of step `step` of a turn. */
+function stepEntry(
+  entries: readonly ThreadEntry[],
+  turn: string,
+  step: number,
+): ThreadEntry | undefined {
+  return entries.findLast(
+    (e) =>
+      e.turn === turn &&
+      e.event.type === "step.end" &&
+      (e.event as StoredStep).step === step,
+  )
+}
+
 /**
  * The stored text of step `step` of a turn, with the place of `shown` in it.
- * Null when `shown` is no slice of the text (a thread reference that a
- * thought row shows as a name), so a note cannot point at it.
+ * Null when `shown` is no slice of the text, so a note cannot point at it.
  */
 function stepSource(
   entries: readonly ThreadEntry[],
@@ -540,16 +618,29 @@ function stepSource(
   kind: "text" | "thinking",
   shown: string,
 ): TextSource | null {
-  const entry = entries.findLast(
-    (e) =>
-      e.turn === turn &&
-      e.event.type === "step.end" &&
-      (e.event as StoredStep).step === step,
-  )
+  const entry = stepEntry(entries, turn, step)
   const text = entry === undefined ? null : storedText(entry, kind)
   if (entry === undefined || text === null || shown === "") return null
   const start = text.indexOf(shown)
   return start === -1 ? null : { seq: entry.seq, text, start, shown }
+}
+
+/**
+ * The stored text of the thought of step `step`, with the parts of `shown`,
+ * its first line with the Markdown marks dropped, mapped to it. Null when
+ * the line has words the text does not have (a thread reference).
+ */
+function thoughtSource(
+  entries: readonly ThreadEntry[],
+  turn: string,
+  step: number,
+  shown: string,
+): { seq: number; text: string; pieces: ShownPiece[] } | null {
+  const entry = stepEntry(entries, turn, step)
+  const text = entry === undefined ? null : storedText(entry, "thinking")
+  if (entry === undefined || text === null || shown === "") return null
+  const pieces = shownPieces(text, shown)
+  return pieces === null ? null : { seq: entry.seq, text, pieces }
 }
 
 /** The answer as the turn shows it: its lead and its body. */
@@ -639,6 +730,10 @@ function ReplyText({
 
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   const summaries = useSummaries()
+  const live = useLiveRow(turn)
+  // A label that holds past the end of the turn keeps the turn live: the
+  // fold says "Worked for" and the end lines show once it goes.
+  const holding = live !== null && (!turn.running || turn.waiting)
   return (
     // 8px between the blocks of the agent, as T3 Code spaces its rows.
     <div data-slot="thread-turn" className="flex flex-col gap-2">
@@ -667,7 +762,11 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
       {turn.fold !== null && (
-        <Fold turn={turn.id} fold={turn.fold} steps={turn.steps} />
+        <Fold
+          turn={turn.id}
+          fold={holding ? { ...turn.fold, live: true } : turn.fold}
+          steps={turn.steps}
+        />
       )}
       <ChildSteps steps={turn.steps} summaries={summaries} />
       {turn.pullRequests.map((line) => (
@@ -703,12 +802,15 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
         />
       )}
       {/* Under the text, where new text comes, as Codex and Claude Code place their live line. */}
-      {turn.liveStep !== null && <LiveStep step={turn.liveStep} />}
-      {turn.cut !== null && <CutTurnLine turn={turn.id} line={turn.cut} />}
-      {turn.lines.map((line, index) => (
-        <SystemLine key={index} line={line} />
-      ))}
-      {turn.failed !== null && <FailedTurnLine line={turn.failed} />}
+      {live !== null && <LiveStep step={live} />}
+      {!holding && turn.cut !== null && (
+        <CutTurnLine turn={turn.id} line={turn.cut} />
+      )}
+      {!holding &&
+        turn.lines.map((line, index) => <SystemLine key={index} line={line} />)}
+      {!holding && turn.failed !== null && (
+        <FailedTurnLine line={turn.failed} />
+      )}
     </div>
   )
 }

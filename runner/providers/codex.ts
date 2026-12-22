@@ -4,8 +4,9 @@ import {
   accountRead,
   initialize,
   modelList,
-  rateLimitsRead,
+  rateLimitSnapshot,
 } from "../drivers/codex/schema"
+import { codexWindows, planLimits } from "../limits"
 import { access } from "./modes"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
@@ -27,7 +28,7 @@ export const codexModes: DriverModes = {
   },
 }
 
-type Limits = z.infer<typeof rateLimitsRead>["rateLimits"]
+type Limits = z.infer<typeof rateLimitSnapshot>["rateLimits"]
 type Probe = { provider: ProviderInfo; limits?: Limits }
 
 const base = {
@@ -48,6 +49,22 @@ function unavailable(reason: string): Probe {
       defaultModel: "",
     },
   }
+}
+
+/**
+ * Keeps the windows of a Codex snapshot (more drivers spec, section 5.8).
+ * The read gives the bucket `codex`, the plan of the account. A bucket of
+ * another id has its own windows, so it stays out of the plan limits. A
+ * full read (`account/rateLimits/read`) replaces the windows. An update
+ * (`account/rateLimits/updated`) changes only the windows it names.
+ */
+export function recordCodexLimits(snapshot: Limits, read: "full" | "update") {
+  const id = snapshot.limitId ?? "codex"
+  if (id !== "codex") return []
+  const windows = codexWindows(snapshot)
+  if (read === "full") planLimits.replace("codex", windows)
+  else planLimits.update("codex", windows)
+  return windows
 }
 
 export const updateCodex = `Update Codex CLI to ${MIN_CODEX_VERSION} or later.`
@@ -109,8 +126,9 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
 
   // API key accounts can use models without subscription windows.
   const limits = await rpc
-    .read("account/rateLimits/read", undefined, rateLimitsRead)
+    .read("account/rateLimits/read", undefined, rateLimitSnapshot)
     .catch(() => null)
+  if (limits) recordCodexLimits(limits.rateLimits, "full")
   return {
     provider: {
       ...base,

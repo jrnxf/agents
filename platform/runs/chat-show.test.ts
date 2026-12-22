@@ -32,6 +32,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 import { fakeMirrors } from "@/tests/support/mirrors"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { AttachmentRef, StoredEvent } from "@jrnxf/agents/chat/protocol"
 
@@ -76,6 +77,8 @@ let next: {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let root: string
 let store: AttachmentStore
 let attachments: Attachments
@@ -87,6 +90,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  api = fetchAs(await signIn(db))
   root = await mkdtemp(join(tmpdir(), "chat-show-"))
   store = createAttachmentStore({
     db,
@@ -210,7 +214,7 @@ function png(
 }
 
 const read = (id: string) =>
-  fetch(`${base}/api/attachments/${id}`, { headers: { origin } })
+  api(`${base}/api/attachments/${id}`, { headers: { origin } })
 
 describe("chat.show", () => {
   // Bug: "A shown screenshot is gone after a reload". The page builds the

@@ -57,5 +57,6 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   await ensureBuild()
   const service = await startFakeService({ recording, delayMs, deltaDelayMs })
   process.env.E2E_BASE_URL = service.url
+  process.env.E2E_SESSION = service.session
   return () => service.stop()
 }

@@ -1,7 +1,8 @@
 // The popover of a note (notes spec 5.6 and 5.7): the first line of the
 // copy, and a field for the comment. Enter adds the note to the tray.
 // Cmd+Enter (Ctrl+Enter off a Mac) adds it and sends the message with all
-// its notes. Shift+Enter writes a new line. Escape closes it with no note.
+// its notes. Shift+Enter writes a new line. Escape or Cancel closes it with
+// no note.
 // The same popover edits the comment of a note from its chip.
 import { Popover } from "@base-ui/react/popover"
 import { NOTE_LIMITS } from "@jrnxf/agents/chat/protocol"
@@ -90,6 +91,10 @@ export function NotePopover({
               className="flex flex-col gap-2"
               onSubmit={(event) => {
                 event.preventDefault()
+                // The popup is portaled, but in the React tree it can sit
+                // inside the composer form (a chip of the tray): a submit
+                // that bubbles there sends the message.
+                event.stopPropagation()
                 onSubmit(text, false)
               }}
             >
@@ -115,6 +120,13 @@ export function NotePopover({
                   <Kbd>Enter</Kbd>
                   adds and sends
                 </span>
+                {/* A phone has no Escape, and a press outside keeps a
+                    comment with words: Cancel is the way out there. */}
+                <Popover.Close
+                  render={<Button type="button" variant="ghost" size="sm" />}
+                >
+                  Cancel
+                </Popover.Close>
                 <Button type="submit" size="sm">
                   {action}
                 </Button>

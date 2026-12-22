@@ -122,8 +122,10 @@ export type ThreadList = {
    */
   followArchived(): () => void
   /**
-   * The owner opened a thread: its seen mark moves to its last `seq`. A
-   * source with the seen path gets `PUT /v1/threads/:thread/seen` too.
+   * The owner saw the end of a thread: its local seen mark moves to its
+   * last `seq` at once. A source with the seen path gets `PUT
+   * /v1/threads/:thread/seen` too, at most once each 2s for each thread
+   * (protocol 5.16), and not when its own mark is that high already.
    */
   markSeen(thread: string): Promise<void>
   /** Snoozes a thread until a time in ms (spec 5.17). */
@@ -181,6 +183,9 @@ export function bandIn(
     now,
   })
 }
+
+/** The least time between two seen writes of a thread to its source (protocol 5.16). */
+export const SEEN_WRITE_MS = 2000
 
 const FIRST_RETRY_MS = 1000
 const MAX_RETRY_MS = 15_000
@@ -447,6 +452,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   function changed() {
     cached = null
     syncTails()
+    syncSeen()
     if (listeners.size === 0) return
     armWake(snapshot())
     for (const listener of listeners) listener()
@@ -484,6 +490,77 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     const config =
       list === undefined ? undefined : states.get(list.source)?.config
     return list === undefined || config === undefined ? null : { list, config }
+  }
+
+  /**
+   * The seen writes to a source, by thread: when the last one went, and the
+   * timer of the write that waits for the 2s to pass.
+   */
+  const seenWrites = new Map<
+    string,
+    { at: number; timer: ReturnType<typeof setTimeout> | null }
+  >()
+
+  /**
+   * The local mark that a source will not take, by thread: it refused it
+   * with a 4xx, or kept a smaller mark (the mark is past its last entry).
+   * No write goes again until the local mark changes. A 5xx or a failed
+   * request goes again behind the 2s.
+   */
+  const seenRefused = new Map<string, number>()
+
+  /**
+   * Writes the local seen mark of a thread to its source: the mark that the
+   * owner saw, not the last `seq` now, as a write that waits goes out after
+   * the owner may have left. The source keeps the larger mark.
+   */
+  async function writeSourceSeen(thread: string): Promise<void> {
+    const found = find(thread)
+    if (found === null || found.list.place === "host") return
+    if (found.config.seenPath !== true) return
+    const seq = marks.seen[thread] ?? 0
+    if ((found.list.summary.seenSeq ?? 0) >= seq) return
+    if (seenRefused.get(thread) === seq) return
+    const held = seenWrites.get(thread)
+    const wait = held === undefined ? 0 : held.at + SEEN_WRITE_MS - now()
+    if (held !== undefined && wait > 0) {
+      held.timer ??= setTimeout(() => {
+        held.timer = null
+        if (running) void writeSourceSeen(thread).catch(() => undefined)
+      }, wait)
+      return
+    }
+    if (held !== undefined && held.timer !== null) clearTimeout(held.timer)
+    seenWrites.set(thread, { at: now(), timer: null })
+    try {
+      const kept = await writeSeen(fetch, found.config.baseUrl, thread, seq)
+      if (kept !== null && kept < seq) seenRefused.set(thread, seq)
+    } catch (error) {
+      const status = error instanceof SourceError ? error.status : 0
+      if (status >= 400 && status < 500) seenRefused.set(thread, seq)
+      throw error
+    }
+  }
+
+  /**
+   * Writes each local seen mark that is larger than the mark of its source,
+   * at each change of the list, behind the same 2s for each thread. So a
+   * write that waited when the window closed goes out at the next load, a
+   * failed write goes again, and a local mark of before the seen path
+   * reaches the source once (protocol 5.16).
+   */
+  function syncSeen() {
+    if (!running) return
+    const snap = snapshot()
+    for (const row of snap.all) {
+      if (row.place === "host") continue
+      const id = row.summary.id
+      const seq = marks.seen[id] ?? 0
+      if (seq <= (row.summary.seenSeq ?? 0)) continue
+      if (seenRefused.get(id) === seq) continue
+      if (states.get(row.source)?.config.seenPath !== true) continue
+      void writeSourceSeen(id).catch(() => undefined)
+    }
   }
 
   function patchRow(key: string, thread: string, patch: Partial<ThreadRow>) {
@@ -772,6 +849,11 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         () => {
           if (wakeTimer !== null) clearTimeout(wakeTimer)
           wakeTimer = null
+          for (const write of seenWrites.values()) {
+            if (write.timer !== null) clearTimeout(write.timer)
+          }
+          seenWrites.clear()
+          seenRefused.clear()
           running = false
           tailStreams.stop()
           stopArchived()
@@ -831,12 +913,17 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     async markSeen(thread) {
       const found = find(thread)
       if (found === null) return
+      // The last `seq` of the list, not the last entry that the view drew.
+      // The list frame can come a moment before the entry, so the mark can
+      // pass an entry by that moment. The view draws it at once after.
       const { seq } = found.list.summary
       saveMarks((base) => withSeen(base, thread, seq))
       if (found.list.place === "host") {
         await writeHostSeen(fetch, found.config.baseUrl, thread)
-      } else if (found.config.seenPath === true) {
-        await writeSeen(fetch, found.config.baseUrl, thread, seq)
+      } else {
+        // A mark that moved went out from `changed` already: this call
+        // only waits behind the same 2s.
+        await writeSourceSeen(thread)
       }
     },
 

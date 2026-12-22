@@ -239,6 +239,8 @@ export function makeCodexMap(options: {
   const { now, log } = options
   let nextStep = options.nextStep
   const open = new Map<string, Step>()
+  // The last payload of each open item, for the approval that names it.
+  const items = new Map<string, unknown>()
   let lastModelStep: number | null = null
   let text: string | null = null
   let usage = noTokens()
@@ -251,6 +253,7 @@ export function makeCodexMap(options: {
   }
 
   function begin(id: string, type: string, item: unknown): MapOut[] {
+    items.set(id, item)
     if (open.has(id)) return []
     if (type === "agentMessage" || type === "reasoning") {
       const kind = type === "agentMessage" ? "text" : "thinking"
@@ -293,6 +296,7 @@ export function makeCodexMap(options: {
   function end(id: string, type: string, item: unknown): MapOut[] {
     const out = begin(id, type, item)
     const step = open.get(id)
+    items.delete(id)
     if (step === undefined) return out
     open.delete(id)
     const durationMs = Math.max(0, now() - step.startedAt)
@@ -477,11 +481,40 @@ export function makeCodexMap(options: {
         })
       }
       open.clear()
+      items.clear()
       return out
+    },
+    /** The step and the last payload of an open item. */
+    lookup(itemId: string): { step: number | null; item: unknown } {
+      return {
+        step: open.get(itemId)?.step ?? null,
+        item: items.get(itemId) ?? null,
+      }
+    },
+    /**
+     * A line for the owner, as a tool step that failed: the runner
+     * answered a request of Codex by itself.
+     */
+    notice(toolName: string, toolUseId: string, text: string): MapOut[] {
+      const step = nextStep++
+      const events: StoredEventBody[] = [
+        { type: "step.start", step, kind: "tool", toolName, toolUseId },
+        { type: "tool.input", step, toolName, toolUseId, input: {} },
+        { type: "tool.result", step, toolUseId, isError: true, output: text },
+        {
+          type: "step.end",
+          step,
+          kind: "tool",
+          status: "error",
+          durationMs: 0,
+        },
+      ]
+      return events.map((event) => ({ kind: "event", event }))
     },
     /** Starts the count of a new turn. */
     reset() {
       open.clear()
+      items.clear()
       lastModelStep = null
       text = null
       usage = noTokens()

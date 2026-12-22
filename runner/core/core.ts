@@ -120,6 +120,12 @@ export type Runner = {
   /** The whole log of a thread, archived ones too, or null. */
   log(thread: string): Entry[] | null
   /**
+   * Raises the seen mark of a thread (protocol 5.16). It gives the mark
+   * after the write, or null for a thread that the runner lacks. A write
+   * that raises the mark sends the summary again on the list stream.
+   */
+  markSeen(thread: string, seq: number): number | null
+  /**
    * The GitHub sign-in of the watch, for `GET /v1/info`, or undefined with
    * no watch or before its first check.
    */
@@ -312,6 +318,7 @@ export function startRunner(options: RunnerOptions): Runner {
       firstAt: facts.firstAt,
       lastAt: facts.lastAt,
       seq: facts.seq,
+      seenSeq: facts.seenSeq,
       archived: facts.archived,
       ...pullRequestsOf(host.thread),
     }
@@ -653,6 +660,12 @@ export function startRunner(options: RunnerOptions): Runner {
     log(thread) {
       if (stopped) return null
       return store.log(thread)?.entries ?? null
+    },
+    markSeen(thread, seq) {
+      if (stopped) return null
+      const host = hosts.get(thread)
+      if (host === undefined || host.facts().seq === 0) return null
+      return host.seen(seq)
     },
     github: () => watch?.github(),
     githubChecked: () => watch?.checked ?? Promise.resolve(),

@@ -157,11 +157,51 @@ const heldCommand = (turn: string) => [
   turnStarted(turn),
   item("started", turn, command("c1", "inProgress")),
 ]
+// Codex asks before it runs the held command.
+const commandApproval = (turn: string, id = 50) => ({
+  id,
+  method: "item/commandExecution/requestApproval",
+  params: {
+    kind: "command",
+    threadId: thread,
+    turnId: turn,
+    itemId: "c1",
+    startedAtMs: 0,
+    environmentId: null,
+    reason: null,
+    command: "/bin/zsh -lc 'curl -sI https://example.com'",
+    cwd: "/home/user",
+  },
+})
+const userInput = (turn: string, questions: unknown[], id = 60) => ({
+  id,
+  method: "item/tool/requestUserInput",
+  params: {
+    threadId: thread,
+    turnId: turn,
+    itemId: "q1",
+    questions,
+    isBlocking: true,
+    autoResolutionMs: null,
+  },
+})
+const askOne = (
+  id: string,
+  question: string,
+  options: unknown[] | null,
+  isSecret = false,
+) => ({ id, header: id, question, isOther: true, isSecret, options })
 function scriptOf(scenario: DriverScenario): FakeCodexStep[] {
   switch (scenario) {
     case "answer":
-    case "approval":
       return [...boot(), startTurn("t1", answer("t1", "Hi."))]
+    case "approval":
+      return [
+        ...boot(),
+        startTurn("t1", [...heldCommand("t1"), commandApproval("t1")]),
+        { reply: { id: 50, result: { decision: "cancel" } } },
+        interruptTurn("t1"),
+      ]
     case "resume":
       return [...boot("resume"), startTurn("t1", answer("t1", "Back."))]
     case "silent":
@@ -262,7 +302,7 @@ driverContract(
       running: () => !gone && openTurnsOf(dir).length > 0,
     }
   },
-  { processPerTurn: false, approvals: false },
+  { processPerTurn: false },
 )
 
 const draft = (id: string, text: string) => ({ id, text })
@@ -543,40 +583,137 @@ test("a resumed Codex thread drops its new turn after the usage of its last turn
   })
 })
 
-// Bug: an approval of Codex gets no answer, so the turn waits forever.
-test("a Codex approval gets a decline until the runner can ask", async () => {
-  const record = recordingSink()
-  const lines: string[] = []
+// Bug: a stop answers no open approval, so Codex waits on it, and the
+// command can still run when a late answer comes.
+test("a stop leaves Codex waiting on an approval", async () => {
+  const record = recordingSink(() => new Promise(() => {}))
+  const { driver, dir } = make(scriptOf("approval"), record.sink)
+  await driver.start("turn-1", draft("d1", "Fetch it."))
+  await record.asked()
+  await driver.stop("turn-1")
+  const outcome = await record.ended("turn-1")
+
+  expect(outcome.result.terminalReason).toBe("aborted_streaming")
+  const sent = receivedBy(dir)
+  const cancel = sent.findIndex((line) => line["id"] === 50)
+  expect(sent[cancel]).toEqual({ id: 50, result: { decision: "cancel" } })
+  // The cancel goes out before the interrupt, and no other answer follows.
+  const stop = sent.findIndex((line) => line["method"] === "turn/interrupt")
+  expect(cancel).toBeLessThan(stop)
+  expect(sent.filter((line) => line["id"] === 50)).toHaveLength(1)
+})
+
+// Bug: "Deny" lets the command run, or "Deny and stop" lets the turn go on.
+test("a Codex command that the owner denies still runs", async () => {
+  const taps = [{ option: "decline" }, { option: "cancel" }]
+  const record = recordingSink(() =>
+    Promise.resolve({ answer: taps.shift() ?? "deny" }),
+  )
+  const { driver, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", [...heldCommand("t1"), commandApproval("t1")]),
+      // The fake Codex exits on any other answer.
+      {
+        reply: { id: 50, result: { decision: "decline" } },
+        after: [
+          item("completed", "t1", command("c1", "declined")),
+          commandApproval("t1", 51),
+        ],
+      },
+      { reply: { id: 51, result: { decision: "cancel" } } },
+      interruptTurn("t1"),
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Fetch it."))
+  const outcome = await record.ended("turn-1")
+
+  // "Deny and stop" stops the turn, as a stop does.
+  expect(outcome.result.terminalReason).toBe("aborted_streaming")
+  expect(receivedBy(dir).map((line) => line["result"])).toContainEqual({
+    decision: "decline",
+  })
+})
+
+// Bug: the driver puts the answers back by their place in the Codex list,
+// so the secret question that the card leaves out takes the answer of the
+// question after it.
+test("an answer to a Codex question reaches the wrong question", async () => {
+  const record = recordingSink(undefined, () =>
+    Promise.resolve({ answers: [{ labels: ["Bun"] }, { text: "main" }] }),
+  )
   const { driver } = make(
     [
       ...boot(),
       startTurn("t1", [
         turnStarted("t1"),
-        item("started", "t1", command("c1", "inProgress")),
-        {
-          id: 50,
-          method: "item/commandExecution/requestApproval",
-          params: { threadId: thread, turnId: "t1", itemId: "c1" },
-        },
+        userInput("t1", [
+          askOne("tool", "Which tool?", [
+            { label: "Bun", description: "Fast." },
+            { label: "Node", description: "Old." },
+          ]),
+          askOne("key", "Your key?", null, true),
+          askOne("branch", "Which branch?", null),
+        ]),
       ]),
       {
-        reply: { id: 50, result: { decision: "decline" } },
-        after: [
-          item("completed", "t1", command("c1", "declined")),
-          ...answer("t1", "I may not.").slice(1),
-        ],
+        reply: {
+          id: 60,
+          result: {
+            answers: {
+              tool: { answers: ["Bun"] },
+              key: { answers: [] },
+              branch: { answers: ["main"] },
+            },
+          },
+        },
+        after: answer("t1", "Thanks.").slice(1),
       },
     ],
     record.sink,
-    { log: (line) => lines.push(line) },
   )
-  await driver.start("turn-1", draft("d1", "Run it."))
+  await driver.start("turn-1", draft("d1", "Ask me."))
+  const outcome = await record.ended("turn-1")
+
+  // The fake Codex exits on any other answer, and the turn fails.
+  expect(outcome.result).toMatchObject({ status: "success", text: "Thanks." })
+  const asked = record.calls.find((call) => call.kind === "question")
+  expect(asked?.kind === "question" && asked.request.questions).toEqual([
+    expect.objectContaining({ id: "tool", multiSelect: false }),
+    expect.objectContaining({ id: "branch", options: [] }),
+  ])
+})
+
+// Bug: a secret question of Codex goes onto the card, so the question and
+// the answer of the owner land in the thread log.
+test("a secret that Codex asks for is stored in the thread log", async () => {
+  const record = recordingSink(undefined, () =>
+    Promise.resolve({ answers: [{ text: "hunter2" }] }),
+  )
+  const { driver } = make(
+    [
+      ...boot(),
+      startTurn("t1", [
+        turnStarted("t1"),
+        userInput("t1", [askOne("key", "Paste the deploy key.", null, true)]),
+      ]),
+      {
+        reply: { id: 60, result: { answers: { key: { answers: [] } } } },
+        after: answer("t1", "I will wait.").slice(1),
+      },
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Deploy."))
   const outcome = await record.ended("turn-1")
 
   expect(outcome.result.status).toBe("success")
-  expect(record.calls.some((call) => call.kind === "approval")).toBe(false)
-  expect(lines).toContain(
-    "runner: declined Codex item/commandExecution/requestApproval, which this runner does not ask yet",
+  const log = JSON.stringify(record.calls)
+  expect(log).not.toContain("Paste the deploy key.")
+  expect(log).not.toContain("hunter2")
+  expect(log).toContain(
+    "Codex asked for a secret. Type it in Codex CLI, not here.",
   )
 })
 

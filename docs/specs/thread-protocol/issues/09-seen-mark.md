@@ -1,6 +1,6 @@
 # The seen mark on the runner and the line
 
-Status: not built.
+Status: built in PR 579.
 
 Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.16, and the owner's picks of 2026-12-21, second round (protocol question 7.5).
 
@@ -61,9 +61,21 @@ Inside this spec: none. Issue 10 puts the other facts on the summary beside `see
 Across specs:
 
 - Hub copy issues 03 to 05 send and take the `seen` frame on the socket, and keep the mark in `thread_seen`. This issue gives them the frame and the rule.
+- Follow-up for hub copy issues 03 to 05: a `seen` frame or an `index` mark of the runner goes through `takeSeen`, not through `raiseSeen` of `platform/db/copy.ts`. That function limits the mark by the last `seq` of the copy, which is right only for a write of the phone. The copy can lag the log of the runner.
 - The desktop shell spec (its section 5.24) and the thread screens spec (its section 5.14) close their gap of the seen mark when this issue lands.
+
+## Rollback
+
+The step adds store version 7. To go back to an older build of the runner:
+
+1. Stop the runner. The store uses WAL, so a write while it runs can be lost.
+2. Run `sqlite3 <runner data folder>/store.db "ALTER TABLE threads DROP COLUMN seen_seq; PRAGMA user_version = 6;"`. The data folder is `~/Library/Application Support/agents/runner` on macOS (runner spec section 5.2), or the folder of `AGENTS_RUNNER_DATA`.
+3. Start the older build.
+
+The marks of the runner are lost, and the app falls back to its local marks. When a later step merges after version 7, this rollback first undoes that step, so the numbers move.
 
 ## What it does not do
 
 - A mark that goes back ("Mark as unread"). It is out of scope (spec section 10).
 - The snooze of a thread. It stays with the app.
+- An exact mark for a queued message of the owner. The runner raises the mark to the `seq` of the `user.message` when the turn takes it, not to the last `seq` when the owner sent it. So the entries of the turn that ran meanwhile count as seen. The queued row would need the last `seq` at the send. It is a follow-up.

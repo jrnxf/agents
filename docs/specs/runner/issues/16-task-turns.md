@@ -16,6 +16,7 @@ Wave 7. Spec: [the runner](../spec.md), sections 5.13 and 5.15, and the owner's 
    - The turn runs in the mode of the thread. Its approvals ask the owner as in any turn.
    - A message of the owner that comes during it waits in the queue, as during any turn.
    - A notice turn that Claude Code runs before the read-back of a message of the owner belongs to the turn of that message. Its steps show in that turn, and its result does not end the turn (the read-back rule of spec section 5.3).
+   - If this issue turns `perTaskStopAffordance` on (issue 15 leaves it off), a cancel of a turn must stop each background subagent and workflow of that turn with `Query.stopTask`. Else the subagent runs on with no turn of the thread, in the mode that it started in (the review of PR 561).
 3. The list in the summary. The thread host gives the last list of the driver (issue 15, item 3) to the summary as `tasks`.
 4. `task.stop` calls `Query.stopTask` of the live query. A task that the list no longer holds gets a receipt with no effect.
 5. A new recording in `tests/fixtures/sdk`, made as its `README.md` says, on Haiku: a shell that ends after a few seconds, and the task turn that follows.

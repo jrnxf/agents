@@ -1,7 +1,13 @@
+import { firstLine } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 
-import { offsetInSpan, sourceMap, textAnchorOf } from "./text-anchor"
+import {
+  offsetInSpan,
+  shownPieces,
+  sourceMap,
+  textAnchorOf,
+} from "./text-anchor"
 import { MarkdownText } from "@/components/ai/markdown"
 
 type Span = { start: number; end: number; loose: boolean; text: string }
@@ -38,7 +44,10 @@ function spansOf(source: string): Span[] {
 
 /**
  * The anchor of a selection of the words `words` on the page, as a drag
- * from the first of them to the last would make it.
+ * from the first of them to the last would make it. `at` stands in for the
+ * browser: it finds the span and the offset that a selection end gives.
+ * `anchorOfRange` needs a DOM Range, and `bun test` has no DOM here. The
+ * desktop check (desktop/e2e/notes.spec.ts) runs it in Chromium.
  */
 function select(source: string, words: string) {
   const spans = spansOf(source)
@@ -102,5 +111,26 @@ describe("text anchor", () => {
     expect(anchor.end - anchor.start).toBeLessThan(source.length)
     const cell = select(source, "Unit tests")
     expect(source.slice(cell.start, cell.end)).toBe("Unit tests")
+  })
+
+  // The bug: a thinking row shows its first line with the Markdown marks
+  // dropped, so the line is no slice of the stored text, and the row takes
+  // no note.
+  test("a thought with markdown maps its shown line to the stored text", () => {
+    const thought = "I think **hard** about it.\n\nThen the clock."
+    const pieces = shownPieces(thought, firstLine(thought))
+    expect(pieces?.map((piece) => piece.text).join("")).toBe(
+      "I think hard about it.",
+    )
+    for (const piece of pieces ?? []) {
+      expect(piece.start).not.toBeNull()
+      const start = piece.start ?? 0
+      expect(thought.slice(start, start + piece.text.length)).toBe(piece.text)
+    }
+    // A long line ends in a cut "…" that has no place in the text.
+    const long = `**${"tick ".repeat(40)}**`
+    const cut = shownPieces(long, firstLine(long))
+    expect(cut?.at(-1)).toEqual({ text: "…", start: null })
+    expect(cut?.[0]?.start).toBe(2)
   })
 })

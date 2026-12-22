@@ -82,8 +82,8 @@ function ThreadNoteTarget({
   // it the selection of the page, so the popover keeps its own copy.
   const [open, setOpen] = React.useState<Selected | null>(null)
   React.useLayoutEffect(() => {
-    markPending(open?.range ?? null)
-    return () => markPending(null)
+    if (open === null) return
+    return markPending(open.range)
   }, [open])
   const popoverAnchor = React.useMemo(
     () =>

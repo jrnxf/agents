@@ -8,6 +8,7 @@ import { join } from "node:path"
 
 import { startFakeService, type FakeService } from "../scripts/fake-service"
 import { delayMs, deltaDelayMs, recording } from "./support/service"
+import { signedInState } from "./support/session"
 
 // Criterion 8: every run and every step is still in the UI after a restart.
 // A restart stops the shared service of the other tests, so this file starts
@@ -64,9 +65,12 @@ async function waitForState(
 
 test("every run and every step is still in the UI after a restart", async ({
   page,
-  request,
 }) => {
   test.setTimeout(90_000)
+  // The browser holds the session of this service, and the requests of the
+  // test go with the cookies of the page.
+  await page.context().addCookies(signedInState(service.session).cookies)
+  const { request } = page
   const [first, second] = await Promise.all([
     startRun(request),
     startRun(request),

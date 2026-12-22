@@ -6,10 +6,11 @@ import { makeAlertWatch, type ThreadAlert } from "./alerts"
 import { groupByPlace } from "./groups"
 import { readHostThreads, type HostThread } from "./host"
 import { isVisible, joinLists } from "./join"
-import { MARKS_KEY, memoryStorage, readMarks } from "./marks"
+import { MARKS_KEY, memoryStorage, readMarks, writeMarks } from "./marks"
 import { needsYouSet, ownerInputOf } from "./needs-you"
 import {
   createThreadList,
+  SEEN_WRITE_MS,
   type ThreadList,
   type ThreadListSnapshot,
 } from "./store"
@@ -53,6 +54,8 @@ type StreamPlan = {
  */
 function fakeRunner(threads: readonly ThreadRow[], { filters = true } = {}) {
   const calls: Call[] = []
+  /** The `seq` of each `PUT /seen`, in order. */
+  const seenBodies: number[] = []
   const encoder = new TextEncoder()
   let start = crypto.randomUUID()
   let last = 0
@@ -128,6 +131,22 @@ function fakeRunner(threads: readonly ThreadRow[], { filters = true } = {}) {
           : null
       return Response.json({ command: id, state: "waiting" })
     }
+    if (path.endsWith("/seen") && init?.method === "PUT") {
+      // The runner keeps the larger mark and lists the thread again.
+      const thread = decodeURIComponent(path.split("/")[3] ?? "")
+      const body: unknown = JSON.parse(String(init.body))
+      const seq =
+        typeof body === "object" && body !== null && "seq" in body
+          ? Number(body.seq)
+          : 0
+      seenBodies.push(seq)
+      const row = changes.get(thread)?.row
+      if (row === undefined || row === null) return Response.json({ seq })
+      // A seq past the last entry drops to the last entry (spec 5.16).
+      const held = Math.max(row.seenSeq ?? 0, Math.min(seq, row.seq))
+      if (held > (row.seenSeq ?? 0)) set(thread, { ...row, seenSeq: held })
+      return Response.json({ seq: held })
+    }
     if (path === "/v1/threads/events") {
       const plan = nextStream
       nextStream = null
@@ -164,6 +183,7 @@ function fakeRunner(threads: readonly ThreadRow[], { filters = true } = {}) {
   return {
     fetch,
     calls,
+    seenBodies,
     /** How many list streams the app opened. */
     streams: () =>
       calls.filter((call) => call.path === "/v1/threads/events").length,
@@ -247,6 +267,27 @@ async function liveList(
   // The source is open at `live`, the last frame of the replay.
   await until(list, isLive)
   return { list, runner, storage }
+}
+
+/** A store on a fake runner whose source has the seen path, read until live. */
+async function liveSeenList(
+  runner: ReturnType<typeof fakeRunner>,
+  storage: ReturnType<typeof memoryStorage>,
+  now: () => number,
+) {
+  const list = createThreadList({
+    sources: [
+      { key: "runner", kind: "runner", baseUrl: RUNNER_BASE, seenPath: true },
+    ],
+    storage,
+    fetch: runner.fetch,
+    now,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  await until(list, isLive)
+  return list
 }
 
 /** The ids of the threads of a snapshot, in the order of the fixtures. */
@@ -423,6 +464,83 @@ test("with no seen path, opening a thread sends no PUT and moves the local mark"
   expect(readMarks(storage).seen).toEqual({ [failed.id]: 20 })
   expect(storage.get(MARKS_KEY)).not.toBeNull()
   expect(list.snapshot().needsYou.has(failed.id)).toBe(false)
+})
+
+// Bug: an open thread that streams sent one `PUT /seen` for each entry.
+test("an open thread sends at most one seen PUT each 2s, with the mark the owner saw", async () => {
+  const thread = summary({ state: "running", seq: 12 })
+  const runner = fakeRunner([thread])
+  let clock = NOW
+  const list = await liveSeenList(runner, memoryStorage(), () => clock)
+
+  await list.markSeen(thread.id)
+  expect(runner.seenBodies).toEqual([12])
+
+  jest.useFakeTimers()
+  try {
+    for (const seq of [13, 14]) {
+      runner.put({ ...thread, seq, seenSeq: 12 })
+      await until(list, (snapshot) =>
+        snapshot.all.some((row) => row.summary.seq === seq),
+      )
+      clock += 100
+      await list.markSeen(thread.id)
+    }
+    expect(runner.seenBodies).toEqual([12])
+
+    clock = NOW + SEEN_WRITE_MS
+    jest.advanceTimersByTime(SEEN_WRITE_MS)
+    await until(list, (snapshot) =>
+      snapshot.all.some((row) => row.summary.seenSeq === 14),
+    )
+    expect(runner.seenBodies).toEqual([12, 14])
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+// Bug: a seen write that waited for its 2s was lost when the window closed,
+// and a failed write never went again.
+test("a local seen mark larger than the runner's goes out at the next load", async () => {
+  const thread = summary({ state: "idle", seq: 14, seenSeq: 12 })
+  const runner = fakeRunner([thread])
+  const storage = memoryStorage()
+  writeMarks(storage, { seen: { [thread.id]: 14 }, snoozes: {} })
+  const list = await liveSeenList(runner, storage, () => NOW)
+  await until(list, (snapshot) =>
+    snapshot.all.some((row) => row.summary.seenSeq === 14),
+  )
+  expect(runner.seenBodies).toEqual([14])
+})
+
+// Bug: a local mark past the runner's last entry went out again at each
+// change of the list, as the runner keeps only its last entry.
+test("a seen mark that the runner lowers goes out once until the local mark changes", async () => {
+  const thread = summary({ state: "idle", seq: 14, seenSeq: 12 })
+  const runner = fakeRunner([thread])
+  const storage = memoryStorage()
+  writeMarks(storage, { seen: { [thread.id]: 20 }, snoozes: {} })
+  let clock = NOW
+  const list = await liveSeenList(runner, storage, () => clock)
+  await until(list, (snapshot) =>
+    snapshot.all.some((row) => row.summary.seenSeq === 14),
+  )
+  expect(runner.seenBodies).toEqual([20])
+
+  clock += SEEN_WRITE_MS
+  runner.put({ ...thread, title: "Renamed", seenSeq: 14 })
+  await until(list, (snapshot) =>
+    snapshot.all.some((row) => row.summary.title === "Renamed"),
+  )
+  expect(runner.seenBodies).toEqual([20])
+
+  clock += SEEN_WRITE_MS
+  runner.put({ ...thread, seq: 22, seenSeq: 14 })
+  await until(list, (snapshot) =>
+    snapshot.all.some((row) => row.summary.seq === 22),
+  )
+  await list.markSeen(thread.id)
+  expect(runner.seenBodies).toEqual([20, 22])
 })
 
 // Risk of the runner update that sets `failed`: each old thread whose last

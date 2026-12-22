@@ -6,13 +6,16 @@
 // stopped turn writes its end after the message of the next turn. No React
 // and no DOM, so `bun test` covers it.
 import {
+  causeOf,
   foldTurn,
   fromSdkName,
   prLinkEventSchema,
   prMergeCancelledEventSchema,
   replayQuestions,
+  runCancelEventSchema,
   turnEndFacts,
   threadStartEventSchema,
+  type ApprovalEvent,
   type QuestionCard,
   type SessionEvent,
   type ThreadPlace,
@@ -77,8 +80,17 @@ export type ThreadStep = {
   child: ChildStep | null
 }
 
-/** The live row: "Run `bun test`", or "Thinking", with the time of the turn. */
-export type LiveRow = { verb: string; argument: string; ms: number }
+/**
+ * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
+ * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
+ * call whose input comes after it opens stays the same row.
+ */
+export type LiveRow = {
+  key: string
+  verb: string
+  argument: string
+  ms: number
+}
 
 /**
  * Who sent a message that is not the owner's words (spec 5.8): a thread of
@@ -427,7 +439,7 @@ function liveStepOf(
     steps.findLast((s) => s.status === "running")
   if (open?.kind === "tool") {
     const { verb, argument } = threadStep(open, folder, waits, now, now)
-    return { verb, argument, ms: workMs }
+    return { key: `step:${open.step}`, verb, argument, ms: workMs }
   }
   if (open?.kind === "text" && open.text.trim() !== "") return null
   const last = steps.at(-1)
@@ -440,7 +452,7 @@ function liveStepOf(
   ) {
     return null
   }
-  return { verb: "Thinking", argument: "", ms: workMs }
+  return { key: "thinking", verb: "Thinking", argument: "", ms: workMs }
 }
 
 /** The first paragraph of a text, and the rest. */
@@ -476,9 +488,13 @@ function limitLine(
 }
 
 /**
- * "You stopped this turn." after a `run.cancel`, unless the entry right
- * after it is a `user.message` with no `queuedId`: on a runner thread, that
- * pair is "Send now", which cuts the turn and sends the message (spec 5.3).
+ * "You stopped this turn." after a `run.cancel`. Its `cause` decides
+ * (protocol spec 5.19): `stop` shows the line, and `send_now` shows none,
+ * because the next turn shows, even when the runner refused its message.
+ * With no `cause` (the log of an older runner) or one that this reader does
+ * not know, the next entry decides: a `user.message` with no `queuedId`
+ * right after it is "Send now", which cuts the turn and sends the message
+ * (thread screens spec 5.3).
  */
 function stoppedLine(
   turn: readonly ThreadEntry[],
@@ -487,9 +503,13 @@ function stoppedLine(
 ): ThreadLine | null {
   const cancel = turn.find((e) => e.event.type === "run.cancel")
   if (cancel === undefined) return null
+  const parsed = runCancelEventSchema.safeParse(cancel.event)
+  const cause = parsed.success ? causeOf(parsed.data) : null
+  if (cause === "send_now") return null
   const at = all.findIndex((e) => e.seq === cancel.seq)
   const next = all[at + 1]?.event
   if (
+    cause !== "stop" &&
     next !== undefined &&
     isUserMessage(next) &&
     (next.queuedId === undefined || next.queuedId === "")
@@ -522,22 +542,48 @@ function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
   })
 }
 
+/** The last answer of an approval: its state, and the option it chose. */
+type ApprovalAnswer = { state: string; option: string | null }
+
 /**
- * The last state of each approval id. The update of an answer can come with
- * no turn, so the updates come from the whole log, read once per call.
+ * The last answer of each approval id. The update of an answer can come
+ * with no turn, so the updates come from the whole log, read once per call.
  */
-function approvalStates(all: readonly ThreadEntry[]): Map<string, string> {
-  const updates = new Map<string, string>()
+function approvalStates(
+  all: readonly ThreadEntry[],
+): Map<string, ApprovalAnswer> {
+  const updates = new Map<string, ApprovalAnswer>()
   for (const { event } of all) {
-    if (isApprovalUpdateEvent(event)) updates.set(event.id, event.state)
+    if (!isApprovalUpdateEvent(event)) continue
+    const option = field(event, "option")
+    updates.set(event.id, {
+      state: event.state,
+      option: typeof option === "string" ? option : null,
+    })
   }
   return updates
+}
+
+/**
+ * The label of the option that the answer chose, when the option is a
+ * lasting grant of the same way as the state: `allow_always` for an
+ * approve, `reject_always` for a deny. Null for a once-answer, a plain
+ * answer, or an id that the approval does not list (spec 5.2).
+ */
+function lastingLabel(
+  event: ApprovalEvent,
+  answer: ApprovalAnswer,
+): string | null {
+  const option = event.options?.find((o) => o.id === answer.option)
+  if (option === undefined) return null
+  const kind = answer.state === "denied" ? "reject_always" : "allow_always"
+  return option.kind === kind ? option.label : null
 }
 
 /** The line of each answered approval and closed question of a turn. */
 function answerLines(
   turn: readonly ThreadEntry[],
-  updates: ReadonlyMap<string, string>,
+  updates: ReadonlyMap<string, ApprovalAnswer>,
   questions: ReadonlyMap<string, QuestionCard>,
   /** The ids of the questions that an earlier turn showed. */
   shown: Set<string>,
@@ -556,26 +602,38 @@ function answerLines(
     }
     if (!isApprovalEvent(event)) return []
     const tool = `\`${event.toolName}\``
-    switch (updates.get(event.id)) {
+    const answer = updates.get(event.id)
+    if (answer === undefined) return []
+    // A lasting grant names its option, whose label gives the scope ("for
+    // this session", "always"), as Codex CLI says "every time this session"
+    // after its session grant.
+    const label = lastingLabel(event, answer)
+    const lasting = label === null ? "" : ` with “${label}”`
+    switch (answer.state) {
       case "approved":
         // The line says "It runs now" only while the call runs.
         return [
           {
             kind: "approved",
             text: runs(event.toolUseId)
-              ? `You approved ${tool}. It runs now.`
-              : `You approved ${tool}.`,
+              ? `You approved ${tool}${lasting}. It runs now.`
+              : `You approved ${tool}${lasting}.`,
           },
         ]
       case "not_used":
         return [
           {
             kind: "approved",
-            text: `You approved ${tool}. The agent did not use it.`,
+            text: `You approved ${tool}${lasting}. The agent did not use it.`,
           },
         ]
       case "denied":
-        return [{ kind: "denied", text: "You denied this step." }]
+        return [
+          {
+            kind: "denied",
+            text: `You denied this step${lasting}.`,
+          },
+        ]
       case "cancelled":
         return [
           { kind: "unanswered", text: "The turn ended before you answered." },
@@ -593,7 +651,7 @@ function answerLines(
  */
 function waitsForOwner(
   turn: readonly ThreadEntry[],
-  updates: ReadonlyMap<string, string>,
+  updates: ReadonlyMap<string, ApprovalAnswer>,
   questions: ReadonlyMap<string, QuestionCard>,
 ): boolean {
   return turn.some(({ event }) => {
@@ -607,7 +665,7 @@ function waitsForOwner(
 /** The tool use ids of the calls of the turn whose approval waits. */
 function pendingApprovalCalls(
   turn: readonly ThreadEntry[],
-  updates: ReadonlyMap<string, string>,
+  updates: ReadonlyMap<string, ApprovalAnswer>,
 ): Set<string> {
   return new Set(
     turn.flatMap(({ event }) =>
