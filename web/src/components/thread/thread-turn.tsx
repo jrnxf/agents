@@ -280,7 +280,7 @@ function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
   const row = turn.liveStep
   return row === null
     ? { key: "blank", value: null, kind: "blank" }
-    : { key: row.key, value: row, kind: "label", ready: row.ready }
+    : { key: row.key, value: row, kind: "label" }
 }
 
 /** Whether two rows say the same words: the clock of the turn aside. */

@@ -16,13 +16,6 @@ export type LiveWant<T> = {
   key: string
   value: T
   kind: "label" | "blank" | "end"
-  /**
-   * False for a label whose words may still change, as a call with no input
-   * yet. It never draws as a new state: it waits for its words, and its
-   * reveal counts from the first want, so it shows the moment they come if
-   * `REVEAL_MS` passed.
-   */
-  ready?: boolean
 }
 
 /** What the row shows, and what waits to replace it. */
@@ -42,7 +35,7 @@ export type LiveHold<T> = {
  *
  * - The first state shows at once, and so does a state after the end: a
  *   turn that starts, or goes on after a card, shows its row in the first
- *   frame. A label that is not `ready` waits all the same.
+ *   frame.
  * - A label shows once the row wanted to leave the shown state for
  *   `REVEAL_MS`, so a call that ends sooner, with the row back on the shown
  *   state, never draws. The wait counts from the first want, not from the
@@ -57,10 +50,10 @@ export type LiveHold<T> = {
  *   so the end comes at most `MIN_DISPLAY_MS` after the last label first
  *   drew, and never later.
  *
- * A state keeps its key while its value changes, as a call whose input
- * comes after it opens: the new value shows at once, with no wait, and a
- * hold keeps it. `same` tells which values differ, so a value that changes
- * in no way the row draws (a clock) leaves the state as it was.
+ * A state keeps its key while its value changes: the new value shows at
+ * once, with no wait, and a hold keeps it. `same` tells which values
+ * differ, so a value that changes in no way the row draws (a clock) leaves
+ * the state as it was.
  */
 export function holdLive<T>(
   prev: LiveHold<T> | null,
@@ -100,16 +93,14 @@ export function holdLive<T>(
       ? prev.next
       : { key: want.key, since: prev.next?.since ?? now }
   const readyAt =
-    want.ready === false
-      ? Infinity
-      : prev.shown.kind === "end"
-        ? -Infinity
-        : Math.max(
-            want.kind === "label" ? next.since + REVEAL_MS : -Infinity,
-            prev.shown.kind === "label"
-              ? prev.shown.since + MIN_DISPLAY_MS
-              : -Infinity,
-          )
+    prev.shown.kind === "end"
+      ? -Infinity
+      : Math.max(
+          want.kind === "label" ? next.since + REVEAL_MS : -Infinity,
+          prev.shown.kind === "label"
+            ? prev.shown.since + MIN_DISPLAY_MS
+            : -Infinity,
+        )
   if (now >= readyAt) {
     return {
       state: {
@@ -126,6 +117,6 @@ export function holdLive<T>(
   }
   return {
     state: next === prev.next ? prev : { shown: prev.shown, next },
-    wakeAt: readyAt === Infinity ? null : readyAt,
+    wakeAt: readyAt,
   }
 }

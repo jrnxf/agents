@@ -324,11 +324,10 @@ describe("threadTurns", () => {
     expect(later?.liveStep?.verb).toBe("Thinking")
   })
 
-  test("a call whose input comes late keeps its live row, so its argument shows at once", () => {
-    // A real Claude call opens its step before its input. Keyed on its
-    // words, the row took the argument for a new label: a bare "Run" for
-    // about 740ms, and a call that ends within 300ms of its input never
-    // showed its argument.
+  test("a call says Thinking until its input comes, never a bare verb", () => {
+    // A real Claude call opens its step before its input, and the model
+    // writes the input for 444ms to 6.9s. The verb and the argument come
+    // from the input, so the row said a bare "Run" in that time.
     const [open, input] = bash("a", 1, "bun test", 1 * s)
     if (open === undefined || input === undefined) throw new Error("no call")
     const start: Line[] = [
@@ -337,13 +336,15 @@ describe("threadTurns", () => {
       open,
     ]
     const [bare] = threadTurns({ log: play(start), now: 1 * s, clock })
+    expect(bare?.liveStep?.key).toBe("thinking")
+    expect(bare?.liveStep?.verb).toBe("Thinking")
     const [full] = threadTurns({
       log: play([...start, { ...input, at: 1 * s + 250 }]),
       now: 1 * s + 300,
       clock,
     })
+    expect(full?.liveStep?.key).toBe("step:1")
     expect(full?.liveStep?.argument).toContain("bun test")
-    expect(full?.liveStep?.key).toBe(bare?.liveStep?.key ?? "")
   })
 
   test("a waiting question shows once: no live row repeats the card", () => {

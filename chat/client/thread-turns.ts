@@ -83,17 +83,13 @@ export type ThreadStep = {
 /**
  * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
  * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
- * call whose input comes after it opens stays the same row. `ready` is false
- * while a call has no input: its verb and argument come from the input, so
- * the row waits for it. The Codex TUI also draws a command only with its
- * command: its begin event carries it.
+ * row whose clock or argument changes stays the same row.
  */
 export type LiveRow = {
   key: string
   verb: string
   argument: string
   ms: number
-  ready: boolean
 }
 
 /**
@@ -425,9 +421,13 @@ export const LIVE_QUIET_MS = 750
 
 /**
  * The live row of a running turn, with the time of the turn. A call shows
- * its verb and argument. A thought, a gap between two steps and a text with
- * no word yet say "Thinking". A text that streams has no row: the text shows
- * the work, and the row stays until its first word, so the two swap in one
+ * its verb and argument. A thought, a gap between two steps, a text with no
+ * word yet and a call with no input yet say "Thinking". The verb and the
+ * argument of a call come from its input, which the Claude driver streams
+ * after the call opens: 444ms to 6.9s in a stored run. A bare "Run" showed
+ * then. The Codex TUI draws a command only with its begin event, which
+ * carries the command. A text that streams has no row: the text shows the
+ * work, and the row stays until its first word, so the two swap in one
  * frame. After a text ends the row waits `LIVE_QUIET_MS`, so a short pause
  * flashes no word.
  */
@@ -441,17 +441,12 @@ function liveStepOf(
   const open =
     steps.findLast((s) => s.kind === "tool" && s.status === "running") ??
     steps.findLast((s) => s.status === "running")
-  if (open?.kind === "tool") {
+  if (open?.kind === "tool" && open.input !== null) {
     const { verb, argument } = threadStep(open, folder, waits, now, now)
-    return {
-      key: `step:${open.step}`,
-      verb,
-      argument,
-      ms: workMs,
-      ready: open.input !== null,
-    }
+    return { key: `step:${open.step}`, verb, argument, ms: workMs }
   }
   if (open?.kind === "text" && open.text.trim() !== "") return null
+  if (open?.kind === "tool") return thinkingRow(workMs)
   const last = steps.at(-1)
   const ended = last === undefined ? null : stepEnd(last)
   if (
@@ -462,13 +457,11 @@ function liveStepOf(
   ) {
     return null
   }
-  return {
-    key: "thinking",
-    verb: "Thinking",
-    argument: "",
-    ms: workMs,
-    ready: true,
-  }
+  return thinkingRow(workMs)
+}
+
+function thinkingRow(ms: number): LiveRow {
+  return { key: "thinking", verb: "Thinking", argument: "", ms }
 }
 
 /** The first paragraph of a text, and the rest. */
