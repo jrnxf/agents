@@ -230,6 +230,7 @@ async function makeDriver(
       data,
       settings,
       records,
+      trusted,
     })
     if (acp !== null) return acp
     if (provider !== "claude") throw new UnknownProvider(provider)
