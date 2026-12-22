@@ -496,6 +496,151 @@ test("a seen mark too large for the hub closes the line", async () => {
   runner.close()
 })
 
+// Counts the frames of one type that the runner got. A test that sends a
+// ping waits for one more pong than it had.
+const count = (
+  runner: { received: readonly { type: string }[] },
+  type: string,
+) => runner.received.filter((frame) => frame.type === type).length
+
+async function stateSeqRow(thread: string) {
+  const rows = await db.query<{ state_seq: number }>(
+    "SELECT state_seq FROM thread_copies WHERE thread_id = $1",
+    [thread],
+  )
+  return rows[0]?.state_seq ?? null
+}
+
+// Bug: one state with a seq past the Postgres integer closes the line with
+// 1011, and the runner loses the line for every thread.
+test("a state seq too large for the hub closes the line", async () => {
+  const credential = await signIn(db, { runner: "mac-state-huge" })
+  const thread = threadOf("mac-state-huge", 1, 2)
+  const id = thread.summary.id
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-state-huge"),
+    threads: [thread],
+  })
+  await runner.next("ack", (ack) => ack.seq === thread.summary.seq)
+  const state = (seq: number) => ({
+    type: "state",
+    thread: id,
+    seq,
+    state: {
+      state: "idle",
+      can: { send: false, cancel: false, approvals: false, attachments: false },
+      options: [],
+      queued: [],
+    },
+  })
+  runner.send(state(2 ** 31))
+  runner.send(state(2))
+  runner.send({ type: "ping" })
+  await runner.next("pong")
+  expect(await stateSeqRow(id)).toBe(2)
+  expect(line.isOpen("mac-state-huge")).toBe(true)
+  runner.close()
+})
+
+// Bug: one entry with an `at` that is not a whole number closes the line
+// with 1011 on each connect, and the runner loses the line for every
+// thread.
+test("an entry at that is not a whole number closes the line", async () => {
+  const credential = await signIn(db, { runner: "mac-at-fraction" })
+  // Two entries: the start of the thread and one message.
+  const bad = threadOf("mac-at-fraction", 1, 1)
+  const good = threadOf("mac-at-fraction", 1, 4)
+  const fraction: FakeThread = {
+    ...bad,
+    log: {
+      ...bad.log,
+      entries: bad.log.entries.map((entry) =>
+        entry.seq === 2 ? { ...entry, at: 1.5 } : entry,
+      ),
+    },
+  }
+  // The bad thread comes first, so the hub reads its batch before the batch
+  // of the good one.
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-at-fraction"),
+    threads: [fraction, good],
+  })
+  await runner.next(
+    "ack",
+    (ack) => ack.thread === good.summary.id && ack.seq === good.summary.seq,
+  )
+  expect(await readCopy(db, good.summary.id)).toEqual(good.log)
+  // The copy of the bad thread stops at the index: it takes no entry.
+  expect(await readCopy(db, bad.summary.id)).toEqual({
+    id: bad.log.id,
+    entries: [],
+  })
+  expect(line.isOpen("mac-at-fraction")).toBe(true)
+  runner.close()
+})
+
+// Bug: two runners index the same new thread at once. The line of the one
+// whose insert lost takes the thread, so the hub sends it `watch` and drops
+// the text deltas of the real owner.
+test("the runner that lost the race for a new thread gets watch", async () => {
+  const a = await signIn(db, { runner: "mac-race-a" })
+  const b = await signIn(db, { runner: "mac-race-b" })
+  const thread = threadOf("mac-race-a", 1, 2)
+  const id = thread.summary.id
+  // Runner A opened a line before, so it has its row.
+  await db.query(
+    "INSERT INTO hub_runners (id, name, version) VALUES ('mac-race-a', 'Mac A', 2)",
+  )
+  // The insert of runner A is in flight: it has not committed.
+  const client = await db.pool.connect()
+  try {
+    await client.query("BEGIN")
+    await client.query(
+      "INSERT INTO thread_copies (thread_id, runner_id, log_id, summary) VALUES ($1, 'mac-race-a', $2, $3)",
+      [id, thread.log.id, JSON.stringify(thread.summary)],
+    )
+    const loser = await connectFakeRunner(url, {
+      authorization: b.authorization,
+      hello: hello("mac-race-b"),
+      threads: [
+        { ...thread, summary: { ...thread.summary, runner: "mac-race-b" } },
+      ],
+    })
+    // The insert of runner B read no row, and waits on the insert of A.
+    for (;;) {
+      const [row] = await db.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM pg_locks WHERE NOT granted",
+      )
+      if ((row?.count ?? 0) > 0) break
+      await Bun.sleep(10)
+    }
+    await client.query("COMMIT")
+    loser.send({ type: "ping" })
+    await loser.next("pong")
+
+    const unwatch = line.watch(id, () => {})
+    const owner = await connectFakeRunner(url, {
+      authorization: a.authorization,
+      hello: hello("mac-race-a"),
+      threads: [thread],
+    })
+    await owner.next("watch", (watch) => watch.thread === id && watch.watched)
+    loser.send({ type: "ping" })
+    await loser.next("pong", () => count(loser, "pong") >= 2)
+    expect(loser.received.filter((frame) => frame.type === "watch")).toEqual([])
+    unwatch()
+    owner.close()
+    loser.close()
+  } finally {
+    // A client left in a transaction would break the next test that the
+    // pool gives it to.
+    await client.query("ROLLBACK")
+    client.release()
+  }
+})
+
 // Bug: a Mac whose line stays up for 30 days gets a 401 on its next connect,
 // and the app says that the hub removed it (sign-in spec 5.2).
 test("a line that stays open for 30 days loses its credential", async () => {

@@ -43,6 +43,15 @@ import {
   threadSeen,
 } from "./schema"
 
+/**
+ * The largest value of a Postgres `integer` column. `thread_copies.seq`,
+ * `thread_copies.state_seq`, `thread_entries.seq` and `thread_seen.seq` are
+ * `integer`, and a line frame sets each one. The hub refuses a larger value
+ * before the write: a write that fails would close the line with 1011 for
+ * each thread of the runner.
+ */
+export const PG_INTEGER_MAX = 2_147_483_647
+
 /** How long the row of a gone thread stays, so a list cursor can give `thread.gone`. */
 export const GONE_KEEP_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -76,6 +85,16 @@ type CopyRow = typeof threadCopies.$inferSelect
 const notOwner: Refusal = {
   code: COPY_REFUSAL.notOwner,
   message: "The runner of this line does not own the thread.",
+}
+
+const seqTooLarge: Refusal = {
+  code: COPY_REFUSAL.seqTooLarge,
+  message: `A seq is larger than ${PG_INTEGER_MAX}.`,
+}
+
+const badTime: Refusal = {
+  code: COPY_REFUSAL.badTime,
+  message: `The at of an entry is not a whole number from ${Number.MIN_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}.`,
 }
 
 const nextChange = sql`nextval('thread_copy_changes')`
@@ -117,7 +136,7 @@ export async function copyIndex(
     if (row === null) {
       // The default of `change` takes the next value.
       await lockChanges(tx)
-      await run(
+      const [inserted] = await run(
         tx
           .insert(threadCopies)
           .values({
@@ -126,9 +145,23 @@ export async function copyIndex(
             logId: item.log,
             summary: item.summary,
           })
-          .onConflictDoNothing(),
+          .onConflictDoNothing()
+          .returning({ threadId: threadCopies.threadId }),
       )
-      return result
+      if (inserted !== undefined) return result
+      // Another line inserted the row after `lockCopy` read none. Its
+      // insert committed before this one gave up, so this read sees it.
+      // The line keeps the owner of the database, not the runner of this
+      // line.
+      const [won] = await run(
+        tx
+          .select({ runnerId: threadCopies.runnerId })
+          .from(threadCopies)
+          .where(eq(threadCopies.threadId, item.thread)),
+      )
+      return won?.runnerId === runner
+        ? result
+        : { kind: "refused", reason: notOwner }
     }
     const reset = move.dropped || live === null
     if (!reset && Bun.deepEquals(row.summary, item.summary)) return result
@@ -161,13 +194,16 @@ export async function copyIndex(
  * Follows an `entries` frame of the line of `runner`, in one transaction:
  * insert the entries, set `seq`, bump `change`. Then the hub sends the
  * reply. A frame for a thread with no copy, or a gone one, is refused: the
- * runner sends entries only after an `index`.
+ * runner sends entries only after an `index`. A batch with a `seq` or an
+ * `at` that its column cannot hold is refused too.
  */
 export async function copyEntries(
   db: Db,
   runner: string,
   frame: LineEntries,
 ): Promise<CopyResult> {
+  const refusal = refuseStore(frame)
+  if (refusal !== null) return { kind: "refused", reason: refusal }
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const row = await lockCopy(tx, frame.thread)
@@ -211,13 +247,16 @@ export async function copyEntries(
 
 /**
  * Stores a `state` frame of the line of `runner`. It replaces the state
- * held, unless its `seq` is lower than the `seq` of that state.
+ * held, unless its `seq` is lower than the `seq` of that state. A `seq`
+ * that the column cannot hold is refused.
  */
 export async function copyState(
   db: Db,
   runner: string,
   frame: LineState,
 ): Promise<CopyWrite> {
+  if (frame.seq > PG_INTEGER_MAX)
+    return { kind: "refused", reason: seqTooLarge }
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const row = await lockCopy(tx, frame.thread)
@@ -372,15 +411,9 @@ export async function raiseSeen(
   })
 }
 
-/**
- * The largest seen mark that the hub stores: `thread_seen.seq` is a Postgres
- * `integer`.
- */
-export const SEEN_SEQ_MAX = 2_147_483_647
-
 const seenTooLarge: Refusal = {
   code: COPY_REFUSAL.seenTooLarge,
-  message: `A seen mark is larger than ${SEEN_SEQ_MAX}.`,
+  message: `A seen mark is larger than ${PG_INTEGER_MAX}.`,
 }
 
 /**
@@ -406,7 +439,7 @@ export async function takeRunnerSeen(
   thread: string,
   seq: number,
 ): Promise<SeenTake> {
-  if (seq > SEEN_SEQ_MAX) return { kind: "refused", reason: seenTooLarge }
+  if (seq > PG_INTEGER_MAX) return { kind: "refused", reason: seenTooLarge }
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const row = await lockCopy(tx, thread)
@@ -508,6 +541,19 @@ async function dropLog(tx: Orm, thread: string): Promise<void> {
   await run(tx.delete(threadSeen).where(eq(threadSeen.threadId, thread)))
 }
 
+// Refuses the whole batch, so the copy of the thread stays as it was and
+// the line stays open. `thread_entries.at` is a bigint column, which takes
+// a whole number only. The hub keeps an `at` as it came, so it refuses one
+// that it would have to round: the next batch that repeats the entry would
+// then differ from the copy and drop it (`followEntries`).
+function refuseStore(frame: LineEntries): Refusal | null {
+  for (const entry of frame.entries) {
+    if (entry.seq > PG_INTEGER_MAX) return seqTooLarge
+    if (!Number.isSafeInteger(entry.at)) return badTime
+  }
+  return null
+}
+
 function followedOf(
   reply: readonly HubFrame[],
   added: number,
@@ -522,9 +568,8 @@ function entryRow(
 ): typeof threadEntries.$inferInsert {
   const { seq, at, turn, event, ...extra } = entry
   // `at` is a bigint column, and the store keeps it as it came. The runner
-  // writes `Date.now()`. A fraction fails the insert, and the copy keeps
-  // its `seq`. A rounded `at` would differ from the log, and the next batch
-  // that repeats the entry would drop the copy (`followEntries`).
+  // writes `Date.now()`. `refuseStore` refused a batch with an `at` that is
+  // not a safe integer, so the insert takes each one.
   return {
     threadId: thread,
     seq,
