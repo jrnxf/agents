@@ -307,8 +307,9 @@ test("agent HTML in its frame runs a script or reaches the runner", async () => 
     { url: ATTACHMENT, headers },
   )
   // The document of the page frame, as web/src/components/notes/
-  // page-document.ts builds it. desktop/ cannot import the web app, and the
-  // browser test of the page frame proves that builder (e2e/page-frame.spec.ts).
+  // page-document.ts builds it. The `agents/desktop-wall` lint rule keeps
+  // desktop/ from importing the web app, and the browser test of the page
+  // frame proves that builder (e2e/page-frame.spec.ts).
   const layer = `${APP_ORIGIN}/page-layer.js`
   const nonce = "bm9uY2Ugb2YgdGhlIGNoZWNr"
   const pageDocument = (page: string): string =>
