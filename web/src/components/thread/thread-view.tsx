@@ -155,6 +155,27 @@ function shortAge(ms: number): string {
   return formatDuration(Math.floor(ms / 1000)).split(" ")[0] ?? "0s"
 }
 
+/**
+ * The time of "Working", in a slot as wide as its widest value: "00m"
+ * (23.2px), wider than "23h" and "99d". The time "5s" is 12.6px and "12m"
+ * 23.2px, so with no slot the pill moves at each change of width. Null
+ * holds the slot with a skeleton while the time comes with the log.
+ */
+function TimeSlot({ ms }: { ms: number | null }) {
+  return (
+    <span className="inline-grid meta-size num">
+      <span aria-hidden className="invisible col-start-1 row-start-1">
+        00m
+      </span>
+      {ms === null ? (
+        <Skeleton aria-hidden className="col-start-1 row-start-1" />
+      ) : (
+        <span className="col-start-1 row-start-1">{shortAge(ms)}</span>
+      )}
+    </span>
+  )
+}
+
 function StatePill({
   status,
   timePending = false,
@@ -172,19 +193,7 @@ function StatePill({
             className="size-2.5 animate-spin-slow rounded-full border border-dashed border-current motion-reduce:animate-none"
           />
           Working
-          {status.ms !== null ? (
-            <span className="meta-size num">{shortAge(status.ms)}</span>
-          ) : (
-            timePending && (
-              <span
-                aria-hidden
-                className="relative meta-size text-transparent num"
-              >
-                00s
-                <Skeleton className="absolute inset-0" />
-              </span>
-            )
-          )}
+          {(status.ms !== null || timePending) && <TimeSlot ms={status.ms} />}
         </Pill>
       )
     case "approval":
