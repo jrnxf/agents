@@ -17,6 +17,7 @@ import {
   type Command,
   type Entry,
   type Receipt,
+  type RunCancelCause,
 } from "@jrnxf/agents/chat/protocol"
 
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
@@ -188,8 +189,17 @@ function drain(store: FakeStore, thread: FakeThread) {
   })
 }
 
-/** Ends a running turn as a stop does: the cancel, each open approval, the result. */
-function cancelTurn(store: FakeStore, thread: FakeThread, turn: string) {
+/**
+ * Ends a running turn as a stop does: the cancel, each open approval, the
+ * result. The cancel names its cause, as the runner queue does (protocol
+ * spec 5.19).
+ */
+function cancelTurn(
+  store: FakeStore,
+  thread: FakeThread,
+  turn: string,
+  cause: RunCancelCause,
+) {
   stopReply(thread)
   store.append(
     thread.id,
@@ -197,6 +207,7 @@ function cancelTurn(store: FakeStore, thread: FakeThread, turn: string) {
       type: "run.cancel",
       from: thread.state.state === "waiting" ? "waiting" : "running",
       step: null,
+      cause,
     },
     { turn },
   )
@@ -244,7 +255,7 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       if (how === "interrupt") {
         // "Send now": the stop, the message of the next turn, then the end
         // of the stopped turn (thread screens spec 2.1).
-        const end = cancelTurn(store, thread, turn)
+        const end = cancelTurn(store, thread, turn, "send_now")
         const entry = startTurn(store, thread, command.draft.text, extra)
         end()
         return accepted(command, entry.seq)
@@ -264,7 +275,7 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       return accepted(command)
     }
     case "turn.cancel": {
-      const entry = cancelTurn(store, thread, command.turn)()
+      const entry = cancelTurn(store, thread, command.turn, "stop")()
       drain(store, thread)
       return accepted(command, entry.seq)
     }

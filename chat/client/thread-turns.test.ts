@@ -557,7 +557,7 @@ describe("threadTurns", () => {
     ])
   })
 
-  test("a Send now shows 'You stopped this turn.'", () => {
+  test("the cause of a cancel decides the stop line", () => {
     const cancel = (cause: string) => ({
       turn: "a",
       at: 5 * s,

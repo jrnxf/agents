@@ -398,7 +398,7 @@ describe("the thread host", () => {
     driver(h).release()
   })
 
-  test("a thread from the phone with no mode is refused", async () => {
+  test("a thread with no mode takes the default mode of its provider", async () => {
     const h = harness()
     const sdk = fakeQuery([{ messages: load("text") }])
     h.make = ({ sink, settings }) =>

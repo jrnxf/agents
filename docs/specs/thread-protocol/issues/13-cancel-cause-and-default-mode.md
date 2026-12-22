@@ -12,7 +12,7 @@ Wave 6. Spec: [thread protocol](../spec.md), sections 5.19 and 5.20. Both parts 
    - `stoppedLine` in `chat/client/thread-turns.ts` reads `cause`. With `stop`, the turn ends with "You stopped this turn.". With `send_now`, it shows no line, because the next turn shows. With no `cause` or `unknown`, it keeps the rule of today: the next entry decides.
 2. A `thread.create` with no mode:
    - `permissionMode` of `thread.create` becomes optional in `chat/protocol/commands.ts`.
-   - With none, the runner core (`runner/core/core.ts`) takes the `defaultMode` of the provider (`runner/providers/index.ts`).
+   - With none, `create()` of the thread host (`runner/thread/host.ts`) takes the default mode of the provider (`providerModes` of `runner/providers/index.ts`). The host does it, not the core (`runner/core/core.ts`): the default of a provider that `providerModes` does not name comes from its driver, and the host makes the driver.
    - `thread.start` holds the mode that the runner took, in each case.
 3. Fixtures in `tests/fixtures/protocol/`: a `run.cancel` with each `cause` and with an unknown one, and a `thread.create` with no mode.
 
@@ -32,12 +32,12 @@ Today a `thread.create` must name a mode, so the phone must know the modes of ea
 
 ## Tests
 
-1. "a Send now shows 'You stopped this turn.'"
-2. "a thread from the phone with no mode is refused"
+1. "the cause of a cancel decides the stop line"
+2. "a thread with no mode takes the default mode of its provider"
 
 ## Files
 
-Changed: `chat/protocol/events.ts`, `chat/protocol/schema.ts`, `chat/protocol/commands.ts`, `runner/queue/queue.ts`, `runner/queue/queue.test.ts`, `runner/core/core.ts`, `chat/client/thread-turns.ts`, and the fixtures in `tests/fixtures/protocol/`.
+Changed: `chat/protocol/events.ts`, `chat/protocol/schema.ts`, `chat/protocol/commands.ts`, `runner/queue/queue.ts`, `runner/queue/queue.test.ts`, `runner/thread/host.ts`, `runner/core/core.test.ts`, `chat/client/thread-turns.ts`, `chat/client/thread-turns.test.ts`, `web/src/api/fake-source/thread.ts`, and the fixtures in `tests/fixtures/protocol/`.
 
 ## Dependencies
 
