@@ -560,7 +560,10 @@ function RunViewInner({
             scrollToMessage(pinned.itemId, {
               align: "end",
               behavior: "smooth",
-              scrollMargin: -belowAnchor(anchors, pinned),
+              // The queue of the composer lies over the end of the view,
+              // so the buttons land above it, not under it.
+              scrollMargin:
+                overlayHeight(anchors, pinned) - belowAnchor(anchors, pinned),
             }),
           )
         }}
@@ -788,6 +791,23 @@ function belowAnchor(
     0,
     item.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom,
   )
+}
+
+/**
+ * The height of the queue of the composer over the end of the transcript
+ * (--conversation-overlay, which the queue sets on a box above the
+ * transcript), or 0 with no queue.
+ */
+function overlayHeight(
+  anchors: ReadonlyMap<string, HTMLElement>,
+  pinned: PinnedTarget,
+): number {
+  const anchor = anchors.get(pinned.anchorId)
+  if (anchor === undefined) return 0
+  const value = getComputedStyle(anchor).getPropertyValue(
+    "--conversation-overlay",
+  )
+  return Number.parseFloat(value) || 0
 }
 
 /** The run screen: the header, the transcript and the steer composer. */
