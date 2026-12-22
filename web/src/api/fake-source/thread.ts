@@ -2,6 +2,7 @@
 // `POST /v1/threads/:thread/commands`, as `runner/server/server.ts` serves
 // them. The stream takes its cursor from `after=` or the `Last-Event-ID`
 // header. A command gets its receipt, and writes its entries to the log.
+import { CLAUDE_PROVIDER } from "@jrnxf/agents/chat/client"
 import {
   commandErrorMessage,
   commandSchema,
@@ -16,6 +17,7 @@ import {
   type Command,
   type Entry,
   type Receipt,
+  type RunCancelCause,
 } from "@jrnxf/agents/chat/protocol"
 
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
@@ -205,8 +207,17 @@ function drain(store: FakeStore, thread: FakeThread) {
   })
 }
 
-/** Ends a running turn as a stop does: the cancel, each open approval, the result. */
-function cancelTurn(store: FakeStore, thread: FakeThread, turn: string) {
+/**
+ * Ends a running turn as a stop does: the cancel, each open approval, the
+ * result. The cancel names its cause, as the runner queue does (protocol
+ * spec 5.19).
+ */
+function cancelTurn(
+  store: FakeStore,
+  thread: FakeThread,
+  turn: string,
+  cause: RunCancelCause,
+) {
   stopReply(thread)
   store.append(
     thread.id,
@@ -214,6 +225,7 @@ function cancelTurn(store: FakeStore, thread: FakeThread, turn: string) {
       type: "run.cancel",
       from: thread.state.state === "waiting" ? "waiting" : "running",
       step: null,
+      cause,
     },
     { turn },
   )
@@ -266,7 +278,7 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       if (how === "interrupt") {
         // "Send now": the stop, the message of the next turn, then the end
         // of the stopped turn (thread screens spec 2.1).
-        const end = cancelTurn(store, thread, turn)
+        const end = cancelTurn(store, thread, turn, "send_now")
         const entry = startTurn(store, thread, command.draft.text, extra)
         end()
         return accepted(command, entry.seq)
@@ -286,7 +298,7 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       return accepted(command)
     }
     case "turn.cancel": {
-      const entry = cancelTurn(store, thread, command.turn)()
+      const entry = cancelTurn(store, thread, command.turn, "stop")()
       drain(store, thread)
       return accepted(command, entry.seq)
     }
@@ -438,7 +450,13 @@ function create(
   store: FakeStore,
   command: Extract<Command, { type: "thread.create" }>,
 ): { thread: FakeThread; receipt: Receipt } {
-  const thread = store.create(command.thread, runnerState("idle", command))
+  // With no mode, the thread takes the default mode of the provider, as the
+  // runner does (protocol spec 5.20).
+  const permissionMode = command.permissionMode ?? CLAUDE_PROVIDER.defaultMode
+  const thread = store.create(
+    command.thread,
+    runnerState("idle", { ...command, permissionMode }),
+  )
   store.append(thread.id, {
     type: "thread.start",
     runner: command.runner,
@@ -446,7 +464,7 @@ function create(
     provider: command.provider,
     model: command.model,
     ...(command.effort ? { effort: command.effort } : {}),
-    permissionMode: command.permissionMode,
+    permissionMode,
   })
   const entry = startTurn(store, thread, command.message.text, {
     draftId: command.message.id,

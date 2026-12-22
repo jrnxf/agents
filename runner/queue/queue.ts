@@ -9,6 +9,7 @@ import {
   type Receipt,
   REFUSAL,
   type Refusal,
+  type RunCancelCause,
   sendHow,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -213,14 +214,24 @@ export function makeQueue(options: {
     await start(doing, next, true)
   }
 
-  async function cut(doing: Doing, running: string, first?: Waiting) {
+  /**
+   * Stops the turn that runs. `cause` goes on the `run.cancel` (protocol
+   * spec 5.19): `stop` for a `turn.cancel`, from the owner or from a tool of
+   * another thread, and `send_now` for a `message.send` that interrupts.
+   */
+  async function cut(
+    doing: Doing,
+    running: string,
+    cause: RunCancelCause,
+    first?: Waiting,
+  ) {
     await request(doing, () => options.driver.stop(running))
     turn = null
     if (first) waiting = [first, ...waiting]
     write(
       doing,
       running,
-      { type: "run.cancel", from: "running", step: null },
+      { type: "run.cancel", from: "running", step: null, cause },
       true,
     )
   }
@@ -276,7 +287,7 @@ export function makeQueue(options: {
         }
         // The message waits first before the stop, so a failed start or a
         // failed write leaves it queued once, as after `ended`.
-        await cut(doing, turn, message)
+        await cut(doing, turn, "send_now", message)
         await start(doing, message, false)
         return
       }
@@ -292,7 +303,7 @@ export function makeQueue(options: {
       }
       case "turn.cancel": {
         // decide() refused a cancel of any turn but the one that runs.
-        await cut(doing, command.turn)
+        await cut(doing, command.turn, "stop")
         await startNext(doing)
         return
       }

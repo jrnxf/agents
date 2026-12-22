@@ -129,13 +129,14 @@ function isImageMediaType(value: string | undefined): value is ImageMediaType {
  * The line of a file that the agent reads from its path. The name and the
  * path go as JSON strings: a space, as in `Application Support`, stays in
  * one path, and a name cannot end its quotes or start a second line. A
- * file with no copy goes with no path.
+ * file with no copy goes with no path, and with the reason.
  */
 export function attachedLine(file: DriverFile): string {
   const head = `Attached: ${quotedLine(file.name)} (${formatBytes(file.bytes)})`
-  return file.path === null
+  if (file.path !== null) return `${head} at ${quotedLine(file.path)}`
+  return file.noCopy === "blocked"
     ? `${head} has no copy: a file or a link is where its folder goes.`
-    : `${head} at ${quotedLine(file.path)}`
+    : `${head} has no copy: the runner could not make one.`
 }
 
 /** Whether a file can go as an image block, from its row. */
