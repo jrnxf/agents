@@ -1,6 +1,6 @@
 # A background shell across turns: the task turn and its stop
 
-Status: built. The picks of the build are below.
+Status: built in PR 600. The picks of the build are below.
 
 Wave 7. Spec: [the runner](../spec.md), sections 5.13 and 5.15, and the owner's pick of question 7.6 (section 6, the picks of the second round).
 
