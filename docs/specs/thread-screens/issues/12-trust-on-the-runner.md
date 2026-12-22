@@ -28,6 +28,7 @@ So after runner issue 12 lands, the runner refuses each thread in a new folder, 
    | `folder_untrusted` on the receipt of `thread.create` | Mac | Opens the dialog for the folder again. The mark is gone, or the app read another path than the runner |
    | `folder_untrusted` on the receipt of `thread.create` | Phone | The runner's text under the composer: "Trust this folder on the Mac first." |
    | 400 `folder_missing` from `POST` | Mac | Closes the dialog. "This folder is not on this Mac. Choose another folder." |
+   | 400 `folder_too_wide` from `POST` | Mac | Keeps the dialog open. "This folder is too wide to trust. Pick a repository folder inside it." |
    | 400 `body_invalid` from `POST` | Mac | Closes the dialog and shows the runner's message. It is a bug of the app, so it gets no text of its own |
    | 404 `path_unknown` from `GET` or `POST` | Mac | An older runner, with no list and no refusal. The app uses the fallback of item 7, and "Trust and start" sends `thread.create` with no `POST` |
    | 503 `runner_unreachable` or 504 `runner_timeout` of the bridge | Mac | Closes the dialog. The line "The runner did not answer. Send works when it answers." No `thread.create` |
@@ -60,7 +61,7 @@ And:
 
 Only tests that guard a named risk.
 
-1. "a thread starts in a folder that the runner refused to trust": a unit test of the flow of item 3 in `chat/client/trust.test.ts`. One table: a 2xx sends `thread.create` after the `POST`. `folder_missing`, `body_invalid`, 503 and 504 send no `thread.create`. A 404 `path_unknown` sends `thread.create` with no `POST`.
+1. "a thread starts in a folder that the runner refused to trust": a unit test of the flow of item 3 in `chat/client/trust.test.ts`. One table: a 2xx sends `thread.create` after the `POST`. `folder_missing`, `folder_too_wide`, `body_invalid`, 503 and 504 send no `thread.create`. A 404 `path_unknown` sends `thread.create` with no `POST`.
 2. "a new folder cannot start a thread after the runner update": a hidden desktop check, `desktop/e2e/new-folder.spec.ts`, steps 1 to 4 of the acceptance check. Score 80: the start of a thread in a new folder is a core flow, and only this level proves that the page calls the path and that the bridge passes a `POST` to it.
 
 The rule "a folder inside a trusted folder is trusted" keeps its test of issue 06 in `chat/client/trust.test.ts`.
@@ -88,8 +89,3 @@ Later: the hub copy spec carries the list to the phone (runner spec section 5.11
 
 - `PATCH` and `DELETE /v1/repositories/:id`: a later issue of the desktop shell, with a way to take back a mark on the Repositories screen.
 - The trust of a worktree that the runner made: runner issue 13.
-- A refusal of a mark on the home folder or a folder above it. Runner issue 12 skips them only at the first start. `POST` sets such a mark when the owner picks it. See open question 1.
-
-## Open questions
-
-1. **A mark on the home folder.** Should `POST /v1/repositories` refuse a mark on the home folder or a folder above it, with a code such as `folder_too_wide`? A mark there trusts each repository below it, and the first start of runner issue 12 skips such folders for that reason. PR 549 has no such code. If the runner adds it, item 5 gets one more row: "Pick a folder inside your home folder."
