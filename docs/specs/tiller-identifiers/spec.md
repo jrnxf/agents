@@ -1,0 +1,344 @@
+# Spec: the tiller identifiers
+
+Status: draft. The owner must pick the install path that takes the place of npm (section 4) and answer the questions of section 9. The issue files are in `issues/`.
+Date: 2026-12-22.
+
+Decision [0016](../../decisions/0016-the-app-is-named-tiller.md) names the app tiller. A separate change does the visible brand. This spec plans the rename of each identifier, the move of the running install on the owner's Mac, and the move off npm. It ships no code. The layout is in [the issue tracker note](../../agents/issue-tracker.md).
+
+## 1. Objective
+
+Each name that a machine reads says `tiller`, or stays on purpose with a reason in section 6. No release goes to npm. The owner's install keeps its threads, its settings and its drafts.
+
+The spec is a success when all of these are true:
+
+1. A search of `main` for `@jrnxf/agents`, `agents://`, `com.github.jrnxf.agents`, `Logs/agents`, `agents-source` and `Application Support/agents` finds hits only in the older specs and decisions, and in the lists of old names that the code keeps on purpose (`OLD_LABELS`).
+2. The release workflow makes a GitHub release and publishes nothing to npm.
+3. On the owner's Mac, `tiller.app` opens the six threads that the old app showed, and the runner runs under the label `com.github.jrnxf.tiller.runner`. No job with the old label is loaded.
+4. The owner's private project installs the app by the new path and its host runs it. The old npm package gets no new version.
+5. `bun preflight` and `bun run test:desktop` pass.
+
+## 2. Facts
+
+All read on 2026-12-22, on `main` at `d252056c` unless the row says otherwise.
+
+### 2.1 The repositories and the tags
+
+| Fact | Source |
+|---|---|
+| The renames are done: the old project has a new name, and this repository is `jrnxf/tiller` | The owner, about 21:50 UTC. The GitHub API answers `full_name: jrnxf/tiller` |
+| GitHub redirects the old name. A release file under `jrnxf/agents/releases/download/…` answers 301 to `jrnxf/tiller/…`. A raw file under `jrnxf/agents` answers 200 | `curl` on both URLs |
+| The redirect breaks if a new repository takes the name `jrnxf/agents` | [GitHub docs: renaming a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository) |
+| The old project has 35 tags, `v0.1.0-pre.1` to `v0.1.0-pre.35`. This repository has 28: `v0.1.0-pre.7` to `v0.1.0-pre.35`, with no `pre.21`. So all 28 tags of this repository have the name of a tag of the old project. The handoff said three. It was wrong | `git ls-remote --tags` of both repositories |
+| `codeload.github.com/jrnxf/tiller/tar.gz/refs/tags/v0.1.0-pre.33` answers 200 with the code of this repository. The same URL with `v0.1.0-pre.3` answers 404 | `curl` |
+| The old project has no GitHub release, so no pin of a release file of the old project exists | The GitHub API |
+| A code search of the owner's repositories for `jrnxf/tiller` finds no dependency pin. It finds notes about the old project in a backup of the owner's notes, which the notes tool files by repository path, and two old-project files that the search index has not moved yet | The GitHub code search API |
+
+### 2.2 npm
+
+| Fact | Source |
+|---|---|
+| `@jrnxf/agents` has 28 versions on npm. `latest` and `next` are `0.1.0-pre.35` | The npm registry |
+| The release workflow publishes the packed `.tgz` file to npm through trusted publishing (OIDC), in the GitHub environment `npm`, then moves `latest` | `.github/workflows/release.yml` lines 1 to 15, 45 to 53. `docs/release.md` lines 110 to 150 |
+| The same workflow already makes a GitHub release that carries the same `.tgz` file, and never replaces a release file | `.github/workflows/release.yml`, `docs/release.md` line 133 |
+| The owner's private project pins `@jrnxf/agents` from npm at an exact version, and its host deploys from its `main` | The owner's notes |
+| The examples pin `@jrnxf/agents` `0.1.0-pre.35` from npm | `examples/starter/package.json:13`, `examples/daily-digest/package.json:13` |
+| Three items of `registry.json` list `@jrnxf/agents` in `dependencies`. The shadcn CLI installs those in the app that adds the item | `registry.json:12`, `:220`, `:334` |
+| A git dependency gets the files of the repository. Bun runs its `prepare` script only when the package is in `trustedDependencies`, and does not install its dev dependencies first | [Bun docs: bun add, git dependencies](https://bun.com/docs/pm/cli/add) |
+| The package needs `web/dist/` and `dist/types/` at run time. Git holds neither: the pack step builds them | `package.json` `files`, `scripts/pack-check.ts` lines 44 to 52 |
+| Bun installs a dependency from a tarball URL | [Bun docs: bun add, tarball](https://bun.com/docs/pm/cli/add) |
+
+### 2.3 The Mac
+
+| Fact | Source |
+|---|---|
+| `app.setName(APP_NAME)` runs before any path read, so the Electron `userData` folder is `~/Library/Application Support/Agents` | `desktop/main/index.ts` lines 20 to 23, `desktop/identity.ts:8` |
+| The runner data folder is `~/Library/Application Support/agents/runner` | `chat/protocol/runner.ts` lines 10 to 15 |
+| The volume of the owner's Mac does not tell case apart, so `Agents` and `agents` are one folder. It holds the Chromium data of the window (`Local Storage` among it), `theme.json`, `window.json`, `show-in.json` and `runner/` | `diskutil info /`, a listing of the folder |
+| The runner store on the owner's Mac holds 6 threads and 509 entries. No entry holds the text `agents://threads/` | A read-only `sqlite3` count |
+| The launch agent plist names the label `com.github.jrnxf.agents.runner`, the program `…/agents/runner/bin/agents-runner` and `AssociatedBundleIdentifiers` `com.github.jrnxf.agents`. The job was not loaded | `~/Library/LaunchAgents`, `launchctl print` |
+| `~/Library/Logs/agents` holds `runner.log`, `runner.log.1` and `runner.stderr.log` | A listing |
+| `/Applications` holds `Agents.app`, and `~/Library/Preferences/com.github.jrnxf.agents.plist` exists | A listing |
+| `install()` of the launch agent boots out each label of `OLD_LABELS` and removes its plist. The list is empty | `runner/launchd/plist.ts:18`, `runner/launchd/agent.ts` lines 379 to 382 |
+| The window origin is `app://app`. It does not hold the app name, so `localStorage` stays with the data folder | `desktop/contract.ts:139` |
+| Codex uses `clientInfo.name` as the originator for attribution and as the client id in the OpenAI Compliance Logs. `title` is the display name | [Codex app-server docs](https://developers.openai.com/codex/app-server) |
+| Codex reads skills from `.agents/skills` in each folder from the working folder up to the repository root | [Codex docs: skills](https://developers.openai.com/codex/skills) |
+
+## 3. What comparable products did
+
+| Product and rename | Package or bundle id | Link scheme | Data folder | Old package | Source |
+|---|---|---|---|---|---|
+| Element, from Riot (2020) | Kept the bundle id `im.riot.app` | Replaced `riot` with `element` in v1.7.0, with no alias | Uses the old `Riot` folder when the new one does not exist. Never moves it | No npm package | [v1.6.8](https://github.com/element-hq/element-desktop/blob/v1.6.8/package.json), [v1.7.0](https://github.com/element-hq/element-desktop/blob/v1.7.0/package.json), [build.json](https://github.com/element-hq/element-desktop/blob/develop/element.io/release/build.json), [electron-main.ts](https://github.com/element-hq/element-desktop/blob/develop/src/electron-main.ts) |
+| Element web | Kept the `localStorage` prefix `mx_` from its first name through two renames | | | | [useLocalStorageState.ts](https://github.com/element-hq/element-web/blob/develop/apps/web/src/hooks/useLocalStorageState.ts) |
+| Tabby, from Terminus (2021) | Changed the app id from `org.terminus` to `org.tabby` | `tabby` | Copies `../terminus/config.yaml` into its own folder at start. Leaves the rest | | [v1.0.140](https://github.com/Eugeny/tabby/blob/v1.0.140/electron-builder.yml), [master](https://github.com/Eugeny/tabby/blob/master/electron-builder.yml), [config.ts](https://github.com/Eugeny/tabby/blob/master/app/lib/config.ts) |
+| Ferdium, from Ferdi (2022) | | | No move in the app, only scripts to run by hand. The issue "pre-existing users will lose their config" is still open | | [issue 4](https://github.com/ferdium/ferdium-app/issues/4), [scripts/migration](https://github.com/ferdium/ferdium-app/tree/develop/scripts/migration) |
+| Vercel CLI, from `now` (2020) | New package `vercel`, with the binaries `vercel` and `vc` and no `now` binary | | | Published `now` next to `vercel` at the same versions from 19.0.0 (2020-05-07) to 21.0.1 (2020-11-22), then deprecated it: "Please use "vercel" instead" | The npm registry |
+| `babel-eslint` (2020) | New scoped package `@babel/eslint-parser` | | | Deprecated: "babel-eslint is now @babel/eslint-parser" | The npm registry |
+| Biome, from Rome (2023) | New scoped package `@biomejs/biome`, with new version numbers (Rome ended at 12.1.3) | | | `rome` is not deprecated | The npm registry |
+
+No product checked renamed a launchd label or a lint plugin. Those picks rest on the facts of section 2 alone, and the rows say so.
+
+## 4. Leaving npm
+
+The owner's words: "make sure we're not using the npm agents repo anymore. for now we'll just do this all by hand. i may just deprecate agents on npm".
+
+### 4.1 Each place that publishes to npm or installs from it
+
+| Place | What it does today |
+|---|---|
+| `.github/workflows/release.yml` | `npm publish` and `npm dist-tag`, with `id-token: write` and the environment `npm` |
+| The trusted publisher on npmjs.com | Lets that workflow publish `@jrnxf/agents` |
+| The GitHub environment `npm` of this repository | Lets in only a run from `main` or a `v*` tag |
+| `docs/release.md` lines 110 to 150 | The npm steps, the check of `npm view`, the trusted publisher, a publish by hand |
+| `README.md` lines 85, 117 to 126 | "Install the app from npm", `bun add --exact @jrnxf/agents@next` |
+| `docs/agents.md:11`, `docs/host.md` lines 5, 318 to 335 | Install and update from npm |
+| `docs/decisions/0005-chat-registry-items.md:36` | "Install `@jrnxf/agents` at the version of the checkout" |
+| `examples/*/package.json`, `examples/*/README.md`, `examples/starter/.github/workflows/ci.yml:26` | The pin and the install note |
+| `registry.json` | Three items list `@jrnxf/agents` in `dependencies` |
+| The owner's private project | Its `package.json` and `bun.lock` pin `@jrnxf/agents` from npm |
+
+`scripts/pack-check.ts` packs the app and installs it into copies of the examples by a `file:` path. It does not read npm for the app, so it stays.
+
+### 4.2 The options
+
+The owner has not picked. The choice is open. The first four rows answer one question: how a project that pins the package gets it. The last row removes the pin: the app installs on its own and reads the agents from a folder (section 4.3).
+
+| Option | Holds the built web UI and types | Cost | Who does this |
+|---|---|---|---|
+| A GitHub release file: the project pins the `.tgz` URL of a release, `https://github.com/jrnxf/tiller/releases/download/v<version>/jrnxf-tiller-<version>.tgz` | Yes: the same bytes that npm got | Drop the npm steps of the workflow. An update changes one URL in the project, with a pin PR for each release | Agent: the workflow, the docs, the pin PR. Owner: the tag, the merge |
+| A git dependency on a tag (`github:jrnxf/tiller#v<version>`) | No. Git has no `web/dist/` and no `dist/types/`, and Bun runs no `prepare` of a git dependency unless trusted, with no dev dependencies (section 2.2) | Build output in git, or a trusted build step on each host | Agent |
+| A tarball in the private project's git, by `file:` | Yes | Each release adds a binary file to the history of that project. The project did this before `0.1.0-pre.25` and moved to npm | Agent: the pin PR. Owner: the merge |
+| A formula in the owner's Homebrew tap | It fits a CLI on a Mac. The private project imports the package as a library, and its host runs Linux | A formula and a library path both | Agent: the formula. Owner: the tap merge |
+| **A config folder (recommended)**: the app installs on its own from the release file. The agents live in a plain folder that tiller reads at run time, `~/.config/tiller/agents` by default, with an environment variable to name another folder. The folder can be a link from the owner's dotfiles. Tiller resolves `@jrnxf/tiller/*` and `zod` from its own install | Yes: the app install is the release file | A resolve plugin in the loader, a `tiller test` command, types for the editor, a host setting. No project pins the app, so a release needs no pin PR | Agent: the loader, the plugin, the commands, the docs, the private project PR, the dotfiles link. Owner: the folder setting of the host through the deploy vault, the merges |
+
+**Recommendation: the config folder, with the release file as the install of the app.** The choice stays open until the owner picks. Today each host change ships by a version PR, a tag and a pin PR in the private project (the owner's notes). The config folder removes the third step for good, and with it the order risk between the pin and the host. Pi, a coding agent, loads its extensions from a folder in the home folder and maps the imports of its own packages to its own copies (section 4.3). The release file stays the right install of the app itself: the workflow already makes it, it holds the built files, its URL never changes, and it needs no registry and no token, because this repository is public. Bun installs from a tarball URL (section 2.2).
+
+If the owner wants no change in how agents load, the pick is the release file alone, for the same reasons.
+
+### 4.3 The config folder option
+
+**How the app loads agents now.** The CLI takes `agents/` in the working folder (`platform/cli.ts:43`, `agentsDirOf`). `start`, `check` and the list command pass it to `loadRegistry` (`platform/registry.ts:295`). `loadRegistry` reads each subfolder and loads its `agent.ts` with a dynamic `import()` (`platform/registry.ts:339`). Bun resolves the imports of that file from its own folder upward, so `@jrnxf/agents/define` and `zod` come from the `node_modules` of the project that holds the folder. The skills come from `skills/` next to the agents folder (`platform/runs/agent-skills.ts:44`). The console shows the folder relative to the working folder, and shows no label for a folder outside it (`platform/http/routes/agents.ts:254`, `folderLabel`).
+
+**What the loader changes.**
+
+1. The folder comes from an environment variable (for example `TILLER_AGENTS`), else `$XDG_CONFIG_HOME/tiller/agents`, else `~/.config/tiller/agents`. The examples set the variable in their scripts.
+2. A Bun runtime plugin, registered before the first `import()`, maps `@jrnxf/tiller` and `@jrnxf/tiller/*` to the files of the install, and `zod` to the copy of the install. Bun runs `onResolve` at run time for each import, and a name that a plugin resolves is never auto-installed ([Bun docs: plugins](https://bun.com/docs/runtime/plugins)).
+3. Auto-install goes off. With no `node_modules` above the importing file, Bun installs each unknown import from npm on the fly ([Bun docs: auto-install](https://bun.com/docs/runtime/auto-install)). A folder under `~/.config` has none, so a typo would fetch a package. The service runs with `--no-install`. An agent that needs another package gets a `package.json` and a `bun install` in the folder, as pi documents.
+4. The skills folder stays next to the agents folder: `~/.config/tiller/skills`.
+5. `folderLabel` shows the folder with `~` in place of the home folder, so the console still names it and still shows no full path.
+6. Bun follows a link to its real path by default, so a dotfiles link makes the importer a file in the dotfiles. The plugin answers before the `node_modules` lookup, so the result is the same.
+7. `tiller test` runs `bun test` in the folder with the plugin as a preload, so `@jrnxf/tiller/testing` resolves. `tiller check` loads the folder as `start` does. A `tiller types` step writes a `tsconfig.json` in the folder whose `paths` name the types of the install, so the editor checks the agents.
+
+**What it changes for the owner's private project.**
+
+1. Its `package.json` drops `@jrnxf/agents` (and `zod`, if only the agents use it). A release of tiller no longer needs a PR there.
+2. Its `agents/` and `skills/` folders stay in its git. The host points the folder setting at its checkout, or the deploy links `~/.config/tiller/agents` to it.
+3. The host installs tiller from the release file, apart from the project. The service unit runs `tiller start` with the folder setting.
+4. Its CI and its checks run `tiller check` and `tiller test` from an installed tiller, not from its `node_modules`.
+5. The agents no longer name the version of tiller that they were written for. A change of `define` breaks them at load, not at install. `tiller check` before a deploy catches it.
+
+**Comparable products.**
+
+| Product | Folder | Imports of the host | Other packages | Source |
+|---|---|---|---|---|
+| Pi, a coding agent | `~/.pi/agent/extensions/`, and `.pi/extensions/` in a project | "Pi maps these imports to its own copies, so extensions share Pi's classes and registries": its own packages and `typebox` | A `package.json` next to the extension and `npm install` | [Pi docs: extensions](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/extensions.md) |
+| opencode | `~/.config/opencode/plugins/`, loaded at start | From a `package.json` in the config folder, which opencode installs with Bun | The same `package.json` | [opencode docs: plugins](https://opencode.ai/docs/plugins/) |
+
+Pi is the closer match: the host gives its own packages, and the user installs nothing for them. That is what the plugin of step 2 does.
+
+### 4.4 The old package
+
+The owner may run `npm deprecate @jrnxf/agents "Moved to https://github.com/jrnxf/tiller. Install from its GitHub releases."`. Vercel and `babel-eslint` both deprecated the old name with a pointer (section 3). This is an owner step. No agent runs it.
+
+## 5. The identifiers
+
+Each row: the value now, the new value, every place that reads it (outside the older specs and decisions), the pick and who does it.
+
+### 5.1 The package and its export condition
+
+| | Now | New |
+|---|---|---|
+| The package | `@jrnxf/agents` | `@jrnxf/tiller`, never published |
+| The desktop package | `@jrnxf/agents-desktop` (private) | `@jrnxf/tiller-desktop` |
+| The export condition | `agents-source` | `tiller-source` |
+| `repository.url` | `git+https://github.com/jrnxf/agents.git` | `git+https://github.com/jrnxf/tiller.git` |
+
+Where: `package.json` (the name, `repository`, 9 entries of `exports`), `tsconfig.json:17` (`customConditions`), `desktop/package.json:2`, `desktop/main/index.ts:21` (a comment), `scripts/lint/agents-plugin.ts:184-185, 465-466`, `scripts/lint/agents-plugin.test.ts`, `scripts/pack-check.ts:35`, `.github/workflows/release.yml:79` (the file name `jrnxf-agents-<v>.tgz`), `registry.json`, `bun.lock` (3 lines), and the imports of 336 files: 119 in `web/`, 87 in `platform/`, 60 in `runner/`, 27 in `tests/`, 17 in `desktop/`, 13 in `examples/`, 5 in `scripts/`, 3 in `docs/`, and `chat/server/index.ts`, `SPEC.md`, `README.md`. Docs that name the URL `github.com/jrnxf/agents`: `README.md:78, 120`, `examples/*/README.md`, `web/src/routes/agents.tsx:30`, `platform/profile/schema.ts:17` (the `$schema` URL of a run profile).
+
+Pick: rename all of them in one change. The name stays scoped, because the unscoped `tiller` on npm is a MongoDB library and only the owner can publish under `@jrnxf` (decision 0016). `babel-eslint` and Biome moved to a scoped name (section 3). Only this repository sets the export condition, so its rename breaks no reader. The old `$schema` URL keeps working through the redirect (section 2.1), so a profile in another repository can move when it likes. Who: agent, issue 02.
+
+### 5.2 The CLI
+
+| Now | New |
+|---|---|
+| The bin `agents` (`package.json:10`), `Usage: agents <command>` (`platform/cli.ts:18`) | The bin `tiller`, and the bin `agents` as an alias for a transition |
+
+Where: `package.json`, `platform/cli.ts`, `platform/reminders/cli.ts`, `platform/runs/cli.ts`, `platform/tickets/cli.ts`, the error and help text of about 30 files of `platform/` and `scripts/` (a search for `agents start|migrate|check|dev|sandbox|runs|reminders`), `sandbox/Containerfile`, `skills/agents-runs/SKILL.md` (it becomes `skills/tiller-runs/`), `examples/*/package.json` (`agents start`, `agents migrate`, `agents check`), `.env.example` and `examples/*/.env.example`, `README.md`, `SPEC.md`, `docs/agents.md`, `docs/host.md`, `docs/release.md`, `docs/desktop.md`, `docs/replay.md`. Outside this repository: the private project's scripts and deploy, the `ExecStart` of the host's service unit (`docs/host.md:155`), and the owner's installed copy of the `agents-runs` skill.
+
+Pick: the package ships `tiller`, and keeps `agents` as a second bin for the `0.2.x` releases. The alias removes the order risk between the private project's pin and the host's service unit, which the owner's deploy tooling writes outside this repository: either can change first. Vercel kept the old name working next to the new one for 7 months, then dropped it (section 3). A later issue removes the alias when the owner confirms that the unit runs `tiller`. Who: agent, issue 02. The unit: owner.
+
+### 5.3 The bundle id and the app name
+
+| | Now | New |
+|---|---|---|
+| `APP_NAME` | `Agents` | `tiller` |
+| `APP_ID` and `APP_BUNDLE_ID` | `com.github.jrnxf.agents` | `com.github.jrnxf.tiller` |
+
+Where: `desktop/identity.ts:8, 14`, `runner/launchd/plist.ts:25`, `desktop/scripts/package.ts:27, 109-110, 129, 136` (the `.app` folder, `appBundleId`, the protocol name), `desktop/main/index.ts:23` (`app.setName`), `docs/desktop.md:10`, and `AGENTS.md` (`Agents.app/Contents/MacOS/`).
+
+`APP_NAME` sets the Electron `userData` folder (section 2.3). So the rename moves the data: the folder becomes `~/Library/Application Support/tiller`. Section 5.5 gives the data folder the same name, so the window data and the runner data stay in one folder on any volume. Today they share one folder only because the owner's volume does not tell case apart.
+
+Pick: change the bundle id. Element kept its id, Tabby changed it (section 3). A new id is a new app to macOS: the alert grant, the Login Items entry and the preferences start again. That cost falls on one Mac here, because no build has left it (desktop shell spec 5.19). Who: agent, issue 03. The alert grant: owner, when macOS asks.
+
+### 5.4 The link scheme
+
+| Now | New |
+|---|---|
+| `LINK_SCHEME = "agents"` | `"tiller"` |
+
+Where: `chat/protocol/link-scheme.ts:3`, through `desktop/contract.ts:133` to `desktop/identity.ts:20`, `desktop/main/thread-links.ts` (the check and `setAsDefaultProtocolClient`), `desktop/scripts/package.ts:129` (`Info.plist`), `chat/protocol/thread-reference.ts:5` (`threadLinkPrefix`, which the runner tool of references and the title read), `web/src/components/row-menu.tsx:74` ("Copy link"), `web/src/router.tsx:738` (a comment), and the tests `desktop/main/thread-links.test.ts`, `desktop/e2e/thread-links.spec.ts`, `desktop/e2e/thread-scroll.spec.ts`, `chat/protocol/title.test.ts`, `web/src/components/thread/thread-reference.test.ts`, `runner/queue/queue.test.ts:511`. Docs: `docs/desktop.md:11`, desktop shell spec 5.19 and issue 13.
+
+Pick: register only `tiller`, and read no old prefix. Element replaced `riot` with `element` with no alias (section 3). The store on the owner's Mac holds no `agents://threads/` link (section 2.3), so nothing stored breaks. A link that the owner copied out of the app before the switch stops opening. Issue 04 counts the stored links again before the switch. Who: agent, issue 03.
+
+### 5.5 The launch agent, the folders and the binary
+
+| | Now | New |
+|---|---|---|
+| The label | `com.github.jrnxf.agents.runner` | `com.github.jrnxf.tiller.runner`, with the old label in `OLD_LABELS` |
+| The data folder | `~/Library/Application Support/agents/runner` | `~/Library/Application Support/tiller/runner` |
+| The log folder | `~/Library/Logs/agents` | `~/Library/Logs/tiller` |
+| The binary | `agents-runner` | `tiller-runner` |
+| The temporary folders | `agents-runner-cli-*`, `agents-runner-shells-<user>` | `tiller-runner-cli-*`, `tiller-runner-shells-<user>` |
+
+Where: `runner/launchd/plist.ts:12, 18`, `runner/launchd/paths.ts:17, 29`, `runner/launchd/agent.ts:100`, `chat/protocol/runner.ts:13` (the bridge in `desktop/main/bridge.ts` reads it), `desktop/main/runner.ts:38`, `desktop/scripts/package.ts:18, 86-87`, `scripts/build-runner.ts:3, 23, 123, 155`, `runner/drivers/claude/extract.ts:41, 143`, `runner/drivers/claude/process.ts:99`, the tests `runner/launchd/launchd.real.test.ts`, `runner/launchd/agent.test.ts`, `desktop/main/runner.test.ts`, `runner/drivers/claude/extract.test.ts`, `runner/drivers/claude/driver.test.ts:204`, and the fixture path in `scripts/record-sdk.ts:616`. Docs: `docs/desktop.md` lines 5 to 135, and the desktop shell spec rows that name the folders.
+
+Pick: rename all of them. The old label goes into `OLD_LABELS`, so each later install boots it out and removes its plist (runner issue 07 built this for a rename). The plist of the old job names a program inside the folder that moves, so the old job must stop before the move (section 7). No product checked renamed a launchd label. The temporary folders of the old names are left to macOS, which clears its temporary folder. Who: agent, issue 03.
+
+The data folder moves once, by hand, in issue 04. It is not migration code in the app. Element reads the old folder in code and Tabby copies one file in code (section 3), for many installs. Here one install exists. Ferdium shipped no move at all, and its users lost their setup (section 3): the move must happen, by one path or the other.
+
+### 5.6 The localStorage keys
+
+The keys now: `agents:feed-display`, `agents:sidebar-hidden`, `agents:workspace-last`, `agents:sidebar-folds`, `agents:sidebar-child-folds`, and `agents.thread-panel.<id>`, `agents.sent-commands.v1`, `agents.window-settings.v1`, `agents.source.tree-width`, `agents.threads.marks.v1`, `agents.thread.drafts.v1` and `.v2`, `agents.settings.v1`, `agents.trusted-folders.v1`, `agents.fake-runner-settings.v1`. Other keys have no prefix (`theme`, `chat-width`, `new-thread-defaults`, `new-thread-last`).
+
+Where: `web/src/hooks/use-feed-display.ts:8`, `web/src/components/shell.tsx:102-103`, `web/src/components/thin-sidebar.tsx:86, 92`, `web/src/components/thread/thread-context.tsx:42`, `web/src/components/thread/sent-commands.ts:9`, `web/src/lib/window-settings.ts:26`, `web/src/components/agent-source.tsx:234`, `chat/client/threads/marks.ts:30`, `chat/client/drafts.ts:22, 25`, `chat/client/settings.ts:52`, `chat/client/trust.ts:12`, `chat/client/runner-settings.ts:86`.
+
+| Option | Cost | Who does this |
+|---|---|---|
+| **Keep the keys (picked)** | None. The keys never show, and each origin already scopes them | Nobody |
+| Read the old key once, write the new one, remove the old | A read path in each of 15 places. A miss loses drafts or trusted folders | Agent |
+| A new key with no read of the old | The owner loses drafts, settings, folds and trusted folders | Agent |
+
+Pick: keep. Element kept `mx_` through two renames (section 3). In the window the keys live in the data folder, which moves whole (section 5.5), and the origin `app://app` does not change. In a browser or on the phone the origin is the address of the service, which the rename does not touch.
+
+### 5.7 The Codex client name
+
+| Now | New |
+|---|---|
+| `clientInfo: { name: "agents", title: "Agents", version: "1" }` (`runner/providers/codex.ts:84`) | `{ name: "tiller", title: "tiller", version: "1" }` |
+
+Pick: change. Codex uses the name to attribute the requests and in the Compliance Logs (section 2.3), so it must name the product. The docs ask for the app version in `version`. That is a separate flaw, with its own commit. Who: agent, issue 02.
+
+### 5.8 The lint rules and the `.agents/` folder
+
+| Name | Pick | Reason | Who does this |
+|---|---|---|---|
+| The plugin `agents/*` and `scripts/lint/agents-plugin.ts` | Rename to `tiller/*` and `scripts/lint/tiller-plugin.ts` | AGENTS.md calls them "the rules of this repository", so the prefix names the repository. Lint fails on a disable comment that matches no rule, so a missed rename cannot pass. No product checked renamed a lint plugin. Where: `.oxlintrc.json:4, 125-128`, the disable comments of 10 files, `AGENTS.md` | Agent, issue 02 |
+| The `.agents/` folder | Keep | Codex reads `.agents/skills` (section 2.3), so the folder is shared by tools. The service reads `.agents/Containerfile` and `.agents/profile.jsonc` in each repository with a profile, so a rename moves files in each of them | Nobody |
+| `AGENTS.md` | Keep | The file name of agent instructions that many tools read. It is not the product name | Nobody |
+
+## 6. Names that stay
+
+| Name | Where | Reason |
+|---|---|---|
+| "Agents", the screen and the plural of agent | `web/src/components/nav.ts`, `platform/notify/budget-push.ts:141, 147` | Not the product name |
+| The `agents/` folder of a project | `docs/agents.md`, the examples, the loader | The folder of the agents of a project |
+| The `localStorage` keys | Section 5.6 | Section 5.6 |
+| The environment variables `AGENTS_*` (21 names) | `.env.example`, `platform/cli.ts`, `desktop/main/`, the tests | `AGENTS_URL` and `AGENTS_RUNS_TOKEN_FILE` live in the owner's shells and the deploy vault. A rename needs a host plan of its own. Question 3 of section 9 |
+| The Podman labels `agents.*`, the image tag `agents-sandbox:2` and the slice `agents.slice` | `platform/sandbox/` | The sweeper removes a container by its `agents.instance` label (`docs/host.md:261`). A new label leaves each running container to a hand cleanup. They never show to a person |
+
+## 7. The migration plan
+
+In this order. Steps 1 and 2 are done.
+
+| # | Step | Who does this |
+|---|---|---|
+| 1 | Rename the old project to a new name | Done by the owner, 2026-12-22 |
+| 2 | Rename this repository to `jrnxf/tiller`. GitHub redirects `jrnxf/agents` | Done by the owner, 2026-12-22 |
+| 3 | Never make a new repository named `jrnxf/agents`: it would break the redirect (section 2.1) | Owner |
+| 4 | Pick the install path of section 4.2 | Owner |
+| 5 | Merge issue 01 (off npm), issue 02 (the package, the CLI, the client name, the lint rules) and issue 03 (the Mac identifiers). No tag between them | Agent: the PRs. Owner: the merges |
+| 6 | Tag `v0.2.0-pre.1` on `main`. The workflow makes the GitHub release with `jrnxf-tiller-0.2.0-pre.1.tgz` and publishes nothing to npm | Owner (a tag waits for the owner's word) |
+| 7 | Open the PR of the owner's private project, and run its checks. With the release file: the release URL of step 6 in place of the npm version, `@jrnxf/agents` to `@jrnxf/tiller` in each import, `agents` to `tiller` in its scripts and deploy. With the config folder: drop the pin, install tiller on the host from the release file, and point the folder setting at the project's `agents/` (section 4.3) | Agent |
+| 8 | Check that no run is live, then merge the PR of step 7. The host deploys. The `agents` alias keeps the service unit working | Owner |
+| 9 | Change the `ExecStart` of the host's service unit to `tiller`, through the deploy vault and tooling, and deploy | Owner |
+| 10 | Move the install on the owner's Mac (issue 04): stop the old app and the old job, move the two folders, open `tiller.app`, remove the old app | Agent, with the owner's go. Owner: the alert grant |
+| 11 | Deprecate `@jrnxf/agents` on npm (section 4.4). Remove the trusted publisher on npmjs.com | Owner |
+| 12 | Delete the GitHub environment `npm` of this repository | Owner, or an agent with the owner's word |
+| 13 | File the notes about the old project under its new repository path, and the notes of this repository under `jrnxf/tiller`. The notes tool files them by repository path, so notes about the old project now load in sessions of this repository | Owner's word, then an agent |
+| 14 | Update the owner's installed copy of the `agents-runs` skill to `tiller-runs` | Agent, through the owner's dotfiles |
+| 15 | Remove the `agents` bin alias, once step 9 is done | Agent: a later issue |
+
+### 7.1 The running install on the owner's Mac
+
+Issue 04 holds the steps. The order matters:
+
+1. Count the stored links again (`agents://threads/` in the runner store). If the count is not 0, stop and ask the owner.
+2. Quit `Agents.app`. Boot out `com.github.jrnxf.agents.runner` if it is loaded, and check that no `agents-runner` process runs. The old plist names a program inside the folder that moves.
+3. Check that `~/Library/Application Support/tiller` and `~/Library/Logs/tiller` do not exist. If one does, stop: a `tiller.app` ran before the move and made a fresh store.
+4. Move `~/Library/Application Support/agents` to `…/tiller`, and `~/Library/Logs/agents` to `…/tiller`. A rename on one volume keeps each file as it is, `Local Storage` and `store.db` among them.
+5. Install the `tiller.app` of issue 03 and open it. Its `install()` copies `tiller-runner` into the moved folder, writes the new plist, and boots out the old label and removes its plist through `OLD_LABELS`.
+6. Remove `runner/bin/agents-runner` from the moved folder, `Agents.app`, and `~/Library/Preferences/com.github.jrnxf.agents.plist`.
+7. Check: the window shows the six threads, the settings and the theme of before, and `launchctl print gui/<uid>/com.github.jrnxf.tiller.runner` shows the job running.
+
+The old links with the old scheme: section 5.4. The `localStorage` keys: section 5.6.
+
+### 7.2 The tag collision
+
+After the renames, `jrnxf/tiller` is this repository. An old pin such as `github:jrnxf/tiller#v0.1.0-pre.33`, written for the old project, now gets the code of this repository. The 28 shared tags (`pre.7` to `pre.35`, no `pre.21`) give different code. The 7 tags of the old project only (`pre.1` to `pre.6`, `pre.21`) give a 404. A lock file that holds a commit of the old project probably fails, because this repository has no such commit. A fresh resolve takes the wrong code with no error.
+
+The search of section 2.1 found no such pin, and the old project has no release file to pin.
+
+| Option | Who does this |
+|---|---|
+| **Keep the tags. The first release after the rename is `v0.2.0-pre.1` (picked)** | Owner: the tag. Agent: the version in `package.json` and the examples |
+| Delete the 28 tags of this repository | Owner. It removes the GitHub release files of 28 versions, which the release file and the config folder of section 4.2 read |
+| Delete the tags of the old project | Owner. It fixes nothing: a pin on `jrnxf/tiller` reads this repository |
+
+Pick: keep the tags, and start the tiller releases at `0.2.0-pre.1`. A tag of this repository is a release with a file that a project can pin, so no tag is deleted. The next version would be `0.1.0-pre.36` in any case, which no old tag has. The bump of the minor version says that the release breaks each consumer: a new package name, a new CLI name and a new install path. Cargo reads `0.y.z` with `y` as the major version ([Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html)). From `v0.2.0-pre.1` on, a version of tiller names one code. Vercel kept its version line, and Biome started a new one (section 3). A pin of the old project, if one shows later, must name the new name of the old project.
+
+## 8. Who does what
+
+The owner only:
+
+1. Pick the install path (section 4.2) and answer section 9.
+2. Merge the PRs of issues 01 to 03, and the PR of the private project.
+3. Tag `v0.2.0-pre.1`.
+4. Change the host's service unit to `tiller` through the deploy vault, and run the deploy.
+5. Give the go for issue 04 on the Mac, and grant alerts to the new app when macOS asks.
+6. `npm deprecate @jrnxf/agents`, and remove the trusted publisher on npmjs.com.
+7. Delete the environment `npm`, or give an agent the word to do it.
+
+An agent:
+
+1. The PRs of issues 01, 02 and 03.
+2. The PR of the private project, with its checks.
+3. Issue 04 on the Mac, after the go.
+4. The refile of the notes, after the owner's word, and the update of the installed skill.
+5. The later removal of the `agents` alias.
+
+## 9. Open questions for the owner
+
+1. **The install path.** A config folder with the app installed from the release file (recommended), a release file that the project pins, a git dependency, a tarball in the private project, or a Homebrew formula (section 4.2). The choice is open.
+2. **The bundle id.** `com.github.jrnxf.tiller` (picked: it keeps the namespace of the current id and ties it to the GitHub account of the repository), or an id under a domain of the owner's.
+3. **The environment variables.** Keep `AGENTS_*` (picked for this spec), or a later rename to `TILLER_*` with a plan for the deploy vault.
+4. **The `registry.json` items.** With no npm, the shadcn CLI cannot install `@jrnxf/agents` for an app that adds a chat item. Issue 01 checks whether the CLI takes a tarball URL in `dependencies`. If not, the items drop the entry and the docs say to install the package first.
+5. **The old project.** Archive the old project so its tags stay read-only, or leave it as it is.
+
+## 10. The issues
+
+| # | Issue | Depends on |
+|---|---|---|
+| 01 | [Leave npm](issues/01-leave-npm.md) | The owner's pick of section 4.2 |
+| 02 | [The package, the CLI, the client name and the lint rules](issues/02-package-and-cli.md) | None. Lands with 01 and 03 before the tag |
+| 03 | [The Mac identifiers](issues/03-mac-identifiers.md) | None. Lands with 01 and 02 before the tag |
+| 04 | [Move the install on the owner's Mac](issues/04-move-the-mac-install.md) | 03, and the owner's go |
+| 05 | [Load agents from a config folder](issues/05-config-folder.md) | Only if the owner picks the config folder. 02 |
