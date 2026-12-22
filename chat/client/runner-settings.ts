@@ -7,6 +7,12 @@
 // gives the path in a dev build and in tests.
 import { z } from "zod"
 
+import {
+  runnerSettingsSchema,
+  type RunnerSettings as RunnerPathSettings,
+  type RunnerSettingsPatch,
+} from "../protocol"
+
 import type { StoragePort } from "./threads"
 
 /** "Keep the Mac awake while a turn runs" (runner spec 5.6). */
@@ -111,4 +117,54 @@ export function fakeRunnerSettings(storage: StoragePort): RunnerSettings {
       return Promise.resolve(next)
     },
   }
+}
+
+// The settings path of the runner (tools for threads spec 5.11): `GET` and
+// `PATCH /v1/settings`. A runner that gives the path reads its fields from
+// it, so "Needs a newer runner" goes away for those fields only. An older
+// runner answers 404, and the screens read "Needs a newer runner" again.
+
+/** Sends one request to the runner, with the `Protocol-Version` header. */
+export type RunnerRequest = (
+  path: string,
+  init?: RequestInit,
+) => Promise<Response>
+
+/** The settings that the runner keeps behind its settings path. */
+export type RunnerSettingsPath = {
+  /** The settings. Null: the runner has no settings path. */
+  read(): Promise<RunnerPathSettings | null>
+  /** Writes a part of the settings, and gives the settings after it. */
+  write(patch: RunnerSettingsPatch): Promise<RunnerPathSettings>
+}
+
+/** The settings path of a runner, over its requests. */
+export function runnerSettingsPath(send: RunnerRequest): RunnerSettingsPath {
+  return {
+    async read() {
+      const response = await send("/v1/settings")
+      if (response.status === 404) return null
+      if (!response.ok) {
+        throw new Error(`The runner answered ${response.status}.`)
+      }
+      return runnerSettingsSchema.parse(await response.json())
+    },
+    async write(patch) {
+      const response = await send("/v1/settings", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(patch),
+      })
+      if (!response.ok) {
+        throw new Error(`The runner answered ${response.status}.`)
+      }
+      return runnerSettingsSchema.parse(await response.json())
+    },
+  }
+}
+
+/** A window with no runner: no settings path. */
+export const noRunnerSettingsPath: RunnerSettingsPath = {
+  read: () => Promise.resolve(null),
+  write: () => Promise.reject(new Error("The runner has no settings path.")),
 }
