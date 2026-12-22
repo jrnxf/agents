@@ -20,10 +20,11 @@ const FIRST_HEAD_BYTES = 48 * KIB
 const FIRST_TAIL_BYTES = 8 * KIB
 
 /**
- * The most cuts of one event. In practice three strings of an event get
- * long (spec 5.15), and the cap keeps the work of one event short.
+ * The most cuts of one event (spec 5.15). Each cut writes a file of its
+ * whole string before the entry, so the cap bounds the file writes of one
+ * event. In practice three strings of an event get long.
  */
-export const MAX_CUTS = 16
+export const MAX_CUTS = 64
 
 /** A cut keeps the start and the end of its string, 6 parts to 1. */
 const HEAD_PARTS = 6
@@ -124,6 +125,20 @@ export function cutLine(bytes: number): string {
   return `\n[… ${sizeLabel(bytes)} cut …]\n`
 }
 
+/**
+ * The JSON bytes of the longest cut line that a cut of a string of `bytes`
+ * can get. A cut takes 1 to `bytes` bytes, and a smaller cut can have a
+ * longer label: `690 B` is longer than `2 KB`. In each unit the label grows
+ * with the size, so the top of each unit, up to `bytes`, is the longest.
+ */
+function longestLineBytes(bytes: number): number {
+  let longest = 0
+  for (const top of [999, 999_499, bytes]) {
+    longest = Math.max(longest, innerJsonBytes(cutLine(Math.min(top, bytes))))
+  }
+  return longest
+}
+
 /** The JSON bytes of the inside of a string, with no quotes. */
 function innerJsonBytes(text: string): number {
   return utf8Bytes(JSON.stringify(text)) - 2
@@ -147,21 +162,13 @@ function cutString(text: string, head: number, tail: number): string | null {
 
 /**
  * The string cut to fit `room` JSON bytes with its cut line, keeping at
- * least 1 KiB. The size label of the line is at most that of the whole
- * string, and the loop takes a few bytes more when it is not.
+ * least 1 KiB. It leaves room for the longest cut line that the cut can
+ * get, so the cut string is never over `room` unless it keeps only 1 KiB.
  */
 function roomCut(text: string, bytes: number, room: number): string | null {
-  let keep = Math.max(room - innerJsonBytes(cutLine(bytes)), CUT_MIN_BYTES)
-  let done: string | null = null
-  for (let tries = 0; tries < 4; tries += 1) {
-    const tail = Math.floor((keep * TAIL_PARTS) / (HEAD_PARTS + TAIL_PARTS))
-    done = cutString(text, keep - tail, tail)
-    if (done === null) return null
-    const extra = innerJsonBytes(done) - room
-    if (extra <= 0 || keep <= CUT_MIN_BYTES) return done
-    keep = Math.max(keep - extra, CUT_MIN_BYTES)
-  }
-  return done
+  const keep = Math.max(room - longestLineBytes(bytes), CUT_MIN_BYTES)
+  const tail = Math.floor((keep * TAIL_PARTS) / (HEAD_PARTS + TAIL_PARTS))
+  return cutString(text, keep - tail, tail)
 }
 
 /**
@@ -180,19 +187,49 @@ export function cutFileName(type: string, path: (string | number)[]): string {
 
 type Leaf = { path: (string | number)[]; text: string; bytes: number }
 
-/** Each string value of the event, with its path. Keys are not values. */
-function leaves(value: unknown, path: (string | number)[], out: Leaf[]) {
-  if (typeof value === "string") {
-    out.push({ path, text: value, bytes: innerJsonBytes(value) })
-  } else if (Array.isArray(value)) {
-    for (const [index, item] of value.entries()) {
-      leaves(item, [...path, index], out)
-    }
-  } else if (value !== null && typeof value === "object") {
-    for (const [key, item] of Object.entries(value)) {
-      leaves(item, [...path, key], out)
+/** A value of the event, with its key and the node that holds it. */
+type Node = {
+  value: unknown
+  key: string | number
+  parent: Node | null
+}
+
+/** The keys from the root of the event to the node. */
+function pathOf(node: Node): (string | number)[] {
+  const path: (string | number)[] = []
+  for (let at: Node | null = node; at?.parent != null; at = at.parent) {
+    path.push(at.key)
+  }
+  return path.toReversed()
+}
+
+/**
+ * Each string value of the event, with its path, in the order of the JSON.
+ * Keys are not values. It walks with a stack of its own, so a deep event
+ * cannot overflow the call stack, and it makes the path of a string only.
+ */
+function leaves(root: unknown): Leaf[] {
+  const out: Leaf[] = []
+  const stack: Node[] = [{ value: root, key: "", parent: null }]
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    const { value } = node
+    if (typeof value === "string") {
+      out.push({
+        path: pathOf(node),
+        text: value,
+        bytes: innerJsonBytes(value),
+      })
+    } else if (value !== null && typeof value === "object") {
+      const items: [string | number, unknown][] = Array.isArray(value)
+        ? [...value.entries()]
+        : Object.entries(value)
+      // The stack takes the last item first: push them in reverse.
+      for (const [key, item] of items.toReversed()) {
+        stack.push({ value: item, key, parent: node })
+      }
     }
   }
+  return out
 }
 
 function setAt(
@@ -215,12 +252,12 @@ function cutEntryBytes(path: (string | number)[], bytes: number): number {
 }
 
 /**
- * The least bytes that a later cut can leave of its string, with its cut
- * in the list: 1 KiB, the cut line, the cut and its comma. A string that a
- * cut cannot make smaller keeps all of its bytes.
+ * The most bytes that a later cut leaves of its string at its least, with
+ * its cut in the list: 1 KiB, the longest cut line, the cut and its comma.
+ * A string that a cut cannot make smaller keeps all of its bytes.
  */
 function leastBytes(leaf: Leaf, bytes: number): number {
-  const cut = CUT_MIN_BYTES + innerJsonBytes(cutLine(bytes))
+  const cut = CUT_MIN_BYTES + longestLineBytes(bytes)
   return Math.min(leaf.bytes, cut + cutEntryBytes(leaf.path, bytes) + 1)
 }
 
@@ -228,9 +265,10 @@ function leastBytes(leaf: Leaf, bytes: number): number {
  * Cuts an event over the size limit until it fits (spec 5.15). It cuts the
  * longest string first, then the next one, at most `MAX_CUTS` strings. A
  * cut keeps the start and the end of its string, 6 parts to 1, with the cut
- * line between them. The first cut keeps at most 48 KiB and 8 KiB, and
- * leaves 1 KiB to each later string that it can cut. A later cut keeps the
- * room that is left, at least 1 KiB. A string under 1 KiB is never cut, a
+ * line between them. The first cut keeps at most 48 KiB and 8 KiB, and at
+ * most the room that the other strings leave whole. When that room is
+ * under 1 KiB, it leaves about 1 KiB to each later string that it can cut.
+ * A later cut keeps the room that is left, at least 1 KiB. A string under 1 KiB is never cut, a
  * cut never splits a character, and a cut that would not make the event
  * smaller is no cut. An event that still does not fit goes on with the
  * cuts that it got. Each `file` of the cut is null: the host fills it.
@@ -249,9 +287,7 @@ export function cutEvent<T extends { type: string }>(
   if (size <= limit) return { event, parts: [] }
   // A copy with JSON values only, as the store writes it.
   const copy = JSON.parse(json) as Record<string, unknown>
-  const found: Leaf[] = []
-  leaves(copy, [], found)
-  const longest = found
+  const longest = leaves(copy)
     .map((leaf) => ({ leaf, bytes: utf8Bytes(leaf.text) }))
     .filter((one) => one.bytes >= CUT_MIN_BYTES)
     .toSorted((a, b) => b.leaf.bytes - a.leaf.bytes)
@@ -271,11 +307,15 @@ export function cutEvent<T extends { type: string }>(
     const room = limit - (size - leaf.bytes) - nextList
     let done: string | null
     if (parts.length === 0) {
-      // The first cut leaves to each later string the least that its cut
-      // keeps, so that the event can fit after all of them.
+      // The first cut keeps the room that the other strings leave whole.
+      // When that is too little for a cut, it leaves to each later string
+      // the least that its cut keeps, so that the event can fit after all
+      // of them.
       let budget = room
-      for (const later of longest.slice(index + 1)) {
-        budget += later.leaf.bytes - leastBytes(later.leaf, later.bytes)
+      if (room < CUT_MIN_BYTES + longestLineBytes(bytes)) {
+        for (const later of longest.slice(index + 1)) {
+          budget += later.leaf.bytes - leastBytes(later.leaf, later.bytes)
+        }
       }
       done = cutString(leaf.text, FIRST_HEAD_BYTES, FIRST_TAIL_BYTES)
       if (done === null || innerJsonBytes(done) > budget) {

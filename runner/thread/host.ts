@@ -63,7 +63,7 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
-import { cutEvent, cutFileName, type CutPart } from "./cut"
+import { cutEvent, cutFileName, type CutOutcome, type CutPart } from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
 import { trackOpen } from "./snapshot"
 
@@ -968,7 +968,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   async function fitEvent<T extends { type: string }>(
     event: T,
   ): Promise<{ event: T; holds: string[] }> {
-    const { event: fitted, parts } = cutEvent(event)
+    let outcome: CutOutcome<T>
+    try {
+      outcome = cutEvent(event)
+    } catch (error) {
+      // A cut that fails keeps the event whole, as an event that does not
+      // fit (spec 5.15): the log never loses an event for its size.
+      console.error(
+        `The cut of ${event.type} in the thread ${thread} failed.`,
+        error,
+      )
+      return { event, holds: [] }
+    }
+    const { event: fitted, parts } = outcome
     if (parts.length === 0) return { event, holds: [] }
     const holds: string[] = []
     const cuts: Cut[] = []
@@ -1093,7 +1105,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       id: crypto.randomUUID(),
       state: "pending",
     }
-    // The input or the text of a approval can be long: it is cut too.
+    // The input of an approval can be long: it is cut too.
     const fitted = await fitEvent(event)
     const entry = append(turn, fitted.event)
     commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
@@ -1116,7 +1128,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       id: crypto.randomUUID(),
       state: "pending",
     }
-    // The input or the text of a question can be long: it is cut too.
+    // The text of a question can be long: it is cut too.
     const fitted = await fitEvent(event)
     const entry = append(turn, fitted.event)
     commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])

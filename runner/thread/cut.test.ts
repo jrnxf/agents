@@ -7,6 +7,7 @@ import {
   REFUSAL,
   type Command,
   type Entry,
+  type JsonObject,
   type ResultEvent,
   type StoredEventBody,
 } from "@jrnxf/agents/chat/protocol"
@@ -18,9 +19,9 @@ import { join } from "node:path"
 import { ATTACHMENTS_FOLDER } from "../attachments/store"
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeStep } from "../drivers/fake"
-import { cutEvent, MAX_CUTS } from "./cut"
+import { cutEvent } from "./cut"
 
-import type { ApprovalAsk } from "../queue/types"
+import type { ApprovalAsk, DriverSink, QuestionAsk } from "../queue/types"
 
 const KIB = 1024
 const HOUR = 60 * 60 * 1000
@@ -51,10 +52,12 @@ function runnerWith(
   const folder = mkdtempSync(join(tmpdir(), "runner-cut-"))
   cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
   const clock = { now: 1_000_000 }
+  const sinks: DriverSink[] = []
   const runner: Runner = startRunner({
     folder,
-    makeDriver: ({ sink }) =>
-      makeFakeDriver({
+    makeDriver: ({ sink }) => {
+      sinks.push(sink)
+      return makeFakeDriver({
         sink,
         script: () => ({
           steps: [
@@ -65,12 +68,13 @@ function runnerWith(
           ],
           result,
         }),
-      }),
+      })
+    },
     keepAwake: { setTurns() {}, stop() {} },
     now: () => clock.now,
   })
   cleanups.push(() => runner.stop())
-  return { folder, clock, runner }
+  return { folder, clock, runner, sinks }
 }
 
 function create(thread: string, text: string): Command {
@@ -108,10 +112,41 @@ async function entriesUntil(
 /** A text of `bytes` UTF-8 bytes, with a start and an end that differ. */
 function longText(bytes: number): string {
   const lines: string[] = []
-  for (let n = 0; lines.join("\n").length < bytes; n += 1) {
-    lines.push(`line ${n} of the output`)
+  let length = -1
+  for (let n = 0; length < bytes; n += 1) {
+    const line = `line ${n} of the output`
+    lines.push(line)
+    length += line.length + 1
   }
   return lines.join("\n").slice(0, bytes)
+}
+
+/** The size of the event as the log holds it: each file of a cut is an id. */
+function loggedBytes(event: object): number {
+  const cuts = cutsOf(event).map((cut) => ({ ...cut, file: "f".repeat(64) }))
+  return eventBytes(cuts.length === 0 ? event : { ...event, cut: cuts })
+}
+
+/** A random number from 0 to 1, the same for each run of a seed. */
+function seeded(seed: number): () => number {
+  let state = seed
+  return () => {
+    state = (state + 0x6d2b79f5) | 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296
+  }
+}
+
+/** A text of about `length` characters of one, two and three bytes. */
+function mixedText(length: number, random: () => number): string {
+  const kinds = ["x", "é", "中", "\n"]
+  let text = ""
+  while (text.length < length) {
+    const kind = kinds[Math.floor(random() * kinds.length)] ?? "x"
+    text += kind.repeat(1 + Math.floor(random() * 50))
+  }
+  return text.slice(0, length)
 }
 
 /** A string with no lone surrogate: no cut fell inside a character. */
@@ -161,43 +196,58 @@ test("a long tool output loses its middle for good", async () => {
 // Bug: the first cut keeps 56 KiB of the first string, and the event, with
 // a second long string, stays over the limit.
 test("an event with two long strings stays over the limit", () => {
-  const first = longText(60 * KIB)
-  const second = `${longText(60 * KIB)}!`
-  const event = {
+  const tool = {
     type: "tool.input",
     step: 1,
     toolName: "Write",
     toolUseId: "toolu_1",
-    input: {
-      file_path: "/home/user/a.txt",
-      content: second,
-      old: first,
-      // A third string over 1 KiB, which the two cuts leave whole.
-      note: longText(2 * KIB),
-    },
+  }
+  const fits = (input: Record<string, unknown>) => {
+    const { event } = cutEvent({ ...tool, input })
+    expect(loggedBytes(event)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
+    return event
   }
 
-  const { event: fitted, parts } = cutEvent(event)
-
-  expect(eventBytes(fitted)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
-  expect(cutsOf(fitted)).toEqual([
+  // Two strings of 60 KiB: the first cut keeps the room that the second
+  // leaves whole, and the event fits after one cut.
+  const second = `${longText(60 * KIB)}!`
+  const twice = fits({ content: second, old: longText(60 * KIB) })
+  expect(cutsOf(twice)).toEqual([
     { path: ["input", "content"], bytes: second.length, file: null },
-    { path: ["input", "old"], bytes: first.length, file: null },
   ])
-  expect(parts.map((part) => part.whole)).toEqual([second, first])
-  // The first cut keeps its 48 KiB and 8 KiB, and leaves the second
-  // string the room that is left.
-  const input = (fitted as typeof event).input
-  expect(input.content.length).toBeGreaterThan(50 * KIB)
-  expect(input.old.length).toBeLessThan(input.content.length)
 
-  // One long string and twenty of 1.2 KiB: the first cut leaves room for
-  // the cuts after it, and the event fits after them.
-  const many: Record<string, string> = { content: longText(300 * KIB) }
-  for (let n = 0; n < 20; n += 1) many[`part${n}`] = longText(1229)
-  const { event: alsoFitted } = cutEvent({ ...event, input: many })
-  expect(eventBytes(alsoFitted)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
-  expect(cutsOf(alsoFitted).length).toBeLessThanOrEqual(MAX_CUTS)
+  // One long string and three of 4 KiB: one cut, and the three stay whole.
+  const three = fits({
+    content: longText(300 * KIB),
+    a: longText(4 * KIB),
+    b: longText(4 * KIB),
+    c: longText(4 * KIB),
+  })
+  expect(cutsOf(three).map((cut) => cut.path)).toEqual([["input", "content"]])
+
+  // Forty strings of 3 KiB: the first cut leaves about 1 KiB to each later
+  // one, and the event fits after them.
+  const forty: Record<string, string> = {}
+  for (let n = 0; n < 40; n += 1) forty[`part${n}`] = longText(3 * KIB)
+  expect(cutsOf(fits(forty)).length).toBeGreaterThan(1)
+
+  // Random events that can fit: one long string, up to 30 strings of 1 to
+  // 3 KiB, and up to 30 KiB of short strings. A cut line can be longer
+  // than the one of the whole string (`690 B`, `2 KB`), so the event can
+  // end a few bytes over.
+  const random = seeded(569)
+  for (let n = 0; n < 300; n += 1) {
+    const input: Record<string, string> = {
+      content: longText(100 * KIB + Math.floor(random() * 300 * KIB)),
+    }
+    const mid = Math.floor(random() * 30)
+    for (let k = 0; k < mid; k += 1) {
+      input[`mid${k}`] = mixedText(KIB + Math.floor(random() * 2 * KIB), random)
+    }
+    const short = Math.floor(random() * 60)
+    for (let k = 0; k < short; k += 1) input[`short${k}`] = longText(500)
+    fits(input)
+  }
 })
 
 // Bug: an event that a cut cannot make fit loses its cuts, and its long
@@ -259,10 +309,11 @@ test("a failed write of the file loses the event", async () => {
 
 // Bug: an approval holds the whole input of a tool, and a result its whole
 // text, and the two go into the log with no cut.
-test("a long approval and a long result are cut", async () => {
+test("a long approval, question and result are cut", async () => {
   const content = longText(300 * KIB)
+  const asking = longText(100 * KIB)
   const text = longText(200 * KIB)
-  const { runner } = runnerWith([], {
+  const { clock, runner, sinks } = runnerWith([], {
     approval: {
       step: null,
       toolName: "Write",
@@ -282,15 +333,21 @@ test("a long approval and a long result are cut", async () => {
   await runner.command(create(thread, "Write it."))
   const asked = (await entriesUntil(runner, thread, "approval")).at(-1)
   const approval = asked?.event.id
-  if (asked === undefined || typeof approval !== "string") {
+  const turn = asked?.turn
+  const sink = sinks.at(-1)
+  if (typeof approval !== "string" || turn == null || sink === undefined) {
     throw new Error("No approval entry.")
   }
-  expect(eventBytes(asked.event)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
-  expect(cutsOf(asked.event)).toMatchObject([
-    { path: ["input", "content"], bytes: content.length },
-  ])
-  expect(cutsOf(asked.event)[0]?.file).toEqual(expect.any(String))
-
+  // The end of the turn closes the question, with no answer.
+  const question: QuestionAsk = {
+    step: null,
+    toolUseId: "toolu_q",
+    questions: [
+      { question: asking, header: "Pick", options: [], multiSelect: false },
+    ],
+  }
+  sink.question(turn, question).catch(() => undefined)
+  await entriesUntil(runner, thread, "question")
   await runner.command({
     id: crypto.randomUUID(),
     thread,
@@ -298,14 +355,61 @@ test("a long approval and a long result are cut", async () => {
     approval,
     answer: "approve",
   })
-  const ended = (await entriesUntil(runner, thread)).at(-1)
-  if (ended === undefined) throw new Error("No result entry.")
-  expect(eventBytes(ended.event)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
-  const [cut] = cutsOf(ended.event)
-  expect(cut).toMatchObject({ path: ["text"], bytes: text.length })
-  if (cut?.file == null) throw new Error("The cut of the result has no file.")
-  const file = await runner.attachments.open(cut.file)
-  expect(await file?.file.text()).toBe(text)
+  const entries = await entriesUntil(runner, thread)
+
+  // Each of the three fits and holds a cut whose file stays after the
+  // sweep: the commit of its entry holds the file for the thread.
+  clock.now += 25 * HOUR
+  await runner.attachments.sweep(clock.now)
+  const wholes = new Map([
+    ["approval", content],
+    ["question", asking],
+    ["result", text],
+  ])
+  for (const [type, whole] of wholes) {
+    const entry = entries.find((one) => one.event.type === type)
+    if (entry === undefined) throw new Error(`No ${type} entry.`)
+    expect(eventBytes(entry.event)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
+    const [cut, ...more] = cutsOf(entry.event)
+    expect(more).toEqual([])
+    expect(cut?.bytes).toBe(whole.length)
+    if (cut?.file == null) throw new Error(`The cut of ${type} has no file.`)
+    const file = await runner.attachments.open(cut.file)
+    expect(await file?.file.text()).toBe(whole)
+  }
+})
+
+// Bug: an event nested many levels deep overflows the call stack of the
+// cut, and the event is lost, or the turn never ends.
+test("a deep event stops the turn", async () => {
+  let input: JsonObject = { text: "end" }
+  for (let level = 0; level < 30_000; level += 1) input = { next: input }
+  const deep = {
+    type: "tool.input",
+    step: 1,
+    toolName: "Write",
+    toolUseId: "toolu_1",
+    input,
+  }
+  // The cut walks the event with a stack of its own.
+  expect(() => cutEvent(deep)).not.toThrow()
+  const { runner } = runnerWith([
+    {
+      type: "tool.input",
+      step: 1,
+      toolName: "Write",
+      toolUseId: "toolu_1",
+      input,
+    },
+  ])
+  const thread = crypto.randomUUID()
+  await runner.ready
+  await runner.command(create(thread, "Write it."))
+
+  const entries = await entriesUntil(runner, thread)
+  const types = entries.map((entry) => entry.event.type)
+  expect(types).toContain("tool.input")
+  expect(types.at(-1)).toBe("result")
 })
 
 // Bug: a cut falls inside a character: the entry holds a lone surrogate,
