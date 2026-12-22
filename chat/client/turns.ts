@@ -225,22 +225,19 @@ function startsTurn(step: StreamStep, current: StreamStep[]): boolean {
 /**
  * Milliseconds from `from` to `to`, less the time that the run waited.
  *
- * An open wait goes on to the present. The clock of the page ticks once a
- * second, so an event can be newer than `now`: the result of an approved
- * call comes before the resume that closes the wait. Such an event still
- * falls in the wait, so the time does not grow until the resume.
+ * An open wait holds all of the span after its start. The result of an
+ * approved call comes before the resume that closes the wait, so it falls
+ * in the wait, and the time does not change when the resume comes.
  */
 export function activeMs(
   from: number,
   to: number,
   waits: readonly Wait[],
-  now: number,
 ): number {
   if (to <= from) return 0
   let ms = to - from
   for (const wait of waits) {
-    const end = wait.to ?? Math.max(now, to)
-    const overlap = Math.min(to, end) - Math.max(from, wait.from)
+    const overlap = Math.min(to, wait.to ?? to) - Math.max(from, wait.from)
     if (overlap > 0) ms -= overlap
   }
   return Math.max(0, ms)
@@ -333,7 +330,7 @@ function callGroup(
         ? maxOf(results)
         : null
   let durationMs: number | null = null
-  if (from !== null && to !== null) durationMs = activeMs(from, to, waits, now)
+  if (from !== null && to !== null) durationMs = activeMs(from, to, waits)
   else if (steps.length === 1) durationMs = steps[0]?.durationMs ?? null
   const sorted = steps
     .filter((s) => s.inputAt !== null)
@@ -479,7 +476,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
     let durationMs: number | null = null
     let modelMs: number | null = null
     if (start !== null && end !== null && !reused) {
-      durationMs = activeMs(start, end, waits, now)
+      durationMs = activeMs(start, end, waits)
       const callEnd = modelEnd(steps)
       const modelTo =
         callEnd === null
@@ -487,7 +484,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
             ? start
             : end
           : Math.min(callEnd, end)
-      modelMs = Math.min(durationMs, activeMs(start, modelTo, waits, now))
+      modelMs = Math.min(durationMs, activeMs(start, modelTo, waits))
     }
 
     const text = steps

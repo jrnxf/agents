@@ -772,11 +772,6 @@ function SendFailure({
 }
 
 /**
- * How far the end of the item is below the buttons of the target. A turn
- * can hold more than one card, and its end can be far below the buttons.
- * A jump to the end of the item minus this lands on the buttons.
- */
-/**
  * The height of the queue of the composer that lies over the end of the
  * transcript (--conversation-overlay), at the buttons of the pinned target.
  * The jump lands the buttons above it: the end alone left them under the
@@ -794,6 +789,11 @@ function overlayAt(
   return Number.isFinite(overlay) ? overlay : 0
 }
 
+/**
+ * How far the end of the item is below the buttons of the target. A turn
+ * can hold more than one card, and its end can be far below the buttons.
+ * A jump to the end of the item minus this lands on the buttons.
+ */
 function belowAnchor(
   anchors: ReadonlyMap<string, HTMLElement>,
   pinned: PinnedTarget,
