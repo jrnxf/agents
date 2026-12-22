@@ -243,6 +243,8 @@ export function ThreadComposer({
   }
   // Why the last stop, remove or pick did not go, under the field.
   const [error, setError] = React.useState<string | null>(null)
+  // The last refusal of the notes limits: a note remove clears only it.
+  const notesRefusal = React.useRef<string | null>(null)
   const [cancelling, setCancelling] = React.useState(false)
   const [removing, setRemoving] = React.useState<string | null>(null)
   const [files, setFiles] = React.useState<readonly DraftFile[]>([])
@@ -320,6 +322,7 @@ export function ThreadComposer({
     // The limits of notes spec 5.2, before the send. The draft stays.
     const problem = draftProblem(draft)
     if (problem !== null) {
+      notesRefusal.current = problem
       setError(problem)
       return
     }
@@ -605,13 +608,12 @@ export function ThreadComposer({
                 placeOf={(note) =>
                   notePlace(note, { entries: log.entries, turns })
                 }
-                // The popover of the note opens here with issue 04. Until
-                // then the title of the chip shows its place and words.
-                onEdit={() => undefined}
                 onRemove={(note) => {
                   removeDraftNote(appDrafts, threadId, note.id)
                   // A refusal of the limits goes with the note that broke it.
-                  setError(null)
+                  // Another error stays.
+                  const refusal = notesRefusal.current
+                  setError((shown) => (shown === refusal ? null : shown))
                   field.current?.focus()
                 }}
               />

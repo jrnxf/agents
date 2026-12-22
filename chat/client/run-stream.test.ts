@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import { buildOutline } from "./outline"
 import {
+  callClockStart,
   LIVE_OUTPUT_CHARS,
   callPhase,
   initialRunView,
@@ -1199,6 +1200,54 @@ describe("reduceRunView step clock", () => {
       at(stored({ ...runStart, seq: 5, resumed: true }), 60_000),
     ])
     expect(view.waits).toEqual([{ from: 2_000, to: 60_000 }])
+  })
+
+  // The row of a call goes while its approval card shows, and comes back
+  // after the answer as a new timer. Its count must come from the stream.
+  test("after an approve, the clock of a call counts on from the time it showed", () => {
+    const input = (seq: number): RunStreamFrame =>
+      stored({
+        seq,
+        type: "tool.input",
+        step: 1,
+        toolName: "demo.send_mail",
+        toolUseId: "toolu_1",
+        input: { to: "owner@example.com" },
+      })
+    const secs = (view: RunView, now: number) => {
+      const start = view.steps[0] && callClockStart(view.steps[0])
+      return start == null ? null : Math.floor((now - start) / 1000)
+    }
+    const running = play([
+      at(stored(runStart), 1_000),
+      at(stored(toolStart), 1_500),
+      at(input(3), 2_000),
+    ])
+    // The row shows 2s just before the request comes.
+    expect(secs(running, 4_600)).toBe(2)
+    const held = play(
+      [
+        at(
+          stored({
+            seq: 4,
+            type: "approval.request",
+            step: 1,
+            toolName: "demo.send_mail",
+            toolUseId: "toolu_1",
+            input: { to: "owner@example.com" },
+          }),
+          4_600,
+        ),
+      ],
+      running,
+    )
+    expect(secs(held, 30_000)).toBeNull()
+    const resumed = play(
+      [at(stored({ ...runStart, seq: 5, resumed: true }), 90_000)],
+      held,
+    )
+    expect(secs(resumed, 90_000)).toBe(2)
+    expect(secs(resumed, 91_000)).toBe(3)
   })
 
   test("a resumed run starts the clock of its open step again", () => {

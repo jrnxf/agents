@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { isStored } from "../protocol"
 import { createEventMapper } from "../server"
 import { initialThreadLog, reduceThreadLog, type ThreadLog } from "./thread-log"
-import { threadStatus, threadTurns } from "./thread-turns"
+import { summaryStatus, threadStatus, threadTurns } from "./thread-turns"
 
 import type { SDKMessage as SdkMessage } from "@anthropic-ai/claude-agent-sdk"
 
@@ -1137,6 +1137,12 @@ describe("threadStatus", () => {
     expect(status("running")).toEqual({ kind: "working", ms: null })
     expect(status("waiting")).toEqual({ kind: "working", ms: null })
     expect(status("idle")).toEqual({ kind: "done" })
+    // The top bar of the skeleton says the same word from the summary, so
+    // no pill moves when the log loads. A wait with no known card claims no
+    // word: it may be a card the list has not seen.
+    expect(summaryStatus("running", null)).toEqual(status("running"))
+    expect(summaryStatus("idle", null)).toEqual(status("idle"))
+    expect(summaryStatus("waiting", null)).toBeNull()
   })
 })
 
