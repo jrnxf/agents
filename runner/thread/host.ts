@@ -21,8 +21,8 @@ import {
   type Draft,
   type Entry,
   type KeptCommand,
-  type OpenState,
   type MessageFrom,
+  type OpenState,
   type PrLinkEvent,
   type QuestionEvent,
   type QuestionUpdateEvent,
@@ -730,6 +730,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    */
   function halt({ group }: { group: boolean }): Promise<void> {
     closed = true
+    // A host that stopped keeps no open state from before the stop.
+    opened.clear()
     changes.stop()
     halting ??= (async () => {
       for (const approval of facts.approvals.values()) {

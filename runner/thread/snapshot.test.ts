@@ -10,6 +10,9 @@ import { join } from "node:path"
 import { startRunner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { startServer } from "../server/server"
+import { trackOpen } from "./snapshot"
+
+import type { HostFrame } from "./host"
 
 const cleanups: (() => void | Promise<void>)[] = []
 
@@ -154,4 +157,43 @@ test("a reader that joins in the middle of a step holds the text of a reader fro
   const joined = await late.until(lastDelta)
   expect(fromStart).toBe("Hello, world.")
   expect(joined).toBe(fromStart)
+})
+
+test("a delta that the host shows after the end of its step opens nothing", () => {
+  // One write shows its entries before its deltas, so the last delta of a
+  // step can come after its `step.end`.
+  const tracker = trackOpen()
+  let seq = 0
+  const entry = (event: {
+    type: string
+    [key: string]: unknown
+  }): HostFrame => {
+    seq += 1
+    return { type: "entry", entry: { seq, at: seq, turn: "t1", event } }
+  }
+  tracker.see(entry({ type: "step.start", step: 1, kind: "text" }))
+  tracker.see(entry({ type: "step.start", step: 2, kind: "tool" }))
+  tracker.see(
+    entry({ type: "step.end", step: 1, kind: "text", status: "done" }),
+  )
+  tracker.see(
+    entry({ type: "step.end", step: 2, kind: "tool", status: "done" }),
+  )
+  tracker.see({
+    type: "delta",
+    turn: "t1",
+    delta: { type: "text.delta", step: 1, text: "late", stored: false },
+  })
+  tracker.see({
+    type: "delta",
+    turn: "t1",
+    delta: {
+      type: "tool.output",
+      step: 2,
+      toolUseId: "call-1",
+      text: "late",
+      stored: false,
+    },
+  })
+  expect(tracker.open()).toBeNull()
 })

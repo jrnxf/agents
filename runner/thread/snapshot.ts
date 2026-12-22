@@ -26,6 +26,8 @@ export type OpenTracker = {
   see(frame: HostFrame): void
   /** What is open now, or null when nothing is. Copies. */
   open(): OpenState | null
+  /** Forgets all, as when the host stops. */
+  clear(): void
 }
 
 export function trackOpen(): OpenTracker {
@@ -33,19 +35,31 @@ export function trackOpen(): OpenTracker {
   // next turn started, and the end of one turn must not clear the other.
   let block: (OpenBlock & { turn: string }) | null = null
   const outputs = new Map<number, OpenToolOutput & { turn: string }>()
+  // The steps that started and did not end, each with its turn. A delta of
+  // another step is late: the host can show a delta after the `step.end` of
+  // its step, as one write shows its entries before its deltas.
+  const running = new Map<number, string>()
+
+  function clear() {
+    block = null
+    outputs.clear()
+    running.clear()
+  }
 
   function endTurn(turn: string) {
     if (block?.turn === turn) block = null
     for (const [step, output] of outputs) {
       if (output.turn === turn) outputs.delete(step)
     }
+    for (const [step, of] of running) {
+      if (of === turn) running.delete(step)
+    }
   }
 
   return {
     see(frame) {
       if (frame.type === "gone") {
-        block = null
-        outputs.clear()
+        clear()
         return
       }
       if (frame.type === "entry") {
@@ -56,6 +70,7 @@ export function trackOpen(): OpenTracker {
         }
         if (!("step" in event) || typeof event.step !== "number") return
         if (event.type === "step.start") {
+          if (turn !== undefined) running.set(event.step, turn)
           // A step of a subagent runs inside its Agent call, and the block
           // of the main loop goes on.
           if (
@@ -66,6 +81,7 @@ export function trackOpen(): OpenTracker {
           }
           block = null
         } else if (event.type === "step.end") {
+          running.delete(event.step)
           if (block?.step === event.step) block = null
           outputs.delete(event.step)
         }
@@ -73,6 +89,7 @@ export function trackOpen(): OpenTracker {
       }
       if (frame.type !== "delta") return
       const { delta, turn } = frame
+      if (running.get(delta.step) !== turn) return
       switch (delta.type) {
         case "text.delta":
         case "thinking.delta": {
@@ -121,5 +138,6 @@ export function trackOpen(): OpenTracker {
           })),
       }
     },
+    clear,
   }
 }
