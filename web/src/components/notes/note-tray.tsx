@@ -77,7 +77,7 @@ export function NoteTray({
       aria-label="Notes"
       // Two rows of chips, then the tray scrolls: 2 × 24px + a 6px gap.
       className={cn(
-        "flex max-h-13.5 basis-full flex-wrap gap-1.5 overflow-y-auto",
+        "flex max-h-13.5 basis-full scroll-fade-y flex-wrap gap-1.5 overflow-y-auto",
         className,
       )}
     >
@@ -120,16 +120,21 @@ function NoteChip({
       <button
         type="button"
         title={`${place}${gist === "" ? "" : ` · ${gist}`}`}
-        aria-label={`Note ${number}: ${place}. Edit the note`}
+        aria-label={`${KIND_NAME[kind]} ${number}: ${place}. Edit the note`}
         onClick={(event) => onEdit(note, event.currentTarget)}
         className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pr-1 pl-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <span className="font-medium text-muted-foreground num">{number}</span>
-        <Icon
-          aria-label={KIND_NAME[kind]}
-          className="size-3 shrink-0 text-muted-foreground"
-        />
-        <span className="max-w-40 shrink-0 truncate font-mono">{place}</span>
+        <Icon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+        <span
+          className={cn(
+            "max-w-40 shrink-0 truncate",
+            // A file or a selector shows as code. "Answer, turn 3" is words.
+            (kind === "diff" || kind === "page") && "font-mono",
+          )}
+        >
+          {place}
+        </span>
         {gist !== "" && (
           <span className="max-w-48 min-w-0 truncate text-muted-foreground">
             {gist}

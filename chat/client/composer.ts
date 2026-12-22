@@ -358,7 +358,8 @@ function noteCopy(anchor: Anchor): string {
       // The lines without their + and - marks.
       return on.lines.replaceAll(/^[+ -]/gm, "")
     case "page":
-      return on.quote ?? on.label ?? on.selector
+      // The place shows the selector already.
+      return on.quote ?? on.label ?? ""
     case undefined:
       return ""
   }
