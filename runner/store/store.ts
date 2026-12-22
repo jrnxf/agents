@@ -189,6 +189,8 @@ export type Store = {
   log(thread: string): { id: string; entries: Entry[] } | null
   /** Each command of a thread with its receipt, in no fixed order. */
   receipts(thread: string): KeptCommand[]
+  /** The receipt of one command of a thread, or null when it has none. */
+  receipt(thread: string, command: string): Receipt | null
   queue(thread: string): SavedQueue | null
   driver(thread: string): SavedDriver | null
   threads(): StoredThread[]
@@ -229,12 +231,14 @@ export type Store = {
     reset: boolean,
   ): boolean
   /**
-   * Keeps a fix notice that the watch sent for a head commit: one more try.
-   * False when the row is gone.
+   * Keeps the head commit of a fix notice. `tried` counts one more try: a
+   * notice that the thread took before counts none. False when the row is
+   * gone.
    */
   saveFix(
     key: { thread: string; repository: string; number: number },
     head: string,
+    tried: boolean,
   ): boolean
   /** Sets the tries of a pull request to 0: each check passed. */
   clearTries(key: { thread: string; repository: string; number: number }): void
@@ -754,6 +758,19 @@ export function openStore(options: StoreOptions): Store {
       }))
     },
 
+    receipt(thread, command) {
+      const row = run(() =>
+        orm
+          .select({ receipt: receipts.receipt })
+          .from(receipts)
+          .where(
+            and(eq(receipts.thread, thread), eq(receipts.command, command)),
+          )
+          .get(),
+      )
+      return row === undefined ? null : (JSON.parse(row.receipt) as Receipt)
+    },
+
     queue(thread) {
       if (!threadRow(thread)) return null
       const rows = run(() =>
@@ -900,11 +917,15 @@ export function openStore(options: StoreOptions): Store {
       )
     },
 
-    saveFix(key, head) {
+    saveFix(key, head, tried) {
       const updated = run(() =>
         orm
           .update(pullRequests)
-          .set({ fixHead: head, tries: sql`${pullRequests.tries} + 1` })
+          .set(
+            tried
+              ? { fixHead: head, tries: sql`${pullRequests.tries} + 1` }
+              : { fixHead: head },
+          )
           .where(pullRequestKey(key))
           .returning({ number: pullRequests.number })
           .all(),

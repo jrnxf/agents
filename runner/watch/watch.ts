@@ -94,6 +94,7 @@ export type WatchOptions = {
     | "setAutoFix"
     | "saveFix"
     | "clearTries"
+    | "receipt"
   >
   /** Each thread of the runner now. */
   threads(): WatchedThread[]
@@ -551,6 +552,16 @@ export function startWatch(options: WatchOptions): Watch {
     const id = causeId(
       `fix:${row.repository}#${row.number}:${head}:${failed[0]}`,
     )
+    // The thread has this notice already: the same head and check came
+    // back, as after a force-push back to an older head, or it was refused.
+    // No second send and no try. (A crash between a send and its `saveFix`
+    // lands here too, and that one try goes uncounted.)
+    const kept = store.receipt(row.thread, id)
+    if (kept !== null) {
+      if (kept.state === "accepted" && store.saveFix(row, head, false))
+        options.changed(row.thread)
+      return
+    }
     let receipt: Receipt
     try {
       receipt = await options.send({
@@ -568,12 +579,14 @@ export function startWatch(options: WatchOptions): Watch {
       )
       return
     }
+    // A refused notice reached no agent: no try, and the head stays unfixed.
     if (receipt.state === "refused") {
       console.log(
         `The fix notice of ${row.repository}#${row.number} was refused: ${receipt.reason.code}.`,
       )
+      return
     }
-    if (store.saveFix(row, head)) options.changed(row.thread)
+    if (store.saveFix(row, head, true)) options.changed(row.thread)
   }
 
   /** The find of a branch, shared by each look of the same tick. */

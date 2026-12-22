@@ -1051,8 +1051,12 @@ export function ThreadPanel({
       inFlight.current = true
       setFailure(null)
       setPending(true)
-      ;(fixOff === null ? Promise.resolve() : client.command(fixOff))
-        .then(() => client.command(command))
+      ;(fixOff === null ? Promise.resolve(null) : client.command(fixOff))
+        // A refused turn-off shows as the refusal, and the fix turn runs
+        // on: a cancel would only let the next fix turn start.
+        .then((off) =>
+          off?.state === "refused" ? off : client.command(command),
+        )
         .then(
           (answer) => {
             if (answer.state === "refused") setFailure(answer.reason.message)

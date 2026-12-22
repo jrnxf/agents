@@ -880,6 +880,27 @@ test("the watch fixes a fourth time after three failed tries", async () => {
   )
 })
 
+test("a force-push back to an older commit spends no fix try", async () => {
+  const { runner, thread, pull } = await autoFixed()
+  for (const [index, head] of ["c", "d"].entries()) {
+    pull(failedPull(head.repeat(40)))
+    await waitFor(
+      () => fixNotices(runner, thread).length === index + 1,
+      `fix notice ${index + 1}`,
+    )
+  }
+  // The agent force-pushes the first commit again: the thread got its
+  // notice already.
+  pull(failedPull("c".repeat(40)))
+  await waitFor(
+    () => summaryOf(runner, thread)?.pullRequests?.[0]?.head === "c".repeat(40),
+    "the watch reads the older commit",
+  )
+  pull(failedPull("e".repeat(40)))
+  await waitFor(() => fixNotices(runner, thread).length === 3, "fix notice 3")
+  expect(summaryOf(runner, thread)?.pullRequests?.[0]?.tries).toBe(3)
+})
+
 test("a check name cannot add a heading of the runner to a fix notice", async () => {
   const { runner, thread, pull } = await autoFixed()
   // The agent can name a check in a workflow file of the repository.
