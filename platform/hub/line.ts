@@ -29,12 +29,13 @@ import {
   type VersionRange,
 } from "@jrnxf/agents/chat/protocol"
 
+import { refreshCredentialUse } from "../access/credential"
 import {
   copyEntries,
   copyGone,
   copyIndex,
   copyState,
-  raiseSeen,
+  takeRunnerSeen,
 } from "../db/copy"
 import {
   heardRunner,
@@ -64,8 +65,25 @@ export const LINE_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
  */
 export const LINE_IDLE_TIMEOUT_S = 60
 
-/** The hub writes `heard_at` of a runner at most this often. */
+/**
+ * The hub writes `heard_at` of a runner, and the last use of its credential,
+ * at most this often.
+ */
 const HEARD_WRITE_INTERVAL_MS = 60_000
+
+/**
+ * The frames of one line that may wait to be read, the one in reading too.
+ * Each may be 4 MB, so a runner that sends faster than the hub reads closes
+ * its line with `LINE_CLOSE_BUSY` before it holds much memory (spec 5.2).
+ */
+export const LINE_MAX_WAITING_FRAMES = 32
+
+/** The time from the open of a line to its `welcome` (spec 5.2). */
+export const LINE_HELLO_TIMEOUT_MS = 10_000
+
+// The causes that the hub logs for one line. A runner that sends many
+// refused thread ids would else grow the set with no end.
+const LOGGED_CAUSES_MAX = 100
 
 /** A close code of the line and its reason. */
 export type LineClose = { code: number; reason: string }
@@ -76,6 +94,22 @@ export const LINE_CLOSE_RESTART: LineClose = { code: 1001, reason: "restart" }
 // The hub failed on a frame (a database error). The runner connects again
 // with the backoff, and the copy rules take the log from where it is.
 const LINE_CLOSE_INTERNAL: LineClose = { code: 1011, reason: "internal" }
+
+/**
+ * More than `LINE_MAX_WAITING_FRAMES` frames wait to be read: 1013 "Try
+ * Again Later" of the IANA WebSocket close code registry (spec 5.2). The
+ * runner connects again with the backoff.
+ */
+export const LINE_CLOSE_BUSY: LineClose = { code: 1013, reason: "busy" }
+
+/**
+ * No `welcome` in `LINE_HELLO_TIMEOUT_MS` from the open (spec 5.2). The
+ * runner connects again with the backoff.
+ */
+export const LINE_CLOSE_HELLO_TIMEOUT: LineClose = {
+  code: 4408,
+  reason: "hello_timeout",
+}
 
 /** What a `LineCheck` answers. */
 export type LineVerdict =
@@ -156,6 +190,10 @@ export type Line = {
   closed: boolean
   // The frames of the line, read one at a time in order.
   chain: Promise<void>
+  // The frames in `chain` that the hub has not read to the end.
+  waiting: number
+  // Closes a line with no `welcome`. Null after the `welcome` or the close.
+  helloTimer: ReturnType<typeof setTimeout> | null
   // The line got -1 from a `send` of a command, and waits for a `drain`.
   held: boolean
   heardAt: number
@@ -229,9 +267,19 @@ export function createLineServer(options: LineServerOptions): LineServer {
   let closedAll: (() => void) | null = null
 
   function logOnce(line: Line, cause: string, message: string): void {
-    if (line.logged.has(cause)) return
+    if (line.logged.has(cause) || line.logged.size >= LOGGED_CAUSES_MAX) return
     line.logged.add(cause)
-    log(`${line.runner ?? "a runner"}: ${message}`)
+    const who = line.runner ?? "a runner"
+    log(`${who}: ${message}`)
+    if (line.logged.size === LOGGED_CAUSES_MAX) {
+      log(`${who}: logs no more causes on this line.`)
+    }
+  }
+
+  function stopHelloTimer(line: Line): void {
+    if (line.helloTimer === null) return
+    clearTimeout(line.helloTimer)
+    line.helloTimer = null
   }
 
   function send(line: Line, frame: HubFrame): number {
@@ -266,6 +314,10 @@ export function createLineServer(options: LineServerOptions): LineServer {
     if (at.getTime() - line.heardAt < HEARD_WRITE_INTERVAL_MS) return
     line.heardAt = at.getTime()
     await heardRunner(db, runner, at)
+    // The guard wrote the last use at the upgrade only. A line that stays up
+    // for the idle limit would else leave a credential that the next
+    // connect refuses (sign-in spec 5.2).
+    await refreshCredentialUse(db, line.credential.id, at)
   }
 
   async function hello(line: Line, frame: LineHello): Promise<void> {
@@ -283,6 +335,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
     const at = now()
     await openRunner(db, { id: frame.runner, name: frame.name, version }, at)
     if (line.closed) return
+    stopHelloTimer(line)
     const old = lines.get(frame.runner)
     if (old !== undefined && old !== line) closeLine(old, LINE_CLOSE.replaced)
     lines.set(frame.runner, line)
@@ -309,16 +362,22 @@ export function createLineServer(options: LineServerOptions): LineServer {
       taken.push(item)
       for (const reply of result.reply) send(line, reply)
     }
-    // The larger seen mark wins. The `index` carries the mark of the runner,
-    // so the hub sends its own where it is larger (protocol spec 5.16).
+    // The larger seen mark wins (protocol spec 5.16). The `index` carries
+    // the mark of the runner: the hub keeps it where it is larger, with no
+    // limit by its copy, and sends its own where that is larger.
     const marks = await readSeenMarks(
       db,
       taken.map((item) => item.thread),
     )
     if (line.closed) return
     for (const item of taken) {
-      const held = marks.get(item.thread)
-      if (held !== undefined && held > seenOf(item)) {
+      const theirs = item.summary.seenSeq ?? 0
+      let held = marks.get(item.thread) ?? 0
+      if (theirs > held) {
+        held = (await takeRunnerSeen(db, item.thread, theirs)) ?? held
+        if (line.closed) return
+      }
+      if (held > theirs) {
         send(line, { type: "seen", thread: item.thread, seq: held })
       }
       // A new line of the runner: each thread that an app watches now.
@@ -391,7 +450,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
           )
           return
         }
-        const held = await raiseSeen(db, each.thread, each.seq)
+        const held = await takeRunnerSeen(db, each.thread, each.seq)
         // The hub holds a larger mark: the runner keeps the larger one too.
         if (held !== null && held > each.seq) {
           send(line, { type: "seen", thread: each.thread, seq: held })
@@ -466,6 +525,12 @@ export function createLineServer(options: LineServerOptions): LineServer {
       line.leave = connections(line.credential.id, () =>
         closeLine(line, LINE_CLOSE.signinRequired),
       )
+      // A socket with no `welcome` is not in `lines`, so a new line does not
+      // replace it. The timer stops one credential from holding many.
+      line.helloTimer = setTimeout(() => {
+        line.helloTimer = null
+        if (line.runner === null) closeLine(line, LINE_CLOSE_HELLO_TIMEOUT)
+      }, LINE_HELLO_TIMEOUT_MS)
     },
     message(socket, message) {
       const line = socket.data
@@ -475,11 +540,19 @@ export function createLineServer(options: LineServerOptions): LineServer {
         closeLine(line, LINE_CLOSE.frameInvalid)
         return
       }
+      if (line.waiting >= LINE_MAX_WAITING_FRAMES) {
+        closeLine(line, LINE_CLOSE_BUSY)
+        return
+      }
+      line.waiting += 1
       line.chain = line.chain
         .then(() => read(line, message))
         .catch((error: unknown) => {
           log(`a frame failed: ${String(error)}`)
           closeLine(line, LINE_CLOSE_INTERNAL)
+        })
+        .finally(() => {
+          line.waiting -= 1
         })
     },
     drain(socket) {
@@ -491,6 +564,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
     close(socket) {
       const line = socket.data
       line.closed = true
+      stopHelloTimer(line)
       sockets.delete(line)
       line.leave()
       if (line.runner !== null && lines.get(line.runner) === line) {
@@ -526,6 +600,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
         runner: null,
         closed: false,
         chain: Promise.resolve(),
+        waiting: 0,
+        helloTimer: null,
         held: false,
         heardAt: 0,
         logged: new Set(),
@@ -601,13 +677,4 @@ export function createLineServer(options: LineServerOptions): LineServer {
       clearTimeout(timer)
     },
   }
-}
-
-// The seen mark of the runner in an `index` item. The summary carries it as
-// `seenSeq` (protocol spec 5.17). A runner of today leaves it out: 0.
-function seenOf(item: IndexThread): number {
-  const value: unknown = item.summary["seenSeq"]
-  return typeof value === "number" && Number.isInteger(value) && value >= 0
-    ? value
-    : 0
 }

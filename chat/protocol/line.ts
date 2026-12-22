@@ -203,17 +203,6 @@ export type LineCommand = z.infer<typeof lineCommandSchema>
 
 // --- Both -------------------------------------------------------------------
 
-/**
- * The seen mark of a thread grew on this side (spec 5.16). Each side keeps
- * the larger mark, so a drop or a repeat loses nothing.
- */
-export const lineSeenSchema = z.looseObject({
-  type: z.literal("seen"),
-  thread,
-  seq,
-})
-export type LineSeen = z.infer<typeof lineSeenSchema>
-
 /** Is the line alive? The other side answers with `pong`. */
 export const linePingSchema = z.looseObject({ type: z.literal("ping") })
 export type LinePing = z.infer<typeof linePingSchema>

@@ -7,9 +7,10 @@ import {
   type Log,
   type ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { join } from "node:path"
 
+import { checkCredential } from "../access/credential"
 import { raiseSeen, readCopy } from "../db/copy"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -19,9 +20,13 @@ import { createFakeRunner } from "../runtime/fake-runner"
 import { connectFakeRunner, type FakeThread } from "./fake-runner"
 import {
   createLineServer,
+  defaultLineCheck,
+  LINE_HELLO_TIMEOUT_MS,
   LINE_MAX_PAYLOAD_BYTES,
+  LINE_MAX_WAITING_FRAMES,
   LINE_PATH,
   type LineServer,
+  type LineServerOptions,
   type LiveFrame,
 } from "./line"
 import { loadConfig, type Config } from "@/platform/config"
@@ -131,6 +136,29 @@ function threadOf(runner: string, turns: number, perTurn: number): FakeThread {
     archived: false,
   }
   return { log, summary }
+}
+
+// A server of its own, for a test that sets an option of the line server.
+function ownServer(options: Omit<LineServerOptions, "db">) {
+  const own = startServer({
+    config,
+    deps: {
+      registry,
+      db,
+      executor,
+      line: createLineServer({ db, log: () => {}, ...options }),
+    },
+    port: 0,
+  })
+  return { server: own, url: `ws://127.0.0.1:${own.port}${LINE_PATH}` }
+}
+
+async function seenRow(thread: string) {
+  const rows = await db.query<{ seq: number }>(
+    "SELECT seq FROM thread_seen WHERE thread_id = $1",
+    [thread],
+  )
+  return rows[0]?.seq ?? null
 }
 
 async function runnerRow(id: string) {
@@ -357,23 +385,16 @@ test("a runner raises the seen mark of a thread of another runner", async () => 
     hello: hello("mac-seen-other"),
   })
   await stranger.next("welcome")
-  const seenOf = async () =>
-    (
-      await db.query<{ seq: number }>(
-        "SELECT seq FROM thread_seen WHERE thread_id = $1",
-        [id],
-      )
-    )[0]?.seq ?? null
 
   stranger.send({ type: "seen", thread: id, seq: 3 })
   stranger.send({ type: "ping" })
   await stranger.next("pong")
-  expect(await seenOf()).toBeNull()
+  expect(await seenRow(id)).toBeNull()
 
   runner.send({ type: "seen", thread: id, seq: 2 })
   runner.send({ type: "ping" })
   await runner.next("pong")
-  expect(await seenOf()).toBe(2)
+  expect(await seenRow(id)).toBe(2)
   runner.close()
   stranger.close()
 })
@@ -426,4 +447,102 @@ test("a runner that connects again misses the larger seen mark of the hub", asyn
     seq: 3,
   })
   again.close()
+})
+
+// Bug: the owner reads a thread on the Mac past the end of the copy of the
+// hub, which lags the log, and the phone shows the thread as new (protocol
+// spec 5.16: the hub does not limit a mark of the runner by its copy).
+test("the hub cuts a seen mark of the runner down to its copy", async () => {
+  const credential = await signIn(db, { runner: "mac-seen-ahead" })
+  const thread = threadOf("mac-seen-ahead", 1, 4)
+  const id = thread.summary.id
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-seen-ahead"),
+    threads: [{ ...thread, summary: { ...thread.summary, seenSeq: 3 } }],
+  })
+  await runner.next("ack", (ack) => ack.seq === thread.summary.seq)
+  // The `index` carried the mark of the runner.
+  expect(await seenRow(id)).toBe(3)
+
+  // The log of the runner is at 9 now, and the copy still ends at 5.
+  runner.send({ type: "seen", thread: id, seq: 9 })
+  runner.send({ type: "ping" })
+  await runner.next("pong")
+  expect(await seenRow(id)).toBe(9)
+  runner.close()
+})
+
+// Bug: a Mac whose line stays up for 30 days gets a 401 on its next connect,
+// and the app says that the hub removed it (sign-in spec 5.2).
+test("a line that stays open for 30 days loses its credential", async () => {
+  const day = 24 * 60 * 60 * 1000
+  const start = Date.now()
+  let clock = start
+  const own = ownServer({ now: () => new Date(clock) })
+  const credential = await signIn(db, { runner: "mac-long" })
+  const runner = await connectFakeRunner(own.url, {
+    authorization: credential.authorization,
+    hello: hello("mac-long"),
+  })
+  await runner.next("welcome")
+
+  clock = start + 29 * day
+  // The hub writes the last use after the frame that it follows, so the
+  // pong of the second ping comes after the write.
+  runner.send({ type: "ping" })
+  runner.send({ type: "ping" })
+  await runner.next(
+    "pong",
+    () => runner.received.filter((frame) => frame.type === "pong").length >= 2,
+  )
+  expect(
+    await checkCredential(db, credential.secret, {
+      now: new Date(start + 31 * day),
+    }),
+  ).not.toBeNull()
+  runner.close()
+  await own.server.stop()
+})
+
+// Bug: a socket that never sends `hello` stays open for good, and one
+// credential holds as many of them as it opens (spec 5.2).
+test("a socket that never sends hello stays open", async () => {
+  const credential = await signIn(db, { runner: "mac-silent" })
+  jest.useFakeTimers()
+  try {
+    const runner = await connectFakeRunner(url, {
+      authorization: credential.authorization,
+      hello: null,
+    })
+    jest.advanceTimersByTime(LINE_HELLO_TIMEOUT_MS)
+    expect(await runner.closed).toEqual({ code: 4408, reason: "hello_timeout" })
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+// Bug: a runner that sends frames faster than the hub reads them fills the
+// memory of the hub, 4 MB for each frame (spec 5.2).
+test("a runner that sends faster than the hub reads holds its frames in memory", async () => {
+  // The check of `hello` waits, so each frame after it waits to be read.
+  const gate = Promise.withResolvers<void>()
+  const own = ownServer({
+    check: async (credential, frame) => {
+      await gate.promise
+      return defaultLineCheck(credential, frame)
+    },
+  })
+  const credential = await signIn(db, { runner: "mac-flood" })
+  const runner = await connectFakeRunner(own.url, {
+    authorization: credential.authorization,
+    hello: hello("mac-flood"),
+  })
+  for (let frame = 0; frame < LINE_MAX_WAITING_FRAMES; frame++) {
+    runner.send({ type: "ping" })
+  }
+  expect(await runner.closed).toEqual({ code: 1013, reason: "busy" })
+  expect(runner.received).toEqual([])
+  gate.resolve()
+  await own.server.stop()
 })

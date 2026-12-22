@@ -18,7 +18,7 @@ Wave 2. Spec: [the hub copy and the mailbox](../spec.md), sections 5.2 (the clos
 7. 4409 stops the tries from that line only. 4400 and 1001 connect again with the backoff.
 8. `PUT /v1/hub` of the sign-in issue 09 opens the line. `DELETE /v1/hub` closes it.
 9. A `machine` frame each 60s (issue 01): live turns, CPU, memory, free disk.
-10. The `seen` frame (protocol section 5.16, protocol issue 09). The runner sends `seen` when its mark grows. On a `seen` from the hub, it raises `seen_seq` with `raiseSeen`.
+10. The `seen` frame (protocol section 5.16, protocol issue 09). The runner sends `seen` when its mark grows. On a `seen` from the hub, it raises `seen_seq` with `raiseSeen`. A runner mark is never limited by the hub copy. Only a phone mark is.
 
 ## Why
 

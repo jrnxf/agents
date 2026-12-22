@@ -348,11 +348,12 @@ export async function readCopy(db: Db, thread: string): Promise<Log | null> {
 }
 
 /**
- * Raises the seen mark of the hub for a thread to `seq`. The larger mark
- * wins, and a `seq` past the last entry of the copy is lowered to it. A
- * mark that grows bumps `change`, so the list stream sends the summary
- * again (protocol spec 5.16). Gives the mark that the hub holds after, or
- * null when the hub holds no copy of the thread.
+ * Raises the seen mark of the hub for a thread to `seq`, for a write of a
+ * client of the hub (the phone). The larger mark wins, and a `seq` past the
+ * last entry of the copy is lowered to it. A mark that grows bumps
+ * `change`, so the list stream sends the summary again (protocol spec
+ * 5.16). Gives the mark that the hub holds after, or null when the hub
+ * holds no copy of the thread.
  */
 export async function raiseSeen(
   db: Db,
@@ -363,27 +364,59 @@ export async function raiseSeen(
     const tx = ormOf(client)
     const row = await lockCopy(tx, thread)
     if (row === null || row.goneAt !== null) return null
-    const mark = Math.min(seq, row.seq)
-    const [raised] = await run(
+    return storeSeen(tx, thread, Math.min(seq, row.seq), row)
+  })
+}
+
+/**
+ * Takes a seen mark from the runner of a thread: a `seen` frame, or the
+ * `seenSeq` of an `index`. The runner limited it by its log already, and the
+ * copy can lag that log, so the hub keeps it with no limit by the copy
+ * (protocol spec 5.16). The larger mark wins. Gives the mark that the hub
+ * holds after, or null for a thread that is gone.
+ */
+export async function takeRunnerSeen(
+  db: Db,
+  thread: string,
+  seq: number,
+): Promise<number | null> {
+  return inTransaction(db, async (client) => {
+    const tx = ormOf(client)
+    const row = await lockCopy(tx, thread)
+    if (row !== null && row.goneAt !== null) return null
+    return storeSeen(tx, thread, seq, row)
+  })
+}
+
+// Keeps the larger of the stored mark and `mark`, and gives the mark after.
+// A mark that grows bumps `change` of the copy, when there is one.
+async function storeSeen(
+  tx: Orm,
+  thread: string,
+  mark: number,
+  row: CopyRow | null,
+): Promise<number> {
+  const [raised] = await run(
+    tx
+      .insert(threadSeen)
+      .values({ threadId: thread, seq: mark })
+      .onConflictDoUpdate({
+        target: threadSeen.threadId,
+        set: { seq: mark },
+        setWhere: lt(threadSeen.seq, mark),
+      })
+      .returning({ seq: threadSeen.seq }),
+  )
+  if (raised === undefined) {
+    const [held] = await run(
       tx
-        .insert(threadSeen)
-        .values({ threadId: thread, seq: mark })
-        .onConflictDoUpdate({
-          target: threadSeen.threadId,
-          set: { seq: mark },
-          setWhere: lt(threadSeen.seq, mark),
-        })
-        .returning({ seq: threadSeen.seq }),
+        .select({ seq: threadSeen.seq })
+        .from(threadSeen)
+        .where(eq(threadSeen.threadId, thread)),
     )
-    if (raised === undefined) {
-      const [held] = await run(
-        tx
-          .select({ seq: threadSeen.seq })
-          .from(threadSeen)
-          .where(eq(threadSeen.threadId, thread)),
-      )
-      return held?.seq ?? null
-    }
+    return held?.seq ?? mark
+  }
+  if (row !== null) {
     await lockChanges(tx)
     await run(
       tx
@@ -391,8 +424,8 @@ export async function raiseSeen(
         .set({ change: nextChange })
         .where(eq(threadCopies.threadId, thread)),
     )
-    return raised.seq
-  })
+  }
+  return raised.seq
 }
 
 async function lockCopy(tx: Orm, thread: string): Promise<CopyRow | null> {
