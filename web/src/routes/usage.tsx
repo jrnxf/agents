@@ -6,7 +6,7 @@
 // so it shows "This Mac" alone.
 import { Link } from "@tanstack/react-router"
 
-import { usePlanLimits } from "@/api/limits"
+import { useCodexNotReady, usePlanLimitsRead } from "@/api/limits"
 import { limitMeters } from "@/api/limits-view"
 import { useSuspenseUsage } from "@/api/queries"
 import { readsMacRunner } from "@/api/runner-settings"
@@ -296,14 +296,50 @@ function MeterSkeleton() {
 }
 
 /**
+ * The meters of "This Mac" while the runner answers: the windows of Claude
+ * and of Codex, two each. Each state of the section keeps this height, so
+ * nothing under it moves when the answer comes (`MacRegion`).
+ */
+function MacMetersSkeleton({ className }: { className?: string }) {
+  return (
+    <div className={cn(macGrid, className)}>
+      {[0, 1, 2, 3].map((card) => (
+        <MeterSkeleton key={card} />
+      ))}
+    </div>
+  )
+}
+
+/**
+ * The place of the meters of "This Mac". It holds the hidden skeleton under
+ * its content, so it is at least as tall as the skeleton: an answer with two
+ * meters, no meter or an error does not pull the page up.
+ */
+function MacRegion({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="mt-1 grid">
+      <MacMetersSkeleton className="invisible col-start-1 row-start-1" />
+      <div className="col-start-1 row-start-1 min-w-0">{children}</div>
+    </div>
+  )
+}
+
+const macLine = "px-2 text-ui leading-5 text-muted-foreground"
+
+/**
  * "This Mac": each current plan window of each provider of the runner, with
  * its use and its reset time. Claude gives its windows only after its first
  * turn since the runner started, so the section may be empty.
  */
 function MacLimits({ className }: { className?: string }) {
-  const limits = usePlanLimits()
+  const { limits, failed } = usePlanLimitsRead()
+  const codexNotReady = useCodexNotReady()
   const now = useMinute()
   const meters = limits === undefined ? null : limitMeters(limits, now)
+  const noCodex =
+    codexNotReady &&
+    meters !== null &&
+    !meters.some((meter) => meter.key.startsWith("codex:"))
   return (
     <section
       data-panel="this-mac"
@@ -314,40 +350,55 @@ function MacLimits({ className }: { className?: string }) {
         <SectionLabel>This Mac</SectionLabel>
       </div>
       {meters === null ? (
-        <div className={cn(macGrid, "mt-1")}>
-          <MeterSkeleton />
-          <MeterSkeleton />
-        </div>
-      ) : meters.length === 0 ? (
-        <p className="mt-1 px-2 text-ui leading-5 text-muted-foreground">
-          No plan limits yet. Claude gives its limits after its first turn on
-          this Mac.
-        </p>
+        <MacMetersSkeleton className="mt-1" />
       ) : (
-        <div className={cn(macGrid, "mt-1")}>
-          {meters.map((meter) => (
-            <section
-              key={meter.key}
-              data-limit={meter.key}
-              className={meterBox.card}
+        <MacRegion>
+          {failed ? (
+            <p data-slot="limits-error" className={macLine}>
+              The runner did not give its limits. The app asks again in 30s.
+            </p>
+          ) : meters.length === 0 ? (
+            <p className={macLine}>
+              No plan limits yet. Claude gives its limits after its first turn
+              on this Mac.
+            </p>
+          ) : (
+            <div className={macGrid}>
+              {meters.map((meter) => (
+                <section
+                  key={meter.key}
+                  data-limit={meter.key}
+                  className={meterBox.card}
+                >
+                  <h4 className={meterBox.title}>{meter.title}</h4>
+                  <span
+                    className={cn(meterBox.value, meter.reached && "text-attn")}
+                  >
+                    {meter.percent}%
+                  </span>
+                  <Meter
+                    value={meter.percent}
+                    label={meter.title}
+                    className={meterBox.meter}
+                  />
+                  <p className={meterBox.note}>
+                    {meter.reached
+                      ? `Limit reached. ${meter.reset}`
+                      : meter.reset}
+                  </p>
+                </section>
+              ))}
+            </div>
+          )}
+          {noCodex && !failed && (
+            <p
+              data-slot="codex-not-ready"
+              className={cn(macLine, meters.length > 0 ? "mt-3" : "mt-1")}
             >
-              <h4 className={meterBox.title}>{meter.title}</h4>
-              <span
-                className={cn(meterBox.value, meter.reached && "text-attn")}
-              >
-                {meter.percent}%
-              </span>
-              <Meter
-                value={meter.percent}
-                label={meter.title}
-                className={meterBox.meter}
-              />
-              <p className={meterBox.note}>
-                {meter.reached ? `Limit reached. ${meter.reset}` : meter.reset}
-              </p>
-            </section>
-          ))}
-        </div>
+              Sign in to Codex to see its limits.
+            </p>
+          )}
+        </MacRegion>
       )}
     </section>
   )
@@ -361,6 +412,15 @@ export function UsageRoute() {
   return readsHost ? <UsageScreen /> : <MacUsageScreen />
 }
 
+/** The line under "This Mac" in the shell, which reads no hub. */
+function PairHubUsage() {
+  return (
+    <p data-slot="pair-hub" className={cn(macLine, "mt-6")}>
+      Pair a hub to see the runs and the spend of your agents.
+    </p>
+  )
+}
+
 /** Usage in the shell: the plan limits of this Mac, and no hub parts. */
 function MacUsageScreen() {
   return (
@@ -368,12 +428,23 @@ function MacUsageScreen() {
       <PageHeader title="Usage" />
       <WorkspaceColumn className="@container">
         <MacLimits />
-        <p
-          data-slot="pair-hub"
-          className="mt-6 px-2 text-ui leading-5 text-muted-foreground"
-        >
-          Pair a hub to see the runs and the spend of your agents.
-        </p>
+        <PairHubUsage />
+      </WorkspaceColumn>
+    </div>
+  )
+}
+
+/** Usage in the shell while the loader reads the limits of this Mac. */
+function MacUsageSkeleton() {
+  return (
+    <div data-screen="usage" aria-busy className="flex h-full min-h-0 flex-col">
+      <PageHeader title="Usage" />
+      <WorkspaceColumn className="@container">
+        <div className="flex h-7 items-center px-2">
+          <Skeleton className="h-3 w-14" />
+        </div>
+        <MacMetersSkeleton className="mt-1" />
+        <PairHubUsage />
       </WorkspaceColumn>
     </div>
   )
@@ -428,8 +499,15 @@ export function UsageScreen() {
   )
 }
 
-/** The Usage screen while the host answers: the meters and the rows at size. */
+/**
+ * The Usage screen while the loader reads: the meters and the rows at size,
+ * or in the shell the "This Mac" section alone.
+ */
 export function UsageSkeleton() {
+  return readsHost ? <HostUsageSkeleton /> : <MacUsageSkeleton />
+}
+
+function HostUsageSkeleton() {
   return (
     <div data-screen="usage" aria-busy className="flex h-full min-h-0 flex-col">
       <PageHeader title="Usage">
@@ -449,10 +527,7 @@ export function UsageSkeleton() {
             <div className="flex h-7 items-center px-2">
               <Skeleton className="h-3 w-14" />
             </div>
-            <div className={cn(macGrid, "mt-1")}>
-              <MeterSkeleton />
-              <MeterSkeleton />
-            </div>
+            <MacMetersSkeleton className="mt-1" />
           </div>
         )}
         <div className={breakdown}>
