@@ -15,6 +15,7 @@
 
 import { join, resolve } from "node:path"
 
+import { watchCredentialRemovals } from "./access/connections"
 import { createAttachments } from "./attachments/service"
 import { createAttachmentStore } from "./attachments/store"
 import {
@@ -82,6 +83,7 @@ import { receiveDelivery } from "./triggers/webhook"
 
 import type { query } from "@anthropic-ai/claude-agent-sdk"
 
+import type { ChannelListener } from "./db/listen"
 import type { NotificationChannel } from "./notify/channel"
 
 export type ServiceOptions = {
@@ -154,6 +156,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let attachmentSweeper: AttachmentSweeper | undefined
   let markLookup: MarkLookup | undefined
   let ticketChanges: TicketChangeListener | undefined
+  let accessRemovals: ChannelListener | undefined
   let modelProxy: ModelProxy | undefined
   let titles: Titler | undefined
   try {
@@ -508,6 +511,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       publishTicketChange,
       { log },
     )
+    // `agents devices remove` removes in its own process, so the service
+    // hears each removal through Postgres and closes its streams.
+    accessRemovals = watchCredentialRemovals({
+      databaseUrl: config.databaseUrl,
+      db,
+      log,
+    })
     return serviceOf({
       db,
       executor,
@@ -520,6 +530,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       attachmentSweeper,
       markLookup,
       ticketChanges,
+      accessRemovals,
       modelProxy,
       credentialHealth,
       titles,
@@ -527,6 +538,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     })
   } catch (error) {
     await ticketChanges?.stop().catch(() => undefined)
+    await accessRemovals?.stop().catch(() => undefined)
     await relay?.stop().catch(() => undefined)
     notifier?.stop()
     credentialHealth?.close()
@@ -576,6 +588,7 @@ export function serviceOf(parts: {
   attachmentSweeper?: Pick<AttachmentSweeper, "stop">
   markLookup?: Pick<MarkLookup, "stop">
   ticketChanges?: Pick<TicketChangeListener, "stop">
+  accessRemovals?: Pick<ChannelListener, "stop">
   modelProxy?: Pick<ModelProxy, "flush">
   credentialHealth?: Pick<CredentialHealth, "close">
   titles?: Pick<Titler, "close">
@@ -627,6 +640,7 @@ export function serviceOf(parts: {
         const held = await attempt(() => executor.suspend())
         await attempt(() => server.stop())
         await attempt(async () => ticketChanges?.stop())
+        await attempt(async () => parts.accessRemovals?.stop())
         // A sweep that is in flight reads the pool, so the pool closes after
         // it. The live runs let go first.
         await attempt(async () => sweeper?.stop())
