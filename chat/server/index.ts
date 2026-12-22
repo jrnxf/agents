@@ -2,7 +2,8 @@
 // mapper turns SDK messages into events, and the stream sends the events of
 // one session to a client. The app keeps its storage, its routes and its
 // auth, and gives the stream an EventLog. The sniff and the disposition of
-// a stored file serve the host and the runner alike.
+// a stored file, and the content of a user message, serve the host and the
+// runner alike.
 
 export {
   createEventMapper,
@@ -15,6 +16,15 @@ export {
   type WeightedTokens,
 } from "./mapper"
 export { disposition } from "./disposition"
+export {
+  formatBytes,
+  messageContent,
+  messageText,
+  type ImageBlock,
+  type MessageAttachments,
+  type TextBlock,
+  type UserContent,
+} from "./message"
 export {
   imageTypeOf,
   MAGIC_BYTES,

@@ -768,6 +768,9 @@ export const capabilitiesSchema = z.looseObject({
     z.looseObject({
       kinds: z.array(z.enum(["image", "file"])),
       maxBytes: z.number(),
+      maxImageBytes: z.number().optional(),
+      maxMessageBytes: z.number().optional(),
+      maxFiles: z.number().optional(),
     }),
   ]),
 })

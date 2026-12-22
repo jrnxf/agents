@@ -1,5 +1,6 @@
 import { join } from "node:path"
 
+import { makeAttachmentCopies } from "../attachments/copies"
 import { attachmentLimits } from "../attachments/limits"
 import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
@@ -52,9 +53,12 @@ export type RunnerOptions = {
   /**
    * Makes the driver of a thread, for the provider that it names. `records`
    * is the folder of the shell records of the Claude driver, in the data
-   * folder.
+   * folder. `files` is the folder of the copies of the files of the thread
+   * (runner spec 5.9).
    */
-  makeDriver: (input: Parameters<MakeDriver>[0] & { records: string }) => Driver
+  makeDriver: (
+    input: Parameters<MakeDriver>[0] & { records: string; files: string },
+  ) => Driver
   processes?: ProcessTable
   /** The keep-awake. The default holds the Mac awake while a turn runs. */
   keepAwake?: Pick<KeepAwake, "setTurns" | "stop">
@@ -190,6 +194,10 @@ export function startRunner(options: RunnerOptions): Runner {
     rows: store.attachments,
     now: clock,
   })
+  const copies = makeAttachmentCopies({
+    folder: options.folder,
+    store: attachments,
+  })
   /**
    * The host of each thread. A host whose restart check failed stays here,
    * stopped, so each command of its thread rejects with `HostStopped` until
@@ -322,8 +330,13 @@ export function startRunner(options: RunnerOptions): Runner {
       ...(watch ? { pullRequest: watch.command } : {}),
       store,
       thread,
+      copies,
       makeDriver(input) {
-        const driver = options.makeDriver({ ...input, records })
+        const driver = options.makeDriver({
+          ...input,
+          records,
+          files: copies.folder(thread),
+        })
         modes.set(thread, providerModes(input.provider, driver.modes))
         models.set(thread, driver.models)
         return driver

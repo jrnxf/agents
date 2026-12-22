@@ -400,10 +400,12 @@ The route follows the host route (`platform/http/routes/attachments.ts`), so the
 
 **What the driver gets.** The thread host gives the driver each reference with the path of a copy and the media type. The copy is in `threads/<thread>/files/<first 12 hex of the id>/<name>` of the data folder. The runner makes it with `clonefile` on APFS, so it costs no space, and with a plain copy elsewhere. The agent can change or remove its copy, and the stored file stays as it was (rule 8). The Claude driver passes `threads/<thread>/files` in `additionalDirectories` (section 2), so the agent can read the copies in each permission mode.
 
-The Claude driver then builds the user message as the host does (`platform/runtime/message.ts`):
+The Claude driver then builds the user message as the host does (`chat/server/message.ts`, which was `platform/runtime/message.ts`):
 
 - Each image that fits the API (5 MiB and 8,000 px a side, the host limits) goes as a base64 image block, before the text.
 - Each other file, and each larger image, goes as one line: `Attached: <name> (<size>) at "<path>"`. The quotes keep the space of `Application Support` in one path. The Read tool of Claude Code reads an image, a PDF or a text file from its path.
+- At most 20 image blocks and 16 MiB of images go in one message. Each image after that goes as a line. One request of the Messages API takes up to 32 MB, and over 20 images it takes at most 2,000 px a side (Claude API docs, "Vision").
+- The runner reads the bytes of an image block from the stored file, never from the copy. The agent can put a link to another file in place of its copy.
 - The text block is last, as on the host.
 
 A PDF goes by its path, not as a `document` block. T3 Code sends a small PDF as a block (section 2). A path keeps the prompt small, and the Read tool reads the pages that the agent needs. A reversible pick. The owner may change it.

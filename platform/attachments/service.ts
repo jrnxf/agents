@@ -25,16 +25,13 @@ import { attachmentLimits, formatBytes } from "./limits"
 import { ATTACHMENTS_DIR, cleanName, suffixed } from "./name"
 import { UploadError, type AttachmentStore } from "./store"
 
+import type { ImageBlock, MessageAttachments } from "@jrnxf/agents/chat/server"
 import type { UUID } from "node:crypto"
 import type { PoolClient } from "pg"
 
 import type { Db } from "../db/pool"
 import type { Registry } from "../registry"
-import type {
-  ImageBlock,
-  MessageAttachments,
-  SteerMessage,
-} from "../runtime/runner"
+import type { SteerMessage } from "../runtime/runner"
 
 export type AttachmentFailure =
   /** A duplicate id, or ids that are not a list of uuids. */

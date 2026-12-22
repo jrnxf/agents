@@ -5,6 +5,7 @@
 // The queue does no I/O. It talks to the agent only through the driver.
 import type {
   ApprovalEvent,
+  AttachmentRef,
   Command,
   DeltaEvent,
   Draft,
@@ -20,6 +21,30 @@ import type {
   StoredEventBody,
   UserMessageEvent,
 } from "@jrnxf/agents/chat/protocol"
+
+/**
+ * A file of a draft as a driver gets it (runner spec 5.9, "What the driver
+ * gets"). The agent reads, changes or removes `path`, its own copy. `read`
+ * gives the stored bytes, never the copy, so the agent cannot change what
+ * the runner sends as an image.
+ */
+export type DriverFile = AttachmentRef & {
+  /** The copy, in `threads/<thread>/files/` of the data folder. */
+  path: string
+  /** The media type of an image, from its bytes. */
+  mediaType?: string
+  width?: number
+  height?: number
+  /** The stored bytes, or null when the stored file is not the size of its row. */
+  read(): Promise<Uint8Array | null>
+}
+
+/**
+ * A draft as a driver gets it: the thread host adds a copy for each of its
+ * attachments, in their order, before the call. The queue never sees
+ * `files`, so no entry and no saved queue holds a path.
+ */
+export type DriverDraft = Draft & { files?: readonly DriverFile[] }
 
 /** The commands that the queue does. The runner routes the others. */
 export type QueueCommand = Extract<
@@ -58,14 +83,14 @@ export type Driver = {
    */
   readonly attachments?: boolean
   /** Start a turn with a message. */
-  start(turn: string, message: Draft): Promise<void>
+  start(turn: string, message: DriverDraft): Promise<void>
   /**
    * Start a turn on the saved session of the thread, with a note to the
    * agent as its prompt (runner spec 5.5). It resolves as `start` does.
    */
   resume(turn: string, data: DriverData, note: string): Promise<void>
   /** Send a message into the turn that runs. */
-  steer(turn: string, message: Draft): Promise<void>
+  steer(turn: string, message: DriverDraft): Promise<void>
   /**
    * Stop a turn. Unlike the other requests, it resolves only when the turn
    * has ended (`ended` was called) and the agent process is gone, so a new
