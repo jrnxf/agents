@@ -44,6 +44,42 @@ test("a device file with the wrong hash is stored", async () => {
   })
 })
 
+// A show that did not commit discards its bytes (runner spec 5.10). The
+// same bytes can be the upload of the owner too: those must stay.
+test("a discard of a show removes the file that the owner uploaded", async () => {
+  const folder = tempFolder()
+  const store = openStore({ folder })
+  cleanups.push(() => store.close())
+  const files = makeAttachmentStore({ folder, rows: store.attachments })
+  const bytes = (text: string) => new TextEncoder().encode(text)
+  const exists = (id: string) =>
+    existsSync(join(folder, ATTACHMENTS_FOLDER, id))
+
+  // The owner uploaded the bytes first.
+  const upload = await files.put(bytes("the draft"), "draft.txt")
+  const show = await files.put(bytes("the draft"), "draft.txt")
+  expect(await files.discard(show)).toBe(false)
+  expect(exists(upload.id)).toBe(true)
+
+  // The owner uploaded the bytes during the show.
+  const first = await files.put(bytes("the page"), "page.html")
+  await files.put(bytes("the page"), "page.html")
+  expect(await files.discard(first)).toBe(false)
+  expect(exists(first.id)).toBe(true)
+
+  // A thread holds the bytes of the show.
+  const held = await files.put(bytes("the notes"), "notes.md")
+  files.hold("a-thread", held.id)
+  expect(await files.discard(held)).toBe(false)
+  expect(exists(held.id)).toBe(true)
+
+  // Bytes that only the show put are removed, with their row.
+  const own = await files.put(bytes("the chart"), "chart.svg")
+  expect(await files.discard(own)).toBe(true)
+  expect(exists(own.id)).toBe(false)
+  expect(store.attachments.get(own.id)).toBeNull()
+})
+
 test("the sweep removes a file that a thread still names", async () => {
   const folder = tempFolder()
   let now = 1_000_000
