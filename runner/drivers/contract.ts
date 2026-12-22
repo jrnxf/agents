@@ -18,7 +18,7 @@ import {
   type Draft,
   type StoredEventBody,
 } from "@jrnxf/agents/chat/protocol"
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -167,6 +167,22 @@ export function recordingSink(
 
 const draft = (id: string, text: string): Draft => ({ id, text })
 
+/**
+ * Each process group that a driver reported in a case on the thread host.
+ * A test timeout skips its `finally`, so `afterEach` ends them.
+ */
+const reported: number[] = []
+
+function killReported() {
+  for (const group of reported.splice(0)) {
+    try {
+      process.kill(-group, "SIGKILL")
+    } catch {
+      // It ended.
+    }
+  }
+}
+
 /** A process of the group runs, and is not a zombie. */
 async function groupRuns(group: number): Promise<boolean> {
   const ps = Bun.spawn(["ps", "-A", "-o", "pgid=,stat="], {
@@ -191,6 +207,8 @@ async function settle() {
 
 export function driverContract(name: string, make: DriverMaker) {
   describe(`${name} keeps the driver contract`, () => {
+    afterEach(killReported)
+
     test("a turn gives each event, then one result through ended", async () => {
       const record = recordingSink()
       const { driver } = make("answer", record.sink)
@@ -345,6 +363,7 @@ export function driverContract(name: string, make: DriverMaker) {
             ...sink,
             process(turn, pid) {
               groups.push(pid)
+              reported.push(pid)
               sink.process(turn, pid)
             },
           }
@@ -385,13 +404,6 @@ export function driverContract(name: string, make: DriverMaker) {
         for (const group of groups) expect(await groupRuns(group)).toBe(false)
       } finally {
         await runner.stop()
-        for (const group of groups) {
-          try {
-            process.kill(-group, "SIGKILL")
-          } catch {
-            // It ended.
-          }
-        }
         rmSync(folder, { recursive: true, force: true })
       }
     }, 15_000)

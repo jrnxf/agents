@@ -126,7 +126,7 @@ const approvalHeld: FakeStep[] = toolHeld.map((step) =>
 // The fake keeps the process of a turn and never ends it, as a driver with
 // one agent process for the thread does: its stop ends the turn only.
 function processHeld(): FakeTurn {
-  const child = spawn("sleep", ["300"], { detached: true, stdio: "ignore" })
+  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" })
   child.unref()
   const pid = child.pid
   if (pid === undefined) throw new Error("No sleep.")

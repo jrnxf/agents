@@ -865,9 +865,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * it any more, so it ends here, also at a close. A group that the driver
    * told gone is not kept, and its exit bounds the end of what it left.
    * The host writes nothing after it closed, so the row of the driver table
-   * stays: the restart check ends nothing of a group that is gone, and it
-   * ends what a failed end here left, with the shell records that the row
-   * keeps from the sweep.
+   * stays: the start-time check of the restart check skips a group whose
+   * id another process took, and it ends what a failed end here left, with
+   * the shell records that the row keeps from the sweep.
    */
   async function endKept() {
     const own = agent

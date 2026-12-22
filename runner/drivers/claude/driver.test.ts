@@ -126,7 +126,7 @@ function startsProcess(sink: DriverSink, records: string | undefined) {
     query: (params) => {
       params.options?.spawnClaudeCodeProcess?.({
         command: "sleep",
-        args: ["300"],
+        args: ["30"],
         env: { ...process.env },
         signal: new AbortController().signal,
       })
