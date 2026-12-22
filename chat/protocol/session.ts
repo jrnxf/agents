@@ -86,11 +86,236 @@ export function effortOption(
   }
 }
 
+/**
+ * A part of the stored text of one entry: `step.end.text` or
+ * `tool.result.output` (notes spec 5.3). The offsets are UTF-16 offsets in
+ * that text, which never changes.
+ */
+export type TextAnchor = {
+  kind: "text"
+  /** The seq of the entry that holds the text. */
+  seq: number
+  start: number
+  end: number
+  /** The selected text. */
+  quote: string
+  /** Up to 32 characters before and after the quote. */
+  prefix: string
+  suffix: string
+}
+
+/** Lines of a diff, with a side for each end of the range (notes spec 5.4). */
+export type DiffAnchor = {
+  kind: "diff"
+  /** The path of the file on the side of the end line. */
+  file: string
+  /** The side of the end line. */
+  side: "old" | "new"
+  /** The side of the start line. Set only when it differs from `side`. */
+  startSide?: "old" | "new"
+  /** A line of the `startSide` file (or of `side` when unset). */
+  start: number
+  /** A line of the `side` file. */
+  end: number
+  /** The tool entry of the diff, or the commit of a branch diff. */
+  source: { seq: number } | { commit: string }
+  /** The selected lines as diff text, with + and - marks. */
+  lines: string
+}
+
+/** A part of an agent page or a diagram (notes spec 5.5). */
+export type PageAnchor = {
+  kind: "page"
+  /** An agent page by its attachment, or the fenced block of a diagram. */
+  page: { attachment: string } | { seq: number; block: number }
+  /** A CSS selector of the element, from the page layer. */
+  selector: string
+  /** The tag of the element, lower case. */
+  tag: string
+  /** A text pick: the quote and its context. */
+  quote?: string
+  prefix?: string
+  suffix?: string
+  /** An element pick: the first 120 characters of the element text. */
+  label?: string
+  /** A group pick: the selectors of the other elements. */
+  more?: string[]
+}
+
+/**
+ * An anchor of a kind that this reader does not know. A reader keeps it and
+ * shows the note with its text (notes spec rule 3).
+ */
+export type OtherAnchor = { kind: string }
+
+/** What a note points at. Each kind keeps a copy of its target. */
+export type Anchor = TextAnchor | DiffAnchor | PageAnchor | OtherAnchor
+
+/** The anchor kinds that this reader knows. */
+export const ANCHOR_KINDS = ["text", "diff", "page"] as const
+
+/**
+ * The owner's comment on one part of the output (notes spec 5.2). A note
+ * never needs its target to be read: the anchor holds a copy.
+ */
+export type Note = {
+  /** Made by the app. Unique in its message. */
+  id: string
+  /** The owner's comment. It may be empty. */
+  text: string
+  on: Anchor
+}
+
+/** The limits of the notes of one message (notes spec 5.2 to 5.5). */
+export const NOTE_LIMITS = {
+  notes: 200,
+  comment: 8_000,
+  textQuote: 8_000,
+  context: 32,
+  diffLines: 32_000,
+  pageQuote: 500,
+  pageLabel: 120,
+  pageMore: 50,
+} as const
+
+/**
+ * The size limit of one entry of the log, in bytes of UTF-8 JSON (thread
+ * protocol 5.15).
+ */
+export const ENTRY_MAX_BYTES = 65_536
+
+/** The room for the fields that the runner adds to a `user.message`. */
+const MESSAGE_MARGIN_BYTES = 1_024
+
+/**
+ * Whether the `user.message` of a draft fits the entry limit. It counts the
+ * text, the notes and the attachment references, plus a margin for the
+ * fields that the runner adds. The app and the runner both call it, so they
+ * never disagree (thread protocol issue 08).
+ */
+export function messageFits(draft: Draft): boolean {
+  const message = {
+    type: "user.message",
+    text: draft.text,
+    draftId: draft.id,
+    ...(draft.attachments ? { attachments: draft.attachments } : {}),
+    ...(draft.notes ? { notes: draft.notes } : {}),
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(message)).length
+  return bytes + MESSAGE_MARGIN_BYTES <= ENTRY_MAX_BYTES
+}
+
+/** The refusal codes of a draft whose notes break a limit (notes spec 5.2). */
+export const NOTE_REFUSAL = {
+  /** Too many notes, a long comment, or a copy over its cap. */
+  overLimit: "notes_over_limit",
+  /** The `user.message` with its notes is over the entry limit. */
+  tooLarge: "message_too_large",
+} as const
+
+export type NoteProblem = {
+  code: (typeof NOTE_REFUSAL)[keyof typeof NOTE_REFUSAL]
+  message: string
+}
+
+/**
+ * The anchor as one of the kinds that this reader knows, or undefined. The
+ * schema gives a known kind its whole shape, and any other kind the loose
+ * fallback, so the kind alone tells them apart.
+ */
+export function knownAnchor(
+  on: Anchor,
+): TextAnchor | DiffAnchor | PageAnchor | undefined {
+  const kinds: readonly string[] = ANCHOR_KINDS
+  return kinds.includes(on.kind)
+    ? (on as TextAnchor | DiffAnchor | PageAnchor)
+    : undefined
+}
+
+function over(value: string | undefined, max: number): boolean {
+  return value !== undefined && value.length > max
+}
+
+function copyProblem(on: Anchor): string | undefined {
+  const anchor = knownAnchor(on)
+  const { context } = NOTE_LIMITS
+  switch (anchor?.kind) {
+    case undefined:
+      return undefined
+    case "text":
+      if (over(anchor.quote, NOTE_LIMITS.textQuote)) {
+        return `the quote is over ${NOTE_LIMITS.textQuote} characters`
+      }
+      if (over(anchor.prefix, context) || over(anchor.suffix, context)) {
+        return `the text around the quote is over ${context} characters`
+      }
+      return undefined
+    case "diff":
+      if (over(anchor.lines, NOTE_LIMITS.diffLines)) {
+        return `the lines are over ${NOTE_LIMITS.diffLines} characters`
+      }
+      return undefined
+    case "page":
+      if (over(anchor.quote, NOTE_LIMITS.pageQuote)) {
+        return `the quote is over ${NOTE_LIMITS.pageQuote} characters`
+      }
+      if (over(anchor.prefix, context) || over(anchor.suffix, context)) {
+        return `the text around the quote is over ${context} characters`
+      }
+      if (over(anchor.label, NOTE_LIMITS.pageLabel)) {
+        return `the label is over ${NOTE_LIMITS.pageLabel} characters`
+      }
+      if ((anchor.more?.length ?? 0) > NOTE_LIMITS.pageMore) {
+        return `the pick has over ${NOTE_LIMITS.pageMore} other elements`
+      }
+      return undefined
+  }
+}
+
+function overLimit(message: string): NoteProblem {
+  return { code: NOTE_REFUSAL.overLimit, message }
+}
+
+/**
+ * Why the notes of a draft break a limit, or undefined when they fit. The
+ * app checks them before the send, and the runner again when it takes the
+ * message (notes spec 5.2). A draft with no notes passes: thread protocol
+ * issue 08 checks the size of every message.
+ */
+export function notesProblem(draft: Draft): NoteProblem | undefined {
+  const { notes } = draft
+  if (notes === undefined || notes.length === 0) return undefined
+  if (notes.length > NOTE_LIMITS.notes) {
+    return overLimit(
+      `The message has ${notes.length} notes, and the limit is ${NOTE_LIMITS.notes}.`,
+    )
+  }
+  for (const [index, note] of notes.entries()) {
+    if (note.text.length > NOTE_LIMITS.comment) {
+      return overLimit(
+        `Note ${index + 1}: the comment is over ${NOTE_LIMITS.comment} characters.`,
+      )
+    }
+    const problem = copyProblem(note.on)
+    if (problem !== undefined)
+      return overLimit(`Note ${index + 1}: ${problem}.`)
+  }
+  if (!messageFits(draft)) {
+    return {
+      code: NOTE_REFUSAL.tooLarge,
+      message: `The message with its notes is over ${ENTRY_MAX_BYTES / 1024} KB.`,
+    }
+  }
+  return undefined
+}
+
 /** A message that the page sends. The page makes its id. */
 export type Draft = {
   id: string
   text: string
   attachments?: AttachmentRef[]
+  /** The owner's notes on parts of the output (notes spec 5.2). */
+  notes?: Note[]
 }
 
 /**
@@ -113,6 +338,7 @@ export type QueuedDraft = {
   /** The id of the draft that the page sent, when the host keeps it. */
   draftId?: string
   attachments?: AttachmentRef[]
+  notes?: Note[]
 }
 
 /**
@@ -141,6 +367,7 @@ export type UserMessageEvent = {
   draftId?: string
   queuedId?: string
   attachments?: AttachmentRef[]
+  notes?: Note[]
   command?: string
   from?: MessageFrom
 }

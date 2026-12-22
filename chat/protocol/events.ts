@@ -21,6 +21,8 @@
 //   (spec 5.10) estimates the open query from its step.usage events
 //   (platform/budget/rules.ts).
 
+import type { Note } from "./session"
+
 export type Json =
   | null
   | boolean
@@ -242,6 +244,8 @@ export type SteerEvent = {
   text: string
   /** The files that the steer sent, in order. */
   attachments?: AttachmentRef[]
+  /** The owner's notes that the steer sent (notes spec 5.2). */
+  notes?: Note[]
   /**
    * The `Attached:` lines of its files in the sandbox. A Send now after a
    * restart sends them again (spec 5.3).
