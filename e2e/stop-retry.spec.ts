@@ -461,8 +461,8 @@ test("a queued steer leaves the transcript and the composer in place", async ({
     timeout: 20_000,
   })
   const { frames, shifts, marks } = await recorded(page)
-  // The end of the run closes its work, which is the fold of another guard,
-  // so the window ends with the last live frame.
+  // The end of the run belongs to the guard of e2e/end-of-run.spec.ts, so
+  // the window ends with the last live frame.
   const end =
     frames.findLast((frame) => frame.state === "running")?.at ?? Infinity
   const steered = marks.steer ?? 0
@@ -504,27 +504,6 @@ async function onTop(locator: Locator): Promise<boolean> {
   })
 }
 
-/**
- * Waits until the transcript stops its scroll: the same scroll top for five
- * frames in a row. A smooth jump passes over other places on its way.
- */
-async function scrollSettled(page: Page): Promise<void> {
-  await page.locator("[data-slot=message-scroller-viewport]").evaluate(
-    (viewport) =>
-      new Promise<void>((done) => {
-        let last = viewport.scrollTop
-        let still = 0
-        const step = () => {
-          still = viewport.scrollTop === last ? still + 1 : 0
-          last = viewport.scrollTop
-          if (still >= 5) done()
-          else requestAnimationFrame(step)
-        }
-        requestAnimationFrame(step)
-      }),
-  )
-}
-
 for (const viewport of [
   { width: 390, height: 480 },
   { width: 1280, height: 420 },
@@ -564,18 +543,32 @@ for (const viewport of [
     await expect(page.locator("[data-slot=queued-note]")).toBeVisible()
     await expect(bar).toBeInViewport({ ratio: 1 })
     expect(await onTop(bar), "the bar is under another element").toBe(true)
-    // The bar brings the buttons back, clear of the queue.
+    // The bar brings the buttons back, clear of the queue. Read where the
+    // smooth scroll ends: on the way the buttons pass a spot clear of the
+    // queue, so a poll passed while the scroll ended with them under it.
+    // The listener goes on before the click, so the end cannot come first.
+    const scrolled = await page
+      .locator("[data-slot=message-scroller-viewport]")
+      .evaluateHandle((viewport) => ({
+        end: new Promise<void>((resolve) =>
+          viewport.addEventListener("scrollend", () => resolve(), {
+            once: true,
+          }),
+        ),
+      }))
     await bar.click()
     await expect(bar).toHaveCount(0)
-    // The jump scrolls smoothly, and on its way the buttons pass over open
-    // space. Only the place where it ends counts.
-    await scrollSettled(page)
+    await scrolled.evaluate((handle) => handle.end)
     const approve = cards.nth(0).getByRole("button", { name: "Approve" })
     expect(await onTop(approve), "the queue covers the buttons").toBe(true)
     // The buttons are away from the end, so the Latest pill shows in the
     // fade, above the queue that lies over the end of the transcript.
     const latest = page.getByRole("button", { name: "Latest" })
     await expect(latest).toBeVisible()
-    expect(await onTop(latest), "the queue covers the Latest pill").toBe(true)
+    await expect
+      .poll(() => onTop(latest), {
+        message: "the queue covers the Latest pill",
+      })
+      .toBe(true)
   })
 }

@@ -113,3 +113,40 @@ describe("thinking at the end of a run", () => {
     expect(thinkingAt([bash, result("done", 2)], null)).toBe(true)
   })
 })
+
+test("a thought after a reply text shows Thinking, and an empty text step at the end does not", () => {
+  // Seen in a replay of a Codex run: the thought joined the turn of the
+  // reply, so "Thinking" showed only for the 137ms after it ended.
+  const said = step(1, {
+    kind: "text",
+    toolName: null,
+    toolUseId: null,
+    turn: 1,
+    text: "The page answered: `HTTP/2 200`",
+    startedAt: 0,
+    openedAt: 0,
+    durationMs: 150,
+  })
+  const thought = step(2, {
+    kind: "thinking",
+    toolName: null,
+    toolUseId: null,
+    turn: 1,
+    status: "running",
+    startedAt: 2_000,
+    openedAt: 2_000,
+  })
+  expect(thinkingAt([said, thought], 2)).toBe(true)
+  // The same run ends with a text step that has no text and a turn of its
+  // own: "Thinking" showed for 17ms to 83ms beside the reply.
+  const empty = step(2, {
+    kind: "text",
+    toolName: null,
+    toolUseId: null,
+    turn: 2,
+    startedAt: 200,
+    openedAt: 200,
+    durationMs: 44,
+  })
+  expect(thinkingAt([said, empty], null)).toBe(false)
+})
