@@ -86,6 +86,7 @@ export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
   readAt: number | null
   autoFix: boolean
   tries: number
+  approvedHead: string | null
   mergeMark: boolean
 }
 
@@ -186,12 +187,13 @@ export type Store = {
   openPullRequests(): StoredPullRequest[]
   /**
    * Keeps a read of the watch. False when the row is gone: its thread was
-   * deleted while the read ran.
+   * deleted while the read ran. Omit approvedHead to keep the current approval.
    */
   saveRead(
     key: { thread: string; repository: string; number: number },
     read: unknown,
     at: number,
+    approvedHead?: string | null,
   ): boolean
   /**
    * The one write outside a step (rule 2): the count of restart recoveries,
@@ -348,6 +350,7 @@ function pullRequestOf(
     readAt: row.readAt,
     autoFix: row.autoFix,
     tries: row.tries,
+    approvedHead: row.approvedHead,
     mergeMark: row.mergeMark,
   }
 }
@@ -723,11 +726,11 @@ export function openStore(options: StoreOptions): Store {
       return rows.map(pullRequestOf)
     },
 
-    saveRead(key, read, at) {
+    saveRead(key, read, at, approvedHead) {
       const updated = run(() =>
         orm
           .update(pullRequests)
-          .set({ read: JSON.stringify(read), readAt: at })
+          .set({ read: JSON.stringify(read), readAt: at, approvedHead })
           .where(
             and(
               eq(pullRequests.thread, key.thread),

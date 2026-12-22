@@ -23,6 +23,7 @@ import {
   type KeptCommand,
   type MessageFrom,
   type PrLinkEvent,
+  type PrMergeCancelledEvent,
   type QuestionEvent,
   type QuestionUpdateEvent,
   type QuestionView,
@@ -155,6 +156,7 @@ export type ThreadHost = {
    * entry, and the call gives false.
    */
   link(event: PrLinkEvent, read: unknown): Promise<boolean>
+  mergeCancelled(number: number): Promise<void>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
    * the lane, so no job writes after it. Later calls throw. It resolves
@@ -1436,6 +1438,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       lastAt: facts.lastAt,
       seq: facts.seq,
     }),
+    mergeCancelled: (number) =>
+      serial(async () => {
+        const event: PrMergeCancelledEvent = {
+          type: "pr.merge.cancelled",
+          number,
+        }
+        commit({}, [append(queueState.turn ?? undefined, event)])
+      }),
     link: (event, read) =>
       serial(async () => {
         // GitHub names a repository in any case: the row keeps one form.

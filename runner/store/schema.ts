@@ -111,6 +111,8 @@ export const pullRequests = sqliteTable(
     autoFix: integer("auto_fix", { mode: "boolean" }).notNull().default(false),
     /** The tries of the agent to fix a failed check, in a row. */
     tries: integer("tries").notNull().default(0),
+    /** The commit approved for GitHub auto-merge. */
+    approvedHead: text("approved_head"),
     /** The runner's own "merge when green" mark (spec 5.9). */
     mergeMark: integer("merge_mark", { mode: "boolean" })
       .notNull()

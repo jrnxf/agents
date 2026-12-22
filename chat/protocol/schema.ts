@@ -996,7 +996,18 @@ export const prLinkEventSchema = z.looseObject({
 })
 export type PrLinkEvent = z.infer<typeof prLinkEventSchema>
 
-export type ThreadEvent = ThreadStartEvent | ThreadUpdateEvent | PrLinkEvent
+/** The watch withdrew GitHub auto-merge after a push. */
+export const prMergeCancelledEventSchema = z.looseObject({
+  type: z.literal("pr.merge.cancelled"),
+  number: z.number().int().positive(),
+})
+export type PrMergeCancelledEvent = z.infer<typeof prMergeCancelledEventSchema>
+
+export type ThreadEvent =
+  | ThreadStartEvent
+  | ThreadUpdateEvent
+  | PrLinkEvent
+  | PrMergeCancelledEvent
 
 // --- The run stream (stream.ts) ---------------------------------------------
 
@@ -1099,6 +1110,7 @@ const knownEventSchemas = new Map<string, z.ZodType>([
   ["thread.start", threadStartEventSchema],
   ["thread.update", threadUpdateEventSchema],
   ["pr.link", prLinkEventSchema],
+  ["pr.merge.cancelled", prMergeCancelledEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })

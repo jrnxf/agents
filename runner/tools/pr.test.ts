@@ -725,3 +725,10 @@ test("pr.merge runs with no approval in bypassPermissions mode", async () => {
     expect.arrayContaining(["42", "--squash", `--match-head-commit=${head}`]),
   )
 })
+
+test("pr.merge gets past the changing tool guard in plan mode", async () => {
+  const s = setup()
+  const id = await thread(s, "plan")
+  const result = await call(s, id, "merge", { number: 42, when: "now" })
+  expect(result.error).toContain('mode "plan"')
+})

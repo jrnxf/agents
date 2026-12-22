@@ -449,8 +449,7 @@ export const prMerge = defineTool({
     number: numberInput,
     when: z.enum(["now", "green"]),
   }),
-  // The tool can only request a decision. The owner authorizes the command
-  // in every mode, even when the driver would otherwise allow all tools.
+  // Even a driver that allows all tools needs the owner’s approval here.
   changes: "approval",
   handler(input, context) {
     return guarded(async () => {

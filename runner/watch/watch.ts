@@ -91,6 +91,7 @@ export type WatchOptions = {
     event: PrLinkEvent,
     read: PullRequestRead,
   ): Promise<boolean>
+  mergeCancelled(thread: string, number: number): Promise<void>
   /** The pull requests of a thread changed, or of each thread for null. */
   changed(thread: string | null): void
   /** The branch and the repository of a place. A test gives its own. */
@@ -216,6 +217,10 @@ export function startWatch(options: WatchOptions): Watch {
   // A local approval lasts only for this process and this exact head.
   const marks = new Map<string, { head: string; method: MergeMethod }>()
 
+  // A command supersedes any watch read that has not returned yet. Do not
+  // let that read clear a new approval, even for the same head.
+  const reading = new Map<string, StoredPullRequest | "command">()
+
   async function command(action: PullCommand): Promise<Refusal | null> {
     const { thread, number } = action
     const row = store
@@ -232,20 +237,39 @@ export function startWatch(options: WatchOptions): Watch {
         message: "This pull request is not linked to this thread.",
       }
     const key = keyOf(row)
+    const auto =
+      row.approvedHead !== null || (isRead(row.read) && row.read.autoMerge)
+    if (
+      action.type === "pr.merge" &&
+      action.when === "off" &&
+      !marks.has(key) &&
+      !auto
+    )
+      return null
+
+    reading.set(key, "command")
     try {
       if (action.type === "pr.ready") {
         await github.ready(repository, number)
       } else if (action.when === "off") {
-        if (!marks.delete(key) || (isRead(row.read) && row.read.autoMerge))
+        marks.delete(key)
+        if (auto) {
           await github.disableAuto(repository, number)
+          const read = isRead(row.read)
+            ? { ...row.read, autoMerge: false }
+            : row.read
+          store.saveRead(row, read, now(), null)
+        }
       } else {
+        const found = await github.read(repository, number)
+        store.saveRead(row, found, now())
+        options.changed(thread)
         const head = action.head
         if (
           !head ||
           !commitShaSchema.safeParse(head).success ||
-          !isRead(row.read) ||
-          row.read.head !== head ||
-          row.read.state !== "open"
+          found.head !== head ||
+          found.state !== "open"
         ) {
           return {
             code: "pr_changed",
@@ -261,8 +285,24 @@ export function startWatch(options: WatchOptions): Watch {
           method,
           action.when === "green",
         )
-        if (accepted) marks.delete(key)
-        else marks.set(key, { head, method })
+        marks.delete(key)
+        if (accepted) {
+          const autoMerge = action.when === "green"
+          store.saveRead(
+            row,
+            { ...found, autoMerge },
+            now(),
+            autoMerge ? head : null,
+          )
+        } else if (found.checks.length === 0) {
+          return {
+            code: "pr_failed",
+            message:
+              "This pull request has no checks, so merge it now instead.",
+          }
+        } else {
+          marks.set(key, { head, method })
+        }
       }
       options.changed(thread)
       return null
@@ -270,6 +310,7 @@ export function startWatch(options: WatchOptions): Watch {
       if (!(error instanceof GithubError)) throw error
       return { code: "pr_failed", message: error.message }
     } finally {
+      reading.delete(key)
       readSoon.add(thread)
       queueMicrotask(tick)
     }
@@ -362,6 +403,7 @@ export function startWatch(options: WatchOptions): Watch {
       .finally(() => {
         running -= 1
         busy.delete(key)
+        if (reading.get(key) !== "command") reading.delete(key)
       })
     return true
   }
@@ -372,13 +414,29 @@ export function startWatch(options: WatchOptions): Watch {
     // A row with a repository that is not `owner/name` is never read.
     if (repository === null) return true
     const what = `${row.repository}#${row.number}`
-    return launch(keyOf(row), what, async () => {
-      const key = keyOf(row)
+    const key = keyOf(row)
+    if (reading.get(key) === "command") return true
+    return launch(key, what, async () => {
       const mark = marks.get(key)
+      reading.set(key, row)
       const found = await github.read(repository, row.number)
-      // The store closes after a stop.
-      if (stopped) return
-      if (!store.saveRead(row, found, now())) return
+      if (stopped || reading.get(key) !== row) return
+      if (
+        row.approvedHead &&
+        found.autoMerge &&
+        found.head !== row.approvedHead
+      ) {
+        await github.disableAuto(repository, row.number)
+        if (stopped || reading.get(key) !== row) return
+        if (!store.saveRead(row, { ...found, autoMerge: false }, now(), null))
+          return
+        options.changed(row.thread)
+        await options.mergeCancelled(row.thread, row.number)
+        return
+      }
+      const approvedHead =
+        found.autoMerge && found.state === "open" ? row.approvedHead : null
+      if (!store.saveRead(row, found, now(), approvedHead)) return
       options.changed(row.thread)
       // No read that started before the owner opted in can trigger a merge.
       // An off command during the read also invalidates it.
@@ -396,6 +454,7 @@ export function startWatch(options: WatchOptions): Watch {
         found.draft ||
         found.merge !== "clean" ||
         !found.green ||
+        found.checks.length === 0 ||
         !found.checks.every((check) => check.state === "passed")
       )
         return
@@ -405,7 +464,11 @@ export function startWatch(options: WatchOptions): Watch {
       if (marks.get(key) === mark) marks.delete(key)
       options.changed(row.thread)
       const after = await github.read(repository, row.number)
-      if (!stopped && store.saveRead(row, after, now()))
+      if (
+        !stopped &&
+        reading.get(key) === row &&
+        store.saveRead(row, after, now())
+      )
         options.changed(row.thread)
     })
   }
@@ -553,7 +616,10 @@ export function startWatch(options: WatchOptions): Watch {
         !due(
           key,
           row.readAt,
-          marks.has(key) || checkRuns || (!over && thread.shown),
+          row.approvedHead !== null ||
+            marks.has(key) ||
+            checkRuns ||
+            (!over && thread.shown),
           at,
         )
       ) {

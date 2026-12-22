@@ -138,8 +138,8 @@ export type ThreadTool<Input extends z.ZodObject = z.ZodObject> = {
   description: string
   input: Input
   /**
-   * True for a change that the narrowest mode refuses. "approval" asks
-   * the owner in every mode. Only the owner can authorize that command.
+   * The narrowest mode refuses both kinds of change. "approval" also
+   * requires the owner to approve each call in every other mode.
    */
   changes: boolean | "approval"
   /**

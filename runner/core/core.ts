@@ -432,6 +432,11 @@ export function startRunner(options: RunnerOptions): Runner {
           ]
         }),
       link: linkPullRequest,
+      async mergeCancelled(thread, number) {
+        const host = hosts.get(thread)
+        if (host && !host.closed && !host.deleting)
+          await host.mergeCancelled(number)
+      },
       changed(thread) {
         if (thread !== null) {
           show(thread)

@@ -9,6 +9,7 @@ import {
   foldTurn,
   fromSdkName,
   prLinkEventSchema,
+  prMergeCancelledEventSchema,
   replayQuestions,
   turnEndFacts,
   threadStartEventSchema,
@@ -625,10 +626,11 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
   const turns = new Map<string, ThreadEntry[]>()
   let last: string | null = null
   for (const entry of entries) {
-    // The watch can link a pull request between two turns: its row shows
-    // in the turn before it.
+    // A watch event between turns shows in the turn before it.
+    const type = entry.event.type as string
     const turn: string | null =
-      entry.turn ?? ((entry.event.type as string) === "pr.link" ? last : null)
+      entry.turn ??
+      (type === "pr.link" || type === "pr.merge.cancelled" ? last : null)
     if (turn === null) continue
     last = turn
     const own = turns.get(turn)
@@ -785,6 +787,18 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     })
     const lines = [
       ...refusals,
+      ...entries.flatMap(({ event }): ThreadLine[] => {
+        if ((event.type as string) !== "pr.merge.cancelled") return []
+        const parsed = prMergeCancelledEventSchema.safeParse(event)
+        return parsed.success
+          ? [
+              {
+                kind: "stopped",
+                text: `Auto-merge for #${parsed.data.number} was taken back because the head commit changed.`,
+              },
+            ]
+          : []
+      }),
       limit,
       stoppedLine(entries, log.entries, notices),
     ].filter((line): line is ThreadLine => line !== null)
