@@ -21,6 +21,7 @@ import {
   type Draft,
   type Entry,
   type KeptCommand,
+  type OpenState,
   type MessageFrom,
   type PrLinkEvent,
   type QuestionEvent,
@@ -56,6 +57,7 @@ import {
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { endIfSame, type ProcessTable } from "./process"
+import { trackOpen } from "./snapshot"
 
 import type {
   ApprovalAsk,
@@ -135,6 +137,8 @@ export type ThreadHost = {
    */
   create(command: ThreadCreate): Promise<Receipt>
   state(): ThreadState
+  /** What is open now, for a reader that joins in a step, or null. */
+  open(): OpenState | null
   /** The turn that runs, or null. */
   turn(): string | null
   /**
@@ -439,6 +443,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const facts = emptyFacts()
   const kept = new Map<string, KeptCommand>()
   const readers = new Set<HostReader>()
+  const opened = trackOpen()
   const changes = watchChanges()
   let closed = false
   let deleting = false
@@ -630,6 +635,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   function emit(frame: HostFrame) {
+    opened.see(frame)
     for (const reader of readers) reader(frame)
   }
 
@@ -1406,6 +1412,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }),
     create: (command) => serial(() => create(command)),
     state,
+    open: () => opened.open(),
     turn: () => queueState.turn,
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({
