@@ -15,7 +15,11 @@ import {
   RUNNER_DATA_FOLDER,
   RUNNER_SOCKET_FILE,
 } from "@jrnxf/agents/chat/protocol"
-import { request as httpRequest, type IncomingMessage } from "node:http"
+import {
+  request as httpRequest,
+  type ClientRequest,
+  type IncomingMessage,
+} from "node:http"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
@@ -86,6 +90,8 @@ const HOP_HEADERS = new Set([
   "host",
 ])
 
+const NONE: ReadonlySet<string> = new Set()
+
 // A final status that has no body (the Fetch standard, "null body status").
 // Node gives no 1xx status as the answer, so 101 and 103 never come here.
 const NO_BODY = new Set([204, 205, 304])
@@ -135,18 +141,26 @@ export function runnerPath(url: URL): string | null {
   return `${pathname.slice(BRIDGE_PATH.length)}${search}`
 }
 
-function forwardHeaders(request: Request): Record<string, string> {
+function forwardHeaders(
+  request: Request,
+  drop: ReadonlySet<string> = NONE,
+): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [name, value] of request.headers) {
-    if (!HOP_HEADERS.has(name)) out[name] = value
+    if (!HOP_HEADERS.has(name) && !drop.has(name)) out[name] = value
   }
   return out
 }
 
-function answerHeaders(answer: IncomingMessage): Headers {
+function answerHeaders(
+  answer: IncomingMessage,
+  drop: ReadonlySet<string> = NONE,
+): Headers {
   const out = new Headers()
   for (const [name, value] of Object.entries(answer.headers)) {
-    if (value === undefined || HOP_HEADERS.has(name)) continue
+    if (value === undefined || HOP_HEADERS.has(name) || drop.has(name)) {
+      continue
+    }
     for (const one of Array.isArray(value) ? value : [value]) {
       out.append(name, one)
     }
@@ -202,23 +216,29 @@ function streamOf(
   })
 }
 
-/** Passes one allowed request to the socket, and its answer back. */
-function forward(
-  socketPath: string,
+/** What the relay does at each end of one request. */
+type RelayHooks = {
+  /** How long the source has to start its answer. */
+  timeoutMs: number
+  /** The answer when the source starts none in time. */
+  timedOut(): Response
+  /** The answer when the request fails before an answer. */
+  failed(error: NodeJS.ErrnoException): Response
+  /** An answer of the source in place of its own, or null to pass it on. */
+  answered(answer: IncomingMessage): Response | null
+}
+
+/**
+ * Passes one allowed request to its source (the socket of the runner, or
+ * the hub), and the answer back. A close of the window closes the request,
+ * and the end of the answer closes it too.
+ */
+function relay(
   request: Request,
-  path: string,
-  timeoutMs: number,
-  watch: RunnerWatch,
+  upstream: ClientRequest,
+  hooks: RelayHooks,
 ): Promise<Response> {
   return new Promise((resolve) => {
-    const upstream = httpRequest({
-      socketPath,
-      method: request.method,
-      path,
-      headers: forwardHeaders(request),
-      // One connection for each request: a stream holds its own.
-      agent: false,
-    })
     let closed = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const close = () => {
@@ -232,45 +252,32 @@ function forward(
     // Until the first byte of the answer. The answer clears it, so an SSE
     // stream stays open.
     timer = setTimeout(() => {
-      console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
-      resolve(
-        problem(504, "runner_timeout", "The runner did not answer in time.", {
-          // A hung runner gets the grace timers too, so the window ends at
-          // the banner and not at "Starting the runner…" for good.
-          reason: watch.reason(),
-        }),
-      )
+      resolve(hooks.timedOut())
       close()
-    }, timeoutMs)
+    }, hooks.timeoutMs)
 
-    // Before an answer: the socket is missing or refused the connect, or
+    // Before an answer: the source is missing or refused the connect, or
     // the window left first. After an answer, the body stream ends it.
     upstream.on("error", (error: NodeJS.ErrnoException) => {
       // Our own close (the window left, or the timeout above) destroys the
       // request, and Node then sends this event. That is no failure of the
-      // runner, so it must not start the restart grace of the watch.
+      // source, so it must not start the restart grace of the watch.
       if (closed) {
         resolve(problem(499, "request_closed", "The request closed first."))
         return
       }
-      console.warn(
-        `[bridge] the runner did not answer: ${error.code ?? error.message}`,
-      )
       close()
-      // The window reads the state of the runner from the reason (spec
-      // 5.5). Each 503 has one, so a stream that drops gets it too.
-      resolve(
-        problem(
-          503,
-          "runner_unreachable",
-          "The runner does not answer on its socket.",
-          { reason: watch.reason() },
-        ),
-      )
+      resolve(hooks.failed(error))
     })
     upstream.on("response", (answer) => {
       clearTimeout(timer)
-      watch.answered()
+      const own = hooks.answered(answer)
+      if (own !== null) {
+        answer.resume()
+        close()
+        resolve(own)
+        return
+      }
       const status = answer.statusCode ?? 502
       const headers = answerHeaders(answer)
       if (NO_BODY.has(status)) {
@@ -289,6 +296,55 @@ function forward(
     const body = Readable.from(request.body)
     body.on("error", close)
     body.pipe(upstream)
+  })
+}
+
+/** Passes one allowed request to the socket, and its answer back. */
+function forward(
+  socketPath: string,
+  request: Request,
+  path: string,
+  timeoutMs: number,
+  watch: RunnerWatch,
+): Promise<Response> {
+  const upstream = httpRequest({
+    socketPath,
+    method: request.method,
+    path,
+    headers: forwardHeaders(request),
+    // One connection for each request: a stream holds its own.
+    agent: false,
+  })
+  return relay(request, upstream, {
+    timeoutMs,
+    timedOut() {
+      console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
+      return problem(
+        504,
+        "runner_timeout",
+        "The runner did not answer in time.",
+        // A hung runner gets the grace timers too, so the window ends at
+        // the banner and not at "Starting the runner…" for good.
+        { reason: watch.reason() },
+      )
+    },
+    failed(error) {
+      console.warn(
+        `[bridge] the runner did not answer: ${error.code ?? error.message}`,
+      )
+      // The window reads the state of the runner from the reason (spec
+      // 5.5). Each 503 has one, so a stream that drops gets it too.
+      return problem(
+        503,
+        "runner_unreachable",
+        "The runner does not answer on its socket.",
+        { reason: watch.reason() },
+      )
+    },
+    answered() {
+      watch.answered()
+      return null
+    },
   })
 }
 
