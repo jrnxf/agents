@@ -297,6 +297,19 @@ export function driverContract(name: string, make: DriverMaker) {
       expect(record.endsOf("turn-2")).toHaveLength(1)
     })
 
+    // Bug: a delete or a stop of the runner waits for endTasks, so an
+    // endTasks that never resolves leaves the thread or the runner stuck.
+    test("endTasks resolves with no turn and after a turn", async () => {
+      const record = recordingSink()
+      const { driver } = make("answer", record.sink)
+      await driver.endTasks()
+      await driver.start("turn-1", draft("d1", "Say hi."))
+      await record.ended("turn-1")
+      await driver.endTasks()
+      await driver.endTasks()
+      expect(record.endsOf("turn-1")).toHaveLength(1)
+    })
+
     test("the modes of the driver hold its default mode", () => {
       const { driver } = make("answer", recordingSink().sink)
       expect(driver.modes.modes.map((mode) => mode.value)).toContain(

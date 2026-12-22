@@ -61,6 +61,32 @@ const liveQueryFirstEnd = liveQuery.findIndex((m) => m.type === "result")
 const liveQueryTaskEnd = liveQuery.findIndex(
   (m) => m.type === "system" && m.subtype === "task_updated",
 )
+const liveQueryTasksAt = liveQuery.findIndex(
+  (m) => m.type === "system" && m.subtype === "background_tasks_changed",
+)
+
+/** Turn 1 of live-query, with its task list changed. */
+function turnOne(tasks?: Record<string, unknown>[]): SDKMessage[] {
+  return liveQuery
+    .slice(0, liveQueryFirstEnd + 1)
+    .map((m, i) =>
+      i === liveQueryTasksAt && tasks !== undefined
+        ? ({ ...m, tasks } as SDKMessage)
+        : m,
+    )
+}
+
+const shellTask = {
+  task_id: "s1",
+  task_type: "local_bash",
+  description: "server",
+}
+const agentTask = {
+  task_id: "a1",
+  task_type: "local_agent",
+  subagent_type: "general-purpose",
+  description: "explore",
+}
 const toolName = "mcp__demo__read_note"
 
 // The input of an AskUserQuestion call, in the shape of the Agent SDK.
@@ -368,7 +394,6 @@ describe("the Claude driver", () => {
     await driver.start("turn-1", { id: "d1", text: "Start the server." })
     expect((await record.ended("turn-1")).result.text).toBe("started")
     const [call] = fake.calls
-    expect(call?.options.perTaskStopAffordance).toBe(true)
 
     await driver.start("turn-2", { id: "d2", text: "Fetch the page." })
     const outcome = await record.ended("turn-2")
@@ -503,6 +528,241 @@ describe("the Claude driver", () => {
     expect((await record.ended("turn-2")).result.text).toBe("200")
     expect(fake.calls).toHaveLength(1)
     expect(record.endsOf("turn-1")).toHaveLength(1)
+  })
+
+  // Bug: perTaskStopAffordance let a cancel spare a background subagent,
+  // which ran on with no turn of the thread, in the mode it started in.
+  test("a background subagent outlives the cancel of its turn", async () => {
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [
+        { messages: turnOne([agentTask]), holdAt: liveQueryFirstEnd - 4 },
+        { messages: load("text") },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Explore." })
+    await fake.held()
+    await driver.stop("turn-1")
+    expect((await record.ended("turn-1")).result.status).toBe("error")
+    const [call] = fake.calls
+    expect(call?.options.perTaskStopAffordance).toBeUndefined()
+    // The interrupt killed the subagent, so Claude Code exited, and the
+    // next message starts a new one.
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    expect((await record.ended("turn-2")).result.status).toBe("success")
+    expect(fake.calls).toHaveLength(2)
+    expect(fake.most).toBe(1)
+  })
+
+  // Bug: a message of a background subagent with no turn of the thread
+  // read as a turn of Claude Code's own. The driver interrupted it and held
+  // the next message of the owner for the stop grace (10s).
+  test("a message of a background subagent never holds the next message", async () => {
+    const record = recordingSink()
+    const said = liveQuery[liveQueryFirstEnd - 4]
+    if (said?.type !== "assistant") throw new Error("No assistant message.")
+    const sub = { ...said, parent_tool_use_id: "toolu_bg" } as SDKMessage
+    const messages = [...turnOne(), sub]
+    const { fake, driver } = make(
+      [{ messages, holdAt: messages.length, quiet: true }],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    await fake.held()
+    await driver.start("turn-2", { id: "d2", text: "Fetch the page." })
+    await tick()
+    const [call] = fake.calls
+    expect(call?.interrupts).toBe(0)
+    expect(call?.prompts).toHaveLength(2)
+    await driver.endTasks()
+  })
+
+  // Bug: a stop of a turn that had its final result and waited only for a
+  // background subagent got no interrupt result, as Claude Code was idle.
+  // A shell kept the input open, so the turn hung for the stop grace, and
+  // then the abort killed the shell too.
+  test("a stop of a turn that waits for a background subagent ends at once", async () => {
+    const record = recordingSink()
+    const bash = liveQuery.findIndex((m) => m.type === "assistant")
+    // The tool call of turn 1 starts a subagent in the background.
+    const messages = turnOne([shellTask, agentTask]).map((m, i) => {
+      if (i !== bash || m.type !== "assistant") return m
+      const content = m.message.content.map((c) =>
+        c.type === "tool_use" ? { ...c, name: "Agent" } : c,
+      )
+      return { ...m, message: { ...m.message, content } } as SDKMessage
+    })
+    const { fake, driver } = make(
+      [{ messages, holdAt: messages.length, quiet: true }],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Explore." })
+    await fake.held()
+    await tick()
+    expect(record.endsOf("turn-1")).toHaveLength(0)
+    const stopped = driver.stop("turn-1").then(() => "stopped")
+    const late = new Promise((resolve) => setTimeout(resolve, 2_000, "late"))
+    expect(await Promise.race([stopped, late])).toBe("stopped")
+    expect((await record.ended("turn-1")).result.status).toBe("error")
+    // The shell lives on.
+    expect(fake.calls[0]?.options.abortController?.signal.aborted).toBe(false)
+    await driver.endTasks()
+  })
+
+  // Bug: a message of the owner that came between the task_notification
+  // and the init of a turn of Claude Code's own joined that turn. The turn
+  // got no interrupt, and it made its model call inside the owner's turn.
+  test("a message at the notice of a task waits for the own turn to stop", async () => {
+    const record = recordingSink()
+    const init = liveQuery.find(
+      (m) => m.type === "system" && m.subtype === "init",
+    )
+    const answer = liveQuery[liveQueryFirstEnd]
+    const said = liveQuery[liveQueryFirstEnd - 4]
+    if (init === undefined || answer?.type !== "result" || said === undefined) {
+      throw new Error("No turn.")
+    }
+    const notice = {
+      type: "system",
+      subtype: "task_notification",
+      task_id: "shell-2",
+      status: "completed",
+      output_file: "",
+      summary: "The shell ended.",
+      session_id: init.session_id,
+      uuid: "00000000-0000-4000-8000-0000000000aa",
+    } as SDKMessage
+    const own = {
+      ...answer,
+      origin: { kind: "task-notification" },
+    } as SDKMessage
+    const head = [...liveQuery.slice(0, liveQueryFirstEnd + 1), notice]
+    const messages = [
+      ...head,
+      init,
+      said,
+      own,
+      ...liveQuery.slice(liveQueryFirstEnd + 1),
+    ]
+    const { fake, driver } = make(
+      [{ messages, holdAt: head.length }],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    await fake.held()
+    await driver.start("turn-2", { id: "d2", text: "Fetch the page." })
+    fake.release()
+    expect((await record.ended("turn-2")).result.text).toBe("200")
+    const [call] = fake.calls
+    expect(call?.interrupts).toBe(1)
+    expect(fake.calls).toHaveLength(1)
+  })
+
+  // Bug: an ambient task (a watcher that Claude Code starts by itself) is
+  // not activity, but it kept Claude Code open after each turn for ever.
+  test("an ambient task lets Claude Code exit after the turn", async () => {
+    const record = recordingSink()
+    const watcher = { ...shellTask, description: "watch", ambient: true }
+    const first = turnOne([watcher])
+    const { fake, driver } = make(
+      [{ messages: first, holdAt: first.length }, { messages: load("text") }],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    await record.ended("turn-2")
+    expect(fake.calls).toHaveLength(2)
+  })
+
+  // Bug: "Claude decides" (no mode) on a live process became the mode
+  // default, not the default mode of the settings that a new process reads.
+  test("a change to no mode starts a new process", async () => {
+    const record = recordingSink()
+    let options: ClaudeThreadOptions = { mode: "acceptEdits" }
+    const fake = fakeQuery([
+      { messages: liveQuery },
+      { messages: load("text") },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => options,
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+      readBackGraceMs: 50,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    options = {}
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    await record.ended("turn-2")
+    expect(fake.calls).toHaveLength(2)
+    expect(fake.most).toBe(1)
+    expect(fake.calls[0]?.changes).toEqual([])
+    expect(fake.calls[1]?.options.permissionMode).toBeUndefined()
+  })
+
+  // Bug: a live process that started without the bypass flag refuses the
+  // mode bypassPermissions (measured on claude 2.1.332), so the switch
+  // failed.
+  test("a switch to bypass ends the live process first", async () => {
+    const record = recordingSink()
+    let options: ClaudeThreadOptions = { mode: "default" }
+    const first = turnOne()
+    const fake = fakeQuery([
+      { messages: first, holdAt: first.length },
+      { messages: load("text") },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => options,
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+      readBackGraceMs: 50,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    options = { mode: "bypassPermissions" }
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    await record.ended("turn-2")
+    expect(fake.calls).toHaveLength(2)
+    expect(fake.most).toBe(1)
+    expect(fake.calls[0]?.options.abortController?.signal.aborted).toBe(true)
+    expect(
+      fake.calls[0]?.options.allowDangerouslySkipPermissions,
+    ).toBeUndefined()
+    expect(fake.calls[1]?.options.allowDangerouslySkipPermissions).toBe(true)
+  })
+
+  // Bug: a narrower mode after bypassPermissions never reached the live
+  // process, so the next turn ran tools with no approval.
+  test("a narrowing from bypass reaches the live process", async () => {
+    const record = recordingSink()
+    let options: ClaudeThreadOptions = { mode: "bypassPermissions" }
+    const fake = fakeQuery([{ messages: liveQuery }])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => options,
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+      readBackGraceMs: 50,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    options = { mode: "default" }
+    await driver.start("turn-2", { id: "d2", text: "Fetch the page." })
+    await record.ended("turn-2")
+    expect(fake.calls).toHaveLength(1)
+    expect(fake.calls[0]?.changes).toEqual([{ mode: "default" }])
   })
 
   // Bug: a steer went into the input as Claude Code gave its answer.

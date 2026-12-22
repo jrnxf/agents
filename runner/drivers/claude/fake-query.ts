@@ -29,7 +29,9 @@
 // the play skips to the result of the turn and gives it as the interrupt
 // result, with the origin of that turn, and goes on after it. An interrupt
 // at the init of a turn of its own stopped it before its model call (the
-// measure of runner issue 15).
+// measure of runner issue 15). Without perTaskStopAffordance, an interrupt
+// also kills the background agents and workflows, and the task list
+// changes (the SDK types of 0.3.332). A shell lives on.
 
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -214,6 +216,23 @@ export function fakeQuery(plays: Play[]) {
       }
       // The user messages read back so far.
       let read = 0
+      // The last task list of the play.
+      let tasks: SDKMessage | null = null
+      // The list after an interrupt killed the agents and workflows, or
+      // null when it kills none.
+      const killed = (): SDKMessage | null => {
+        if (options.perTaskStopAffordance === true) return null
+        if (tasks?.type !== "system") return null
+        if (tasks.subtype !== "background_tasks_changed") return null
+        const left = tasks.tasks.filter(
+          (task) =>
+            task.task_type !== "local_agent" &&
+            task.task_type !== "local_workflow",
+        )
+        if (left.length === tasks.tasks.length) return null
+        tasks = { ...tasks, tasks: left }
+        return tasks
+      }
       const resultFrom = (from: number) =>
         play.messages.findIndex(
           (message, index) => index >= from && message.type === "result",
@@ -261,6 +280,8 @@ export function fakeQuery(plays: Play[]) {
             for (let task = 0; task < (play.stopTasks ?? 0); task += 1) {
               await new Promise((resolve) => setTimeout(resolve, 0))
             }
+            const list = killed()
+            if (list !== null) yield list
             // With a result ahead, the turn stops as below and the play goes
             // on after it.
             if (play.quiet || resultFrom(i) === -1) {
@@ -280,6 +301,8 @@ export function fakeQuery(plays: Play[]) {
           }
           i = end
           call.played = i + 1
+          const list = killed()
+          if (list !== null) yield list
           yield abortedOf(result)
           await new Promise((resolve) => setTimeout(resolve, 0))
           check()
@@ -317,6 +340,12 @@ export function fakeQuery(plays: Play[]) {
           read += 1
           yield readBack(prompt, message)
         } else {
+          if (
+            message.type === "system" &&
+            message.subtype === "background_tasks_changed"
+          ) {
+            tasks = message
+          }
           yield message
         }
         // A real child does not wait for its reader, but one task for each

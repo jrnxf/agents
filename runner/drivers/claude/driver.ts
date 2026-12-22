@@ -223,6 +223,11 @@ type Live = {
   turn: Turn | null
   /** An own turn of Claude Code got an interrupt, and its result has not come. */
   ownTurn: boolean
+  /**
+   * A task ended with no turn of the thread, so Claude Code starts a turn of
+   * its own next, and its init has not come.
+   */
+  notice: boolean
   ownTimer: ReturnType<typeof setTimeout> | undefined
   /** The messages that wait for the end of that own turn. */
   held: SDKUserMessage[]
@@ -321,17 +326,21 @@ function endResult(subtype: string, error: string): ResultEvent {
  * the result of the turn of the thread: the notice of a background task
  * that ended, then the init of the turn, come before the model call
  * (measured on claude 2.1.332), and a model call or a result is past it.
- * The progress of a shell that still runs starts no turn.
+ * The progress of a shell that still runs starts no turn, and
+ * neither does a message of a background subagent.
  */
 function startsOwnTurn(message: SDKMessage): boolean {
   if (message.type === "system") {
     return message.subtype === "task_notification" || message.subtype === "init"
   }
+  if (message.type === "result") return true
+  // A background subagent speaks with no turn of the thread too. Its
+  // messages name the tool call that started it.
   return (
-    message.type === "assistant" ||
-    message.type === "stream_event" ||
-    message.type === "user" ||
-    message.type === "result"
+    (message.type === "assistant" ||
+      message.type === "stream_event" ||
+      message.type === "user") &&
+    message.parent_tool_use_id === null
   )
 }
 
@@ -476,7 +485,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // A turn that Claude Code starts by itself stops before its model
       // call, so no call of it should ask. One that does gets a deny: no
       // owner sees a card of it.
-      if (turn === null || turn.finished || q.ownTurn) {
+      if (turn === null || turn.finished || q.ownTurn || q.notice) {
         return {
           behavior: "deny",
           message: "No turn of the thread runs.",
@@ -633,7 +642,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // and run() ends what the group left (runner spec 5.5).
   function end(q: Live) {
     q.ending = true
-    if (q.tasks.length > 0 || q.turn !== null || q.ownTurn) {
+    if (q.tasks.length > 0 || q.turn !== null || q.ownTurn || q.notice) {
       q.input.close()
       q.abort.abort()
       return
@@ -643,6 +652,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   function release(q: Live) {
     q.ownTurn = false
+    q.notice = false
     clearTimeout(q.ownTimer)
     for (const message of q.held.splice(0)) q.input.push(message)
   }
@@ -656,7 +666,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
    */
   function onOwnTurn(q: Live, message: SDKMessage) {
     if (message.type === "result") {
-      if (q.ownTurn) release(q)
+      if (q.ownTurn || q.notice) release(q)
       rest(q)
       return
     }
@@ -668,8 +678,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
     // An interrupt at the notice does nothing. At the init of the turn it
     // stops the turn before its model call, and the other tasks live on
-    // (the measure of runner issue 15).
+    // (the measure of runner issue 15). A message of the owner that comes
+    // in between waits, so the turn of Claude Code never takes it as its
+    // own. A task that was stopped starts no turn (the same measure).
     if (message.type === "system" && message.subtype === "task_notification") {
+      if (message.status !== "stopped" && !q.ownTurn && !q.notice) {
+        q.notice = true
+        q.ownTimer = setTimeout(() => release(q), graceMs)
+      }
       return
     }
     if (q.ownTurn) return
@@ -677,6 +693,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // A message of the owner waits for the end of that turn, so the
     // interrupt never reaches the turn of the message. An interrupt that
     // gives no result lets it go after the stop grace.
+    clearTimeout(q.ownTimer)
     q.ownTimer = setTimeout(() => release(q), graceMs)
     void q.query?.interrupt().catch(() => undefined)
   }
@@ -712,7 +729,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       }, readBackGraceMs)
     }
     const reason = message.terminal_reason ?? message.stop_reason
-    const ownTurn = turn.called
+    const calledSince = turn.called
     turn.called = false
     // The replay of a defer at the start of a resumed stream. Its result is
     // not the result of this turn. Nor is the result of a turn that Claude
@@ -726,7 +743,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       reason === "tool_deferred_unavailable" ||
       (message.origin?.kind === "task-notification" &&
         !turn.answered &&
-        !ownTurn)
+        !calledSince)
     ) {
       turn.result = kept
       return
@@ -773,6 +790,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         `${missing.join(", ")} got no answer from Claude Code.${detail}`,
       ),
     )
+    // A Claude Code that did not read a message is stuck: the next message
+    // starts a new one.
+    if (!turn.live.over) end(turn.live)
   }
 
   // The stream ended before the turn did.
@@ -824,11 +844,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       includePartialMessages: true,
       // Claude Code reads back each user message as it takes it into a turn.
       extraArgs: { "replay-user-messages": null },
-      // An interrupt stops the turn and leaves the background tasks (runner
-      // spec 5.13). A shell lived on with it off too (the measure of runner
-      // issue 15), but the SDK types say that an interrupt kills background
-      // agents and workflows without it.
-      perTaskStopAffordance: true,
+      // No perTaskStopAffordance: with it, an interrupt spares background
+      // agents and workflows, which then run on with no turn of the
+      // thread. A shell lives on without it (the measure of runner issue
+      // 15). Runner issue 16 may turn it on with a stop of each subagent.
       abortController: q.abort,
       canUseTool: canUseTool(q),
       spawnClaudeCodeProcess: spawnInGroup(
@@ -897,19 +916,26 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
   }
 
+  // A query that never started is over: nothing joins it or waits for it.
+  function noQuery(q: Live) {
+    q.over = true
+    clearTimeout(q.hang)
+    q.input.close()
+  }
+
   // `resumed` is the saved data of a resume. It becomes the session only
   // here, after the query before it ended, so the tail of a stopped turn
   // cannot write its own step count into it.
   async function run(q: Live, resumed: ClaudeData | null) {
     if (resumed !== null) session = { ...resumed }
     // A stop before the query started ended the turn: no query starts.
-    if (q.turn === null) return
+    if (q.turn === null) return noQuery(q)
     q.turn.mapper = mapperOf(q)
     let failure: unknown = null
     try {
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
-      if (q.turn === null) return
+      if (q.turn === null) return noQuery(q)
       const running = query({
         prompt: q.input.iterable,
         options: queryOptions(q, session?.sessionId ?? null),
@@ -921,12 +947,16 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           message.subtype === "background_tasks_changed"
         ) {
           // Each message holds the whole list, which replaces the last one.
-          q.tasks = message.tasks.map((task) => task.task_id)
+          // An ambient task is not activity (the SDK types), so it does
+          // not keep Claude Code open.
+          q.tasks = message.tasks
+            .filter((task) => task.ambient !== true)
+            .map((task) => task.task_id)
           rest(q)
           continue
         }
         const turn = q.turn
-        if (turn === null || q.ownTurn) onOwnTurn(q, message)
+        if (turn === null || q.ownTurn || q.notice) onOwnTurn(q, message)
         else onMessage(turn, message)
         if (message.type === "result") q.costBase = message.total_cost_usd
       }
@@ -972,9 +1002,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     return turn
   }
 
-  // A message waits while an own turn of Claude Code stops.
+  // A message waits while an own turn of Claude Code starts or stops.
   function send(q: Live, message: SDKUserMessage) {
-    if (q.ownTurn) q.held.push(message)
+    if (q.ownTurn || q.notice) q.held.push(message)
     else q.input.push(message)
   }
 
@@ -996,15 +1026,33 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   async function apply(q: Live, options: ClaudeThreadOptions) {
     const running = q.query
     if (running === null) return
-    const was = q.options
-    if (options.model !== was.model) await running.setModel(options.model)
-    if (options.mode !== was.mode) {
+    // Each value that Claude Code took counts at once, so a later call
+    // that fails leaves q.options true to the process.
+    if (options.model !== q.options.model) {
+      await running.setModel(options.model)
+      q.options = { ...q.options, model: options.model }
+    }
+    if (options.mode !== q.options.mode) {
       await running.setPermissionMode(options.mode ?? "default")
+      q.options = { ...q.options, mode: options.mode }
     }
-    if (options.effort !== was.effort) {
+    if (options.effort !== q.options.effort) {
       await running.applyFlagSettings({ effortLevel: options.effort ?? null })
+      q.options = { ...q.options, effort: options.effort }
     }
-    q.options = options
+  }
+
+  // A value that goes back to unset means "Claude decides": the default of
+  // the settings that a new process reads. A live process cannot go back
+  // to it, so a new process starts, as for the mode bypassPermissions.
+  function needsNewProcess(q: Live, options: ClaudeThreadOptions): boolean {
+    const was = q.options
+    return (
+      (options.mode === "bypassPermissions" && !q.bypass) ||
+      (was.model !== undefined && options.model === undefined) ||
+      (was.mode !== undefined && options.mode === undefined) ||
+      (was.effort !== undefined && options.effort === undefined)
+    )
   }
 
   // It throws before it changes any state, so a rejected request did nothing.
@@ -1019,8 +1067,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     const options = { ...config.options() }
     const open = current
     if (resumed === null && joinable(open)) {
-      const bypass = options.mode === "bypassPermissions" && !open.bypass
-      if (!bypass) {
+      if (!needsNewProcess(open, options)) {
         await apply(open, options)
         // The next message goes into the live query: no new process.
         if (joinable(open)) {
@@ -1029,8 +1076,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           return
         }
       } else {
-        // The mode bypassPermissions needs a new process, so the tasks of
-        // the live query end.
+        // A new process: the tasks of the live query end.
         end(open)
       }
     } else if (resumed !== null && open !== null && !open.over) {
@@ -1049,6 +1095,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       costBase: 0,
       turn: null,
       ownTurn: false,
+      notice: false,
       ownTimer: undefined,
       held: [],
       ending: false,
@@ -1089,10 +1136,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     async steer(id, message) {
       const turn = turns.get(id)
       const q = turn?.live
-      if (turn === undefined || q === undefined || turn.stopped) {
+      if (
+        turn === undefined ||
+        q === undefined ||
+        turn.stopped ||
+        !q.input.open
+      ) {
         throw new Error(`The turn ${id} takes no more input.`)
       }
-      if (!q.input.open) throw new Error(`The turn ${id} takes no more input.`)
       noAttachments(message)
       // A fresh uuid for each user message: its read-back names it.
       const uuid: UUID = randomUUID()
@@ -1127,7 +1178,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           // a message that it has not taken yet (claude 2.1.332).
           const after = () => {
             if (turn.finished || q.abort.signal.aborted) return
-            if (turn.unread.has(turn.prompt)) {
+            const answer: ResultEvent | null = turn.result
+            if (
+              !turn.unread.has(turn.prompt) &&
+              turn.final &&
+              answer !== null
+            ) {
+              // The turn had its final result and waited only for a
+              // background subagent. Claude Code was idle, so the interrupt
+              // gives no result: the turn ends with the one it had.
+              settle(turn)
+              finish(turn, stoppedResult(answer))
+            } else if (turn.unread.has(turn.prompt)) {
               finish(
                 turn,
                 endResult(
