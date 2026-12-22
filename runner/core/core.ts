@@ -1,5 +1,6 @@
 import { join } from "node:path"
 
+import { makeAttachmentCopies } from "../attachments/copies"
 import { attachmentLimits } from "../attachments/limits"
 import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
@@ -25,6 +26,7 @@ import { makeThreadList, type ListFollow } from "./list"
 // any command of that thread (rule 6). It tells the keep-awake how many
 // turns run after each change.
 import type {
+  ArchivedFilter,
   Command,
   Entry,
   GithubSignIn,
@@ -52,9 +54,12 @@ export type RunnerOptions = {
   /**
    * Makes the driver of a thread, for the provider that it names. `records`
    * is the folder of the shell records of the Claude driver, in the data
-   * folder.
+   * folder. `files` is the folder of the copies of the files of the thread
+   * (runner spec 5.9).
    */
-  makeDriver: (input: Parameters<MakeDriver>[0] & { records: string }) => Driver
+  makeDriver: (
+    input: Parameters<MakeDriver>[0] & { records: string; files: string },
+  ) => Driver
   processes?: ProcessTable
   /** The keep-awake. The default holds the Mac awake while a turn runs. */
   keepAwake?: Pick<KeepAwake, "setTurns" | "stop">
@@ -93,10 +98,17 @@ export type Runner = {
   state(thread: string): ThreadState | null
   /** The source of the stream of a thread, or null. */
   follow(thread: string, cursor: LogCursor | null): Follow | null
-  /** The summary of each thread (protocol 5.8), the newest first. */
-  threads(): ThreadSummary[]
-  /** The summaries after a cursor of the list, then each change. */
-  followThreads(cursor: string | null): ListFollow
+  /**
+   * The summary of each thread (protocol 5.8), the newest first. With a
+   * filter, only the threads that match it (protocol 5.21). With none, each
+   * thread, archived ones too, as the tools of a thread read them.
+   */
+  threads(filter?: ArchivedFilter): ThreadSummary[]
+  /**
+   * The summaries after a cursor of the list, then each change. With no
+   * cursor, only the threads that match the filter (protocol 5.21).
+   */
+  followThreads(cursor: string | null, filter?: ArchivedFilter): ListFollow
   /** The whole log of a thread, archived ones too, or null. */
   log(thread: string): Entry[] | null
   /**
@@ -189,6 +201,10 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     rows: store.attachments,
     now: clock,
+  })
+  const copies = makeAttachmentCopies({
+    folder: options.folder,
+    store: attachments,
   })
   /**
    * The host of each thread. A host whose restart check failed stays here,
@@ -322,8 +338,13 @@ export function startRunner(options: RunnerOptions): Runner {
       ...(watch ? { pullRequest: watch.command } : {}),
       store,
       thread,
+      copies,
       makeDriver(input) {
-        const driver = options.makeDriver({ ...input, records })
+        const driver = options.makeDriver({
+          ...input,
+          records,
+          files: copies.folder(thread),
+        })
         modes.set(thread, providerModes(input.provider, driver.modes))
         models.set(thread, driver.models)
         return driver
@@ -575,8 +596,8 @@ export function startRunner(options: RunnerOptions): Runner {
     pulls,
     attachments,
     command,
-    threads: () => list.summaries(),
-    followThreads: (cursor) => list.follow(cursor),
+    threads: (filter) => list.summaries(filter),
+    followThreads: (cursor, filter) => list.follow(cursor, filter),
     state: (thread) => {
       const host = hosts.get(thread)
       return host === undefined || host.closed ? null : host.state()
