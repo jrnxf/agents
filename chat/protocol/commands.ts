@@ -280,6 +280,11 @@ export const REFUSAL = {
   attachmentUnknown: "attachment_unknown",
   /** The draft holds more than 100 attachments, or more than 80 MiB. */
   attachmentsTooLarge: "attachments_too_large",
+  /**
+   * An attachment of the draft has a name that the upload refuses: the same
+   * code and rule as `POST /v1/attachments` (runner spec 5.9).
+   */
+  nameInvalid: "name_invalid",
 } as const
 
 /**
