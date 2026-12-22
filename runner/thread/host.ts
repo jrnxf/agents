@@ -106,6 +106,13 @@ export type HostFrame =
 
 export type HostReader = (frame: HostFrame) => void
 
+/** The driver factory cannot serve this provider on this runner. */
+export class UnknownProvider extends Error {
+  constructor(provider: string, reason?: string) {
+    super(reason ?? `This runner does not know the provider "${provider}".`)
+  }
+}
+
 /** The refusals that only the thread host gives. */
 export const HOST_REFUSAL = {
   /**
@@ -560,17 +567,25 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     },
   }
 
-  let driver: Driver | null =
-    log === null
-      ? null
-      : options.makeDriver({
-          thread,
-          provider: facts.provider,
-          place: facts.place,
-          sink,
-          data: (saved?.data as DriverData | null | undefined) ?? null,
-          settings: () => ({ ...facts.settings }),
-        })
+  let driver: Driver | null = null
+  let unavailable: string | undefined
+  function loadDriver() {
+    try {
+      driver = options.makeDriver({
+        thread,
+        provider: facts.provider,
+        place: facts.place,
+        sink,
+        data: (saved?.data as DriverData | null | undefined) ?? null,
+        settings: () => ({ ...facts.settings }),
+      })
+      unavailable = undefined
+    } catch (error) {
+      if (!(error instanceof UnknownProvider)) throw error
+      unavailable = error.message
+    }
+  }
+  if (log !== null) loadDriver()
 
   function effortFor(model: string, effort = facts.settings.effort) {
     return effortOption(
@@ -676,12 +691,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       ...facts.questions.values(),
     ].some((wait) => wait.state === "open" && wait.turn === turn)
     return {
+      ...(unavailable !== undefined && { reason: unavailable }),
       state:
         turn !== null
           ? waiting
             ? "waiting"
             : "running"
-          : lastTurnFailed(facts.ends)
+          : unavailable !== undefined || lastTurnFailed(facts.ends)
             ? "failed"
             : "idle",
       can: {
@@ -1099,6 +1115,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       keepReceipt(command, decided.receipt)
       return decided.receipt
     }
+    if (
+      unavailable !== undefined &&
+      (command.type === "message.send" || command.type === "turn.retry")
+    ) {
+      loadDriver()
+      if (unavailable !== undefined) {
+        const receipt = refused(command, {
+          code: "provider_unavailable",
+          message: unavailable,
+        })
+        keepReceipt(command, receipt)
+        return receipt
+      }
+    }
     switch (command.type) {
       case "thread.create":
         return refused(command, {
@@ -1411,7 +1441,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const plan = restartRule({
       ...readLog(entries),
       recoveries,
-      resumeCutTurn,
+      resumeCutTurn: resumeCutTurn && unavailable === undefined,
       hasDriverData: data !== null,
     })
     const ends = new Map<string, TurnEnd>(

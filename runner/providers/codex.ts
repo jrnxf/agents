@@ -1,0 +1,154 @@
+import { startCodex } from "../drivers/codex/rpc"
+import {
+  MIN_CODEX_VERSION,
+  accountRead,
+  initialize,
+  modelList,
+  rateLimitsRead,
+} from "../drivers/codex/schema"
+import { access } from "./modes"
+
+import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
+import type { z } from "zod"
+
+import type { DriverModes } from "../queue/types"
+
+export const codexModes: DriverModes = {
+  modes: [
+    { value: "read-only", label: "Read Only" },
+    { value: "auto", label: "Default" },
+    { value: "full-access", label: "Full Access" },
+  ],
+  default: "auto",
+  ranks: {
+    "read-only": access.readOnly,
+    auto: access.edits,
+    "full-access": access.full,
+  },
+}
+
+type Limits = z.infer<typeof rateLimitsRead>["rateLimits"]
+type Probe = { provider: ProviderInfo; limits?: Limits }
+
+const base = {
+  id: "codex",
+  kind: "codex",
+  label: "Codex",
+  modes: [...codexModes.modes],
+  defaultMode: codexModes.default,
+} satisfies Partial<ProviderInfo>
+
+function unavailable(reason: string): Probe {
+  return {
+    provider: {
+      ...base,
+      ready: false,
+      reason,
+      models: [],
+      defaultModel: "",
+    },
+  }
+}
+
+async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
+  const { userAgent } = await rpc.read(
+    "initialize",
+    {
+      clientInfo: { name: "agents", title: "Agents", version: "1" },
+      capabilities: null,
+    },
+    initialize,
+  )
+  const version = userAgent.match(/\/(\d+\.\d+\.\d+[^\s]*)/)?.[1]
+  if (!version || Bun.semver.order(version, MIN_CODEX_VERSION) < 0) {
+    return unavailable(`Update Codex CLI to ${MIN_CODEX_VERSION} or later.`)
+  }
+  rpc.notify("initialized")
+  const auth = await rpc.read(
+    "account/read",
+    { refreshToken: false },
+    accountRead,
+  )
+  if (auth.account === null && auth.requiresOpenaiAuth) {
+    return unavailable("Run `codex login` in a terminal.")
+  }
+
+  const models: ProviderInfo["models"] = []
+  let defaultModel = ""
+  let cursor: string | null | undefined
+  do {
+    const page = await rpc.read("model/list", { cursor }, modelList)
+    for (const model of page.data) {
+      if (model.hidden) continue
+      models.push({
+        value: model.model,
+        label: model.displayName,
+        efforts: model.supportedReasoningEfforts.map(
+          (one) => one.reasoningEffort,
+        ),
+        defaultEffort: model.defaultReasoningEffort,
+      })
+      if (model.isDefault) defaultModel = model.model
+    }
+    cursor = page.nextCursor
+  } while (cursor)
+
+  // API key accounts can use models without subscription windows.
+  const limits = await rpc
+    .read("account/rateLimits/read", undefined, rateLimitsRead)
+    .catch(() => null)
+  return {
+    provider: {
+      ...base,
+      ready: true,
+      models,
+      defaultModel: defaultModel || models[0]?.value || "",
+    },
+    ...(limits && {
+      limits: {
+        primary: limits.rateLimits.primary,
+        secondary: limits.rateLimits.secondary,
+      },
+    }),
+  }
+}
+
+export async function probeCodex(path: string): Promise<Probe> {
+  try {
+    const rpc = startCodex(path)
+    const timeout = setTimeout(() => void rpc.close(), 5_000)
+    try {
+      return await inspect(rpc)
+    } finally {
+      clearTimeout(timeout)
+      await rpc.close()
+    }
+  } catch {
+    return unavailable("Codex CLI did not respond. Run `codex` in a terminal.")
+  }
+}
+
+export const installCodex =
+  "Install Codex CLI, then run `codex login` in a terminal."
+
+export function codexPath() {
+  // The runner replaces launchd's PATH with the login shell's after startup.
+  return Bun.which("codex", { PATH: process.env.PATH ?? "" })
+}
+
+let cached: { path: string; until: number; answer: Promise<Probe> } | undefined
+export function codexProvider() {
+  const path = codexPath()
+  if (!path) {
+    cached = undefined
+    return unavailable(installCodex)
+  }
+  if (!cached || cached.path !== path || Date.now() >= cached.until) {
+    const entry = { path, until: Infinity, answer: probeCodex(path) }
+    cached = entry
+    void entry.answer.then(({ provider }) => {
+      entry.until = Date.now() + (provider.ready ? 600_000 : 15_000)
+    })
+  }
+  return cached.answer
+}

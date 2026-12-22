@@ -4,10 +4,12 @@ import { attachmentLimits } from "../attachments/limits"
 import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
+import { providerModes } from "../providers"
 import { openStore, type Store } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
   HostStopped,
+  UnknownProvider,
   makeThreadHost,
   type MakeDriver,
   type ThreadHost,
@@ -141,12 +143,7 @@ export type Runner = {
   stop(): Promise<void>
 }
 
-/** The driver factory has no driver for the requested provider. */
-export class UnknownProvider extends Error {
-  constructor(provider: string) {
-    super(`This runner does not know the provider "${provider}".`)
-  }
-}
+export { UnknownProvider } from "../thread/host"
 
 export const CORE_REFUSAL = {
   /** The runner holds no such thread. */
@@ -323,7 +320,7 @@ export function startRunner(options: RunnerOptions): Runner {
       thread,
       makeDriver(input) {
         const driver = options.makeDriver({ ...input, records })
-        modes.set(thread, driver.modes)
+        modes.set(thread, providerModes(input.provider, driver.modes))
         models.set(thread, driver.models)
         return driver
       },

@@ -1,0 +1,109 @@
+import { afterEach, expect, setSystemTime, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { codexProvider, probeCodex } from "../../providers/codex"
+import { makeFakeCodex } from "./fake-app-server"
+import { startCodex } from "./rpc"
+
+const folders: string[] = []
+function folder() {
+  const path = mkdtempSync(join(tmpdir(), "fake-codex-"))
+  folders.push(path)
+  return path
+}
+
+afterEach(() => {
+  for (const path of folders.splice(0)) rmSync(path, { recursive: true })
+})
+
+test("an open request hangs after the Codex process exits", async () => {
+  const path = makeFakeCodex(folder(), [
+    { method: "first" },
+    { method: "second", exit: true },
+  ])
+  const rpc = startCodex(path)
+  try {
+    const answers = await Promise.allSettled([
+      rpc.request("first"),
+      rpc.request("second"),
+    ])
+    expect(answers.map((answer) => answer.status)).toEqual([
+      "rejected",
+      "rejected",
+    ])
+    await expect(rpc.request("later")).rejects.toThrow()
+  } finally {
+    await rpc.close()
+  }
+})
+
+test("a Codex CLI older than the driver supports shows as ready", async () => {
+  const path = makeFakeCodex(folder(), [
+    { method: "initialize", result: { userAgent: "codex/0.99.0 (macOS)" } },
+  ])
+  expect((await probeCodex(path)).provider).toMatchObject({
+    ready: false,
+    reason: "Update Codex CLI to 0.167.1 or later.",
+  })
+})
+
+test("a turn hangs when Codex asks for an unknown method", async () => {
+  const path = makeFakeCodex(folder(), [
+    {
+      method: "first",
+      send: [{ method: "unknown" }, { id: 0, method: "unknown" }],
+      result: null,
+    },
+    { reply: { id: 0, error: { code: -32601, message: "Method not found" } } },
+    { method: "next", result: "done" },
+  ])
+  const rpc = startCodex(path, { handle: () => false, log: () => {} })
+  try {
+    await rpc.request("first")
+    expect(await rpc.request("next")).toBe("done")
+  } finally {
+    await rpc.close()
+  }
+})
+
+test("Codex stays unavailable for 10m after a CLI update", async () => {
+  const dir = folder()
+  const path = process.env.PATH
+  const now = Date.now()
+  try {
+    process.env.PATH = dir
+    setSystemTime(new Date(now))
+    makeFakeCodex(dir, [
+      { method: "initialize", result: { userAgent: "codex/0.99.0" } },
+    ])
+    expect((await codexProvider()).provider.ready).toBe(false)
+    makeFakeCodex(dir, [
+      { method: "initialize", result: { userAgent: "codex/0.168.0-alpha.1" } },
+      { method: "initialized" },
+      {
+        method: "account/read",
+        result: { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+      },
+      { method: "model/list", result: { data: [], nextCursor: null } },
+      {
+        method: "account/rateLimits/read",
+        result: { rateLimits: { primary: null, secondary: null } },
+      },
+    ])
+    setSystemTime(new Date(now + 15_000))
+    expect((await codexProvider()).provider.ready).toBe(true)
+    makeFakeCodex(dir, [
+      { method: "initialize", result: { userAgent: "codex/0.99.0" } },
+    ])
+    setSystemTime(new Date(now + 15_000 + 599_000))
+    expect((await codexProvider()).provider.ready).toBe(true)
+    setSystemTime(new Date(now + 15_000 + 600_000))
+    expect((await codexProvider()).provider.ready).toBe(false)
+  } finally {
+    setSystemTime()
+    if (path === undefined) delete process.env.PATH
+    else process.env.PATH = path
+  }
+})

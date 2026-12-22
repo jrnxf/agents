@@ -3,6 +3,8 @@
 // test or a fake runner shows what the real one shows. This file imports no
 // code of the SDK, so the fake driver reads it with no SDK loaded.
 
+import { access } from "../../providers/modes"
+
 import type {
   EffortLevel,
   PermissionMode,
@@ -21,12 +23,12 @@ import type { DriverChoice, DriverModes } from "../../queue/types"
 // pre-approved ("deny if not pre-approved", sdk.d.ts of 0.3.332), so it is
 // narrower than `default`. The owner picked this order.
 const modeTable: Record<PermissionMode, { label: string; rank: number }> = {
-  default: { label: "Ask", rank: 2 },
-  acceptEdits: { label: "Accept edits", rank: 3 },
-  plan: { label: "Plan", rank: 0 },
-  auto: { label: "Auto", rank: 4 },
-  dontAsk: { label: "Don't ask", rank: 1 },
-  bypassPermissions: { label: "Bypass permissions", rank: 5 },
+  default: { label: "Ask", rank: access.ask },
+  acceptEdits: { label: "Accept edits", rank: access.edits },
+  plan: { label: "Plan", rank: access.readOnly },
+  auto: { label: "Auto", rank: access.auto },
+  dontAsk: { label: "Don't ask", rank: access.preapproved },
+  bypassPermissions: { label: "Bypass permissions", rank: access.full },
 }
 
 /**
