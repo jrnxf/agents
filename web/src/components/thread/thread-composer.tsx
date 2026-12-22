@@ -131,11 +131,13 @@ export function ThreadComposer({
 
   // The draft stays when the owner leaves the thread and comes back (spec
   // 5.6), and when the phone drops the page (decision 0013).
-  const [text, setTextState] = React.useState(() => appDrafts.read(threadId))
+  const [text, setTextState] = React.useState(
+    () => appDrafts.read(threadId).text,
+  )
   const setText = React.useCallback(
     (next: string) => {
       setTextState(next)
-      appDrafts.write(threadId, next)
+      appDrafts.write(threadId, { text: next })
     },
     [threadId],
   )

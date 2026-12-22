@@ -1,0 +1,150 @@
+// The tray of a draft (notes spec 5.7): a row of chips above the field of
+// the composer, one for each note of the draft. A chip shows its number, an
+// icon of its kind, the place, and the first words of the comment or of
+// the copy. A click on the chip opens its popover to edit (issue 04). An ×
+// removes it. The tray wraps to a second row, then scrolls.
+import { noteGist, noteKind, type NoteKind } from "@jrnxf/agents/chat/client"
+import {
+  FileDiffIcon,
+  MousePointerClickIcon,
+  StickyNoteIcon,
+  TextQuoteIcon,
+  XIcon,
+} from "lucide-react"
+import * as React from "react"
+
+import { appDrafts } from "@/api/thread-drafts"
+import { cn } from "@/lib/utils"
+
+import type { Note } from "@jrnxf/agents/chat/protocol"
+
+const NO_NOTES: readonly Note[] = []
+
+/**
+ * The notes of the draft of a thread, from the drafts store. A part that
+ * adds a note (the popover of issue 04) and the composer read the same
+ * list, so each one sees the change of the other.
+ */
+export function useDraftNotes(threadId: string): readonly Note[] {
+  return React.useSyncExternalStore(
+    appDrafts.subscribe,
+    () => appDrafts.read(threadId).notes,
+    () => NO_NOTES,
+  )
+}
+
+export type NoteTrayProps = {
+  /** The notes of the draft, in order. A chip shows its place + 1. */
+  notes: readonly Note[]
+  /** Where a note points: `main.ts:12-18`, "Answer, turn 3", `#pricing h2`. */
+  placeOf: (note: Note) => string
+  /**
+   * A click on a chip: opens the popover of the note to edit. `chip` is the
+   * element of the chip, for the popover to anchor to.
+   */
+  onEdit: (note: Note, chip: HTMLElement) => void
+  /** The × of a chip: removes the note from the draft. */
+  onRemove: (note: Note) => void
+  className?: string
+}
+
+const KIND_ICON: Record<NoteKind, typeof TextQuoteIcon> = {
+  text: TextQuoteIcon,
+  diff: FileDiffIcon,
+  page: MousePointerClickIcon,
+  other: StickyNoteIcon,
+}
+
+const KIND_NAME: Record<NoteKind, string> = {
+  text: "Text note",
+  diff: "Diff note",
+  page: "Page note",
+  other: "Note",
+}
+
+/** The tray: nothing when the draft has no note. */
+export function NoteTray({
+  notes,
+  placeOf,
+  onEdit,
+  onRemove,
+  className,
+}: NoteTrayProps) {
+  if (notes.length === 0) return null
+  return (
+    <ul
+      data-slot="note-tray"
+      aria-label="Notes"
+      // Two rows of chips, then the tray scrolls: 2 × 24px + a 6px gap.
+      className={cn(
+        "flex max-h-13.5 basis-full flex-wrap gap-1.5 overflow-y-auto",
+        className,
+      )}
+    >
+      {notes.map((note, index) => (
+        <NoteChip
+          key={note.id}
+          note={note}
+          number={index + 1}
+          place={placeOf(note)}
+          onEdit={onEdit}
+          onRemove={onRemove}
+        />
+      ))}
+    </ul>
+  )
+}
+
+function NoteChip({
+  note,
+  number,
+  place,
+  onEdit,
+  onRemove,
+}: {
+  note: Note
+  number: number
+  place: string
+  onEdit: NoteTrayProps["onEdit"]
+  onRemove: NoteTrayProps["onRemove"]
+}) {
+  const kind = noteKind(note)
+  const Icon = KIND_ICON[kind]
+  const gist = noteGist(note)
+  return (
+    <li
+      data-slot="note-chip"
+      data-kind={kind}
+      className="flex h-6 max-w-full min-w-0 items-center rounded-md border bg-background text-xs"
+    >
+      <button
+        type="button"
+        title={`${place}${gist === "" ? "" : ` · ${gist}`}`}
+        aria-label={`Note ${number}: ${place}. Edit the note`}
+        onClick={(event) => onEdit(note, event.currentTarget)}
+        className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pr-1 pl-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <span className="font-medium text-muted-foreground num">{number}</span>
+        <Icon
+          aria-label={KIND_NAME[kind]}
+          className="size-3 shrink-0 text-muted-foreground"
+        />
+        <span className="max-w-40 shrink-0 truncate font-mono">{place}</span>
+        {gist !== "" && (
+          <span className="max-w-48 min-w-0 truncate text-muted-foreground">
+            {gist}
+          </span>
+        )}
+      </button>
+      <button
+        type="button"
+        aria-label={`Remove note ${number}`}
+        title="Remove the note"
+        onClick={() => onRemove(note)}
+        className="flex size-6 shrink-0 items-center justify-center rounded-r-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <XIcon className="size-3" />
+      </button>
+    </li>
+  )
+}

@@ -4,12 +4,16 @@
 // the stream, not the click (protocol rule 6): a pick shows the value of
 // the latest `session` frame, and a sent message shows as pending until the
 // stream returns it. Pure, so `bun test` covers it.
+import { knownAnchor, notesProblem } from "../protocol"
 import { CLAUDE_PROVIDER, modeName, modelLabelOf } from "./providers"
 import { isSentDraft } from "./session-stream"
 
 import type {
+  Anchor,
+  AttachmentRef,
   Command,
   Draft,
+  Note,
   SendHow,
   SessionInfo,
   SessionOption,
@@ -199,6 +203,180 @@ export function modelPick(
 export type MakeId = () => string
 
 const uuid: MakeId = () => crypto.randomUUID()
+
+/** A note before the composer gives it its id. */
+export type NewNote = { text: string; on: Anchor }
+
+/**
+ * The notes with a new note last. The composer gives it an id that no note
+ * of the draft has (notes spec 5.2: "Unique in its message").
+ */
+export function addNote(
+  notes: readonly Note[],
+  note: NewNote,
+  makeId: MakeId = uuid,
+): readonly Note[] {
+  let id = makeId()
+  while (notes.some((n) => n.id === id)) id = makeId()
+  return [...notes, { ...note, id }]
+}
+
+/** The notes with a new comment on the note `id`. */
+export function editNote(
+  notes: readonly Note[],
+  id: string,
+  text: string,
+): readonly Note[] {
+  return notes.map((n) => (n.id === id ? { ...n, text } : n))
+}
+
+/** The notes with no note `id`. */
+export function removeNote(
+  notes: readonly Note[],
+  id: string,
+): readonly Note[] {
+  return notes.filter((n) => n.id !== id)
+}
+
+/**
+ * The notes with each id once: a later note with a taken id drops. The
+ * draft takes its notes through here, so a message never names one id
+ * twice.
+ */
+export function uniqueNotes(notes: readonly Note[]): readonly Note[] {
+  const seen = new Set<string>()
+  return notes.filter((n) => {
+    if (seen.has(n.id)) return false
+    seen.add(n.id)
+    return true
+  })
+}
+
+/** What the composer holds when the owner sends. */
+export type DraftParts = {
+  text: string
+  attachments: readonly AttachmentRef[]
+  notes: readonly Note[]
+}
+
+/** True when the parts make no message: no text, no file and no note. */
+export function draftEmpty(parts: DraftParts): boolean {
+  return (
+    parts.text.trim() === "" &&
+    parts.attachments.length === 0 &&
+    parts.notes.length === 0
+  )
+}
+
+/**
+ * The draft of a send, with a new id. An empty list stays out of the
+ * draft, and each note id shows once.
+ */
+export function draftOf(parts: DraftParts, makeId: MakeId = uuid): Draft {
+  const notes = uniqueNotes(parts.notes)
+  return {
+    id: makeId(),
+    text: parts.text.trim(),
+    ...(parts.attachments.length > 0
+      ? { attachments: [...parts.attachments] }
+      : {}),
+    ...(notes.length > 0 ? { notes: [...notes] } : {}),
+  }
+}
+
+/**
+ * Why the runner would refuse the draft for its notes, or null when they
+ * fit. The app checks the limits of notes spec 5.2 before the send.
+ */
+export function draftProblem(draft: Draft): string | null {
+  return notesProblem(draft)?.message ?? null
+}
+
+/** The kind of a note as its chip shows it. */
+export type NoteKind = "text" | "diff" | "page" | "other"
+
+export function noteKind(note: Note): NoteKind {
+  return knownAnchor(note.on)?.kind ?? "other"
+}
+
+/** The last part of a path. */
+function baseName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1) || path
+}
+
+/** The name of a stored text entry: an answer, a thinking or a tool output. */
+function entryName(entry: ThreadEntry | undefined): string {
+  const event = entry?.event
+  if (event?.type === "tool.result") return "Tool output"
+  if (event?.type === "step.end") {
+    return (event as { kind?: unknown }).kind === "thinking"
+      ? "Thinking"
+      : "Answer"
+  }
+  return "Text"
+}
+
+/**
+ * Where a note points, in a few words (notes spec 5.7): `main.ts:12-18`,
+ * "Answer, turn 3", `#pricing h2`. A text note names its turn by its place
+ * in `turns`. An entry out of the loaded range has no turn to name.
+ */
+export function notePlace(
+  note: Note,
+  log: {
+    entries: readonly ThreadEntry[]
+    turns: readonly { id: string }[]
+  },
+): string {
+  const on = knownAnchor(note.on)
+  switch (on?.kind) {
+    case "text": {
+      const entry = log.entries.find((e) => e.seq === on.seq)
+      const index = log.turns.findIndex((t) => t.id === entry?.turn)
+      const name = entryName(entry)
+      return index === -1 ? name : `${name}, turn ${index + 1}`
+    }
+    case "diff": {
+      const lines =
+        on.start === on.end ? `${on.start}` : `${on.start}-${on.end}`
+      return `${baseName(on.file)}:${lines}`
+    }
+    case "page":
+      return on.selector
+    case undefined:
+      return note.on.kind
+  }
+}
+
+/** The copy of the target of a note, as plain text. */
+function noteCopy(anchor: Anchor): string {
+  const on = knownAnchor(anchor)
+  switch (on?.kind) {
+    case "text":
+      return on.quote
+    case "diff":
+      // The lines without their + and - marks.
+      return on.lines.replaceAll(/^[+ -]/gm, "")
+    case "page":
+      return on.quote ?? on.label ?? on.selector
+    case undefined:
+      return ""
+  }
+}
+
+/** The most words that a chip shows of a comment or a copy. */
+const GIST_WORDS = 8
+
+/**
+ * The first words of the comment of a note, or of its copy when the
+ * comment is empty (notes spec 5.7).
+ */
+export function noteGist(note: Note): string {
+  const source = note.text.trim() === "" ? noteCopy(note.on) : note.text
+  const words = source.split(/\s+/).filter((w) => w !== "")
+  const gist = words.slice(0, GIST_WORDS).join(" ")
+  return words.length > GIST_WORDS ? `${gist}…` : gist
+}
 
 /** `message.send` of a draft, with a new command id. */
 export function sendCommand(
