@@ -125,6 +125,7 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull(),
+  deviceId: uuid("device_id"),
 })
 
 export const missedSlots = pgTable("missed_slots", {
@@ -822,6 +823,55 @@ export const blockedAttempts = pgTable("blocked_attempts", {
   subject: text("subject").notNull(),
   detail: text("detail"),
   toolUseId: text("tool_use_id"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
+/**
+ * A credential of a paired device or runner (sign-in spec 5.10). The row holds
+ * the SHA-256 digest of the credential, never the credential.
+ */
+export const accessCredentials = pgTable("access_credentials", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  kind: text("kind").$type<"device" | "runner">().notNull(),
+  digest: text("digest").notNull().unique(),
+  name: text("name").notNull(),
+  client: text("client")
+    .$type<"browser" | "mac-app" | "phone-app" | "runner">()
+    .notNull(),
+  runnerId: text("runner_id").unique(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  createdBy: uuid("created_by"),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "date" }),
+  lastAddress: text("last_address"),
+})
+
+/**
+ * A one-time grant that makes one credential (sign-in spec 5.3). The row holds
+ * the SHA-256 digest of the pairing code, never the code.
+ */
+export const accessPairings = pgTable("access_pairings", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  kind: text("kind").$type<"device" | "runner">().notNull(),
+  digest: text("digest").notNull().unique(),
+  createdBy: uuid("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  expiresAt: timestamp("expires_at", {
+    withTimezone: true,
+    mode: "date",
+  }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true, mode: "date" }),
+  usedBy: uuid("used_by"),
+})
+
+/** The one row that names this hub (sign-in spec 5.8). */
+export const hubIdentity = pgTable("hub_identity", {
+  id: uuid("id").defaultRandom().primaryKey(),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull(),
