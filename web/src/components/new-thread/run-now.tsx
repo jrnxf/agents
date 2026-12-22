@@ -1,6 +1,9 @@
 // The chips under the new thread composer: the agents that start with no
 // text, the one that ran last first. A chip starts a run at once. They fill
-// two rows, and a "more" chip lists the rest, with a search.
+// one row at every width, and a "more" chip lists the rest, with a search.
+// The row stays one row because the skeleton of the page draws one row: it
+// cannot know the agent count before the agents load. Only a fixed height
+// keeps the heading of the centered column still when the chips come.
 import { ChevronDownIcon, PlayIcon } from "lucide-react"
 import * as React from "react"
 
@@ -45,7 +48,7 @@ export function RunNow({
   const now = useMinute()
   const row = React.useRef<HTMLDivElement>(null)
   // How many chips show. All of them first, then fewer until they and the
-  // more chip fit in two rows. It counts again when the width changes.
+  // more chip fit in one row. It counts again when the width changes.
   // A new width makes a new object, so the count starts again even when all
   // the chips showed before.
   const [fit, setFit] = React.useState({ shown: agents.length })
@@ -66,10 +69,15 @@ export function RunNow({
   React.useLayoutEffect(() => {
     const node = row.current
     if (node === null || fit.shown === 0) return
+    // Only the buttons count: the chips and the more chip. The combobox also
+    // puts a hidden input in the row, at the top 0, which is not a row.
     const tops = new Set(
-      Array.from(node.children, (child) => (child as HTMLElement).offsetTop),
+      Array.from(
+        node.querySelectorAll<HTMLButtonElement>(":scope > button"),
+        (button) => button.offsetTop,
+      ),
     )
-    if (tops.size > 2) setFit({ shown: fit.shown - 1 })
+    if (tops.size > 1) setFit({ shown: fit.shown - 1 })
   }, [fit])
 
   if (agents.length === 0) return null
