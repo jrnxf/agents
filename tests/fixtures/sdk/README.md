@@ -25,11 +25,14 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 | `steer-late`        | No tool. A steer sent at the answer, then the turn of the steer.    |
 | `steer-tool`        | `demo.read_note`, with a steer sent at the tool call.               |
 | `notice-prompt`     | Bash in the background, then a prompt sent at its notice turn.      |
+| `attachments`       | Read of a PDF copy. One message with a PNG block and a PDF path line. |
 | `live-query`        | A server in the background, fetched in a second turn, then stopped. |
 
 `live-run` comes from no scenario. It joins the message shapes of `notes-plan`, `thinking` and `sandbox-builtins`, and adds `model.spend` lines, which the fake runner plays as lines of the service.
 
-`steer-late`, `steer-tool`, `notice-prompt` and `live-query` are streams of one query in streaming input mode, as the runner's Claude driver runs a turn. Claude Code reads back each user message (`--replay-user-messages`), so they hold the read-backs, with the uuid that the script gave each message.
+`steer-late`, `steer-tool`, `notice-prompt`, `attachments` and `live-query` are streams of one query in streaming input mode, as the runner's Claude driver runs a turn. Claude Code reads back each user message (`--replay-user-messages`), so they hold the read-backs, with the uuid that the script gave each message.
+
+`attachments` has no stream events: a delta of the Read input holds a part of the path, which the scrubber cannot find. Its data folder is under `Application Support`, so the path of the copy holds a space.
 
 No recording file calls the `pr.open` tool of the service (`pr-tools` calls the one of the runner). `tests/coding-run.test.ts` builds one at test time from `sandbox-builtins` and `defer-allow`.
 

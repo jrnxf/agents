@@ -39,6 +39,11 @@ import {
   type SDKUserMessage,
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
+import {
+  messageContent,
+  type ImageBlock,
+  type UserContent,
+} from "@jrnxf/agents/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
 
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
@@ -46,7 +51,6 @@ import { checkInitSkills, checkInitTools } from "./init-check"
 import { memoryLedger } from "./ledger"
 import { createLiveOutputFollower } from "./live-output"
 import { createEventMapper } from "./map-events"
-import { messageContent, type UserContent } from "./message"
 import {
   buildQueryOptions,
   buildSandboxQueryOptions,
@@ -57,7 +61,6 @@ import {
 import { policyDecision } from "./policy"
 import {
   createEventChannel,
-  type ImageBlock,
   RunNotLiveError,
   type ResumeRunInput,
   type RunFailure,

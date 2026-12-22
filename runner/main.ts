@@ -177,7 +177,16 @@ async function makeDriver(
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
   const cli = script === null ? await embeddedCli() : null
-  return ({ provider, thread, sink, place, data, settings, records }) => {
+  return ({
+    provider,
+    thread,
+    sink,
+    place,
+    data,
+    settings,
+    records,
+    files,
+  }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
       return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
     }
@@ -191,6 +200,7 @@ async function makeDriver(
       sink,
       cwd: place.folder ?? homedir(),
       records,
+      files,
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),

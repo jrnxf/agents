@@ -26,6 +26,7 @@ import {
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
 import { threadLinkPrefix } from "@jrnxf/agents/chat/protocol"
+import { type UserContent } from "@jrnxf/agents/chat/server"
 import { randomUUID } from "node:crypto"
 import {
   mkdirSync,
@@ -40,14 +41,17 @@ import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
+import { makeAttachmentCopies } from "../runner/attachments/copies"
+import { makeAttachmentStore } from "../runner/attachments/store"
 import { makeChildren } from "../runner/core/children"
 import { startRunner } from "../runner/core/core"
 import { claudeModes } from "../runner/drivers/claude/choices"
-import { isReadBack } from "../runner/drivers/claude/input"
+import { isReadBack, userContent } from "../runner/drivers/claude/input"
 import { makeFakeDriver, stoppedResult } from "../runner/drivers/fake"
 import { makeGithubClient } from "../runner/github/client"
 import { makeTokenRegistry } from "../runner/mcp/registry"
 import { startToolServer } from "../runner/mcp/server"
+import { openStore } from "../runner/store/store"
 import { threadTools, toolInstructions } from "../runner/tools"
 import {
   createScrubber,
@@ -438,7 +442,7 @@ async function recordStructuredOutput(): Promise<void> {
 // first result with no queued turn after the replay of each message sent,
 // as the driver ends a turn, once `done` says so, or after a minute.
 async function runStream(
-  first: string,
+  first: string | UserContent,
   opts: Options,
   react: (message: SDKMessage, send: (text: string) => void) => void,
   done: () => boolean,
@@ -453,12 +457,12 @@ async function runStream(
     closed = true
     wake?.()
   }
-  const send = (text: string) => {
+  const send = (content: string | UserContent) => {
     const uuid = randomUUID()
     unread.add(uuid)
     pending.push({
       type: "user",
-      message: { role: "user", content: text },
+      message: { role: "user", content },
       parent_tool_use_id: null,
       priority: "next",
       uuid,
@@ -562,7 +566,64 @@ async function recordNoticePrompt(): Promise<void> {
   write([{ name: "notice-prompt", messages }])
 }
 
-// 10. A dev server across two turns (runner spec 5.13, runner issue 15). The
+// 10. One message with a small PNG and a one-page PDF (runner issue 10). The
+// store and the copies of the runner hold the files in a data folder under
+// `Application Support`, and the builder of the Claude driver makes the
+// message: the PNG as an image block, the PDF as a line with the path of its
+// copy. The folder of the copies is in `additionalDirectories`, and no hook
+// allows the Read: the folder alone lets the agent read the copy.
+async function recordAttachments(): Promise<void> {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "record-files-")))
+  const data = join(root, "Application Support", "agents")
+  const thread = "11111111-1111-4111-8111-111111111111"
+  const store = openStore({ folder: data })
+  try {
+    const files = makeAttachmentStore({ folder: data, rows: store.attachments })
+    const copies = makeAttachmentCopies({ folder: data, store: files })
+    const fixtures = join(import.meta.dir, "..", "tests", "fixtures", "files")
+    const read = (name: string) => readFileSync(join(fixtures, name))
+    const refs = [
+      await files.put(read("red-square.png"), "red-square.png"),
+      await files.put(read("one-page.pdf"), "one-page.pdf"),
+    ].map(({ id, name, kind, bytes }) => ({ id, name, kind, bytes }))
+    const content = await userContent({
+      id: randomUUID(),
+      text:
+        "Say the color of the image in one word. Then read the PDF with " +
+        "the Read tool, and reply with the word that it names.",
+      attachments: refs,
+      files: await copies.files(thread, refs),
+    })
+    const messages = await runStream(
+      content,
+      options({
+        tools: ["Read"],
+        additionalDirectories: [copies.folder(thread)],
+        // A delta of the Read input holds a part of the path, and the
+        // scrubber finds only a whole path.
+        includePartialMessages: false,
+      }),
+      () => undefined,
+      () => true,
+    )
+    write(
+      [{ name: "attachments", messages }],
+      cwd,
+      [],
+      [
+        {
+          real: data,
+          invented: "/home/user/Library/Application Support/agents",
+        },
+      ],
+    )
+  } finally {
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+// 11. A dev server across two turns (runner spec 5.13, runner issue 15). The
 // first turn starts a small HTTP server with the Bash tool in the
 // background. The input stays open while the task lives, so the second
 // message goes into the same Claude Code process, which fetches the page.
@@ -1193,6 +1254,7 @@ const all: Record<string, () => Promise<void>> = {
   "steer-tool": recordSteerTool,
   "notice-prompt": recordNoticePrompt,
   "live-query": recordLiveQuery,
+  attachments: recordAttachments,
   "thread-list": recordThreadList,
   "child-threads": recordChildThreads,
   "thread-reference": recordThreadReference,
