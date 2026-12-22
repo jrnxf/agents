@@ -1,19 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <style>
-    .tile { fill: #171717; }
-    .icon { stroke: #fafafa; }
-    @media (prefers-color-scheme: dark) {
-      .tile { fill: #e5e5e5; }
-      .icon { stroke: #171717; }
-    }
-  </style>
-  <rect class="tile" width="32" height="32" rx="7" />
-  <g class="icon" transform="translate(5.33 5.33) scale(0.889)" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M12 8V4H8" />
-    <rect width="16" height="12" x="4" y="8" rx="2" />
-    <path d="M2 14h2" />
-    <path d="M20 14h2" />
-    <path d="M15 13v2" />
-    <path d="M9 13v2" />
-  </g>
+  <rect width="32" height="32" rx="7" fill="#c2de67" />
+  <svg x="5" y="5" width="22" height="22" viewBox="32 32 192 192">
+    <g fill="#171717">
+      <path d="M32 224V128A96 96 0 0 1 128 32H224A116.063291139 116.063291139 0 0 1 144.08 114.56A114 114 0 0 0 62 224Z" />
+      <path d="M90 224A86 86 0 0 1 151.92 141.44A144.063291139 144.063291139 0 0 0 224 93.23079251V128A96 96 0 0 1 128 224Z" />
+    </g>
+  </svg>
 </svg>
