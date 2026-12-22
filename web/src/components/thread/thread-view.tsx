@@ -530,10 +530,6 @@ function RestoreScroll({
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
   const done = React.useRef(false)
   const waited = React.useRef(false)
-  // The wait for the scroll event of the jump. A later run of the effect
-  // must not end it, so only the unmount does.
-  const stopWait = React.useRef<(() => void) | null>(null)
-  React.useEffect(() => () => stopWait.current?.(), [])
   const more = earlier !== null && !earlier.failed
   const load = earlier?.load
   React.useLayoutEffect(() => {
@@ -553,12 +549,10 @@ function RestoreScroll({
       if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
       // No move, so no scroll event: the scroller holds the place already.
       if (view === null || view.scrollTop === top) return onDone()
-      const seen = () => {
-        stopWait.current = null
-        onDone()
-      }
-      view.addEventListener("scroll", seen, { once: true, passive: true })
-      stopWait.current = () => view.removeEventListener("scroll", seen)
+      // No cleanup removes this listener: the jump runs once, so a remount
+      // (React StrictMode) would not add it again. An onDone after the
+      // unmount only ends a pause that has no use then.
+      view.addEventListener("scroll", onDone, { once: true, passive: true })
     }
     if (!waited.current) {
       jump()
