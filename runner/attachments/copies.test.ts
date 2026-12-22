@@ -27,7 +27,17 @@ import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
 const cleanups: (() => void)[] = []
 
 afterEach(() => {
-  for (const cleanup of cleanups.splice(0).toReversed()) cleanup()
+  // Each cleanup runs, so a disk image detaches when a cleanup before it
+  // throws.
+  const errors: unknown[] = []
+  for (const cleanup of cleanups.splice(0).toReversed()) {
+    try {
+      cleanup()
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length > 0) throw errors[0]
 })
 
 function setup(parent = tmpdir()) {

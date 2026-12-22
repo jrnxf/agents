@@ -178,7 +178,13 @@ function macCalls(): FolderCalls {
 
   return {
     async copy(source, folder, name) {
-      const from = await open(source, constants.O_RDONLY)
+      // A source that does not open is a fault, as on Linux.
+      let from: Awaited<ReturnType<typeof open>>
+      try {
+        from = await open(source, constants.O_RDONLY)
+      } catch (error) {
+        return { fault: (error as NodeJS.ErrnoException).code ?? "EIO" }
+      }
       let code: number
       try {
         if (symbols.fclonefileat(from.fd, folder, cString(name), 0) === 0) {

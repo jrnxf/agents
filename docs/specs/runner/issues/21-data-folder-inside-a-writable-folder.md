@@ -4,7 +4,7 @@ Status: not built. A follow-up of issue 20 (PR 582).
 
 The copy checks of issue 20 rest on one rule: the data folder stays outside every folder the agent can write (spec section 5.9, "The data folder stays outside every folder the agent can write"). The review of PR 582 found cases that break it today, and one that a later change could open. Spec: [the runner](../spec.md), section 5.9. Code: `runner/main.ts` (the `cwd` of a thread), `runner/launchd/paths.ts` (the data folder), `runner/drivers/claude/driver.ts` (`additionalDirectories`).
 
-Severity: high if it happens. A prompt-injected agent could then write outside the folders that the owner gave it, with no approval.
+Severity: high. A prompt-injected agent could then write outside the folders that the owner gave it, with no approval.
 
 ## What
 
