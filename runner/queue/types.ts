@@ -134,7 +134,9 @@ export type Driver = {
    * The owner changed an option of the thread (`option.set`). A driver
    * whose agent process lives after a turn gives it the new options now, so
    * a turn that the agent starts by itself never runs in the options
-   * before (runner spec 5.13). It resolves when the agent took them.
+   * before (runner spec 5.13). It never ends the process or its tasks: a
+   * change that needs a new process waits for the next message. It
+   * resolves when the agent took them, or after a grace time.
    */
   optionsChanged?(): Promise<void>
 }

@@ -30,8 +30,9 @@ Each pick is reversible.
 - A message of the owner that the queue started first takes the messages of a task turn that waits (the read-back rule). The other choice, a refusal of the message, would lose it.
 - The kind map: `local_agent` and `local_workflow` are `agent`, each other type is `shell`. The driver records the start time when it first sees a task: the SDK gives none.
 - `perTaskStopAffordance` stays off, so a cancel still ends a background subagent.
-- An option change (`option.set`) reaches the live query at once, also during a turn of the owner. Claude Code takes a mode change during a turn too. A change that needs a new process, or that Claude Code refuses, ends the live query only when no turn of the owner runs. Else the next message of the owner starts the new process.
-- A task turn checks the options and the folder of the copies before it begins, as a message of the owner does. When the live query cannot take them, the task turn ends the live query with its tasks, and never shows.
+- An option change (`option.set`) reaches the live query at once, also during a turn of the owner, as Claude Code applies `/model` and a mode change in its process. It never ends the live query, so the background tasks of the owner live on. A change that needs a new process waits for the next message of the owner. Until then the live query keeps the stricter mode, and keeps a model or an effort that went back to none (runner spec 5.13).
+- A task turn applies the options that the live process can take before it begins. It ends the live query, with its tasks, only when it cannot run safely: a mode that Claude Code refused or did not take in time, or a link in place of the folder of the copies. The turn then never shows.
+- An option change between the start of a turn and the start of its query reaches the query before its stream.
 - `task.stop` runs outside the lane of the thread, because it changes no state of the thread. So a slow stop does not hold the commands after it.
 - `task.stop` writes no log entry. The choice of a small entry is open in [thread screens issue 13](../../thread-screens/issues/13-task-turns-and-task-list.md).
 
@@ -50,14 +51,19 @@ With issue 15, a shell lives across turns, but the agent does not react to its e
 
 ## Tests
 
-1. "the end of a shell starts a turn that the log does not show"
-2. "a message during a task turn runs at the same time as it"
-3. "a task turn runs a tool with no approval in a guarded mode"
-4. "a stop of one task stops the whole thread"
-5. "a task turn runs in the mode that the owner left"
-6. "a task turn runs with a link in place of the copies folder"
-7. "a task turn during a turn of the owner runs beside it"
-8. "a link in place of the copies folder during an option change joins the live query"
+Each name says what the test asserts. The bug that it guards follows.
+
+1. "the end of a shell starts a task turn with its own run.start": the log did not show the turn.
+2. "a message during a task turn waits in the queue until the task turn ends": the message ran at the same time as the task turn.
+3. "a task turn asks the owner for a tool only after the queue takes it": a tool ran with no approval in a guarded mode.
+4. "a stop of one task ends that task alone, and the turn runs on" and "a stop of one task stops that task, with no interrupt and no abort": a stop of one task stopped the whole thread.
+5. "a task turn takes the mode that the owner set last": the task turn ran in the mode that the owner left.
+6. "a link in place of the copies folder ends the live query before a task turn": a task turn ran with the link.
+7. "a task that ends during a turn of the owner gives its steps to that turn": the task turn ran beside the turn of the owner.
+8. "a turn after an option change starts a new process when a link replaces the copies folder": the turn joined the live query with the link.
+9. "an option change keeps the live query and its tasks until the next message": a change that needs a new process ended the tasks of the owner at once.
+10. "a mode that Claude Code refuses ends the live query before a task turn": the task turn ran in the mode that the owner left.
+11. "an option change before the query starts reaches the query": the turn ran with the options that its start read.
 
 ## Files
 

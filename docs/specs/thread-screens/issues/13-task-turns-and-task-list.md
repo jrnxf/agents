@@ -10,16 +10,15 @@ Later wave. Spec: [the screens of a thread](../spec.md), sections 5.3, 5.7 and 5
 2. **The live task list.** The thread panel (section 5.7) gets a "Background tasks (n)" section from `tasks` of the summary. One row for each task: the kind (`shell` or `agent`), the description and the age from its start time. A kind that the app does not know shows as a task with no kind. With no live task, the section does not show. The section updates when the summary drops a task.
 3. **A stop control.** Each row has a stop button that sends `task.stop` with the id of the task. The row shows as pending until the summary drops the task. A task that the list no longer holds gets a receipt with no effect, so a second click does no harm.
 4. **The owner label.** A thread with live tasks and no turn is idle. A small mark, such as "1 task", can show beside the label. Pick its place in the mock of this issue.
-5. **The fake source** gets one thread with two live tasks (one `shell`, one `agent`) and one thread whose last turn has `origin: "task"`. It answers `task.stop` as the runner does: it drops the task from the summary.
+5. **A line for a stop.** The thread host writes a small log entry after `Query.stopTask` returns: the task id and its description. The conversation shows "You stopped `bun run dev`." as a system line (section 5.3). See "The pick of the stop entry" below.
+6. **A line for tasks that a new process ended.** A message of the owner after a change that needs a new process ends the live query and its background tasks (runner spec 5.13). A task turn that cannot run safely does the same. The thread host writes a small log entry with the tasks that ended and why: an option change that needs a new process, a mode that Claude Code refused, or a link in place of the folder of the copies. The conversation shows a system line, such as "The new model needed a new process. It ended 1 background task: `bun run dev`." The owner must see why a task went away.
+7. **The fake source** gets one thread with two live tasks (one `shell`, one `agent`) and one thread whose last turn has `origin: "task"`. It answers `task.stop` as the runner does: it drops the task from the summary and writes the stop entry.
 
-## The open choice: a log entry for a stop
+The entries of items 5 and 6 are protocol additions, in `chat/protocol/`, with fixtures and their lines in the protocol spec. A reader skips an entry that it does not know.
 
-`task.stop` writes no log entry now (the review of PR 600 accepted this for that PR). So the log cannot tell a stop of the owner from a task that ended by itself. Two options:
+## The pick of the stop entry
 
-- **No new entry.** The end of a stopped task can start a task turn, and its notice from Claude Code can say that the task stopped. Then the turn of item 1 tells the story.
-- **A small entry**, such as `task.stop` with the task id and its description, written by the thread host after `Query.stopTask` returns. The conversation shows "You stopped `bun run dev`." as a system line (section 5.3).
-
-Recommendation: record a stop on Haiku first, as `tests/fixtures/sdk/README.md` says. If the `task_notification` of a stopped task says that it stopped, take "no new entry". Else take the small entry. No recording of a stop exists yet, so no data picks the option now.
+`task.stop` writes no log entry now (the review of PR 600 accepted this for that PR). The pick is the small entry of item 5. The data: the recording `tests/fixtures/sdk/live-query.jsonl` holds a `task_notification` with the status `stopped`, and the Claude driver starts no turn for a stopped task (the measure of runner issue 15). So with no entry, a stop leaves nothing in the log, and the log cannot tell a stop of the owner from a task that ended by itself.
 
 ## Why
 
@@ -30,15 +29,17 @@ With PR 600, the agent reacts to the end of a long build in a turn of the thread
 - The fake-source thread with a task turn shows the marker line in place of a bubble.
 - The fake-source thread with two tasks lists both in the thread panel, with kind, description and age.
 - A click on stop drops the row, and a second click before the drop does no harm.
+- A stop leaves "You stopped …" in the conversation. A message after a change of the model leaves the line of item 6 when it ended a task.
 - `bun preflight` passes, and `bun run test:desktop` passes.
 
 ## Tests
 
-1. "a task turn shows as a turn with no message of the owner"
-2. "a stopped task stays in the list"
+1. "a task turn shows the marker line in place of a bubble"
+2. "a stop shows the task as pending until the summary drops it"
+3. "a stop entry shows as a system line that names the task"
 
-Both are unit tests of the view model. Score a browser test before you add one (`AGENTS.md`).
+All three are unit tests of the view model. Score a browser test before you add one (`AGENTS.md`).
 
 ## Dependencies
 
-Runner issue 16 (PR 600): `origin` on `run.start`, `tasks` on the summary and the `task.stop` command.
+Runner issue 16 (PR 600): `origin` on `run.start`, `tasks` on the summary and the `task.stop` command. Issues 01 and 05 of this spec: the thread view and the thread panel.

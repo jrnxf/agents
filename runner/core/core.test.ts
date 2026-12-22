@@ -2689,7 +2689,7 @@ describe("the task turn", () => {
   // Bug: a message of the owner during a turn that the agent started by
   // itself at the end of a task went into that turn, so two answers mixed
   // in one turn (runner issue 16).
-  test("a message during a task turn runs at the same time as it", async () => {
+  test("a message during a task turn waits in the queue until the task turn ends", async () => {
     const h = harness()
     const runner = await h.start()
     await runner.command(create(h, "a"))
@@ -2725,7 +2725,7 @@ describe("the task turn", () => {
   // Bug: a task ended while a turn of the owner ran, and its turn of
   // Claude Code got a turn of the thread beside the one that ran (review of
   // PR 600).
-  test("a task turn during a turn of the owner runs beside it", async () => {
+  test("a task that ends during a turn of the owner gives its steps to that turn", async () => {
     const h = harness()
     const runner = await h.start()
     await runner.command(create(h, "a"))
@@ -2742,7 +2742,7 @@ describe("the task turn", () => {
   // Bug: option.set reached Claude Code only with the next message. A task
   // turn after the change ran in the mode that the owner left, such as
   // acceptEdits, with no card (review of PR 600).
-  test("a task turn runs in the mode that the owner left", async () => {
+  test("a task turn takes the mode that the owner set last", async () => {
     const h = harness()
     const turns = load("task-turn")
     const firstEnd = turns.findIndex((m) => m.type === "result")
@@ -2786,7 +2786,7 @@ describe("the task turn", () => {
   // Bug: the only stop was a cancel of the turn, which ends every task of
   // the thread. A stop of one task must reach that task alone, and the
   // summary must show which tasks live (runner issue 16).
-  test("a stop of one task stops the whole thread", async () => {
+  test("a stop of one task ends that task alone, and the turn runs on", async () => {
     const h = harness()
     const runner = await h.start()
     await runner.command(create(h, "a"))

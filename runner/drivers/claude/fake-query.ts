@@ -97,8 +97,12 @@ export type Play = {
    * gave the rest of its answer before it read the interrupt.
    */
   lateStop?: boolean
-  /** Runs at each change of a model, a mode or an effort, before it counts. */
-  onChange?: () => void
+  /**
+   * Runs at each change of a model, a mode or an effort, before it counts.
+   * A rejection is a change that Claude Code refused, and a promise that
+   * never settles is a change that Claude Code never answers.
+   */
+  onChange?: (change: Record<string, unknown>) => void | Promise<void>
 }
 
 export type FakeCall = {
@@ -379,16 +383,16 @@ export function fakeQuery(plays: Play[]) {
         call.stoppedTasks.push(task)
       },
       setModel: async (model?: string) => {
-        play.onChange?.()
+        await play.onChange?.({ model })
         call.changes.push({ model })
       },
       setPermissionMode: async (mode: string) => {
-        play.onChange?.()
+        await play.onChange?.({ mode })
         call.changes.push({ mode })
         return { mode }
       },
       applyFlagSettings: async (settings: Record<string, unknown>) => {
-        play.onChange?.()
+        await play.onChange?.(settings)
         call.changes.push(settings)
       },
     }) as unknown as Query
