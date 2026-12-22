@@ -94,7 +94,7 @@ const seqTooLarge: Refusal = {
 
 const badTime: Refusal = {
   code: COPY_REFUSAL.badTime,
-  message: `The at of an entry is not a whole number from ${Number.MIN_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}.`,
+  message: `A time (the at of an entry or the since of a state) is not a whole number from ${Number.MIN_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}.`,
 }
 
 const nextChange = sql`nextval('thread_copy_changes')`
@@ -251,7 +251,7 @@ export async function copyEntries(
 /**
  * Stores a `state` frame of the line of `runner`. It replaces the state
  * held, unless its `seq` is lower than the `seq` of that state. A `seq`
- * that the column cannot hold is refused.
+ * or a `since` that the column cannot hold is refused.
  */
 export async function copyState(
   db: Db,
@@ -260,6 +260,10 @@ export async function copyState(
 ): Promise<CopyWrite> {
   if (frame.seq > PG_INTEGER_MAX)
     return { kind: "refused", reason: seqTooLarge }
+  // The bigint column refuses a fraction or a number past it, and a throw
+  // closes the line for each thread of the runner.
+  if (frame.since !== undefined && !Number.isSafeInteger(frame.since))
+    return { kind: "refused", reason: badTime }
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const row = await lockCopy(tx, frame.thread)
