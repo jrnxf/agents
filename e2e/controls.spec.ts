@@ -112,10 +112,13 @@ test("Approve at the card runs the call, and the run goes on", async ({
 
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(cards).toHaveCount(0)
-  // The call ran, and the model wrote its answer. A finished reply shows
-  // its work closed. The newest call keeps its own row, which says who
-  // approved the call, and it opens to the output.
-  await transcript.locator("[data-slot=chain-of-thought-header]").click()
+  // The call ran, and the model wrote its answer. The work of a reply that
+  // the page watched live stays open at the end, so nothing moves. A click
+  // on its header closes it. The row of the call says who approved the
+  // call, and it opens to the output.
+  await expect(
+    transcript.locator("[data-slot=chain-of-thought-header]"),
+  ).toHaveAttribute("aria-expanded", "true")
   const step = transcript.locator("[data-slot=step][data-step='1']")
   await expect(step).toContainText("approved by you")
   await step.getByText("demo.save_note").click()
@@ -152,9 +155,10 @@ test("Deny sends the note of the composer with the answer", async ({
   expect(answer).toMatchObject({ state: "denied", note: denyNote })
 
   // The step says that the owner denied the call, and it opens to what the
-  // model got: the denial with the note. A finished reply shows its work
-  // closed, and the newest call keeps its own row.
-  await transcript.locator("[data-slot=chain-of-thought-header]").click()
+  // model got: the denial with the note. The watched work stays open.
+  await expect(
+    transcript.locator("[data-slot=chain-of-thought-header]"),
+  ).toHaveAttribute("aria-expanded", "true")
   const step = transcript.locator("[data-slot=step][data-step='1']")
   await expect(step).toContainText("Denied demo.save_note")
   await expect(step.getByText("denied by you")).toBeVisible()
