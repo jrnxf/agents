@@ -170,47 +170,49 @@ const fileChanges = z.looseObject({
 // Each character that shows nothing or changes how the text around it
 // reads: the C0 and C1 controls and DEL (Cc), the format characters (Cf:
 // the bidi controls and marks, the zero-width characters, the soft hyphen,
-// the tag characters), the line and paragraph separators, the combining
-// grapheme joiner, the variation selectors and the Hangul fillers. The
-// unassigned tag U+E0000 is in the tag range too.
+// the tag characters), the line and paragraph separators, lone surrogates,
+// and each Default_Ignorable_Code_Point (the variation selectors, the
+// Hangul fillers, the combining grapheme joiner, and the unassigned code
+// points that a font draws as nothing). The mark that opens an escape is
+// in the set too, so each "⟨" in the shown text starts an escape. A
+// combining mark after two others in a row is escaped as well, so a stack
+// of marks cannot draw over the text next to it.
 const hidden =
-  // oxlint-disable-next-line eslint/no-misleading-character-class -- each combining mark here is a lone character to escape, not part of a sequence
-  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034F\u115F\u1160\u180B-\u180F\u3164\uFFA0\uFE00-\uFE0F\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu
-// A newline and a tab stay where the text keeps its lines.
-const hiddenInLines =
-  // oxlint-disable-next-line eslint/no-misleading-character-class -- each combining mark here is a lone character to escape, not part of a sequence
-  /(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u034F\u115F\u1160\u180B-\u180F\u3164\uFFA0\uFE00-\uFE0F\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu
+  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}⟨]|(?<=\p{M}\p{M})\p{M}/gu
 
-const escapes: Partial<Record<string, string>> = {
-  "\n": "\\n",
-  "\r": "\\r",
-  "\t": "\\t",
-}
-
-/** The escape of one character: `\u202e`, or `\u{e0041}` above U+FFFF. */
+/** The escape of one character, such as `⟨U+202E⟩`. */
 function escapeOf(char: string): string {
-  const code = (char.codePointAt(0) ?? 0).toString(16)
-  return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`
+  const code = (char.codePointAt(0) ?? 0).toString(16).toUpperCase()
+  return `⟨U+${code.padStart(4, "0")}⟩`
 }
 
 /**
  * Model text as the owner can read it: each character that shows nothing
- * or reorders the text shows as an escape such as `\u202e`, so the text
- * cannot hide or reorder what it says. With `lines`, a newline and a tab
- * stay.
+ * or reorders the text shows as an escape such as `⟨U+202E⟩`, so the text
+ * cannot hide or reorder what it says. A literal "⟨" is escaped too, so
+ * the text cannot pass off its own words as an escape. With `lines`, a
+ * newline and a tab stay; else they show as escapes as well.
  */
 export function visible(text: string, lines = false): string {
-  return text.replace(
-    lines ? hiddenInLines : hidden,
-    (char) => escapes[char] ?? escapeOf(char),
+  return text.replace(hidden, (char) =>
+    lines && (char === "\n" || char === "\t") ? char : escapeOf(char),
   )
 }
 
 const CUT = " (cut)"
 
-/** The text, cut at `max` characters with a mark. */
+/**
+ * The text, cut at `max` characters with a mark. The cut never splits a
+ * surrogate pair or an escape.
+ */
 export function capped(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max - CUT.length) + CUT
+  if (text.length <= max) return text
+  let kept = text.slice(0, max - CUT.length)
+  const last = kept.charCodeAt(kept.length - 1)
+  if (last >= 0xd800 && last <= 0xdbff) kept = kept.slice(0, -1)
+  const open = kept.lastIndexOf("⟨")
+  if (open > kept.lastIndexOf("⟩")) kept = kept.slice(0, open)
+  return kept + CUT
 }
 
 /** The longest line of an effect, and of a value in a title or a label. */
