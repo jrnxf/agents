@@ -2072,8 +2072,7 @@ async function runs(pid: number): Promise<boolean> {
   return stat !== "" && !stat.startsWith("Z")
 }
 
-// Bug: a stored thread of an unknown provider stops the runner start.
-test("a missing provider fails only its stored thread", async () => {
+test("a stored thread of an unknown provider stops the runner start", async () => {
   const h = harness()
   await cutTurn(h)
   h.make = ({ provider }) => {
@@ -2087,4 +2086,6 @@ test("a missing provider fails only its stored thread", async () => {
   h.make = null
   const another = { thread: crypto.randomUUID() }
   expect((await runner.command(create(another, "ok"))).state).toBe("accepted")
+  expect((await runner.command(send(h, "installed"))).state).toBe("accepted")
+  expect(runner.state(h.thread)?.reason).toBeUndefined()
 })

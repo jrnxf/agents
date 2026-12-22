@@ -60,7 +60,7 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
     initialize,
   )
   const version = userAgent.match(/\/(\d+\.\d+\.\d+[^\s]*)/)?.[1]
-  if (!version || !Bun.semver.satisfies(version, `>=${MIN_CODEX_VERSION}`)) {
+  if (!version || Bun.semver.order(version, MIN_CODEX_VERSION) < 0) {
     return unavailable(`Update Codex CLI to ${MIN_CODEX_VERSION} or later.`)
   }
   rpc.notify("initialized")
@@ -144,7 +144,11 @@ export function codexProvider() {
     return unavailable(installCodex)
   }
   if (!cached || cached.path !== path || Date.now() >= cached.until) {
-    cached = { path, until: Date.now() + 600_000, answer: probeCodex(path) }
+    const entry = { path, until: Infinity, answer: probeCodex(path) }
+    cached = entry
+    void entry.answer.then(({ provider }) => {
+      entry.until = Date.now() + (provider.ready ? 600_000 : 15_000)
+    })
   }
   return cached.answer
 }

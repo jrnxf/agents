@@ -534,7 +534,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   let driver: Driver | null = null
   let unavailable: string | undefined
-  if (log !== null) {
+  function loadDriver() {
     try {
       driver = options.makeDriver({
         thread,
@@ -544,11 +544,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         data: (saved?.data as DriverData | null | undefined) ?? null,
         settings: () => ({ ...facts.settings }),
       })
+      unavailable = undefined
     } catch (error) {
       if (!(error instanceof UnknownProvider)) throw error
       unavailable = error.message
     }
   }
+  if (log !== null) loadDriver()
 
   function effortFor(model: string, effort = facts.settings.effort) {
     return effortOption(
@@ -1043,12 +1045,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       unavailable !== undefined &&
       (command.type === "message.send" || command.type === "turn.retry")
     ) {
-      const receipt = refused(command, {
-        code: "provider_unavailable",
-        message: unavailable,
-      })
-      keepReceipt(command, receipt)
-      return receipt
+      loadDriver()
+      if (unavailable !== undefined) {
+        const receipt = refused(command, {
+          code: "provider_unavailable",
+          message: unavailable,
+        })
+        keepReceipt(command, receipt)
+        return receipt
+      }
     }
     switch (command.type) {
       case "thread.create":

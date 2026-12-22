@@ -2,9 +2,9 @@
 // or notifications, leave a request open, answer it, or exit mid-request.
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 
-type Step = {
-  method: string
+type Step = ({ method: string } | { reply: unknown }) & {
   send?: unknown[]
   result?: unknown
   error?: { code: number; message: string }
@@ -30,11 +30,14 @@ if (import.meta.main) {
   const steps = readFileSync(script, "utf8").split("\n")
   for await (const line of console) {
     if (!line) continue
-    const { id, method } = JSON.parse(line) as { id?: number; method?: string }
+    const message = JSON.parse(line) as { id?: number; method?: string }
+    const { id, method } = message
     const next = steps.shift()
     if (!next) process.exit(2)
     const step = JSON.parse(next) as Step
-    if (method !== step.method) process.exit(2)
+    if ("reply" in step) {
+      if (!isDeepStrictEqual(message, step.reply)) process.exit(2)
+    } else if (method !== step.method) process.exit(2)
     for (const message of step.send ?? []) console.log(JSON.stringify(message))
     if (step.exit) process.exit(0)
     if ("result" in step || step.error) {

@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process"
-import { createInterface } from "node:readline"
 
 import { killGroup } from "../claude/process"
 import { incoming, response } from "./schema"
 
 import type { z } from "zod"
+
+const maxLineBytes = 64 * 1024 * 1024
 
 type Message = z.infer<typeof incoming>
 type Pending = {
@@ -31,21 +32,29 @@ export function startCodex(
   const pending = new Map<number, Pending>()
   let next = 0
   let ended = false
+  let failure = "Codex exited."
   const exited = new Promise<void>((resolve) => {
     function finish() {
       ended = true
       for (const request of pending.values()) {
-        request.reject(new Error("Codex exited."))
+        request.reject(new Error(failure))
       }
       pending.clear()
       resolve()
     }
-    child.once("exit", finish)
+    child.once("exit", () => {
+      ended = true
+    })
+    child.once("close", finish)
     child.once("error", finish)
   })
 
   function close() {
-    if (!ended && child.pid !== undefined && child.pid > 1) killGroup(child.pid)
+    if (!ended) {
+      ended = true
+      child.stdin.end()
+      if (child.pid !== undefined && child.pid > 1) killGroup(child.pid)
+    }
     return exited
   }
   child.stdin.on("error", close)
@@ -60,7 +69,13 @@ export function startCodex(
   function receive(value: unknown) {
     const message = incoming.safeParse(value)
     if (message.success) {
-      if (!options.handle?.(message.data)) skip(message.data.method)
+      if (!options.handle?.(message.data)) {
+        const { method, id } = message.data
+        skip(method)
+        if (id !== undefined && !ended) {
+          reply(id, { error: { code: -32601, message: "Method not found" } })
+        }
+      }
       return
     }
     const answer = response.safeParse(value)
@@ -82,9 +97,12 @@ export function startCodex(
       request.reject(new Error("Invalid Codex response."))
     }
   }
-  const lines = createInterface({ input: child.stdout })
-  lines.on("error", close)
-  lines.on("line", (line: string) => {
+  let parts: Buffer[] = []
+  let bytes = 0
+  function readLine() {
+    const line = Buffer.concat(parts, bytes).toString()
+    parts = []
+    bytes = 0
     let value: unknown
     try {
       value = JSON.parse(line)
@@ -92,11 +110,39 @@ export function startCodex(
       return skip("invalid JSON")
     }
     receive(value)
+  }
+  child.stdout.on("error", close)
+  child.stdout.on("data", (chunk: Buffer) => {
+    let start = 0
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(10, start)
+      const end = newline === -1 ? chunk.length : newline
+      bytes += end - start
+      if (bytes > maxLineBytes) {
+        failure = "Codex sent a line longer than 64 MB."
+        parts = []
+        void close()
+        return
+      }
+      parts.push(chunk.subarray(start, end))
+      if (newline === -1) return
+      readLine()
+      start = end + 1
+    }
+  })
+  child.stdout.on("end", () => {
+    if (parts.length > 0) readLine()
   })
 
   function write(message: unknown) {
-    if (ended) throw new Error("Codex exited.")
+    if (ended) throw new Error(failure)
     child.stdin.write(JSON.stringify(message) + "\n")
+  }
+  function reply(
+    id: string | number,
+    answer: { result: unknown } | { error: { code: number; message: string } },
+  ) {
+    write({ id, ...answer })
   }
   function request(method: string, params?: unknown) {
     return new Promise<unknown>((resolve, reject) => {
@@ -122,6 +168,6 @@ export function startCodex(
     request,
     read,
     notify: (method: string, params?: unknown) => write({ method, params }),
-    reply: (id: string | number, result: unknown) => write({ id, result }),
+    reply,
   }
 }
