@@ -241,11 +241,14 @@ test("a runner credential reads the thread list", async () => {
       logged.push(args)
     }),
   )
-  const threads = await send("GET", "/api/threads", {
-    authorization: runner.authorization,
-  })
-  expect(threads.status).toBe(403)
-  expect(await codeOf(threads)).toBe("credential_kind")
+  // The thread list of the protocol and of the console of today.
+  for (const path of ["/v1/threads", "/api/threads"]) {
+    const threads = await send("GET", path, {
+      authorization: runner.authorization,
+    })
+    expect([path, threads.status]).toEqual([path, 403])
+    expect(await codeOf(threads)).toBe("credential_kind")
+  }
 
   // Each /api/ route, as a bearer and as a cookie.
   const answered: string[] = []
