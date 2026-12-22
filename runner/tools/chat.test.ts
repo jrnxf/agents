@@ -22,7 +22,8 @@ import { tmpdir } from "node:os"
 import { dirname, join, sep } from "node:path"
 
 import { FILES_FOLDER, THREADS_FOLDER } from "../attachments/copies"
-import { attachmentLimits, MIB } from "../attachments/limits"
+import * as limits from "../attachments/limits"
+import { MIB } from "../attachments/limits"
 import { ATTACHMENTS_FOLDER } from "../attachments/store"
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
@@ -34,6 +35,8 @@ import { threadTools, toolInstructions } from "./index"
 import type { ChatShowEvent, Command } from "@jrnxf/agents/chat/protocol"
 
 import type { ProcessTable } from "../thread/process"
+
+const KIB = 1024
 
 const processes: ProcessTable = {
   startedAt: async () => null,
@@ -359,44 +362,54 @@ test("a link in place of the files folder does not widen the roots", async () =>
 // Bug: the total was read before each put, so shows at the same time each
 // passed it. Here each record waits, so the shows overlap for sure: a show
 // keeps its bytes of the total until its record ends, then the log counts
-// them. Three files of 34 MiB pass 100 MiB, so one must be refused.
+// them. The total is 1 MiB here, so the files stay small: three files of
+// 350 KiB pass it, so one must be refused.
 test("parallel shows store more than the total of a thread", async () => {
-  const s = setup()
-  const place = tempFolder("chat-show-place-")
-  const size = 34 * MIB
-  expect(3 * size).toBeGreaterThan(attachmentLimits.chatFileBytes)
-  for (const n of [1, 2, 3]) {
-    writeFileSync(join(place, `part-${n}.bin`), Buffer.alloc(size, n))
-  }
-  // After the two, 30 MiB more fits in the total.
-  writeFileSync(join(place, "part-4.bin"), Buffer.alloc(30 * MIB, 4))
-  const thread = await threadIn(s, place)
-  const record = s.runner.shows.record
-  let reached = 0
-  let open = () => {}
-  const gate = new Promise<void>((resolve) => {
-    open = resolve
-  })
-  s.runner.shows.record = async (...args) => {
-    reached += 1
-    await gate
-    return record(...args)
-  }
+  const realLimits = { ...limits }
+  mock.module("../attachments/limits", () => ({
+    ...realLimits,
+    attachmentLimits: { ...realLimits.attachmentLimits, chatFileBytes: MIB },
+  }))
+  try {
+    const s = setup()
+    const place = tempFolder("chat-show-place-")
+    const size = 350 * KIB
+    expect(3 * size).toBeGreaterThan(MIB)
+    for (const n of [1, 2, 3]) {
+      writeFileSync(join(place, `part-${n}.bin`), Buffer.alloc(size, n))
+    }
+    // After the two, 300 KiB more fits in the total.
+    writeFileSync(join(place, "part-4.bin"), Buffer.alloc(300 * KIB, 4))
+    const thread = await threadIn(s, place)
+    const record = s.runner.shows.record
+    let reached = 0
+    let open = () => {}
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    s.runner.shows.record = async (...args) => {
+      reached += 1
+      await gate
+      return record(...args)
+    }
 
-  const first = show(s, thread, { path: "part-1.bin" })
-  await waitFor(() => reached === 1, "the first show records")
-  const second = show(s, thread, { path: "part-2.bin" })
-  await waitFor(() => reached === 2, "the second show records")
-  expect((await show(s, thread, { path: "part-3.bin" })).error).toContain(
-    "100 MiB in all",
-  )
-  open()
-  expect((await first).error).toBeNull()
-  expect((await second).error).toBeNull()
-  // Each show gave its bytes back when it ended.
-  expect((await show(s, thread, { path: "part-4.bin" })).error).toBeNull()
-  const total = shown(s, thread).reduce((sum, e) => sum + e.file.bytes, 0)
-  expect(total).toBe(2 * size + 30 * MIB)
+    const first = show(s, thread, { path: "part-1.bin" })
+    await waitFor(() => reached === 1, "the first show records")
+    const second = show(s, thread, { path: "part-2.bin" })
+    await waitFor(() => reached === 2, "the second show records")
+    expect((await show(s, thread, { path: "part-3.bin" })).error).toContain(
+      "1 MiB in all",
+    )
+    open()
+    expect((await first).error).toBeNull()
+    expect((await second).error).toBeNull()
+    // Each show gave its bytes back when it ended.
+    expect((await show(s, thread, { path: "part-4.bin" })).error).toBeNull()
+    const total = shown(s, thread).reduce((sum, e) => sum + e.file.bytes, 0)
+    expect(total).toBe(2 * size + 300 * KIB)
+  } finally {
+    mock.module("../attachments/limits", () => realLimits)
+  }
 })
 
 // Bug: a show that the runner refused after its put left the bytes in the
