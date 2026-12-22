@@ -418,6 +418,11 @@ function refused(command: Command, reason: Refusal): Receipt {
   return { command: command.id, state: "refused", reason }
 }
 
+const optionRefusal: Refusal = {
+  code: HOST_REFUSAL.option,
+  message: "The thread has no such option or value.",
+}
+
 const attachmentsRefusal: Refusal = {
   code: HOST_REFUSAL.attachments,
   message: "This runner sends no attachments to the agent yet.",
@@ -1146,10 +1151,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             (command.value.trim() !== "" ||
               models.some((model) => model.value === command.value)))
         if (!known) {
-          const receipt = refused(command, {
-            code: HOST_REFUSAL.option,
-            message: "The thread has no such option or value.",
-          })
+          const receipt = refused(command, optionRefusal)
           keepReceipt(command, receipt)
           return receipt
         }
@@ -1245,6 +1247,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       settings: () => ({ ...facts.settings }),
     })
     const effort = effortFor(command.model, command.effort)?.value
+    if (command.effort && command.effort !== effort) {
+      closed = true
+      return refused(command, optionRefusal)
+    }
     if (effort) {
       start.effort = effort
       facts.settings.effort = effort

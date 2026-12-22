@@ -365,11 +365,34 @@ describe("the thread host", () => {
     driver(h).release()
   })
 
+  test("a new thread with an effort the model refuses starts at another effort", async () => {
+    const h = harness()
+    h.wrap = (fake) => ({
+      ...fake,
+      models: [
+        { value: "m", label: "M", efforts: ["low"], defaultEffort: "low" },
+      ],
+    })
+    const runner = await h.start()
+    expect(
+      await runner.command({ ...create(h, "a"), effort: "high" }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: HOST_REFUSAL.option },
+    })
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    expect(
+      runner.state(h.thread)?.options.find((o) => o.id === "effort")?.value,
+    ).toBe("low")
+    driver(h).release()
+  })
+
   // Claude forgets the effort on resume. Check each query, including the
   // first one after the runner reads the changed effort from the log.
-  test("the effort the owner picked reaches each Claude query", async () => {
+  test("the effort that the owner picked never reaches the agent", async () => {
     const h = harness()
-    const sdk = fakeQuery([1, 2, 3].map(() => ({ messages: load("text") })))
+    const sdk = fakeQuery([1, 2, 3, 4].map(() => ({ messages: load("text") })))
     h.make = ({ sink, settings, data }) =>
       makeClaudeDriver({
         sink,
@@ -402,7 +425,10 @@ describe("the thread host", () => {
       option: "effort",
       value: "low",
     })
-    expect((await storedLog(h)).at(-1)?.event).toMatchObject({
+    await runner.command(send(h, "after the change"))
+    await idle()
+    expect(sdk.calls[2]?.options.effort).toBe("low")
+    expect((await storedLog(h)).map((entry) => entry.event)).toContainEqual({
       type: "thread.update",
       effort: "low",
     })
@@ -410,10 +436,10 @@ describe("the thread host", () => {
     await restarted.ready
     await restarted.command(send(h, "last"))
     await idle()
-    expect(sdk.calls[2]?.options.effort).toBe("low")
+    expect(sdk.calls[3]?.options.effort).toBe("low")
   })
 
-  test("a model change drops an effort the new model refuses", async () => {
+  test("a model change keeps an effort that the new model refuses", async () => {
     const h = harness()
     h.wrap = (fake) => ({
       ...fake,

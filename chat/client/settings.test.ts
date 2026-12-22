@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { createCommand } from "./new-thread"
+import { createCommand, newThreadModelPick } from "./new-thread"
 import { CLAUDE_PROVIDER } from "./providers"
 import {
   lastModel,
@@ -66,4 +66,25 @@ test("the last model comes back after a reload, and a model that is gone falls b
   expect(lastModel(reloaded, CLAUDE_PROVIDER)).toBe("claude-haiku-5-5")
   expect(lastModel(reloaded, { ...CLAUDE_PROVIDER, models: [] })).toBeNull()
   expect(lastModel(reloaded, { ...CLAUDE_PROVIDER, id: "other" })).toBeNull()
+})
+
+test("the new thread page forgets the effort on reload or keeps a level the model dropped", () => {
+  const storage = memoryStorage()
+  const page = storedSettings(storage)
+  page.write(withLastModel(page.read(), "claude", "m", "high"))
+  const saved = storedSettings(storage).read()
+  const pick = (efforts: string[]) => {
+    const provider = {
+      ...CLAUDE_PROVIDER,
+      models: [{ value: "m", label: "M", efforts, defaultEffort: "low" }],
+    }
+    return newThreadModelPick(
+      provider,
+      lastModel(saved, provider),
+      saved.lastEfforts[provider.id],
+    ).effort
+  }
+  expect(pick(["low", "high"])?.value).toBe("high")
+  expect(pick(["low"])?.value).toBe("low")
+  expect(pick([])).toBeUndefined()
 })
