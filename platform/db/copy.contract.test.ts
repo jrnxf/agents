@@ -1,26 +1,53 @@
 // The contract of the copy (thread protocol spec 5.7 and 9, item 3): a
 // runner and the hub each keep their side of the line with the pure rules of
-// `copy.ts` and `mailbox.ts`, and the copy of the hub ends equal to the log
-// of the runner. No socket: each frame crosses as JSON text and the side
-// that gets it checks it with its schema, so the rules hold over any
-// transport.
+// `copy.ts` and `mailbox.ts` of chat/protocol, and the copy of the hub ends
+// equal to the log of the runner. No socket: each frame crosses as JSON text
+// and the side that gets it checks it with its schema, so the rules hold over
+// any transport.
+//
+// The hub side runs on two targets: the pure rules alone, and the copy store
+// and the mailbox store of the hub on a real Postgres (hub copy spec 5.6).
+// The test lives here, not in chat/protocol, because chat/ cannot import
+// platform/.
 //
 // Bug: the line of a Mac drops in the middle of a turn, while a command from
 // the phone is on its way, and the hub then shows a thread with entries
 // missing, or with the message from the phone lost.
-import { expect, test } from "bun:test"
-
-import { type Command, decide, type KeptCommand } from "./commands"
-import { followEntries, followIndex, lastSeq, nextBatch } from "./copy"
 import {
+  type Command,
+  decide,
+  type Entry,
+  followEntries,
+  followIndex,
   type HubFrame,
   hubFrameSchema,
+  type IndexThread,
+  type KeptCommand,
+  lastSeq,
+  type LineEntries,
+  type Log,
+  logSchema,
+  type Mailbox,
+  type MailboxEvent,
+  moveMailbox,
+  nextBatch,
+  PROTOCOL_VERSION,
   type RunnerFrame,
   runnerFrameSchema,
-} from "./line"
-import { type Mailbox, moveMailbox, waitingFor } from "./mailbox"
-import { type Entry, type Log, logSchema, type ThreadSummary } from "./thread"
-import { PROTOCOL_VERSION } from "./version"
+  type ThreadSummary,
+  waitingFor,
+} from "@jrnxf/agents/chat/protocol"
+import { afterAll, beforeAll, expect, test } from "bun:test"
+
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "../testing/postgres"
+import { copyEntries, copyIndex, readCopy } from "./copy"
+import { moveMailboxRows, readMailbox } from "./mailbox"
+import { migrate } from "./migrate"
+import { createDb, type Db } from "./pool"
 
 const thread = "6f1c2b8e-3a4d-4e5f-8a9b-0c1d2e3f4a5b"
 const mac = "mac"
@@ -148,60 +175,106 @@ function take(runner: RunnerSide, command: Command) {
 
 // --- The hub side -------------------------------------------------------------
 
+/**
+ * The store of the hub. Each method stores what a frame or an event changes
+ * and gives the frames to send down the line. A refusal throws: the runner
+ * of this test owns its thread and keeps the limits.
+ */
+type HubStore = {
+  index: (runner: string, item: IndexThread) => Promise<readonly HubFrame[]>
+  entries: (runner: string, frame: LineEntries) => Promise<readonly HubFrame[]>
+  mailbox: (event: MailboxEvent) => Promise<void>
+  waiting: (runner: string) => Promise<Command[]>
+  copy: () => Promise<Log | null>
+  held: () => Promise<Mailbox>
+}
+
+// The pure rules alone, with the copy and the mailbox in memory.
+function pureStore(): HubStore {
+  let copy: Log | null = null
+  let box: Mailbox = []
+  const line = (runner: string) => ({ runner, owner: mac })
+  const follow = (move: ReturnType<typeof followIndex>) => {
+    if (move.kind === "refused") throw new Error(move.reason.message)
+    copy = move.copy
+    return move.reply
+  }
+  return {
+    index: async (runner, item) =>
+      follow(followIndex(copy, item, line(runner))),
+    entries: async (runner, frame) =>
+      follow(followEntries(copy, frame, line(runner))),
+    mailbox: async (event) => {
+      const move = moveMailbox(box, event)
+      if (move.kind === "refused") throw new Error(move.reason.message)
+      box = move.mailbox
+    },
+    waiting: async (runner) => waitingFor(box, runner),
+    copy: async () => copy,
+    held: async () => box,
+  }
+}
+
+// The copy store and the mailbox store of the hub on Postgres.
+function dbStore(db: Db): HubStore {
+  const replyOf = (result: Awaited<ReturnType<typeof copyIndex>>) => {
+    if (result.kind === "refused") throw new Error(result.reason.message)
+    return result.reply
+  }
+  return {
+    index: async (runner, item) => replyOf(await copyIndex(db, runner, item)),
+    entries: async (runner, frame) =>
+      replyOf(await copyEntries(db, runner, frame)),
+    mailbox: async (event) => {
+      const result = await moveMailboxRows(db, event)
+      if (result.kind === "refused") throw new Error(result.reason.message)
+    },
+    waiting: async (runner) =>
+      waitingFor(await readMailbox(db, runner), runner),
+    copy: async () => readCopy(db, thread),
+    held: async () => readMailbox(db, mac),
+  }
+}
+
 type HubSide = {
-  copy: Log | null
-  mailbox: Mailbox
+  store: HubStore
   /** The runner of the line, from its `hello`. */
   runner: string | null
 }
 
-function hubGets(hub: HubSide, line: Line, frame: RunnerFrame): void {
-  const check = { runner: hub.runner ?? "", owner: mac }
+async function hubGets(
+  hub: HubSide,
+  line: Line,
+  frame: RunnerFrame,
+): Promise<void> {
+  const runner = hub.runner ?? ""
   switch (frame.type) {
     case "hello":
       hub.runner = frame.runner
       line.toRunner({ type: "welcome", version: PROTOCOL_VERSION })
-      for (const command of waitingFor(hub.mailbox, frame.runner)) {
-        hub.mailbox = mailbox(hub.mailbox, {
-          type: "send",
-          command: command.id,
-        })
+      for (const command of await hub.store.waiting(frame.runner)) {
+        await hub.store.mailbox({ type: "send", command: command.id })
         line.toRunner({ type: "command", command })
       }
       return
     case "index":
       for (const item of frame.threads) {
-        follow(hub, line, followIndex(hub.copy, item, check))
+        for (const reply of await hub.store.index(runner, item)) {
+          line.toRunner(reply)
+        }
       }
       return
     case "entries":
-      follow(hub, line, followEntries(hub.copy, frame, check))
+      for (const reply of await hub.store.entries(runner, frame)) {
+        line.toRunner(reply)
+      }
       return
     case "receipt":
-      hub.mailbox = mailbox(hub.mailbox, {
-        type: "receipt",
-        receipt: frame.receipt,
-      })
+      await hub.store.mailbox({ type: "receipt", receipt: frame.receipt })
       return
     default:
       return
   }
-}
-
-function follow(
-  hub: HubSide,
-  line: Line,
-  move: ReturnType<typeof followIndex>,
-): void {
-  if (move.kind === "refused") throw new Error(move.reason.message)
-  hub.copy = move.copy
-  for (const frame of move.reply) line.toRunner(frame)
-}
-
-function mailbox(box: Mailbox, event: Parameters<typeof moveMailbox>[1]) {
-  const move = moveMailbox(box, event)
-  if (move.kind === "refused") throw new Error(move.reason.message)
-  return move.mailbox
 }
 
 // --- The line -----------------------------------------------------------------
@@ -243,11 +316,11 @@ class Line {
   }
 
   /** Gives each frame to its side, one at a time, until none is left. */
-  run(runner: RunnerSide, hub: HubSide): void {
+  async run(runner: RunnerSide, hub: HubSide): Promise<void> {
     for (;;) {
       const up = this.up.shift()
       if (up !== undefined) {
-        hubGets(hub, this, runnerFrameSchema.parse(JSON.parse(up)))
+        await hubGets(hub, this, runnerFrameSchema.parse(JSON.parse(up)))
         continue
       }
       const down = this.down.shift()
@@ -327,14 +400,14 @@ function turnBody(turn: number, steps: number, size: number): Entry["event"][] {
   return events
 }
 
-test("a copy follows a log of three turns through a drop and a command from the mailbox", () => {
+async function copyThroughADrop(store: HubStore): Promise<void> {
   const runner: RunnerSide = {
     log: { id: "log-1", entries: [] },
     sent: null,
     kept: new Map(),
     clock: 1_000,
   }
-  const hub: HubSide = { copy: null, mailbox: [], runner: null }
+  const hub: HubSide = { store, runner: null }
   const crossed = new Map<number, number>()
 
   // Turn 1, written before the line opens: more entries than one batch
@@ -354,8 +427,8 @@ test("a copy follows a log of three turns through a drop and a command from the 
     ...turnBody(1, 150, 10),
   ])
   let line = connect(runner, crossed)
-  line.run(runner, hub)
-  expect(hub.copy).toEqual(runner.log)
+  await line.run(runner, hub)
+  expect(await store.copy()).toEqual(runner.log)
 
   // Turn 2 runs live, with outputs so large that a batch is cut by its
   // bytes. Its batches are on the way. A message from the phone waits on
@@ -372,22 +445,22 @@ test("a copy follows a log of three turns through a drop and a command from the 
     draft: { id: "draft-third", text: "third" },
     how: "auto",
   }
-  hub.mailbox = mailbox(hub.mailbox, {
+  await store.mailbox({
     type: "store",
     command: fromPhone,
     runner: mac,
     at: 5_000,
   })
-  hub.mailbox = mailbox(hub.mailbox, { type: "send", command: fromPhone.id })
+  await store.mailbox({ type: "send", command: fromPhone.id })
   line.toRunner({ type: "command", command: fromPhone })
 
   // The runner takes the command and runs turn 3. The line drops with the
   // batches of turns 2 and 3 and the receipt on the way.
   line.runDown(runner)
-  const before = lastSeq(hub.copy)
+  const before = lastSeq(await store.copy())
   line.drop()
-  hub.mailbox = mailbox(hub.mailbox, { type: "drop", runner: mac })
-  expect(lastSeq(hub.copy)).toBe(before)
+  await store.mailbox({ type: "drop", runner: mac })
+  expect(lastSeq(await store.copy())).toBe(before)
 
   // Turn 3 goes on while the line is closed.
   write(runner, "turn-3", third.slice(thirdLive))
@@ -395,7 +468,7 @@ test("a copy follows a log of three turns through a drop and a command from the 
   // The runner connects again. The command comes again, and the runner
   // sends the receipt that it kept, with no second turn.
   line = connect(runner, crossed)
-  line.run(runner, hub)
+  await line.run(runner, hub)
 
   expect(
     runner.log.entries.filter((e) => e.event.type === "result"),
@@ -403,15 +476,43 @@ test("a copy follows a log of three turns through a drop and a command from the 
   expect(new Set(runner.log.entries.map((e) => e.turn))).toEqual(
     new Set([undefined, "turn-1", "turn-2", "turn-3"]),
   )
-  expect(hub.copy).toEqual(runner.log)
-  expect(logSchema.safeParse(hub.copy).success).toBe(true)
+  const copy = await store.copy()
+  expect(copy).toEqual(runner.log)
+  expect(logSchema.safeParse(copy).success).toBe(true)
   expect(
-    hub.copy?.entries.filter(
+    copy?.entries.filter(
       (e) =>
         e.event.type === "user.message" && e.event.command === fromPhone.id,
     ),
   ).toHaveLength(1)
-  expect(hub.mailbox).toEqual([])
+  expect(await store.held()).toEqual([])
   // An entry crosses once, and once more when a drop lost it.
   expect(Math.max(...crossed.values())).toBeLessThanOrEqual(2)
+}
+
+let postgres: TestPostgres
+let db: Db
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  // The line server (hub copy issue 03) writes this row at `hello`.
+  await db.query(
+    "INSERT INTO hub_runners (id, name, version) VALUES ($1, 'Mac', $2)",
+    [mac, PROTOCOL_VERSION],
+  )
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await db?.close()
+  await postgres?.stop()
+})
+
+test("a copy follows a log of three turns through a drop and a command from the mailbox", async () => {
+  await copyThroughADrop(pureStore())
+})
+
+test("the copy store follows a log of three turns through a drop and a command from the mailbox", async () => {
+  await copyThroughADrop(dbStore(db))
 })
