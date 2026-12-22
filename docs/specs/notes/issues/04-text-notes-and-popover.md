@@ -1,6 +1,6 @@
 # Text notes and the note popover
 
-Status: not built.
+Status: built in PR 581.
 
 Wave 2. Spec: [notes on any output](../spec.md), sections 5.3 and 5.6, decisions 6 items 2, 3, 6 and 7, and spec section 1, item 1.
 
