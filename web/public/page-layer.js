@@ -9,6 +9,7 @@
 //
 // Messages to the app, each with `source: "agents-page-layer"`:
 //   { type: "ready" }   once, as the frame loads
+//   { type: "gone" }    the document leaves the frame (pagehide)
 //   { type: "pick", pick: { kind: "text", selector, tag, quote, prefix,
 //     suffix, rect } }
 //   { type: "pick", pick: { kind: "element", selector, tag, label, more,
@@ -25,7 +26,9 @@
 // property of its form or of the document: `<input name="parentElement">`
 // in a form, or `<img name="getSelection">`. So the layer reads the DOM
 // only through the getters and methods of the prototypes, taken as it
-// loads, and each walk up the tree stops after `DEPTH` steps.
+// loads, and each walk up the tree stops after `DEPTH` steps. A selector
+// tries a few `data-*` attributes and a few uniqueness checks at most, and
+// a pick is built once: a scroll sends only its new rect.
 "use strict"
 
 const getter = (proto, name) => {
@@ -70,6 +73,11 @@ const SELECTOR = 1000
 const DATA_VALUE = 80
 // The most steps of a walk up the tree.
 const DEPTH = 256
+// The most `data-*` attributes that one selector tries, and the most
+// uniqueness checks of one selector. A page can give an element many
+// attributes, and each check reads the whole document.
+const DATA_TRIES = 8
+const UNIQUE_TRIES = 32
 
 const post = (message) =>
   parent.postMessage({ source: SOURCE, ...message }, "*")
@@ -79,18 +87,16 @@ post({ type: "ready" })
 let picking = false
 /** The picked elements of an element pick, the first one first. */
 let picked = []
-/** The last pick sent, sent again when the page scrolls. */
+/**
+ * The last pick sent, sent again with a new rect when the page scrolls:
+ * `{ pick, rect }`, with `rect()` the box of the pick now.
+ */
 let current = null
 
-const unique = (selector) => {
-  try {
-    return querySelectorAll(document, selector).length === 1
-  } catch {
-    return false
-  }
-}
-
+/** The tag of the pick, as the app shows it. */
 const tagOf = (element) => localNameOf(element).toLowerCase()
+/** The type selector of an element. An SVG name keeps its case. */
+const typeOf = (element) => CSS.escape(localNameOf(element))
 
 /**
  * A CSS selector of one element: its id or a stable data-* attribute
@@ -98,15 +104,28 @@ const tagOf = (element) => localNameOf(element).toLowerCase()
  * from the body.
  */
 const selectorOf = (element) => {
+  let checks = UNIQUE_TRIES
+  const unique = (selector) => {
+    if (checks <= 0) return false
+    checks -= 1
+    try {
+      return querySelectorAll(document, selector).length === 1
+    } catch {
+      return false
+    }
+  }
   const id = idOf(element)
   if (id !== "") {
     const selector = `#${CSS.escape(id)}`
     if (unique(selector)) return selector
   }
+  let tries = 0
   for (const { name, value } of attributesOf(element)) {
+    if (tries >= DATA_TRIES) break
     if (!name.startsWith("data-") || value === "") continue
     if (value.length > DATA_VALUE) continue
-    const selector = `${tagOf(element)}[${name}="${CSS.escape(value)}"]`
+    tries += 1
+    const selector = `${typeOf(element)}[${CSS.escape(name)}="${CSS.escape(value)}"]`
     if (unique(selector)) return selector
   }
   const parts = []
@@ -130,8 +149,8 @@ const selectorOf = (element) => {
     )
     parts.unshift(
       same.length === 1
-        ? tagOf(node)
-        : `${tagOf(node)}:nth-of-type(${same.indexOf(node) + 1})`,
+        ? typeOf(node)
+        : `${typeOf(node)}:nth-of-type(${same.indexOf(node) + 1})`,
     )
     node = parentNode
   }
@@ -146,10 +165,10 @@ const rectOf = (box) => ({
   height: box.height,
 })
 
-const send = (pick) => {
-  current = pick
-  if (pick === null) post({ type: "clear" })
-  else post({ type: "pick", pick: pick() })
+const send = (next) => {
+  current = next
+  if (next === null) post({ type: "clear" })
+  else post({ type: "pick", pick: { ...next.pick, rect: next.rect() } })
 }
 
 // The outline of the element under the pointer, and of each picked one.
@@ -191,16 +210,18 @@ const elementPick = () => {
   const label = textOf(first).replace(/\s+/g, " ").trim()
   const more = rest.map(selectorOf).filter((s) => s.length <= SELECTOR)
   return {
-    kind: "element",
-    selector: selectorOf(first),
-    tag: tagOf(first),
-    label: label.slice(0, LABEL),
-    ...(more.length > 0 ? { more } : {}),
-    rect: rectOf(boxOf(first)),
+    pick: {
+      kind: "element",
+      selector: selectorOf(first),
+      tag: tagOf(first),
+      label: label.slice(0, LABEL),
+      ...(more.length > 0 ? { more } : {}),
+    },
+    rect: () => rectOf(boxOf(first)),
   }
 }
 
-const textPick = (range) => () => {
+const textPick = (range) => {
   // A triple click ends the range at the start of the next block, so the
   // element of the pick is the smallest one around the start of the range
   // that holds the whole quote.
@@ -229,17 +250,21 @@ const textPick = (range) => () => {
   const found = text.indexOf(quote, lead)
   const at = found === -1 ? Math.max(text.indexOf(quote), 0) : found
   const kept = quote.slice(0, QUOTE)
-  // The rect of the last line with text: a triple click adds an empty one.
-  const rects = [...range.getClientRects()].filter((rect) => rect.width > 0)
-  const last = rects.at(-1) ?? range.getBoundingClientRect()
   return {
-    kind: "text",
-    selector: selectorOf(target),
-    tag: tagOf(target),
-    quote: kept,
-    prefix: text.slice(Math.max(at - CONTEXT, 0), at),
-    suffix: text.slice(at + kept.length, at + kept.length + CONTEXT),
-    rect: rectOf(last),
+    pick: {
+      kind: "text",
+      selector: selectorOf(target),
+      tag: tagOf(target),
+      quote: kept,
+      prefix: text.slice(Math.max(at - CONTEXT, 0), at),
+      suffix: text.slice(at + kept.length, at + kept.length + CONTEXT),
+    },
+    rect: () => {
+      // The rect of the last line with text: a triple click adds an empty
+      // one.
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0)
+      return rectOf(rects.at(-1) ?? range.getBoundingClientRect())
+    },
   }
 }
 
@@ -332,7 +357,7 @@ listen(
       picked = [target]
     }
     drawPicked()
-    send(elementPick)
+    send(elementPick())
   },
   true,
 )
@@ -355,6 +380,9 @@ const follow = () => {
 }
 addEventListener("scroll", follow, true)
 addEventListener("resize", follow)
+// The frame loads another document (a link, a meta refresh): the app closes
+// the channel at once, and does not wait for the next load.
+addEventListener("pagehide", () => post({ type: "gone" }))
 
 addEventListener("message", (event) => {
   // Only the app that holds the frame may steer the layer.
