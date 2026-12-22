@@ -1,6 +1,6 @@
 # The size limit on the screens
 
-Status: not built.
+Status: built in the pull request of the branch `feat/protocol-cut-on-screen`. The actions are in the thread view (`web/src/components/thread/`), not in the run page parts: the run page reads the service, which never cuts.
 
 Wave 6. Spec: [thread protocol](../spec.md), section 5.15, and the owner's picks of 2026-12-21, second round (protocol question 7.4).
 

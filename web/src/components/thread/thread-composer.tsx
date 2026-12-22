@@ -12,7 +12,10 @@ import {
   deliveryOf,
   draftOf,
   draftProblem,
+  fileDraft,
+  largeDraft,
   mailboxOf,
+  MESSAGE_FILE,
   modelPick,
   modePick,
   notePlace,
@@ -29,7 +32,7 @@ import {
   type Outgoing,
   type PickView,
 } from "@jrnxf/agents/chat/client"
-import { MAILBOX_REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { MAILBOX_REFUSAL, type Draft } from "@jrnxf/agents/chat/protocol"
 import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
 
@@ -141,9 +144,18 @@ export function ThreadComposer({
   const [text, setTextState] = React.useState(
     () => appDrafts.read(threadId).text,
   )
+  // A draft over the entry limit, with "Send as a file" when its words can
+  // go as a file (protocol issue 15). A new word in the field takes it away.
+  const [large, setLarge] = React.useState<{
+    message: string
+    asFile: boolean
+    how: SendHow
+  } | null>(null)
+  const [filing, setFiling] = React.useState(false)
   const setText = React.useCallback(
     (next: string) => {
       setTextState(next)
+      setLarge(null)
       appDrafts.write(threadId, { text: next })
     },
     [threadId],
@@ -319,6 +331,14 @@ export function ThreadComposer({
     if (empty || uploading || controls.off) return
     const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
     const draft = draftOf({ text, attachments: refs, notes })
+    // The entry limit, before the send: the runner refuses the same drafts.
+    // The draft stays.
+    const over = largeDraft(draft, controls.attachments)
+    if (over !== null) {
+      setError(null)
+      setLarge({ ...over, how })
+      return
+    }
     // The limits of notes spec 5.2, before the send. The draft stays.
     const problem = draftProblem(draft)
     if (problem !== null) {
@@ -326,7 +346,43 @@ export function ThreadComposer({
       setError(problem)
       return
     }
+    send(draft, how)
+  }
+
+  /**
+   * "Send as a file": the words go up as a text file, and the message
+   * holds a reference to it. Each check of `submit` runs again on the
+   * draft that goes.
+   */
+  async function sendAsFile(how: SendHow) {
+    if (filing || uploading || controls.off) return
+    const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
+    const draft = draftOf({ text, attachments: refs, notes })
+    setFiling(true)
+    try {
+      const words = new File([draft.text], MESSAGE_FILE, { type: "text/plain" })
+      const sent = fileDraft(draft, await client.upload(words, MESSAGE_FILE))
+      setLarge(null)
+      const problem =
+        largeDraft(sent, controls.attachments)?.message ?? draftProblem(sent)
+      if (problem !== null) {
+        notesRefusal.current = problem
+        setError(problem)
+        return
+      }
+      send(sent, how)
+    } catch (failure: unknown) {
+      setLarge(null)
+      setError(`${MESSAGE_FILE}: ${reasonOf(failure)}`)
+    } finally {
+      setFiling(false)
+    }
+  }
+
+  /** The draft leaves the field and goes. */
+  function send(draft: Draft, how: SendHow) {
     setTextState("")
+    setLarge(null)
     appDrafts.write(threadId, { text: "", notes: [] })
     for (const f of files) freeFile(f)
     setFiles([])
@@ -666,7 +722,28 @@ export function ThreadComposer({
               )}
             </>
           }
-          error={error}
+          error={
+            large === null ? (
+              error
+            ) : (
+              <>
+                <span>{large.message}</span>
+                {large.asFile && (
+                  <span className="text-foreground">
+                    <Button
+                      data-slot="send-as-file"
+                      size="xs"
+                      variant="outline"
+                      disabled={filing}
+                      onClick={() => void sendAsFile(large.how)}
+                    >
+                      Send as a file
+                    </Button>
+                  </span>
+                )}
+              </>
+            )
+          }
         />
         {phone && (
           <PlusSheet

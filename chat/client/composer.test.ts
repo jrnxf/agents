@@ -2,7 +2,10 @@
 // names come from the composer issue (thread screens, issue 02).
 import { describe, expect, test } from "bun:test"
 
+import { messageFits } from "../protocol"
 import {
+  fileDraft,
+  largeDraft,
   modePick,
   outgoingLanded,
   retryOutgoing,
@@ -102,4 +105,23 @@ describe("a sent message", () => {
     }
     expect(outgoingLanded(steered, [entry], session("auto"))).toBe(true)
   })
+})
+
+// Bug: a draft over the entry limit gets only the refusal of the runner,
+// with no way to send its words (protocol issue 15).
+test("a long draft is refused with no way to send it", () => {
+  const draft = { id: "draft-1", text: "a".repeat(70 * 1024) }
+  const files = { kinds: ["image", "file"] as const, maxBytes: 5 * 1024 * 1024 }
+
+  expect(largeDraft(draft, files)?.asFile).toBe(true)
+  const sent = fileDraft(draft, {
+    id: "0".repeat(64),
+    name: "message.txt",
+    kind: "file",
+    bytes: 70 * 1024,
+  })
+  expect(sent.attachments).toHaveLength(1)
+  expect(messageFits(sent)).toBe(true)
+  // A thread that takes no files cannot take the words as a file.
+  expect(largeDraft(draft, false)?.asFile).toBe(false)
 })

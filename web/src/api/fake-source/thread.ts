@@ -8,7 +8,9 @@ import {
   commandSchema,
   decide,
   effortOption,
+  ENTRY_MAX_BYTES,
   formatCursor,
+  messageFits,
   parseCursor,
   receiptSchema,
   refuseUnknownCommand,
@@ -509,6 +511,23 @@ async function commands(
     )
   }
   const command = parsed.data
+  // As `refuseLargeMessage` of `runner/core/core.ts` (protocol issue 08): a
+  // message over the entry limit is refused, and the log gets no entry.
+  const draft =
+    command.type === "thread.create"
+      ? command.message
+      : command.type === "message.send"
+        ? command.draft
+        : null
+  if (draft !== null && !messageFits(draft)) {
+    return Response.json(
+      refused(
+        command,
+        REFUSAL.messageTooLarge,
+        `The message is over the size limit of an entry, ${ENTRY_MAX_BYTES / 1024} KiB. Send the text as a file.`,
+      ),
+    )
+  }
   if (thread === undefined) {
     if (command.type !== "thread.create") {
       return Response.json(
