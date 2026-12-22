@@ -11,6 +11,11 @@
 //
 // The line to the hub waits for the line client of the hub copy spec. Until
 // then a pairing reads `paired` with the line closed.
+//
+// A refused line (sign-in issue 13, `check.ts`) writes `refused` in place of
+// the pairing: the URL, the hub and the reason, with no credential. The
+// runner then opens no line and sends the credential nowhere, until a new
+// pairing. The threads of the runner stay.
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
@@ -31,8 +36,11 @@ export const HUB_FILE = "hub.json"
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
-/** What `hub.json` holds. */
-const hubFileSchema = z.object({
+/** Why the runner stopped its line, as `GET /v1/hub` reports it. */
+export type RefusedCode = "signin_required" | "hub_mismatch"
+
+/** A pairing in `hub.json`. */
+const pairedFileSchema = z.object({
   /**
    * The origin of the hub, such as `https://hub.example.com`. Only `https:`,
    * as `PUT /v1/hub` takes: a file with an `http:` URL holds no hub, so the
@@ -47,7 +55,26 @@ const hubFileSchema = z.object({
   /** Ms since the epoch. */
   pairedAt: z.number(),
 })
+export type PairedFile = z.infer<typeof pairedFileSchema>
+
+/** A refused line in `hub.json`: no credential, so none can leave the Mac. */
+const refusedFileSchema = z.object({
+  url: z.url({ protocol: /^https$/ }),
+  hub: z.object({ id: z.string().min(1), name: z.string() }),
+  refused: z.object({
+    code: z.enum(["signin_required", "hub_mismatch"]),
+    /** Ms since the epoch. */
+    at: z.number(),
+  }),
+})
+type RefusedFile = z.infer<typeof refusedFileSchema>
+
+/** What `hub.json` holds. A refused file has no `credential` key. */
+const hubFileSchema = z.union([pairedFileSchema, refusedFileSchema])
 export type HubFile = z.infer<typeof hubFileSchema>
+
+const isPaired = (file: HubFile | null): file is PairedFile =>
+  file !== null && !("refused" in file)
 
 /** A refused `PUT /v1/hub`, with the status and the code of the answer. */
 export class HubPairingError extends Error {
@@ -75,6 +102,18 @@ export type HubPairing = {
    * can. A hub that cannot be reached keeps no pairing here.
    */
   leave(): Promise<RunnerHub>
+  /**
+   * What the line opens with: the pairing, or null when the runner has no
+   * hub or its line was refused.
+   */
+  line(): Promise<PairedFile | null>
+  /**
+   * Stops the line of the pairing with this credential for good, until a
+   * new pairing: `hub.json` keeps the URL, the hub and the reason, and
+   * drops the credential. A pairing with another credential stays, so a
+   * late answer to an old line cannot refuse a new pairing.
+   */
+  refuse(code: RefusedCode, credentialId: string): Promise<RunnerHub>
 }
 
 export type HubPairingOptions = {
@@ -98,6 +137,13 @@ function textOf(error: unknown): string {
 /** The answer of a hub path: the schema keeps only what it names. */
 function answerOf(file: HubFile | null): RunnerHub {
   if (file === null) return NONE
+  if (!isPaired(file)) {
+    return runnerHubSchema.parse({
+      state: "refused",
+      url: file.url,
+      code: file.refused.code,
+    })
+  }
   return runnerHubSchema.parse({
     state: "paired",
     url: file.url,
@@ -239,7 +285,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
   }
 
   /** `DELETE /v1/runners/current` with the credential, when the hub answers. */
-  async function tellHub(old: HubFile): Promise<void> {
+  async function tellHub(old: PairedFile): Promise<void> {
     try {
       const response = await toHub(`${old.url}/v1/runners/current`, {
         method: "DELETE",
@@ -335,7 +381,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
 
     const old = await read()
-    const next: HubFile = {
+    const next: PairedFile = {
       url,
       hub,
       credentialId: answer.data.id,
@@ -357,7 +403,8 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     // spec 5.8). Another hub still holds one: remove it there. The old
     // credential goes only to its own URL: a new server at that URL with
     // another hub id is not the hub that holds it.
-    if (old !== null && old.url !== url) {
+    // A refused file holds no credential to remove.
+    if (isPaired(old) && old.url !== url) {
       void tellHub(old)
     }
     return answerOf(next)
@@ -371,14 +418,41 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     })
     if (old !== null) {
       log(`The runner left the hub ${old.hub.name} at ${old.url}.`)
-      await tellHub(old)
     }
+    if (isPaired(old)) await tellHub(old)
     return NONE
+  }
+
+  async function refuse(
+    code: RefusedCode,
+    credentialId: string,
+  ): Promise<RunnerHub> {
+    const old = await read()
+    if (!isPaired(old) || old.credentialId !== credentialId) {
+      return answerOf(old)
+    }
+    const next: RefusedFile = {
+      url: old.url,
+      hub: old.hub,
+      refused: { code, at: Date.now() },
+    }
+    await writeHubFile(file, next)
+    log(
+      code === "hub_mismatch"
+        ? `The server at ${old.url} is not the hub ${old.hub.name}. The runner closed the line and stops its tries. Pair this runner again.`
+        : `The hub ${old.hub.name} at ${old.url} refused the credential of this runner. The runner stops its tries and keeps its threads. Pair this runner again.`,
+    )
+    return answerOf(next)
   }
 
   return {
     state: async () => answerOf(await read()),
     pair: (body) => serial(() => pair(body)),
     leave: () => serial(leave),
+    line: async () => {
+      const current = await read()
+      return isPaired(current) ? current : null
+    },
+    refuse: (code, credentialId) => serial(() => refuse(code, credentialId)),
   }
 }
