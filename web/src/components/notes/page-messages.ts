@@ -9,9 +9,11 @@
 //
 // A message that fails a check is dropped. The source and the origin alone
 // are not enough: the window of a frame keeps its identity when the frame
-// loads another document, so the channel closes for good when the frame
-// loads a second time. A pick only ever adds a note to the tray: no message
-// sends one, focuses Send or fills the composer.
+// loads another document. So the channel closes for good when the layer says
+// its document leaves ("gone", on pagehide), and when the frame loads a
+// second time, as the new document can delay its load for good. A pick only
+// ever adds a note to the tray: no message sends one, focuses Send or fills
+// the composer.
 
 import { NOTE_LIMITS } from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
@@ -71,6 +73,7 @@ const layerMessage = z.discriminatedUnion("type", [
     pick: z.discriminatedUnion("kind", [textPick, elementPick]),
   }),
   z.object({ source: z.literal(LAYER_SOURCE), type: z.literal("clear") }),
+  z.object({ source: z.literal(LAYER_SOURCE), type: z.literal("gone") }),
 ])
 
 /** A pick of the page layer, after its check. */
@@ -151,6 +154,8 @@ export function openPageChannel({
       onReady?.()
       return
     }
+    // The document of the layer leaves the frame.
+    if (message.type === "gone") return lose()
     if (state !== "open") return
     onPick(message.type === "pick" ? message.pick : null)
   }

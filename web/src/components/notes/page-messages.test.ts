@@ -1,7 +1,7 @@
 // Notes issue 07, tests 2 and 3, and the reload rule of item 4. A page that
 // the agent wrote runs in the frame, so a message that another window sent,
-// a message over a cap, or a message after the frame loads again must add
-// no note.
+// a message over a cap, or a message after the frame loads again or leaves
+// its document must add no note.
 import { describe, expect, test } from "bun:test"
 
 import { LAYER_SOURCE, openPageChannel, type PagePick } from "./page-messages"
@@ -127,5 +127,19 @@ describe("the page channel", () => {
     second.post(ready)
     second.post(textPick)
     expect(second.picks).toEqual([textPick.pick as PagePick, null])
+  })
+
+  // A link or a meta refresh moves the frame to a new document, which can
+  // delay its load for good. The layer says "gone" on pagehide.
+  test("a frame that leaves its document keeps the channel", () => {
+    const { picks, post } = setup()
+    post(ready)
+    post(textPick)
+    post({ source: LAYER_SOURCE, type: "gone" })
+    // The new document of the frame, before any load.
+    post(textPick)
+    post(ready)
+    post(textPick)
+    expect(picks).toEqual([textPick.pick as PagePick, null])
   })
 })
