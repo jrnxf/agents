@@ -32,9 +32,12 @@
 // When steers start queued turns in Claude Code, the driver keeps only the
 // last result, so its usage and cost cover only the last of those turns.
 //
-// A draft with attachments rejects: the files of a thread belong to the
-// thread host and protocol section 5.9, which the driver does not reach yet.
-// A rejection keeps the log from showing a file that the agent never saw.
+// The files of a draft come with a copy of each one (runner spec 5.9). An
+// image that fits the API goes as a block, and each other file as a line
+// with the path of its copy (`./input.ts`). The folder of the copies is in
+// `additionalDirectories`, so the agent reads a copy in each mode. A draft
+// whose files have no copy rejects, so the log never shows a file that the
+// agent never saw.
 
 import {
   query as sdkQuery,
@@ -50,7 +53,6 @@ import {
 import {
   isStored,
   questionItemsSchema,
-  type Draft,
   type JsonObject,
   type QuestionItem,
   type ResultEvent,
@@ -60,12 +62,14 @@ import {
 import {
   createEventMapper,
   initialMapperState,
+  type UserContent,
 } from "@jrnxf/agents/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
+import { lstatSync, mkdirSync } from "node:fs"
 
 import { stoppedResult } from "../../queue/types"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
-import { isReadBack, makeInput, type Input } from "./input"
+import { isReadBack, makeInput, userContent, type Input } from "./input"
 import {
   endProcessGroup,
   killGroup,
@@ -77,6 +81,7 @@ import type {
   ApprovalAsk,
   ApprovalReply,
   DriverData,
+  DriverDraft,
   DriverSink,
   Driver,
   QuestionAnswer,
@@ -160,6 +165,12 @@ export type ClaudeDriverOptions = {
    * stdin, never on the command line.
    */
   threadTools?: ToolServerAccess
+  /**
+   * The folder of the copies of the files of the thread (runner spec 5.9).
+   * Each query passes it in `additionalDirectories`, so the agent reads a
+   * copy in each permission mode, also one that a steer brings.
+   */
+  files?: string
 }
 
 type Turn = {
@@ -215,12 +226,12 @@ export function isClaudeData(data: DriverData): data is ClaudeData {
 }
 
 function userMessage(
-  text: string,
+  content: string | UserContent,
   extra: Partial<SDKUserMessage> = {},
 ): SDKUserMessage {
   return {
     type: "user",
-    message: { role: "user", content: text },
+    message: { role: "user", content },
     parent_tool_use_id: null,
     ...extra,
   }
@@ -302,14 +313,6 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal) {
       signal.removeEventListener("abort", abort)
     })
   })
-}
-
-function noAttachments(message: Draft) {
-  if ((message.attachments?.length ?? 0) > 0) {
-    throw new Error(
-      "The Claude driver sends no attachments yet (thread protocol 5.9).",
-    )
-  }
 }
 
 // The note of an approve goes nowhere yet: the SDK allow result has no
@@ -500,7 +503,30 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     sink.ended(turn.id, { result: clean(result) })
   }
 
-  function queryOptions(turn: Turn, resume: string | null): Options {
+  /**
+   * Makes the folder of the copies, and says whether it is a real folder.
+   * The agent can put a file or a link in its place: a file blocks no turn,
+   * and a link never goes into `additionalDirectories`, where it would let
+   * the agent read what it names.
+   */
+  function filesFolder(): string | null {
+    const files = config.files
+    if (files === undefined) return null
+    try {
+      mkdirSync(files, { recursive: true, mode: 0o700 })
+      return lstatSync(files).isDirectory() ? files : null
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === "EEXIST" || code === "ENOTDIR") return null
+      throw error
+    }
+  }
+
+  function queryOptions(
+    turn: Turn,
+    resume: string | null,
+    files: string | null,
+  ): Options {
     const thread = turn.options
     // The tool server (tools for threads spec, section 5.4). `initialize`
     // sends the servers with their header over stdin: the default `argv`
@@ -513,6 +539,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     const timeout = 3_900_000
     return {
       cwd: config.cwd,
+      ...(files === null ? {} : { additionalDirectories: [files] }),
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3).
       settingSources: ["user", "project", "local"],
@@ -639,6 +666,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
 
     try {
+      // Claude Code takes a folder in `additionalDirectories` only when it
+      // exists. A steer can bring the first file of the thread.
+      const files = filesFolder()
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
       if (turn.stopped) {
@@ -647,7 +677,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       }
       const running = query({
         prompt: turn.input.iterable,
-        options: queryOptions(turn, session?.sessionId ?? null),
+        options: queryOptions(turn, session?.sessionId ?? null, files),
       })
       turn.query = running
       for await (const message of running) {
@@ -782,16 +812,32 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // A fresh uuid for each user message: its read-back names it.
-  function write(turn: Turn, message: Draft, extra: Partial<SDKUserMessage>) {
+  function write(
+    turn: Turn,
+    id: string,
+    content: string | UserContent,
+    extra: Partial<SDKUserMessage>,
+  ) {
     const uuid: UUID = randomUUID()
-    turn.unread.set(uuid, message.id)
-    turn.input.push(userMessage(message.text, { ...extra, uuid }))
+    turn.unread.set(uuid, id)
+    turn.input.push(userMessage(content, { ...extra, uuid }))
     return uuid
   }
 
+  function takesInput(id: string): Turn {
+    const turn = turns.get(id)
+    if (turn === undefined || turn.stopped || !turn.input.open) {
+      throw new Error(`The turn ${id} takes no more input.`)
+    }
+    return turn
+  }
+
   // It throws before it changes any state, so a rejected request did nothing.
-  function begin(id: string, message: Draft, resumed: ClaudeData | null) {
-    noAttachments(message)
+  function begin(
+    id: string,
+    message: { id: string; content: string | UserContent },
+    resumed: ClaudeData | null,
+  ) {
     if (turns.has(id)) throw new Error(`The turn ${id} exists already.`)
     if (live !== null) throw new Error(`The turn ${live.id} still runs.`)
     const turn: Turn = {
@@ -810,7 +856,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       groups: [],
       done: Promise.resolve(),
     }
-    const prompt = write(turn, message, {})
+    const prompt = write(turn, message.id, message.content, {})
     turns.set(id, turn)
     live = turn
     // The process of the turn before still runs: it is about to exit, or a
@@ -834,12 +880,12 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   return {
     modes: claudeModes,
     models: claudeModelOptions,
-    // Runner issue 10 sends the files of a message to Claude.
-    attachments: false,
-    async start(turn, message) {
+    attachments: true,
+    async start(turn, message: DriverDraft) {
+      const content = await userContent(message)
       // The query goes on in the session of the turn before, which may
       // still end now: run() reads the session after that end.
-      begin(turn, message, null)
+      begin(turn, { id: message.id, content }, null)
     },
     async resume(turn, data, note) {
       if (!isClaudeData(data)) {
@@ -847,17 +893,15 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       }
       begin(
         turn,
-        { id: turn, text: note },
+        { id: turn, content: note },
         { sessionId: data.sessionId, nextStep: data.nextStep },
       )
     },
-    async steer(id, message) {
-      const turn = turns.get(id)
-      if (turn === undefined || turn.stopped || !turn.input.open) {
-        throw new Error(`The turn ${id} takes no more input.`)
-      }
-      noAttachments(message)
-      write(turn, message, { priority: "next" })
+    async steer(id, message: DriverDraft) {
+      takesInput(id)
+      const content = await userContent(message)
+      // The turn can end while the driver reads an image.
+      write(takesInput(id), message.id, content, { priority: "next" })
     },
     // It resolves when the turn has ended and its process exited, also
     // for a second stop of a turn that still ends.
