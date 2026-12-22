@@ -77,6 +77,9 @@ export type ThreadStep = {
   child: ChildStep | null
 }
 
+/** The live row: "Run `bun test`", or "Thinking", with the time of the turn. */
+export type LiveRow = { verb: string; argument: string; ms: number }
+
 /**
  * Who sent a message that is not the owner's words (spec 5.8): a thread of
  * this runner, the watch of a pull request, or a sender of a newer runner.
@@ -139,7 +142,7 @@ export type ThreadTurn = {
   notices: ThreadNotice[]
   /** The model calls of the turn, from `buildTurns`. */
   calls: Turn[]
-  /** The steps that the fold opens: each step but the answer. */
+  /** The steps that the fold opens: each step but the texts in view. */
   steps: ThreadStep[]
   /** The turn has no end yet: no result and no stop. */
   running: boolean
@@ -152,18 +155,39 @@ export type ThreadTurn = {
   /** The work time of the turn, waits for the owner left out. */
   workMs: number
   /**
-   * "Worked 3m 40s · 9 steps · 2 child threads". Null while the turn runs
-   * and waits for no card: such a turn shows its live step and no fold.
-   * `children` counts the `thread.start` calls of the turn.
+   * The line at the top of the work of the turn: "Working 12s" while `live`,
+   * then "Worked for 13s · 2 child threads" in the same place, so the end of
+   * the turn moves nothing (the T3 Code model of the streaming survey). Null
+   * for a turn that did no work and said nothing. `children` counts the
+   * `thread.start` calls of the turn.
    */
-  fold: { workMs: number; steps: number; children: number } | null
-  /** The step that runs now. Null when the turn does not run or waits. */
-  liveStep: ThreadStep | null
+  fold: {
+    workMs: number
+    steps: number
+    children: number
+    /** The turn runs and waits for no card. */
+    live: boolean
+  } | null
+  /**
+   * The row under the text while the turn runs: the call that runs, or
+   * "Thinking". Null while text streams, as the text shows the work, and for
+   * 750ms after a text ends, so a short pause shows no word. Null when the
+   * turn does not run or waits.
+   */
+  liveStep: LiveRow | null
+  /**
+   * The texts of the turn before its answer, in order. They stay in view
+   * while the turn runs and after it ends, so nothing folds away at the end.
+   */
+  notes: { step: number; text: string }[]
   /**
    * The answer: the last text step of the turn, when no call came after it.
-   * The lead is its first paragraph, the body the rest.
+   * The lead is its first paragraph, the body the rest. While the turn runs
+   * and waits for no card, the text streams here, as a chat reply does, and
+   * `streaming` is set: a call that comes after it takes it back into the
+   * steps.
    */
-  answer: { lead: string; body: string } | null
+  answer: { lead: string; body: string; streaming: boolean } | null
   /** The stop line, the limit line and the refusal line, in that order. */
   lines: ThreadLine[]
   /** The pull requests that the turn opened or linked, in log order. */
@@ -378,6 +402,45 @@ function threadStep(
     ms: from === null || to === null ? 0 : activeMs(from, to, waits, now),
     child: childStepOf(step),
   }
+}
+
+/** How long the row waits after a text ends before it says "Thinking". */
+export const LIVE_QUIET_MS = 750
+
+/**
+ * The live row of a running turn, with the time of the turn. A call shows
+ * its verb and argument. A thought, a gap between two steps and a text with
+ * no word yet say "Thinking". A text that streams has no row: the text shows
+ * the work, and the row stays until its first word, so the two swap in one
+ * frame. After a text ends the row waits `LIVE_QUIET_MS`, so a short pause
+ * flashes no word.
+ */
+function liveStepOf(
+  steps: readonly StreamStep[],
+  folder: string | null,
+  waits: readonly Wait[],
+  now: number,
+  workMs: number,
+): LiveRow | null {
+  const open =
+    steps.findLast((s) => s.kind === "tool" && s.status === "running") ??
+    steps.findLast((s) => s.status === "running")
+  if (open?.kind === "tool") {
+    const { verb, argument } = threadStep(open, folder, waits, now, now)
+    return { verb, argument, ms: workMs }
+  }
+  if (open?.kind === "text" && open.text.trim() !== "") return null
+  const last = steps.at(-1)
+  const ended = last === undefined ? null : stepEnd(last)
+  if (
+    open === undefined &&
+    last?.kind === "text" &&
+    ended !== null &&
+    now - ended < LIVE_QUIET_MS
+  ) {
+    return null
+  }
+  return { verb: "Thinking", argument: "", ms: workMs }
 }
 
 /** The first paragraph of a text, and the rest. */
@@ -756,16 +819,25 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       last?.kind === "text" &&
       repeatsQuestion(last.text, openQuestionTexts(entries, questions))
     const answerStep =
-      (!running || waiting) &&
       !repeats &&
       cut === null &&
       last?.kind === "text" &&
       last.text.trim() !== ""
         ? last
         : null
+    // The texts before the answer stay in view. A text that only says the
+    // question of the card again stays in the fold.
+    const notes = own.filter(
+      (s) =>
+        s.kind === "text" &&
+        s !== answerStep &&
+        s.text.trim() !== "" &&
+        !(repeats && s === last),
+    )
     const shown = own.filter(
       (s) =>
         s !== answerStep &&
+        !notes.includes(s) &&
         !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
     )
     // A stopped turn leaves its call open: its time ends with the stop.
@@ -773,9 +845,6 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       ? now
       : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
     const steps = shown.map((s) => threadStep(s, folder, waits, now, end))
-    const open =
-      shown.findLast((s) => s.kind === "tool" && s.status === "running") ??
-      shown.findLast((s) => s.status === "running")
     // The end of the turn, by the fold that the runner sets `failed` with.
     const turnEnd = foldTurn(entries.map((e) => e.event))
     const refusals = refusalLines(entries)
@@ -851,7 +920,10 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       waiting,
       workMs,
       fold:
-        (running && !waiting) || steps.length === 0
+        !running &&
+        steps.length === 0 &&
+        notes.length === 0 &&
+        answerStep === null
           ? null
           : {
               workMs,
@@ -862,12 +934,20 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
                 (step) =>
                   step.child?.kind === "start" && step.child.thread !== null,
               ).length,
+              live: running && !waiting,
             },
       liveStep:
-        running && !waiting && open !== undefined
-          ? threadStep(open, folder, waits, now, now)
+        running && !waiting
+          ? liveStepOf(own, folder, waits, now, workMs)
           : null,
-      answer: answerStep === null ? null : splitAnswer(answerStep.text),
+      notes: notes.map((s) => ({ step: s.step, text: s.text })),
+      answer:
+        answerStep === null
+          ? null
+          : {
+              ...splitAnswer(answerStep.text),
+              streaming: running && !waiting,
+            },
       lines,
       pullRequests: entries.flatMap(({ event }) => {
         const line = pullRequestLineOf(event)

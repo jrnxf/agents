@@ -6,7 +6,7 @@ import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { providerModes } from "../providers"
-import { openStore, type Store } from "../store/store"
+import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
   HostStopped,
@@ -60,6 +60,14 @@ export type RunnerOptions = {
   makeDriver: (
     input: Parameters<MakeDriver>[0] & { records: string; files: string },
   ) => Driver
+  /**
+   * Runs before the core takes a `thread.create`. The Codex provider waits
+   * here for the models of its probe, so that the host can check the effort
+   * of a create made at the start of the runner.
+   */
+  beforeCreate?: (
+    command: Extract<Command, { type: "thread.create" }>,
+  ) => Promise<void>
   processes?: ProcessTable
   /** The keep-awake. The default holds the Mac awake while a turn runs. */
   keepAwake?: Pick<KeepAwake, "setTurns" | "stop">
@@ -118,6 +126,10 @@ export type Runner = {
   github(): GithubSignIn | undefined
   /** Resolves when the first sign-in check ends: at once with no watch. */
   githubChecked(): Promise<void>
+  /** The settings of the runner (`GET /v1/settings`). */
+  settings(): StoredSettings
+  /** Changes the settings that the patch names (`PATCH /v1/settings`). */
+  changeSettings(patch: Partial<StoredSettings>): StoredSettings
   /**
    * What the tool server knows of a thread whose turn runs (tools for
    * threads spec, section 5.3). Null when the thread has no turn that runs,
@@ -470,6 +482,7 @@ export function startRunner(options: RunnerOptions): Runner {
         if (host && !host.closed && !host.deleting)
           await host.mergeCancelled(number)
       },
+      send: (notice) => command(notice),
       changed(thread) {
         if (thread !== null) {
           show(thread)
@@ -514,6 +527,10 @@ export function startRunner(options: RunnerOptions): Runner {
 
   async function command(command: Command): Promise<Receipt> {
     if (stopped) throw new Error("The runner stopped.")
+    if (command.type === "thread.create" && options.beforeCreate) {
+      await options.beforeCreate(command)
+      if (stopped) throw new Error("The runner stopped.")
+    }
     const thread = command.thread
     const host = hosts.get(thread)
     if (host !== undefined) {
@@ -629,6 +646,8 @@ export function startRunner(options: RunnerOptions): Runner {
     },
     github: () => watch?.github(),
     githubChecked: () => watch?.checked ?? Promise.resolve(),
+    settings: () => store.settings(),
+    changeSettings: (patch) => store.changeSettings(patch),
     caller(thread) {
       if (stopped) return null
       const host = hosts.get(thread)

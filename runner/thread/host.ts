@@ -50,6 +50,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
+import { notePlaces, withNotes } from "../notes/prompt"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
@@ -196,7 +197,7 @@ export type ThreadHost = {
 
 export type HostOptions = {
   pullRequest?: (
-    command: Extract<Command, { type: "pr.ready" | "pr.merge" }>,
+    command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
   ) => Promise<Refusal | null>
   store: Store
   thread: string
@@ -664,13 +665,28 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   /**
-   * The draft with a copy of each of its files, made before the driver gets
-   * it (runner spec 5.9). The queue keeps the draft without them.
+   * The draft as the driver gets it (notes spec 5.8, runner spec 5.9): the
+   * notes block after its text, made from its notes and the place of each
+   * one in the log, and a copy of each of its files. Every driver gets the
+   * same text, after the reference blocks that the queue added. The queue
+   * and the log keep the draft without them (notes spec rule 2).
    */
   async function withCopies(message: Draft): Promise<DriverDraft> {
+    const notes = message.notes ?? []
+    const placed: Draft =
+      notes.length === 0
+        ? message
+        : {
+            ...message,
+            text: withNotes(
+              message.text,
+              notes,
+              notePlaces(notes, store.log(thread)?.entries ?? []),
+            ),
+          }
     const refs = message.attachments ?? []
-    if (refs.length === 0 || options.copies === undefined) return message
-    return { ...message, files: await options.copies.files(thread, refs) }
+    if (refs.length === 0 || options.copies === undefined) return placed
+    return { ...placed, files: await options.copies.files(thread, refs) }
   }
 
   const queue = makeQueue({
@@ -1395,7 +1411,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         )
       }
       case "pr.ready":
-      case "pr.merge": {
+      case "pr.merge":
+      case "pr.fix": {
         const reason = options.pullRequest
           ? await options.pullRequest(command)
           : {
