@@ -19,6 +19,7 @@ import {
   LINE_CLOSE,
   type LineDelta,
   type LineHello,
+  lineHelloSchema,
   type LineSnapshot,
   pickVersion,
   PROTOCOL_VERSION,
@@ -350,10 +351,6 @@ export function createLineServer(options: LineServerOptions): LineServer {
     each: RunnerFrame,
   ): Promise<void> {
     switch (each.type) {
-      case "hello":
-        // One `hello` for each line.
-        closeLine(line, LINE_CLOSE.frameInvalid)
-        return
       case "index":
         await index(line, runner, each.threads)
         return
@@ -411,6 +408,10 @@ export function createLineServer(options: LineServerOptions): LineServer {
       case "receipt":
         // The mailbox line (hub copy issue 07) takes receipts.
         return
+      default:
+        // Only a second `hello` is left: one `hello` for each line.
+        closeLine(line, LINE_CLOSE.frameInvalid)
+        return
     }
   }
 
@@ -423,19 +424,20 @@ export function createLineServer(options: LineServerOptions): LineServer {
       closeLine(line, LINE_CLOSE.frameInvalid)
       return
     }
-    const result = readFrame(runnerFrameSchema, value)
     const runner = line.runner
     if (runner === null) {
       // Before `welcome`, only `hello` (spec 5.2). The hub reads the frames
       // in order, so a frame that the runner sent right after its `hello`
       // comes after the `welcome` of that `hello`.
-      if (result.kind === "frame" && result.frame.type === "hello") {
-        await hello(line, result.frame)
+      const first = lineHelloSchema.safeParse(value)
+      if (first.success) {
+        await hello(line, first.data)
       } else {
         closeLine(line, LINE_CLOSE.frameInvalid)
       }
       return
     }
+    const result = readFrame(runnerFrameSchema, value)
     if (result.kind === "invalid") {
       closeLine(line, LINE_CLOSE.frameInvalid)
       return
