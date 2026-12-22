@@ -1069,6 +1069,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   return {
     modes: claudeModes,
     models: claudeModelOptions,
+    // Runner issue 10 sends the files of a message to Claude.
+    attachments: false,
     async start(turn, message) {
       // The query goes on in the session of the turn before, which may
       // still end now: run() reads the session after that end.

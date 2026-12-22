@@ -8,9 +8,10 @@
 // stands still until `release()` or a stop. A stop during an `approval` step
 // stops the wait, as the Claude driver denies the call on a stop. A stopped
 // turn takes a few tasks to end, as a real agent does, and the stop resolves
-// only after the turn ended, as in the Claude driver. A draft
-// with attachments rejects, as in the Claude driver, so a thread host test
-// on the fake sees what the real driver does with one.
+// only after the turn ended, as in the Claude driver. The fake takes the
+// files of a draft and ignores their bytes (runner issue 09). With
+// `attachments: false`, it takes none, and a draft with files rejects, as
+// in the Claude driver.
 
 import { claudeModelOptions, claudeModes } from "./claude/choices"
 
@@ -121,8 +122,14 @@ export function makeFakeDriver(options: {
   modes?: DriverModes
   /** The tasks that a stopped turn takes to end. */
   stopTasks?: number
+  /** The driver takes files. Default true. */
+  attachments?: boolean
 }): FakeDriver {
   const { sink } = options
+  const takesFiles = options.attachments ?? true
+  const checkFiles = (message: Draft) => {
+    if (!takesFiles) noAttachments(message)
+  }
   const stopTasks = options.stopTasks ?? 3
   const requests: FakeRequest[] = []
   let tasksEnded = 0
@@ -201,9 +208,10 @@ export function makeFakeDriver(options: {
   return {
     modes: options.modes ?? fakeModes,
     models: fakeModels,
+    attachments: takesFiles,
     requests,
     async start(turn, message) {
-      noAttachments(message)
+      checkFiles(message)
       begin(turn, "start", message.text)
       requests.push({ kind: "start", turn, message })
     },
@@ -212,7 +220,7 @@ export function makeFakeDriver(options: {
       requests.push({ kind: "resume", turn, data, note })
     },
     async steer(turn, message) {
-      noAttachments(message)
+      checkFiles(message)
       if (live?.id !== turn) throw new Error(`The turn ${turn} does not run.`)
       requests.push({ kind: "steer", turn, message })
     },
