@@ -110,6 +110,7 @@ function fakePodman(base: string | undefined) {
       images.delete(image)
       return true
     },
+    imageDates: async () => new Map(),
     listTags: async () =>
       [...images.keys()]
         .filter((image) => image.startsWith("localhost/agents-profile:"))

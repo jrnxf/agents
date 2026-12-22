@@ -2,6 +2,14 @@ import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { approveProfile } from "../db/profiles"
+import { defaultImage } from "../define/agent"
+import {
+  createProfileImages,
+  profileBuildKey,
+  profileImageTag,
+} from "../profile/image"
+import { profileHash } from "../profile/load"
 import { createMarkLookup } from "../repo/marks"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
@@ -13,7 +21,10 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import type { RepositoryMarksResponse } from "./api-types"
+import type {
+  RepositoryImagesResponse,
+  RepositoryMarksResponse,
+} from "./api-types"
 import type { GitHubClient } from "@/platform/github/app"
 import type { Registry } from "@/platform/registry"
 
@@ -54,6 +65,26 @@ const github: Pick<GitHubClient, "request"> = {
         : new Response("{}", { status: 404 }),
 }
 
+const dates = new Map<string, Date>()
+const release = Promise.withResolvers<void>()
+const profileImages = createProfileImages({
+  instance: "test",
+  baseImageId: async () => "base",
+  readLabels: async (tag) =>
+    tag === defaultImage || dates.has(tag)
+      ? { claude: "1", liveOutput: true, build: "1" }
+      : undefined,
+  expected: () => ({ claude: "1", build: "1" }),
+  imageDates: async () => dates,
+  async build({ tag }) {
+    await release.promise
+    dates.set(tag, new Date("2026-12-01T10:00:00Z"))
+    return { exitCode: 0, output: "" }
+  },
+  listTags: async () => [],
+  removeTag: async () => true,
+})
+
 let postgres: TestPostgres
 let db: Db
 let executor: Executor
@@ -73,7 +104,7 @@ beforeAll(async () => {
   })
   server = startServer({
     config,
-    deps: { registry, db, executor },
+    deps: { registry, db, executor, profileImages },
     staticDir: "/nonexistent",
     port: 0,
     hostname: "127.0.0.1",
@@ -86,6 +117,43 @@ afterAll(async () => {
   await executor?.close()
   await db?.close()
   await postgres?.stop()
+})
+
+// An old base must not make an image look ready while its replacement builds.
+test("repository images distinguish none, building and ready on the current base", async () => {
+  const repository = "example-org/custom"
+  const containerfile = "ARG AGENTS_BASE\nFROM ${AGENTS_BASE}\nRUN echo ok\n"
+  const files = {
+    fileName: "profile.json",
+    profile: "{}",
+    containerfile,
+  } as const
+  const hash = profileHash(files)
+  await approveProfile(db, { repository, hash, files, approvedBy: "owner" })
+  const images = async () => {
+    const response = await fetch(`${base}/api/repository-marks?images=1`)
+    return ((await response.json()) as RepositoryImagesResponse).images[
+      repository
+    ]
+  }
+  dates.set(profileImageTag(profileBuildKey(hash, "old", "test")), new Date(0))
+  expect(await images()).toEqual({ state: "none" })
+  const started = Promise.withResolvers<void>()
+  const build = profileImages.ensure(
+    { repository, hash, containerfile },
+    { onBuild: started.resolve },
+  )
+  try {
+    await Promise.race([started.promise, build])
+    expect(await images()).toEqual({ state: "building" })
+  } finally {
+    release.resolve()
+    await build
+  }
+  expect(await images()).toEqual({
+    state: "ready",
+    createdAt: "2026-12-01T10:00:00.000Z",
+  })
 })
 
 /** A PNG that the sniff reads. */

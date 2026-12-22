@@ -22,6 +22,8 @@ import { readEndedRun } from "./session-source"
 import { rowEnded } from "./transcript"
 
 import type {
+  AgentOutcomesResponse,
+  RepositoryImagesResponse,
   ApiThreadNeed,
   RepositoryMarksResponse,
   CredentialCheckResponse,
@@ -127,6 +129,19 @@ export const usageQuery = queryOptions({
   queryKey: keys.usage,
   queryFn: ({ signal }) => api.get<UsageResponse>("/api/usage", signal),
 })
+
+export type OutcomeWindow = "7d" | "30d" | "all"
+
+export const agentOutcomesQuery = (id: string, window: OutcomeWindow) =>
+  queryOptions({
+    queryKey: [...keys.agentRuns(id), "outcomes", window],
+    queryFn: ({ signal }) =>
+      api.get<AgentOutcomesResponse>(
+        `/api/agents/${encodeURIComponent(id)}/outcomes${window === "7d" ? "" : `?window=${window}`}`,
+        signal,
+      ),
+    select: (data) => data.outcomes,
+  })
 
 export const scheduleQuery = queryOptions({
   queryKey: keys.schedule,
@@ -851,6 +866,19 @@ export const repositoryMarksQuery = queryOptions({
     api.get<RepositoryMarksResponse>("/api/repository-marks", signal),
   select: (data) => data.marks,
   staleTime: 60_000,
+})
+
+export const repositoryImagesQuery = queryOptions({
+  queryKey: [...keys.allProfiles, "images"],
+  queryFn: ({ signal }) =>
+    api.get<RepositoryImagesResponse>("/api/repository-marks?images=1", signal),
+  select: (data) => data.images,
+  refetchInterval: ({ state }) =>
+    Object.values(state.data?.images ?? {}).some(
+      (image) => image.state === "building",
+    )
+      ? 5000
+      : 60_000,
 })
 
 /** The path of the mark of a repository, `owner/name`. */

@@ -2,12 +2,37 @@
 // platform/budget/samples.ts. The samples are the `rate_limit.sample` events
 // of the event log, through the view of 0009_usage.sql.
 
-import { and, eq, gte, isNull, or, sql } from "drizzle-orm"
+import { and, count, eq, gte, isNull, lt, or, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import { modelPicks, runs, titleCalls } from "./schema"
 
 import type { RunPool } from "./runs"
+
+/** Count both pools from the plan reset, which need not be at midnight. */
+export async function runsPerDay(
+  db: Db,
+  week: { start: Date; end: Date },
+): Promise<number[]> {
+  const daily = db.orm
+    .select({
+      day: sql<number>`floor(extract(epoch from (${runs.createdAt} - ${week.start.toISOString()}::timestamptz)) / 86400)::int`.as(
+        "day",
+      ),
+    })
+    .from(runs)
+    .where(and(gte(runs.createdAt, week.start), lt(runs.createdAt, week.end)))
+    .as("daily")
+  const rows = await run(
+    db.orm
+      .select({ day: daily.day, total: count() })
+      .from(daily)
+      .groupBy(daily.day),
+  )
+  const counts = Array<number>(7).fill(0)
+  for (const row of rows) counts[row.day] = row.total
+  return counts
+}
 
 /** One window of one rate_limit_event. */
 export type UsageSample = {

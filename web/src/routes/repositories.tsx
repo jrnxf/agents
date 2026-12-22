@@ -1,13 +1,9 @@
-// The Repositories screen of the Workspace (desktop shell spec 5.13): one
-// row for each repository or folder of the threads, and each repository of
-// the host. A row gives where new threads run, the state of the run profile
-// of the host, the default mode, and the open threads. "Open" shows the
-// group of the row in the full list. The screen reads nothing new: the
-// thread list, the marks and the sidebar read of the host, which every page
-// reads already.
+// The repositories of the thread list and the host, with the current
+// profile image of each repository when the host is paired.
 import {
   CLAUDE_PROVIDER,
   modeName,
+  shortAge,
   placeDefault,
   repositoryMode,
   type AppSettings,
@@ -22,7 +18,7 @@ import {
   RUNS_ON_LABELS,
   useAppSettings,
 } from "@/api/new-thread-ports"
-import { repositoryMarksQuery, sidebarQuery } from "@/api/queries"
+import { repositoryMarksQuery, repositoryImagesQuery } from "@/api/queries"
 import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { PageHeader } from "@/components/page"
@@ -30,8 +26,11 @@ import { RepoMark } from "@/components/repo-mark"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { OpenGroupContext, WorkspaceColumn } from "@/components/workspace/parts"
+import { useMinute } from "@/hooks/use-minute"
 import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
+
+import type { ApiProfileImage } from "@platform/http/api-types"
 
 /**
  * The columns: the mark, the name, where threads run, the default mode, the
@@ -56,16 +55,6 @@ function repositoryParams(repository: string): { owner: string; name: string } {
     : { owner: repository.slice(0, slash), name: repository.slice(slash + 1) }
 }
 
-/** The repositories whose run profile waits for the owner. */
-function useProfileWaits(): ReadonlySet<string> {
-  const { data } = useQuery({
-    ...sidebarQuery,
-    enabled: readsHost,
-    select: (sidebar) => sidebar.profiles.map((need) => need.repository),
-  })
-  return React.useMemo(() => new Set(data), [data])
-}
-
 /**
  * The default mode of the new threads of a row: its own setting, else the
  * default of the provider. A folder with no repository has no setting.
@@ -77,17 +66,21 @@ function modeOf(settings: AppSettings, row: RepositoryRow): string {
   )
 }
 
-/**
- * The image of a repository. The host gives no image state (Ready,
- * Building) yet, a gap of spec 5.24, so the cell shows the state of the run
- * profile that builds it. The shell reads no host (spec 5.4).
- */
+function ReadyAge({ createdAt }: { createdAt: string }) {
+  const now = useMinute()
+  return (
+    <time dateTime={createdAt} title={new Date(createdAt).toLocaleString()}>
+      {shortAge(now - Date.parse(createdAt))}
+    </time>
+  )
+}
+
 function ImageCell({
   row,
-  waits,
+  image,
 }: {
   row: RepositoryRow
-  waits: ReadonlySet<string>
+  image: ApiProfileImage | null | undefined
 }) {
   if (!readsHost) {
     return (
@@ -103,19 +96,30 @@ function ImageCell({
   if (row.repository === null) {
     return <span className={wideCell}>—</span>
   }
-  const waiting = waits.has(row.repository)
+  if (image === undefined)
+    return <Skeleton className="hidden h-3 w-16 sm:block" />
   return (
     <Link
       to="/repositories/$owner/$name"
       params={repositoryParams(row.repository)}
       data-slot="repository-image"
-      data-state={waiting ? "waits" : "idle"}
+      data-state={image?.state}
       className={cn(
         "relative z-10 hidden w-fit truncate rounded-sm text-xs outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 sm:block",
-        waiting ? "text-attn" : "text-muted-foreground",
+        image?.state === "building" ? "text-live" : "text-muted-foreground",
       )}
     >
-      {waiting ? "Waits for you" : "Run profile"}
+      {image === null ? (
+        "Unavailable"
+      ) : image.state === "building" ? (
+        "Building"
+      ) : image.state === "ready" ? (
+        <>
+          Ready · <ReadyAge createdAt={image.createdAt} />
+        </>
+      ) : (
+        "None"
+      )}
     </Link>
   )
 }
@@ -154,12 +158,12 @@ function Row({
   row,
   runsOn,
   mode,
-  waits,
+  image,
 }: {
   row: RepositoryRow
   runsOn: RunsOn
   mode: string
-  waits: ReadonlySet<string>
+  image: ApiProfileImage | null | undefined
 }) {
   const open = React.useContext(OpenGroupContext)
   return (
@@ -179,7 +183,7 @@ function Row({
       <span data-slot="repository-mode" className={wideCell}>
         {mode}
       </span>
-      <ImageCell row={row} waits={waits} />
+      <ImageCell row={row} image={image} />
       <span className="relative z-10 flex h-full items-center justify-end">
         <span
           data-slot="repository-open"
@@ -225,21 +229,25 @@ function Head() {
 
 export function RepositoriesScreen() {
   const snapshot = useThreadListSnapshot()
-  const { data: marks } = useQuery({
+  const { data: marks, isPending: marksPending } = useQuery({
     ...repositoryMarksQuery,
     enabled: readsHost,
   })
   const settings = useAppSettings()
-  const waits = useProfileWaits()
+  const { data: images, isError } = useQuery({
+    ...repositoryImagesQuery,
+    enabled: readsHost,
+  })
   const rows = React.useMemo(
     () =>
-      repositoryRows(
-        snapshot.groups,
-        (marks ?? []).map((mark) => mark.repository),
-      ),
-    [snapshot.groups, marks],
+      repositoryRows(snapshot.groups, [
+        ...(marks ?? []).map((mark) => mark.repository),
+        ...Object.keys(images ?? {}),
+      ]),
+    [snapshot.groups, marks, images],
   )
-  if (!snapshot.loaded) return <RepositoriesSkeleton />
+  if (!snapshot.loaded || (readsHost && marksPending))
+    return <RepositoriesSkeleton />
   return (
     <div data-screen="repositories" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Repositories" />
@@ -266,7 +274,15 @@ export function RepositoriesScreen() {
                     HOST_SPEAKS,
                   )}
                   mode={modeOf(settings, row)}
-                  waits={waits}
+                  image={
+                    isError
+                      ? null
+                      : images === undefined
+                        ? undefined
+                        : (images[
+                            (row.repository ?? row.key).toLowerCase()
+                          ] ?? { state: "none" })
+                  }
                 />
               ))}
             </ul>
