@@ -50,7 +50,17 @@ function unavailable(reason: string): Probe {
   }
 }
 
-async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
+export const updateCodex = `Update Codex CLI to ${MIN_CODEX_VERSION} or later.`
+export const loginCodex = "Run `codex login` in a terminal."
+
+/**
+ * The checks of a new app-server process (more drivers spec, section 5.2):
+ * the version of the CLI, then the sign-in. It gives the line that names
+ * what to do, or null when Codex is ready.
+ */
+export async function checkCodex(
+  rpc: ReturnType<typeof startCodex>,
+): Promise<string | null> {
   const { userAgent } = await rpc.read(
     "initialize",
     {
@@ -61,7 +71,7 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
   )
   const version = userAgent.match(/\/(\d+\.\d+\.\d+[^\s]*)/)?.[1]
   if (!version || Bun.semver.order(version, MIN_CODEX_VERSION) < 0) {
-    return unavailable(`Update Codex CLI to ${MIN_CODEX_VERSION} or later.`)
+    return updateCodex
   }
   rpc.notify("initialized")
   const auth = await rpc.read(
@@ -69,9 +79,13 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
     { refreshToken: false },
     accountRead,
   )
-  if (auth.account === null && auth.requiresOpenaiAuth) {
-    return unavailable("Run `codex login` in a terminal.")
-  }
+  if (auth.account === null && auth.requiresOpenaiAuth) return loginCodex
+  return null
+}
+
+async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
+  const refused = await checkCodex(rpc)
+  if (refused !== null) return unavailable(refused)
 
   const models: ProviderInfo["models"] = []
   let defaultModel = ""
@@ -113,10 +127,13 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
   }
 }
 
+/** The longest time that a probe of the provider list takes. */
+export const PROBE_TIMEOUT_MS = 5_000
+
 export async function probeCodex(path: string): Promise<Probe> {
   try {
     const rpc = startCodex(path)
-    const timeout = setTimeout(() => void rpc.close(), 5_000)
+    const timeout = setTimeout(() => void rpc.close(), PROBE_TIMEOUT_MS)
     try {
       return await inspect(rpc)
     } finally {
@@ -136,7 +153,44 @@ export function codexPath() {
   return Bun.which("codex", { PATH: process.env.PATH ?? "" })
 }
 
-let cached: { path: string; until: number; answer: Promise<Probe> } | undefined
+let cached:
+  | {
+      path: string
+      until: number
+      /** True or false once the probe answered. */
+      ready?: boolean
+      answer: Promise<Probe>
+    }
+  | undefined
+// The models of the last probe that answered ready. The thread host reads
+// the models of a new driver at once, to check the effort of the create.
+let lastModels: ProviderInfo["models"] = []
+
+/** The models of the last ready probe, or none before one answered. */
+export function codexModels(): ProviderInfo["models"] {
+  return lastModels
+}
+
+/**
+ * Waits until `codexModels` holds the models, for the create of a Codex
+ * thread. With no ready probe yet, it waits for the probe that runs (at the
+ * start of the runner), or starts one in place of a probe that failed. The
+ * probe ends within its timeout, and the wait does too: then the create
+ * goes on, and the host refuses an effort that it cannot check.
+ */
+export async function waitForCodexModels(): Promise<void> {
+  if (lastModels.length > 0 || !codexPath()) return
+  if (cached?.ready === false) cached = undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    codexProvider(),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, PROBE_TIMEOUT_MS)
+    }),
+  ])
+  clearTimeout(timer)
+}
+
 export function codexProvider() {
   const path = codexPath()
   if (!path) {
@@ -144,10 +198,16 @@ export function codexProvider() {
     return unavailable(installCodex)
   }
   if (!cached || cached.path !== path || Date.now() >= cached.until) {
-    const entry = { path, until: Infinity, answer: probeCodex(path) }
+    const entry: NonNullable<typeof cached> = {
+      path,
+      until: Infinity,
+      answer: probeCodex(path),
+    }
     cached = entry
     void entry.answer.then(({ provider }) => {
+      entry.ready = provider.ready
       entry.until = Date.now() + (provider.ready ? 600_000 : 15_000)
+      if (provider.ready) lastModels = provider.models
     })
   }
   return cached.answer

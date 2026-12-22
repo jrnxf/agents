@@ -60,6 +60,14 @@ export type RunnerOptions = {
   makeDriver: (
     input: Parameters<MakeDriver>[0] & { records: string; files: string },
   ) => Driver
+  /**
+   * Runs before the core takes a `thread.create`. The Codex provider waits
+   * here for the models of its probe, so that the host can check the effort
+   * of a create made at the start of the runner.
+   */
+  beforeCreate?: (
+    command: Extract<Command, { type: "thread.create" }>,
+  ) => Promise<void>
   processes?: ProcessTable
   /** The keep-awake. The default holds the Mac awake while a turn runs. */
   keepAwake?: Pick<KeepAwake, "setTurns" | "stop">
@@ -519,6 +527,10 @@ export function startRunner(options: RunnerOptions): Runner {
 
   async function command(command: Command): Promise<Receipt> {
     if (stopped) throw new Error("The runner stopped.")
+    if (command.type === "thread.create" && options.beforeCreate) {
+      await options.beforeCreate(command)
+      if (stopped) throw new Error("The runner stopped.")
+    }
     const thread = command.thread
     const host = hosts.get(thread)
     if (host !== undefined) {
