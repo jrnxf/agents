@@ -77,7 +77,7 @@ export function useQuota(): Quota | null {
 }
 
 /**
- * The bar and "41% of week" at the right of the Workspace row. The meta of
+ * The bar and "41%" at the right of the Workspace row. The meta of
  * the Usage row has the words alone.
  */
 export function QuotaMeta({ bar = true }: { bar?: boolean }) {

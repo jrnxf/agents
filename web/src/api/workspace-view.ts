@@ -69,6 +69,8 @@ export function quotaOf(usage: UsageResponse | undefined): Quota | null {
     percent,
     atCeiling: window.utilization >= usage.plan.ceiling,
     label: `${percent}% of week`,
+    // "41% of week" beside the bar passes the edge of the Workspace row.
+    barLabel: `${percent}%`,
     title: `Weekly quota: ${percent}% used.${resets}`,
   }
 }
