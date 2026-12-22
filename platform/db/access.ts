@@ -3,7 +3,7 @@
 // 5.10). Each row holds a digest, never a secret. platform/access/ makes the
 // secrets and their digests.
 
-import { and, eq, gt, isNull, lte, or } from "drizzle-orm"
+import { and, eq, gt, isNull, lte, or, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import { inTransaction, ormOf } from "./runs"
@@ -133,6 +133,14 @@ export async function redeemPairingRow(
     if (!pairing) return null
     const { runnerId } = redeem.credential
     if (runnerId !== null) {
+      // Two redeems for one runner at one time take turns here, so the second
+      // deletes the credential of the first and makes one row, not a
+      // duplicate key. The lock ends with the transaction.
+      await run(
+        tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${"access_runner:" + runnerId}, 0))`,
+        ),
+      )
       await run(
         tx
           .delete(accessCredentials)

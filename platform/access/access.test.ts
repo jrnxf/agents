@@ -304,6 +304,37 @@ test("after 10 failed redeems in a minute a good code fails with pairing_limit u
   ).toBe(true)
 })
 
+test("20 wrong codes sent at one time pass the limit of 10 failed redeems", async () => {
+  const limiter = createRedeemLimiter()
+  const results = await Promise.all(
+    Array.from({ length: 20 }, () =>
+      redeemPairing(db, limiter, { ...browser, code: "ZZZZ-ZZZZ-ZZZZ" }),
+    ),
+  )
+  const errors = results.map((result) => (result.ok ? "ok" : result.error))
+  expect(errors.filter((error) => error === "pairing_invalid")).toHaveLength(10)
+  expect(errors.filter((error) => error === "pairing_limit")).toHaveLength(10)
+})
+
+test("two redeems at one time for one runner fail with a duplicate key", async () => {
+  const runner = {
+    kind: "runner",
+    runner: { id: "mac-race-1", name: "Race" },
+  } as const
+  const secrets = await Promise.all([pair(runner), pair(runner)])
+  const working = []
+  for (const secret of secrets) {
+    if (await checkCredential(db, secret, { now: start })) working.push(secret)
+  }
+  expect(working).toHaveLength(1)
+  expect(
+    await db.query(
+      "SELECT count(*)::int AS n FROM access_credentials WHERE runner_id = $1",
+      ["mac-race-1"],
+    ),
+  ).toEqual([{ n: 1 }])
+})
+
 test("the hub id stays the same across a restart of the service", async () => {
   const id = await ensureHubId(db)
   await migrate(postgres.url)

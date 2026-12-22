@@ -81,25 +81,27 @@ export async function createPairing(
  * service resets it.
  */
 export type RedeemLimiter = {
-  /** True when the last window holds the limit of failures. */
-  blocked: (now: Date) => boolean
-  failed: (now: Date) => void
+  /**
+   * Takes a slot for one redeem before its read, so redeems sent at one time
+   * cannot pass the limit together. Returns null when the last window holds
+   * the limit. Else returns the release of the slot, for a redeem that works:
+   * a slot that is not released counts as a failure.
+   */
+  take: (now: Date) => (() => void) | null
 }
 
 export function createRedeemLimiter(): RedeemLimiter {
-  let failures: number[] = []
-  const prune = (now: Date) => {
-    const start = now.getTime() - REDEEM_FAILURE_WINDOW_MS
-    failures = failures.filter((at) => at > start)
-  }
+  let slots: { at: number }[] = []
   return {
-    blocked: (now) => {
-      prune(now)
-      return failures.length >= REDEEM_FAILURE_LIMIT
-    },
-    failed: (now) => {
-      prune(now)
-      failures.push(now.getTime())
+    take: (now) => {
+      const start = now.getTime() - REDEEM_FAILURE_WINDOW_MS
+      slots = slots.filter((slot) => slot.at > start)
+      if (slots.length >= REDEEM_FAILURE_LIMIT) return null
+      const slot = { at: now.getTime() }
+      slots.push(slot)
+      return () => {
+        slots = slots.filter((other) => other !== slot)
+      }
     },
   }
 }
@@ -130,30 +132,27 @@ export async function redeemPairing(
   input: RedeemInput,
 ): Promise<RedeemResult> {
   const now = input.now ?? new Date()
-  if (limiter.blocked(now)) return { ok: false, error: "pairing_limit" }
+  const release = limiter.take(now)
+  if (!release) return { ok: false, error: "pairing_limit" }
   const code = readPairingCode(input.code)
+  if (code === null) return { ok: false, error: "pairing_invalid" }
   const secret = makeCredential(input.kind)
-  const made =
-    code === null
-      ? null
-      : await redeemPairingRow(db, {
-          digest: secretDigest(code),
-          kind: input.kind,
-          at: now,
-          credential: {
-            digest: secretDigest(secret),
-            ...(input.kind === "device"
-              ? { name: input.name, client: input.client, runnerId: null }
-              : {
-                  name: input.runner.name,
-                  client: "runner",
-                  runnerId: input.runner.id,
-                }),
-          },
-        })
-  if (!made) {
-    limiter.failed(now)
-    return { ok: false, error: "pairing_invalid" }
-  }
+  const made = await redeemPairingRow(db, {
+    digest: secretDigest(code),
+    kind: input.kind,
+    at: now,
+    credential: {
+      digest: secretDigest(secret),
+      ...(input.kind === "device"
+        ? { name: input.name, client: input.client, runnerId: null }
+        : {
+            name: input.runner.name,
+            client: "runner",
+            runnerId: input.runner.id,
+          }),
+    },
+  })
+  if (!made) return { ok: false, error: "pairing_invalid" }
+  release()
   return { ok: true, credential: { id: made.id, kind: input.kind, secret } }
 }
