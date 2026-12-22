@@ -1,6 +1,6 @@
 # The line server
 
-Status: built on branch `feat/hub-line-server`. The pull request waits for sign-in issue 04 and hub copy issue 02 to reach main.
+Status: in review as a pull request (branch `feat/hub-line-server`).
 
 Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.1, 5.2, 5.4 and 5.6, rules 2 and 3, and the owner's pick 6.1.1. Sign-in: [sign-in and pairing](../../sign-in/spec.md), section 5.8.
 
