@@ -129,7 +129,7 @@ export type ToolResultEvent = {
   /**
    * The diff of an edit, as unified diff text from its first `@@`, with the
    * line numbers of both files. Left out when the tool gives no hunks, and
-   * for a diff over 32,000 bytes, which is never cut.
+   * for a diff over 32,000 bytes of JSON. It is never cut.
    */
   diff?: string
 }

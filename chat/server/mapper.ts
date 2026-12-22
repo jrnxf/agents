@@ -947,12 +947,14 @@ function resultText(content: ToolResultContent): string {
 }
 
 /**
- * The longest diff that a tool result keeps, in UTF-8 bytes: the cap of the
- * diff copy of a note (notes spec 5.4). A longer one is left out for good,
- * and the client shows the diff of the input, as GitHub does not render a
- * large diff. A cut (protocol issue 08) would keep the start and the end of
- * it, a diff with wrong line numbers. Under the cap, an Edit or Write
- * result stays under the entry limit, so the cut never reaches it.
+ * The longest diff that a tool result keeps, in bytes of its JSON (the
+ * measure of the entry limit): the cap of the diff copy of a note (notes
+ * spec 5.4). A longer one is left out for good, and the client shows the
+ * diff of the input, as GitHub does not render a large diff. A cut
+ * (protocol issue 08) would keep the start and the end of it, a diff with
+ * wrong line numbers. Under the cap the cut never reaches it: it cuts the
+ * longest string first, so a longer output goes first, and a shorter one
+ * leaves the event under the limit.
  */
 export const RESULT_DIFF_MAX_BYTES = 32_000
 
@@ -990,7 +992,7 @@ function resultDiff(result: unknown): string | null {
     },
     OMIT_HEADERS,
   )
-  const bytes = new TextEncoder().encode(diff).byteLength
+  const bytes = new TextEncoder().encode(JSON.stringify(diff)).byteLength
   return bytes > RESULT_DIFF_MAX_BYTES ? null : diff
 }
 
