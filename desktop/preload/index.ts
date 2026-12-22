@@ -12,6 +12,7 @@ import { SHELL_GLOBAL, type ShellApi } from "../contract"
 import { alertsCalls } from "./alerts"
 import { externalCalls } from "./external"
 import { folderCalls } from "./folder"
+import { hubCalls } from "./hub"
 import { loginCalls } from "./login"
 import { menusCalls } from "./menus"
 import { runnerCalls } from "./runner"
@@ -33,6 +34,7 @@ const api: ShellApi = {
   ...loginCalls,
   ...shortcutCalls,
   ...trayCalls,
+  ...hubCalls,
 }
 
 contextBridge.exposeInMainWorld(SHELL_GLOBAL, api)

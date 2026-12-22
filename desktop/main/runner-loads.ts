@@ -1,6 +1,7 @@
 // The load lock of the runner paths (desktop shell spec, section 5.3, item
-// 4). An answer of the runner, such as an HTML attachment, must never load
-// as a page, a frame, a script, a style or a worker of the app origin.
+// 4) and of the hub paths (sign-in spec 5.7). An answer of the runner or of
+// the hub, such as an HTML attachment, must never load as a page, a frame,
+// a script, a style or a worker of the app origin.
 //
 // Chromium sends no `Sec-Fetch-Dest` header on the `app` scheme (Electron
 // 45.7, found in issue 02), so the bridge cannot read what loads an answer.
@@ -18,16 +19,19 @@
 
 import { type Session } from "electron"
 
-import { isRunnerUrl } from "./scheme"
+import { isHubUrl, isRunnerUrl } from "./scheme"
 
 const ALLOWED: ReadonlySet<string> = new Set(["xhr", "image", "media"])
 
 /** True when a request of this resource type may load this URL. */
 export function allowsLoad(url: string, resourceType: string): boolean {
-  return !isRunnerUrl(url) || ALLOWED.has(resourceType)
+  return (!isRunnerUrl(url) && !isHubUrl(url)) || ALLOWED.has(resourceType)
 }
 
-/** Cancels each load of a runner path that is not a fetch or a media file. */
+/**
+ * Cancels each load of a runner or hub path that is not a fetch or a media
+ * file.
+ */
 export function lockRunnerLoads(session: Session): void {
   session.webRequest.onBeforeRequest(
     { urls: ["app://app/*"] },
@@ -35,7 +39,7 @@ export function lockRunnerLoads(session: Session): void {
       const allowed = allowsLoad(details.url, details.resourceType)
       if (!allowed) {
         console.warn(
-          `[bridge] refused a load of type ${details.resourceType} on a runner path`,
+          `[bridge] refused a load of type ${details.resourceType} on a ${isHubUrl(details.url) ? "hub" : "runner"} path`,
         )
       }
       done({ cancel: !allowed })

@@ -6,6 +6,7 @@ import { app, protocol, session, type BrowserWindow } from "electron"
 import { runnerBridge, runnerSocket } from "./bridge"
 import { type ShellContext } from "./feature"
 import { features } from "./features"
+import { shellHubBridge } from "./hub"
 import { registerHandlers } from "./ipc"
 import { lockNavigation } from "./links"
 import { lockPermissions } from "./permissions"
@@ -51,10 +52,12 @@ export async function start(options: ShellOptions): Promise<BrowserWindow> {
   protocol.handle(
     APP_SCHEME,
     // The runner feature sets the reasons of the launch agent on the watch
-    // that the bridge reads.
+    // that the bridge reads. The hub feature holds the pairing that the hub
+    // bridge reads.
     appScheme(
       options.webRoot,
       runnerBridge(runnerSocket(), { watch: shellRunnerWatch }),
+      shellHubBridge,
     ),
   )
   lockPermissions(session.defaultSession)

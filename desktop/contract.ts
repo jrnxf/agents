@@ -31,6 +31,36 @@ export type RunnerUpdateState =
   | { state: "waiting-for-turns" }
   | { state: "updating" }
 
+/** The hub state of the runner of this Mac, as its socket answers. */
+export type HubRunnerState =
+  | { state: "none" }
+  | { state: "paired"; url: string; line: boolean }
+  | { state: "refused"; url: string; code: string }
+  /** The socket does not answer, or gives no hub state. */
+  | { state: "unreachable" }
+
+/**
+ * The hub of this Mac. `device` is `refused` once the hub answers 401 to
+ * the credential: the owner removed this Mac, or the credential expired.
+ */
+export type HubState =
+  | { state: "none"; runner: HubRunnerState }
+  | {
+      state: "paired"
+      url: string
+      hub: { id: string; name: string }
+      device: "paired" | "refused"
+      runner: HubRunnerState
+    }
+
+/**
+ * The answer of `pairHub`. With `ok`, this Mac holds the pairing, and
+ * `runner` says what failed when its runner did not pair.
+ */
+export type HubPairResult =
+  | { ok: true; hub: HubState; runner?: { code: string; message: string } }
+  | { ok: false; code: string; message: string }
+
 /** Where the app shows: the Dock (the default), the menu bar, or both. */
 export const SHOW_IN = ["dock", "menu-bar", "both"] as const
 
@@ -101,6 +131,18 @@ export type ShellApi = {
   /** Sets "Show the app in": the Dock, the menu bar item, or both. */
   setShowIn(where: ShowIn): Promise<void>
 
+  // Sign-in issue 10. Sign-in issue 11 draws the screens. No answer holds
+  // the credential of the hub: the main process keeps it (sign-in 5.7).
+  /** The hub of this Mac, and the hub state of its runner. */
+  getHub(): Promise<HubState>
+  /**
+   * Pairs this Mac with a hub: the https URL of the hub, or its pairing
+   * link, and the code. Then pairs the runner of this Mac with it too.
+   */
+  pairHub(url: string, code: string): Promise<HubPairResult>
+  /** Removes the hub from this Mac and from its runner. */
+  leaveHub(): Promise<HubState>
+
   // Issue 14. The app menu items "Restart to update" and "Check for
   // updates" come with issue 11.
   getUpdate(): Promise<UpdateState>
@@ -137,6 +179,12 @@ export const SHELL_GLOBAL = "agentsShell"
 
 /** The origin of the web build in the shell. */
 export const APP_ORIGIN = "app://app"
+
+/**
+ * The path of the app origin under which the main process serves the hub
+ * (sign-in spec 5.7). The window reads the hub at `app://app/hub`.
+ */
+export const HUB_BRIDGE_PATH = "/hub"
 
 /**
  * The `sandbox` attribute of each frame of agent HTML (spec section 5.3, and

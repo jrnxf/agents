@@ -4,6 +4,10 @@
 // origin check here is the security boundary: a command of the runner can
 // run code on the Mac, and only the page of the app may send one.
 //
+// The bridge to the hub (sign-in spec 5.7, issue 10) passes each request
+// under app://app/hub/ to the paired hub, with the same checks. It adds the
+// device credential, so the window never holds it.
+//
 // This file imports no Electron, so a unit test runs it on a socket of its
 // own.
 //
@@ -12,6 +16,8 @@
 
 import {
   BRIDGE_PATH,
+  PROTOCOL_VERSION,
+  PROTOCOL_VERSION_HEADER,
   RUNNER_DATA_FOLDER,
   RUNNER_SOCKET_FILE,
 } from "@jrnxf/agents/chat/protocol"
@@ -20,11 +26,12 @@ import {
   type ClientRequest,
   type IncomingMessage,
 } from "node:http"
+import { request as httpsRequest, type Agent } from "node:https"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 
-import { APP_ORIGIN } from "../contract"
+import { APP_ORIGIN, HUB_BRIDGE_PATH } from "../contract"
 import { runnerWatch, type RunnerWatch } from "./runner-watch"
 
 /**
@@ -237,6 +244,7 @@ function relay(
   request: Request,
   upstream: ClientRequest,
   hooks: RelayHooks,
+  answerDrop: ReadonlySet<string> = NONE,
 ): Promise<Response> {
   return new Promise((resolve) => {
     let closed = false
@@ -279,7 +287,7 @@ function relay(
         return
       }
       const status = answer.statusCode ?? 502
-      const headers = answerHeaders(answer)
+      const headers = answerHeaders(answer, answerDrop)
       if (NO_BODY.has(status)) {
         answer.resume()
         answer.on("end", close)
@@ -369,5 +377,130 @@ export function runnerBridge(
     const path = runnerPath(new URL(request.url))
     if (path === null) return problem(404, "path_unknown", "No such path.")
     return forward(socketPath, request, path, timeoutMs, watch)
+  }
+}
+
+// --- The hub ------------------------------------------------------------------
+
+/** The origin of the paired hub and the device credential (hub.ts). */
+export type HubAccess = { origin: string; credential: string }
+
+/**
+ * The request headers of the window that never go to the hub. The bridge
+ * sets the credential itself. A cookie, the origin and the referer of the
+ * app origin mean nothing to the hub.
+ */
+const HUB_REQUEST_DROP: ReadonlySet<string> = new Set([
+  "authorization",
+  "cookie",
+  "origin",
+  "referer",
+])
+
+/** The answer headers of the hub that never reach the window. */
+const HUB_ANSWER_DROP: ReadonlySet<string> = new Set(["set-cookie"])
+
+/** A redirect would send the window to another URL than the bridge. */
+const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
+
+/**
+ * The path of the hub for a URL under /hub/, with the query, as
+ * `runnerPath` reads a runner path. Null when the raw path does not start
+ * with the prefix.
+ */
+export function hubPath(url: URL): string | null {
+  const { pathname, search } = url
+  if (pathname === HUB_BRIDGE_PATH) return `/${search}`
+  if (!pathname.startsWith(`${HUB_BRIDGE_PATH}/`)) return null
+  return `${pathname.slice(HUB_BRIDGE_PATH.length)}${search}`
+}
+
+/**
+ * The URL of a path on the hub, or null when the path would leave the hub:
+ * a path such as `//other.example.com/v1/info` names another host.
+ */
+export function hubUrlOf(path: string, origin: string): URL | null {
+  let url: URL
+  try {
+    url = new URL(path, origin)
+  } catch {
+    return null
+  }
+  return url.protocol === "https:" && url.origin === new URL(origin).origin
+    ? url
+    : null
+}
+
+/**
+ * The handler of the paths under app://app/hub/ (sign-in spec 5.7). It
+ * keeps each check of the runner bridge: the same refusal, the same answer
+ * headers, and a close of the answer closes the request. It adds the device
+ * credential as a bearer and sends the request over HTTPS with the agent of
+ * the hub. The window never sees the credential.
+ */
+export function hubBridge(options: {
+  access(): Promise<HubAccess | null>
+  agent(): Agent | null
+  /** Each status of the hub, so the pairing sees a 401. */
+  saw?(status: number): void
+  answerTimeoutMs?: number
+}) {
+  const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
+  return async (raw: Request): Promise<Response> => {
+    const request = raw as SchemeRequest
+    const why = refusal(request)
+    if (why !== null) {
+      console.warn(`[hub] refused ${request.method}: ${why}`)
+      return problem(403, "forbidden", "Only the app may call the hub.")
+    }
+    const path = hubPath(new URL(request.url))
+    if (path === null) return problem(404, "path_unknown", "No such path.")
+    const access = await options.access()
+    const agent = options.agent()
+    if (access === null || agent === null) {
+      return problem(404, "hub_none", "This Mac has no hub.")
+    }
+    const url = hubUrlOf(path, access.origin)
+    if (url === null) {
+      console.warn(`[hub] refused ${request.method}: the path leaves the hub`)
+      return problem(400, "path_invalid", "The path leaves the hub.")
+    }
+    const headers = forwardHeaders(request, HUB_REQUEST_DROP)
+    headers.authorization = `Bearer ${access.credential}`
+    headers[PROTOCOL_VERSION_HEADER.toLowerCase()] ??= String(PROTOCOL_VERSION)
+    const upstream = httpsRequest(url, {
+      method: request.method,
+      headers,
+      agent,
+    })
+    return relay(
+      request,
+      upstream,
+      {
+        timeoutMs,
+        timedOut() {
+          console.warn(`[hub] the hub did not answer in ${timeoutMs}ms`)
+          return problem(504, "hub_timeout", "The hub did not answer in time.")
+        },
+        failed(error) {
+          console.warn(
+            `[hub] the hub did not answer: ${error.code ?? error.message}`,
+          )
+          return problem(
+            502,
+            "hub_unreachable",
+            "The hub could not be reached.",
+          )
+        },
+        answered(answer) {
+          const status = answer.statusCode ?? 502
+          options.saw?.(status)
+          if (!REDIRECTS.has(status)) return null
+          console.warn(`[hub] refused a redirect ${status} of the hub`)
+          return problem(502, "hub_redirect", "The hub answered a redirect.")
+        },
+      },
+      HUB_ANSWER_DROP,
+    )
   }
 }

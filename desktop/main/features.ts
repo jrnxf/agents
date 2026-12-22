@@ -6,6 +6,7 @@ import { externalFeature } from "./external"
 import { type Feature } from "./feature"
 import { folderFeature } from "./folder"
 import { goFeature } from "./go"
+import { hubFeature } from "./hub"
 import { loginFeature } from "./login"
 import { menusFeature } from "./menus"
 import { runnerFeature } from "./runner"
@@ -28,4 +29,5 @@ export const features: readonly Feature[] = [
   loginFeature,
   shortcutFeature,
   trayFeature,
+  hubFeature,
 ]
