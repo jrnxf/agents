@@ -11,6 +11,7 @@ import {
   runnerReasonOf,
   sourceInfoSchema,
   threadSummarySchema,
+  type ArchivedFilter,
   type RunnerReason,
   type SourceInfo,
   type ThreadSummary,
@@ -138,17 +139,33 @@ function summariesOf(list: unknown): ThreadSummary[] {
 }
 
 /**
- * `GET /v1/threads`: the first page of summaries. A runner gives all its
- * threads on one page (`next: null`). The protocol names no query for the
- * next page yet, and the stream with no cursor gives each thread, so the
- * app reads one page and lets the stream fill the rest.
+ * A list path with its archived filter (protocol 5.21). `exclude` is the
+ * default, so the default list sends no query and keeps the path of before.
+ */
+function listUrl(base: string, path: string, archived: ArchivedFilter) {
+  const url = sourceUrl(base, path)
+  return archived === "exclude" ? url : `${url}?archived=${archived}`
+}
+
+/**
+ * `GET /v1/threads`: the first page of summaries, of the threads that match
+ * the archived filter (protocol 5.21). A runner gives them all on one page
+ * (`next: null`). The protocol names no query for the next page yet, and
+ * the stream with no cursor gives each thread, so the app reads one page
+ * and lets the stream fill the rest. A source of before the filter gives
+ * each thread, so the reader drops the ones out of its filter.
  */
 export async function readThreads(
   fetch: Fetch,
   base: string,
+  archived: ArchivedFilter,
   signal?: AbortSignal,
 ): Promise<ThreadSummary[]> {
-  const body = await getJson(fetch, sourceUrl(base, "/v1/threads"), signal)
+  const body = await getJson(
+    fetch,
+    listUrl(base, "/v1/threads", archived),
+    signal,
+  )
   return typeof body === "object" && body !== null && "threads" in body
     ? summariesOf(body.threads)
     : []
@@ -195,16 +212,18 @@ function listFrameOf(
 
 /**
  * The frames of one request of `GET /v1/threads/events`, from a cursor
- * (sent as `Last-Event-ID`) or from the start. The frames end with the
- * body. A refusal throws a `SourceError`.
+ * (sent as `Last-Event-ID`) or from the start, with the archived filter
+ * (protocol 5.21). After a cursor, the source sends each change, archived
+ * or not. The frames end with the body. A refusal throws a `SourceError`.
  */
 export async function* listFrames(
   fetch: Fetch,
   base: string,
   cursor: string | null,
+  archived: ArchivedFilter,
   signal: AbortSignal,
 ): AsyncGenerator<ListFrame> {
-  const response = await fetch(sourceUrl(base, "/v1/threads/events"), {
+  const response = await fetch(listUrl(base, "/v1/threads/events", archived), {
     headers: headers({
       accept: "text/event-stream",
       ...(cursor === null ? {} : { "last-event-id": cursor }),

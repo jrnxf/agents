@@ -323,7 +323,8 @@ function ShellBody() {
   const openThread =
     open.thread === undefined
       ? undefined
-      : snapshot.all.find((row) => row.summary.id === open.thread)
+      : (snapshot.all.find((row) => row.summary.id === open.thread) ??
+        snapshot.archived.find((row) => row.summary.id === open.thread))
 
   /** Shows the "Needs you" filter in the sidebar, or in the sheet. */
   const showNeedsYou = React.useCallback(() => {

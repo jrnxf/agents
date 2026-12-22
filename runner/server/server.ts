@@ -9,6 +9,7 @@ import {
   formatCursor,
   parseCursor,
   PROTOCOL_VERSION,
+  readArchived,
   readRequestVersion,
   refuseUnknownCommand,
   seenBodySchema,
@@ -465,11 +466,24 @@ export function startServer(options: ServerOptions): RunnerServer {
     if (url.pathname === "/v1/providers" && method === "GET") {
       return Response.json({ providers: await providers() })
     }
-    if (url.pathname === "/v1/threads" && method === "GET") {
-      return Response.json({ threads: core.threads(), next: null })
-    }
-    if (url.pathname === "/v1/threads/events" && method === "GET") {
-      const source = core.followThreads(cursorOf(request, url))
+    if (
+      (url.pathname === "/v1/threads" ||
+        url.pathname === "/v1/threads/events") &&
+      method === "GET"
+    ) {
+      // The archived filter of the list (thread protocol 5.21).
+      const archived = readArchived(url.searchParams.get("archived"))
+      if (archived === null) {
+        return problem(
+          400,
+          "query_invalid",
+          "archived must be exclude or only.",
+        )
+      }
+      if (url.pathname === "/v1/threads") {
+        return Response.json({ threads: core.threads(archived), next: null })
+      }
+      const source = core.followThreads(cursorOf(request, url), archived)
       return stream(request, source, listMessage)
     }
     const attachment = attachmentPath(core, request, url)
