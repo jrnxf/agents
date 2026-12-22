@@ -557,6 +557,46 @@ describe("threadTurns", () => {
     ])
   })
 
+  test("the cause of a cancel decides the stop line", () => {
+    const cancel = (cause: string) => ({
+      turn: "a",
+      at: 5 * s,
+      body: { type: "run.cancel", from: "running", step: null, cause },
+    })
+    // The runner stopped the turn, then refused or failed to start the
+    // message, so no `user.message` follows the stop.
+    const refused = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      cancel("send_now"),
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(threadTurns({ log: refused, now: 7 * s, clock })[0]?.lines).toEqual(
+      [],
+    )
+    // A stop shows the line, also when a new message starts right after it.
+    const stopped = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      cancel("stop"),
+      { turn: "b", at: 5 * s, body: message("Fix the test first") },
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(threadTurns({ log: stopped, now: 7 * s, clock })[0]?.lines).toEqual([
+      { kind: "stopped", text: "You stopped this turn." },
+    ])
+    // A cause that this reader does not know keeps the rule of the next entry.
+    const newer = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      cancel("timeout"),
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(threadTurns({ log: newer, now: 7 * s, clock })[0]?.lines).toEqual([
+      { kind: "stopped", text: "You stopped this turn." },
+    ])
+  })
+
   test("a closed card leaves the line that its answer names", () => {
     const answered = (state: string) =>
       play([

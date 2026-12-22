@@ -3,12 +3,12 @@
 import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
-import { fromHeading, makeQueue } from "./queue"
+import { fromHeading, makeQueue, type QueueDriver } from "./queue"
 import { QUEUE_REFUSAL } from "./types"
 
 import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
 
-import type { Append, Driver, Entry, QueueCommand } from "./types"
+import type { Append, Entry, QueueCommand } from "./types"
 
 type Call = { kind: "start" | "steer" | "stop"; turn: string; text?: string }
 
@@ -18,7 +18,7 @@ function fakeDriver() {
   const calls: Call[] = []
   let held: Promise<void> | null = null
   let failNext = false
-  const driver: Driver = {
+  const driver: QueueDriver = {
     modes: {
       modes: [{ value: "ask", label: "Ask" }],
       default: "ask",
@@ -282,7 +282,11 @@ describe("the queue of a thread", () => {
     const cancelled = await queue.take(cancel(first.state.turn ?? ""))
 
     expect(cancelled.state.turn).toBeNull()
-    expect(cancelled.entries.map((e) => e.event.type)).toEqual(["run.cancel"])
+    // A stop names its cause, so a screen shows "You stopped this turn."
+    // whatever comes next (protocol spec 5.19).
+    expect(cancelled.entries.map((e) => e.event)).toEqual([
+      { type: "run.cancel", from: "running", step: null, cause: "stop" },
+    ])
   })
 
   test("a driver that fails once blocks every later command", async () => {
@@ -326,6 +330,9 @@ describe("the queue of a thread", () => {
       [1, old, "user.message"],
       [2, old, "run.cancel"],
     ])
+    // No `user.message` follows the stop, so only its cause tells a screen
+    // that it was a "Send now" and not a stop (protocol spec 5.19).
+    expect(log.entries[1]?.event).toMatchObject({ cause: "send_now" })
     // The stopped turn is not alive again: a cancel of it is refused.
     const late = await queue.take(cancel(old))
     expect(late.receipt).toMatchObject({ reason: { code: REFUSAL.turnEnded } })
@@ -452,7 +459,7 @@ describe("the queue of a thread", () => {
     const fake = fakeDriver()
     // The driver writes the entries of a turn to the same log. The run.cancel
     // entry is a stand-in for any event of a turn: only its seq counts here.
-    const driver: Driver = {
+    const driver: QueueDriver = {
       ...fake.driver,
       start: async (turn, message) => {
         await fake.driver.start(turn, message)

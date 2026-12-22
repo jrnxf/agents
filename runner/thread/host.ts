@@ -54,6 +54,7 @@ import {
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"
+import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
@@ -602,8 +603,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let batch: SinkItem[] | null = null
   /**
    * The agent process that the driver table keeps, and the time that it
-   * exited, once the driver told it. Each turn of a driver has a process of
-   * its own. It stays kept after its turn ended while its group can still
+   * exited, once the driver told it. A turn runs in a new process, or in
+   * the process of the turn before while a task of it lives (runner issue
+   * 15). It stays kept after its turn ended while its group can still
    * exist: Claude Code stays open for a shell in the background. The driver
    * tells the end of the group (`exited`), and the row clears then.
    */
@@ -919,6 +921,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (running !== null && driver !== null) {
         await driver.stop(running).catch(() => undefined)
       }
+      // A task in the background ends with the thread or the runner
+      // (runner issue 15): its process outlives the stop of the turn.
+      await driver?.endTasks().catch(() => undefined)
       await endKept()
     })()
     return halting
@@ -1158,9 +1163,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     staged.push(append(turn, fitted.event))
     // The agent process stays kept after its turn: a shell that it started
     // in the background belongs to the session, as in Claude Code (runner
-    // spec 5.5). The driver tells the end of its group. The process of the
-    // next turn, a delete, a failed step, a close or the restart check ends
-    // it before.
+    // spec 5.5), and the next turn runs in the same process (spec 5.13).
+    // The driver tells the end of its group. A delete, a failed step, a
+    // close or the restart check ends it before.
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
@@ -1659,22 +1664,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       closed = true
       return refused(command, overLimit)
     }
-    const start: ThreadStartEvent = {
-      type: "thread.start",
-      ...(command.title === undefined ? {} : { title: command.title }),
-      runner: command.runner,
-      place: command.place,
-      provider: command.provider,
-      model: command.model,
-      permissionMode: command.permissionMode,
-      ...(command.parent === undefined ? {} : { parent: command.parent }),
-    }
     facts.provider = command.provider
     facts.place = command.place
-    facts.settings = {
-      model: command.model,
-      permissionMode: command.permissionMode,
-    }
     driver = options.makeDriver({
       thread,
       provider: command.provider,
@@ -1683,6 +1674,22 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       data: null,
       settings: () => ({ ...facts.settings }),
     })
+    // A create with no mode takes the default mode of the provider, and
+    // `thread.start` holds the mode that the thread took (protocol 5.20).
+    const permissionMode =
+      command.permissionMode ??
+      providerModes(command.provider, driver.modes).default
+    facts.settings = { model: command.model, permissionMode }
+    const start: ThreadStartEvent = {
+      type: "thread.start",
+      ...(command.title === undefined ? {} : { title: command.title }),
+      runner: command.runner,
+      place: command.place,
+      provider: command.provider,
+      model: command.model,
+      permissionMode,
+      ...(command.parent === undefined ? {} : { parent: command.parent }),
+    }
     if (files.length > 0 && driver.attachments !== true) {
       closed = true
       return refused(command, attachmentsRefusal)
@@ -1943,6 +1950,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       const late = queue.turn()
       if (late !== null && driver !== null) {
         await driver.stop(late).catch(() => undefined)
+        await driver.endTasks().catch(() => undefined)
       }
       await endKept()
     },
