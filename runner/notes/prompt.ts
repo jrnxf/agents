@@ -127,6 +127,17 @@ export function notePlaces(
     }
   }
 
+  // The fenced blocks of each message that a note names, parsed once: a
+  // turn may carry many notes on the blocks of one long message.
+  const blocksBySeq = new Map<number, string[]>()
+  function blocksOf(seq: number, markdown: string): string[] {
+    const known = blocksBySeq.get(seq)
+    if (known !== undefined) return known
+    const blocks = fencedBlocks(markdown)
+    blocksBySeq.set(seq, blocks)
+    return blocks
+  }
+
   function entryPlace(seq: number): NotePlace {
     const entry = bySeq.get(seq)
     if (entry === undefined) return {}
@@ -153,7 +164,7 @@ export function notePlaces(
         const markdown =
           entry === undefined ? undefined : text(entry.event, "text")
         const info =
-          markdown === undefined ? undefined : fencedBlock(markdown, block)
+          markdown === undefined ? undefined : blocksOf(seq, markdown)[block]
         if (info === undefined) return {}
         const turn =
           entry?.turn === undefined ? undefined : turnOf.get(entry.turn)
