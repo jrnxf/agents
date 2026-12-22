@@ -269,3 +269,31 @@ export const threadSummarySchema = z.looseObject({
   mailboxWaiting: z.number().int().nonnegative().optional(),
 })
 export type ThreadSummary = z.infer<typeof threadSummarySchema>
+
+// --- The archived filter of the list (spec 5.21) ----------------------------
+
+/**
+ * `archived=` of `GET /v1/threads` and `GET /v1/threads/events`: `exclude`
+ * (the default) leaves archived threads out, `only` gives only them.
+ */
+export const archivedFilterSchema = z.enum(["exclude", "only"])
+export type ArchivedFilter = z.infer<typeof archivedFilterSchema>
+
+/**
+ * The filter of the `archived` query value: `exclude` when the query leaves
+ * it out, or null for a value that the list does not take (400
+ * `query_invalid`, spec 5.11).
+ */
+export function readArchived(text: string | null): ArchivedFilter | null {
+  if (text === null) return "exclude"
+  const parsed = archivedFilterSchema.safeParse(text)
+  return parsed.success ? parsed.data : null
+}
+
+/** Whether a summary belongs to the list of a filter. */
+export function matchesArchived(
+  summary: { archived: boolean },
+  filter: ArchivedFilter,
+): boolean {
+  return summary.archived === (filter === "only")
+}

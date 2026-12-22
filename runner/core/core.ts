@@ -23,6 +23,7 @@ import { makeThreadList, type ListFollow } from "./list"
 // any command of that thread (rule 6). It tells the keep-awake how many
 // turns run after each change.
 import type {
+  ArchivedFilter,
   Command,
   Entry,
   GithubSignIn,
@@ -86,10 +87,17 @@ export type Runner = {
   state(thread: string): ThreadState | null
   /** The source of the stream of a thread, or null. */
   follow(thread: string, cursor: LogCursor | null): Follow | null
-  /** The summary of each thread (protocol 5.8), the newest first. */
-  threads(): ThreadSummary[]
-  /** The summaries after a cursor of the list, then each change. */
-  followThreads(cursor: string | null): ListFollow
+  /**
+   * The summary of each thread (protocol 5.8), the newest first. With a
+   * filter, only the threads that match it (protocol 5.21). With none, each
+   * thread, archived ones too, as the tools of a thread read them.
+   */
+  threads(filter?: ArchivedFilter): ThreadSummary[]
+  /**
+   * The summaries after a cursor of the list, then each change. With no
+   * cursor, only the threads that match the filter (protocol 5.21).
+   */
+  followThreads(cursor: string | null, filter?: ArchivedFilter): ListFollow
   /** The whole log of a thread, archived ones too, or null. */
   log(thread: string): Entry[] | null
   /**
@@ -539,8 +547,8 @@ export function startRunner(options: RunnerOptions): Runner {
     children,
     pulls,
     command,
-    threads: () => list.summaries(),
-    followThreads: (cursor) => list.follow(cursor),
+    threads: (filter) => list.summaries(filter),
+    followThreads: (cursor, filter) => list.follow(cursor, filter),
     state: (thread) => {
       const host = hosts.get(thread)
       return host === undefined || host.closed ? null : host.state()
