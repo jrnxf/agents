@@ -976,7 +976,8 @@ describe("the thread host", () => {
   })
 
   // Bug: a draft over the note limits goes in the log for good, larger than
-  // the entry limit (notes spec 5.2 and decision 9).
+  // the entry limit (notes spec 5.2 and decision 9), or with one note id
+  // twice, which a reader keys on.
   test("the runner takes a draft over the note limits", async () => {
     const h = harness()
     const runner = await h.start()
@@ -992,6 +993,17 @@ describe("the thread host", () => {
     const notes = Array.from({ length: 201 }, (_, n) => note(n))
     expect(
       await runner.command({ ...command, draft: { ...command.draft, notes } }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    const twice = send(h, "b")
+    if (twice.type !== "message.send") throw new Error("Not a send.")
+    expect(
+      await runner.command({
+        ...twice,
+        draft: { ...twice.draft, notes: [note(0), note(0)] },
+      }),
     ).toMatchObject({
       state: "refused",
       reason: { code: NOTE_REFUSAL.overLimit },

@@ -306,14 +306,17 @@ function baseName(path: string): string {
 
 /** The name of a stored text entry: an answer, a thinking or a tool output. */
 function entryName(entry: ThreadEntry | undefined): string {
-  const event = entry?.event
-  if (event?.type === "tool.result") return "Tool output"
-  if (event?.type === "step.end") {
+  // An entry out of the loaded range: older than the log on the screen.
+  if (entry === undefined) return "Earlier message"
+  const event = entry.event
+  if (event.type === "tool.result") return "Tool output"
+  if (event.type === "step.end") {
     return (event as { kind?: unknown }).kind === "thinking"
       ? "Thinking"
       : "Answer"
   }
-  return "Text"
+  if (event.type === "user.message") return "Your message"
+  return "Message"
 }
 
 /**

@@ -43,6 +43,19 @@ export type CheckedCredential = {
 }
 
 /**
+ * True when a credential had no use for the idle limit, counted from its
+ * last use, or from its creation when it was never used. Such a credential
+ * no longer works.
+ */
+export function isIdle(
+  row: { lastUsedAt: Date | null; createdAt: Date },
+  now: Date,
+): boolean {
+  const lastUse = row.lastUsedAt ?? row.createdAt
+  return now.getTime() - lastUse.getTime() >= CREDENTIAL_IDLE_LIMIT_MS
+}
+
+/**
  * Checks a credential with one read by its digest. Returns its id, kind and
  * runner id, or null for an unknown, malformed or expired one. Writes the
  * last use when the stored one is older than a minute.
@@ -57,10 +70,7 @@ export async function checkCredential(
   const now = options.now ?? new Date()
   const row = await findCredentialByDigest(db, secretDigest(secret))
   if (!row) return null
-  const lastUse = row.lastUsedAt ?? row.createdAt
-  if (now.getTime() - lastUse.getTime() >= CREDENTIAL_IDLE_LIMIT_MS) {
-    return null
-  }
+  if (isIdle(row, now)) return null
   const notAfter = new Date(now.getTime() - LAST_USE_WRITE_INTERVAL_MS)
   if (row.lastUsedAt === null || row.lastUsedAt <= notAfter) {
     await recordCredentialUse(db, row.id, {

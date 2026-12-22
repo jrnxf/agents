@@ -120,7 +120,13 @@ export function ThreadPlanLine() {
   if (plan === null) return null
   const total = plan.items.length
   return (
-    <div data-slot="thread-plan" className="shrink-0 px-4 md:px-5">
+    <div
+      data-slot="thread-plan"
+      // The queue of the composer lies over the end of the transcript, and
+      // sets --conversation-overlay to the room it takes there. The plan line
+      // moves up by that room, so it sits above the queue, not under it.
+      className="relative shrink-0 -translate-y-[var(--conversation-overlay,0px)] px-4 md:px-5"
+    >
       <div className="mx-auto w-full max-w-(--chat-width) pb-2">
         <div className="rounded-lg border bg-card">
           <Collapsible className="flex flex-col">

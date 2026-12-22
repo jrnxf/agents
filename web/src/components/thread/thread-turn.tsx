@@ -11,8 +11,8 @@ import {
   formatLiveDuration,
   formatStepDuration,
   splitAnswer,
-  stepsText,
   type ChildStep,
+  type LiveRow,
   type NoticeFrom,
   type ThreadEntry,
   type ThreadLine,
@@ -38,7 +38,6 @@ import {
   GitPullRequestIcon,
   HourglassIcon,
   ListChecksIcon,
-  Loader2Icon,
   MessageSquareTextIcon,
   SearchIcon,
   SparklesIcon,
@@ -61,6 +60,7 @@ import { useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { MarkdownText } from "@/components/ai/markdown"
+import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
 import { NoteTarget } from "@/components/notes/add-note-button"
 import { useSourceMap } from "@/components/notes/text-anchor"
@@ -87,7 +87,7 @@ const verbIcons: Record<string, LucideIcon> = {
 }
 
 /** The steps whose argument is prose, not a path or a command. */
-const prose = new Set(["Thought", "Said", "Working"])
+const prose = new Set(["Thought", "Said", "Working", "Thinking", "Writing"])
 
 const lineIcons: Record<ThreadLine["kind"], LucideIcon> = {
   stopped: CircleStopIcon,
@@ -99,7 +99,12 @@ const lineIcons: Record<ThreadLine["kind"], LucideIcon> = {
   skipped: CircleHelpIcon,
 }
 
-/** A row of a step: its icon, the verb, the argument and the time. */
+/**
+ * A row of a step: its icon, the verb, the argument and the time. The live
+ * row has no icon: its verb shimmers, as the Thinking label of the run page.
+ * It has the height of a line of text, so the first line of a reply takes
+ * its place and nothing under it moves.
+ */
 function StepRow({
   verb,
   argument,
@@ -117,24 +122,38 @@ function StepRow({
    */
   source?: number
 }) {
-  const Icon = live ? Loader2Icon : (verbIcons[verb] ?? WrenchIcon)
+  const Icon = verbIcons[verb] ?? WrenchIcon
   return (
     <div
       data-slot="thread-step"
       data-live={live || undefined}
-      className="grid h-[30px] grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2 rounded-lg px-2 text-ui"
+      className={cn(
+        "grid items-center gap-2 rounded-lg px-2 text-ui",
+        live
+          ? // The line height of the reply, so the row and its first line swap in place.
+            "h-[22px] grid-cols-[minmax(0,1fr)_auto]"
+          : "h-[30px] grid-cols-[20px_minmax(0,1fr)_auto]",
+      )}
     >
-      <Icon
-        aria-hidden
-        className={cn(
-          "size-3.5 justify-self-center",
-          live
-            ? "animate-spin text-live motion-reduce:animate-none"
-            : "text-muted-foreground",
-        )}
-      />
+      {!live && (
+        <Icon
+          aria-hidden
+          className="size-3.5 justify-self-center text-muted-foreground"
+        />
+      )}
       <span className="min-w-0 truncate text-muted-foreground">
-        <b className="mr-1.5 font-medium text-foreground">{verb}</b>
+        {live ? (
+          <Shimmer
+            as="b"
+            duration={1.5}
+            strong
+            className="mr-1.5 font-medium text-muted-foreground"
+          >
+            {verb}
+          </Shimmer>
+        ) : (
+          <b className="mr-1.5 font-medium text-foreground">{verb}</b>
+        )}
         {argument !== "" && (
           <span
             data-src-start={source}
@@ -162,7 +181,11 @@ function StepRow({
   )
 }
 
-/** The steps of a finished turn, folded into one line that opens them. */
+/**
+ * The steps of a turn, folded into one line that opens them. While the turn
+ * runs the line says "Working 12s" and shimmers. When it ends the same line
+ * says "Worked for 13s", so nothing moves (the T3 Code model).
+ */
 function Fold({
   turn,
   fold,
@@ -172,10 +195,9 @@ function Fold({
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
 }) {
-  const count = stepsText(fold.steps)
   const entries = useThreadViewLog()?.entries
   return (
-    <Collapsible className="flex flex-col">
+    <Collapsible className="flex flex-col" disabled={steps.length === 0}>
       <CollapsibleTrigger
         data-slot="thread-fold"
         render={
@@ -191,25 +213,29 @@ function Fold({
           aria-hidden
           className="size-3.5 transition-transform duration-120 ease-out group-data-[panel-open]/fold:rotate-90 motion-reduce:transition-none"
         />
-        {/* "Worked 3m 40s · 9 steps": the words of the run page. */}
-        <span>
-          Worked
-          {/* Whole seconds, as the home list and the panel: no "Worked 0s". The run page keeps tenths. */}
-          {fold.workMs >= 500 && (
-            <span className="ml-1 meta-size num">
-              {" "}
-              {formatDuration(fold.workMs / 1000)}
+        {fold.live ? (
+          <span>
+            <Shimmer duration={1.5} strong className="text-muted-foreground">
+              Working
+            </Shimmer>
+            <span className="ml-1.5 meta-size num">
+              {formatLiveDuration(fold.workMs)}
             </span>
-          )}
-        </span>
-        {count !== null && (
-          <>
-            <span
-              aria-hidden
-              className="size-[3px] rounded-full bg-current/50"
-            />
-            <span>{count}</span>
-          </>
+          </span>
+        ) : (
+          // "Worked for 13s", as Codex, T3 Code and Claude Code write it.
+          <span>
+            Worked
+            {/* Whole seconds, as the home list and the panel: no "Worked for 0s". The run page keeps tenths. */}
+            {fold.workMs >= 500 && (
+              <>
+                {" for "}
+                <span className="meta-size num">
+                  {formatDuration(fold.workMs / 1000)}
+                </span>
+              </>
+            )}
+          </span>
         )}
         {fold.children > 0 && (
           <>
@@ -232,7 +258,13 @@ function Fold({
             )
             const thought =
               step.step.kind === "thinking" && entries !== undefined
-                ? thoughtSource(entries, turn, step.step.step, step.argument)
+                ? stepSource(
+                    entries,
+                    turn,
+                    step.step.step,
+                    "thinking",
+                    step.argument,
+                  )
                 : null
             return thought === null ? (
               <React.Fragment key={step.step.step}>{row}</React.Fragment>
@@ -269,20 +301,11 @@ function SystemLine({ line }: { line: ThreadLine }) {
   )
 }
 
-/**
- * The step that runs now. Between two steps no step is open, so the row
- * says "Working" with the time of the turn, and the turn does not jump.
- */
-function LiveStep({ turn }: { turn: ThreadTurn }) {
-  const step = turn.liveStep
+/** The step that runs now, under the text, where new text comes. */
+function LiveStep({ step }: { step: LiveRow }) {
   return (
     <div data-slot="thread-live-step" className="-mx-2 flex flex-col">
-      <StepRow
-        verb={step?.verb ?? "Working"}
-        argument={step?.argument ?? ""}
-        ms={step?.ms ?? turn.workMs}
-        live
-      />
+      <StepRow verb={step.verb} argument={step.argument} ms={step.ms} live />
     </div>
   )
 }
@@ -489,108 +512,126 @@ type StoredStep = {
   text?: unknown
 }
 
+/**
+ * A stored text that a row shows: the entry, its text, and the place of the
+ * shown part in it. Text notes count their offsets in this text.
+ */
+type TextSource = { seq: number; text: string; start: number; shown: string }
+
 /** The stored text of a `step.end` entry of `kind`, or null. */
 function storedText(
   entry: ThreadEntry,
-  kind?: "text" | "thinking",
+  kind: "text" | "thinking",
 ): string | null {
   const event: StoredStep = entry.event
   if (event.type !== "step.end" || typeof event.text !== "string") return null
-  return kind === undefined || event.kind === kind ? event.text : null
+  return event.kind === kind ? event.text : null
 }
 
 /**
- * The entry of a thought row and the place of its argument in the stored
- * text. Null when the argument is no slice of the text (a thread reference
- * the row shows as a name), so a note cannot point at it.
+ * The stored text of step `step` of a turn, with the place of `shown` in it.
+ * Null when `shown` is no slice of the text (a thread reference that a
+ * thought row shows as a name), so a note cannot point at it.
  */
-function thoughtSource(
+function stepSource(
   entries: readonly ThreadEntry[],
   turn: string,
   step: number,
-  argument: string,
-): { seq: number; text: string; start: number } | null {
+  kind: "text" | "thinking",
+  shown: string,
+): TextSource | null {
   const entry = entries.findLast(
     (e) =>
       e.turn === turn &&
       e.event.type === "step.end" &&
       (e.event as StoredStep).step === step,
   )
-  const text = entry === undefined ? null : storedText(entry, "thinking")
-  if (entry === undefined || text === null || argument === "") return null
-  const start = text.indexOf(argument)
-  return start === -1 ? null : { seq: entry.seq, text, start }
+  const text = entry === undefined ? null : storedText(entry, kind)
+  if (entry === undefined || text === null || shown === "") return null
+  const start = text.indexOf(shown)
+  return start === -1 ? null : { seq: entry.seq, text, start, shown }
+}
+
+/** The answer as the turn shows it: its lead and its body. */
+function answerText(answer: { lead: string; body: string }): string {
+  return [answer.lead, answer.body].filter((part) => part !== "").join("\n\n")
 }
 
 /**
- * The entry of the answer of a turn: its last `step.end` of a text whose
- * split is the answer. Null while the text still streams: the log has no
- * stored text for it yet.
+ * The stored text of the answer of a turn: its last text step whose split
+ * is the answer. It shows the stored text, trimmed, which draws as the
+ * joined answer does.
  */
 function answerSource(
   entries: readonly ThreadEntry[],
   turn: string,
-  answer: { lead: string; body: string },
-): { seq: number; text: string; lead: number; body: number } | null {
+  shown: string,
+): TextSource | null {
   for (let index = entries.length - 1; index >= 0; index--) {
     const entry = entries[index]
     if (entry === undefined || entry.turn !== turn) continue
     const text = storedText(entry, "text")
-    if (text === null) continue
-    const split = splitAnswer(text)
-    if (split.lead !== answer.lead || split.body !== answer.body) continue
-    const lead = text.indexOf(answer.lead)
-    const body = text.indexOf(answer.body, lead + answer.lead.length)
-    return { seq: entry.seq, text, lead, body }
+    if (text === null || answerText(splitAnswer(text)) !== shown) continue
+    const trimmed = text.trim()
+    return {
+      seq: entry.seq,
+      text,
+      start: text.indexOf(trimmed),
+      shown: trimmed,
+    }
   }
   return null
 }
 
-/** The answer of a turn. Its stored text takes text notes. */
-function Answer({
+/**
+ * A text of the agent in the turn. While it streams, its new words fade in
+ * and no caret shows, as in Gemini and T3 Code. Once it ends, its stored
+ * text takes text notes.
+ */
+function ReplyText({
   turn,
-  answer,
+  step,
+  text,
+  streaming,
+  slot = "thread-note",
 }: {
-  turn: ThreadTurn
-  answer: { lead: string; body: string }
+  turn: string
+  /** The step of the text, or null for the answer. */
+  step: number | null
+  text: string
+  streaming: boolean
+  slot?: string
 }) {
   const entries = useThreadViewLog()?.entries
-  const source = React.useMemo(
-    () =>
-      entries === undefined ? null : answerSource(entries, turn.id, answer),
-    [entries, turn.id, answer],
-  )
+  // A streaming text has no stored text yet.
+  const source = React.useMemo(() => {
+    if (streaming || entries === undefined) return null
+    return step === null
+      ? answerSource(entries, turn, text)
+      : stepSource(entries, turn, step, "text", text)
+  }, [entries, turn, step, text, streaming])
+  const map = useSourceMap(source?.shown ?? text, source?.start)
   const className =
     // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
     "flex flex-col gap-2 text-[13.5px]/[22px] text-foreground [&_p]:my-0"
-  const leadMap = useSourceMap(answer.lead, source?.lead)
-  const bodyMap = useSourceMap(answer.body, source?.body)
-  const content = (
-    <>
-      {/* The text before a card is no final answer: the card mock draws it in the regular weight. */}
-      <MarkdownText
-        text={answer.lead}
-        static={leadMap !== undefined}
-        rehypePlugins={leadMap}
-        className={turn.waiting ? undefined : "font-semibold"}
-      />
-      {answer.body !== "" && (
-        <MarkdownText
-          text={answer.body}
-          static={bodyMap !== undefined}
-          rehypePlugins={bodyMap}
-        />
-      )}
-    </>
+  const markdown = (
+    <MarkdownText
+      text={source?.shown ?? text}
+      streaming={streaming}
+      caret={false}
+      fadeIn
+      static={map !== undefined}
+      rehypePlugins={map}
+    />
   )
   return source === null ? (
-    <div data-slot="thread-answer" className={className}>
-      {content}
+    <div data-slot={slot} className={className}>
+      {markdown}
     </div>
   ) : (
     <NoteTarget seq={source.seq} source={source.text} className={className}>
-      <div data-slot="thread-answer" className="contents">
-        {content}
+      <div data-slot={slot} className="contents">
+        {markdown}
       </div>
     </NoteTarget>
   )
@@ -599,7 +640,8 @@ function Answer({
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   const summaries = useSummaries()
   return (
-    <div data-slot="thread-turn" className="flex flex-col gap-3">
+    // 8px between the blocks of the agent, as T3 Code spaces its rows.
+    <div data-slot="thread-turn" className="flex flex-col gap-2">
       {turn.notices.map((notice, index) => (
         <NoticeRow
           // A notice has no id of its own, and the notices never reorder.
@@ -616,7 +658,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           <div
             data-slot="thread-message"
             // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
-            className="max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
+            className="mb-1 max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
           >
             <ThreadMessage text={message.text} />
           </div>
@@ -631,7 +673,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
       {turn.pullRequests.map((line) => (
         <PullRequestRow key={`${line.repository}#${line.number}`} line={line} />
       ))}
-      {/* The answer to a card: above the live step while the turn runs, below the fold once it ends. */}
+      {/* The answer to a card: above the reply and the live step while the turn runs, below the fold once it ends. */}
       {turn.answers.map((line, index) =>
         line.kind === "question" ? (
           <AnsweredQuestionCard key={index} card={line} />
@@ -639,8 +681,29 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           <SystemLine key={index} line={line} />
         ),
       )}
-      {turn.running && !turn.waiting && <LiveStep turn={turn} />}
-      {turn.answer !== null && <Answer turn={turn} answer={turn.answer} />}
+      {/* The texts before the answer stay in view, while the turn runs and after it ends. */}
+      {turn.notes.map((note) => (
+        <ReplyText
+          key={note.step}
+          turn={turn.id}
+          step={note.step}
+          text={note.text}
+          streaming={false}
+        />
+      ))}
+      {turn.answer !== null && (
+        // The answer has no style of its own, as in the products of the
+        // streaming survey (0 of 10 set it apart).
+        <ReplyText
+          slot="thread-answer"
+          turn={turn.id}
+          step={null}
+          text={answerText(turn.answer)}
+          streaming={turn.answer.streaming}
+        />
+      )}
+      {/* Under the text, where new text comes, as Codex and Claude Code place their live line. */}
+      {turn.liveStep !== null && <LiveStep step={turn.liveStep} />}
       {turn.cut !== null && <CutTurnLine turn={turn.id} line={turn.cut} />}
       {turn.lines.map((line, index) => (
         <SystemLine key={index} line={line} />
