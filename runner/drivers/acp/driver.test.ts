@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { makeTokenRegistry } from "../../mcp/registry"
+import { TOOL_SERVERS } from "../../tools/tool"
 import {
   driverContract,
   recordingSink,
@@ -584,7 +585,7 @@ test.each(["http", "stdio"] as const)(
         | { mcpServers?: unknown[] }
         | undefined
       const servers = params?.mcpServers ?? []
-      expect(servers).toHaveLength(2)
+      expect(servers).toHaveLength(TOOL_SERVERS.length)
       for (const one of servers as { args?: string[] }[]) {
         expect(JSON.stringify(one.args ?? [])).not.toContain(access.token)
       }
@@ -634,6 +635,7 @@ test.each([
         urls: {
           thread: "http://127.0.0.1:9/mcp/thread",
           pr: "http://127.0.0.1:9/mcp/pr",
+          chat: "http://127.0.0.1:9/mcp/chat",
         },
         token,
         redact: registry.redact,

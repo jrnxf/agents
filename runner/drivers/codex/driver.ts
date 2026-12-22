@@ -14,6 +14,7 @@ import {
   checkCodex,
   recordCodexLimits,
 } from "../../providers/codex"
+import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup } from "../claude/process"
 import {
   approvalAsk,
@@ -245,10 +246,12 @@ function mcpConfig(tools: ToolServerAccess | undefined) {
     default_tools_approval_mode: "approve",
   })
   return {
-    config: {
-      "mcp_servers.thread": server(tools.urls.thread),
-      "mcp_servers.pr": server(tools.urls.pr),
-    },
+    config: Object.fromEntries(
+      TOOL_SERVERS.map((name) => [
+        `mcp_servers.${name}`,
+        server(tools.urls[name]),
+      ]),
+    ),
   }
 }
 

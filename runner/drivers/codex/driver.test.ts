@@ -825,6 +825,7 @@ test("no event, failure line or log line of a Codex thread holds its bearer toke
         urls: {
           thread: "http://127.0.0.1:9/mcp/thread",
           pr: "http://127.0.0.1:9/mcp/pr",
+          chat: "http://127.0.0.1:9/mcp/chat",
         },
         token,
         redact: registry.redact,
