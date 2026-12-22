@@ -24,7 +24,8 @@ Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.5 and 5.6, 
 - **The contract test moved** to `platform/db/copy.contract.test.ts`. A file under `chat/` cannot import `platform/` (the `agents/chat-wall` lint rule). One scenario runs on two targets: the pure rules in memory, with no Postgres, and the copy store and the mailbox store on Postgres, in their own describe. Protocol issue 09 names the old path.
 - **`thread_entries` has one more column, `extra`** (json, null when empty): the fields of an entry that the hub does not know, from a newer runner (protocol rule 7). Without it, a repeated entry with such a field would differ from the copy and drop it.
 - **A gone row goes after 30 days** in the next `gone` write of any thread. No timer is needed.
-- **A removed gone row leaves its `change`:** the same transaction raises the one row of `thread_copy_purged` to the highest removed `change`, and a list cursor lower than it gets `reset` (`readPurgedChange`, for issue 03).
+- **The 30-day purge picks its rows with `FOR UPDATE SKIP LOCKED`**, so two `gone` frames at once never deadlock. A row that one purge skips goes in the next one.
+- **A removed gone row leaves its `change`:** the same transaction raises the one row of `thread_copy_purged` to the highest removed `change`, and a list cursor lower than it gets `reset` (`readPurgedChange`, for issue 03). A reader reads the rows after its cursor first, then this value, so a purge that commits between the two reads still gives `reset`.
 - **Writes commit in `change` order.** Each write takes one advisory lock (`pg_advisory_xact_lock`) just before its `nextval`, so a list reader can always continue.
 - **A reset drops the old log whole:** the entries, the gap fields and the `thread_seen` row of the thread.
 - **`mailbox_commands.device_id` is a `uuid`**, the id of the device in the sign-in spec, with no reference to the sign-in tables.

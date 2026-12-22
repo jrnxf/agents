@@ -22,7 +22,17 @@ import {
   type Log,
   type Refusal,
 } from "@jrnxf/agents/chat/protocol"
-import { and, asc, between, eq, isNotNull, lt, or, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  between,
+  eq,
+  inArray,
+  isNotNull,
+  lt,
+  or,
+  sql,
+} from "drizzle-orm"
 
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
@@ -275,8 +285,11 @@ export async function copyGone(
 /**
  * The highest `change` of a gone row that the hub removed, or 0. A list
  * reader whose cursor is lower may have missed the `thread.gone` of that
- * row, so it gets `reset` (hub copy spec 5.5). Read it in the same snapshot
- * as the rows after the cursor.
+ * row, so it gets `reset` (hub copy spec 5.5). Read the rows after the
+ * cursor first, then this value. A purge that commits between the two reads
+ * removed a row that the first read may not show, but the second read shows
+ * its `change`, so the reader gets `reset`. In the other order, the reader
+ * reads the old value, then misses the row, and never sees the change.
  */
 export async function readPurgedChange(orm: Orm): Promise<number> {
   const [row] = await run(
@@ -286,17 +299,24 @@ export async function readPurgedChange(orm: Orm): Promise<number> {
 }
 
 // Removes each row that is gone for longer than `GONE_KEEP_MS`, and raises
-// the highest removed `change` in the same transaction.
+// the highest removed `change` in the same transaction. The rows are picked
+// with SKIP LOCKED: two `gone` frames at once each remove the rows that the
+// other does not hold, so they never wait on each other in a cycle. A row
+// that one skips stays for the next purge.
 async function purgeGone(tx: Orm, now: Date): Promise<void> {
+  const old = and(
+    isNotNull(threadCopies.goneAt),
+    lt(threadCopies.goneAt, new Date(now.getTime() - GONE_KEEP_MS)),
+  )
+  const picked = tx
+    .select({ threadId: threadCopies.threadId })
+    .from(threadCopies)
+    .where(old)
+    .for("update", { skipLocked: true })
   const removed = await run(
     tx
       .delete(threadCopies)
-      .where(
-        and(
-          isNotNull(threadCopies.goneAt),
-          lt(threadCopies.goneAt, new Date(now.getTime() - GONE_KEEP_MS)),
-        ),
-      )
+      .where(and(old, inArray(threadCopies.threadId, picked)))
       .returning({ change: threadCopies.change }),
   )
   if (removed.length === 0) return
