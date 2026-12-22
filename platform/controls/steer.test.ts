@@ -23,6 +23,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 import echo from "@/tests/fixtures/agents/echo/agent"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { NoteEvent, PlatformEvent } from "@jrnxf/agents/chat/protocol"
 import type { ImageBlock } from "@jrnxf/agents/chat/server"
@@ -54,6 +55,8 @@ const registry: Registry = {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 
 beforeAll(async () => {
   postgres = await startPostgres()
@@ -401,7 +404,7 @@ describe("the steer routes", () => {
   let server: HttpServer
   let base: string
 
-  beforeAll(() => {
+  beforeAll(async () => {
     const made = setup({ delayMs: 60 })
     executor = made.executor
     events = made.events
@@ -412,6 +415,7 @@ describe("the steer routes", () => {
       port: 0,
     })
     base = `http://127.0.0.1:${server.port}`
+    api = fetchAs(await signIn(db))
   })
 
   afterAll(async () => {
@@ -420,7 +424,7 @@ describe("the steer routes", () => {
   })
 
   const send = (method: "POST" | "DELETE", path: string, body?: unknown) =>
-    fetch(`${base}${path}`, {
+    api(`${base}${path}`, {
       method,
       headers: {
         host: new URL(origin).host,
@@ -672,7 +676,7 @@ describe("Send now", () => {
       port: 0,
     })
     const post = (path: string) =>
-      fetch(`http://127.0.0.1:${server.port}${path}`, {
+      api(`http://127.0.0.1:${server.port}${path}`, {
         method: "POST",
         headers: { host: new URL(origin).host, origin },
       })

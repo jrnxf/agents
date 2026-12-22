@@ -6,9 +6,11 @@ import {
   type Page,
 } from "@playwright/test"
 
+import { sharedState } from "./support/session"
+
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+test.use({ baseURL, storageState: sharedState() })
 
 const origin = new URL(baseURL ?? "http://127.0.0.1").origin
 

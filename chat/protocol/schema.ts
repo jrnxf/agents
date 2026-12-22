@@ -513,6 +513,7 @@ export const approvalUpdateEventSchema = z.looseObject({
   id: z.string(),
   state: approvalStateSchema.exclude(["pending"]),
   note: z.string().nullable(),
+  option: z.string().nullable().optional(),
 })
 
 export const questionStateSchema = z.enum([

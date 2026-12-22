@@ -63,7 +63,11 @@ import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
 import { NoteTarget } from "@/components/notes/add-note-button"
-import { useSourceMap } from "@/components/notes/text-anchor"
+import {
+  shownPieces,
+  useSourceMap,
+  type ShownPiece,
+} from "@/components/notes/text-anchor"
 import {
   Collapsible,
   CollapsibleContent,
@@ -117,10 +121,10 @@ function StepRow({
   ms: number
   live?: boolean
   /**
-   * Where the argument sits in the stored text of its step, for a text
-   * note on a thought. Unset when the argument is no slice of it.
+   * The parts of the argument with their places in the stored text of its
+   * step, for a text note on a thought. Unset when they have no place.
    */
-  source?: number
+  source?: ShownPiece[]
 }) {
   const Icon = verbIcons[verb] ?? WrenchIcon
   return (
@@ -156,16 +160,26 @@ function StepRow({
         )}
         {argument !== "" && (
           <span
-            data-src-start={source}
-            data-src-end={
-              source === undefined ? undefined : source + argument.length
-            }
             className={cn(
               "text-foreground/80",
               prose.has(verb) ? "text-ui" : "font-mono meta-size",
             )}
           >
-            {argument}
+            {source === undefined
+              ? argument
+              : source.map((piece, index) =>
+                  piece.start === null ? (
+                    <React.Fragment key={index}>{piece.text}</React.Fragment>
+                  ) : (
+                    <span
+                      key={index}
+                      data-src-start={piece.start}
+                      data-src-end={piece.start + piece.text.length}
+                    >
+                      {piece.text}
+                    </span>
+                  ),
+                )}
           </span>
         )}
       </span>
@@ -258,13 +272,7 @@ function Fold({
             )
             const thought =
               step.step.kind === "thinking" && entries !== undefined
-                ? stepSource(
-                    entries,
-                    turn,
-                    step.step.step,
-                    "thinking",
-                    step.argument,
-                  )
+                ? thoughtSource(entries, turn, step.step.step, step.argument)
                 : null
             return thought === null ? (
               <React.Fragment key={step.step.step}>{row}</React.Fragment>
@@ -274,7 +282,7 @@ function Fold({
                 seq={thought.seq}
                 source={thought.text}
               >
-                {React.cloneElement(row, { source: thought.start })}
+                {React.cloneElement(row, { source: thought.pieces })}
               </NoteTarget>
             )
           })}
@@ -291,10 +299,11 @@ function SystemLine({ line }: { line: ThreadLine }) {
     <p
       data-slot="thread-line"
       data-kind={line.kind}
-      className="flex items-center gap-1.5 text-xs text-muted-foreground"
+      className="flex items-start gap-1.5 text-xs text-muted-foreground"
     >
-      <Icon aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0">
+      {/* At the top, so a line that wraps keeps its icon on the first line. */}
+      <Icon aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span className="min-w-0 wrap-break-word">
         <CodeSpans text={line.text} />
       </span>
     </p>
@@ -528,10 +537,23 @@ function storedText(
   return event.kind === kind ? event.text : null
 }
 
+/** The `step.end` entry of step `step` of a turn. */
+function stepEntry(
+  entries: readonly ThreadEntry[],
+  turn: string,
+  step: number,
+): ThreadEntry | undefined {
+  return entries.findLast(
+    (e) =>
+      e.turn === turn &&
+      e.event.type === "step.end" &&
+      (e.event as StoredStep).step === step,
+  )
+}
+
 /**
  * The stored text of step `step` of a turn, with the place of `shown` in it.
- * Null when `shown` is no slice of the text (a thread reference that a
- * thought row shows as a name), so a note cannot point at it.
+ * Null when `shown` is no slice of the text, so a note cannot point at it.
  */
 function stepSource(
   entries: readonly ThreadEntry[],
@@ -540,16 +562,29 @@ function stepSource(
   kind: "text" | "thinking",
   shown: string,
 ): TextSource | null {
-  const entry = entries.findLast(
-    (e) =>
-      e.turn === turn &&
-      e.event.type === "step.end" &&
-      (e.event as StoredStep).step === step,
-  )
+  const entry = stepEntry(entries, turn, step)
   const text = entry === undefined ? null : storedText(entry, kind)
   if (entry === undefined || text === null || shown === "") return null
   const start = text.indexOf(shown)
   return start === -1 ? null : { seq: entry.seq, text, start, shown }
+}
+
+/**
+ * The stored text of the thought of step `step`, with the parts of `shown`,
+ * its first line with the Markdown marks dropped, mapped to it. Null when
+ * the line has words the text does not have (a thread reference).
+ */
+function thoughtSource(
+  entries: readonly ThreadEntry[],
+  turn: string,
+  step: number,
+  shown: string,
+): { seq: number; text: string; pieces: ShownPiece[] } | null {
+  const entry = stepEntry(entries, turn, step)
+  const text = entry === undefined ? null : storedText(entry, "thinking")
+  if (entry === undefined || text === null || shown === "") return null
+  const pieces = shownPieces(text, shown)
+  return pieces === null ? null : { seq: entry.seq, text, pieces }
 }
 
 /** The answer as the turn shows it: its lead and its body. */

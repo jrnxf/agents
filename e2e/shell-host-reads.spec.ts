@@ -1,8 +1,10 @@
 import { expect, test } from "@playwright/test"
 
+import { sharedState } from "./support/session"
+
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL })
+test.use({ baseURL, storageState: sharedState() })
 
 // Value 70: the shell sends nothing to a hub until the sign-in spec lands
 // (desktop shell spec 5.4). A loader, a query or a preload of each screen

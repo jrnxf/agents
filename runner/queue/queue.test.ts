@@ -3,12 +3,12 @@
 import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
-import { fromHeading, makeQueue } from "./queue"
+import { fromHeading, makeQueue, type QueueDriver } from "./queue"
 import { QUEUE_REFUSAL } from "./types"
 
 import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
 
-import type { Append, Driver, Entry, QueueCommand } from "./types"
+import type { Append, Entry, QueueCommand } from "./types"
 
 type Call = { kind: "start" | "steer" | "stop"; turn: string; text?: string }
 
@@ -18,7 +18,7 @@ function fakeDriver() {
   const calls: Call[] = []
   let held: Promise<void> | null = null
   let failNext = false
-  const driver: Driver = {
+  const driver: QueueDriver = {
     modes: {
       modes: [{ value: "ask", label: "Ask" }],
       default: "ask",
@@ -452,7 +452,7 @@ describe("the queue of a thread", () => {
     const fake = fakeDriver()
     // The driver writes the entries of a turn to the same log. The run.cancel
     // entry is a stand-in for any event of a turn: only its seq counts here.
-    const driver: Driver = {
+    const driver: QueueDriver = {
       ...fake.driver,
       start: async (turn, message) => {
         await fake.driver.start(turn, message)

@@ -21,6 +21,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 import { fakeMirrors } from "@/tests/support/mirrors"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { Registry } from "../registry"
 import type { ApiError, RunResponse } from "./api-types"
@@ -61,6 +62,8 @@ const registry: Registry = {
 const proxy = createFakeModelProxy()
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 
@@ -68,6 +71,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  api = fetchAs(await signIn(db))
   executor = createExecutor({
     db,
     registry,
@@ -98,7 +102,7 @@ afterAll(async () => {
 })
 
 function start(body: unknown) {
-  return fetch(`http://127.0.0.1:${server.port}/api/runs`, {
+  return api(`http://127.0.0.1:${server.port}/api/runs`, {
     method: "POST",
     headers: {
       origin: `http://127.0.0.1:${server.port}`,

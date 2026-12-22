@@ -14,6 +14,7 @@ import {
 } from "@/platform/testing/postgres"
 import askAgent from "@/tests/fixtures/agents/ask-agent/agent"
 import echo from "@/tests/fixtures/agents/echo/agent"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { RunResponse } from "../http/api-types"
 import type { Registry } from "../registry"
@@ -31,6 +32,8 @@ const registry: Registry = {
 const runsToken = "0123456789abcdef".repeat(4)
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 
@@ -38,6 +41,7 @@ beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  api = fetchAs(await signIn(db))
   executor = createExecutor({
     db,
     registry,
@@ -148,7 +152,7 @@ describe("the runs command", () => {
       (line: { type?: string }) => line.type === "approval",
     ) as { id: string }
     const origin = `http://127.0.0.1:${server.port}`
-    const answered = await fetch(`${origin}/api/approvals/${approval.id}`, {
+    const answered = await api(`${origin}/api/approvals/${approval.id}`, {
       method: "POST",
       headers: { origin, "content-type": "application/json" },
       body: JSON.stringify({ decision: "approve" }),

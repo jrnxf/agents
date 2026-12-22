@@ -15,6 +15,7 @@ Wave 4. Spec: [sign-in and pairing](../spec.md), section 5.7 ("Pair a hub" steps
 2. IPC for these three calls, in `desktop/main/ipc.ts` and `desktop/preload/hub.ts`. No IPC answer holds the credential.
 3. A handler for `app://app/hub/` in `desktop/main/scheme.ts`, beside `/runner/`. The same checks hold: `initiatorOrigin` must be `app://app`, the `Sec-Fetch-Dest` list, `Content-Security-Policy: sandbox` and `nosniff` on each answer, and a close of the answer closes the request.
 4. The handler adds `Authorization: Bearer <credential>` and `Protocol-Version`, and sends the request over HTTPS with a Node `http.Agent` of its own.
+   Build each hub URL with `new URL(path, hubUrl)`, never with a string join or a string compare, so a path cannot change the host.
 5. The desktop shell spec section 5.4 loses two lines: the hub origin in the CORS answer, and the hub origin in `connect-src` and `img-src`. That spec takes the change in its own docs change, before or with this issue (sign-in spec section 5.7).
 
 Issue 11 builds the screens on these calls, and the two measures of spec section 7.

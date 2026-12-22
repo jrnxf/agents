@@ -18,6 +18,7 @@ import {
   XIcon,
 } from "lucide-react"
 import * as React from "react"
+import { flushSync } from "react-dom"
 
 import { NotePopover } from "./note-popover"
 import { appDrafts } from "@/api/thread-drafts"
@@ -189,7 +190,11 @@ function NoteChip({
           mode="edit"
           text={note.text}
           onSubmit={(text, send) => {
-            editDraftNote(appDrafts, actions.threadId, note.id, text)
+            // The composer reads the store: flushSync renders it with the
+            // new comment before the form sends.
+            flushSync(() =>
+              editDraftNote(appDrafts, actions.threadId, note.id, text),
+            )
             setEditing(null)
             if (send) actions.field.current?.closest("form")?.requestSubmit()
           }}
