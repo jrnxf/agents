@@ -86,4 +86,27 @@ describe("MarkdownText", () => {
     // Code keeps its own lines, with no break element in it.
     expect(render("```\na\nb\n```")).toContain("<code>a\nb\n</code>")
   })
+  // The bug: while a table streams, its header shows as a line of raw pipes
+  // until the divider row arrives, then turns into a table.
+  test("a streaming table shows no raw pipes and grows by whole rows", () => {
+    const text = (html: string) => html.replace(/<[^>]*>/g, "")
+    const head = "Done.\n\n| Split | After |\n"
+    for (const partial of [
+      "Done.\n\n| Spl",
+      head,
+      `${head}| --- | -`,
+      `${head}| --- | --- |\n| 1 | 1:0`,
+    ]) {
+      expect(text(render(partial, true))).not.toContain("|")
+    }
+    expect(render(`${head}| --- | --- |\n`, true)).toContain("<table")
+    expect(text(render(`${head}| --- | --- |\n| 1 | 1:0`, true))).not.toContain(
+      "1:0",
+    )
+    // Text after the table, and a finished reply, show in full.
+    expect(
+      text(render(`${head}| --- | --- |\n| 1 | 1:02 |\n\nAll`, true)),
+    ).toContain("All")
+    expect(text(render("Done.\n\n| Spl"))).toContain("| Spl")
+  })
 })

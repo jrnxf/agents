@@ -20,6 +20,7 @@ import {
   gt,
   isNotNull,
   isNull,
+  ne,
   notInArray,
   or,
   sql,
@@ -39,6 +40,7 @@ import {
   queued,
   receipts,
   runner,
+  settings,
   threads,
 } from "./schema"
 
@@ -108,7 +110,12 @@ export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
   /** The head commit of the merge when green mark, or null. */
   approvedHead: string | null
   mergeMark: boolean
+  /** The head commit of the last fix notice, or null. */
+  fixHead: string | null
 }
+
+/** The settings of the runner (tools for threads spec 5.11). */
+export type StoredSettings = { autoFix: boolean }
 
 /** The fields of a new thread row. */
 export type NewThread = { logId: string; provider: string; place: ThreadPlace }
@@ -220,6 +227,8 @@ export type Store = {
   ): { entries: Entry[]; earlier: number }
   /** Each command of a thread with its receipt, in no fixed order. */
   receipts(thread: string): KeptCommand[]
+  /** The receipt of one command of a thread, or null when it has none. */
+  receipt(thread: string, command: string): Receipt | null
   queue(thread: string): SavedQueue | null
   driver(thread: string): SavedDriver | null
   threads(): StoredThread[]
@@ -247,6 +256,34 @@ export type Store = {
     key: { thread: string; repository: string; number: number },
     head: string | null,
   ): boolean
+  /**
+   * Turns auto-fix of a pull request on or off. On turns it off in each
+   * other row of the same pull request, so one thread fixes it (build plan,
+   * gap 22). With `reset`, a row that was off starts its tries again from
+   * 0: only the owner's on resets them, so an agent cannot turn auto-fix off
+   * and on to get more tries. False when the row is gone.
+   */
+  setAutoFix(
+    key: { thread: string; repository: string; number: number },
+    on: boolean,
+    reset: boolean,
+  ): boolean
+  /**
+   * Keeps the head commit of a fix notice. `tried` counts one more try: a
+   * notice that the thread took before counts none. False when the row is
+   * gone.
+   */
+  saveFix(
+    key: { thread: string; repository: string; number: number },
+    head: string,
+    tried: boolean,
+  ): boolean
+  /** Sets the tries of a pull request to 0: each check passed. */
+  clearTries(key: { thread: string; repository: string; number: number }): void
+  /** The settings of the runner. */
+  settings(): StoredSettings
+  /** Changes the settings that the patch names, and gives them all. */
+  changeSettings(patch: Partial<StoredSettings>): StoredSettings
   /**
    * The one write outside a step (rule 2): the count of restart recoveries,
    * before the driver call of a resume.
@@ -406,6 +443,7 @@ function pullRequestOf(
     tries: row.tries,
     approvedHead: row.approvedHead,
     mergeMark: row.mergeMark,
+    fixHead: row.fixHead,
   }
 }
 
@@ -447,6 +485,17 @@ export function openStore(options: StoreOptions): Store {
   }
 
   const lanes = new Map<string, Lane & { stop(): void }>()
+
+  function readSettings(): StoredSettings {
+    const row = run(() =>
+      orm
+        .select({ autoFix: settings.autoFix })
+        .from(settings)
+        .where(eq(settings.key, 1))
+        .get(),
+    )
+    return { autoFix: row?.autoFix ?? false }
+  }
 
   function lastSeq(thread: string): number {
     const row = run(() =>
@@ -566,6 +615,28 @@ export function openStore(options: StoreOptions): Store {
           }
           if (step.pullRequest) {
             const { repository, number, by, read } = step.pullRequest
+            // A new row takes the default of Settings, unless another
+            // thread fixes the same pull request already (gap 22).
+            const fixed = run(() =>
+              tx
+                .select({ thread: pullRequests.thread })
+                .from(pullRequests)
+                .where(
+                  and(
+                    eq(pullRequests.repository, repository),
+                    eq(pullRequests.number, number),
+                    eq(pullRequests.autoFix, true),
+                  ),
+                )
+                .get(),
+            )
+            const byDefault = run(() =>
+              tx
+                .select({ autoFix: settings.autoFix })
+                .from(settings)
+                .where(eq(settings.key, 1))
+                .get(),
+            )
             run(() =>
               tx
                 .insert(pullRequests)
@@ -576,6 +647,7 @@ export function openStore(options: StoreOptions): Store {
                   linkedBy: by,
                   linkedAt: now(),
                   read: JSON.stringify(read),
+                  autoFix: fixed === undefined && byDefault?.autoFix === true,
                 })
                 .onConflictDoNothing()
                 .run(),
@@ -782,6 +854,19 @@ export function openStore(options: StoreOptions): Store {
       }))
     },
 
+    receipt(thread, command) {
+      const row = run(() =>
+        orm
+          .select({ receipt: receipts.receipt })
+          .from(receipts)
+          .where(
+            and(eq(receipts.thread, thread), eq(receipts.command, command)),
+          )
+          .get(),
+      )
+      return row === undefined ? null : (JSON.parse(row.receipt) as Receipt)
+    },
+
     queue(thread) {
       if (!threadRow(thread)) return null
       const rows = run(() =>
@@ -886,6 +971,88 @@ export function openStore(options: StoreOptions): Store {
           .all(),
       )
       return updated.length === 1
+    },
+
+    setAutoFix(key, on, reset) {
+      return orm.transaction(
+        (tx) => {
+          const row = run(() =>
+            tx
+              .select({ autoFix: pullRequests.autoFix })
+              .from(pullRequests)
+              .where(pullRequestKey(key))
+              .get(),
+          )
+          if (row === undefined) return false
+          if (row.autoFix === on) return true
+          run(() =>
+            tx
+              .update(pullRequests)
+              .set(on && reset ? { autoFix: true, tries: 0 } : { autoFix: on })
+              .where(pullRequestKey(key))
+              .run(),
+          )
+          if (on) {
+            run(() =>
+              tx
+                .update(pullRequests)
+                .set({ autoFix: false })
+                .where(
+                  and(
+                    eq(pullRequests.repository, key.repository),
+                    eq(pullRequests.number, key.number),
+                    ne(pullRequests.thread, key.thread),
+                  ),
+                )
+                .run(),
+            )
+          }
+          return true
+        },
+        { behavior: "immediate" },
+      )
+    },
+
+    saveFix(key, head, tried) {
+      const updated = run(() =>
+        orm
+          .update(pullRequests)
+          .set(
+            tried
+              ? { fixHead: head, tries: sql`${pullRequests.tries} + 1` }
+              : { fixHead: head },
+          )
+          .where(pullRequestKey(key))
+          .returning({ number: pullRequests.number })
+          .all(),
+      )
+      return updated.length === 1
+    },
+
+    clearTries(key) {
+      run(() =>
+        orm
+          .update(pullRequests)
+          .set({ tries: 0 })
+          .where(pullRequestKey(key))
+          .run(),
+      )
+    },
+
+    settings: readSettings,
+
+    changeSettings(patch) {
+      if (patch.autoFix !== undefined) {
+        const autoFix = patch.autoFix
+        run(() =>
+          orm
+            .insert(settings)
+            .values({ key: 1, autoFix })
+            .onConflictDoUpdate({ target: settings.key, set: { autoFix } })
+            .run(),
+        )
+      }
+      return readSettings()
     },
 
     setRecoveries(thread, count) {

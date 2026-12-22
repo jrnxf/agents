@@ -9,6 +9,8 @@
 // This file imports only zod and the protocol (the chat-wall lint rule).
 import { z } from "zod"
 
+import { ANCHOR_KINDS } from "./session"
+
 import type {
   ApprovalEvent,
   ApprovalField,
@@ -73,15 +75,20 @@ import type {
   ToolResultEvent,
 } from "./events"
 import type {
+  Anchor,
   Capabilities,
   Cursor,
   DeviceFrom,
+  DiffAnchor,
   Draft,
   MessageFrom,
+  Note,
   OpenBlock,
   OpenState,
   OpenToolOutput,
+  OtherAnchor,
   OtherFrom,
+  PageAnchor,
   PlaceChanges,
   PlaceFile,
   PlaceFileList,
@@ -92,6 +99,7 @@ import type {
   SessionInfo,
   SessionOption,
   SessionState,
+  TextAnchor,
   ThreadFrom,
   UserMessageEvent,
   WatchFrom,
@@ -157,6 +165,74 @@ export const attachmentRefSchema = z.looseObject({
   name: z.string(),
   kind: z.enum(["image", "file"]),
   bytes: z.number(),
+})
+
+// --- Notes (notes spec 5.2 to 5.5) ------------------------------------------
+// The schemas check the shape. The limits are in `notesProblem`, so a cap
+// can change with no change to what a reader of the log takes.
+
+export const textAnchorSchema = z.looseObject({
+  kind: z.literal("text"),
+  seq: z.number(),
+  start: z.number(),
+  end: z.number(),
+  quote: z.string(),
+  prefix: z.string(),
+  suffix: z.string(),
+})
+
+const diffSideSchema = z.enum(["old", "new"])
+
+export const diffAnchorSchema = z.looseObject({
+  kind: z.literal("diff"),
+  file: z.string(),
+  side: diffSideSchema,
+  startSide: diffSideSchema.optional(),
+  start: z.number(),
+  end: z.number(),
+  source: z.union([
+    z.looseObject({ seq: z.number() }),
+    z.looseObject({ commit: z.string() }),
+  ]),
+  lines: z.string(),
+})
+
+export const pageAnchorSchema = z.looseObject({
+  kind: z.literal("page"),
+  page: z.union([
+    z.looseObject({ attachment: z.string() }),
+    z.looseObject({ seq: z.number(), block: z.number() }),
+  ]),
+  selector: z.string(),
+  tag: z.string(),
+  quote: z.string().optional(),
+  prefix: z.string().optional(),
+  suffix: z.string().optional(),
+  label: z.string().optional(),
+  more: z.array(z.string()).optional(),
+})
+
+const knownKinds: readonly string[] = ANCHOR_KINDS
+
+/**
+ * An anchor of a kind that this reader does not know (rule 3). A known kind
+ * with a wrong shape fails, so it never reads as an unknown one.
+ */
+export const otherAnchorSchema = z.looseObject({
+  kind: z.string().refine((kind) => !knownKinds.includes(kind)),
+})
+
+export const anchorSchema = z.union([
+  textAnchorSchema,
+  diffAnchorSchema,
+  pageAnchorSchema,
+  otherAnchorSchema,
+])
+
+export const noteSchema = z.looseObject({
+  id: z.string(),
+  text: z.string(),
+  on: anchorSchema,
 })
 
 // Runner issue 09: the upload answer.
@@ -374,6 +450,7 @@ export const steerEventSchema = z.looseObject({
   id: z.string(),
   text: z.string(),
   attachments: z.array(attachmentRefSchema).optional(),
+  notes: z.array(noteSchema).optional(),
   lines: z.array(z.string()).optional(),
 })
 
@@ -769,6 +846,9 @@ export const capabilitiesSchema = z.looseObject({
     z.looseObject({
       kinds: z.array(z.enum(["image", "file"])),
       maxBytes: z.number(),
+      maxImageBytes: z.number().optional(),
+      maxMessageBytes: z.number().optional(),
+      maxFiles: z.number().optional(),
     }),
   ]),
 })
@@ -784,6 +864,7 @@ export const draftSchema = z.looseObject({
   id: z.string(),
   text: z.string(),
   attachments: z.array(attachmentRefSchema).optional(),
+  notes: z.array(noteSchema).optional(),
 })
 
 export const threadFromSchema = z.looseObject({
@@ -839,6 +920,7 @@ export const queuedDraftSchema = z.looseObject({
   from: messageFromSchema.optional(),
   draftId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
+  notes: z.array(noteSchema).optional(),
 })
 
 export const userMessageEventSchema = z.looseObject({
@@ -847,6 +929,7 @@ export const userMessageEventSchema = z.looseObject({
   draftId: z.string().optional(),
   queuedId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
+  notes: z.array(noteSchema).optional(),
   command: z.string().optional(),
   from: messageFromSchema.optional(),
 })
@@ -1274,6 +1357,12 @@ export type SchemaProofs = [
   Expect<Proof<SessionState, typeof sessionStateSchema>>,
   Expect<Proof<Capabilities, typeof capabilitiesSchema>>,
   Expect<Proof<SessionOption, typeof sessionOptionSchema>>,
+  Expect<Proof<TextAnchor, typeof textAnchorSchema>>,
+  Expect<Proof<DiffAnchor, typeof diffAnchorSchema>>,
+  Expect<Proof<PageAnchor, typeof pageAnchorSchema>>,
+  Expect<Proof<OtherAnchor, typeof otherAnchorSchema>>,
+  Expect<Proof<Anchor, typeof anchorSchema>>,
+  Expect<Proof<Note, typeof noteSchema>>,
   Expect<Proof<Draft, typeof draftSchema>>,
   Expect<Proof<QueuedDraft, typeof queuedDraftSchema>>,
   Expect<Proof<ThreadFrom, typeof threadFromSchema>>,

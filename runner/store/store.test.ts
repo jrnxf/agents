@@ -292,6 +292,7 @@ describe("the store", () => {
     side.exec("DROP TABLE pull_requests")
     side.exec("DROP TABLE attachments")
     side.exec("DROP TABLE attachment_refs")
+    side.exec("DROP TABLE settings")
     side.exec("DROP INDEX entries_turn")
     side.exec("PRAGMA user_version = 1")
     side.close()
@@ -425,5 +426,35 @@ describe("the store", () => {
       entries: whole.slice(0, 28),
       earlier: 0,
     })
+  })
+
+  // A child that opens a pull request and its parent that links it by the
+  // same number would both fix one failure in one folder (build plan, gap
+  // 22).
+  test("two threads fix one pull request", () => {
+    const s = store(folder())
+    s.changeSettings({ autoFix: true })
+    const link = (thread: string) => {
+      create(s, thread)
+      s.lane(thread).commit({
+        pullRequest: {
+          repository: "acme/widgets",
+          number: 7,
+          by: "link",
+          read: {},
+        },
+      })
+    }
+    link(THREAD)
+    link(OTHER)
+    const fixers = () =>
+      s
+        .pullRequests()
+        .filter((row) => row.autoFix)
+        .map((row) => row.thread)
+    expect(fixers()).toEqual([THREAD])
+    const key = { repository: "acme/widgets", number: 7 }
+    expect(s.setAutoFix({ ...key, thread: OTHER }, true, true)).toBe(true)
+    expect(fixers()).toEqual([OTHER])
   })
 })

@@ -5,12 +5,13 @@
 import { formatCursor, type HistoryPage } from "@jrnxf/agents/chat/protocol"
 import { join } from "node:path"
 
+import { makeAttachmentCopies } from "../attachments/copies"
 import { attachmentLimits } from "../attachments/limits"
 import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { providerModes } from "../providers"
-import { openStore, type Store } from "../store/store"
+import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
   HostStopped,
@@ -54,9 +55,12 @@ export type RunnerOptions = {
   /**
    * Makes the driver of a thread, for the provider that it names. `records`
    * is the folder of the shell records of the Claude driver, in the data
-   * folder.
+   * folder. `files` is the folder of the copies of the files of the thread
+   * (runner spec 5.9).
    */
-  makeDriver: (input: Parameters<MakeDriver>[0] & { records: string }) => Driver
+  makeDriver: (
+    input: Parameters<MakeDriver>[0] & { records: string; files: string },
+  ) => Driver
   processes?: ProcessTable
   /** The keep-awake. The default holds the Mac awake while a turn runs. */
   keepAwake?: Pick<KeepAwake, "setTurns" | "stop">
@@ -133,6 +137,10 @@ export type Runner = {
   github(): GithubSignIn | undefined
   /** Resolves when the first sign-in check ends: at once with no watch. */
   githubChecked(): Promise<void>
+  /** The settings of the runner (`GET /v1/settings`). */
+  settings(): StoredSettings
+  /** Changes the settings that the patch names (`PATCH /v1/settings`). */
+  changeSettings(patch: Partial<StoredSettings>): StoredSettings
   /**
    * What the tool server knows of a thread whose turn runs (tools for
    * threads spec, section 5.3). Null when the thread has no turn that runs,
@@ -216,6 +224,10 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     rows: store.attachments,
     now: clock,
+  })
+  const copies = makeAttachmentCopies({
+    folder: options.folder,
+    store: attachments,
   })
   /**
    * The host of each thread. A host whose restart check failed stays here,
@@ -349,8 +361,13 @@ export function startRunner(options: RunnerOptions): Runner {
       ...(watch ? { pullRequest: watch.command } : {}),
       store,
       thread,
+      copies,
       makeDriver(input) {
-        const driver = options.makeDriver({ ...input, records })
+        const driver = options.makeDriver({
+          ...input,
+          records,
+          files: copies.folder(thread),
+        })
         modes.set(thread, providerModes(input.provider, driver.modes))
         models.set(thread, driver.models)
         return driver
@@ -476,6 +493,7 @@ export function startRunner(options: RunnerOptions): Runner {
         if (host && !host.closed && !host.deleting)
           await host.mergeCancelled(number)
       },
+      send: (notice) => command(notice),
       changed(thread) {
         if (thread !== null) {
           show(thread)
@@ -655,6 +673,8 @@ export function startRunner(options: RunnerOptions): Runner {
     },
     github: () => watch?.github(),
     githubChecked: () => watch?.checked ?? Promise.resolve(),
+    settings: () => store.settings(),
+    changeSettings: (patch) => store.changeSettings(patch),
     caller(thread) {
       if (stopped) return null
       const host = hosts.get(thread)

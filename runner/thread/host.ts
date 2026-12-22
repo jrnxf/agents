@@ -15,6 +15,7 @@ import {
   decide,
   effortOption,
   REFUSAL,
+  type AttachmentCapability,
   type AttachmentRef,
   type ApprovalEvent,
   type ApprovalUpdateEvent,
@@ -44,10 +45,12 @@ import {
   firstLine,
   lastTurnFailed,
   noteTurnEntry,
+  notesProblem,
   type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
+import { notePlaces, withNotes } from "../notes/prompt"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
@@ -63,12 +66,14 @@ import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { endIfSame, type ProcessTable } from "./process"
 import { trackOpen } from "./snapshot"
 
+import type { AttachmentCopies } from "../attachments/copies"
 import type {
   ApprovalAsk,
   ApprovalReply,
   Driver,
   DriverChoice,
   DriverData,
+  DriverDraft,
   DriverSink,
   QuestionAnswer,
   QuestionAsk,
@@ -192,7 +197,7 @@ export type ThreadHost = {
 
 export type HostOptions = {
   pullRequest?: (
-    command: Extract<Command, { type: "pr.ready" | "pr.merge" }>,
+    command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
   ) => Promise<Refusal | null>
   store: Store
   thread: string
@@ -224,6 +229,12 @@ export type HostOptions = {
   titleOf?: (thread: string) => string | undefined
   /** The times of the reads of the changes of the place. A test makes them short. */
   changesTiming?: Partial<ChangesTiming>
+  /**
+   * The copies of the files of a draft, which the driver gets (runner spec
+   * 5.9). With none, a driver gets no copy, and the Claude driver refuses a
+   * draft with files.
+   */
+  copies?: AttachmentCopies
 }
 
 /**
@@ -380,6 +391,7 @@ function observe(facts: Facts, entry: Entry) {
         id: event.draftId ?? crypto.randomUUID(),
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
+        ...(event.notes ? { notes: event.notes } : {}),
       }
       facts.lastFrom = event.from
       return
@@ -441,6 +453,15 @@ function refused(command: Command, reason: Refusal): Receipt {
 const optionRefusal: Refusal = {
   code: HOST_REFUSAL.option,
   message: "The thread has no such option or value.",
+}
+
+/** The files that a thread takes when its driver takes files (spec 5.9). */
+const attachmentsCan: AttachmentCapability = {
+  kinds: ["image", "file"],
+  maxBytes: attachmentLimits.fileBytes,
+  maxImageBytes: attachmentLimits.imageBytes,
+  maxMessageBytes: attachmentLimits.messageBytes,
+  maxFiles: attachmentLimits.messageFiles,
 }
 
 const attachmentsRefusal: Refusal = {
@@ -603,8 +624,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       void serial(() => keepProcess(pid, turn)).catch(() => undefined)
     },
     exited(_turn, pid, end) {
-      // The stop of halt() waits for this exit. The host writes nothing
-      // after it closed, but the exit still bounds the end of the group.
+      // A driver with a process for each turn tells this exit during the
+      // stop of halt(). The host writes nothing after it closed, but the
+      // exit still bounds the end of the group.
       if (closed) return exitedWhileHalting(pid, end)
       void serial(async () => processExited(pid, end)).catch(() => undefined)
     },
@@ -642,6 +664,31 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return driver
   }
 
+  /**
+   * The draft as the driver gets it (notes spec 5.8, runner spec 5.9): the
+   * notes block after its text, made from its notes and the place of each
+   * one in the log, and a copy of each of its files. Every driver gets the
+   * same text, after the reference blocks that the queue added. The queue
+   * and the log keep the draft without them (notes spec rule 2).
+   */
+  async function withCopies(message: Draft): Promise<DriverDraft> {
+    const notes = message.notes ?? []
+    const placed: Draft =
+      notes.length === 0
+        ? message
+        : {
+            ...message,
+            text: withNotes(
+              message.text,
+              notes,
+              notePlaces(notes, store.log(thread)?.entries ?? []),
+            ),
+          }
+    const refs = message.attachments ?? []
+    if (refs.length === 0 || options.copies === undefined) return placed
+    return { ...placed, files: await options.copies.files(thread, refs) }
+  }
+
   const queue = makeQueue({
     driver: {
       get modes() {
@@ -654,13 +701,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // turn once, so nothing would stop it (issue 07, item 1).
       start: async (turn, message) => {
         if (closed) throw new HostStopped(thread)
-        return needDriver().start(turn, message)
+        const draft = await withCopies(message)
+        if (closed) throw new HostStopped(thread)
+        return needDriver().start(turn, draft)
       },
       resume: async (turn, data, note) => {
         if (closed) throw new HostStopped(thread)
         return needDriver().resume(turn, data, note)
       },
-      steer: (turn, message) => needDriver().steer(turn, message),
+      steer: async (turn, message) =>
+        needDriver().steer(turn, await withCopies(message)),
       stop: (turn) => needDriver().stop(turn),
     },
     append(turn, event) {
@@ -748,7 +798,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         send: { whileBusy: "queue", interrupt: true },
         cancel: turn !== null,
         approvals: true,
-        attachments: false,
+        attachments: driver?.attachments === true ? attachmentsCan : false,
       },
       options: [
         {
@@ -795,13 +845,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   /**
    * Stops the host and the agent of its driver: the turn that the driver
-   * runs, then the kept process group when `group` is true or when no turn
-   * runs. The turn comes
-   * from the queue, which knows a turn that a failed commit did not write.
-   * The sink takes no call from here on, except the exit of the agent
+   * runs, then the process group that the host keeps. The turn comes from
+   * the queue, which knows a turn that a failed commit did not write. The
+   * sink takes no call from here on, except the exit of the agent
    * (`exitedWhileHalting`), which the end of its group reads.
    */
-  function halt({ group }: { group: boolean }): Promise<void> {
+  function halt(): Promise<void> {
     closed = true
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
@@ -819,22 +868,32 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (running !== null && driver !== null) {
         await driver.stop(running).catch(() => undefined)
       }
-      // The stop above waited for the exit of the agent of a running
-      // turn. The process of an ended turn can still run, for a shell in
-      // the background, and ends here, also at a close: no turn of the
-      // runner owns it any more. A close keeps the row for the restart
-      // check, as it writes nothing.
-      const own = group || running === null ? agent : null
-      if (own !== null) {
-        agent = null
-        await endAgent(own).catch(() => false)
-      }
+      await endKept()
     })()
     return halting
   }
 
+  /**
+   * Ends the process group that the host keeps, after the stop of the
+   * turn. The stop ends the turn only: a driver with one agent process for
+   * the thread keeps it for the next turn, and the process of an ended turn
+   * can still run for a shell in the background. No turn of the runner owns
+   * it any more, so it ends here, also at a close. A group that the driver
+   * told gone is not kept, and its exit bounds the end of what it left.
+   * The host writes nothing after it closed, so the row of the driver table
+   * stays: the start-time check of the restart check skips a group whose
+   * id another process took, and it ends what a failed end here left, with
+   * the shell records that the row keeps from the sweep.
+   */
+  async function endKept() {
+    const own = agent
+    if (own === null) return
+    agent = null
+    await endAgent(own).catch(() => false)
+  }
+
   function fail(error: unknown, { resume = true } = {}): never {
-    const stopped = halt({ group: true })
+    const stopped = halt()
     options.onFail?.({ error, stopped, recovering, resume })
     throw error
   }
@@ -1188,6 +1247,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           keepReceipt(command, receipt)
           return receipt
         }
+        const overLimit = notesProblem(command.draft)
+        if (overLimit !== undefined) {
+          const receipt = refused(command, overLimit)
+          keepReceipt(command, receipt)
+          return receipt
+        }
         const queued = {
           ...command,
           draft: withRefs(command.draft, checked.refs),
@@ -1214,6 +1279,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             code: HOST_REFUSAL.nothingToRetry,
             message: "The thread has no message to start again.",
           })
+          keepReceipt(command, receipt)
+          return receipt
+        }
+        // A guard: a stored message passed the limits of its own runner,
+        // which may be looser than the limits of this one.
+        const overLimit = notesProblem(message)
+        if (overLimit !== undefined) {
+          const receipt = refused(command, overLimit)
           keepReceipt(command, receipt)
           return receipt
         }
@@ -1338,7 +1411,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         )
       }
       case "pr.ready":
-      case "pr.merge": {
+      case "pr.merge":
+      case "pr.fix": {
         const reason = options.pullRequest
           ? await options.pullRequest(command)
           : {
@@ -1355,7 +1429,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // The turn, the kept process group and each wait for an answer
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
         deleting = true
-        await halt({ group: true })
+        await halt()
         const receipt: Receipt = { command: command.id, state: "accepted" }
         try {
           store.deleteThread(thread, { command, receipt })
@@ -1365,6 +1439,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           // after a failed commit, and a retry of the delete can run. The
           // owner asked to end the thread, so its cut turn does not resume.
           fail(error, { resume: false })
+        }
+        // The copies go in the same step as the rows (spec 5.9, "The
+        // sweep"). A delete whose rows stay keeps them.
+        if (deleting) {
+          await options.copies?.remove(thread).catch((error: unknown) => {
+            console.error(`The copies of the thread ${thread} stay.`, error)
+          })
         }
         emit({ type: "gone" })
         options.onChange?.()
@@ -1396,6 +1477,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (checked.refusal !== undefined) {
       closed = true
       return refused(command, checked.refusal)
+    }
+    const overLimit = notesProblem(command.message)
+    if (overLimit !== undefined) {
+      closed = true
+      return refused(command, overLimit)
     }
     const start: ThreadStartEvent = {
       type: "thread.start",
@@ -1588,7 +1674,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           if (!closed) {
             const lane = store.lane(thread)
             if (lane.staged > 0) lane.abort()
-            await halt({ group: true })
+            await halt()
           }
           throw error
         } finally {
@@ -1652,21 +1738,24 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         if (readers.delete(reader)) changes.leave()
       }
     },
-    // The stop of the runner. A turn that runs stops, and its driver ends
-    // its group. The kept group of an ended turn ends in `halt`: Claude
-    // Code can stay open for a shell in the background, and no turn would
-    // stop it. The row stays for the restart check, as after a crash. The wait for the lane goes here, not in
-    // `halt`: a delete and a failed check call `halt` from inside a lane
-    // job, which would then wait for itself (issue 07, item 1).
+    // The stop of the runner. A turn that runs stops, then the host ends
+    // the group that it keeps (`halt`): a driver can keep its process
+    // after the stop of a turn, and Claude Code can stay open for a shell
+    // in the background. The row stays for the restart check, as after a
+    // crash. The wait for the lane goes here, not in `halt`: a delete and a
+    // failed check call `halt` from inside a lane job, which would then
+    // wait for itself (issue 07, item 1).
     close: async () => {
-      await halt({ group: false })
+      await halt()
       await last
       // A driver call that was in flight at the close can still start a
-      // turn, after `halt` read the turn. It stops here.
+      // turn, after `halt` read the turn. It stops here, and so does the
+      // group that the lane kept for it.
       const late = queue.turn()
       if (late !== null && driver !== null) {
         await driver.stop(late).catch(() => undefined)
       }
+      await endKept()
     },
     get closed() {
       return closed

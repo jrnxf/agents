@@ -73,3 +73,20 @@ test("a new event type from a newer runner breaks an older reader", () => {
     event: { ...link, by: "unknown" },
   })
 })
+
+// Bug: an old log with an anchor kind from a newer app fails to load, or
+// loses the note (notes spec rule 3, "done when" item 3).
+test("a note with an unknown anchor kind fails to parse", () => {
+  const note = {
+    id: "n1",
+    text: "Make this bigger.",
+    on: { kind: "shape", frame: 3, label: "Logo" },
+  }
+  const event = { type: "user.message", text: "Look.", notes: [note], seq: 2 }
+  expect<unknown>(checkEvent(event)).toEqual({ status: "known", event })
+
+  // A known kind with a wrong shape never reads as an unknown kind.
+  const broken = { ...note, on: { kind: "text", seq: 4 } }
+  const wrong = { ...event, notes: [broken] }
+  expect(checkEvent(wrong).status).not.toBe("known")
+})
