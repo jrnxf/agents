@@ -142,45 +142,6 @@ export const threadDeleteSchema = z.looseObject({
   type: z.literal("thread.delete"),
 })
 
-export const commandSchema = z.discriminatedUnion("type", [
-  threadCreateSchema,
-  messageSendSchema,
-  queueRemoveSchema,
-  turnCancelSchema,
-  turnRetrySchema,
-  approvalAnswerSchema,
-  questionAnswerSchema,
-  optionSetSchema,
-  threadUpdateSchema,
-  threadDeleteSchema,
-])
-
-/** An invalid answer reaches the owner in the question card. */
-export function commandErrorMessage(body: unknown, error: z.ZodError): string {
-  if (
-    typeof body !== "object" ||
-    body === null ||
-    !("type" in body) ||
-    body.type !== "question.answer"
-  )
-    return error.message
-  const length = error.issues.find(
-    (issue) => issue.code === "custom" && issue.path.at(-1) === "text",
-  )
-  return (
-    length?.message ??
-    "Choose an option, enter a nonblank answer or skip the question."
-  )
-}
-
-export type Command = z.infer<typeof commandSchema>
-export type CommandType = Command["type"]
-
-// --- The commands of a pull request (tools for threads spec 5.9) -----------
-// No runner runs them yet, so they are not in `commandSchema`: a runner of
-// today gives each one the refused receipt of `refuseUnknownCommand`. The
-// task that adds their handler moves them into `commandSchema`.
-
 const pullRequestBase = {
   ...base,
   /** The repository of the pull request, as `owner/name`. */
@@ -224,6 +185,42 @@ export const prCommandSchema = z.discriminatedUnion("type", [
 ])
 
 export type PrCommand = z.infer<typeof prCommandSchema>
+
+export const commandSchema = z.discriminatedUnion("type", [
+  threadCreateSchema,
+  messageSendSchema,
+  queueRemoveSchema,
+  turnCancelSchema,
+  turnRetrySchema,
+  approvalAnswerSchema,
+  questionAnswerSchema,
+  optionSetSchema,
+  threadUpdateSchema,
+  threadDeleteSchema,
+  prMergeSchema,
+  prReadySchema,
+])
+
+/** An invalid answer reaches the owner in the question card. */
+export function commandErrorMessage(body: unknown, error: z.ZodError): string {
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("type" in body) ||
+    body.type !== "question.answer"
+  )
+    return error.message
+  const length = error.issues.find(
+    (issue) => issue.code === "custom" && issue.path.at(-1) === "text",
+  )
+  return (
+    length?.message ??
+    "Choose an option, enter a nonblank answer or skip the question."
+  )
+}
+
+export type Command = z.infer<typeof commandSchema>
+export type CommandType = Command["type"]
 
 /** Why the runner refused a command. */
 export const refusalSchema = z.looseObject({
@@ -271,6 +268,11 @@ export const REFUSAL = {
    * (hub copy spec 5.10). `GET /v1/attachments/:id` answers 404.
    */
   filePending: "file_pending",
+  // Runner issue 09: the limits of a message.
+  /** An attachment of the draft names no file that the runner holds. */
+  attachmentUnknown: "attachment_unknown",
+  /** The draft holds more than 100 attachments, or more than 80 MiB. */
+  attachmentsTooLarge: "attachments_too_large",
   // The repository list and the trust mark (runner spec 5.11).
   /**
    * The folder of the thread has no trust mark, and no folder above it has

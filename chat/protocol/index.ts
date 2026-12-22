@@ -28,5 +28,7 @@ export * from "./thread-reference"
 // More drivers, issue 01.
 export * from "./providers"
 
+// Sign-in, issue 03.
+export * from "./access"
 // The repository list and the trust mark (runner issue 12).
 export * from "./repositories"

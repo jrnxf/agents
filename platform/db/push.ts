@@ -10,10 +10,15 @@ export type PushSubscriptionRecord = {
   keys: { p256dh: string; auth: string }
 }
 
-/** Stores a subscription. The same endpoint again replaces its keys. */
+/**
+ * Stores a subscription. The same endpoint again replaces its keys and its
+ * device. `deviceId` names the credential of the device that sent it, so the
+ * removal of that device deletes the row.
+ */
 export async function addPushSubscription(
   db: Db,
   subscription: PushSubscriptionRecord,
+  deviceId: string | null = null,
 ): Promise<void> {
   await run(
     db.orm
@@ -22,12 +27,14 @@ export async function addPushSubscription(
         endpoint: subscription.endpoint,
         p256dh: subscription.keys.p256dh,
         auth: subscription.keys.auth,
+        deviceId,
       })
       .onConflictDoUpdate({
         target: pushSubscriptions.endpoint,
         set: {
           p256dh: sql`excluded.p256dh`,
           auth: sql`excluded.auth`,
+          deviceId: sql`excluded.device_id`,
         },
       }),
   )

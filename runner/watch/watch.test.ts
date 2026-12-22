@@ -296,6 +296,7 @@ test("a child thread gets the pull request of its parent's branch", async () => 
       linked.push(thread)
       return true
     },
+    async mergeCancelled() {},
     changed() {},
     pace: PACE,
   })
@@ -371,6 +372,7 @@ test("a gh call that hangs stops the watch for every thread", async () => {
     store,
     threads: () => threads,
     link: async () => false,
+    async mergeCancelled() {},
     changed() {},
     pace: PACE,
   })
@@ -562,6 +564,7 @@ test("the slow reads of closed pull requests grow past the GitHub limit", () => 
     },
     autoFix: false,
     tries: 0,
+    approvedHead: null,
     mergeMark: false,
   }))
 
@@ -572,4 +575,191 @@ test("the slow reads of closed pull requests grow past the GitHub limit", () => 
   expect(picked.map((row) => row.number)).toEqual(
     Array.from({ length: 20 }, (_, i) => 28 - i),
   )
+})
+
+const mergeHead = "b".repeat(40)
+
+/** The GitHub node of the pull request with each check passed on a head. */
+function greenPull(head: string): Record<string, unknown> {
+  return {
+    ...openPull(7, head),
+    mergeStateStatus: "CLEAN",
+    commits: {
+      nodes: [
+        {
+          commit: {
+            statusCheckRollup: {
+              state: "SUCCESS",
+              contexts: {
+                nodes: [
+                  {
+                    __typename: "StatusContext",
+                    context: "test",
+                    state: "SUCCESS",
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    },
+  }
+}
+
+async function linkedMerge(pace = { ...PACE, fast: 60_000, slow: 60_000 }) {
+  const folder = join(tempFolder(), "store")
+  const thread = crypto.randomUUID()
+  const state = {
+    auth: "signed_in" as const,
+    heads: { [`${REPOSITORY}:feature`]: [headOf(7)] },
+    pulls: { [`${REPOSITORY}#7`]: openPull(7, mergeHead) },
+    methods: ["merge", "rebase"],
+  }
+  const gh = makeFakeGh(tempFolder(), state)
+  const runner = startCore(gh, { folder, pace })
+  await runner.command(
+    create(thread, { folder: gitFolder("feature"), repository: REPOSITORY }),
+  )
+  await waitFor(
+    () => summaryOf(runner, thread)?.pullRequests?.[0]?.head === mergeHead,
+    "linked pull request",
+  )
+  const command = {
+    type: "pr.merge" as const,
+    thread,
+    id: crypto.randomUUID(),
+    number: 7,
+    repository: REPOSITORY,
+    head: mergeHead,
+    when: "green" as const,
+  }
+  const merges = () =>
+    gh
+      .calls()
+      .filter((c) => c.args[1] === "merge")
+      .map((c) => c.args)
+  /** GitHub now has this node for the pull request. */
+  const pull = (node: Record<string, unknown>) =>
+    gh.set({ ...state, pulls: { [`${REPOSITORY}#7`]: node } })
+  return { runner, folder, thread, gh, merges, command, state, pull }
+}
+
+/** The owner approved merge when green on `mergeHead`, while a check runs. */
+async function pendingMerge() {
+  const linked = await linkedMerge(PACE)
+  const { runner, thread, merges, command } = linked
+  expect((await runner.command(command)).state).toBe("accepted")
+  expect(summaryOf(runner, thread)?.pullRequests?.[0]?.mergeWhenGreenBy).toBe(
+    "runner",
+  )
+  // The runner never asks GitHub for auto-merge.
+  expect(merges()).toEqual([])
+  return linked
+}
+
+test("merge when green does nothing after the checks pass", async () => {
+  const { runner, thread, merges, pull, command } = await pendingMerge()
+  expect(
+    (await runner.command({ ...command, id: crypto.randomUUID(), number: 8 }))
+      .state,
+  ).toBe("refused")
+  expect(
+    (
+      await runner.command({
+        ...command,
+        id: crypto.randomUUID(),
+        head: "c".repeat(40),
+      })
+    ).state,
+  ).toBe("refused")
+  await runner.command(command)
+  pull(greenPull(mergeHead))
+  await waitFor(() => merges().length > 0, "watch merges")
+  expect(merges()[0]).toEqual(
+    expect.arrayContaining([
+      "7",
+      "--merge",
+      `--match-head-commit=${mergeHead}`,
+    ]),
+  )
+  expect(merges()[0]).not.toContain("--auto")
+  await waitFor(
+    () =>
+      summaryOf(runner, thread)?.pullRequests?.[0]?.mergeWhenGreen === false,
+    "the mark clears",
+  )
+  expect(merges()).toHaveLength(1)
+})
+
+test("a restart forgets the runner's merge when green mark", async () => {
+  const { runner, folder, thread, gh, pull, merges } = await pendingMerge()
+  await runner.stop()
+  // The checks pass while the runner is off.
+  pull(greenPull(mergeHead))
+  const next = startCore(gh, { folder })
+  await waitFor(() => merges().length > 0, "merge after restart")
+  expect(merges()[0]).toEqual(
+    expect.arrayContaining([`--match-head-commit=${mergeHead}`]),
+  )
+  await waitFor(
+    () => summaryOf(next, thread)?.pullRequests?.[0]?.mergeWhenGreen === false,
+    "the mark clears",
+  )
+  expect(merges()).toHaveLength(1)
+})
+
+test("merge when green merges a head pushed after the owner approved", async () => {
+  const { runner, folder, thread, gh, pull, merges } = await pendingMerge()
+  // Head B lands while the runner is off, and its checks pass.
+  await runner.stop()
+  const pushed = "c".repeat(40)
+  pull(greenPull(pushed))
+  const next = startCore(gh, { folder })
+  await waitFor(
+    () =>
+      next
+        .log(thread)
+        ?.some(({ event }) => event.type === "pr.merge.cancelled") ?? false,
+    "the line in the thread",
+  )
+  expect(summaryOf(next, thread)?.pullRequests?.[0]).toMatchObject({
+    head: pushed,
+    mergeWhenGreen: false,
+  })
+  // More reads of the green head B merge nothing.
+  const reads = gh.calls().length
+  await waitFor(() => gh.calls().length > reads + 2, "more reads")
+  expect(merges()).toEqual([])
+})
+
+test("a stale card blocks a newly approved commit", async () => {
+  const { runner, gh, state, command, merges } = await linkedMerge()
+  const head = "c".repeat(40)
+  gh.set({ ...state, pulls: { [`${REPOSITORY}#7`]: openPull(7, head) } })
+  expect((await runner.command({ ...command, head, when: "now" })).state).toBe(
+    "accepted",
+  )
+  expect(merges()[0]).toContain(`--match-head-commit=${head}`)
+})
+
+test("merge when green waits forever without checks", async () => {
+  const { runner, thread, command, pull } = await linkedMerge()
+  pull({
+    ...openPull(7, mergeHead),
+    commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+  })
+  const receipt = await runner.command(command)
+  expect(receipt.state).toBe("refused")
+  expect(summaryOf(runner, thread)?.pullRequests?.[0]?.mergeWhenGreen).toBe(
+    false,
+  )
+})
+
+test("taking back an idle merge sends a disable request to GitHub", async () => {
+  const { runner, command, merges } = await linkedMerge()
+  expect((await runner.command({ ...command, when: "off" })).state).toBe(
+    "accepted",
+  )
+  expect(merges()).toEqual([])
 })

@@ -10,7 +10,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 6
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -82,9 +82,38 @@ CREATE TABLE pull_requests (
 ) STRICT, WITHOUT ROWID;
 `
 
-// Version 4: the `repositories` table of the trust mark (runner spec 5.11
+// Version 4: the head commit that the owner approved for the runner's own
+// merge when green mark, so the mark survives a restart (spec 5.9).
+const VERSION_4 = `
+ALTER TABLE pull_requests ADD COLUMN approved_head TEXT;
+`
+
+// Version 5: the attachment store (runner issue 09, spec 5.16). A ref names
+// no foreign key: the `hub` owner is no thread, and the sweep reads refs
+// before it removes a file.
+const VERSION_5 = `
+CREATE TABLE attachments (
+  hash TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL,
+  media_type TEXT,
+  bytes INTEGER NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  name TEXT NOT NULL,
+  uploaded_at INTEGER NOT NULL,
+  last_upload_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE attachment_refs (
+  owner TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  PRIMARY KEY (owner, hash)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX attachment_refs_hash ON attachment_refs (hash);
+`
+
+// Version 6: the `repositories` table of the trust mark (runner spec 5.11
 // and 5.16), and the marks of the first start of this round.
-const VERSION_4_TABLE = `
+const VERSION_6_TABLE = `
 CREATE TABLE repositories (
   id TEXT PRIMARY KEY NOT NULL,
   folder TEXT NOT NULL UNIQUE,
@@ -103,7 +132,7 @@ CREATE TABLE repositories (
  * that does not hold the temp folder (`canHoldMark`): a mark covers each
  * folder below it, so a mark on a shared folder such as `/tmp` would trust
  * a folder that another user makes there. A folder that is gone gets no
- * row. The step runs once, when the store reaches version 4, so it never
+ * row. The step runs once, when the store reaches version 6, so it never
  * marks a folder again.
  */
 function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
@@ -149,7 +178,9 @@ const STEPS: Step[][] = [
   [VERSION_1],
   [VERSION_2],
   [VERSION_3],
-  [VERSION_4_TABLE, markFirstFolders],
+  [VERSION_4],
+  [VERSION_5],
+  [VERSION_6_TABLE, markFirstFolders],
 ]
 
 /**

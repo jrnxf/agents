@@ -1,5 +1,7 @@
 import { join } from "node:path"
 
+import { attachmentLimits } from "../attachments/limits"
+import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { providerModes } from "../providers"
@@ -74,6 +76,11 @@ export type RunnerOptions = {
   github?: GithubClient
   /** The times of the watch. A test makes them short. */
   watchPace?: Partial<WatchPace>
+  /**
+   * The time between two sweeps of the attachments. 0 turns off only the
+   * timer: the sweep at the start still runs.
+   */
+  sweepMs?: number
 }
 
 export type Runner = {
@@ -125,6 +132,8 @@ export type Runner = {
   readonly children: Children
   /** The pull requests for the `pr` tools, or null with no GitHub client. */
   readonly pulls: PullRequestAccess | null
+  /** The attachment store: the bytes and their rows (runner spec 5.9). */
+  readonly attachments: AttachmentStore
   /**
    * Resolves when the runner sent each notice that a crash lost (build
    * plan, gap 15), after `ready`.
@@ -185,6 +194,12 @@ export function startRunner(options: RunnerOptions): Runner {
   // The marks of the first start hold no repository: read each one now, in
   // the background. A stop during it ends the reads.
   void repositories.fill().catch(() => {})
+  const clock = options.now ?? Date.now
+  const attachments = makeAttachmentStore({
+    folder: options.folder,
+    rows: store.attachments,
+    now: clock,
+  })
   /**
    * The host of each thread. A host whose restart check failed stays here,
    * stopped, so each command of its thread rejects with `HostStopped` until
@@ -314,6 +329,7 @@ export function startRunner(options: RunnerOptions): Runner {
 
   function makeHost(thread: string): ThreadHost {
     const host = makeThreadHost({
+      ...(watch ? { pullRequest: watch.command } : {}),
       store,
       repositories,
       thread,
@@ -439,6 +455,11 @@ export function startRunner(options: RunnerOptions): Runner {
           ]
         }),
       link: linkPullRequest,
+      async mergeCancelled(thread, number) {
+        const host = hosts.get(thread)
+        if (host && !host.closed && !host.deleting)
+          await host.mergeCancelled(number)
+      },
       changed(thread) {
         if (thread !== null) {
           show(thread)
@@ -466,6 +487,20 @@ export function startRunner(options: RunnerOptions): Runner {
     () =>
       sweepShellRecords(records, { keep: named, booted: processes.bootedAt }),
   )
+
+  // The sweep of the attachments, at the start and then each hour (spec
+  // 5.9). A file that a thread or the hub holds stays.
+  let sweeping: Promise<unknown> = Promise.resolve()
+  function sweep() {
+    if (stopped) return
+    sweeping = attachments.sweep(clock()).catch((error: unknown) => {
+      console.error("The sweep of the attachments failed.", error)
+    })
+  }
+  sweep()
+  const sweepMs = options.sweepMs ?? attachmentLimits.sweepMs
+  const sweepTimer = sweepMs > 0 ? setInterval(sweep, sweepMs) : null
+  sweepTimer?.unref()
 
   async function command(command: Command): Promise<Receipt> {
     if (stopped) throw new Error("The runner stopped.")
@@ -550,6 +585,7 @@ export function startRunner(options: RunnerOptions): Runner {
     children,
     pulls,
     repositories,
+    attachments,
     command,
     threads: () => list.summaries(),
     followThreads: (cursor) => list.follow(cursor),
@@ -627,6 +663,7 @@ export function startRunner(options: RunnerOptions): Runner {
     stop() {
       stopping ??= (async () => {
         stopped = true
+        if (sweepTimer !== null) clearInterval(sweepTimer)
         watch?.stop()
         watchers.clear()
         const open = [...hosts.values()]
@@ -640,6 +677,8 @@ export function startRunner(options: RunnerOptions): Runner {
           await Promise.all(open.map((host) => host.close()))
         } finally {
           keepAwake.stop()
+          // A sweep in flight reads the store.
+          await sweeping
           store.close()
         }
       })()

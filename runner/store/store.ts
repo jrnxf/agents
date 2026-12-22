@@ -11,9 +11,11 @@ import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 
+import { attachmentRows, type AttachmentRows } from "./attachments"
 import { migrate } from "./migrate"
 import { run } from "./run"
 import {
+  attachmentRefs,
   driver,
   entries,
   pullRequests,
@@ -87,6 +89,8 @@ export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
   readAt: number | null
   autoFix: boolean
   tries: number
+  /** The head commit of the merge when green mark, or null. */
+  approvedHead: string | null
   mergeMark: boolean
 }
 
@@ -139,6 +143,11 @@ export type StepWrite = {
    * same step. A pull request that the thread has keeps its row.
    */
   pullRequest?: NewPullRequest
+  /**
+   * The files that the thread now holds: a row of `attachment_refs` for
+   * each, with the `user.message` of the same step (runner spec 5.9).
+   */
+  holds?: readonly string[]
 }
 
 /** The serial lane of one thread (rule 3). */
@@ -209,6 +218,14 @@ export type Store = {
     at: number,
   ): boolean
   /**
+   * Sets the runner's merge when green mark on the head commit that the
+   * owner approved, or clears it with null. False when the row is gone.
+   */
+  setMergeMark(
+    key: { thread: string; repository: string; number: number },
+    head: string | null,
+  ): boolean
+  /**
    * The one write outside a step (rule 2): the count of restart recoveries,
    * before the driver call of a resume.
    */
@@ -219,6 +236,8 @@ export type Store = {
    * retry of the delete gets it, also after a restart (protocol rule 6).
    */
   deleteThread(thread: string, receipt?: KeptCommand): void
+  /** The rows of the attachment store (runner spec 5.16). */
+  readonly attachments: AttachmentRows
   /** The repository list, by folder. */
   repositories(): StoredRepository[]
   /**
@@ -392,8 +411,22 @@ function pullRequestOf(
     readAt: row.readAt,
     autoFix: row.autoFix,
     tries: row.tries,
+    approvedHead: row.approvedHead,
     mergeMark: row.mergeMark,
   }
+}
+
+/** The where clause of one pull request row. */
+function pullRequestKey(key: {
+  thread: string
+  repository: string
+  number: number
+}) {
+  return and(
+    eq(pullRequests.thread, key.thread),
+    eq(pullRequests.repository, key.repository),
+    eq(pullRequests.number, key.number),
+  )
 }
 
 export function openStore(options: StoreOptions): Store {
@@ -555,6 +588,16 @@ export function openStore(options: StoreOptions): Store {
                 .run(),
             )
           }
+          const holds = [...new Set(step.holds ?? [])]
+          if (holds.length > 0) {
+            run(() =>
+              tx
+                .insert(attachmentRefs)
+                .values(holds.map((hash) => ({ owner: thread, hash })))
+                .onConflictDoNothing()
+                .run(),
+            )
+          }
           const saved = step.driver
           if (
             saved &&
@@ -627,8 +670,11 @@ export function openStore(options: StoreOptions): Store {
     )
   }
 
+  const files = attachmentRows(orm)
+
   return {
     runnerId: () => id,
+    attachments: files,
 
     lane(thread) {
       const known = lanes.get(thread)
@@ -772,13 +818,19 @@ export function openStore(options: StoreOptions): Store {
         orm
           .update(pullRequests)
           .set({ read: JSON.stringify(read), readAt: at })
-          .where(
-            and(
-              eq(pullRequests.thread, key.thread),
-              eq(pullRequests.repository, key.repository),
-              eq(pullRequests.number, key.number),
-            ),
-          )
+          .where(pullRequestKey(key))
+          .returning({ number: pullRequests.number })
+          .all(),
+      )
+      return updated.length === 1
+    },
+
+    setMergeMark(key, head) {
+      const updated = run(() =>
+        orm
+          .update(pullRequests)
+          .set({ mergeMark: head !== null, approvedHead: head })
+          .where(pullRequestKey(key))
           .returning({ number: pullRequests.number })
           .all(),
       )
@@ -825,6 +877,13 @@ export function openStore(options: StoreOptions): Store {
             tx
               .delete(pullRequests)
               .where(eq(pullRequests.thread, thread))
+              .run(),
+          )
+          // The next sweep removes each file that no other owner holds.
+          run(() =>
+            tx
+              .delete(attachmentRefs)
+              .where(eq(attachmentRefs.owner, thread))
               .run(),
           )
           run(() => tx.delete(threads).where(eq(threads.id, thread)).run())
