@@ -76,3 +76,34 @@ test.each([
     expect(shown).toBe("curl -H 'Bearer [redacted]' x")
   },
 )
+
+// Bug: an ACP tool output that changes sends a cut, and the sink held back
+// the last word of it. That tail went out later with the cut flag too, so
+// each client replaced the whole output with the last word.
+test("the held tail of a cut tool output adds to it", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token: registry.issue("thread-a"),
+    redact: registry.redact,
+  })
+  const output = (text: string, cut?: true): DeltaEvent => ({
+    type: "tool.output",
+    step: 1,
+    toolUseId: "u1",
+    text,
+    ...(cut ? { cut } : {}),
+    stored: false,
+  })
+  sink.live("turn-1", output("old output"))
+  sink.live("turn-1", output("new output abc", true))
+  sink.ended("turn-1", { result: stoppedResult(success) })
+  // What a client shows: a cut replaces the output, other parts add to it.
+  let shown = ""
+  for (const call of record.calls) {
+    if (call.kind !== "live" || call.delta.type !== "tool.output") continue
+    shown = call.delta.cut === true ? call.delta.text : shown + call.delta.text
+  }
+  expect(shown).toBe("new output abc")
+})

@@ -122,6 +122,12 @@ export function redactedSink(
     const now = text.slice(0, text.length - tail.length)
     // A delta with no text to send yet sends nothing, unless it cuts.
     if (now !== "" || cut) out(turn, stream, now)
+    // Only the first part of a cut replaces the output. The held tail of it
+    // goes out later, and it must add to that part, not replace it.
+    if (delta.type === "tool.output" && cut) {
+      const { cut: _cut, ...rest } = delta
+      stream.delta = rest
+    }
   }
 
   // Sends each tail that waits, of one step or of the whole turn. A stream

@@ -34,6 +34,8 @@ A Codex or an ACP thread gets the same tools as a Claude thread. T3 Code passes 
 - Item 2: rule 3 of the tools for threads spec holds for the hops of the runner (`session/new` over stdin, the `env` of the bridge). The agent decides how it starts its MCP servers. An adapter on the Claude Agent SDK with the default `mcpServersDelivery` of `argv` puts the token on the command line of its Claude Code. The driver cannot control that, so the limit is in section 5.3 of that spec.
 - Item 1: each server name has the prefix `agents_` (`agents_thread`, `agents_pr`, `agents_chat`), and the map takes it off, so a tool call reads as `mcp__thread__start` in the events. Codex merges a `config` entry into the owner's own server of the same name: with an owner stdio server `pr`, Codex 0.167.1 refused `thread/start` ("url is not supported for stdio"). T3 Code names its one server after the product too (`t3-code`).
 - Item 3: the sink wrapper of `runner/mcp/redact.ts` holds back the trailing run of token characters of each live text and puts it in front of the next delta, so a token in two deltas does not reach a client. A stored event of the step, an approval, a question and the end of the turn send the tail first. The Claude driver uses the same wrapper.
+- Item 3: only the first part of a cut `tool.output` replaces the output. Its held tail goes out later without the cut flag, so it adds to that part.
+- Item 1: an owner's own Codex server named `thread`, `pr` or `chat` keeps its name, so its tools read as `mcp__thread__…` in the events, the same as the runner's tools. The owner installed that server, so the risk is low, and the map does not rename it.
 - Item 4: the bridge relays with the stdio server transport and the Streamable HTTP client transport of the MCP SDK. A request that does not reach the tool server gets a JSON-RPC error with the first line of the failure.
 - Test 2 checks that the token does not show, so its name says that: "no event or failure line of a … thread holds its bearer token", once for Codex and once for ACP (after an exit, after an error reply, and with the stderr tail cut inside the token). No log line of either driver holds agent text, so the name leaves log lines out.
 
@@ -44,6 +46,7 @@ A Codex or an ACP thread gets the same tools as a Claude thread. T3 Code passes 
 3. "an ACP agent that takes %s gets no thread tools" (http and stdio, the stdio one through the bridge)
 4. "a Codex thread starts with its tools when the owner's Codex has servers named thread, pr and chat"
 5. "a token in two live deltas of %s never reaches a client", in `runner/mcp/redact.test.ts`
+6. "the held tail of a cut tool output adds to it", in `runner/mcp/redact.test.ts`
 
 ## Dependencies
 
