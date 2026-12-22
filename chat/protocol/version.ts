@@ -6,6 +6,19 @@ import { z } from "zod"
 export const PROTOCOL_VERSION = 2
 
 /**
+ * The versions that a source speaks, from `min` to `max`: in `GET /v1/info`
+ * and in the `hello` frame of the line (hub copy spec 5.4).
+ */
+export const versionRangeSchema = z
+  .looseObject({
+    min: z.number().int().positive(),
+    max: z.number().int().positive(),
+  })
+  .refine((versions) => versions.min <= versions.max, {
+    message: "versions.min must not be above versions.max",
+  })
+
+/**
  * The answer of `GET /v1/info`: what a source is, and which versions of
  * the protocol it speaks, from `versions.min` to `versions.max`.
  */
@@ -13,14 +26,7 @@ export const sourceInfoSchema = z.looseObject({
   kind: z.enum(["runner", "hub"]),
   id: z.string(),
   name: z.string(),
-  versions: z
-    .looseObject({
-      min: z.number().int().positive(),
-      max: z.number().int().positive(),
-    })
-    .refine((versions) => versions.min <= versions.max, {
-      message: "versions.min must not be above versions.max",
-    }),
+  versions: versionRangeSchema,
   /**
    * The GitHub sign-in of a runner (tools for threads spec 5.9). Any text
    * passes, so a value of a newer runner breaks no reader: read it with
@@ -56,6 +62,16 @@ export const PROTOCOL_VERSION_HEADER = "Protocol-Version"
 
 /** The versions that a source speaks, from `min` to `max`. */
 export type VersionRange = { min: number; max: number }
+
+/**
+ * The highest version that both sides speak, or null when they share none
+ * (hub copy spec 5.4). The hub names it in `welcome`, or closes the line
+ * with `LINE_CLOSE.versionRunner` on null.
+ */
+export function pickVersion(a: VersionRange, b: VersionRange): number | null {
+  const highest = Math.min(a.max, b.max)
+  return highest >= Math.max(a.min, b.min) ? highest : null
+}
 
 /**
  * The protocol version of a request, or why the source refuses it.

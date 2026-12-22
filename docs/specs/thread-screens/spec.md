@@ -418,7 +418,7 @@ Round 12 shows "From your phone · taken by the Mac 14:02" under a message that 
 An `accepted` command and a `taken_back` command leave the mailbox (`chat/protocol/mailbox.ts`), so the list never shows them. The device knows `taken_back` from the answer of its own `DELETE`. It knows `accepted` because the command left the mailbox with no `DELETE` of its own.
 
 - The device that sent a command knows its id, so it can show the line. The device keeps the ids of the commands that it sent in local storage, so the line survives a reload.
-- The other device cannot tell where a message came from: `user.message` names its command, not its device. So the line "From your phone" on the Mac waits for a gap to close (section 5.14). Until then, the Mac shows no delivery line.
+- The other device cannot tell where a message came from yet. The protocol now gives `user.message` a `from` of kind `device` (hub copy issue 01), but the screen does not show it until hub copy issue 08. So the line "From your phone" on the Mac waits for that issue (section 5.14). Until then, the Mac shows no delivery line.
 - "The Mac" is the name of the runner of the thread. Through the hub, that name is a gap (section 5.14). Until it closes, the line says "the Mac", as the place pill does (section 5.2).
 
 ### 5.11 The Review entry
@@ -527,7 +527,7 @@ Each part of a screen, with what fills it. "On the wire" means an event, a frame
 | The focus on the composer after a cut turn that waits, and retry | The `result` of the cut turn, `turn.retry`. The message of the owner is a plain `message.send` | On the wire |
 | The failed turn line, and retry | `result` (`status`, `subtype`, `errors`, `text`), the `run.cancel`, the card answers and the limit sample of its turn, `turn.retry` | On the wire |
 | The delivery line on the sender | `mailbox` of the state, `user.message` (`draftId`, `command`), the mailbox `DELETE` path | On the wire. The hub copy builds it |
-| "From your phone" on the other device | — | Gap: `user.message` names no device |
+| "From your phone" on the other device | — | Gap: the protocol names the device (hub copy issue 01); the screen shows it in hub copy issue 08 |
 | A held command that is no message: `turn.cancel`, `queue.remove`, `option.set`, `approval.answer` | `mailbox` of the state, the `waiting` answer of the hub | Gap in the app: the hub keeps the command and answers `waiting`, but no screen shows it. The control acts as if the command went, and the effect comes when the Mac wakes. Until a later issue gives these commands a line, only a `message.send` and a `turn.retry` show that they wait |
 | Pull requests, their checks, who fixes a check, the try count | — | Gap: the pull request tools of the tools for threads spec. The `check` event covers the host sandbox only |
 | Merge, merge when green, ask to fix, retry | `message.send` for "Ask to fix", `turn.retry` for "Retry". Merge acts on GitHub | Gap for the two merges: the tools for threads spec |
