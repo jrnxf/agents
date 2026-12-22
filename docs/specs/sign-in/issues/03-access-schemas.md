@@ -1,6 +1,6 @@
 # The access schemas and error codes in the protocol
 
-Status: not built.
+Status: built in PR 546.
 
 Wave 1. Spec: [sign-in and pairing](../spec.md), sections 5.10 (the paths of the hub) and 5.12. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.11 and rule 7.
 
@@ -29,6 +29,8 @@ Each app (the web app, the Mac app, the runner and the Expo app later) uses one 
 ## Files
 
 New: `chat/protocol/access.ts`. Changed: `chat/protocol/index.ts`, `chat/protocol/commands.ts` (the code list, beside `command_unknown`), `docs/specs/thread-protocol/spec.md` (section 5.11).
+
+As built: the five codes are `ACCESS_REFUSAL` in `chat/protocol/access.ts`, not in `commands.ts`, as the copy codes are `COPY_REFUSAL` in `copy.ts`. `commands.ts` did not change.
 
 ## Dependencies
 
