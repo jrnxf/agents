@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 
 import {
+  deviceRenameSchema,
   deviceRowSchema,
   runnerAccessRowSchema,
   runnerHubPairSchema,
@@ -50,5 +51,24 @@ test("a runner pairs with a hub URL that is not https", () => {
   ).toBe(true)
   for (const url of ["http://hub.example.com", "javascript:alert(1)"]) {
     expect(runnerHubPairSchema.safeParse({ url, code }).success).toBe(false)
+  }
+})
+
+test("a device renames itself with an escape sequence", () => {
+  for (const name of [
+    "Safari on iPhone",
+    "iPad \u{1F468}\u200D\u{1F469}\u200D\u{1F467}",
+  ]) {
+    expect(deviceRenameSchema.safeParse({ name }).success).toBe(true)
+  }
+  for (const name of [
+    "Mac\u001b[1A\u001b[2K",
+    "Mac\rPixel",
+    "Mac\u0007",
+    "Mac\u202Eenohp",
+    "\u200B",
+    "Mac\u2028Pixel",
+  ]) {
+    expect(deviceRenameSchema.safeParse({ name }).success).toBe(false)
   }
 })
