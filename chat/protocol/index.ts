@@ -27,3 +27,6 @@ export * from "./thread-reference"
 
 // More drivers, issue 01.
 export * from "./providers"
+
+// Thread protocol issue 09: the seen mark.
+export * from "./seen"

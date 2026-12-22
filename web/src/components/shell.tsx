@@ -61,6 +61,7 @@ import {
 } from "@/lib/keys"
 import { readsHost, shell } from "@/lib/shell"
 import { openLayer, shortcutKey } from "@/lib/shortcut"
+import { useThreadAtEnd } from "@/lib/thread-at-end"
 import { cn } from "@/lib/utils"
 
 /**
@@ -140,13 +141,38 @@ function useLastThreadsPath(pathname: string): string {
   return last
 }
 
+const FOCUS_EVENTS = ["focus", "blur", "pageshow", "pagehide"] as const
+
+function subscribeFocus(listener: () => void): () => void {
+  for (const name of FOCUS_EVENTS) window.addEventListener(name, listener)
+  document.addEventListener("visibilitychange", listener)
+  return () => {
+    for (const name of FOCUS_EVENTS) window.removeEventListener(name, listener)
+    document.removeEventListener("visibilitychange", listener)
+  }
+}
+
+/** The window shows and has the focus. */
+function useWindowFocused(): boolean {
+  return React.useSyncExternalStore(
+    subscribeFocus,
+    () => document.visibilityState === "visible" && document.hasFocus(),
+    () => false,
+  )
+}
+
 /**
- * The owner saw the open thread of this Mac up to its last entry. A host
- * thread keeps the seen mark of its run page.
+ * The owner saw the open thread of this Mac up to its last entry: the view
+ * is open, the window has the focus and the last entry is in view
+ * (protocol 5.16). A window in the background writes no mark. The store
+ * writes to the source at most once each 2s for each thread. A host thread
+ * keeps the seen mark of its run page.
  */
 function useMarkSeen(thread: string | undefined) {
   const list = useThreadList()
   const snapshot = useThreadListSnapshot()
+  const focused = useWindowFocused()
+  const atEnd = useThreadAtEnd(thread)
   const open =
     thread === undefined
       ? undefined
@@ -155,10 +181,11 @@ function useMarkSeen(thread: string | undefined) {
   const local = open !== undefined && open.place !== "host"
   React.useEffect(() => {
     if (thread === undefined || !local || seq === undefined) return
+    if (!focused || !atEnd) return
     list.markSeen(thread).catch(() => {
       // The local mark is kept. Only a source write can fail.
     })
-  }, [list, local, seq, thread])
+  }, [list, local, seq, thread, focused, atEnd])
 }
 
 /**

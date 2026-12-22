@@ -15,6 +15,11 @@ export const threads = sqliteTable("threads", {
   archived: integer("archived", { mode: "boolean" }).notNull().default(false),
   /** The count of restart recoveries in a row (runner spec 5.5). */
   recoveries: integer("recoveries").notNull().default(0),
+  /**
+   * The seen mark (protocol 5.16): the last `seq` that the owner saw, 0 for
+   * none. It only grows, and it is never past `last_seq`.
+   */
+  seenSeq: integer("seen_seq").notNull().default(0),
 })
 
 /** Each entry of each log. */

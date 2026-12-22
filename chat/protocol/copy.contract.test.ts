@@ -19,6 +19,7 @@ import {
   runnerFrameSchema,
 } from "./line"
 import { type Mailbox, moveMailbox, waitingFor } from "./mailbox"
+import { raiseSeen } from "./seen"
 import { type Entry, type Log, logSchema, type ThreadSummary } from "./thread"
 import { PROTOCOL_VERSION } from "./version"
 
@@ -414,4 +415,188 @@ test("a copy follows a log of three turns through a drop and a command from the 
   expect(hub.mailbox).toEqual([])
   // An entry crosses once, and once more when a drop lost it.
   expect(Math.max(...crossed.values())).toBeLessThanOrEqual(2)
+})
+
+// --- The seen mark (spec 5.16, and 5.24 item 4) --------------------------------
+//
+// Bug: the owner reads a thread on the phone while the line of the Mac is
+// down, and the Mac shows it as new for good. Or a late `seen` frame moves a
+// mark back, and a read thread shows as new again.
+//
+// Each side keeps its mark with `raiseSeen`. A side sends `seen` when its own
+// devices raise its mark. After a connect, the `index` carries `seenSeq`, and
+// the hub sends `seen` when its mark is larger. Frames cross as JSON text and
+// each side checks them with its schema. The runner side of the socket is
+// hub copy issues 03 to 05.
+
+/** The last `seq` of the log of the thread, on both sides. */
+const SEEN_LAST = 40
+
+type SeenSide = { mark: number }
+
+class SeenLine {
+  open = true
+  up: string[] = []
+  down: string[] = []
+
+  toHub(frame: RunnerFrame): void {
+    if (this.open) this.up.push(JSON.stringify(frame))
+  }
+
+  toRunner(frame: HubFrame): void {
+    if (this.open) this.down.push(JSON.stringify(frame))
+  }
+
+  drop(): void {
+    this.open = false
+    this.up = []
+    this.down = []
+  }
+}
+
+/** A device of one side raises the mark of that side. */
+function seeOn(
+  side: SeenSide,
+  seq: number,
+  send: (frame: { type: "seen"; thread: string; seq: number }) => void,
+): void {
+  const next = raiseSeen(side.mark, seq, SEEN_LAST)
+  if (next === side.mark) return
+  side.mark = next
+  send({ type: "seen", thread, seq: next })
+}
+
+function connectSeen(runner: SeenSide): SeenLine {
+  const line = new SeenLine()
+  line.toHub({
+    type: "index",
+    threads: [
+      {
+        thread,
+        log: "log-1",
+        seq: SEEN_LAST,
+        summary: { ...summary(SEEN_LAST), seenSeq: runner.mark },
+      },
+    ],
+  })
+  return line
+}
+
+function hubSees(hub: SeenSide, line: SeenLine, frame: RunnerFrame): void {
+  if (frame.type === "seen") {
+    hub.mark = raiseSeen(hub.mark, frame.seq, SEEN_LAST)
+    return
+  }
+  if (frame.type !== "index") return
+  for (const item of frame.threads) {
+    const theirs = item.summary.seenSeq ?? 0
+    hub.mark = raiseSeen(hub.mark, theirs, item.seq)
+    if (hub.mark > theirs)
+      line.toRunner({ type: "seen", thread, seq: hub.mark })
+  }
+}
+
+function runnerSees(runner: SeenSide, frame: HubFrame): void {
+  if (frame.type === "seen") {
+    runner.mark = raiseSeen(runner.mark, frame.seq, SEEN_LAST)
+  }
+}
+
+/** A small seeded random source, so a failure names its seed. */
+function randomOf(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296
+  }
+}
+
+/**
+ * Gives one frame on the way, picked at random from either queue, so the
+ * frames come in any order. A frame may come a second time.
+ */
+function deliverOne(
+  line: SeenLine,
+  runner: SeenSide,
+  hub: SeenSide,
+  random: () => number,
+): boolean {
+  const queues = [line.up, line.down].filter((queue) => queue.length > 0)
+  const queue = queues[Math.floor(random() * queues.length)]
+  if (queue === undefined) return false
+  const [text] = queue.splice(Math.floor(random() * queue.length), 1)
+  if (text === undefined) return false
+  if (random() < 0.2) queue.push(text)
+  if (queue === line.up) {
+    hubSees(hub, line, runnerFrameSchema.parse(JSON.parse(text)))
+  } else {
+    runnerSees(runner, hubFrameSchema.parse(JSON.parse(text)))
+  }
+  return true
+}
+
+function deliverAll(
+  line: SeenLine,
+  runner: SeenSide,
+  hub: SeenSide,
+  random: () => number,
+): void {
+  while (deliverOne(line, runner, hub, random));
+}
+
+test("a seen mark from the phone is lost when the line drops", () => {
+  // The phone reads to 30 on the hub while the line is down. The Mac reads
+  // to 20 and sends a frame that is lost. The connect brings both to 30.
+  const runner: SeenSide = { mark: 0 }
+  const hub: SeenSide = { mark: 0 }
+  let line = connectSeen(runner)
+  const once = randomOf(1)
+  deliverAll(line, runner, hub, once)
+  line.drop()
+  seeOn(hub, 30, (frame) => line.toRunner(frame))
+  seeOn(runner, 20, (frame) => line.toHub(frame))
+  line = connectSeen(runner)
+  deliverAll(line, runner, hub, once)
+  expect([runner.mark, hub.mark]).toEqual([30, 30])
+
+  // Each side raises its mark many times, with drops, repeats and any
+  // order. Both sides end with the larger mark, and a mark never goes back.
+  for (let seed = 1; seed <= 300; seed++) {
+    const random = randomOf(seed)
+    const mac: SeenSide = { mark: 0 }
+    const phone: SeenSide = { mark: 0 }
+    let wire = connectSeen(mac)
+    let highest = 0
+    for (let step = 0; step < 40; step++) {
+      const before = [mac.mark, phone.mark]
+      const roll = random()
+      // A mark past the log is lowered to the last entry.
+      const seq = Math.floor(random() * (SEEN_LAST + 10))
+      if (roll < 0.2) {
+        seeOn(mac, seq, (frame) => wire.toHub(frame))
+        highest = Math.max(highest, Math.min(seq, SEEN_LAST))
+      } else if (roll < 0.4) {
+        seeOn(phone, seq, (frame) => wire.toRunner(frame))
+        highest = Math.max(highest, Math.min(seq, SEEN_LAST))
+      } else if (roll < 0.5) {
+        wire.drop()
+      } else if (roll < 0.6 && !wire.open) {
+        wire = connectSeen(mac)
+      } else {
+        deliverOne(wire, mac, phone, random)
+      }
+      expect(mac.mark).toBeGreaterThanOrEqual(before[0] ?? 0)
+      expect(phone.mark).toBeGreaterThanOrEqual(before[1] ?? 0)
+    }
+    if (!wire.open) wire = connectSeen(mac)
+    deliverAll(wire, mac, phone, random)
+    expect({ seed, mac: mac.mark, phone: phone.mark }).toEqual({
+      seed,
+      mac: highest,
+      phone: highest,
+    })
+  }
 })

@@ -10,6 +10,7 @@ import { MARKS_KEY, memoryStorage, readMarks } from "./marks"
 import { needsYouSet, ownerInputOf } from "./needs-you"
 import {
   createThreadList,
+  SEEN_WRITE_MS,
   type ThreadList,
   type ThreadListSnapshot,
 } from "./store"
@@ -50,6 +51,8 @@ type StreamPlan = {
  */
 function fakeRunner(threads: readonly ThreadRow[]) {
   const calls: Call[] = []
+  /** The `seq` of each `PUT /seen`, in order. */
+  const seenBodies: number[] = []
   const encoder = new TextEncoder()
   let start = crypto.randomUUID()
   let last = 0
@@ -118,6 +121,21 @@ function fakeRunner(threads: readonly ThreadRow[]) {
           : null
       return Response.json({ command: id, state: "waiting" })
     }
+    if (path.endsWith("/seen") && init?.method === "PUT") {
+      // The runner keeps the larger mark and lists the thread again.
+      const thread = decodeURIComponent(path.split("/")[3] ?? "")
+      const body: unknown = JSON.parse(String(init.body))
+      const seq =
+        typeof body === "object" && body !== null && "seq" in body
+          ? Number(body.seq)
+          : 0
+      seenBodies.push(seq)
+      const row = changes.get(thread)?.row
+      if (row !== undefined && row !== null && seq > (row.seenSeq ?? 0)) {
+        set(thread, { ...row, seenSeq: seq })
+      }
+      return Response.json({ seq })
+    }
     if (path === "/v1/threads/events") {
       const plan = nextStream
       nextStream = null
@@ -151,6 +169,7 @@ function fakeRunner(threads: readonly ThreadRow[]) {
   return {
     fetch,
     calls,
+    seenBodies,
     /** How many list streams the app opened. */
     streams: () =>
       calls.filter((call) => call.path === "/v1/threads/events").length,
@@ -401,6 +420,50 @@ test("with no seen path, opening a thread sends no PUT and moves the local mark"
   expect(readMarks(storage).seen).toEqual({ [failed.id]: 20 })
   expect(storage.get(MARKS_KEY)).not.toBeNull()
   expect(list.snapshot().needsYou.has(failed.id)).toBe(false)
+})
+
+// Bug: an open thread that streams sent one `PUT /seen` for each entry.
+test("an open thread sends at most one seen PUT each 2s, with the mark the owner saw", async () => {
+  const thread = summary({ state: "running", seq: 12 })
+  const runner = fakeRunner([thread])
+  let clock = NOW
+  const list = createThreadList({
+    sources: [
+      { key: "runner", kind: "runner", baseUrl: RUNNER_BASE, seenPath: true },
+    ],
+    storage: memoryStorage(),
+    fetch: runner.fetch,
+    now: () => clock,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  await until(list, isLive)
+
+  await list.markSeen(thread.id)
+  expect(runner.seenBodies).toEqual([12])
+
+  jest.useFakeTimers()
+  try {
+    for (const seq of [13, 14]) {
+      runner.put({ ...thread, seq, seenSeq: 12 })
+      await until(list, (snapshot) =>
+        snapshot.all.some((row) => row.summary.seq === seq),
+      )
+      clock += 100
+      await list.markSeen(thread.id)
+    }
+    expect(runner.seenBodies).toEqual([12])
+
+    clock = NOW + SEEN_WRITE_MS
+    jest.advanceTimersByTime(SEEN_WRITE_MS)
+    await until(list, (snapshot) =>
+      snapshot.all.some((row) => row.summary.seenSeq === 14),
+    )
+    expect(runner.seenBodies).toEqual([12, 14])
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 // Risk of the runner update that sets `failed`: each old thread whose last

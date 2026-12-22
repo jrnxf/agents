@@ -1,6 +1,6 @@
 # The seen mark on the runner and the line
 
-Status: not built.
+Status: built in PR (open).
 
 Wave 5. Spec: [thread protocol](../spec.md), sections 5.8 and 5.16, and the owner's picks of 2026-12-21, second round (protocol question 7.5).
 

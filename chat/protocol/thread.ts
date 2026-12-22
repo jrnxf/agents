@@ -268,6 +268,12 @@ export const threadSummarySchema = z.looseObject({
    * with no watch, or with no GitHub sign-in, leaves it out.
    */
   pullRequests: z.array(pullRequestViewSchema).optional(),
+  /**
+   * The seen mark of the source (spec 5.16): the last `seq` that the owner
+   * saw, from 0, never past `seq`. State of the reader, not a fact of the
+   * log. A source with no seen path leaves it out.
+   */
+  seenSeq: z.number().int().nonnegative().optional(),
   /** Hub only: the runner of the thread and whether its line is open now. */
   owner: threadOwnerSchema.optional(),
   /** Hub only: how many commands of the thread wait in the mailbox. */

@@ -19,8 +19,8 @@ export type SourceConfig = {
   /** The base URL of the paths, such as `app://app/runner`. */
   baseUrl: string
   /**
-   * The source serves `PUT /v1/threads/:thread/seen`. No source does yet
-   * (protocol question 7.5), so the app keeps a local seen mark only.
+   * The source serves `PUT /v1/threads/:thread/seen` (protocol 5.16). The
+   * app keeps its local seen mark as well, and takes the larger.
    */
   seenPath?: boolean
 }
@@ -79,7 +79,14 @@ export function initialSourceState(config: SourceConfig): SourceState {
  * origin. A paired hub joins the list when the sign-in spec lands.
  */
 export function shellSources(origin: string): SourceConfig[] {
-  return [{ key: "runner", kind: "runner", baseUrl: `${origin}${BRIDGE_PATH}` }]
+  return [
+    {
+      key: "runner",
+      kind: "runner",
+      baseUrl: `${origin}${BRIDGE_PATH}`,
+      seenPath: true,
+    },
+  ]
 }
 
 /** The sources of the browser build: the host threads of the service. */
