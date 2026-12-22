@@ -210,7 +210,7 @@ A note on a whole file needs no field today. GitHub has `subject_type: file`, an
 
 `DiffLine` needs the old line number. The diff issue adds `oldLine` to each `same` and `removed` line in `chat/client/steps.ts`. A line after a cut keeps `null`. A selection whose end has no number on its side takes the nearest known number of that side, and the copy shows the lines.
 
-The old line numbers come from the `diff` of the `tool.result` (thread protocol spec 5.2): unified diff text with the start lines of both files in each hunk head, as the Codex app-server sends a diff for each file and GitHub keeps `diff_hunk`. The Claude driver fills it from the hunks of an Edit or Write result. A result with no `diff` (an older runner, a recording, a new file, or a diff over 32,000 bytes of JSON) shows the diff of the input with no old numbers, as today.
+The old line numbers come from the `diff` of the `tool.result` (thread protocol spec 5.2): unified diff text with the start lines of both files in each hunk head, as the Codex app-server sends a diff for each file and GitHub keeps `diff_hunk`. The Claude driver fills it from the hunks of an Edit or Write result. A result with no `diff` (an older runner, a recording, a result whose tool gives no hunks, or a diff over 32,000 bytes of JSON) shows the diff of the input with no old numbers, as today.
 
 ### 5.5 A part of a page or a diagram
 
