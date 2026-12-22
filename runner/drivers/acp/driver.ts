@@ -59,10 +59,12 @@ const secretName =
   /KEY|TOKEN|SECRET|PASS|CREDENTIAL|AUTH|COOKIE|DSN|(^|_)PAT($|_)/i
 
 // The user part of a URL, as `postgres://user:password@host` or a git
-// remote with a token in it. The lookbehind starts a match only at the
-// start of a scheme, so a long run of word characters stays linear.
-const urlUser =
-  /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^\s:/@]*)(:[^\s@/]*)?@/gi
+// remote with a token in it. The scheme takes 32 characters at most, so
+// a long run of word characters stays linear.
+const urlUser = /([a-z][a-z0-9+.-]{0,31}:\/\/)([^\s:/@]*)(:[^\s@/]*)?@/gi
+
+// User names that name no one, as in `ssh://git@github.com`, stay.
+const plainUsers = new Set(["git", "anonymous"])
 
 /**
  * Removes secrets from the stderr tail of an agent before it goes into a
@@ -95,9 +97,11 @@ export function scrubSecrets(
   return clean.replaceAll(
     urlUser,
     (_, scheme: string, user: string, password?: string) =>
-      password === undefined
-        ? `${scheme}[redacted]@`
-        : `${scheme}${user}:[redacted]@`,
+      password !== undefined
+        ? `${scheme}${user}:[redacted]@`
+        : plainUsers.has(user)
+          ? `${scheme}${user}@`
+          : `${scheme}[redacted]@`,
   )
 }
 
@@ -860,14 +864,18 @@ export function makeAcpDriver(
       max_turn_requests: `${agent.name} reached its limit of model requests.`,
       refusal: `${agent.name} refused the turn.`,
     }
+    // The agent names an unknown stop reason, so it goes through the scrub
+    // in every field.
+    const reason = Object.hasOwn(reasons, stopReason)
+      ? stopReason
+      : scrub(stopReason)
     return {
       ...errorResult(
-        stopReason,
-        reasons[stopReason] ??
-          scrub(`${agent.name} ended the turn: ${stopReason}.`),
+        reason,
+        reasons[reason] ?? `${agent.name} ended the turn: ${reason}.`,
         usage,
         null,
-        stopReason,
+        reason,
       ),
       totalCostUsd: sessionCost,
       text,

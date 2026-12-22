@@ -426,6 +426,8 @@ test("the stderr tail of an ACP agent shows no key of the runner or the agent", 
     "mail login smtp-pass-0123456789 and pat-github-0123456789",
     "remote https://ghp_tokenvalue1234567@github.com/o/r.git",
     "db postgres://app:hunter2hunter2@db.example.com/main",
+    "proxy -https://u:dashpass99@proxy.example.com",
+    "remote ssh://git@github.com/o/r.git",
   ].join("\n")
   const clean = scrubSecrets(
     tail,
@@ -446,6 +448,8 @@ test("the stderr tail of an ACP agent shows no key of the runner or the agent", 
   expect(clean).not.toContain("ghp_tokenvalue")
   expect(clean).not.toContain("hunter2")
   expect(clean).toContain("postgres://app:[redacted]@db.example.com")
+  expect(clean).not.toContain("dashpass99")
+  expect(clean).toContain("ssh://git@github.com")
   expect(clean).toContain("/home/user")
   expect(clean).toContain("/usr/bin:/bin")
 })
