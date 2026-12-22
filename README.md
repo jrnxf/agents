@@ -1,10 +1,13 @@
 <p align="center">
-  <img src="docs/images/logo.svg" width="72" height="72" alt="agents">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo.svg" width="181" height="56" alt="tiller">
+  </picture>
 </p>
 
 <h1 align="center">Agents that work while you don't.</h1>
 
-<p align="center">agents is a small, self-hosted app that runs your own Claude agents. Anyone can install it, and each install serves one user. You write an agent in one TypeScript file. It runs on a schedule, on a webhook or when you start it, and you watch, steer and approve each run from a browser or your phone.</p>
+<p align="center">tiller is a small, self-hosted app that runs your own Claude agents. Anyone can install it, and each install serves one user. You write an agent in one TypeScript file. It runs on a schedule, on a webhook or when you start it, and you watch, steer and approve each run from a browser or your phone.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Bun-1.4.5%2B-171717" alt="Bun 1.4.5 or later">
