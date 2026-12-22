@@ -510,7 +510,7 @@ function checkFiles(
       return {
         refusal: {
           code: HOST_REFUSAL.nameInvalid,
-          message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character.`,
+          message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character, line separator or bidi control.`,
         },
       }
     }

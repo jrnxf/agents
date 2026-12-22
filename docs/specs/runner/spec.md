@@ -371,7 +371,7 @@ The owner decided where the bytes live and the first limits on 2026-12-21 (secti
 **The upload: `POST /v1/attachments?name=<name>`.**
 
 - The body is the raw bytes. `Content-Length` is required: with none, the answer is 411. An empty body answers 400, as on the host. The runner does not read the `Content-Type` of the request.
-- `name` is required: 1 to 255 characters, with no `/` and no control character (`\p{Cc}`, which covers NUL), as the host checks (`platform/http/routes/attachments.ts`). Otherwise the answer is 400 `name_invalid`.
+- `name` is required: 1 to 255 characters, with no `/` and no control character, line separator or bidi control (`nameBreaksLine` of `chat/server/name.ts`: `\p{Cc}`, which covers NUL, plus U+2028, U+2029, U+202A to U+202E and U+2066 to U+2069), as the host checks (`platform/http/routes/attachments.ts`). Otherwise the answer is 400 `name_invalid`.
 - A `Content-Length` over 50 MiB answers 413 `file_too_large` before the runner reads the body.
 - The runner writes the body to a temp file in `attachments/` and hashes it as it reads. Then it finds the kind from the first bytes, as `chat/server/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script.
 - An image over 10 MiB answers 413 `image_too_large`, and the temp file goes.
@@ -400,7 +400,7 @@ The route follows the host route (`platform/http/routes/attachments.ts`), so the
 
 **What the driver gets.** The thread host gives the driver each reference with the path of a copy and the media type. The copy is in `threads/<thread>/files/<first 12 hex of the id>/<name>` of the data folder. The runner makes it with `clonefile` on APFS, so it costs no space, and with a plain copy elsewhere. The agent can change or remove its copy, and the stored file stays as it was (rule 8). The Claude driver passes `threads/<thread>/files` in `additionalDirectories` (section 2), so the agent can read the copies in each permission mode.
 
-The agent can write in that folder too (the Bash sandbox of Claude Code lets it write in `additionalDirectories`), and the runner runs outside the sandbox. So the runner never writes or removes through a link there. A copy goes only into a folder whose real path is its own path. When the agent put a file or a link where the folder of a copy goes, the file goes to the agent with no copy and no path. A file or a link at `files` stays out of `additionalDirectories`, and the turn goes on. The delete of a thread takes a link at `threads/<thread>` away, never what it names.
+The agent can write in that folder too (the Bash sandbox of Claude Code lets it write in `additionalDirectories`), and the runner runs outside the sandbox. So the runner never writes or removes through a link there. A copy goes only into a folder whose real path is its own path. The runner opens that folder with no link followed, checks the open folder, and copies into it by its descriptor (`fclonefileat` on macOS, `openat` on Linux). A link that a looping shell of the agent puts there after the check gets no copy (issue 20). When the agent put a file or a link where the folder of a copy goes, the file goes to the agent with no copy and no path. A file or a link at `files` stays out of `additionalDirectories`, and the turn goes on. The delete of a thread takes a link at `threads/<thread>` away, never what it names.
 
 The Claude driver then builds the user message as the host does (`chat/server/message.ts`, which was `platform/runtime/message.ts`):
 

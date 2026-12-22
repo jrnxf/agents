@@ -2,8 +2,8 @@
 // 5.9, "What the driver gets"). The agent reads, changes or removes its
 // copy, and the stored file stays as it was (rule 8). Each copy is
 // `threads/<thread>/files/<first 12 hex of the id>/<name>` of the data
-// folder. `copyFile` with FICLONE clones the file on APFS, so a copy costs
-// no space, and copies the bytes elsewhere.
+// folder. On macOS a copy is a clone on APFS, so it costs no space. Linux
+// copies the bytes (`./copy-at.ts`).
 //
 // The runner reads only the stored file. `read` of a driver file reads the
 // bytes from the store, never from the copy: the agent can replace its copy
@@ -15,10 +15,24 @@
 // that the agent made: a copy goes only into a folder whose real path is
 // its own path, and the remove of a thread takes a link away, never what it
 // names. A file that gets no copy goes to the agent with no path.
+//
+// A looping shell of the agent can swap the folder of a copy for a link
+// between the check and the copy (issue 20). So the runner opens the folder
+// with no link followed, checks the open folder, and copies into it by its
+// descriptor (`./copy-at.ts`), never by its path.
 import { constants } from "node:fs"
-import { copyFile, lstat, mkdir, realpath, rm, rmdir } from "node:fs/promises"
+import {
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rm,
+  rmdir,
+  type FileHandle,
+} from "node:fs/promises"
 import { extname, join } from "node:path"
 
+import { copyAt } from "./copy-at"
 import { isAttachmentId, type AttachmentStore } from "./store"
 
 import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
@@ -96,25 +110,65 @@ async function kindAt(path: string): Promise<"none" | "folder" | "other"> {
     const stat = await lstat(path)
     return stat.isDirectory() ? "folder" : "other"
   } catch (error) {
-    if (codeOf(error) === "ENOENT") return "none"
+    // ENOTDIR: a file in place of a folder above it.
+    if (codeOf(error) === "ENOENT" || codeOf(error) === "ENOTDIR") return "none"
     throw error
   }
 }
 
 /**
- * Makes a folder of copies, and says whether it is a real folder at its
- * own path. A file or a link that the agent put in its place makes it
- * false, and the runner writes nothing there.
+ * An error of a path that the agent changed during the call: it removed a
+ * folder, or put a file or a link in its place.
  */
-async function ownFolder(dir: string, expected: string): Promise<boolean> {
+function changed(error: unknown): boolean {
+  const code = codeOf(error)
+  return (
+    code === "ENOENT" ||
+    code === "ENOTDIR" ||
+    code === "EINVAL" ||
+    code === "ELOOP" ||
+    code === "EEXIST"
+  )
+}
+
+/**
+ * Makes a folder of copies and opens it, when it is a real folder at its
+ * own path. A file or a link that the agent put in its place gives null,
+ * and the runner writes nothing there.
+ */
+async function openOwnFolder(
+  dir: string,
+  expected: string,
+): Promise<FileHandle | null> {
+  let handle: FileHandle
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 })
+    // O_NOFOLLOW: a link at `<12 hex>` fails. O_DIRECTORY: so does a file.
+    handle = await open(
+      dir,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    )
   } catch (error) {
-    // A file at `files` or at `<12 hex>`.
-    if (codeOf(error) === "EEXIST" || codeOf(error) === "ENOTDIR") return false
+    if (changed(error)) return null
     throw error
   }
-  return (await realpath(dir)) === expected
+  try {
+    // The check comes after the open. A link at `files` that came and went
+    // gives an open folder with another inode than the folder at the path.
+    const real = await realpath(dir)
+    const at = await lstat(dir)
+    const opened = await handle.stat()
+    if (real === expected && at.dev === opened.dev && at.ino === opened.ino) {
+      return handle
+    }
+  } catch (error) {
+    if (!changed(error)) {
+      await handle.close()
+      throw error
+    }
+  }
+  await handle.close()
+  return null
 }
 
 export function makeAttachmentCopies(
@@ -155,21 +209,20 @@ export function makeAttachmentCopies(
       FILES_FOLDER,
       hex,
     )
-    let path: string | null = join(dir, copyName(ref.name))
-    if (!(await ownFolder(dir, expected))) {
-      path = null
-    } else if ((await kindAt(path)) === "none") {
+    const name = copyName(ref.name)
+    let path: string | null = null
+    const copy = copyAt()
+    const handle = copy === null ? null : await openOwnFolder(dir, expected)
+    if (copy !== null && handle !== null) {
       try {
-        // EXCL: a copy that came first stays, and a link at the path is
-        // never followed. FICLONE: a clone on APFS, and a plain copy where
-        // the file system has no clone.
-        await copyFile(
-          source,
-          path,
-          constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
-        )
-      } catch (error) {
-        if (codeOf(error) !== "EEXIST") throw error
+        // A copy that came first stays, as the agent left it, and a link at
+        // the name is never followed. An entry at the name keeps its path.
+        const done = await copy(source, handle.fd, name)
+        if (done === "copied" || (await kindAt(join(dir, name))) !== "none") {
+          path = join(dir, name)
+        }
+      } finally {
+        await handle.close()
       }
     }
     return {

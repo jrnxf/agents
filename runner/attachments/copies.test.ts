@@ -21,6 +21,8 @@ import { FILES_FOLDER, makeAttachmentCopies, THREADS_FOLDER } from "./copies"
 import { nameIsValid } from "./limits"
 import { makeAttachmentStore } from "./store"
 
+import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
+
 const cleanups: (() => void)[] = []
 
 afterEach(() => {
@@ -102,3 +104,84 @@ test("a file in place of the copies folder fails no turn", async () => {
   const [file] = await copies.files(thread, [ref])
   expect(file?.path).toBeNull()
 })
+
+/**
+ * Runs a racer in its own process, as a looping shell of the agent runs,
+ * and copies the file under a new name each time until the racer ends.
+ * Each `turn` of the racer changes what is at the folder of the copy.
+ * It gives the errors that the copies threw.
+ */
+async function copiesDuringRace(
+  turn: string,
+  count: number,
+  setupResult: ReturnType<typeof setup>,
+  ref: AttachmentRef,
+  outside: string,
+): Promise<unknown[]> {
+  const { copies, thread } = setupResult
+  const dir = join(copies.folder(thread), ref.id.slice(0, 12))
+  mkdirSync(dir, { recursive: true })
+  const script = `
+    const fs = require("node:fs")
+    const { DIR: dir, OUTSIDE: outside } = process.env
+    const tryIt = (step) => { try { step() } catch {} }
+    for (let i = 0; i < Number(process.env.COUNT); i++) { ${turn} }
+  `
+  const racer = Bun.spawn([process.execPath, "-e", script], {
+    env: { ...process.env, DIR: dir, OUTSIDE: outside, COUNT: String(count) },
+  })
+  let over = false
+  const exited = racer.exited.then(() => {
+    over = true
+  })
+  const errors: unknown[] = []
+  for (let n = 0; !over; n++) {
+    try {
+      await copies.files(thread, [{ ...ref, name: `copy-${n}.txt` }])
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  await exited
+  return errors
+}
+
+// Bug: a looping shell of the agent swaps the folder of a copy between a
+// folder and a link, and the runner writes the file of the owner into a
+// folder of the agent's choice.
+test("a swap of the copy folder between a folder and a link never lands a copy outside", async () => {
+  const context = setup()
+  const ref = await context.put("the owner's bytes", "a.txt")
+  const outside = join(context.folder, "outside")
+  mkdirSync(outside)
+  // A thrown copy is the next test. This one checks only where it lands.
+  await copiesDuringRace(
+    `tryIt(() => fs.rmSync(dir, { recursive: true, force: true }))
+     tryIt(() => fs.symlinkSync(outside, dir))
+     tryIt(() => fs.unlinkSync(dir))
+     tryIt(() => fs.mkdirSync(dir))`,
+    10_000,
+    context,
+    ref,
+    outside,
+  )
+  expect(readdirSync(outside)).toEqual([])
+}, 60_000)
+
+// Bug: a looping shell of the agent removes the folder of a copy, or puts
+// a file there, and each turn that brings a file fails.
+test("a copy folder that vanishes during a copy gives path null", async () => {
+  const context = setup()
+  const ref = await context.put("the owner's bytes", "a.txt")
+  const errors = await copiesDuringRace(
+    `tryIt(() => fs.rmSync(dir, { recursive: true, force: true }))
+     tryIt(() => fs.writeFileSync(dir, "the agent's file"))
+     tryIt(() => fs.unlinkSync(dir))
+     tryIt(() => fs.mkdirSync(dir))`,
+    10_000,
+    context,
+    ref,
+    join(context.folder, "outside"),
+  )
+  expect(errors).toEqual([])
+}, 60_000)
