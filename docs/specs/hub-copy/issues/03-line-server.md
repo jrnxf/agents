@@ -50,6 +50,9 @@ Checks:
 1. "a second line of the same runner leaves two lines open"
 2. "a frame before welcome changes the copy"
 3. "a runner that speaks only 3 gets a welcome"
+4. "a state seq too large for the hub closes the line"
+5. "an entry at that is not a whole number closes the line"
+6. "the runner that lost the race for a new thread gets watch"
 
 ## Files
 
@@ -66,6 +69,13 @@ Issues 01 and 02. Sign-in issues 01, 04 and 12 (the credential, the proof and th
 - **1009 can be 1006 on Bun.** Bun 1.4.3 sends 1009 to a line that sends a message over `maxPayloadLength`, and ends the socket at once. The runner sees 1009 when the close frame comes first and 1006 when the end comes first. Alone, the Bun client saw 1006 in 21 of 21 runs. In the full test suite it saw 1009 once. The runner treats both as each other drop: it connects again with the backoff.
 - **A stop sends 1001 itself.** `server.stop(true)` of Bun ends each socket with 1006. The server closes each line with 1001 first, and waits up to 1s for the closes.
 - **The `seen` frame.** Protocol issue 09 (PR 579) built the `seen` frame and `seenSeq`. The line takes both from it. The hub keeps a mark of the runner with `takeRunnerSeen` of `platform/db/copy.ts`, with no limit by the copy: the runner limited it by its log, and the copy can lag that log. `raiseSeen` of the same file limits a write of a device of the hub (the phone) by the copy, for issue 05. `takeRunnerSeen` refuses a mark above 2147483647 (`thread_seen.seq` is a Postgres `integer`) and a mark for the copy of another runner. The line skips a refused mark with one log line and stays open for the other threads.
+- **One bad thread never closes the line.** A value that its column cannot hold gets a refusal code and one log line, and the line stays open for the other threads of the runner. Each cap is `PG_INTEGER_MAX` (2147483647) of `platform/db/copy.ts`, or a safe integer:
+  - `thread_copies.state_seq`: `copyState` refuses a `state` with a larger `seq` (`copy_seq_too_large`).
+  - `thread_entries.seq` and `thread_copies.seq`: `copyEntries` refuses a batch with a larger entry `seq` (`copy_seq_too_large`).
+  - `thread_entries.at` (a `bigint`): `copyEntries` refuses a batch with an `at` that is not a safe integer, such as `1.5` or `1e300` (`copy_entry_time_invalid`). Only the copy of that thread stops. The zod schema of `at` stays `z.number()`, so the frame stays valid.
+  - `thread_seen.seq`: `takeRunnerSeen` refuses a larger mark (`copy_seen_too_large`).
+  - `hub_runners.version` needs no cap: the hub picks the version from its own range.
+- **A race for a new thread.** Two runners can index the same new thread at once. Both read no row, and the insert of one wins. `copyIndex` inserts with `returning`. When no row comes back, it reads the row and refuses (`copy_not_owner`) when another runner owns it. So the line takes the owner of the database, and never sends `watch` or `seen` to the runner that lost.
 - **The limits of a line.** A socket with no `welcome` 10s after its open closes with 4408 `hello_timeout`, so one credential cannot hold many sockets. More than 32 frames that wait to be read close the line with 1013 `busy` ("Try Again Later" of the IANA registry). The hub logs at most 100 causes for each line. It cuts a runner name to 200 characters, and skips a `machine` frame over 16 KB. An upgrade while the hub stops gets 503.
 - **The last use of the credential.** The guard writes it at the upgrade. The line writes it again with `heard_at`, at most once a minute, so a line that stays up for 30 days keeps its credential.
 - **Frames after `hello`.** The hub reads the frames of a line one at a time, in order. So a frame that the runner sends right after its `hello`, before it gets `welcome`, comes after that `welcome` and is taken. A first frame that is not `hello` closes the line with 4400.
@@ -73,4 +83,4 @@ Issues 01 and 02. Sign-in issues 01, 04 and 12 (the credential, the proof and th
 - **The versions of the hub.** The line speaks the versions of `GET /v1/info` (`PROTOCOL_VERSION` only) by default. The tests use a hub that speaks 1 and 2.
 - **A failure of the hub.** A frame that fails in the hub (a database error) closes the line with 1011. The runner connects again with the backoff.
 - **Left for later issues.** `watch` and `sendSeen` wait for issue 05 to call them. `sendCommand` (it holds commands from a `-1` until `drain`) and `onReady` wait for issue 07, which takes the `receipt` frames too. The hub writes the last `machine` frame on `hub_runners`.
-- **The tests**, in `platform/hub/line.test.ts`, each named for its bug: the copy of three turns (751 entries, two batches), the second line, a frame before `welcome`, a bad frame after it, the versions, a credential of another runner, an upgrade with no credential or a device credential, a message over 4 MB, a watch, a seen mark of another runner's thread, the seen mark of the hub after a reconnect, the stop, a mark of the runner past the copy, a mark too large for the hub, a line open for 30 days, a socket with no `hello`, and a full frame queue.
+- **The tests**, in `platform/hub/line.test.ts`, each named for its bug: the copy of three turns (751 entries, two batches), the second line, a frame before `welcome`, a bad frame after it, the versions, a credential of another runner, an upgrade with no credential or a device credential, a message over 4 MB, a watch, a seen mark of another runner's thread, the seen mark of the hub after a reconnect, the stop, a mark of the runner past the copy, a mark too large for the hub, a state `seq` too large for the hub, an entry `at` that is not a whole number, the race for a new thread, a line open for 30 days, a socket with no `hello`, and a full frame queue.
