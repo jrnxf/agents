@@ -1,3 +1,8 @@
+import {
+  REFUSAL,
+  type ChatShowEvent,
+  type Command,
+} from "@jrnxf/agents/chat/protocol"
 // chat.show on a real runner core and a real tool server, with the fake
 // driver (runner spec 5.10, issue 11). Each test speaks HTTP to the `chat`
 // path as Claude Code does, with the id of the call in `_meta`.
@@ -18,7 +23,6 @@ import {
 } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import * as os from "node:os"
-import { tmpdir } from "node:os"
 import { dirname, join, sep } from "node:path"
 
 import { FILES_FOLDER, THREADS_FOLDER } from "../attachments/copies"
@@ -28,10 +32,10 @@ import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
+import { FolderTooWide } from "../repositories/list"
+import { markableTempdir } from "../repositories/markable-temp"
 import { NO_FOLDER, NOT_A_FILE, OUTSIDE } from "./chat"
 import { threadTools, toolInstructions } from "./index"
-
-import type { ChatShowEvent, Command } from "@jrnxf/agents/chat/protocol"
 
 import type { ProcessTable } from "../thread/process"
 
@@ -49,8 +53,9 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
 })
 
+/** A folder that a mark can cover (runner spec 5.11), removed after the test. */
 function tempFolder(prefix: string): string {
-  const folder = mkdtempSync(join(tmpdir(), prefix))
+  const folder = mkdtempSync(join(markableTempdir(), prefix))
   cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
   return folder
 }
@@ -112,10 +117,22 @@ async function waitFor(check: () => boolean, what: string) {
   }
 }
 
-/** A thread of the owner in `folder`, whose first turn stands still. */
-async function threadIn(s: Setup, folder: string): Promise<string> {
-  const thread = crypto.randomUUID()
-  const command: Command = {
+/**
+ * Marks `folder` (runner spec 5.11). False when no mark may cover it: then
+ * no thread starts in it.
+ */
+async function trust(s: Setup, folder: string): Promise<boolean> {
+  try {
+    await s.runner.repositories.add(folder, true)
+    return true
+  } catch (error) {
+    if (error instanceof FolderTooWide) return false
+    throw error
+  }
+}
+
+function create(s: Setup, folder: string, thread: string): Command {
+  return {
     id: crypto.randomUUID(),
     thread,
     type: "thread.create",
@@ -126,9 +143,40 @@ async function threadIn(s: Setup, folder: string): Promise<string> {
     permissionMode: "plan",
     message: { id: crypto.randomUUID(), text: "Show me the page." },
   }
-  expect((await s.runner.command(command)).state).toBe("accepted")
+}
+
+/** A thread of the owner in the marked `folder`, whose first turn stands still. */
+async function threadIn(s: Setup, folder: string): Promise<string> {
+  const thread = crypto.randomUUID()
+  expect(await trust(s, folder)).toBe(true)
+  expect((await s.runner.command(create(s, folder, thread))).state).toBe(
+    "accepted",
+  )
   await waitFor(() => s.runner.caller(thread) !== null, "the turn runs")
   return thread
+}
+
+/**
+ * True when no show of `path` reaches the owner from a thread in `folder`:
+ * the guard of the show refuses it, or no mark may cover the folder, so the
+ * trust check refuses the thread before it starts.
+ */
+async function noShowIn(s: Setup, folder: string, path: string) {
+  if (!(await trust(s, folder))) {
+    const receipt = await s.runner.command(
+      create(s, folder, crypto.randomUUID()),
+    )
+    expect(receipt).toMatchObject({
+      state: "refused",
+      reason: { code: REFUSAL.folderUntrusted },
+    })
+    return
+  }
+  const thread = await threadIn(s, folder)
+  expect(await show(s, thread, { path })).toEqual({
+    error: NO_FOLDER,
+    value: null,
+  })
 }
 
 function post(s: Setup, thread: string, body: unknown) {
@@ -483,13 +531,7 @@ test("a place that holds the home, temp or data folder shows a file of the owner
     },
   }))
   try {
-    const refused = async (folder: string, path: string) => {
-      const thread = await threadIn(s, folder)
-      expect(await show(s, thread, { path })).toEqual({
-        error: NO_FOLDER,
-        value: null,
-      })
-    }
+    const refused = (folder: string, path: string) => noShowIn(s, folder, path)
     await refused(parent, "hosts")
     await refused(vars, "secret")
     await refused(join(user, "T"), "draft")
@@ -543,11 +585,7 @@ test.if(process.platform === "darwin")(
         ),
       )
       for (const folder of ["/private/var", join(user, "C")]) {
-        const thread = await threadIn(s, folder)
-        expect(await show(s, thread, { path: "any" })).toEqual({
-          error: NO_FOLDER,
-          value: null,
-        })
+        await noShowIn(s, folder, "any")
       }
     } finally {
       mock.module("node:os", () => realOs)
