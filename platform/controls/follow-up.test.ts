@@ -45,6 +45,7 @@ import {
 import { approveLimits } from "@/platform/testing/profile"
 import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool/agent"
 import { fakeMirrors } from "@/tests/support/mirrors"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
 
@@ -101,11 +102,14 @@ const registry: Registry = {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 
 beforeAll(async () => {
   postgres = await startPostgres()
   await migrate(postgres.url)
   db = createDb(postgres.url)
+  api = fetchAs(await signIn(db))
   await approveLimits(db, "example/repo", { diskGb: 1 })
 }, POSTGRES_START_TIMEOUT_MS)
 
@@ -738,7 +742,7 @@ describe("the follow-up route", () => {
       port: 0,
     })
     const refusalOf = async (runId: string) => {
-      const response = await fetch(
+      const response = await api(
         `http://127.0.0.1:${server.port}/api/runs/${runId}/follow-up`,
         {
           method: "POST",

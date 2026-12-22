@@ -18,6 +18,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { Registry } from "../registry"
 import type {
@@ -61,6 +62,8 @@ const registry: Registry = {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 let base: string
@@ -83,6 +86,7 @@ beforeAll(async () => {
     port: 0,
   })
   base = `http://127.0.0.1:${server.port}`
+  api = fetchAs(await signIn(db))
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -94,14 +98,14 @@ afterAll(async () => {
 
 describe("GET /api/agents/:id/store", () => {
   test("lists nothing for an agent with no keys, then the keys of that agent only", async () => {
-    const emptyList = await fetch(`${base}/api/agents/digest/store`)
+    const emptyList = await api(`${base}/api/agents/digest/store`)
     expect(emptyList.status).toBe(200)
     expect(await emptyList.json()).toEqual({ entries: [] })
     const store = createAgentStore(db, "digest")
     await store.set("seen", ["a"])
     await store.set("last-mail", "2026-01-02")
     await createAgentStore(db, "other").set("secret", "no")
-    const response = await fetch(`${base}/api/agents/digest/store`)
+    const response = await api(`${base}/api/agents/digest/store`)
     const body = (await response.json()) as StoreResponse
     expect(body.entries.map((entry) => entry.key)).toEqual([
       "last-mail",
@@ -112,7 +116,7 @@ describe("GET /api/agents/:id/store", () => {
   })
 
   test("answers 404 for an unknown agent", async () => {
-    const response = await fetch(`${base}/api/agents/nope/store`)
+    const response = await api(`${base}/api/agents/nope/store`)
     expect(response.status).toBe(404)
     expect(((await response.json()) as ApiError).error.code).toBe("not_found")
     const del = await write("DELETE", "nope", {
@@ -129,7 +133,7 @@ function write(
   body: unknown,
   headers: Record<string, string> = {},
 ): Promise<Response> {
-  return fetch(`${base}/api/agents/${agentId}/store`, {
+  return api(`${base}/api/agents/${agentId}/store`, {
     method,
     headers: { origin, "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
@@ -144,7 +148,7 @@ async function errorOf(response: Response): Promise<ApiError["error"]> {
 }
 
 async function current(key: string) {
-  const response = await fetch(`${base}/api/agents/digest/store`)
+  const response = await api(`${base}/api/agents/digest/store`)
   const body = (await response.json()) as StoreResponse
   return body.entries.find((entry) => entry.key === key) ?? null
 }
@@ -289,7 +293,7 @@ describe("POST /api/agents/:id/store", () => {
     )
     expect(response.status).toBe(403)
     expect(await current("evil")).toBeNull()
-    const noOrigin = await fetch(`${base}/api/agents/digest/store`, {
+    const noOrigin = await api(`${base}/api/agents/digest/store`, {
       method: "DELETE",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ key: "k", expectedUpdatedAt: null }),

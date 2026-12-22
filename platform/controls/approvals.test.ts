@@ -56,6 +56,7 @@ import askAgent, {
   askTools,
   toolRuns,
 } from "@/tests/fixtures/agents/ask-agent/agent"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { FileChange, StoredEvent } from "@jrnxf/agents/chat/protocol"
 
@@ -112,6 +113,8 @@ cpSync(sdkDir, fixtureDir, { recursive: true })
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 
 beforeAll(async () => {
   postgres = await startPostgres()
@@ -1237,7 +1240,7 @@ describe("POST /api/approvals/:id", () => {
   let server: HttpServer
   let base: string
 
-  beforeAll(() => {
+  beforeAll(async () => {
     s = setup([])
     server = startServer({
       config,
@@ -1246,6 +1249,7 @@ describe("POST /api/approvals/:id", () => {
       port: 0,
     })
     base = `http://127.0.0.1:${server.port}`
+    api = fetchAs(await signIn(db))
   })
 
   afterAll(async () => {
@@ -1253,7 +1257,7 @@ describe("POST /api/approvals/:id", () => {
   })
 
   const post = (path: string, body: unknown) =>
-    fetch(`${base}${path}`, {
+    api(`${base}${path}`, {
       method: "POST",
       headers: {
         host: new URL(origin).host,
@@ -1330,7 +1334,7 @@ describe("GET /api/approvals/:id/changes", () => {
   let server: HttpServer
   let base: string
 
-  beforeAll(() => {
+  beforeAll(async () => {
     server = startServer({
       config,
       deps: { registry, db, executor: setup([]).executor },
@@ -1338,6 +1342,7 @@ describe("GET /api/approvals/:id/changes", () => {
       port: 0,
     })
     base = `http://127.0.0.1:${server.port}`
+    api = fetchAs(await signIn(db))
   })
 
   afterAll(async () => {
@@ -1345,7 +1350,7 @@ describe("GET /api/approvals/:id/changes", () => {
   })
 
   const get = (path: string) =>
-    fetch(`${base}${path}`, { headers: { host: new URL(origin).host } })
+    api(`${base}${path}`, { headers: { host: new URL(origin).host } })
 
   const files: FileChange[] = [
     {

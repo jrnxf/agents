@@ -15,12 +15,25 @@ export type RouteContext = {
   // True when the request proved itself with the runs token. Such a caller is
   // a peer, not the owner, so a route keeps owner-only fields from it.
   byRunsToken: boolean
+  // The id of the device or runner credential that proved the request (sign-in
+  // spec 5.2), or null for a public path and a token of today. The id is
+  // public. The secret never reaches a handler.
+  credentialId: string | null
 }
 
 export type Route = {
   method: RouteMethod
   // Segments split by "/", and a segment that starts with ":" is a param.
   path: string
+  // Answers with no credential (sign-in spec 5.9). Only these paths, and no
+  // others: `GET /v1/info`, `POST /v1/pair/redeem`, the webhook routes and the
+  // health check of the host. The files of the web build are public with no
+  // route. The guard reads no credential on such a path.
+  public?: boolean
+  // Takes a runner credential, and only a runner credential (sign-in spec
+  // 5.9): `DELETE /v1/runners/current` and the line path. A device credential
+  // gets 403 here, as a runner credential does on each other route.
+  runnerPath?: boolean
   // Skips the Origin check, for a route that proves itself in another way
   // (the webhook route, by its signature). Host and Content-Type stay.
   exemptOrigin?: boolean
@@ -99,6 +112,11 @@ export class Router {
     for (const route of routes) this.add(route)
   }
 
+  /** Each route, in the order of its add. */
+  list(): Route[] {
+    return this.routes.map(({ route }) => route)
+  }
+
   add(route: Route): void {
     const segments = split(route.path)
     for (const existing of this.routes) {
@@ -141,6 +159,15 @@ export class Router {
       }
       if (!fits) continue
       if (route.method === method) return { kind: "found", route, params }
+      // A health monitor may send HEAD to a public read, such as /v1/info.
+      // The server sends no body for HEAD.
+      if (
+        method === "HEAD" &&
+        route.method === "GET" &&
+        route.public === true
+      ) {
+        return { kind: "found", route, params }
+      }
       allowed.add(route.method)
     }
     return allowed.size > 0

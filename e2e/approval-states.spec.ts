@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises"
 
 import { gatedInput, gatePath } from "../scripts/fake-service"
 import { watchLiveStates, type Frame } from "./support/live-frames"
+import { sharedState } from "./support/session"
 
 // The guard of the approve flow (live run stability, wave 4). The stream
 // sends approval.request a frame or more before the stored approval. The card
@@ -18,7 +19,11 @@ import { watchLiveStates, type Frame } from "./support/live-frames"
 // The global setup publishes the address of the service (e2e/support).
 const baseURL = process.env.E2E_BASE_URL
 // A short window, so the card makes the transcript scroll.
-test.use({ baseURL, viewport: { width: 1280, height: 480 } })
+test.use({
+  baseURL,
+  storageState: sharedState(),
+  viewport: { width: 1280, height: 480 },
+})
 
 const origin = new URL(baseURL ?? "http://127.0.0.1").origin
 

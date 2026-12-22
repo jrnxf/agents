@@ -43,6 +43,7 @@ import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 
+import { SESSION_COOKIE } from "../platform/http/guards"
 import {
   capGaps,
   parseTape,
@@ -59,6 +60,7 @@ import {
   shortStates,
 } from "./support/live-checks"
 import { watchLiveStates, type Frame, type Shift } from "./support/live-frames"
+import { signedInState } from "./support/session"
 
 const root = join(import.meta.dir, "..")
 const viewport = { width: 1280, height: 900 }
@@ -102,6 +104,7 @@ async function playOnce(options: Options): Promise<Result> {
     const context = await browser.newContext({
       viewport,
       recordVideo: { dir: out, size: viewport },
+      storageState: signedInState(service.session),
     })
     const page = await context.newPage()
     const cast = options.cast ? await startCast(context, page, out) : null
@@ -109,7 +112,11 @@ async function playOnce(options: Options): Promise<Result> {
     const origin = new URL(service.url).origin
     const response = await fetch(`${origin}/api/runs`, {
       method: "POST",
-      headers: { origin, "content-type": "application/json" },
+      headers: {
+        origin,
+        cookie: `${SESSION_COOKIE}=${service.session}`,
+        "content-type": "application/json",
+      },
       body: JSON.stringify({ agentId: "echo", input: tapeInput }),
     })
     if (response.status !== 201) {
