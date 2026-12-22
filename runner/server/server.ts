@@ -18,6 +18,7 @@ import { join } from "node:path"
 
 import { HostStopped, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
+import { readLimits } from "../limits/read"
 import { providers } from "../providers"
 
 import type { ListFrame } from "../core/list"
@@ -336,6 +337,9 @@ export function startServer(options: ServerOptions): RunnerServer {
     }
     if (url.pathname === "/v1/providers" && method === "GET") {
       return Response.json({ providers: await providers() })
+    }
+    if (url.pathname === "/v1/limits" && method === "GET") {
+      return Response.json({ limits: await readLimits() })
     }
     if (url.pathname === "/v1/threads" && method === "GET") {
       return Response.json({ threads: core.threads(), next: null })

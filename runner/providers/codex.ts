@@ -6,6 +6,7 @@ import {
   modelList,
   rateLimitsRead,
 } from "../drivers/codex/schema"
+import { codexWindows, planLimits } from "../limits"
 import { access } from "./modes"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
@@ -48,6 +49,22 @@ function unavailable(reason: string): Probe {
       defaultModel: "",
     },
   }
+}
+
+/**
+ * Keeps the windows of a Codex snapshot (more drivers spec, section 5.8).
+ * The read gives the bucket `codex`, the plan of the account. A bucket of
+ * another id has its own windows, so it stays out of the plan limits.
+ */
+export function recordCodexLimits(
+  snapshot: Limits,
+  limits: Pick<typeof planLimits, "update"> = planLimits,
+) {
+  const id = snapshot.limitId ?? "codex"
+  if (id !== "codex") return []
+  const windows = codexWindows(snapshot)
+  limits.update("codex", windows)
+  return windows
 }
 
 export const updateCodex = `Update Codex CLI to ${MIN_CODEX_VERSION} or later.`
@@ -111,6 +128,7 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
   const limits = await rpc
     .read("account/rateLimits/read", undefined, rateLimitsRead)
     .catch(() => null)
+  if (limits) recordCodexLimits(limits.rateLimits)
   return {
     provider: {
       ...base,
