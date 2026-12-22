@@ -473,6 +473,29 @@ test("the hub cuts a seen mark of the runner down to its copy", async () => {
   runner.close()
 })
 
+// Bug: one thread with a seen mark past the Postgres integer closes the line
+// with 1011 on each connect, and the runner loses the line for every thread.
+test("a seen mark too large for the hub closes the line", async () => {
+  const credential = await signIn(db, { runner: "mac-seen-huge" })
+  const huge = threadOf("mac-seen-huge", 1, 2)
+  const good = threadOf("mac-seen-huge", 1, 4)
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-seen-huge"),
+    threads: [
+      { ...huge, summary: { ...huge.summary, seenSeq: 2 ** 31 } },
+      { ...good, summary: { ...good.summary, seenSeq: 3 } },
+    ],
+  })
+  await runner.next("ack", (ack) => ack.thread === good.summary.id)
+  runner.send({ type: "seen", thread: huge.summary.id, seq: 2 ** 31 })
+  runner.send({ type: "ping" })
+  await runner.next("pong")
+  expect(await seenRow(good.summary.id)).toBe(3)
+  expect(await seenRow(huge.summary.id)).toBeNull()
+  runner.close()
+})
+
 // Bug: a Mac whose line stays up for 30 days gets a 401 on its next connect,
 // and the app says that the hub removed it (sign-in spec 5.2).
 test("a line that stays open for 30 days loses its credential", async () => {

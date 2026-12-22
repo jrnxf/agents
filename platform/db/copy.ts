@@ -373,22 +373,47 @@ export async function raiseSeen(
 }
 
 /**
- * Takes a seen mark from the runner of a thread: a `seen` frame, or the
+ * The largest seen mark that the hub stores: `thread_seen.seq` is a Postgres
+ * `integer`.
+ */
+export const SEEN_SEQ_MAX = 2_147_483_647
+
+const seenTooLarge: Refusal = {
+  code: COPY_REFUSAL.seenTooLarge,
+  message: `A seen mark is larger than ${SEEN_SEQ_MAX}.`,
+}
+
+/**
+ * What a seen mark of the runner did.
+ * - held: the mark that the hub holds after.
+ * - refused: the mark stays as it was. The hub logs the reason once.
+ */
+export type SeenTake =
+  | { kind: "held"; seq: number }
+  | { kind: "refused"; reason: Refusal }
+
+/**
+ * Takes a seen mark from the line of `runner`: a `seen` frame, or the
  * `seenSeq` of an `index`. The runner limited it by its log already, and the
  * copy can lag that log, so the hub keeps it with no limit by the copy
- * (protocol spec 5.16). The larger mark wins. Gives the mark that the hub
- * holds after, or null for a thread that is gone.
+ * (protocol spec 5.16). The larger mark wins. A mark that the column cannot
+ * hold, a gone thread, and a copy of another runner are refused. A thread
+ * with no copy takes the mark.
  */
 export async function takeRunnerSeen(
   db: Db,
+  runner: string,
   thread: string,
   seq: number,
-): Promise<number | null> {
+): Promise<SeenTake> {
+  if (seq > SEEN_SEQ_MAX) return { kind: "refused", reason: seenTooLarge }
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const row = await lockCopy(tx, thread)
-    if (row !== null && row.goneAt !== null) return null
-    return storeSeen(tx, thread, seq, row)
+    if (row !== null && (row.goneAt !== null || row.runnerId !== runner)) {
+      return { kind: "refused", reason: notOwner }
+    }
+    return { kind: "held", seq: await storeSeen(tx, thread, seq, row) }
   })
 }
 

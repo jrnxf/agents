@@ -345,9 +345,12 @@ export function createLineServer(options: LineServerOptions): LineServer {
     const name = Array.from(frame.name)
       .slice(0, RUNNER_NAME_MAX_LENGTH)
       .join("")
+    // The hello passed its checks, so the timer stops before the write. A
+    // timer that fired during the write would leave a runner row for a line
+    // that never got its `welcome`.
+    stopHelloTimer(line)
     await openRunner(db, { id: frame.runner, name, version }, at)
     if (line.closed) return
-    stopHelloTimer(line)
     const old = lines.get(frame.runner)
     if (old !== undefined && old !== line) closeLine(old, LINE_CLOSE.replaced)
     lines.set(frame.runner, line)
@@ -386,8 +389,18 @@ export function createLineServer(options: LineServerOptions): LineServer {
       const theirs = item.summary.seenSeq ?? 0
       let held = marks.get(item.thread) ?? 0
       if (theirs > held) {
-        held = (await takeRunnerSeen(db, item.thread, theirs)) ?? held
+        const taken = await takeRunnerSeen(db, runner, item.thread, theirs)
         if (line.closed) return
+        // A refused mark is skipped. The other threads of the index go on.
+        if (taken.kind === "refused") {
+          logOnce(
+            line,
+            `seen:${item.thread}:${taken.reason.code}`,
+            taken.reason.message,
+          )
+        } else {
+          held = taken.seq
+        }
       }
       if (held > theirs) {
         send(line, { type: "seen", thread: item.thread, seq: held })
@@ -466,10 +479,18 @@ export function createLineServer(options: LineServerOptions): LineServer {
           )
           return
         }
-        const held = await takeRunnerSeen(db, each.thread, each.seq)
+        const taken = await takeRunnerSeen(db, runner, each.thread, each.seq)
+        if (taken.kind === "refused") {
+          logOnce(
+            line,
+            `seen:${each.thread}:${taken.reason.code}`,
+            taken.reason.message,
+          )
+          return
+        }
         // The hub holds a larger mark: the runner keeps the larger one too.
-        if (held !== null && held > each.seq) {
-          send(line, { type: "seen", thread: each.thread, seq: held })
+        if (taken.seq > each.seq) {
+          send(line, { type: "seen", thread: each.thread, seq: taken.seq })
         }
         return
       }
