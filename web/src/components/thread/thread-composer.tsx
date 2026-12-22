@@ -598,22 +598,28 @@ export function ThreadComposer({
               />
             )
           }
+          tray={
+            notes.length > 0 && (
+              <NoteTray
+                notes={notes}
+                placeOf={(note) =>
+                  notePlace(note, { entries: log.entries, turns })
+                }
+                // The popover of the note opens here with issue 04. Until
+                // then the title of the chip shows its place and words.
+                onEdit={() => undefined}
+                onRemove={(note) => {
+                  removeDraftNote(appDrafts, threadId, note.id)
+                  // A refusal of the limits goes with the note that broke it.
+                  setError(null)
+                  field.current?.focus()
+                }}
+              />
+            )
+          }
           attachments={
-            (files.length > 0 || notes.length > 0) && (
+            files.length > 0 && (
               <>
-                <NoteTray
-                  notes={notes}
-                  placeOf={(note) =>
-                    notePlace(note, { entries: log.entries, turns })
-                  }
-                  // The popover of the note opens here with issue 04. Until
-                  // then the title of the chip shows its place and words.
-                  onEdit={() => undefined}
-                  onRemove={(note) => {
-                    removeDraftNote(appDrafts, threadId, note.id)
-                    field.current?.focus()
-                  }}
-                />
                 {files.map((f) => (
                   <PromptInputAttachment
                     key={f.key}
