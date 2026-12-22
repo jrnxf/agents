@@ -46,6 +46,15 @@ ALTER SEQUENCE thread_copy_changes OWNED BY thread_copies.change;
 CREATE INDEX thread_copies_change ON thread_copies (change);
 CREATE INDEX thread_copies_runner ON thread_copies (runner_id);
 
+-- The highest `change` of a gone row that the hub removed after its 30 days,
+-- or 0. A list cursor lower than it gets `reset`: the reader may have missed
+-- the `thread.gone` of that row. One row.
+CREATE TABLE thread_copy_purged (
+  id boolean PRIMARY KEY DEFAULT true CHECK (id),
+  change bigint NOT NULL DEFAULT 0
+);
+INSERT INTO thread_copy_purged DEFAULT VALUES;
+
 -- One row for each entry of a copy.
 CREATE TABLE thread_entries (
   thread_id uuid NOT NULL REFERENCES thread_copies (thread_id) ON DELETE CASCADE,
@@ -79,8 +88,10 @@ CREATE TABLE mailbox_commands (
   -- The time in ms on the clock of the hub when the command came.
   at bigint NOT NULL,
   sent_at timestamptz,
-  -- The device that sent the command (sign-in spec).
-  device_id text,
+  -- The device that sent the command: the id of its access credential
+  -- (sign-in spec). No reference: the sign-in tables come in their own
+  -- migration.
+  device_id uuid,
   -- The order in which the commands came.
   position bigserial NOT NULL UNIQUE
 );
@@ -107,5 +118,6 @@ DROP TABLE hub_files;
 DROP TABLE thread_seen;
 DROP TABLE mailbox_commands;
 DROP TABLE thread_entries;
+DROP TABLE thread_copy_purged;
 DROP TABLE thread_copies;
 DROP TABLE hub_runners;

@@ -22,11 +22,16 @@ import {
   type Log,
   type Refusal,
 } from "@jrnxf/agents/chat/protocol"
-import { and, asc, eq, gte, isNotNull, lt, sql } from "drizzle-orm"
+import { and, asc, between, eq, isNotNull, lt, or, sql } from "drizzle-orm"
 
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
-import { threadCopies, threadEntries, threadSeen } from "./schema"
+import {
+  threadCopies,
+  threadCopyPurged,
+  threadEntries,
+  threadSeen,
+} from "./schema"
 
 /** How long the row of a gone thread stays, so a list cursor can give `thread.gone`. */
 export const GONE_KEEP_MS = 30 * 24 * 60 * 60 * 1000
@@ -65,6 +70,20 @@ const notOwner: Refusal = {
 
 const nextChange = sql`nextval('thread_copy_changes')`
 
+// Two writes can take their `change` in one order and commit in the other.
+// Then a list reader whose cursor passed the later change never sees the
+// earlier one. Each write takes this lock just before its `nextval`, and
+// the lock ends with the transaction, so the writes commit in `change`
+// order. A write takes it after the row locks that it needs, and waits for
+// no other write once it holds it, so it cannot deadlock.
+async function lockChanges(tx: Orm): Promise<void> {
+  await run(
+    tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${"thread_copies:change"}))`,
+    ),
+  )
+}
+
 /**
  * Follows an `index` item of the line of `runner`. A thread that the hub
  * does not know gets a copy with no entry, owned by the runner of its
@@ -86,6 +105,8 @@ export async function copyIndex(
     if (move.kind === "refused") return move
     const result = followedOf(move.reply, 0, move.dropped)
     if (row === null) {
+      // The default of `change` takes the next value.
+      await lockChanges(tx)
       await run(
         tx
           .insert(threadCopies)
@@ -101,7 +122,8 @@ export async function copyIndex(
     }
     const reset = move.dropped || live === null
     if (!reset && Bun.deepEquals(row.summary, item.summary)) return result
-    if (reset) await deleteEntries(tx, item.thread)
+    if (reset) await dropLog(tx, item.thread)
+    await lockChanges(tx)
     await run(
       tx
         .update(threadCopies)
@@ -114,6 +136,7 @@ export async function copyIndex(
                 seq: 0,
                 state: null,
                 stateSeq: 0,
+                gaps: null,
                 goneAt: null,
               }
             : {}),
@@ -140,7 +163,8 @@ export async function copyEntries(
     const row = await lockCopy(tx, frame.thread)
     const live = row !== null && row.goneAt === null ? row : null
     const from = frame.entries[0]?.seq ?? live?.seq ?? 0
-    const view = live === null ? null : await viewOf(tx, live, from)
+    const to = frame.entries.at(-1)?.seq ?? from
+    const view = live === null ? null : await viewOf(tx, live, from, to)
     const move = followEntries(view, frame, {
       runner,
       owner: live?.runnerId ?? null,
@@ -149,7 +173,7 @@ export async function copyEntries(
     const result = followedOf(move.reply, move.added.length, move.dropped)
     if (live === null || move.copy === null) return result
     if (!move.dropped && move.added.length === 0) return result
-    if (move.dropped) await deleteEntries(tx, frame.thread)
+    if (move.dropped) await dropLog(tx, frame.thread)
     if (move.added.length > 0) {
       await run(
         tx
@@ -157,6 +181,7 @@ export async function copyEntries(
           .values(move.added.map((entry) => entryRow(frame.thread, entry))),
       )
     }
+    await lockChanges(tx)
     await run(
       tx
         .update(threadCopies)
@@ -164,8 +189,9 @@ export async function copyEntries(
           logId: move.copy.id,
           seq: lastSeq(move.copy),
           change: nextChange,
-          // The `seq` of a state belongs to the log that the hub dropped.
-          ...(move.dropped ? { state: null, stateSeq: 0 } : {}),
+          // The `seq` of a state and the gap fields belong to the log that
+          // the hub dropped.
+          ...(move.dropped ? { state: null, stateSeq: 0, gaps: null } : {}),
         })
         .where(eq(threadCopies.threadId, frame.thread)),
     )
@@ -192,6 +218,7 @@ export async function copyState(
     if (frame.seq === row.stateSeq && Bun.deepEquals(row.state, frame.state)) {
       return { kind: "stored" }
     }
+    await lockChanges(tx)
     await run(
       tx
         .update(threadCopies)
@@ -206,7 +233,8 @@ export async function copyState(
  * Follows a `gone` frame of the line of `runner`: the owner deleted the
  * thread. The hub deletes its entries and keeps its row for
  * `GONE_KEEP_MS`, so a list cursor can still give `thread.gone`. The same
- * write removes each row that is gone for longer.
+ * write removes each row that is gone for longer, and keeps the highest
+ * `change` of those rows (`readPurgedChange`).
  */
 export async function copyGone(
   db: Db,
@@ -220,8 +248,12 @@ export async function copyGone(
     if (row === null || row.runnerId !== runner) {
       return { kind: "refused", reason: notOwner }
     }
+    // Before the change lock: this delete takes the row locks of other
+    // copies.
+    await purgeGone(tx, now)
     if (row.goneAt === null) {
-      await deleteEntries(tx, thread)
+      await dropLog(tx, thread)
+      await lockChanges(tx)
       await run(
         tx
           .update(threadCopies)
@@ -236,18 +268,44 @@ export async function copyGone(
           .where(eq(threadCopies.threadId, thread)),
       )
     }
-    await run(
-      tx
-        .delete(threadCopies)
-        .where(
-          and(
-            isNotNull(threadCopies.goneAt),
-            lt(threadCopies.goneAt, new Date(now.getTime() - GONE_KEEP_MS)),
-          ),
-        ),
-    )
     return { kind: "stored" }
   })
+}
+
+/**
+ * The highest `change` of a gone row that the hub removed, or 0. A list
+ * reader whose cursor is lower may have missed the `thread.gone` of that
+ * row, so it gets `reset` (hub copy spec 5.5). Read it in the same snapshot
+ * as the rows after the cursor.
+ */
+export async function readPurgedChange(orm: Orm): Promise<number> {
+  const [row] = await run(
+    orm.select({ change: threadCopyPurged.change }).from(threadCopyPurged),
+  )
+  return row?.change ?? 0
+}
+
+// Removes each row that is gone for longer than `GONE_KEEP_MS`, and raises
+// the highest removed `change` in the same transaction.
+async function purgeGone(tx: Orm, now: Date): Promise<void> {
+  const removed = await run(
+    tx
+      .delete(threadCopies)
+      .where(
+        and(
+          isNotNull(threadCopies.goneAt),
+          lt(threadCopies.goneAt, new Date(now.getTime() - GONE_KEEP_MS)),
+        ),
+      )
+      .returning({ change: threadCopies.change }),
+  )
+  if (removed.length === 0) return
+  const highest = Math.max(...removed.map((row) => row.change))
+  await run(
+    tx
+      .update(threadCopyPurged)
+      .set({ change: sql`greatest(${threadCopyPurged.change}, ${highest})` }),
+  )
 }
 
 /** The copy of a thread with each of its entries, or null when the hub holds none. */
@@ -271,9 +329,10 @@ export async function readCopy(db: Db, thread: string): Promise<Log | null> {
 
 /**
  * Raises the seen mark of the hub for a thread to `seq`. The larger mark
- * wins. A mark that grows bumps `change`, so the list stream sends the
- * summary again (protocol spec 5.16). Gives the mark that the hub holds
- * after, or null when the hub holds no copy of the thread.
+ * wins, and a `seq` past the last entry of the copy is lowered to it. A
+ * mark that grows bumps `change`, so the list stream sends the summary
+ * again (protocol spec 5.16). Gives the mark that the hub holds after, or
+ * null when the hub holds no copy of the thread.
  */
 export async function raiseSeen(
   db: Db,
@@ -284,14 +343,15 @@ export async function raiseSeen(
     const tx = ormOf(client)
     const row = await lockCopy(tx, thread)
     if (row === null || row.goneAt !== null) return null
+    const mark = Math.min(seq, row.seq)
     const [raised] = await run(
       tx
         .insert(threadSeen)
-        .values({ threadId: thread, seq })
+        .values({ threadId: thread, seq: mark })
         .onConflictDoUpdate({
           target: threadSeen.threadId,
-          set: { seq },
-          setWhere: lt(threadSeen.seq, seq),
+          set: { seq: mark },
+          setWhere: lt(threadSeen.seq, mark),
         })
         .returning({ seq: threadSeen.seq }),
     )
@@ -304,6 +364,7 @@ export async function raiseSeen(
       )
       return held?.seq ?? null
     }
+    await lockChanges(tx)
     await run(
       tx
         .update(threadCopies)
@@ -327,11 +388,19 @@ async function lockCopy(tx: Orm, thread: string): Promise<CopyRow | null> {
 
 // The pure rules read the last entry of a copy (`lastSeq`) and the entries
 // that a batch repeats, at the index `seq - 1`. A copy can hold many
-// entries, so the view loads only the entries from `from` on, and the last
-// one. The other places of the array are holes, which the rules never read.
-async function viewOf(tx: Orm, row: CopyRow, from: number): Promise<Log> {
+// entries, so the view loads only the entries from `from` to `to`, and the
+// last one. The other places of the array are holes, which the rules never
+// read.
+async function viewOf(
+  tx: Orm,
+  row: CopyRow,
+  from: number,
+  to: number = from,
+): Promise<Log> {
   const entries: Entry[] = []
   if (row.seq === 0) return { id: row.logId, entries }
+  const low = Math.min(Math.max(from, 1), row.seq)
+  const high = Math.min(Math.max(to, low), row.seq)
   const rows = await run(
     tx
       .select()
@@ -339,7 +408,10 @@ async function viewOf(tx: Orm, row: CopyRow, from: number): Promise<Log> {
       .where(
         and(
           eq(threadEntries.threadId, row.threadId),
-          gte(threadEntries.seq, Math.min(Math.max(from, 1), row.seq)),
+          or(
+            between(threadEntries.seq, low, high),
+            eq(threadEntries.seq, row.seq),
+          ),
         ),
       ),
   )
@@ -348,8 +420,10 @@ async function viewOf(tx: Orm, row: CopyRow, from: number): Promise<Log> {
   return { id: row.logId, entries }
 }
 
-async function deleteEntries(tx: Orm, thread: string): Promise<void> {
+// A reset or a gone: the entries and the seen mark belong to the old log.
+async function dropLog(tx: Orm, thread: string): Promise<void> {
   await run(tx.delete(threadEntries).where(eq(threadEntries.threadId, thread)))
+  await run(tx.delete(threadSeen).where(eq(threadSeen.threadId, thread)))
 }
 
 function followedOf(
@@ -365,6 +439,10 @@ function entryRow(
   entry: Entry,
 ): typeof threadEntries.$inferInsert {
   const { seq, at, turn, event, ...extra } = entry
+  // `at` is a bigint column, and the store keeps it as it came. The runner
+  // writes `Date.now()`. A fraction fails the insert, and the copy keeps
+  // its `seq`. A rounded `at` would differ from the log, and the next batch
+  // that repeats the entry would drop the copy (`followEntries`).
   return {
     threadId: thread,
     seq,

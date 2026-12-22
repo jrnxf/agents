@@ -18,7 +18,15 @@ import {
   startPostgres,
   type TestPostgres,
 } from "../testing/postgres"
-import { copyEntries, copyIndex, copyState, readCopy } from "./copy"
+import {
+  copyEntries,
+  copyGone,
+  copyIndex,
+  copyState,
+  GONE_KEEP_MS,
+  readCopy,
+  readPurgedChange,
+} from "./copy"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { hookedDb } from "@/tests/support/faulty-db"
@@ -177,4 +185,103 @@ test("an old state frame replaces a newer state", async () => {
     [thread],
   )
   expect(row).toEqual({ state: info("idle"), state_seq: 5 })
+})
+
+test("a list reader misses a copy change that commits after a later one", async () => {
+  const first = crypto.randomUUID()
+  const second = crypto.randomUUID()
+  await copied(first, logOf("log-1", 1))
+  await copied(second, logOf("log-1", 1))
+  const read = async (after: number) =>
+    db.query<{ thread_id: string; change: string }>(
+      "SELECT thread_id, change FROM thread_copies WHERE change > $1 ORDER BY change",
+      [after],
+    )
+  const [start] = await db.query<{ change: string }>(
+    "SELECT max(change) AS change FROM thread_copies",
+  )
+  let cursor = Number(start?.change)
+  const seen = new Set<string>()
+  const readOn = async () => {
+    for (const row of await read(cursor)) {
+      seen.add(row.thread_id)
+      cursor = Math.max(cursor, Number(row.change))
+    }
+  }
+
+  // The write of the first thread takes its change and waits at COMMIT.
+  let atCommit = () => {}
+  const paused = new Promise<void>((resolve) => {
+    atCommit = resolve
+  })
+  let commit = () => {}
+  const held = new Promise<void>((resolve) => {
+    commit = resolve
+  })
+  const slow = hookedDb(db, async (text) => {
+    if (text !== "COMMIT") return
+    atCommit()
+    await held
+  })
+  const lower = copyState(slow, mac, stateOf(first, 1))
+  await paused
+
+  // The write of the second thread takes a later change. It commits, or it
+  // waits for the first one.
+  const higher = copyState(db, mac, stateOf(second, 1))
+  const waiting = async () => {
+    for (;;) {
+      const [row] = await db.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM pg_locks WHERE NOT granted",
+      )
+      if ((row?.count ?? 0) > 0) return
+      await Bun.sleep(10)
+    }
+  }
+  await Promise.race([higher, waiting()])
+  await readOn()
+
+  commit()
+  await Promise.all([lower, higher])
+  await readOn()
+  expect(seen).toEqual(new Set([first, second]))
+})
+
+function stateOf(thread: string, seq: number): LineState {
+  return {
+    type: "state",
+    thread,
+    seq,
+    state: {
+      state: "idle",
+      can: { send: false, cancel: false, approvals: false, attachments: false },
+      options: [],
+      queued: [],
+    },
+  }
+}
+
+test("a cursor older than a removed gone row gets no reset", async () => {
+  const gone = crypto.randomUUID()
+  const later = crypto.randomUUID()
+  await copied(gone, logOf("log-1", 1))
+  await copied(later, logOf("log-1", 1))
+  const at = new Date("2026-01-01T00:00:00Z")
+  await copyGone(db, mac, gone, at)
+  const [row] = await db.query<{ change: string }>(
+    "SELECT change FROM thread_copies WHERE thread_id = $1",
+    [gone],
+  )
+  const tombstone = Number(row?.change)
+
+  // The next gone write after 30 days removes the row of the first thread.
+  await copyGone(db, mac, later, new Date(at.getTime() + GONE_KEEP_MS + 1))
+  const left = await db.query(
+    "SELECT 1 FROM thread_copies WHERE thread_id = $1",
+    [gone],
+  )
+  expect(left).toEqual([])
+  // A reader whose cursor is lower than the change of the removed row gets
+  // `reset`.
+  expect(await readPurgedChange(db.orm)).toBe(tombstone)
 })

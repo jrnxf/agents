@@ -5,8 +5,9 @@
 // and the side that gets it checks it with its schema, so the rules hold over
 // any transport.
 //
-// The hub side runs on two targets: the pure rules alone, and the copy store
-// and the mailbox store of the hub on a real Postgres (hub copy spec 5.6).
+// The hub side runs on two targets: the pure rules alone, with no Postgres,
+// and the copy store and the mailbox store of the hub on a real Postgres
+// (hub copy spec 5.6), in their own describe.
 // The test lives here, not in chat/protocol, because chat/ cannot import
 // platform/.
 //
@@ -37,7 +38,7 @@ import {
   type ThreadSummary,
   waitingFor,
 } from "@jrnxf/agents/chat/protocol"
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -490,29 +491,31 @@ async function copyThroughADrop(store: HubStore): Promise<void> {
   expect(Math.max(...crossed.values())).toBeLessThanOrEqual(2)
 }
 
-let postgres: TestPostgres
-let db: Db
-
-beforeAll(async () => {
-  postgres = await startPostgres()
-  await migrate(postgres.url)
-  db = createDb(postgres.url)
-  // The line server (hub copy issue 03) writes this row at `hello`.
-  await db.query(
-    "INSERT INTO hub_runners (id, name, version) VALUES ($1, 'Mac', $2)",
-    [mac, PROTOCOL_VERSION],
-  )
-}, POSTGRES_START_TIMEOUT_MS)
-
-afterAll(async () => {
-  await db?.close()
-  await postgres?.stop()
-})
-
 test("a copy follows a log of three turns through a drop and a command from the mailbox", async () => {
   await copyThroughADrop(pureStore())
 })
 
-test("the copy store follows a log of three turns through a drop and a command from the mailbox", async () => {
-  await copyThroughADrop(dbStore(db))
+describe("on Postgres", () => {
+  let postgres: TestPostgres
+  let db: Db
+
+  beforeAll(async () => {
+    postgres = await startPostgres()
+    await migrate(postgres.url)
+    db = createDb(postgres.url)
+    // The line server (hub copy issue 03) writes this row at `hello`.
+    await db.query(
+      "INSERT INTO hub_runners (id, name, version) VALUES ($1, 'Mac', $2)",
+      [mac, PROTOCOL_VERSION],
+    )
+  }, POSTGRES_START_TIMEOUT_MS)
+
+  afterAll(async () => {
+    await db?.close()
+    await postgres?.stop()
+  })
+
+  test("the copy store follows a log of three turns through a drop and a command from the mailbox", async () => {
+    await copyThroughADrop(dbStore(db))
+  })
 })

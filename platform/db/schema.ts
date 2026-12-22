@@ -860,6 +860,12 @@ export const threadCopies = pgTable("thread_copies", {
   goneAt: timestamp("gone_at", { withTimezone: true, mode: "date" }),
 })
 
+/** The highest `change` of a gone copy that the hub removed. One row. */
+export const threadCopyPurged = pgTable("thread_copy_purged", {
+  id: boolean("id").default(true).primaryKey(),
+  change: bigint("change", { mode: "number" }).default(0).notNull(),
+})
+
 /** One entry of the copy of a thread. */
 export const threadEntries = pgTable(
   "thread_entries",
@@ -885,7 +891,7 @@ export const mailboxCommands = pgTable("mailbox_commands", {
   reason: json("reason"),
   at: bigint("at", { mode: "number" }).notNull(),
   sentAt: timestamp("sent_at", { withTimezone: true, mode: "date" }),
-  deviceId: text("device_id"),
+  deviceId: uuid("device_id"),
   position: bigserial("position", { mode: "number" }).notNull(),
 })
 

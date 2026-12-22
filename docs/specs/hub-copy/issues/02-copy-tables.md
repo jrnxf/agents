@@ -21,10 +21,15 @@ Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.5 and 5.6, 
 ## What the build changed
 
 - **The gap fields wait.** `summaryFacts` and the `since` of the `state` frame are protocol issue 10, which is not built. The store keeps the `gaps` column and leaves it null, which means that the source does not say (protocol section 5.17). The fold goes in `copyEntries` of `platform/db/copy.ts` when issue 10 lands.
-- **The contract test moved** to `platform/db/copy.contract.test.ts`. A file under `chat/` cannot import `platform/` (the `agents/chat-wall` lint rule). One scenario runs on two targets: the pure rules in memory, and the copy store and the mailbox store on Postgres. Protocol issue 09 names the old path.
+- **The contract test moved** to `platform/db/copy.contract.test.ts`. A file under `chat/` cannot import `platform/` (the `agents/chat-wall` lint rule). One scenario runs on two targets: the pure rules in memory, with no Postgres, and the copy store and the mailbox store on Postgres, in their own describe. Protocol issue 09 names the old path.
 - **`thread_entries` has one more column, `extra`** (json, null when empty): the fields of an entry that the hub does not know, from a newer runner (protocol rule 7). Without it, a repeated entry with such a field would differ from the copy and drop it.
 - **A gone row goes after 30 days** in the next `gone` write of any thread. No timer is needed.
-- **`raiseSeen`** is in `platform/db/copy.ts` for issue 03. A mark that grows bumps `change`.
+- **A removed gone row leaves its `change`:** the same transaction raises the one row of `thread_copy_purged` to the highest removed `change`, and a list cursor lower than it gets `reset` (`readPurgedChange`, for issue 03).
+- **Writes commit in `change` order.** Each write takes one advisory lock (`pg_advisory_xact_lock`) just before its `nextval`, so a list reader can always continue.
+- **A reset drops the old log whole:** the entries, the gap fields and the `thread_seen` row of the thread.
+- **`mailbox_commands.device_id` is a `uuid`**, the id of the device in the sign-in spec, with no reference to the sign-in tables.
+- **`at` stays a `bigint`, as it came.** A rounded `at` would differ from the log, and the next batch that repeats the entry would drop the copy. A fraction fails the insert, and the copy keeps its `seq`. The runner writes `Date.now()`.
+- **`raiseSeen`** is in `platform/db/copy.ts` for issue 03. A mark that grows bumps `change`. A `seq` past the last entry is lowered to it (protocol spec 5.16).
 - **References:** `thread_copies.runner_id` and `mailbox_commands.runner_id` reference `hub_runners`, so the line server (issue 03) writes the runner row at `hello`. `thread_entries` and `thread_seen` reference `thread_copies` and go with it. `mailbox_commands.thread_id` has no reference: a `thread.create` names a thread with no copy yet.
 - **`hub_runners` and `hub_files` are tables only.** Their store comes with issues 03 and 10.
 - **The size of 100 turns:** 680 KiB in Postgres (416 KiB rows, 224 KiB indexes, 8 KiB TOAST) for 1,736 entries and 355 KiB of entry JSON. The turns are the 27 SDK recordings of `tests/fixtures/sdk`, mapped to events, one after another. Their tool outputs are short, so a real turn with long outputs is larger.
@@ -52,6 +57,8 @@ Checks:
 1. "a batch that fails half way leaves a copy that leads the log"
 2. "a reset of a log keeps the entries of the old log"
 3. "an old state frame replaces a newer state"
+4. "a list reader misses a copy change that commits after a later one"
+5. "a cursor older than a removed gone row gets no reset"
 
 ## Files
 
