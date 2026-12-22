@@ -38,11 +38,17 @@ async function startRun(request: APIRequestContext): Promise<string> {
   return run.id
 }
 
-/** A finished reply shows its work closed: open each one to read its turns. */
+/**
+ * A finished reply shows its work closed: open each one to read its turns.
+ * Then the mouse leaves the transcript. A step row under the mouse shows its
+ * clock on hover, and an opening fold moves rows under the mouse that the
+ * click left there. So each read saw the clock of another row, or none.
+ */
 async function openTimelines(page: Page): Promise<void> {
   const headers = page.locator("[data-slot=chain-of-thought-header]")
   await expect(headers.first()).toBeVisible()
   for (const header of await headers.all()) await header.click()
+  await page.mouse.move(0, 0)
 }
 
 async function waitForState(
