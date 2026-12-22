@@ -1021,10 +1021,15 @@ export function makeAcpDriver(
       }
       await turn.done.promise
     },
-    // The runner tracks no task of the agent in the background. The thread
-    // host ends the kept process group when it halts (runner spec 5.5), so
-    // nothing is left to end here.
-    async endTasks() {},
+    // The kept process and its MCP servers end now, not at the idle time:
+    // the thread host calls this when the owner takes a trust mark back
+    // (runner spec 5.11), at a delete and at a stop of the runner. The next
+    // turn starts a new process.
+    async endTasks() {
+      cancelIdle()
+      const p = proc
+      if (p !== null) await close(p)
+    },
     async dispose() {
       disposed = true
       cancelIdle()

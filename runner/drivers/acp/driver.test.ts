@@ -250,6 +250,36 @@ driverContract(
 
 const draft = (id: string, text: string) => ({ id, text })
 
+// Bug: endTasks did nothing, so when the owner took a trust mark back the
+// ACP agent and its MCP servers ran on until the idle time (runner spec
+// 5.11).
+test("endTasks ends the kept ACP process before its idle time", async () => {
+  const record = recordingSink()
+  const { driver } = make(
+    [...boot(), prompt([say("Hi.")]), ...boot("load"), prompt([say("Back.")])],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  await settle()
+  const started = record.calls.flatMap((call) =>
+    call.kind === "process" ? [call.pid] : [],
+  )
+  expect(started).toHaveLength(1)
+
+  await driver.endTasks()
+  await settle()
+  expect(record.calls).toContainEqual(
+    expect.objectContaining({ kind: "exited", pid: started[0] }),
+  )
+  // The next turn starts a new process.
+  await driver.start("turn-2", draft("d2", "Say hi again."))
+  expect((await record.ended("turn-2")).result).toMatchObject({
+    status: "success",
+    text: "Back.",
+  })
+})
+
 // Bug: the stop resolves before the agent answers the prompt `cancelled`,
 // so the next prompt goes into a session that still runs the last one.
 test("a stop leaves an ACP prompt running", async () => {
