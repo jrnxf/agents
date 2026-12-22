@@ -99,6 +99,30 @@ test("the live row shows no label for less than the minimum display, and ends wi
     }
   }
 
+  // A call of 1.4s, then a burst of twelve calls of 180ms, with a gap of
+  // "Thinking" after each. No call of the burst lasts the reveal, but the
+  // row must not keep the first call, which ended: the newest call shows
+  // once the row wanted to leave it for the reveal delay.
+  const burst = play(
+    [
+      [0, call(1)],
+      ...Array.from({ length: 12 }, (_, i): [number, LiveWant<string>][] => [
+        [1400 + i * 185, call(i + 2)],
+        [1580 + i * 185, thinking],
+      ]).flat(),
+      [3620, end],
+    ],
+    6000,
+  )
+  expect(burst).toEqual([
+    [0, "call 1"],
+    [1400 + REVEAL_MS, "call 3"],
+    [1700 + MIN_DISPLAY_MS, "call 6"],
+    [2300 + MIN_DISPLAY_MS, "call 10"],
+    [2900 + MIN_DISPLAY_MS, "call 13"],
+    [3500 + MIN_DISPLAY_MS, "end"],
+  ])
+
   // The end draws no row to hold: a turn that goes on after a card (or a
   // new turn, which mounts one frame before it runs) shows its row at once.
   const resumed = play(

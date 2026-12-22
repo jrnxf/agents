@@ -63,10 +63,9 @@ function said(step: StreamStep): boolean {
  * the 137ms between the end of the thought and the next text, in a replay of
  * a Codex run.
  *
- * A text step that ended with no text says nothing, so it is not the newest
- * step and has no turn here. A Codex run ends with one such step, whose
- * usage makes it a turn of its own: "Thinking" showed for 17ms to 83ms
- * before the end, beside the reply.
+ * A text step that ended with no text says nothing, so it has no turn here.
+ * A Codex run ends with one such step, whose usage makes it a turn of its
+ * own: "Thinking" showed for 17ms to 83ms before the end, beside the reply.
  *
  * The thought of the run starts when its work stops. A thinking step keeps
  * that time, so the count does not start again when the step opens. Nor
@@ -97,9 +96,7 @@ export function liveThinking(input: {
   const resulted = view.steps.some(
     (s) => s.toolName === RESULT_TOOL && s.status === "done" && !s.isError,
   )
-  const newest = view.steps.findLast(
-    (s) => s.parentToolUseId === null && said(s),
-  )
+  const newest = view.steps.findLast((s) => s.parentToolUseId === null)
   const afterReply = replied && newest?.kind === "text"
   return {
     thinking:

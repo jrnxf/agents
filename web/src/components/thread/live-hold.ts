@@ -22,7 +22,10 @@ export type LiveWant<T> = {
 export type LiveHold<T> = {
   /** `since` is when the state first drew. */
   shown: { key: string; value: T; since: number; kind: LiveWant<T>["kind"] }
-  /** The state that waits, and since when the row wants it. */
+  /**
+   * The newest state that waits, and since when the row wants to leave the
+   * shown state.
+   */
   next: { key: string; since: number } | null
 }
 
@@ -33,28 +36,33 @@ export type LiveHold<T> = {
  * - The first state shows at once, and so does a state after the end: a
  *   turn that starts, or goes on after a card, shows its row in the first
  *   frame.
- * - A label shows once the row wanted it for `REVEAL_MS`, so a call that
- *   ends sooner never draws. A label that the row stops wanting in that
- *   time never draws either: the newest one starts its own wait.
+ * - A label shows once the row wanted to leave the shown state for
+ *   `REVEAL_MS`, so a call that ends sooner, with the row back on the shown
+ *   state, never draws. The wait counts from the first want, not from the
+ *   newest: in a burst of calls that each end sooner, the newest call shows
+ *   once the wait is over. Else the row kept a call that ended, with a
+ *   stopped clock, for as long as the burst ran.
  * - A label that showed stays for `MIN_DISPLAY_MS`, then the newest state
- *   that is ready takes its place. Until then it keeps the last value it
- *   had.
+ *   that is ready takes its place.
  * - No row (a blank or the end) needs no reveal and no minimum of its own,
  *   so the end comes at most `MIN_DISPLAY_MS` after the last label first
  *   drew, and never later.
+ *
+ * `shown.value` is the value of the state when it first drew. The caller
+ * shows the newest value of a state that the row still wants.
  */
 export function holdLive<T>(
   prev: LiveHold<T> | null,
   want: LiveWant<T>,
   now: number,
 ): { state: LiveHold<T>; wakeAt: number | null } {
-  if (prev === null || prev.shown.key === want.key) {
+  if (prev === null) {
     return {
       state: {
         shown: {
           key: want.key,
           value: want.value,
-          since: prev?.shown.since ?? now,
+          since: now,
           kind: want.kind,
         },
         next: null,
@@ -62,8 +70,16 @@ export function holdLive<T>(
       wakeAt: null,
     }
   }
+  if (prev.shown.key === want.key) {
+    return {
+      state: prev.next === null ? prev : { shown: prev.shown, next: null },
+      wakeAt: null,
+    }
+  }
   const next =
-    prev.next?.key === want.key ? prev.next : { key: want.key, since: now }
+    prev.next?.key === want.key
+      ? prev.next
+      : { key: want.key, since: prev.next?.since ?? now }
   const readyAt =
     prev.shown.kind === "end"
       ? -Infinity
@@ -87,5 +103,8 @@ export function holdLive<T>(
       wakeAt: null,
     }
   }
-  return { state: { shown: prev.shown, next }, wakeAt: readyAt }
+  return {
+    state: next === prev.next ? prev : { shown: prev.shown, next },
+    wakeAt: readyAt,
+  }
 }

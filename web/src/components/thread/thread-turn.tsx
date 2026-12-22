@@ -282,26 +282,11 @@ function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
     : { key: `${row.verb} ${row.argument}`, value: row, kind: "label" }
 }
 
-function sameHold(
-  a: LiveHold<LiveRow | null>,
-  b: LiveHold<LiveRow | null> | null,
-): boolean {
-  if (b === null) return false
-  const [x, y] = [a.shown.value, b.shown.value]
-  return (
-    a.shown.key === b.shown.key &&
-    a.shown.since === b.shown.since &&
-    a.next?.key === b.next?.key &&
-    a.next?.since === b.next?.since &&
-    (x === null || y === null
-      ? x === y
-      : x.verb === y.verb && x.argument === y.argument && x.ms === y.ms)
-  )
-}
-
 /**
  * The live row by the hold rule of `holdLive`, or null for no row. A timer
- * draws the row again when the state that waits can show.
+ * draws the row again when the state that waits can show. The state changes
+ * only when the row changes or a new state waits, so a tick of the clock of
+ * the turn draws once.
  */
 function useLiveRow(turn: ThreadTurn): LiveRow | null {
   // The browser clock of the edge that the last timer woke for, so a timer
@@ -310,8 +295,9 @@ function useLiveRow(turn: ThreadTurn): LiveRow | null {
   const [prev, setPrev] = React.useState<LiveHold<LiveRow | null> | null>(null)
   // oxlint-disable-next-line react/purity -- a label stamps the time it first draws, and its hold counts from it
   const now = Math.max(clock, Date.now())
-  const { state, wakeAt } = holdLive(prev, liveWant(turn), now)
-  if (!sameHold(state, prev)) setPrev(state)
+  const want = liveWant(turn)
+  const { state, wakeAt } = holdLive(prev, want, now)
+  if (state !== prev) setPrev(state)
   React.useEffect(() => {
     if (wakeAt === null) return
     // One millisecond late, so the clock is past the edge when it draws.
@@ -321,7 +307,12 @@ function useLiveRow(turn: ThreadTurn): LiveRow | null {
     )
     return () => clearTimeout(timer)
   }, [wakeAt])
-  return state.shown.value
+  const { key, value } = state.shown
+  if (key === want.key) return want.value
+  // A label that holds keeps the clock of the turn going while the next
+  // label waits.
+  if (value === null || want.value === null) return value
+  return { ...value, ms: want.value.ms }
 }
 
 /** The step that runs now, under the text, where new text comes. */
