@@ -34,7 +34,7 @@ import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
 import { HOST_REFUSAL, makeThreadHost } from "../thread/host"
 import { systemProcesses, type ProcessTable } from "../thread/process"
-import { HostStopped, startRunner, type Runner } from "./core"
+import { HostStopped, startRunner, UnknownProvider, type Runner } from "./core"
 
 import type {
   Command,
@@ -2071,3 +2071,20 @@ async function runs(pid: number): Promise<boolean> {
   await ps.exited
   return stat !== "" && !stat.startsWith("Z")
 }
+
+// Bug: a stored thread of an unknown provider stops the runner start.
+test("a missing provider fails only its stored thread", async () => {
+  const h = harness()
+  await cutTurn(h)
+  h.make = ({ provider }) => {
+    throw new UnknownProvider(provider)
+  }
+  const runner = await h.start()
+  await runner.ready
+  expect(runner.threads()[0]?.state).toBe("failed")
+  expect(runner.state(h.thread)?.reason).toContain("fake")
+  expect((await runner.command(send(h, "again"))).state).toBe("refused")
+  h.make = null
+  const another = { thread: crypto.randomUUID() }
+  expect((await runner.command(create(another, "ok"))).state).toBe("accepted")
+})
