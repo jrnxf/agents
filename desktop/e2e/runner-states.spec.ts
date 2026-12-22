@@ -93,6 +93,7 @@ test("a restart keeps the rows and reconnects from the cursor", async () => {
   await runner.down()
   // The rows stay, muted, with no skeleton. The line waits 5s.
   await expect(row).toHaveAttribute("data-muted", "true")
+  await expect(page.locator('[data-slot="sidebar-skeleton"]')).toHaveCount(0)
   await expect(page.locator('[data-slot="runner-line"]')).toHaveText(
     "Reconnecting…",
     { timeout: 10_000 },
@@ -112,6 +113,10 @@ test("the reasons of the bridge show as a line or a banner", async () => {
   await expect(page.locator('[data-slot="runner-line"]')).toHaveText(
     "Stopping the runner…",
   )
+  // The Mac rows stay, muted.
+  await expect(
+    page.locator('[data-slot="thin-row"]', { hasText: "Fix the login form" }),
+  ).toHaveAttribute("data-muted", "true")
   runner.setReason("removed")
   const banner = page.locator('[data-slot="runner-banner"]')
   await expect(banner).toHaveText(/The runner is removed from this Mac\./)
