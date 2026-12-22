@@ -927,12 +927,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
                 timeout,
               },
               pr: { type: "http", url: tools.urls.pr, headers, timeout },
+              chat: { type: "http", url: tools.urls.chat, headers, timeout },
             },
             mcpServersDelivery: "initialize",
             // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED is expected for
-            // mcp__thread__* and mcp__pr__*. The pr.merge handler
-            // is the only merge gate.
-            allowedTools: ["mcp__thread__*", "mcp__pr__*"],
+            // mcp__thread__*, mcp__pr__* and mcp__chat__*. The pr.merge
+            // handler is the only merge gate. chat.show checks its path
+            // itself (runner spec 5.10).
+            allowedTools: ["mcp__thread__*", "mcp__pr__*", "mcp__chat__*"],
           }),
     }
   }
