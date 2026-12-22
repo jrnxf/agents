@@ -67,6 +67,12 @@ test("a discard of a show removes the file that the owner uploaded", async () =>
   expect(await files.discard(first)).toBe(false)
   expect(exists(first.id)).toBe(true)
 
+  // A thread holds the bytes of the show.
+  const held = await files.put(bytes("the notes"), "notes.md")
+  files.hold("a-thread", held.id)
+  expect(await files.discard(held)).toBe(false)
+  expect(exists(held.id)).toBe(true)
+
   // Bytes that only the show put are removed, with their row.
   const own = await files.put(bytes("the chart"), "chart.svg")
   expect(await files.discard(own)).toBe(true)

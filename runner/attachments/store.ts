@@ -412,7 +412,7 @@ export function makeAttachmentStore(
         // A stop during the hash ends the sweep before it removes anything.
         if (signal?.aborted || (await stampAt(path)) !== stamp) return 0
         await rm(path, { force: true })
-        rows.remove(id, Number.POSITIVE_INFINITY)
+        if (rows.remove(id, Number.POSITIVE_INFINITY)) lastPut.delete(id)
         return 1
       })
     }
@@ -455,6 +455,7 @@ export function makeAttachmentStore(
         let removed = 0
         for (const id of rows.unheld(before)) {
           if (!rows.remove(id, before)) continue
+          lastPut.delete(id)
           await rm(join(dir, id), { force: true })
           removed += 1
         }

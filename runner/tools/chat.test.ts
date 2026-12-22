@@ -2,6 +2,7 @@
 // driver (runner spec 5.10, issue 11). Each test speaks HTTP to the `chat`
 // path as Claude Code does, with the id of the call in `_meta`.
 import { afterEach, expect, mock, test } from "bun:test"
+import * as childProcess from "node:child_process"
 import {
   appendFileSync,
   existsSync,
@@ -18,7 +19,7 @@ import {
 import * as fsPromises from "node:fs/promises"
 import * as os from "node:os"
 import { tmpdir } from "node:os"
-import { join, sep } from "node:path"
+import { dirname, join, sep } from "node:path"
 
 import { FILES_FOLDER, THREADS_FOLDER } from "../attachments/copies"
 import { attachmentLimits, MIB } from "../attachments/limits"
@@ -431,35 +432,55 @@ test("a refused show keeps no file in the store", async () => {
 })
 
 // Bug: only `/` and the home folder itself were refused, so a place at a
-// folder that holds the home folder, the temp and cache folders of the user
-// or the data folder of the runner (`/Users`, `/private` on macOS) showed
-// any file in it.
+// folder that holds the home folder, the temp folder or the data folder of
+// the runner (`/Users`, `/private` on macOS) showed any file in it. Here
+// the temp folder of the user on macOS (`getconf DARWIN_USER_TEMP_DIR`) is
+// `<vars>/user/T`.
 test("a place that holds the home, temp or data folder shows a file of the owner", async () => {
   // The folder that holds the data folder of the runner, and no other.
   const above = tempFolder("chat-show-above-")
   const s = setup(join(above, "data"))
   const parent = tempFolder("chat-show-parent-")
-  const owner = { home: join(parent, "owner") }
+  const owner = { home: join(parent, "owner"), getconf: true }
   mkdirSync(owner.home)
   writeFileSync(join(parent, "hosts"), "a file of the Mac")
-  // The temp folder of the user, as macOS makes it: `<folder>/T`, beside
-  // the caches in `<folder>/C`.
+  // The folder of the user as macOS makes it: its temp folder `T`, its
+  // caches in `C`, and more in `0` and `X`.
   const vars = tempFolder("chat-show-vars-")
   const user = join(vars, "user")
-  mkdirSync(join(user, "T"), { recursive: true })
-  mkdirSync(join(user, "C"))
+  for (const name of ["T/app", "C", "X"]) {
+    mkdirSync(join(user, name), { recursive: true })
+  }
   writeFileSync(join(vars, "secret"), "a file of another user")
   writeFileSync(join(user, "T", "draft"), "a temp file of another app")
+  writeFileSync(join(user, "T", "app", "page.html"), "<p>The page.</p>")
   writeFileSync(join(user, "C", "cookies"), "a cache of the owner")
+  writeFileSync(join(user, "X", "clone"), "a code clone")
   writeFileSync(join(above, "beside"), "a file beside the data folder")
   const place = tempFolder("chat-show-place-")
   writeFileSync(join(place, "notes.txt"), "the notes")
 
   const realOs = { ...os }
+  const realChild = { ...childProcess }
   mock.module("node:os", () => ({
     ...realOs,
     homedir: () => owner.home,
     tmpdir: () => join(user, "T"),
+  }))
+  mock.module("node:child_process", () => ({
+    ...realChild,
+    execFile(
+      file: string,
+      args: string[],
+      options: unknown,
+      done: (error: Error | null, out?: unknown) => void,
+    ) {
+      if (!file.endsWith("getconf")) {
+        return realChild.execFile(file, args, options as object, done)
+      }
+      if (!owner.getconf) return done(new Error("getconf failed"))
+      done(null, { stdout: `${join(user, "T")}/\n`, stderr: "" })
+    },
   }))
   try {
     const refused = async (folder: string, path: string) => {
@@ -473,17 +494,66 @@ test("a place that holds the home, temp or data folder shows a file of the owner
     await refused(vars, "secret")
     await refused(join(user, "T"), "draft")
     await refused(above, "beside")
-    // Only macOS keeps the caches of the user beside its temp folder.
+    // A folder in the temp folder is a folder of its own.
+    const app = await threadIn(s, join(user, "T", "app"))
+    expect(await show(s, app, { path: "page.html" })).toEqual({
+      error: null,
+      value: "Shown to the owner: page.html",
+    })
     if (process.platform === "darwin") {
       await refused(join(user, "C"), "cookies")
+      await refused(join(user, "X"), "clone")
+      // With no temp folder of the user, no folder counts.
+      owner.getconf = false
+      await refused(place, "notes.txt")
+      owner.getconf = true
     }
     // A home folder with no real path: no folder counts.
     owner.home = join(parent, "gone")
     await refused(place, "notes.txt")
   } finally {
+    mock.module("node:child_process", () => realChild)
     mock.module("node:os", () => realOs)
   }
 })
+
+// Bug: the guard took the temp folder from `tmpdir()`, which reads TMPDIR.
+// A runner started over ssh or from a bare shell has none, so `tmpdir()`
+// is `/tmp`, and a place at `/private/var` held the temp folders and caches
+// of each user of the Mac.
+test.if(process.platform === "darwin")(
+  "a runner with no TMPDIR shows a file of the folder of the user",
+  async () => {
+    const bare = mkdtempSync("/tmp/chat-show-")
+    cleanups.push(() => rmSync(bare, { recursive: true, force: true }))
+    mkdirSync(join(bare, "home"))
+    const s = setup(join(bare, "data"))
+    const realOs = { ...os }
+    mock.module("node:os", () => ({
+      ...realOs,
+      homedir: () => join(bare, "home"),
+      tmpdir: () => "/tmp",
+    }))
+    try {
+      const user = dirname(
+        await fsPromises.realpath(
+          Bun.spawnSync(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"])
+            .stdout.toString()
+            .trim(),
+        ),
+      )
+      for (const folder of ["/private/var", join(user, "C")]) {
+        const thread = await threadIn(s, folder)
+        expect(await show(s, thread, { path: "any" })).toEqual({
+          error: NO_FOLDER,
+          value: null,
+        })
+      }
+    } finally {
+      mock.module("node:os", () => realOs)
+    }
+  },
+)
 
 test("a shown file is removed by the sweep while the thread still names it", async () => {
   const s = setup()

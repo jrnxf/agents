@@ -9,8 +9,10 @@
 // 1. The folders and the path go through `realpath`, so `../`, an absolute
 //    path, a link and a link to a folder all end at the real file. A real
 //    path outside each folder is refused. A folder that holds the home
-//    folder, the temp folder of the user or the data folder of the runner
-//    (`/`, `/Users`, `/private` too) is no folder of a thread.
+//    folder, the temp folder or the data folder of the runner (`/`,
+//    `/Users`, `/private` too) is no folder of a thread. On macOS neither
+//    is the folder of the user under `/var/folders`, or a folder in it,
+//    but a folder in its temp folder is.
 // 2. The open of that real path follows no link in any part of it: on macOS
 //    with `O_NOFOLLOW_ANY`. So a folder of the path swapped for a link after
 //    the check fails the open. On Linux, which has no such flag, the kernel
@@ -20,10 +22,12 @@
 //    a file of another folder, and a FIFO or a device is not a file.
 // The bytes come from the open file only, never from the path again.
 
+import { execFile } from "node:child_process"
 import { constants } from "node:fs"
 import { open, readlink, realpath, type FileHandle } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, resolve, sep } from "node:path"
+import { promisify } from "node:util"
 import { z } from "zod"
 
 import { attachmentLimits, MIB } from "../attachments/limits"
@@ -120,39 +124,82 @@ async function realOrNull(path: string): Promise<string | null> {
 }
 
 /**
- * The real folders that no folder of a thread may be or hold: the home
- * folder, the temp folder of the user and the data folder of the runner.
- * On macOS the temp folder is `<folder>/T`, and `<folder>/C` beside it
- * holds the caches of the user, so `<folder>` and `<folder>/C` are guarded. Null when one has
- * no real path.
+ * The real temp folder of the user on macOS, `/var/folders/<a>/<b>/T`, from
+ * `confstr(_CS_DARWIN_USER_TEMP_DIR)`. `tmpdir()` reads `TMPDIR`, which a
+ * start over ssh or from a bare shell does not set. Null when it fails. It
+ * runs at each show, in about 5ms.
  */
-async function guardedFolders(data: string): Promise<string[] | null> {
-  const temp = await realOrNull(tmpdir())
-  const guarded = [await realOrNull(homedir()), temp, await realOrNull(data)]
-  if (process.platform === "darwin" && temp !== null && basename(temp) === "T")
-    guarded.push(dirname(temp), join(dirname(temp), "C"))
-  const real = guarded.filter((path) => path !== null)
-  return real.length === guarded.length ? real : null
+async function darwinUserTemp(): Promise<string | null> {
+  try {
+    const { stdout } = await promisify(execFile)(
+      "/usr/bin/getconf",
+      ["DARWIN_USER_TEMP_DIR"],
+      { encoding: "utf8" },
+    )
+    const temp = stdout.trim()
+    return isAbsolute(temp) ? await realOrNull(temp) : null
+  } catch {
+    return null
+  }
+}
+
+type Guards = {
+  /** The real folders that no folder of a thread may be or hold. */
+  held: string[]
+  /** On macOS, the real temp folder of the user: see `isGuarded`. */
+  userTemp: string | null
 }
 
 /**
- * The real folders of the thread that exist. A folder that is or holds a
- * guarded folder is no folder of the thread: each file of the owner, or of
- * the Mac, is in it. With a guarded folder that has no real path, no
- * folder counts.
+ * The guards of the folders of a thread: the home folder, the temp folder
+ * and the data folder of the runner. On macOS the temp folder of the user
+ * is `<folder>/T`, beside the caches in `<folder>/C` and more in `0` and
+ * `X`. Null when one of these folders has no real path.
+ */
+async function guardsOf(data: string): Promise<Guards | null> {
+  const held = [
+    await realOrNull(homedir()),
+    await realOrNull(tmpdir()),
+    await realOrNull(data),
+  ]
+  let userTemp: string | null = null
+  if (process.platform === "darwin") {
+    userTemp = await darwinUserTemp()
+    if (userTemp === null) return null
+    held.push(dirname(userTemp))
+  }
+  const real = held.filter((path) => path !== null)
+  return real.length === held.length ? { held: real, userTemp } : null
+}
+
+/**
+ * Whether a real folder may not be a folder of a thread: it is `/`, it is
+ * or holds a held folder, or on macOS it is in the folder of the user and
+ * not inside its temp folder.
+ */
+function isGuarded(path: string, guards: Guards): boolean {
+  if (path === sep) return true
+  if (guards.held.some((one) => path === one || inside(path, one))) return true
+  const temp = guards.userTemp
+  if (temp === null) return false
+  return inside(dirname(temp), path) && !inside(temp, path)
+}
+
+/**
+ * The real folders of the thread that exist and are not guarded. With a
+ * guarded folder that has no real path, no folder counts.
  */
 async function realFolders(
   folders: readonly string[],
   data: string,
 ): Promise<string[]> {
-  const guarded = await guardedFolders(data)
-  if (guarded === null) return []
+  const guards = await guardsOf(data)
+  if (guards === null) return []
   const real: string[] = []
   for (const folder of folders) {
     if (!isAbsolute(folder)) continue
     const path = await realOrNull(folder)
-    if (path === null || path === sep) continue
-    if (guarded.some((one) => path === one || inside(path, one))) continue
+    if (path === null || isGuarded(path, guards)) continue
     real.push(path)
   }
   return real
