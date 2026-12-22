@@ -375,7 +375,7 @@ The owner decided where the bytes live and the first limits on 2026-12-21 (secti
 - A `Content-Length` over 50 MiB answers 413 `file_too_large` before the runner reads the body.
 - The runner writes the body to a temp file in `attachments/` and hashes it as it reads. Then it finds the kind from the first bytes, as `chat/server/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script.
 - An image over 10 MiB answers 413 `image_too_large`, and the temp file goes.
-- Then the runner renames the temp file to its hash and writes the row. When the hash exists, it removes the temp file and writes nothing. The same bytes always give the same id.
+- Then the runner renames the temp file to its hash, syncs the `attachments/` folder, and writes the row. A crash then leaves a file with no row, which the sweep removes, and never a row with no file. When the hash exists, it removes the temp file and writes nothing, unless the stored file is gone or has a size that is not the size of its row: then the new bytes take its place. The same bytes always give the same id.
 - The answer is 201 with `{attachment}`: the reference, plus `mediaType`, and `width` and `height` for an image. The host route answers the same shape, and `upload` of `web/src/api/protocol-client.ts` reads it. The `name` of the answer is the name of this upload, so two uploads of the same bytes keep their own names.
 - An upload works while "Pause new runs" is on.
 
@@ -384,6 +384,7 @@ The route follows the host route (`platform/http/routes/attachments.ts`), so the
 **The read: `GET /v1/attachments/:id`.**
 
 - `:id` must be 64 lowercase hex characters. Otherwise the answer is 404, as it is for an unknown hash.
+- A stored file whose size is not the size of its row answers 404 `attachment_unknown` (issue 18). The next upload of the same bytes puts the file back.
 - An image goes out with its media type (`image/png`, `image/jpeg`, `image/gif` or `image/webp`).
 - Each other file goes out as `application/octet-stream`, with `Content-Disposition: attachment` and the first name. The header carries the name as `disposition()` of the host route writes it. It has an ASCII `filename`, with `_` for each character outside printable ASCII and for `"` and `\`. It also has a UTF-8 `filename*` (RFC 6266). The notes spec reads an agent page as text with `fetch` and puts it in a `srcdoc` frame (notes issue 06), so it needs no other media type.
 - Each answer has `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cache-Control: private, max-age=31536000, immutable`. The bytes of an id never change (rule 8). The bridge of the desktop shell adds its own headers too (desktop shell section 5.3).
@@ -415,6 +416,8 @@ A PDF goes by its path, not as a `document` block. T3 Code sends a small PDF as 
 **The capability.** The `session` frame of a runner thread says `can.attachments: {kinds: ["image", "file"], maxBytes: 52428800}`. `maxBytes` is the limit of one file. Three optional fields join it: `maxImageBytes` (10 MiB), `maxMessageBytes` (80 MiB) and `maxFiles` (100). The thread host drops the refusal `attachments_unsupported`, and the Claude driver drops `noAttachments`. A runner of the drivers spec whose driver takes no files keeps `can.attachments: false` for its threads.
 
 **The sweep.** At start and then each hour, the runner removes each attachment that no row of `attachment_refs` names and that is older than 24h. The host and T3 Code both keep an unsent upload for 24h (section 2). A `thread.delete` removes the rows of `attachment_refs` of the thread and its `files` folder, in the same step. So the next sweep removes each file that no other thread names. While the line to the hub owes the hub a file (hub copy issue 10, item 4), the line holds a reference of its own in `attachment_refs`, with the thread `hub`, until the hub has the file.
+
+Each sweep then hashes each stored file that it did not hash before, or that changed since (issue 18). A file whose hash is not its name goes. Its row goes too when no owner holds it, so a new draft that names it gets `attachment_unknown`. A held row stays, and the next upload of the same bytes puts the file back. The hash runs outside the lock of an upload. On an M4 Pro Mac with Bun 1.4.3, a SHA-256 of a 1 GB file from the page cache took 0.59s, 0.51s and 0.47s (2026-12-22). A stop of the runner ends the hashes early.
 
 **The hub copy.** The runner half of hub copy issue 10 uses the same store:
 
