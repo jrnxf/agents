@@ -51,7 +51,6 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
-import { AttachmentRefused, type AttachmentStore } from "../attachments/store"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
@@ -69,6 +68,7 @@ import { endIfSame, type ProcessTable } from "./process"
 import { trackOpen } from "./snapshot"
 
 import type { AttachmentCopies } from "../attachments/copies"
+import type { AttachmentStore } from "../attachments/store"
 import type {
   ApprovalAsk,
   ApprovalReply,
@@ -962,8 +962,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * 5.15), with the whole string of each cut in the file store. The file is
    * written before its entry, and the commit of the entry holds it for the
    * thread. A crash between the two leaves a file that no row holds, and
-   * the sweep removes it after 24h. A string over the file limit, or a host
-   * with no file store, gets `file: null`.
+   * the sweep removes it after 24h. A string over the file limit, a host
+   * with no file store, or a write that fails gets `file: null`.
    */
   async function fitEvent<T extends { type: string }>(
     event: T,
@@ -997,8 +997,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       )
       return stored.id
     } catch (error) {
-      if (error instanceof AttachmentRefused) return null
-      throw error
+      // A full disk or a failed write loses the whole string, but never
+      // the event: the entry keeps its cut with no file.
+      console.error(
+        `The file of a cut of ${type} in the thread ${thread} was not stored.`,
+        error,
+      )
+      return null
     }
   }
 
@@ -1050,7 +1055,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const result = wasCancelled(facts, turn)
       ? stoppedResult(outcome.result)
       : outcome.result
-    staged.push(append(turn, result))
+    const fitted = await fitEvent(result)
+    staged.push(append(turn, fitted.event))
     // The agent process stays kept after its turn: a shell that it started
     // in the background belongs to the session, as in Claude Code (runner
     // spec 5.5). The driver tells the end of its group. The process of the
@@ -1060,7 +1066,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
     staged.push(...step.entries)
-    commit({ queue: step.state, recoveries: 0 }, staged)
+    commit(
+      {
+        queue: step.state,
+        recoveries: 0,
+        ...(fitted.holds.length > 0 ? { holds: fitted.holds } : {}),
+      },
+      staged,
+    )
     changes.turnEnded()
     options.onTurnEnded?.(turn, result)
   }
@@ -1080,8 +1093,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       id: crypto.randomUUID(),
       state: "pending",
     }
-    const entry = append(turn, event)
-    commit({}, [entry])
+    // The input or the text of a approval can be long: it is cut too.
+    const fitted = await fitEvent(event)
+    const entry = append(turn, fitted.event)
+    commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const approval = facts.approvals.get(event.id)
     if (approval) approval.reply = reply
   }
@@ -1101,8 +1116,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       id: crypto.randomUUID(),
       state: "pending",
     }
-    const entry = append(turn, event)
-    commit({}, [entry])
+    // The input or the text of a question can be long: it is cut too.
+    const fitted = await fitEvent(event)
+    const entry = append(turn, fitted.event)
+    commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const question = facts.questions.get(event.id)
     if (question) question.reply = reply
   }

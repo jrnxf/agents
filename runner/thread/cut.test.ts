@@ -10,15 +10,17 @@ import {
   type ResultEvent,
   type StoredEventBody,
 } from "@jrnxf/agents/chat/protocol"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { ATTACHMENTS_FOLDER } from "../attachments/store"
 import { startRunner, type Runner } from "../core/core"
-import { makeFakeDriver, stoppedResult } from "../drivers/fake"
-import { cutEvent } from "./cut"
+import { makeFakeDriver, stoppedResult, type FakeStep } from "../drivers/fake"
+import { cutEvent, MAX_CUTS } from "./cut"
+
+import type { ApprovalAsk } from "../queue/types"
 
 const KIB = 1024
 const HOUR = 60 * 60 * 1000
@@ -35,8 +37,17 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
 })
 
-/** A runner whose fake driver plays `events` in each turn, then ends it. */
-function runnerWith(events: StoredEventBody[]) {
+/**
+ * A runner whose fake driver plays `events` in each turn, asks `approval`
+ * when it is given, then ends the turn with `result`.
+ */
+function runnerWith(
+  events: StoredEventBody[],
+  {
+    approval,
+    result = done,
+  }: { approval?: ApprovalAsk; result?: ResultEvent } = {},
+) {
   const folder = mkdtempSync(join(tmpdir(), "runner-cut-"))
   cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
   const clock = { now: 1_000_000 }
@@ -46,8 +57,13 @@ function runnerWith(events: StoredEventBody[]) {
       makeFakeDriver({
         sink,
         script: () => ({
-          steps: events.map((event) => ({ kind: "event", event })),
-          result: done,
+          steps: [
+            ...events.map((event): FakeStep => ({ kind: "event", event })),
+            ...(approval === undefined
+              ? []
+              : [{ kind: "approval", request: approval } satisfies FakeStep]),
+          ],
+          result,
         }),
       }),
     keepAwake: { setTurns() {}, stop() {} },
@@ -169,6 +185,127 @@ test("an event with two long strings stays over the limit", () => {
     { path: ["input", "old"], bytes: first.length, file: null },
   ])
   expect(parts.map((part) => part.whole)).toEqual([second, first])
+  // The first cut keeps its 48 KiB and 8 KiB, and leaves the second
+  // string the room that is left.
+  const input = (fitted as typeof event).input
+  expect(input.content.length).toBeGreaterThan(50 * KIB)
+  expect(input.old.length).toBeLessThan(input.content.length)
+
+  // One long string and twenty of 1.2 KiB: the first cut leaves room for
+  // the cuts after it, and the event fits after them.
+  const many: Record<string, string> = { content: longText(300 * KIB) }
+  for (let n = 0; n < 20; n += 1) many[`part${n}`] = longText(1229)
+  const { event: alsoFitted } = cutEvent({ ...event, input: many })
+  expect(eventBytes(alsoFitted)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
+  expect(cutsOf(alsoFitted).length).toBeLessThanOrEqual(MAX_CUTS)
+})
+
+// Bug: an event that a cut cannot make fit loses its cuts, and its long
+// string goes into the log whole.
+test("an event that still does not fit keeps its cut", () => {
+  const output = longText(300 * KIB)
+  // Strings of 1,100 bytes, over 64 KiB in all: a cut of one keeps 1 KiB
+  // and adds its cut line and its cut, so it would grow the event.
+  const short = Array.from({ length: 100 }, () => longText(1100))
+  const event = {
+    type: "tool.input",
+    step: 1,
+    toolName: "Write",
+    toolUseId: "toolu_1",
+    input: { content: output, short },
+  }
+
+  const { event: fitted, parts } = cutEvent(event)
+
+  expect(eventBytes(fitted)).toBeGreaterThan(ENTRY_MAX_BYTES)
+  expect(eventBytes(fitted)).toBeLessThan(eventBytes(event))
+  expect(cutsOf(fitted)).toEqual([
+    { path: ["input", "content"], bytes: output.length, file: null },
+  ])
+  expect(parts.map((part) => part.whole)).toEqual([output])
+})
+
+// Bug: a full disk fails the write of the file of a cut, and the event is
+// gone from the log with no error.
+test("a failed write of the file loses the event", async () => {
+  const output = longText(300 * KIB)
+  const { runner } = runnerWith([
+    {
+      type: "tool.result",
+      step: 1,
+      toolUseId: "toolu_1",
+      isError: false,
+      output,
+    },
+  ])
+  spyOn(runner.attachments, "put").mockRejectedValue(
+    new Error("ENOSPC: no space left on device"),
+  )
+  const logged = spyOn(console, "error").mockImplementation(() => undefined)
+  cleanups.push(() => logged.mockRestore())
+  const thread = crypto.randomUUID()
+  await runner.ready
+  await runner.command(create(thread, "Run it."))
+
+  const entries = await entriesUntil(runner, thread)
+  const entry = entries.find((one) => one.event.type === "tool.result")
+  if (entry === undefined) throw new Error("No tool.result entry.")
+  expect(eventBytes(entry.event)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
+  expect(cutsOf(entry.event)).toEqual([
+    { path: ["output"], bytes: output.length, file: null },
+  ])
+  expect(logged).toHaveBeenCalled()
+})
+
+// Bug: an approval holds the whole input of a tool, and a result its whole
+// text, and the two go into the log with no cut.
+test("a long approval and a long result are cut", async () => {
+  const content = longText(300 * KIB)
+  const text = longText(200 * KIB)
+  const { runner } = runnerWith([], {
+    approval: {
+      step: null,
+      toolName: "Write",
+      toolUseId: "toolu_1",
+      input: { file_path: "/home/user/a.txt", content },
+      reason: null,
+      question: "Write the file?",
+      effect: "Writes a file.",
+      fields: [],
+      body: null,
+      calls: 1,
+    },
+    result: { ...done, text },
+  })
+  const thread = crypto.randomUUID()
+  await runner.ready
+  await runner.command(create(thread, "Write it."))
+  const asked = (await entriesUntil(runner, thread, "approval")).at(-1)
+  const approval = asked?.event.id
+  if (asked === undefined || typeof approval !== "string") {
+    throw new Error("No approval entry.")
+  }
+  expect(eventBytes(asked.event)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
+  expect(cutsOf(asked.event)).toMatchObject([
+    { path: ["input", "content"], bytes: content.length },
+  ])
+  expect(cutsOf(asked.event)[0]?.file).toEqual(expect.any(String))
+
+  await runner.command({
+    id: crypto.randomUUID(),
+    thread,
+    type: "approval.answer",
+    approval,
+    answer: "approve",
+  })
+  const ended = (await entriesUntil(runner, thread)).at(-1)
+  if (ended === undefined) throw new Error("No result entry.")
+  expect(eventBytes(ended.event)).toBeLessThanOrEqual(ENTRY_MAX_BYTES)
+  const [cut] = cutsOf(ended.event)
+  expect(cut).toMatchObject({ path: ["text"], bytes: text.length })
+  if (cut?.file == null) throw new Error("The cut of the result has no file.")
+  const file = await runner.attachments.open(cut.file)
+  expect(await file?.file.text()).toBe(text)
 })
 
 // Bug: a cut falls inside a character: the entry holds a lone surrogate,
