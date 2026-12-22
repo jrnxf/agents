@@ -6,7 +6,8 @@
 // so it never runs on the origin of the app: nosniff, and a sandbox CSP that
 // allows no script. The app shows it only in an img tag.
 
-import { imageTypeOf, sniff } from "../../attachments/sniff"
+import { imageTypeOf, sniff } from "@jrnxf/agents/chat/server"
+
 import { listCurrentProfiles } from "../../db/profile-images"
 import {
   deleteUploadedMark,

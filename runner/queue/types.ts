@@ -51,6 +51,12 @@ export type Driver = {
     efforts?: readonly string[]
     defaultEffort?: string
   })[]
+  /**
+   * The driver takes the files of a draft (runner spec 5.9). A driver that
+   * leaves it out takes none: the thread host refuses a draft with files
+   * with `attachments_unsupported`, before the queue sees it.
+   */
+  readonly attachments?: boolean
   /** Start a turn with a message. */
   start(turn: string, message: Draft): Promise<void>
   /**

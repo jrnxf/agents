@@ -1,6 +1,12 @@
 // The tables of the store (runner spec 5.2), as Drizzle tables. `migrate.ts`
 // creates them. A change here needs a new schema version there.
-import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core"
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+} from "drizzle-orm/sqlite-core"
 
 /** One row for each thread that the runner owns. */
 export const threads = sqliteTable("threads", {
@@ -122,4 +128,47 @@ export const pullRequests = sqliteTable(
       .default(false),
   },
   (t) => [primaryKey({ columns: [t.thread, t.repository, t.number] })],
+)
+
+// Runner issue 09: the attachment store (runner spec 5.9 and 5.16).
+/**
+ * Each stored file. The file is `attachments/<hash>` of the data folder,
+ * and its bytes never change (rule 8).
+ */
+export const attachments = sqliteTable("attachments", {
+  /** The lowercase hex SHA-256 of the bytes: the id of the attachment. */
+  hash: text("hash").primaryKey(),
+  /** `image` or `file`, from the first bytes. */
+  kind: text("kind").notNull(),
+  /** The media type of an image, or null for a file. */
+  mediaType: text("media_type"),
+  bytes: integer("bytes").notNull(),
+  width: integer("width"),
+  height: integer("height"),
+  /** The name of the first upload. */
+  name: text("name").notNull(),
+  /** When the first upload came, in ms. */
+  uploadedAt: integer("uploaded_at").notNull(),
+  /**
+   * When the last upload of the same bytes came, in ms. The sweep counts the
+   * 24h of an unsent upload from it, so a new upload of an old file stays.
+   */
+  lastUploadAt: integer("last_upload_at").notNull(),
+})
+
+/**
+ * Who holds a file: a thread that sent it, or `hub` while the line to the
+ * hub owes the hub the file. The sweep keeps each file that a row names.
+ */
+export const attachmentRefs = sqliteTable(
+  "attachment_refs",
+  {
+    /** The thread, or `hub`. */
+    owner: text("owner").notNull(),
+    hash: text("hash").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.owner, t.hash] }),
+    index("attachment_refs_hash").on(t.hash),
+  ],
 )
