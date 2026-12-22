@@ -48,7 +48,20 @@ Deploy tooling can write the env file from an encrypted vault. On such a host, n
 
 ## Access to the console
 
-The console has no user login. Anyone who can reach it can read every run, its transcript and its store, start and cancel runs, and approve or deny tool calls. So protect it on the network:
+The console has a sign-in. Each browser, phone and Mac app pairs with the service once, then sends its own credential with each request. The service checks the credential of each request, from loopback too, so a process on the host needs a credential as well.
+
+The first pairing comes from the command line of the host. Run `agents pair` as the account, with the env file of the service, as in step 7 of the install. Open the link that it prints on the device:
+
+```
+cd /srv/agents/app
+sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents pair
+```
+
+A signed-in device can then pair the next one. If you removed or lost each device, run `agents pair` on the host again.
+
+The command line of the host (`agents runs`, `agents reminders` and `agents tickets`) does not pair. It sends the runs token. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers).
+
+The sign-in is a second wall inside the network gate, not a reason to open the service to the internet. So keep the network gate too:
 
 - Keep `LISTEN_HOST` at its default, `127.0.0.1`. Then only a process on the host reaches the service.
 - Put an authenticating reverse proxy in front of it, or a network ACL that lets in only the devices of the owner. The proxy also ends TLS for `PUBLIC_ORIGIN`.
@@ -447,9 +460,9 @@ A GitHub App has one webhook URL. When a second agent needs the events of the sa
 | `GITHUB_OWNER_NAME` | The owner's name, as the author of each commit of `pr.open`. GitHub then shows the owner, not the App, as the author, and the commit is unsigned. Set it with `GITHUB_OWNER_EMAIL`. It needs the GitHub App keys |
 | `GITHUB_OWNER_EMAIL` | The owner's commit email, with `GITHUB_OWNER_NAME`. Use an email that is verified on the owner's GitHub account, or GitHub links the commit to no one |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
-| `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app. See [Ticket API token](#ticket-api-token) |
+| `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app, and of `agents tickets list` on the host. See [Ticket API token](#ticket-api-token) |
 | `TRUSTED_PEERS` | Optional. The addresses that may call every route with no token, split by commas. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
-| `RUNS_API_TOKEN` | Optional. The bearer token of `agents runs` on a machine that is not a trusted peer. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
+| `RUNS_API_TOKEN` | Required for the command line, on the host too. The bearer token of `agents runs`, `agents reminders` and `agents tickets propose`. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
 
 Four sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
 
@@ -476,9 +489,9 @@ An external status app on another host can read ticket lists and blocker cards, 
 - `POST /api/ticket-lists/:id/answer`
 - `POST /api/ticket-cards/:id/answer`
 
-Every other route refuses the token. With no token set, these four routes answer a request with a bearer token with 404. The console does not use the token.
+Every other route refuses the token. With no token set, these four routes answer a request with a bearer token with 404. The console does not use the token. `agents tickets list` on the host sends it, because its route takes only this token. Without it, the command prints "Set TICKETS_API_TOKEN in the env file of the host. The hub needs it since the sign-in." and exits with 1.
 
-The token is not a network limit. The service has no login, so a host that can reach it can also call it without the token. To limit the external host to these four routes, put a proxy between that host and the service.
+The token is not a network limit. To limit the external host to these four routes, put a proxy between that host and the service.
 
 An approval or a release makes the dispatcher start runs, so keep the token secret. Each answer sends a push. Make the token with `openssl rand -hex 32`. It must have at least 32 characters. A change of the token is a change in the service and in the external app.
 
@@ -487,7 +500,16 @@ An approval or a release makes the dispatcher start runs, so keep the token secr
 The Host and Origin checks stop a browser page. They do not stop a machine that reaches the port of the service: it can send the listen address of the service as its Host and its Origin, and so call every route, the owner controls included. To let such a machine run `agents runs` and `agents reminders`, but not answer an approval, set two keys:
 
 - `TRUSTED_PEERS`: the IP addresses that may call every route with no token, split by commas. Name the reverse proxy here. Loopback and `LISTEN_HOST` are always trusted. With no value, every address is trusted, as before.
-- `RUNS_API_TOKEN`: the bearer token of `agents runs`. Make it with `openssl rand -hex 32`. It must have at least 32 characters.
+- `RUNS_API_TOKEN`: the bearer token of the command line. Make it with `openssl rand -hex 32`. It must have at least 32 characters.
+
+The runs token is required for the command line, on the host too. Since the sign-in, loopback no longer proves the owner. So `agents runs`, `agents reminders` and `agents tickets propose` send `RUNS_API_TOKEN` with each request from any machine. The command reads the token from its environment. On the host, run it as the account with the env file of the service, as in step 7 of the install. Then the command and the service read the same value:
+
+```
+cd /srv/agents/app
+sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents runs list
+```
+
+With no token, the command calls nothing. It prints "Set RUNS_API_TOKEN in the env file of the host. The hub needs it since the sign-in." and exits with 1. `bun run tape` reads the token in the same way.
 
 The service reads the peer address from the connection, never from a header. A peer that is not on the list gets only these routes, and only with `Authorization: Bearer <RUNS_API_TOKEN>`:
 
@@ -495,10 +517,11 @@ The service reads the peer address from the connection, never from a header. A p
 - `POST /api/runs`
 - `POST /api/runs/:id/cancel`, `/steer`, `/retry` and `/follow-up`
 - `GET` and `POST /api/reminders`, `PATCH` and `DELETE /api/reminders/:id`
+- `POST /api/ticket-lists`, a proposal of a ticket list. The list waits for the answer of the owner
 
 Every other route refuses that peer, and every other route refuses the token from any peer. The owner controls stay with the console: an approval answer, a budget override, a ticket answer, a claim retry or release, and the network level of a repository. A trusted peer behind the proxy, such as the external status app, keeps its own token.
 
-On the other machine, put the token in a file that only its account can read, and name the file in `AGENTS_RUNS_TOKEN_FILE`. Name the service in `AGENTS_URL`, at its listen address and port. The command sends the token with each request. The value is never on a command line.
+On the other machine, put the token in a file that only its account can read, and name the file in `AGENTS_RUNS_TOKEN_FILE`. Name the service in `AGENTS_URL`, at its listen address and port. The command sends the token with each request. The value is never on a command line. The file comes before `RUNS_API_TOKEN` of the environment.
 
 The token can start runs, which cost money, so keep it secret. The budget of each agent still holds. A change of the token is a change in the service and on the other machine.
 

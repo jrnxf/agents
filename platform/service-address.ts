@@ -24,3 +24,26 @@ export function serviceUrl(
   const host = name.includes(":") && !name.startsWith("[") ? `[${name}]` : name
   return { url: `http://${host}:${port}` }
 }
+
+/** The line when the host has no runs token (sign-in spec 5.13). */
+export const missingRunsToken =
+  "Set RUNS_API_TOKEN in the env file of the host. The hub needs it since the sign-in."
+
+/** The line when the host has no ticket token, for a route that takes only it. */
+export const missingTicketsToken =
+  "Set TICKETS_API_TOKEN in the env file of the host. The hub needs it since the sign-in."
+
+/**
+ * A token of the service, from the environment. On the host, the command runs
+ * with the env file of the service, which bun reads with --env-file as
+ * systemd reads it for the service (docs/host.md). So the command and the
+ * service read the same value. An empty value counts as not set, as in the
+ * config of the service. Undefined when the token is not set.
+ */
+export function hostToken(
+  env: Record<string, string | undefined>,
+  name: "RUNS_API_TOKEN" | "TICKETS_API_TOKEN",
+): string | undefined {
+  const value = env[name] ?? ""
+  return value === "" ? undefined : value
+}

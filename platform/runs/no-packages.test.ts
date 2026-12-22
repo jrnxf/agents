@@ -3,7 +3,8 @@
 // no node_modules, and names the service with AGENTS_URL. The bugs this
 // guards: an npm import in the path of a client command (`agents runs`,
 // `agents reminders`, `agents tickets`) makes that install fail with "Cannot find package", or
-// the command ignores AGENTS_URL and calls loopback. A host command there
+// the command ignores AGENTS_URL and calls loopback, or it sends a token that
+// the route refuses (sign-in spec 5.13). A host command there
 // must say that it needs the service's own install, not crash on a package.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
@@ -26,10 +27,20 @@ afterAll(() => {
   rmSync(copy, { recursive: true, force: true })
 })
 
+// Made-up tokens, in the shape that the config takes.
+const runsToken = "0123456789abcdef".repeat(4)
+const ticketsToken = "fedcba9876543210".repeat(4)
+
 async function run(args: string[], url: string) {
   const child = Bun.spawn(["bun", "--no-install", "platform/cli.ts", ...args], {
     cwd: copy,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, AGENTS_URL: url },
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      AGENTS_URL: url,
+      RUNS_API_TOKEN: runsToken,
+      TICKETS_API_TOKEN: ticketsToken,
+    },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -46,7 +57,8 @@ test("the client commands work from a copy with no node_modules, at AGENTS_URL",
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
-      paths.push(new URL(request.url).pathname)
+      const bearer = request.headers.get("authorization")
+      paths.push(`${new URL(request.url).pathname} ${bearer}`)
       return Response.json(
         { error: { code: "teapot", message: "The test service answered." } },
         { status: 418 },
@@ -66,11 +78,13 @@ test("the client commands work from a copy with no node_modules, at AGENTS_URL",
         stderr: expect.stringContaining("The test service answered."),
       })
     }
+    // The ticket list route takes only the ticket token, and refuses the
+    // runs token (platform/http/guards.ts).
     expect(paths).toEqual([
-      "/api/runs",
-      "/api/credentials",
-      "/api/reminders",
-      "/api/ticket-lists",
+      `/api/runs Bearer ${runsToken}`,
+      `/api/credentials Bearer ${runsToken}`,
+      `/api/reminders Bearer ${runsToken}`,
+      `/api/ticket-lists Bearer ${ticketsToken}`,
     ])
 
     expect(await run(["migrate"], url)).toEqual({

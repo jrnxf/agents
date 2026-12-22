@@ -362,6 +362,8 @@ async function dev(): Promise<void> {
     recording: env.FAKE_RECORDING,
     delayMs: env.FAKE_DELAY_MS,
     deltaDelayMs: env.FAKE_DELTA_DELAY_MS,
+    runsToken: process.env.RUNS_API_TOKEN,
+    ticketsToken: process.env.TICKETS_API_TOKEN,
   })
   state.service = started
   if (stopping) return stopAndExit(started)

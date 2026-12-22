@@ -7,13 +7,20 @@
 //   agents tickets propose <owner/repo> <spec issue> <issue>...
 //   agents tickets list [--state pending|approved|denied|closed]
 //
-// The ticket routes are owner controls. A machine that the service does not
-// trust gets the 403 of the caller rule (platform/http/guards.ts), so these
-// commands send no runs token. platform/cli.ts runs them.
+// Since the sign-in, the service proves each request, from loopback too
+// (sign-in spec 5.13). `list` reads a route that takes only the ticket token,
+// so it sends TICKETS_API_TOKEN. `propose` sends the runs token, as
+// `agents runs` does. Each comes from the env file of the service on the host.
+// platform/cli.ts runs them.
 
 import { parseArgs } from "node:util"
 
 import { createClient, ServiceError } from "../runs/service-client"
+import {
+  hostToken,
+  missingRunsToken,
+  missingTicketsToken,
+} from "../service-address"
 
 import type {
   ApiTicketList,
@@ -27,7 +34,10 @@ export const ticketsUsage = `Usage:
   agents tickets list [--state pending|approved|denied|closed]
 
 Each command takes:
-  --url <origin>  The service to call. The default is AGENTS_URL, else the service of LISTEN_HOST and LISTEN_PORT`
+  --url <origin>  The service to call. The default is AGENTS_URL, else the service of LISTEN_HOST and LISTEN_PORT
+
+list sends TICKETS_API_TOKEN, and propose sends RUNS_API_TOKEN. On the host,
+run the command with the env file of the service.`
 
 /** The outcome of one command: the text to print and the exit code. */
 export type TicketsCommandResult = { output: string; code: 0 | 1 }
@@ -138,11 +148,17 @@ export async function runTicketsCommand(
   } catch {
     return fail(ticketsUsage)
   }
-  const client = createClient((flags.url ?? deps.url).replace(/\/+$/, ""))
+  const origin = (flags.url ?? deps.url).replace(/\/+$/, "")
   try {
-    if (command === "list") return await list(client, flags.state, positionals)
+    if (command === "list") {
+      const token = hostToken(process.env, "TICKETS_API_TOKEN")
+      if (token === undefined) return fail(missingTicketsToken)
+      return await list(createClient(origin, token), flags.state, positionals)
+    }
     if (command === "propose" && flags.state === undefined) {
-      return await propose(client, positionals)
+      const token = hostToken(process.env, "RUNS_API_TOKEN")
+      if (token === undefined) return fail(missingRunsToken)
+      return await propose(createClient(origin, token), positionals)
     }
   } catch (error) {
     if (error instanceof ServiceError) return fail(error.message)

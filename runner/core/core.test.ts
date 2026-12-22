@@ -3,7 +3,7 @@
 // crash is `stop()` of the core: it writes nothing more, and a new core
 // starts on the same folder. No test waits on real time: each one waits on
 // a state.
-import { firstGap } from "@jrnxf/agents/chat/protocol"
+import { firstGap, REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
@@ -37,6 +37,7 @@ import { systemProcesses, type ProcessTable } from "../thread/process"
 import { HostStopped, startRunner, UnknownProvider, type Runner } from "./core"
 
 import type {
+  AttachmentRef,
   Command,
   Entry,
   ResultEvent,
@@ -864,18 +865,17 @@ describe("the thread host", () => {
 
   test("a queued draft with attachments jams the thread", async () => {
     const h = harness()
+    // A driver that takes no files, as the Claude driver until issue 10.
+    h.wrap = (fake) => ({ ...fake, attachments: false })
     const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
+    const file = await runner.attachments.put(new Uint8Array([1, 2]), "a.txt")
     const command: Command = {
       id: crypto.randomUUID(),
       thread: h.thread,
       type: "message.send",
-      draft: {
-        id: crypto.randomUUID(),
-        text: "b",
-        attachments: [{ id: "f1", name: "a.png", kind: "image", bytes: 10 }],
-      },
+      draft: { id: crypto.randomUUID(), text: "b", attachments: [file] },
       how: "auto",
     }
     expect(await runner.command(command)).toMatchObject({
@@ -889,6 +889,84 @@ describe("the thread host", () => {
       r.kind === "start" ? [r.message.text] : [],
     )
     expect(started).toEqual(["a", "c"])
+  })
+
+  // Runner issue 09, test 5 (runner spec section 9, item 8).
+  test("a message over the limits of a message reaches the log", async () => {
+    const h = harness()
+    const runner = await h.start()
+    const small = await runner.attachments.put(new Uint8Array([1]), "a.txt")
+    const big = await runner.attachments.put(
+      new Uint8Array(9 * 1024 * 1024),
+      "big.bin",
+    )
+    // Two files run a turn, and the thread holds both.
+    const first = create(h, "a")
+    first.message.attachments = [small, big]
+    expect(await runner.command(first)).toMatchObject({ state: "accepted" })
+    await driver(h).held()
+    expect(driver(h).requests[0]).toMatchObject({
+      kind: "start",
+      message: { attachments: [{ id: small.id }, { id: big.id }] },
+    })
+    const over = (attachments: AttachmentRef[]): Command => ({
+      ...send(h, "over"),
+      draft: { id: crypto.randomUUID(), text: "over", attachments },
+    })
+    for (const [attachments, code] of [
+      [Array.from({ length: 101 }, () => small), REFUSAL.attachmentsTooLarge],
+      // 81 MiB in all, from the sizes of the rows.
+      [Array.from({ length: 9 }, () => big), REFUSAL.attachmentsTooLarge],
+      [[{ ...small, id: "0".repeat(64) }], REFUSAL.attachmentUnknown],
+    ] as const) {
+      expect(await runner.command(over([...attachments]))).toMatchObject({
+        state: "refused",
+        reason: { code },
+      })
+    }
+    expect(texts(await storedLog(h), "user.message")).toEqual(["a"])
+    const db = new Database(join(h.folder, STORE_FILE), { readonly: true })
+    try {
+      const refs = db
+        .query("SELECT owner, hash FROM attachment_refs ORDER BY hash")
+        .all()
+      expect(refs).toEqual(
+        [small.id, big.id]
+          .toSorted()
+          .map((hash) => ({ owner: h.thread, hash })),
+      )
+    } finally {
+      db.close()
+    }
+  })
+
+  // Bug: the app says an SVG is an image of 1 byte, and the driver shows it
+  // as one.
+  test("a draft ref with a false kind reaches the driver", async () => {
+    const h = harness()
+    const runner = await h.start()
+    const svg = await runner.attachments.put(
+      new TextEncoder().encode("<svg><script>alert(1)</script></svg>"),
+      "a.svg",
+    )
+    const bad = create(h, "a")
+    bad.message.attachments = [
+      { ...svg, kind: "image", bytes: 1, name: "a\nb.png" },
+    ]
+    expect(await runner.command(bad)).toMatchObject({
+      state: "refused",
+      reason: { code: HOST_REFUSAL.nameInvalid },
+    })
+    const first = create(h, "a")
+    first.message.attachments = [{ ...svg, kind: "image", bytes: 1 }]
+    expect(await runner.command(first)).toMatchObject({ state: "accepted" })
+    await driver(h).held()
+    expect(driver(h).requests[0]).toMatchObject({
+      kind: "start",
+      message: {
+        attachments: [{ id: svg.id, kind: "file", bytes: svg.bytes }],
+      },
+    })
   })
 
   // Bug: a late Stop from a child row cancels the next turn.
