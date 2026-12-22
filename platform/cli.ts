@@ -22,6 +22,8 @@ Commands:
   check                  Load the agents of ./agents and print their ids
   migrate                Apply the database migrations
   store list|get|set     Read or write the store of an agent
+  pair [--runner]        Make a one-time pairing for a new device, or a runner with --runner
+  devices list|remove    List the paired devices and runners, or remove one by its id
   runs <command>         Start, read and control the runs of the service that runs now
   reminders <command>    Set, list, move and cancel the reminders of the service that runs now
   tickets propose|list   Propose a ticket list, or show the ticket lists of the service that runs now
@@ -97,6 +99,31 @@ async function store(args: readonly string[]): Promise<number> {
   const db = createDb(databaseUrl)
   try {
     const result = await runStoreCommand(args, { db, registry })
+    const write = result.code === 0 ? console.log : console.error
+    write(result.output)
+    return result.code
+  } finally {
+    await db.close()
+  }
+}
+
+// The pair and devices commands read and write the access tables directly
+// (sign-in spec 5.4). The pairing code goes to this terminal only.
+async function access(
+  command: "pair" | "devices",
+  args: readonly string[],
+): Promise<number> {
+  const { loadConfig } = await import("./config")
+  const { createDb } = await import("./db/pool")
+  const { runDevicesCommand, runPairCommand } = await import("./access/cli")
+  const { databaseUrl, publicOrigin } = loadConfig(process.env)
+  const db = createDb(databaseUrl)
+  try {
+    const deps = { db, origin: publicOrigin }
+    const result =
+      command === "pair"
+        ? await runPairCommand(args, deps)
+        : await runDevicesCommand(args, deps)
     const write = result.code === 0 ? console.log : console.error
     write(result.output)
     return result.code
@@ -368,6 +395,8 @@ async function dev(): Promise<void> {
   state.service = started
   if (stopping) return stopAndExit(started)
   console.log(`Service at ${started.url}`)
+  // Each /api/ route needs a credential: this link gives the browser one.
+  console.log(`Sign in at ${started.signInUrl}`)
 }
 
 // runs, reminders and tickets are the client commands. They call the service over HTTP
@@ -397,6 +426,8 @@ function hostCommand(
   if (name === "check" && none) return check
   if (name === "migrate" && none) return migrateCommand
   if (name === "store") return () => store(tail)
+  if (name === "pair") return () => access("pair", tail)
+  if (name === "devices") return () => access("devices", tail)
   if (name === "model-picks") return () => modelPicks(tail)
   if (name === "blocked") return () => blocked(tail)
   if (name === "reset") return () => reset(tail)

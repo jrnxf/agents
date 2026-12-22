@@ -3,11 +3,16 @@
 // 5.10). Each row holds a digest, never a secret. platform/access/ makes the
 // secrets and their digests.
 
-import { and, eq, gt, isNull, lte, or, sql } from "drizzle-orm"
+import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import { inTransaction, ormOf } from "./runs"
-import { accessCredentials, accessPairings, hubIdentity } from "./schema"
+import {
+  accessCredentials,
+  accessPairings,
+  hubIdentity,
+  pushSubscriptions,
+} from "./schema"
 
 export type AccessKind = "device" | "runner"
 export type AccessClient = "browser" | "mac-app" | "phone-app" | "runner"
@@ -183,4 +188,62 @@ export async function ensureHubId(db: Db): Promise<string> {
   const made = await read()
   if (!made) throw new Error("The hub identity insert left no row.")
   return made.id
+}
+
+export type AccessListRow = {
+  id: string
+  kind: AccessKind
+  name: string
+  client: AccessClient
+  runnerId: string | null
+  createdAt: Date
+  lastUsedAt: Date | null
+  lastAddress: string | null
+}
+
+/** The access list: each credential, newest first. No digest. */
+export async function listCredentials(db: Db): Promise<AccessListRow[]> {
+  return run(
+    db.orm
+      .select({
+        id: accessCredentials.id,
+        kind: accessCredentials.kind,
+        name: accessCredentials.name,
+        client: accessCredentials.client,
+        runnerId: accessCredentials.runnerId,
+        createdAt: accessCredentials.createdAt,
+        lastUsedAt: accessCredentials.lastUsedAt,
+        lastAddress: accessCredentials.lastAddress,
+      })
+      .from(accessCredentials)
+      .orderBy(desc(accessCredentials.createdAt)),
+  )
+}
+
+/**
+ * Removes a credential and the push subscriptions of its device, in one
+ * transaction. Returns the name and kind of the removed credential, or null
+ * when no credential has the id.
+ */
+export async function removeCredential(
+  db: Db,
+  id: string,
+): Promise<{ name: string; kind: AccessKind } | null> {
+  return inTransaction(db, async (client) => {
+    const tx = ormOf(client)
+    const [removed] = await run(
+      tx
+        .delete(accessCredentials)
+        .where(eq(accessCredentials.id, id))
+        .returning({
+          name: accessCredentials.name,
+          kind: accessCredentials.kind,
+        }),
+    )
+    if (!removed) return null
+    await run(
+      tx.delete(pushSubscriptions).where(eq(pushSubscriptions.deviceId, id)),
+    )
+    return removed
+  })
 }
