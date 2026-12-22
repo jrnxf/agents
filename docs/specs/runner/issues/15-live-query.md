@@ -12,7 +12,7 @@ Wave 6. Spec: [the runner](../spec.md), sections 5.3, 5.5, 5.6 and 5.13, the own
    - The close of the input while a task lives.
    - The order of the messages when a message of the owner and the end of a shell come at the same time.
    The SDK types say that the option spares background agents and workflows at an interrupt, and that an interrupt kills them without it (spec section 2). The types do not name a shell, so the measure stays. If an interrupt kills a shell even with the option on, a cancel ends the tasks too. The pull request then records that as a gap in spec section 5.13.
-2. The option. The Claude driver passes `perTaskStopAffordance: true` in the options of each query. So `turn.cancel` stops the turn and leaves the tasks (the reversible pick of the second round, item 9).
+2. The option. The Claude driver passes `perTaskStopAffordance: true` in the options of each query. So `turn.cancel` stops the turn and leaves the tasks (the reversible pick of the second round, item 9). The review of PR 561 took the option out again: see the end of the measure.
 3. The live query, in `runner/drivers/claude/driver.ts`. The driver reads `background_tasks_changed`. Each message holds the whole list, which replaces the last one. The driver keeps the last list in memory. After the final result of a turn, it keeps the input open while the list holds a task. It closes the input when the list is empty and no turn runs.
 4. The next message goes into the live query. `start` of the driver, with a live query, pushes the message as a new user message. No new process starts. The read-back rule of spec section 5.3 still finds the start of the turn of the message.
 5. A turn that Claude Code starts by itself. Until issue 16 lands, the driver stops such a turn before its model call, as today (spec section 5.3). It calls `interrupt()` at the first message of a turn that the thread host did not start. With the option of item 2, the interrupt leaves the tasks alive.
@@ -41,7 +41,7 @@ More facts from the same measure:
 - Each turn of one process starts with a new `init` of the same session. `total_cost_usd` adds up across the turns of one process.
 - `setModel`, `applyFlagSettings` (effort) and `setPermissionMode` work on a live query. `setPermissionMode("bypassPermissions")` fails on a process that started without `allowDangerouslySkipPermissions`.
 
-So a cancel leaves the tasks alive, and no gap goes in spec section 5.13. The driver passes the option all the same: by the SDK types, it spares background agents and workflows.
+So a cancel leaves a shell alive, and no gap goes in spec section 5.13. The driver does not pass the option (the review of PR 561). By the SDK types, the option spares background agents and workflows at an interrupt. Such a subagent then runs on with no turn of the thread, in the mode that it started in. Without the option, a cancel ends a background subagent, as a stop did before this issue. Issue 16 may turn the option on, with a stop of each subagent.
 
 ## Why
 
