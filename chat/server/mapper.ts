@@ -7,6 +7,8 @@
 // the end of a stream. A mapper made from it continues the numbers.
 
 import { JSONParser } from "@streamparser/json"
+import { formatPatch, OMIT_HEADERS } from "diff"
+import { z } from "zod"
 
 import type {
   SDKAssistantMessage,
@@ -471,6 +473,10 @@ export function createEventMapper(options: {
   function onUser(message: SDKUserMessage): void {
     const content = message.message.content
     if (typeof content === "string") return
+    // The result object of the message belongs to its one tool result.
+    const results = content.filter((part) => part.type === "tool_result")
+    const diff =
+      results.length === 1 ? resultDiff(message.tool_use_result) : null
     for (const part of content) {
       if (part.type !== "tool_result") continue
       const step = tools.get(part.tool_use_id)
@@ -481,6 +487,7 @@ export function createEventMapper(options: {
         toolUseId: part.tool_use_id,
         isError,
         output: resultText(part.content),
+        ...(diff === null ? {} : { diff }),
       })
       if (step) endStep(step, isError ? "error" : "done")
       if (!background.has(part.tool_use_id)) endSubagentCalls(part.tool_use_id)
@@ -937,6 +944,54 @@ function resultText(content: ToolResultContent): string {
   return content
     .map((part) => (part.type === "text" ? part.text : `[${part.type}]`))
     .join("\n")
+}
+
+/**
+ * The longest diff that a tool result keeps, in UTF-8 bytes: the cap of the
+ * diff copy of a note (notes spec 5.4). A longer one is left out for good,
+ * and the client shows the diff of the input, as GitHub does not render a
+ * large diff. A cut (protocol issue 08) would keep the start and the end of
+ * it, a diff with wrong line numbers. Under the cap, an Edit or Write
+ * result stays under the entry limit, so the cut never reaches it.
+ */
+export const RESULT_DIFF_MAX_BYTES = 32_000
+
+// The hunks of an Edit or Write result of `claude` (`structuredPatch`).
+const patchHunksSchema = z.array(
+  z.object({
+    oldStart: z.number().int(),
+    oldLines: z.number().int(),
+    newStart: z.number().int(),
+    newLines: z.number().int(),
+    lines: z.array(z.string()),
+  }),
+)
+
+/**
+ * The diff of a tool result, as unified diff text from its first `@@`, with
+ * the line numbers of both files (thread protocol spec, `tool.result`).
+ * Null for a result with no hunks, as a new file, and for a diff over the
+ * cap.
+ */
+function resultDiff(result: unknown): string | null {
+  if (typeof result !== "object" || result === null) return null
+  if (!("structuredPatch" in result)) return null
+  const hunks = patchHunksSchema.safeParse(result.structuredPatch)
+  if (!hunks.success || hunks.data.length === 0) return null
+  // jsdiff, as `claude` uses to make the hunks. It writes the start of an
+  // empty side one lower, as the unified diff format does.
+  const diff = formatPatch(
+    {
+      oldFileName: "",
+      newFileName: "",
+      oldHeader: undefined,
+      newHeader: undefined,
+      hunks: hunks.data,
+    },
+    OMIT_HEADERS,
+  )
+  const bytes = new TextEncoder().encode(diff).byteLength
+  return bytes > RESULT_DIFF_MAX_BYTES ? null : diff
 }
 
 // The file calls, by the field that holds their path.

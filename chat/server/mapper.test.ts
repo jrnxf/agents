@@ -1084,3 +1084,64 @@ describe("rate-limit sample", () => {
     ])
   })
 })
+
+// The bug: the mapper dropped the hunks of an Edit result, so a diff of the
+// call had no line numbers, and a note could not name a line of the file.
+describe("the diff of an edit result", () => {
+  const mapper = createEventMapper({ now: () => 0 })
+  const events = load("sandbox-builtins").flatMap((message) =>
+    mapper.map(message),
+  )
+  const resultOf = (tool: string) => {
+    const start = starts(events).find((e) => e.toolName === tool)
+    const id = start?.kind === "tool" ? start.toolUseId : undefined
+    return toolResults(events).find((e) => e.toolUseId === id)
+  }
+
+  test("an Edit result keeps its hunks with the line numbers of both files, and a new file gives none", () => {
+    expect(resultOf("Edit")?.diff).toBe(
+      [
+        "@@ -1,3 +1,3 @@",
+        " export function sum(a: number, b: number): number {",
+        "-  return a - b",
+        "+  return a + b",
+        " }",
+        "",
+      ].join("\n"),
+    )
+    // A Write of a new file has no hunks: its input holds the whole file.
+    const write = resultOf("Write")
+    expect(write).toBeDefined()
+    expect(write && "diff" in write).toBe(false)
+  })
+
+  // A cut keeps the start and the end of a string: a cut diff would show
+  // wrong line numbers, so a long diff is left out.
+  test("a diff over the cap is left out, not cut", () => {
+    const frames = load("sandbox-builtins")
+    const at = frames.findIndex(
+      (m) =>
+        m.type === "user" &&
+        JSON.stringify(m.tool_use_result ?? null).includes("structuredPatch"),
+    )
+    const edit = frames[at]
+    if (edit?.type !== "user") throw new Error("no Edit result")
+    // 400 lines of 101 bytes: over 32,000 bytes.
+    const lines = Array.from({ length: 400 }, () => `+${"x".repeat(99)}`)
+    frames[at] = {
+      ...edit,
+      tool_use_result: {
+        structuredPatch: [
+          { oldStart: 1, oldLines: 0, newStart: 1, newLines: 400, lines },
+        ],
+      },
+    }
+    const fresh = createEventMapper({ now: () => 0 })
+    const all = frames.flatMap((message) => fresh.map(message))
+    const start = starts(all).find((e) => e.toolName === "Edit")
+    const id = start?.kind === "tool" ? start.toolUseId : undefined
+    const result = toolResults(all).find((e) => e.toolUseId === id)
+    expect(result).toBeDefined()
+    expect(result && "diff" in result).toBe(false)
+  })
+})
