@@ -28,20 +28,29 @@ export type RunnerView =
   | { state: "removed" }
   | { state: "version"; update: "app" | "runner" }
 
-const OK: RunnerView = { state: "ok" }
+/** The view of a runner that answers, or of a window with no runner. */
+export const RUNNER_OK: RunnerView = { state: "ok" }
+
+/** The runner source of a snapshot, if the list has one. */
+export function runnerSourceOf(
+  snapshot: ThreadListSnapshot,
+): SourceState | undefined {
+  return snapshot.sources.find((state) => state.config.kind === "runner")
+}
 
 /** The view of one runner source at a time, in ms. */
 export function runnerViewOf(source: SourceState, now: number): RunnerView {
-  if (source.config.kind !== "runner") return OK
+  if (source.config.kind !== "runner") return RUNNER_OK
   if (source.connection === "refused") {
     return source.update === null
-      ? OK
+      ? RUNNER_OK
       : {
           state: "version",
           update: source.update === "app" ? "app" : "runner",
         }
   }
-  if (source.connection === "open" || source.downSince === null) return OK
+  if (source.connection === "open" || source.downSince === null)
+    return RUNNER_OK
   switch (source.reason) {
     case "stopping":
     case "updating":
@@ -66,10 +75,8 @@ export function runnerViewIn(
   snapshot: ThreadListSnapshot,
   now: number = snapshot.now,
 ): RunnerView {
-  const source = snapshot.sources.find(
-    (state) => state.config.kind === "runner",
-  )
-  return source === undefined ? OK : runnerViewOf(source, now)
+  const source = runnerSourceOf(snapshot)
+  return source === undefined ? RUNNER_OK : runnerViewOf(source, now)
 }
 
 /** The runner rows keep their last state, with a muted mark. */
@@ -85,9 +92,7 @@ export function nextRunnerChange(
   snapshot: ThreadListSnapshot,
   now: number,
 ): number | null {
-  const source = snapshot.sources.find(
-    (state) => state.config.kind === "runner",
-  )
+  const source = runnerSourceOf(snapshot)
   if (source === undefined || source.downSince === null) return null
   const view = runnerViewOf(source, now)
   if (view.state !== "restarting" || view.reconnecting) return null
