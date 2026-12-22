@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -31,6 +31,23 @@ function store(at: string) {
 
 const quiet = () => undefined
 
+/** A log that counts the ends of checks: the registry logs one line each. */
+function checkLog() {
+  let ended = 0
+  const waiting: { count: number; resolve: () => void }[] = []
+  return {
+    log() {
+      ended += 1
+      for (const one of waiting) if (ended >= one.count) one.resolve()
+    },
+    ended(count: number) {
+      return ended >= count
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => waiting.push({ count, resolve }))
+    },
+  }
+}
+
 function add(
   name: string,
   command: string,
@@ -57,17 +74,22 @@ test("an added agent with a wrong command shows as ready", async () => {
   const crashes = makeFakeAcp(folder(), [
     { method: "initialize", stderr: `bad key ${key}`, exit: true },
   ])
-  const agents = makeAcpAgents({ rows: store(folder()).acpAgents, log: quiet })
+  const checks = checkLog()
+  const agents = makeAcpAgents({
+    rows: store(folder()).acpAgents,
+    log: checks.log,
+  })
 
   for (const command of [
     add("Good", good),
     add("Missing", "no-such-agent-for-the-runner", { API_KEY: key }),
     add("Crashes", crashes, { API_KEY: key }),
   ]) {
-    expect(await agents.command(command)).toMatchObject({ state: "accepted" })
+    expect(agents.command(command)).toMatchObject({ state: "accepted" })
   }
+  await checks.ended(3)
 
-  const listed = await agents.providers()
+  const listed = agents.providers()
   expect(listed.map(({ label, ready }) => ({ label, ready }))).toEqual([
     { label: "Good", ready: true },
     { label: "Missing", ready: false },
@@ -90,23 +112,23 @@ test("an agent added twice by a retry shows two times", async () => {
     await checking
     return { ready: true }
   }
-  const command = add("Gemini", "gemini", { API_KEY: "value" })
+  const secret = "sk-retry-secret-0123456789"
+  const command = add("Gemini", "gemini", { API_KEY: secret })
 
   // The retry comes while the check of the first send runs.
   const first = makeAcpAgents({ rows: store(at).acpAgents, check, log: quiet })
   const sent = first.command(command)
   const retried = first.command(command)
   release()
-  const receipts = await Promise.all([sent, retried])
-  expect(receipts[1]).toEqual(receipts[0])
-  expect(await first.providers()).toHaveLength(1)
+  expect(retried).toEqual(sent)
+  expect(first.providers()).toHaveLength(1)
 
   // A retry after a restart gets the same receipt, and adds nothing.
   for (const made of open.splice(0)) made.close()
   const rows = store(at).acpAgents
   const second = makeAcpAgents({ rows, check, log: quiet })
-  expect(await second.command(command)).toEqual(receipts[0])
-  expect(await second.providers()).toHaveLength(1)
+  expect(second.command(command)).toEqual(sent)
+  expect(second.providers()).toHaveLength(1)
 
   // A retry after a remove does not bring the agent back.
   const remove: RunnerCommand = {
@@ -114,9 +136,67 @@ test("an agent added twice by a retry shows two times", async () => {
     type: "acp_agent.remove",
     agent: command.id,
   }
-  expect(await second.command(remove)).toMatchObject({ state: "accepted" })
-  expect(await second.command(command)).toEqual(receipts[0])
-  expect(await second.providers()).toEqual([])
+  expect(second.command(remove)).toMatchObject({ state: "accepted" })
+  expect(second.command(command)).toEqual(sent)
+  expect(second.providers()).toEqual([])
   // The remove left no copy of the environment in the store.
-  expect(JSON.stringify(rows.receipt(command.id))).not.toContain("value")
+  expect(JSON.stringify(rows.receipt(command.id))).not.toContain(secret)
+})
+
+test("the provider list answers at once while the check of an agent hangs", () => {
+  // `npx` on its first run can take longer than the 10s of the bridge.
+  const hangs = () => new Promise<AcpCheck>(() => undefined)
+  const at = folder()
+  const first = makeAcpAgents({
+    rows: store(at).acpAgents,
+    check: hangs,
+    log: quiet,
+  })
+  expect(first.command(add("Slow", "npx"))).toMatchObject({
+    state: "accepted",
+  })
+  expect(first.providers()).toMatchObject([
+    { label: "Slow", ready: false, checking: true },
+  ])
+
+  // The same at the start of the runner.
+  for (const made of open.splice(0)) made.close()
+  const second = makeAcpAgents({
+    rows: store(at).acpAgents,
+    check: hangs,
+    log: quiet,
+  })
+  second.checkAll()
+  expect(second.providers()).toMatchObject([
+    { label: "Slow", ready: false, checking: true },
+  ])
+})
+
+test("a removed agent leaves no copy of its environment in the store folder", () => {
+  const at = folder()
+  const secret = "sk-removed-secret-0123456789"
+  const agents = makeAcpAgents({
+    rows: store(at).acpAgents,
+    check: () => Promise.resolve({ ready: true }),
+    log: quiet,
+  })
+  // Rows on both sides keep the page, so the delete must clear the row in
+  // a page that stays.
+  const added = add("Gemini", "gemini", { API_KEY: secret })
+  for (const command of [add("Before", "a"), added, add("After", "b")]) {
+    agents.command(command)
+  }
+  const inFolder = () =>
+    readdirSync(at).filter((name) =>
+      readFileSync(join(at, name)).includes(secret),
+    )
+  expect(inFolder()).not.toEqual([])
+
+  agents.command({
+    id: crypto.randomUUID(),
+    type: "acp_agent.remove",
+    agent: added.id,
+  })
+  // The store is still open, as it is while the runner runs.
+  expect(inFolder()).toEqual([])
 })

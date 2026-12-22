@@ -28,18 +28,28 @@ The owner picked a command that they name, as Zed and T3 Code offer (spec sectio
 
 1. "an added agent with a wrong command shows as ready"
 2. "an agent added twice by a retry shows two times"
+3. "the provider list answers at once while the check of an agent hangs"
+4. "a removed agent leaves no copy of its environment in the store folder"
 
 ## What the work changed
 
 - The id of an agent is the id of its `acp_agent.add` command. Its threads name it as their provider, and it cannot clash with `claude` or `codex`.
 - The runner commands go to a new path, `POST /v1/commands`, with their own schema (`runnerCommandSchema`). They name no thread, so they stay out of the thread commands.
-- A new table `runner_receipts` keeps the receipt of each runner command with a SHA-256 of the command, not the command. The body holds the environment, and a remove must leave no copy of it. A retry after a remove gets the first receipt and adds nothing.
+- A new table `runner_receipts` keeps the receipt of each runner command with an HMAC of the command, not the command. The body holds the environment, and a remove must leave no copy of it. The HMAC key is `receipt.key` beside the store (mode 0600), so a guess of a short value cannot be checked against a digest. A retry after a remove gets the first receipt and adds nothing.
+- A remove leaves no copy of the environment in the store folder while the runner runs: the store sets `PRAGMA secure_delete = ON`, and a remove runs `PRAGMA wal_checkpoint(TRUNCATE)`.
 - `acp_agents` also has `added_at`, `modes` and `models`: the lists of the last session, so a restart keeps them (item 4).
 - A provider of kind `acp` has an `agent` field: the command, the arguments and the names of the environment, never a value. Settings shows the values masked.
 - `acp_agent.remove` of an id that no agent has is refused with the new code `agent_unknown`.
-- The add answers after the check of the agent (at most 15s), so Settings shows the state at once. OpenCode answered `initialize` in about 4.6s on a Mac.
+- No request waits for a check. The desktop bridge cuts a request at 10s, and a check can take 15s (OpenCode answered `initialize` in about 4.6s on a Mac, and `npx` takes longer on its first run). The add answers when the agent is stored, as VS Code and Claude Code do for an MCP server. Until its first check ends, an agent shows in `GET /v1/providers` as not ready, with `checking: true`. Settings shows "Checking…" on its row, and Settings and the new thread screen read the list again each second while an agent is `checking`.
+- Settings takes the first list from the list of the new thread screen when it has one. Else the skeleton has the shape of the last visit (one row for each agent, one line for each name of its environment), so the rows do not move when the list comes. A list that fails shows its error as a row with "Try again".
+- A cut stderr tail with no newline in it shows nothing: the cut can split a key, and the scrub cannot find a part of one. Values of the environment under 8 characters stay out of the scrub, as before: they match common words (`1`, `true`, `debug`), and an API key is longer.
+- The `IF NOT EXISTS` of store version 8 lets a dev store that ran the step under another number still open.
 - The two lines in `runner/server/server.ts` that serve `/v1/commands` and pass the agents to `GET /v1/providers` wait for the release of a claim on that file. The logic is in `runner/server/runner-commands.ts`.
 - The dev variable `AGENTS_RUNNER_ACP_AGENTS` of issue 09 is gone: the store replaces it.
+
+## Follow-ups
+
+- A "Check again" button on the row of an agent, to run its check again after the owner fixes it (an install or a sign-in). Today a check runs only at the start of the runner and at the add.
 
 ## Dependencies
 

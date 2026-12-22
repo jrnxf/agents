@@ -7,6 +7,12 @@ export const providerInfoSchema = z.looseObject({
   kind: z.enum(["claude", "codex", "acp"]),
   ready: z.boolean(),
   reason: z.string().optional(),
+  /**
+   * True while the runner checks an ACP agent that has no result yet
+   * (spec 5.10). Such a provider is not ready. A client reads the list
+   * again until no provider is `checking`.
+   */
+  checking: z.boolean().optional(),
   models: z.array(
     z.looseObject({
       value: z.string(),

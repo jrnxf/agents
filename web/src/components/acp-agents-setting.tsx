@@ -1,8 +1,10 @@
 // The Providers group of Settings (more drivers issue 11, spec 5.10): each
 // ACP agent that the owner added, with its state and a Remove button, and
-// the Add agent form. The runner checks an agent before the add answers, so
-// the row shows the state of the check. The runner never gives back a value
-// of the environment: the row shows only the names, masked.
+// the Add agent form. The add answers when the runner has stored the agent,
+// and the check runs after, as VS Code and Claude Code do for an MCP server:
+// the row shows "Checking…" until the list that the screen reads again
+// holds the result. The runner never gives back a value of the
+// environment: the row shows only the names, masked.
 import {
   parseAcpAgentDraft,
   type AcpAgentDraft,
@@ -37,6 +39,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
+import { recall, remember } from "@/lib/remember"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
@@ -45,6 +48,18 @@ export const ENV_NOTE =
   "Stored as plain text on this Mac. Sign in through the agent when you can."
 
 const MASK = "••••••"
+
+/** The text under the arguments field. */
+const ARGS_NOTE = [
+  "One for each line.",
+  "Put keys in the environment, not here.",
+]
+
+/**
+ * The shape of the rows of the last visit, for the skeleton: the number of
+ * environment names of each agent.
+ */
+const AGENT_ROWS = "settings-acp-agent-rows"
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "The runner did not answer."
@@ -86,18 +101,28 @@ function AgentRow({ provider }: { provider: ProviderInfo }) {
       title={provider.label}
       description={
         <>
-          <span
-            data-slot="acp-agent-state"
-            className={
-              provider.ready
-                ? "block"
-                : "line-clamp-4 block break-words whitespace-pre-wrap text-destructive"
-            }
-          >
-            {provider.ready
-              ? "Ready."
-              : (provider.reason ?? "This agent is not ready.")}
-          </span>
+          {provider.checking === true ? (
+            <span
+              data-slot="acp-agent-state"
+              className="flex h-4.5 items-center gap-1"
+            >
+              <Spinner className="size-3" aria-label="Checking" />
+              Checking…
+            </span>
+          ) : (
+            <span
+              data-slot="acp-agent-state"
+              className={
+                provider.ready
+                  ? "block"
+                  : "line-clamp-4 block break-words whitespace-pre-wrap text-destructive"
+              }
+            >
+              {provider.ready
+                ? "Ready."
+                : (provider.reason ?? "This agent is not ready.")}
+            </span>
+          )}
           {agent !== undefined && (
             <span className="mt-0.5 block font-mono break-all">
               {commandLine(agent)}
@@ -154,7 +179,8 @@ function Field({
 }: {
   id: string
   label: string
-  note?: string
+  /** The lines under the control. */
+  note?: string | readonly string[]
   children: React.ReactNode
 }) {
   return (
@@ -163,7 +189,13 @@ function Field({
       {children}
       {note !== undefined && (
         <p id={`${id}-note`} className="text-xs text-muted-foreground">
-          {note}
+          {typeof note === "string"
+            ? note
+            : note.map((line) => (
+                <span key={line} className="block">
+                  {line}
+                </span>
+              ))}
         </p>
       )}
     </div>
@@ -241,7 +273,7 @@ function AddAgentForm({ onDone }: { onDone: () => void }) {
           aria-describedby="acp-agent-command-note"
         />
       </Field>
-      <Field id="acp-agent-args" label="Arguments" note="One for each line.">
+      <Field id="acp-agent-args" label="Arguments" note={ARGS_NOTE}>
         <Textarea
           {...props("args")}
           placeholder="--acp"
@@ -306,34 +338,108 @@ function AddAgentRow() {
   )
 }
 
-/** The place of one agent row while the list loads. */
-function AgentRowSkeleton() {
+/**
+ * The place of one agent row while the list loads, in the shape of a ready
+ * row: the name, the state, the command and one line for each name of the
+ * environment.
+ */
+function AgentRowSkeleton({ env }: { env: number }) {
   return (
     <div
       aria-hidden
-      className="flex min-h-13 items-center gap-4 py-2 not-first:border-t"
+      data-slot="acp-agent-skeleton"
+      className="flex min-h-13 flex-wrap items-center gap-x-4 gap-y-2 py-2 not-first:border-t"
     >
-      <div className="flex grow flex-col gap-1.5">
-        <Skeleton className="h-4 w-28" />
-        <Skeleton className="h-3 w-48" />
+      <div className="flex min-w-0 grow basis-48 flex-col gap-0.5">
+        <span className="flex h-5 items-center">
+          <Skeleton className="h-4 w-28" />
+        </span>
+        <span className="flex flex-col">
+          <SkeletonLine>
+            <Skeleton className="h-3 w-12" />
+          </SkeletonLine>
+          <span className="mt-0.5 flex flex-col">
+            <SkeletonLine>
+              <Skeleton className="h-3 w-40" />
+            </SkeletonLine>
+            {Array.from({ length: env }, (_, i) => (
+              <SkeletonLine key={i}>
+                <Skeleton className="h-3 w-32" />
+              </SkeletonLine>
+            ))}
+          </span>
+        </span>
       </div>
-      <Skeleton className="h-7 w-24" />
+      <Skeleton className="h-7 w-19.5" />
     </div>
+  )
+}
+
+/** One line of text of the row (`leading-4.5`), as a skeleton. */
+function SkeletonLine({ children }: { children: React.ReactNode }) {
+  return <span className="flex h-4.5 items-center">{children}</span>
+}
+
+/** A list that did not load: the error, and a way to read it again. */
+function AgentsErrorRow({
+  error,
+  retrying,
+  onRetry,
+}: {
+  error: unknown
+  retrying: boolean
+  onRetry: () => void
+}) {
+  return (
+    <SettingRow
+      data-slot="acp-agents-error"
+      title="The agents did not load"
+      description={
+        <span className="block break-words text-destructive">
+          {messageOf(error)}
+        </span>
+      }
+    >
+      <Button variant="outline" size="sm" disabled={retrying} onClick={onRetry}>
+        {retrying && <Spinner />}
+        Try again
+      </Button>
+    </SettingRow>
   )
 }
 
 /** The rows of the Providers group. */
 export function AcpAgentsSetting() {
-  const { data, isError } = useAcpAgents()
+  const { data, error, isFetching, refetch } = useAcpAgents()
+  React.useEffect(() => {
+    if (data !== undefined) {
+      remember(
+        AGENT_ROWS,
+        data.map((provider) => provider.agent?.env.length ?? 0),
+      )
+    }
+  }, [data])
+  let rows: React.ReactNode
+  if (data !== undefined) {
+    rows = data.map((provider) => (
+      <AgentRow key={provider.id} provider={provider} />
+    ))
+  } else if (error !== null) {
+    rows = (
+      <AgentsErrorRow
+        error={error}
+        retrying={isFetching}
+        onRetry={() => void refetch()}
+      />
+    )
+  } else {
+    // A first visit has no agents yet, so no row holds a place.
+    const shape = recall<number[]>(AGENT_ROWS) ?? []
+    rows = shape.map((env, i) => <AgentRowSkeleton key={i} env={env} />)
+  }
   return (
     <>
-      {data === undefined && !isError ? (
-        <AgentRowSkeleton />
-      ) : (
-        (data ?? []).map((provider) => (
-          <AgentRow key={provider.id} provider={provider} />
-        ))
-      )}
+      {rows}
       <AddAgentRow />
     </>
   )

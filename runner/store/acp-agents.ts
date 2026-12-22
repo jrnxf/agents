@@ -32,6 +32,8 @@ export type NewAcpAgentRow = Omit<AcpAgentRow, "modes" | "models">
 export type RunnerReceipt = { digest: string; receipt: Receipt }
 
 export type AcpAgentRows = {
+  /** The key of the HMAC digest of each receipt (`./receipt-key.ts`). */
+  readonly receiptKey: Uint8Array
   /** Each agent, the oldest first. */
   list(): AcpAgentRow[]
   get(id: string): AcpAgentRow | null
@@ -39,7 +41,9 @@ export type AcpAgentRows = {
   add(row: NewAcpAgentRow, receipt: RunnerReceipt): void
   /**
    * Removes the agent and writes the receipt of the remove in one
-   * transaction. False when no agent has the id: nothing was written.
+   * transaction, then moves the WAL into the database and empties it, so no
+   * file keeps the old row. False when no agent has the id: nothing was
+   * written.
    */
   remove(id: string, receipt: RunnerReceipt): boolean
   /** Writes the receipt of a command that changed nothing. */
@@ -78,8 +82,23 @@ function receiptRow(receipt: RunnerReceipt) {
   }
 }
 
-export function acpAgentRows(orm: BunSQLiteDatabase): AcpAgentRows {
+export type AcpAgentRowsOptions = {
+  receiptKey: Uint8Array
+  /**
+   * Runs `PRAGMA wal_checkpoint(TRUNCATE)`. With `secure_delete` on, the
+   * delete zeroes the row in its page, but the WAL keeps the frame of the
+   * insert until a checkpoint.
+   */
+  checkpoint: () => void
+}
+
+export function acpAgentRows(
+  orm: BunSQLiteDatabase,
+  options: AcpAgentRowsOptions,
+): AcpAgentRows {
   return {
+    receiptKey: options.receiptKey,
+
     list() {
       const rows = run(() =>
         orm.select().from(acpAgents).orderBy(asc(acpAgents.addedAt)).all(),
@@ -117,7 +136,7 @@ export function acpAgentRows(orm: BunSQLiteDatabase): AcpAgentRows {
     },
 
     remove(id, receipt) {
-      return orm.transaction(
+      const removed = orm.transaction(
         (tx) => {
           const gone = run(() =>
             tx
@@ -132,6 +151,8 @@ export function acpAgentRows(orm: BunSQLiteDatabase): AcpAgentRows {
         },
         { behavior: "immediate" },
       )
+      if (removed) options.checkpoint()
+      return removed
     },
 
     keepReceipt(receipt) {

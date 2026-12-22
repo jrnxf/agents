@@ -5,6 +5,9 @@
 // At the start of the runner and at each add, the runner checks each agent:
 // it starts the command, sends `initialize`, and ends the process. A failed
 // check gives a provider that is not ready, with the error as its reason.
+// No request waits for a check: the desktop bridge cuts a request at 10s,
+// and a check can take 15s. While a check runs, the provider shows as
+// `checking`, and the web reads the list again until the check ends.
 // The runner never downloads an agent: it runs only what the owner typed.
 //
 // The environment of an agent may hold a key. It never goes into a log
@@ -74,13 +77,13 @@ export async function checkAcpAgent(
   child.stderr?.on("data", (data: Buffer) => {
     stderr = (stderr + data.toString("utf8")).slice(-stderrKeep)
   })
-  // The tail of the stderr, with no part line at its start.
+  // The tail of the stderr, with no part line at its start. A cut can
+  // split a key, and the scrub cannot find a part of one. So when the cut
+  // text holds no newline, all of it goes.
   const tail = () => {
-    const text =
-      stderr.length < stderrKeep
-        ? stderr
-        : stderr.slice(stderr.indexOf("\n") + 1)
-    return scrub(text.trim())
+    if (stderr.length < stderrKeep) return scrub(stderr.trim())
+    const newline = stderr.indexOf("\n")
+    return newline === -1 ? "" : scrub(stderr.slice(newline + 1).trim())
   }
   const closed = new Promise<void>((resolve) => {
     child.once("close", () => resolve())
@@ -203,17 +206,18 @@ export type AcpAgents = {
   /** Starts the check of each agent: at the start of the runner. */
   checkAll(): void
   /**
-   * The provider of each agent, the oldest first. It waits for the checks
-   * that run, so a read just after the start gives their answers.
+   * The provider of each agent, the oldest first. It never waits for a
+   * check: an agent with no result yet shows as `checking`.
    */
-  providers(): Promise<ProviderInfo[]>
+  providers(): ProviderInfo[]
   /** The command of an agent, or null when no agent has the id. */
   agent(id: string): AcpAgent | null
   /**
    * Does one runner command, with the rule of one effect (protocol rule 6).
-   * An add answers after the check of the new agent.
+   * An add answers when the agent is stored, and its check runs after, as
+   * VS Code and Claude Code do for an MCP server.
    */
-  command(command: RunnerCommand): Promise<Receipt>
+  command(command: RunnerCommand): Receipt
   /** Keeps the lists of the last session of an agent (spec 5.7). */
   saveLists(
     id: string,
@@ -232,9 +236,19 @@ function agentOf(row: AcpAgentRow): AcpAgent {
   return { name: row.name, command: row.command, args: row.args, env: row.env }
 }
 
-function digestOf(command: RunnerCommand): string {
-  return new Bun.CryptoHasher("sha256").update(canonical(command)).digest("hex")
+/**
+ * An HMAC of the command with the key of the runner, not a plain hash: the
+ * body of an add holds the environment of the agent, and a plain hash of a
+ * short value can be found by a guess.
+ */
+function digestOf(key: Uint8Array, command: RunnerCommand): string {
+  return new Bun.CryptoHasher("sha256", key)
+    .update(canonical(command))
+    .digest("hex")
 }
+
+/** The reason of an agent that the runner checks now. */
+export const CHECKING_REASON = "The runner is checking this agent."
 
 const defaultChoice = { value: "", label: "Default" }
 
@@ -256,31 +270,42 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
   const check = options.check ?? ((agent) => checkAcpAgent(agent))
   const now = options.now ?? Date.now
   const log = options.log ?? ((line: string) => console.log(line))
-  /** The last check of each agent, or the one that runs. */
-  const checks = new Map<string, Promise<AcpCheck>>()
+  /**
+   * The last check of each agent that the runner started to check: its
+   * result, or null while the first check runs.
+   */
+  const results = new Map<string, AcpCheck | null>()
 
-  function start(row: AcpAgentRow): Promise<AcpCheck> {
-    const started = check(agentOf(row)).catch((error: unknown): AcpCheck => ({
-      ready: false,
-      reason: scrubSecrets(messageOf(error), process.env, row.env),
-    }))
-    checks.set(row.id, started)
-    void started.then((result) => {
-      // Only the name: the reason can hold the stderr of the agent.
-      log(
-        `runner: the ACP agent ${row.name} is ${result.ready ? "ready" : "not ready"}`,
-      )
-    })
-    return started
+  function start(row: AcpAgentRow): void {
+    // A check that runs again keeps the last result until it ends.
+    if (!results.has(row.id)) results.set(row.id, null)
+    void check(agentOf(row))
+      .catch((error: unknown): AcpCheck => ({
+        ready: false,
+        reason: scrubSecrets(messageOf(error), process.env, row.env),
+      }))
+      .then((result) => {
+        // An agent removed while its check ran stays out of the list.
+        if (!results.has(row.id)) return
+        results.set(row.id, result)
+        // Only the name: the reason can hold the stderr of the agent.
+        log(
+          `runner: the ACP agent ${row.name} is ${result.ready ? "ready" : "not ready"}`,
+        )
+      })
   }
 
-  function providerOf(row: AcpAgentRow, result: AcpCheck): ProviderInfo {
+  function providerOf(row: AcpAgentRow, result: AcpCheck | null): ProviderInfo {
     return {
       id: row.id,
       label: row.name,
       kind: "acp",
-      ready: result.ready,
-      ...(result.ready ? {} : { reason: result.reason }),
+      ready: result?.ready ?? false,
+      ...(result === null
+        ? { reason: CHECKING_REASON, checking: true }
+        : result.ready
+          ? {}
+          : { reason: result.reason }),
       models: withDefault(row.models).map((one) => ({ ...one, efforts: [] })),
       defaultModel: "",
       modes: withDefault(row.modes),
@@ -295,17 +320,14 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
 
   return {
     checkAll() {
-      for (const row of rows.list()) void start(row)
+      for (const row of rows.list()) start(row)
     },
 
-    async providers() {
-      const list = rows.list()
-      const results = await Promise.all(
-        list.map((row) => checks.get(row.id) ?? start(row)),
-      )
-      return list.map((row, i) =>
-        providerOf(row, results[i] ?? { ready: false, reason: "" }),
-      )
+    providers() {
+      return rows.list().map((row) => {
+        if (!results.has(row.id)) start(row)
+        return providerOf(row, results.get(row.id) ?? null)
+      })
     },
 
     agent(id) {
@@ -313,11 +335,8 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
       return row === null ? null : agentOf(row)
     },
 
-    async command(command) {
-      // All of this runs at once, with no await before the write, so a
-      // retry that comes while the check of the first one runs finds the
-      // receipt.
-      const digest = digestOf(command)
+    command(command) {
+      const digest = digestOf(rows.receiptKey, command)
       const kept = rows.receipt(command.id)
       if (kept !== null) {
         return kept.digest === digest
@@ -340,7 +359,7 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
           rows.keepReceipt(receipt(unknown))
           return unknown
         }
-        checks.delete(command.agent)
+        results.delete(command.agent)
         return accepted
       }
       const row: AcpAgentRow = {
@@ -354,7 +373,7 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
         models: null,
       }
       rows.add(row, receipt(accepted))
-      await start(row)
+      start(row)
       return accepted
     },
 

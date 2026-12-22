@@ -1,8 +1,9 @@
 // The ACP agents of the fake runner (more drivers issue 11): `POST
 // /v1/commands` takes `acp_agent.add` and `acp_agent.remove`, as
 // `runner/server/runner-commands.ts` does, and `GET /v1/providers` lists each
-// agent. The fake starts no process: each agent is ready, except one whose
-// command is `false`, which fails as a command that exits at once.
+// agent. The fake starts no process: each agent shows as `checking` for a
+// moment, as a real check does, then is ready, except one whose command is
+// `false`, which fails as a command that exits at once.
 import {
   REFUSAL,
   canonical,
@@ -18,20 +19,40 @@ import type { FakeStore } from "./store"
 
 type FakeAgents = {
   list: ProviderInfo[]
+  /** The time at which the check of each agent ends. */
+  checkEnds: Map<string, number>
   receipts: Map<string, { body: string; receipt: Receipt }>
 }
+
+/** How long the fake check of an agent takes. */
+const CHECK_MS = 1500
 
 const held = new WeakMap<FakeStore, FakeAgents>()
 
 function agentsOf(store: FakeStore): FakeAgents {
-  const made = held.get(store) ?? { list: [], receipts: new Map() }
+  const made = held.get(store) ?? {
+    list: [],
+    checkEnds: new Map(),
+    receipts: new Map(),
+  }
   held.set(store, made)
   return made
 }
 
 /** The providers of the agents of the fake runner. */
 export function fakeAcpProviders(store: FakeStore): ProviderInfo[] {
-  return agentsOf(store).list
+  const agents = agentsOf(store)
+  const now = Date.now()
+  return agents.list.map((agent) => {
+    if (now >= (agents.checkEnds.get(agent.id) ?? 0)) return agent
+    const { reason: _, ...rest } = agent
+    return {
+      ...rest,
+      ready: false,
+      checking: true,
+      reason: "The runner is checking this agent.",
+    }
+  })
 }
 
 async function command(request: Request, store: FakeStore): Promise<Response> {
@@ -75,6 +96,7 @@ async function command(request: Request, store: FakeStore): Promise<Response> {
     }
   } else {
     const fails = sent.command === "false"
+    agents.checkEnds.set(sent.id, Date.now() + CHECK_MS)
     agents.list.push({
       id: sent.id,
       label: sent.name,

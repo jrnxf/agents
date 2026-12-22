@@ -38,7 +38,7 @@ export async function runnerCommand(
     )
   }
   try {
-    return Response.json(await agents.command(parsed.data))
+    return Response.json(agents.command(parsed.data))
   } catch (error) {
     return problem(
       500,

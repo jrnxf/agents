@@ -129,12 +129,14 @@ ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 
 // Version 8: the ACP agents of the owner (more drivers spec 5.10), and
 // the receipts of the commands of the runner itself (`acp_agent.add` and
-// `acp_agent.remove`). A receipt keeps a SHA-256 of its command, not the
-// command: an add holds the environment of the agent, and a remove must
-// leave no copy of it. `modes` and `models` hold the lists of the last
-// session of the agent, as JSON text, or null before one.
+// `acp_agent.remove`). A receipt keeps an HMAC of its command
+// (`./receipt-key.ts`), not the command: an add holds the environment of
+// the agent, and a remove must leave no copy of it. `modes` and `models`
+// hold the lists of the last session of the agent, as JSON text, or null
+// before one. `IF NOT EXISTS`: a dev store that ran this step under
+// another number before a renumber still opens.
 const VERSION_8 = `
-CREATE TABLE acp_agents (
+CREATE TABLE IF NOT EXISTS acp_agents (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL,
   command TEXT NOT NULL,
@@ -144,7 +146,7 @@ CREATE TABLE acp_agents (
   modes TEXT,
   models TEXT
 ) STRICT;
-CREATE TABLE runner_receipts (
+CREATE TABLE IF NOT EXISTS runner_receipts (
   command TEXT PRIMARY KEY NOT NULL,
   digest TEXT NOT NULL,
   receipt TEXT NOT NULL
