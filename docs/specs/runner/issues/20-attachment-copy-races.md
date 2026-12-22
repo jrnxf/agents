@@ -1,6 +1,6 @@
 # Attachment copy races
 
-Status: not built.
+Status: built in PR 582. The live check found that the sandbox refuses the swap of `files`, so item 1 ships no code. The pull request holds the three answers and two follow-ups.
 
 A follow-up of issue 10. The re-review of the Claude attachments pull request (PR 560) found two races that the pull request left open, and two small faults. Spec: [the runner](../spec.md), section 5.9. Code: `runner/drivers/claude/driver.ts`, `runner/attachments/copies.ts`.
 
