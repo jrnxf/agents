@@ -21,6 +21,7 @@ import {
   type ThreadStep,
   type ThreadTurn,
 } from "@jrnxf/agents/chat/client"
+import { cutsOf } from "@jrnxf/agents/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   BanIcon,
@@ -59,6 +60,7 @@ import { ChildCard } from "./thread-cards"
 import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
 import { useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
+import { ThreadCallDetail, useWholeText } from "./whole-text"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
@@ -271,6 +273,9 @@ function Fold({
             const row = (
               <StepRow verb={step.verb} argument={step.argument} ms={step.ms} />
             )
+            if (opensDetail(step)) {
+              return <CallStep key={step.step.step} step={step} row={row} />
+            }
             const thought =
               step.step.kind === "thinking" && entries !== undefined
                 ? thoughtSource(entries, turn, step.step.step, step.argument)
@@ -287,6 +292,48 @@ function Fold({
               </NoteTarget>
             )
           })}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+/** Whether a step of the fold opens what its call sent and got. */
+function opensDetail(step: ThreadStep): boolean {
+  const call = step.step
+  return (
+    call.kind === "tool" &&
+    step.child === null &&
+    (call.input !== null || call.output !== null)
+  )
+}
+
+/**
+ * A call in the fold. A click opens what it sent and got under its row, as
+ * Codex and Claude Code open a tool call: the whole output of a cut shows
+ * there (protocol issue 15).
+ */
+function CallStep({
+  step,
+  row,
+}: {
+  step: ThreadStep
+  row: React.ReactElement
+}) {
+  return (
+    <Collapsible>
+      <CollapsibleTrigger
+        data-slot="thread-call"
+        nativeButton={false}
+        render={
+          <div className="rounded-lg outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 data-[panel-open]:bg-muted" />
+        }
+      >
+        {row}
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="pt-1 pr-2 pb-2 pl-9">
+          <ThreadCallDetail step={step.step} />
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -701,13 +748,30 @@ function ReplyText({
       ? answerSource(entries, turn, text)
       : stepSource(entries, turn, step, "text", text)
   }, [entries, turn, step, text, streaming])
-  const map = useSourceMap(source?.shown ?? text, source?.start)
+  // A stored text over the entry limit is cut, and its file holds the whole
+  // text (protocol issue 15).
+  const files = React.useMemo(
+    () =>
+      source === null || entries === undefined
+        ? null
+        : textFiles(entries, source.seq),
+    [entries, source],
+  )
+  const whole = useWholeText(files, "Show the whole output")
+  const wholeText =
+    files === null || whole.texts === null
+      ? undefined
+      : whole.texts.get(files[0] ?? "")
+  // The places of the notes are in the stored text, so the whole text takes
+  // no text note.
+  const noted = wholeText === undefined ? source : null
+  const map = useSourceMap(noted?.shown ?? text, noted?.start)
   const className =
     // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
     "flex flex-col gap-2 text-[13.5px]/[22px] text-foreground [&_p]:my-0"
   const markdown = (
     <MarkdownText
-      text={source?.shown ?? text}
+      text={wholeText?.trim() ?? source?.shown ?? text}
       streaming={streaming}
       caret={false}
       fadeIn
@@ -715,17 +779,43 @@ function ReplyText({
       rehypePlugins={map}
     />
   )
-  return source === null ? (
-    <div data-slot={slot} className={className}>
-      {markdown}
-    </div>
-  ) : (
-    <NoteTarget seq={source.seq} source={source.text} className={className}>
-      <div data-slot={slot} className="contents">
+  const body =
+    noted === null ? (
+      <div data-slot={slot} className={className}>
         {markdown}
       </div>
-    </NoteTarget>
+    ) : (
+      <NoteTarget seq={noted.seq} source={noted.text} className={className}>
+        <div data-slot={slot} className="contents">
+          {markdown}
+        </div>
+      </NoteTarget>
+    )
+  return whole.action === null ? (
+    body
+  ) : (
+    <div className="flex flex-col gap-1">
+      {body}
+      {whole.action}
+    </div>
   )
+}
+
+/**
+ * The file of the cut text of the entry `seq`, as a list of one. Null when
+ * its text has no cut, or a cut with no file.
+ */
+function textFiles(
+  entries: readonly ThreadEntry[],
+  seq: number,
+): string[] | null {
+  const entry = entries.find((e) => e.seq === seq)
+  if (entry === undefined) return null
+  const cuts = cutsOf(entry.event).filter(
+    (cut) => cut.path.length === 1 && cut.path[0] === "text",
+  )
+  const files = cuts.flatMap((cut) => (cut.file === null ? [] : [cut.file]))
+  return files.length === 0 || files.length < cuts.length ? null : files
 }
 
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {

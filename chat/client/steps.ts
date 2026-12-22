@@ -318,3 +318,76 @@ export function diffView(step: StreamStep): DiffView | null {
     lines: hunks.lines,
   }
 }
+
+/* ------------------------------------------------------------------
+   The whole text of a cut (protocol issue 15)
+------------------------------------------------------------------ */
+
+/** A part of a step that the runner can cut. */
+export type CutPart = "output" | "input" | "text"
+
+/**
+ * The files that hold the whole strings of one part of a step: one for an
+ * output or a text, one for each cut string of an input. Null when the part
+ * has no cut, or when a cut has no file (`file: null`): then the part shows
+ * its cut text and no action.
+ */
+export function wholeFiles(step: StreamStep, part: CutPart): string[] | null {
+  const cuts = (step.cuts ?? []).filter((cut) => cut.path[0] === part)
+  if (cuts.length === 0) return null
+  const files = cuts.map((cut) => cut.file)
+  return files.every((file) => file !== null) ? files : null
+}
+
+/** A copy of `value` with `text` at `path`. A path that leads nowhere changes nothing. */
+function putAt(
+  value: Json,
+  path: readonly (string | number)[],
+  text: string,
+): Json {
+  const [key, ...rest] = path
+  if (key === undefined) return typeof value === "string" ? text : value
+  if (Array.isArray(value) && typeof key === "number" && key < value.length) {
+    const copy = [...value]
+    copy[key] = putAt(value[key] ?? null, rest, text)
+    return copy
+  }
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof key === "string" &&
+    key in value
+  ) {
+    return { ...value, [key]: putAt(value[key] ?? null, rest, text) }
+  }
+  return value
+}
+
+/**
+ * The step with the whole strings of one part in place of the cut ones.
+ * `texts` maps a file id to its whole text. A cut whose text is not there
+ * keeps its cut string.
+ */
+export function withWholeText(
+  step: StreamStep,
+  part: CutPart,
+  texts: ReadonlyMap<string, string>,
+): StreamStep {
+  let next = step
+  for (const cut of step.cuts ?? []) {
+    if (cut.path[0] !== part || cut.file === null) continue
+    const text = texts.get(cut.file)
+    if (text === undefined) continue
+    if (part === "output" && cut.path.length === 1) {
+      next = { ...next, output: text }
+    } else if (part === "text" && cut.path.length === 1) {
+      next = { ...next, text }
+    } else if (part === "input" && next.input !== null) {
+      const input = putAt(next.input, cut.path.slice(1), text)
+      if (typeof input === "object" && input !== null && !Array.isArray(input))
+        next = { ...next, input }
+    }
+  }
+  return next
+}
