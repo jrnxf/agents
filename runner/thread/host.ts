@@ -50,6 +50,7 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
+import { notePlaces, withNotes } from "../notes/prompt"
 import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
@@ -136,11 +137,6 @@ export const HOST_REFUSAL = {
   nothingToRetry: "nothing_to_retry",
   /** `thread.create` for a thread that the runner holds. */
   threadExists: "thread_exists",
-  /**
-   * An attachment of the draft has a name that the upload refuses: the same
-   * code and rule as `POST /v1/attachments` (runner spec 5.9).
-   */
-  nameInvalid: "name_invalid",
 } as const
 
 export type ThreadHost = {
@@ -197,7 +193,7 @@ export type ThreadHost = {
 
 export type HostOptions = {
   pullRequest?: (
-    command: Extract<Command, { type: "pr.ready" | "pr.merge" }>,
+    command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
   ) => Promise<Refusal | null>
   store: Store
   thread: string
@@ -391,7 +387,9 @@ function observe(facts: Facts, entry: Entry) {
         id: event.draftId ?? crypto.randomUUID(),
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
-        ...(event.notes ? { notes: event.notes } : {}),
+        ...(event.notes && event.notes.length > 0
+          ? { notes: event.notes }
+          : {}),
       }
       facts.lastFrom = event.from
       return
@@ -510,7 +508,7 @@ function checkFiles(
     if (!nameIsValid(ref.name)) {
       return {
         refusal: {
-          code: HOST_REFUSAL.nameInvalid,
+          code: REFUSAL.nameInvalid,
           message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character.`,
         },
       }
@@ -528,9 +526,18 @@ function checkFiles(
     : { refs: checked }
 }
 
-/** The draft with the checked refs in place of the ones the app sent. */
+/**
+ * The draft as the log gets it: the checked refs in place of the ones the
+ * app sent, and no `notes` field for an empty list. An empty list is no
+ * notes (notes spec 5.2), so the entry leaves the field out.
+ */
 function withRefs(draft: Draft, refs: readonly AttachmentRef[]): Draft {
-  return refs.length === 0 ? draft : { ...draft, attachments: [...refs] }
+  const { notes, ...rest } = draft
+  return {
+    ...rest,
+    ...(refs.length === 0 ? {} : { attachments: [...refs] }),
+    ...(notes === undefined || notes.length === 0 ? {} : { notes }),
+  }
 }
 
 /** One part of a batch of the driver sink, in the order of the calls. */
@@ -665,13 +672,28 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   /**
-   * The draft with a copy of each of its files, made before the driver gets
-   * it (runner spec 5.9). The queue keeps the draft without them.
+   * The draft as the driver gets it (notes spec 5.8, runner spec 5.9): the
+   * notes block after its text, made from its notes and the place of each
+   * one in the log, and a copy of each of its files. Every driver gets the
+   * same text, after the reference blocks that the queue added. The queue
+   * and the log keep the draft without them (notes spec rule 2).
    */
   async function withCopies(message: Draft): Promise<DriverDraft> {
+    const notes = message.notes ?? []
+    const placed: Draft =
+      notes.length === 0
+        ? message
+        : {
+            ...message,
+            text: withNotes(
+              message.text,
+              notes,
+              notePlaces(notes, store.log(thread)?.entries ?? []),
+            ),
+          }
     const refs = message.attachments ?? []
-    if (refs.length === 0 || options.copies === undefined) return message
-    return { ...message, files: await options.copies.files(thread, refs) }
+    if (refs.length === 0 || options.copies === undefined) return placed
+    return { ...placed, files: await options.copies.files(thread, refs) }
   }
 
   const queue = makeQueue({
@@ -1232,16 +1254,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           keepReceipt(command, receipt)
           return receipt
         }
-        const overLimit = notesProblem(command.draft)
+        // The size check measures the draft that the log gets, with the
+        // stored refs in place of the ones that the app sent.
+        const draft = withRefs(command.draft, checked.refs)
+        const overLimit = notesProblem(draft)
         if (overLimit !== undefined) {
           const receipt = refused(command, overLimit)
           keepReceipt(command, receipt)
           return receipt
         }
-        const queued = {
-          ...command,
-          draft: withRefs(command.draft, checked.refs),
-        }
+        const queued = { ...command, draft }
         return withFiles(command.draft, (holds) =>
           runQueue(command, queued, holds),
         )
@@ -1396,7 +1418,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         )
       }
       case "pr.ready":
-      case "pr.merge": {
+      case "pr.merge":
+      case "pr.fix": {
         const reason = options.pullRequest
           ? await options.pullRequest(command)
           : {
@@ -1462,7 +1485,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       closed = true
       return refused(command, checked.refusal)
     }
-    const overLimit = notesProblem(command.message)
+    // The first message as the log gets it, with the stored refs.
+    const draft = withRefs(command.message, checked.refs)
+    const overLimit = notesProblem(draft)
     if (overLimit !== undefined) {
       closed = true
       return refused(command, overLimit)
@@ -1509,7 +1534,6 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     prelude = { events: [start] }
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.
-    const draft = withRefs(command.message, checked.refs)
     return withFiles(command.message, (holds) =>
       createStep(command, draft, holds),
     )

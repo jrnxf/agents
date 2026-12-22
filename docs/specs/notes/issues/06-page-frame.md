@@ -1,6 +1,6 @@
 # The page frame boundary
 
-Status: not built.
+Status: built in PR 574.
 
 Wave 3. Spec: [notes on any output](../spec.md), section 5.5 (the page frame boundary), rule 4, the owner's pick 7.4, and "done when" item 4.
 
@@ -31,6 +31,8 @@ Checks:
 - The frame never has `allow-same-origin`.
 - Each `srcdoc` gets a new nonce. Two frames never share one.
 - `bun preflight` passes, and `bun run test:desktop` passes.
+
+The WebKit proof passed on 2026-12-22 with the WebKit build of Playwright 1.65 (build 2388). WebKit does not run in CI. Run this spec with a WebKit project again when Playwright moves to a new major version.
 
 ## Tests
 

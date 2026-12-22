@@ -180,6 +180,12 @@ export const prFixSchema = z.looseObject({
   type: z.literal("pr.fix"),
   /** Turns auto-fix of the pull request on or off. */
   on: z.boolean(),
+  /**
+   * Who turned it, when it is not the owner. Only the tool server sets it:
+   * the app socket refuses `from`. Only the owner's on starts the tries
+   * of the pull request again from 0.
+   */
+  from: messageFromSchema.optional(),
 })
 
 export const prCommandSchema = z.discriminatedUnion("type", [
@@ -203,6 +209,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   threadDeleteSchema,
   prMergeSchema,
   prReadySchema,
+  prFixSchema,
 ])
 
 /** An invalid answer reaches the owner in the question card. */
@@ -277,6 +284,11 @@ export const REFUSAL = {
   attachmentUnknown: "attachment_unknown",
   /** The draft holds more than 100 attachments, or more than 80 MiB. */
   attachmentsTooLarge: "attachments_too_large",
+  /**
+   * An attachment of the draft has a name that the upload refuses: the same
+   * code and rule as `POST /v1/attachments` (runner spec 5.9).
+   */
+  nameInvalid: "name_invalid",
 } as const
 
 /**

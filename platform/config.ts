@@ -186,15 +186,17 @@ const schema = z.object({
   // reads and answers ticket lists and cards, and no other route takes it.
   // With none, no route takes it.
   TICKETS_API_TOKEN: bearerToken.optional(),
-  // The bearer token of `agents runs` on a machine that is not a trusted
-  // peer. It starts, reads, cancels, steers, retries and follows up runs,
-  // and no other route takes it: no owner control. With none, no route
-  // takes it.
+  // The bearer token of the command line (`agents runs`, `agents reminders`,
+  // `agents tickets propose`). The run, reminder, outcome and finding routes
+  // and `POST /api/ticket-lists` take it, and no other route: no owner
+  // control. Required on the host too: since the sign-in, loopback no longer
+  // proves the owner. A peer that is not trusted reaches those routes only
+  // with it. With none, no route takes it.
   RUNS_API_TOKEN: bearerToken.optional(),
-  // The addresses that may call every route with no token, such as the
-  // reverse proxy. Loopback and LISTEN_HOST are always trusted. Any other
-  // address may call only the run routes, with RUNS_API_TOKEN. With none
-  // set, every address is trusted.
+  // The addresses that may call every route, each with its proof (sign-in
+  // spec 5.1), such as the reverse proxy. Loopback and LISTEN_HOST are
+  // always trusted. Any other address may call only the run routes, with
+  // RUNS_API_TOKEN. With none set, every address is trusted.
   TRUSTED_PEERS: addressList.optional(),
 })
 

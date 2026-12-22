@@ -7,7 +7,7 @@
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { expect, test, type Frame, type Page } from "@playwright/test"
 
-import { AGENT_FRAME_SANDBOX } from "../contract"
+import { AGENT_FRAME_SANDBOX, APP_ORIGIN } from "../contract"
 import {
   FAKE_THREAD,
   FRAME_GAP_MS,
@@ -48,6 +48,10 @@ test.afterAll(async () => {
 test.beforeEach(async () => {
   await page.goto("app://app/settings")
   await page.waitForLoadState("load")
+  // The Settings page reads the settings path of the runner once the runner
+  // answers. Its switch shows when that read ends, so it is not one of the
+  // check's own.
+  await page.locator('[data-slot="auto-fix"] [role="switch"]').waitFor()
   runner.requests.length = 0
   runner.closed.length = 0
   consoleLines.length = 0
@@ -296,29 +300,76 @@ test("an HTML answer of the runner opens as a page of the app", async () => {
 })
 
 test("agent HTML in its frame runs a script or reaches the runner", async () => {
-  // The agent HTML part of the web UI: the HTML comes through the bridge,
-  // and goes to a sandboxed frame as `srcdoc`, never as `src`.
+  // The page frame of the web UI: the HTML comes through the bridge, and
+  // goes to a sandboxed frame as `srcdoc`, never as `src`. Only the page
+  // layer runs in it (notes spec 5.5). The page adds a script file of the
+  // app origin with no nonce: the layer file itself, so a run of it shows
+  // as a second message.
   const html = await page.evaluate(
     ({ url, headers }) =>
       fetch(url, { headers }).then((answer) => answer.text()),
     { url: ATTACHMENT, headers },
   )
-  const frame = await addFrame(AGENT_FRAME_SANDBOX, html)
+  // The document of the page frame, as web/src/components/notes/
+  // page-document.ts builds it. The `agents/desktop-wall` lint rule keeps
+  // desktop/ from importing the web app, and the browser test of the page
+  // frame proves that builder (e2e/page-frame.spec.ts).
+  const layer = `${APP_ORIGIN}/page-layer.js`
+  const nonce = "bm9uY2Ugb2YgdGhlIGNoZWNr"
+  const pageDocument = (page: string): string =>
+    [
+      "<!doctype html>",
+      `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'">`,
+      `<script nonce="${nonce}" src="${layer}"></script>`,
+      page,
+    ].join("")
+  await page.evaluate(() => {
+    const messages: string[] = []
+    Object.assign(window, { frameMessages: messages })
+    addEventListener("message", (event: MessageEvent<{ type: string }>) => {
+      messages.push(event.data.type)
+    })
+  })
+  const frame = await addFrame(
+    AGENT_FRAME_SANDBOX,
+    pageDocument(`${html}<script src="${layer}"></script>`),
+  )
   await expect
     .poll(() => frame.locator("#agent").textContent())
     .toBe("agent html")
   expect(await frame.title()).toBe("attachment")
   await expect
     .poll(() =>
-      consoleLines.some((line) => line.includes("Blocked script execution")),
+      consoleLines.some((line) =>
+        line.includes("violates the following Content Security Policy"),
+      ),
     )
     .toBe(true)
 
-  const inside = await frame.evaluate(() => ({
-    domain: document.domain,
-    origin: location.origin,
-  }))
-  expect(inside).toEqual({ domain: "", origin: "null" })
+  // Each script of the page has run or failed by the load of the frame. A
+  // last message from the frame comes after each earlier one.
+  await frame.evaluate(() => parent.postMessage({ type: "done" }, "*"))
+  const messages = () =>
+    page.evaluate(
+      () => (window as unknown as { frameMessages: string[] }).frameMessages,
+    )
+  await expect.poll(async () => (await messages()).includes("done")).toBe(true)
+  expect(await messages()).toEqual(["ready", "done"])
+
+  const inside = await frame.evaluate(() => {
+    let parentRead = "read"
+    try {
+      parentRead = parent.document.title
+    } catch (error) {
+      parentRead = error instanceof Error ? error.name : "threw"
+    }
+    return { domain: document.domain, origin: location.origin, parentRead }
+  })
+  expect(inside).toEqual({
+    domain: "",
+    origin: "null",
+    parentRead: "SecurityError",
+  })
   expect(await fetchStatus(frame, `${RUNNER}/v1/info`)).not.toBe(200)
   expect(
     await page.evaluate(() =>
