@@ -192,3 +192,23 @@ export const settings = sqliteTable("settings", {
   /** Auto-fix is on for each pull request that the runner links from now on. */
   autoFix: integer("auto_fix", { mode: "boolean" }).notNull().default(false),
 })
+
+/**
+ * The text of the log search (thread protocol 5.22): one row for each entry
+ * that has text to find, and one for the title of each thread. The FTS5
+ * table `search_index` indexes `text`, and triggers of `migrate.ts` keep it
+ * in step with this table. Drizzle cannot declare a virtual table.
+ */
+export const searchRows = sqliteTable(
+  "search_rows",
+  {
+    id: integer("id").primaryKey(),
+    thread: text("thread").notNull(),
+    /** The entry of the text. For the title, the entry that set it. */
+    seq: integer("seq").notNull(),
+    /** The row of the title: a title change replaces it. */
+    title: integer("title", { mode: "boolean" }).notNull().default(false),
+    text: text("text").notNull(),
+  },
+  (t) => [index("search_rows_thread").on(t.thread, t.title)],
+)

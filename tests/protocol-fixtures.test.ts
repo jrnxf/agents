@@ -14,6 +14,7 @@ import {
   runnerFrameSchema,
   runnerSettingsPatchSchema,
   runnerSettingsSchema,
+  searchAnswerSchema,
   sourceInfoSchema,
   threadSummarySchema,
 } from "@jrnxf/agents/chat/protocol"
@@ -36,6 +37,7 @@ const schemas: Record<string, z.ZodType> = {
   info: sourceInfoSchema,
   settings: runnerSettingsSchema,
   "settings-patch": runnerSettingsPatchSchema,
+  search: searchAnswerSchema,
 }
 
 function lines(file: string): unknown[] {

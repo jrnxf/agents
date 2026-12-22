@@ -444,14 +444,33 @@ function RestoreScroll({ anchor }: { anchor: string }) {
   return null
 }
 
+/**
+ * The turn of the entry of a `seq`, for a hit of the log search (thread
+ * protocol 5.22). An entry of no turn (a title) takes the turn of the next
+ * entry that has one. Undefined when the log has no such turn.
+ */
+function turnOfSeq(
+  entries: readonly { seq: number; turn?: string | null }[],
+  seq: number,
+): string | undefined {
+  return (
+    entries.find((entry) => entry.seq >= seq && typeof entry.turn === "string")
+      ?.turn ?? undefined
+  )
+}
+
 function Turns({
   turns,
   threadId,
+  jump,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
+  /** The turn that a hit of the log search opens at, and its history key. */
+  jump: { turn: string; key: string } | undefined
 }) {
-  // Read once: the view opens where the owner left it.
+  // Read once: the view opens where the owner left it, or at the turn of a
+  // hit of the log search.
   const [restore] = React.useState(() =>
     threadId === undefined ? undefined : scrollAnchors.get(threadId),
   )
@@ -498,7 +517,9 @@ function Turns({
   return (
     <ConversationProvider
       autoScroll
-      defaultScrollPosition={restore === undefined ? "end" : "start"}
+      defaultScrollPosition={
+        restore === undefined && jump === undefined ? "end" : "start"
+      }
     >
       <Conversation>
         <ConversationContent
@@ -513,7 +534,11 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
-      {restore !== undefined && <RestoreScroll anchor={restore} />}
+      {jump !== undefined ? (
+        <RestoreScroll key={jump.key} anchor={jump.turn} />
+      ) : (
+        restore !== undefined && <RestoreScroll anchor={restore} />
+      )}
     </ConversationProvider>
   )
 }
@@ -523,6 +548,7 @@ export function ThreadView({
   info,
   threadId,
   slots = {},
+  openAt,
 }: {
   source: SessionSource
   /** The id of the thread, for the open state of its panel. */
@@ -530,6 +556,8 @@ export function ThreadView({
   /** The source that serves the view, for the place pill. */
   info: SourceInfo | null
   slots?: ThreadSlots
+  /** The entry to open at, from a hit of the log search, with its history key. */
+  openAt?: { seq: number; key: string }
 }) {
   const { log, connection } = useThreadLog(source)
   const working =
@@ -546,6 +574,15 @@ export function ThreadView({
     [log, info, now, turns],
   )
   const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
+  const jumpTurn =
+    openAt === undefined ? undefined : turnOfSeq(log.entries, openAt.seq)
+  const jump = React.useMemo(
+    () =>
+      openAt === undefined || jumpTurn === undefined
+        ? undefined
+        : { turn: jumpTurn, key: openAt.key },
+    [openAt, jumpTurn],
+  )
 
   const start = threadStartOf(log.entries)
   const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")
@@ -626,7 +663,12 @@ export function ThreadView({
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">
                 {log.live ? (
-                  <Turns key={threadId} turns={turns} threadId={threadId} />
+                  <Turns
+                    key={threadId}
+                    turns={turns}
+                    threadId={threadId}
+                    jump={jump}
+                  />
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
                     <ThreadTurnsSkeleton />

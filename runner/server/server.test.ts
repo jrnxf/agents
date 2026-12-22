@@ -4,6 +4,7 @@
 import {
   firstGap,
   PROTOCOL_VERSION,
+  searchAnswerSchema,
   threadSummarySchema,
   uploadAnswerSchema,
   type Command,
@@ -734,6 +735,38 @@ describe("the server on the Unix socket", () => {
 })
 
 // Thread protocol issue 09: the seen mark (spec 5.16).
+describe("the log search", () => {
+  test("a query with a quote mark answers 200 and reads it as text", async () => {
+    const h = harness()
+    const thread = crypto.randomUUID()
+    await h.post(
+      `/v1/threads/${thread}/commands`,
+      create(thread, 'Grep for "NEAR(x, y)" in the parser.'),
+    )
+    await waitFor(
+      () => h.core.threads().find((one) => one.id === thread)?.state === "idle",
+      "the first turn",
+    )
+    const search = async (q: string) =>
+      h.get(`/v1/search?${new URLSearchParams({ q })}`)
+
+    for (const q of ['"NEAR(x', '"NE']) {
+      const found = await search(q)
+      expect(found.status).toBe(200)
+      expect(
+        searchAnswerSchema
+          .parse(await found.json())
+          .hits.map((hit) => hit.thread),
+      ).toEqual([thread])
+    }
+    for (const q of ["NE", "x".repeat(201)]) {
+      const refused = await search(q)
+      expect(refused.status).toBe(400)
+      expect(await refused.json()).toMatchObject({ code: "query_invalid" })
+    }
+  })
+})
+
 describe("the seen mark", () => {
   type Summary = { id: string; seq: number; seenSeq?: number; state: string }
 

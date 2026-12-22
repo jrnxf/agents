@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -127,6 +127,62 @@ const VERSION_7 = `
 ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 `
 
+// Version 8: the index of the log search (thread protocol 5.22). The rows
+// live in `search_rows`, which Drizzle writes. The FTS5 table indexes their
+// text with the trigram tokenizer, and the triggers keep it in step. The
+// step fills the rows from the entries that the store holds already, with
+// the same text as `searchText` and `titleText` of ./search.ts.
+const VERSION_8 = `
+CREATE TABLE search_rows (
+  id INTEGER PRIMARY KEY,
+  thread TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  title INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL
+) STRICT;
+CREATE INDEX search_rows_thread ON search_rows (thread, title);
+CREATE VIRTUAL TABLE search_index USING fts5(
+  text,
+  content = 'search_rows',
+  content_rowid = 'id',
+  tokenize = 'trigram'
+);
+CREATE TRIGGER search_rows_insert AFTER INSERT ON search_rows BEGIN
+  INSERT INTO search_index (rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER search_rows_delete AFTER DELETE ON search_rows BEGIN
+  INSERT INTO search_index (search_index, rowid, text)
+  VALUES ('delete', old.id, old.text);
+END;
+INSERT INTO search_rows (thread, seq, title, text)
+SELECT thread, seq, 0, text FROM (
+  SELECT thread, seq, CASE json_extract(body, '$.event.type')
+    WHEN 'user.message' THEN json_extract(body, '$.event.text')
+    WHEN 'step.end' THEN iif(
+      json_extract(body, '$.event.kind') = 'tool',
+      NULL,
+      json_extract(body, '$.event.text')
+    )
+    WHEN 'question' THEN (
+      SELECT group_concat(json_extract(item.value, '$.question'), char(10))
+      FROM json_each(body, '$.event.questions') AS item
+    )
+  END AS text
+  FROM entries
+)
+WHERE typeof(text) = 'text' AND text != ''
+ORDER BY thread, seq;
+INSERT INTO search_rows (thread, seq, title, text)
+SELECT thread, seq, 1, text FROM (
+  SELECT thread, seq, json_extract(body, '$.event.title') AS text,
+    row_number() OVER (PARTITION BY thread ORDER BY seq DESC) AS place
+  FROM entries
+  WHERE json_extract(body, '$.event.type') IN ('thread.start', 'thread.update')
+    AND typeof(json_extract(body, '$.event.title')) = 'text'
+)
+WHERE place = 1 AND text != '';
+`
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
 const STEPS = [
   VERSION_1,
@@ -136,6 +192,7 @@ const STEPS = [
   VERSION_5,
   VERSION_6,
   VERSION_7,
+  VERSION_8,
 ]
 
 /**

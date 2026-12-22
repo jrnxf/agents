@@ -48,6 +48,7 @@ import {
   listFrames,
   readInfo,
   readThreads,
+  searchLog,
   sendRowCommand,
   SourceError,
   versionProblem,
@@ -56,6 +57,7 @@ import {
   type Fetch,
 } from "./wire"
 
+import type { SearchHit } from "../../protocol"
 import type { OpenCard } from "../open-card"
 import type { ThreadRow } from "./gaps"
 
@@ -160,11 +162,27 @@ export type ThreadList = {
   /** Deletes a thread: `thread.delete`. A host thread throws. */
   remove(thread: string): Promise<void>
   /**
+   * Searches the log text of each protocol source (`GET /v1/search`,
+   * protocol 5.22). Null when no source serves the path: the palette then
+   * searches only the summaries. A source that fails gives no hits.
+   */
+  searchLog(q: string, signal: AbortSignal): Promise<LogSearch | null>
+  /**
    * Dismisses a thread (spec 5.17): the host settle, or for a Mac thread
    * `thread.update` with `archived`, as Archive does.
    */
   dismiss(thread: string): Promise<void>
 }
+
+/** A hit of the log search, with the key of the source that gave it. */
+export type LogHit = SearchHit & { source: string }
+
+/**
+ * The log search of the protocol sources (protocol 5.22): the hits of each
+ * source in the order of the sources, each thread once. `more` is true when
+ * a source has more than it gave.
+ */
+export type LogSearch = { hits: LogHit[]; more: boolean }
 
 /** What a row action of a host thread cannot do: the host API has no path. */
 export const NO_HOST_PATH = "no_host_path"
@@ -872,6 +890,29 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           .filter((config) => config.kind === "host")
           .map((config) => readHost(config)),
       )
+    },
+
+    async searchLog(q, signal) {
+      const answers = await Promise.all(
+        protocolSources.map(async (config) => {
+          const answer = await searchLog(fetch, config.baseUrl, q, signal)
+            // A source that is down gives no hits, and the others still show.
+            .catch(() => ({ hits: [], more: false }))
+          return answer === null ? null : { source: config.key, answer }
+        }),
+      )
+      const served = answers.filter((one) => one !== null)
+      if (served.length === 0) return null
+      const seen = new Set<string>()
+      const hits: LogHit[] = []
+      for (const { source, answer } of served) {
+        for (const hit of answer.hits) {
+          if (seen.has(hit.thread)) continue
+          seen.add(hit.thread)
+          hits.push({ ...hit, source })
+        }
+      }
+      return { hits, more: served.some(({ answer }) => answer.more) }
     },
 
     followArchived() {

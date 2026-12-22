@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
 
-import { paletteGroups, type PaletteAction } from "./palette-view"
+import {
+  paletteGroups,
+  type PaletteAction,
+  type PaletteLogSearch,
+} from "./palette-view"
 
 import type { ListThread } from "@jrnxf/agents/chat/client"
 
@@ -38,6 +42,7 @@ function groups(
   query: string,
   threads: ListThread[] = [],
   actions: PaletteAction[] = ["full-list", "needs-you"],
+  logSearch?: PaletteLogSearch,
 ) {
   return paletteGroups({
     query,
@@ -46,6 +51,7 @@ function groups(
     needsCount: 0,
     actions: new Set(actions),
     now: 2 * DAY,
+    ...(logSearch === undefined ? {} : { logSearch }),
   })
 }
 
@@ -108,5 +114,47 @@ describe("palette", () => {
     expect(found?.items.map((item) => [item.label, item.hint])).toEqual([
       ["Old fix", "Ended 2d"],
     ])
+  })
+
+  test("the text hits come after the summary hits, once for each thread, from a little before the match", () => {
+    const byTitle = thread("t", "Rebase the agent branch", "main")
+    const byText = thread("x", "Fix the login form", "fix/login")
+    const hit = (id: string, seq: number, snippet: string) => ({
+      source: "runner",
+      thread: id,
+      seq,
+      snippet,
+    })
+    const found = groups("agent", [byTitle, byText], [], {
+      state: "done",
+      search: {
+        hits: [
+          hit("t", 4, "Rebase the agent branch"),
+          hit(
+            "x",
+            9,
+            "We spoke of many things first, and then of the agent that sends mail.",
+          ),
+          // A thread that the list does not hold: no title to show.
+          hit("gone", 2, "an agent of a thread that the list lacks"),
+        ],
+        more: true,
+      },
+    })
+    expect(found.map((group) => group.value)).toEqual([
+      "Go to",
+      "Threads",
+      "Messages",
+      "Agents",
+    ])
+    const messages = found.find((group) => group.value === "Messages")
+    expect(
+      messages?.items.map((item) =>
+        item.kind === "hit"
+          ? [item.thread.summary.id, item.seq, item.label]
+          : [],
+      ),
+    ).toEqual([["x", 9, "…first, and then of the agent that sends mail."]])
+    expect(messages?.refine).toBe(true)
   })
 })

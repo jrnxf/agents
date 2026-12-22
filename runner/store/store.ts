@@ -5,6 +5,7 @@
 // gives each its `seq`. The commit of a step writes the staged entries, the
 // receipt, the queue and the driver data in one transaction. After a crash,
 // the store holds all of them or none.
+import { searchText, titleText } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import { and, asc, eq, gt, isNull, ne, notInArray, or, sql } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
@@ -22,9 +23,11 @@ import {
   queued,
   receipts,
   runner,
+  searchRows,
   settings,
   threads,
 } from "./schema"
+import { searchLog } from "./search"
 
 import type {
   Command,
@@ -33,6 +36,8 @@ import type {
   LogCursor,
   QueuedDraft,
   Receipt,
+  SearchAnswer,
+  SearchQuery,
   ThreadPlace,
 } from "@jrnxf/agents/chat/protocol"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
@@ -272,6 +277,8 @@ export type Store = {
    * retry of the delete gets it, also after a restart (protocol rule 6).
    */
   deleteThread(thread: string, receipt?: KeptCommand): void
+  /** The search of log text (thread protocol 5.22). */
+  search(query: SearchQuery): SearchAnswer
   /** The rows of the attachment store (runner spec 5.16). */
   readonly attachments: AttachmentRows
   close(): void
@@ -282,6 +289,41 @@ export type StoreOptions = {
   folder: string
   /** The clock of `at`, in ms. */
   now?: () => number
+}
+
+/** The transaction of a write. */
+type Tx = Parameters<Parameters<BunSQLiteDatabase["transaction"]>[0]>[0]
+
+/**
+ * The rows of the log search for the entries of one step (thread protocol
+ * 5.22), in the transaction of the entries. A title replaces the row of the
+ * title, and an empty title only removes it.
+ */
+function writeSearchRows(
+  tx: Tx,
+  thread: string,
+  staged: StoredEntry<{ type: string }>[],
+): void {
+  const rows: (typeof searchRows.$inferInsert)[] = []
+  let title: { seq: number; text: string } | undefined
+  for (const entry of staged) {
+    const text = searchText(entry.event)
+    if (text !== null) rows.push({ thread, seq: entry.seq, text })
+    const next = titleText(entry.event)
+    if (next !== undefined) title = { seq: entry.seq, text: next }
+  }
+  if (title !== undefined) {
+    run(() =>
+      tx
+        .delete(searchRows)
+        .where(and(eq(searchRows.thread, thread), eq(searchRows.title, true)))
+        .run(),
+    )
+    if (title.text !== "") {
+      rows.push({ thread, seq: title.seq, title: true, text: title.text })
+    }
+  }
+  if (rows.length > 0) run(() => tx.insert(searchRows).values(rows).run())
 }
 
 function parseEntries(rows: { body: string }[]): Entry[] {
@@ -560,6 +602,7 @@ export function openStore(options: StoreOptions): Store {
               body: JSON.stringify(entry),
             }))
             run(() => tx.insert(entries).values(rows).run())
+            writeSearchRows(tx, thread, staged)
           }
           if (step.receipt) {
             const { command, receipt } = step.receipt
@@ -1015,10 +1058,17 @@ export function openStore(options: StoreOptions): Store {
       return row?.seenSeq ?? null
     },
 
+    search(query) {
+      return searchLog(orm, query)
+    },
+
     deleteThread(thread, receipt) {
       orm.transaction(
         (tx) => {
           run(() => tx.delete(entries).where(eq(entries.thread, thread)).run())
+          run(() =>
+            tx.delete(searchRows).where(eq(searchRows.thread, thread)).run(),
+          )
           run(() =>
             tx.delete(receipts).where(eq(receipts.thread, thread)).run(),
           )

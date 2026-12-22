@@ -9,10 +9,12 @@ import {
   commandAnswerSchema,
   PROTOCOL_VERSION_HEADER,
   runnerReasonOf,
+  searchHitSchema,
   sourceInfoSchema,
   threadSummarySchema,
   type ArchivedFilter,
   type RunnerReason,
+  type SearchAnswer,
   type SourceInfo,
   type ThreadSummary,
 } from "../../protocol"
@@ -264,6 +266,42 @@ export async function writeSeen(
     },
   )
   if (!response.ok) throw await refusal(response)
+}
+
+/**
+ * `GET /v1/search`: the threads whose log text holds `q`, with the best
+ * entry of each (protocol 5.22). Null from a source that has no such path
+ * (`path_unknown`): the palette then searches only the summaries. A hit
+ * that does not pass the schema is left out.
+ */
+export async function searchLog(
+  fetch: Fetch,
+  base: string,
+  q: string,
+  signal?: AbortSignal,
+): Promise<SearchAnswer | null> {
+  let body: unknown
+  try {
+    body = await getJson(
+      fetch,
+      sourceUrl(base, `/v1/search?${new URLSearchParams({ q })}`),
+      signal,
+    )
+  } catch (error) {
+    if (error instanceof SourceError && error.code === "path_unknown") {
+      return null
+    }
+    throw error
+  }
+  if (typeof body !== "object" || body === null) {
+    return { hits: [], more: false }
+  }
+  const items = "hits" in body && Array.isArray(body.hits) ? body.hits : []
+  const hits = items.flatMap((item: unknown) => {
+    const hit = searchHitSchema.safeParse(item)
+    return hit.success ? [hit.data] : []
+  })
+  return { hits, more: "more" in body && body.more === true }
 }
 
 /** A thread command of the row menu, with no `id` and no `thread` yet. */

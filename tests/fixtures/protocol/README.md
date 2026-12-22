@@ -23,6 +23,7 @@ The name of a file is `<kind>.<what>.<outcome>.jsonl`. The last part says what t
 | `info`          | One answer of `GET /v1/info`                                   |
 | `settings`      | One answer of `GET /v1/settings`                               |
 | `settings-patch` | One body of `PATCH /v1/settings`                              |
+| `search`        | One answer of `GET /v1/search` (spec 5.22)                     |
 
 Rules of the files:
 
@@ -41,4 +42,5 @@ Rules of the files:
 - Any text passes as `github` of `info` (line 4 of `info.valid.jsonl`). A reader treats a value that it does not know as not known.
 - The `cancel-cause` and `default-mode` files hold the additions of spec sections 5.19 and 5.20. A `cause` that a reader does not know passes (line 3 of `events.cancel-cause.valid.jsonl`), and the reader maps it to `unknown`. A `run.cancel` with no `cause` is from a runner of today (line 4). A `thread.create` with no `permissionMode` passes: the runner takes the default mode of the provider. A mode that is not a string fails (`commands.default-mode.invalid.jsonl`).
 - The `seen-mark` files hold the seen mark (spec 5.16): `seenSeq` of a summary and the `seen` frame on each line. A mark is a whole number from 0.
+- The `search` files hold the answer of `GET /v1/search` (spec 5.22). A hit with a field that the protocol does not name passes, as does an answer with one (line 3 of `search.valid.jsonl`). A snippet over 240 characters fails (line 1 of `search.invalid.jsonl`), as do a negative `seq` (line 2), an answer with no `more` (line 3) and a hit with no `seq` (line 4).
 - A fixture holds no real host name, path or address.

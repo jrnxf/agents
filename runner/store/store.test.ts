@@ -294,6 +294,8 @@ describe("the store", () => {
     side.exec("DROP TABLE attachments")
     side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
+    side.exec("DROP TABLE search_index")
+    side.exec("DROP TABLE search_rows")
     side.exec("PRAGMA user_version = 1")
     side.close()
 
@@ -412,5 +414,159 @@ describe("the store", () => {
     const key = { repository: "acme/widgets", number: 7 }
     expect(s.setAutoFix({ ...key, thread: OTHER }, true, true)).toBe(true)
     expect(fixers()).toEqual([OTHER])
+  })
+
+  describe("the log search", () => {
+    function say(s: Store, thread: string, text: string): number {
+      const lane = s.lane(thread)
+      const entry = lane.append("t1", { type: "user.message", text })
+      lane.commit()
+      return entry.seq
+    }
+
+    function archive(s: Store, thread: string) {
+      const lane = s.lane(thread)
+      lane.append(undefined, { type: "thread.update", archived: true })
+      lane.commit({ archived: true })
+    }
+
+    function threadId(n: number): string {
+      return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
+    }
+
+    test("a search finds part of a word in one of three threads, with its seq and the text around the match", () => {
+      const made = store(folder())
+      for (const thread of [THREAD, OTHER, threadId(3)]) create(made, thread)
+      say(made, THREAD, "Run the tests.")
+      const seq = say(
+        made,
+        OTHER,
+        `${"Some words first. ".repeat(20)}Rebase on feat/protocol-log-search, then push.${" More words after.".repeat(20)}`,
+      )
+      say(made, threadId(3), "Open the pull request.")
+      const tool = made.lane(threadId(3))
+      tool.append("t1", {
+        type: "step.end",
+        step: "s1",
+        kind: "tool",
+        status: "done",
+        text: "log-search in tool output",
+      })
+      tool.commit()
+
+      const { hits, more } = made.search({ q: "LOG-SEA", archived: "exclude" })
+      expect(more).toBe(false)
+      expect(hits.map((hit) => [hit.thread, hit.seq])).toEqual([[OTHER, seq]])
+      const snippet = hits[0]?.snippet ?? ""
+      expect(snippet).toContain("feat/protocol-log-search")
+      expect(snippet.length).toBeLessThanOrEqual(240)
+      expect(snippet.startsWith("…")).toBe(true)
+      expect(snippet.endsWith("…")).toBe(true)
+    })
+
+    test("a renamed thread shows under its new title and not under its old one", () => {
+      const made = store(folder())
+      create(made)
+      const lane = made.lane(THREAD)
+      lane.append(undefined, {
+        type: "thread.update",
+        title: "Fix the flaky upload",
+      })
+      lane.commit()
+      const renamed = made.lane(THREAD)
+      const entry = renamed.append(undefined, {
+        type: "thread.update",
+        title: "Speed up the sandbox",
+      })
+      renamed.commit()
+
+      expect(made.search({ q: "flaky", archived: "exclude" }).hits).toEqual([])
+      expect(made.search({ q: "sandbox", archived: "exclude" }).hits).toEqual([
+        { thread: THREAD, seq: entry.seq, snippet: "Speed up the sandbox" },
+      ])
+    })
+
+    test("a deleted thread does not show in the search", () => {
+      const made = store(folder())
+      create(made)
+      create(made, OTHER)
+      say(made, THREAD, "Deploy the hub.")
+      say(made, OTHER, "Deploy the hub too.")
+      made.deleteThread(THREAD)
+
+      const { hits } = made.search({ q: "Deploy", archived: "exclude" })
+      expect(hits.map((hit) => hit.thread)).toEqual([OTHER])
+    })
+
+    test("a search leaves out archived threads unless it asks for only them, and gives at most 50 threads", () => {
+      const made = store(folder())
+      let first = 0
+      for (let n = 1; n <= 61; n++) {
+        create(made, threadId(n))
+        const seq = say(made, threadId(n), `Bump the version to 0.${n}.`)
+        if (n === 1) first = seq
+      }
+      archive(made, threadId(1))
+
+      const live = made.search({ q: "Bump", archived: "exclude" })
+      expect(live.hits).toHaveLength(50)
+      expect(live.more).toBe(true)
+      expect(live.hits.map((hit) => hit.thread)).not.toContain(threadId(1))
+      expect(made.search({ q: "Bump", archived: "only" })).toEqual({
+        hits: [
+          {
+            thread: threadId(1),
+            seq: first,
+            snippet: "Bump the version to 0.1.",
+          },
+        ],
+        more: false,
+      })
+    })
+
+    test("a search finds a message that the runner wrote before the index existed", () => {
+      const at = folder()
+      const made = store(at)
+      create(made)
+      const lane = made.lane(THREAD)
+      const titled = lane.append(undefined, {
+        type: "thread.update",
+        title: "Migrate the store",
+      })
+      const said = lane.append("t1", {
+        type: "user.message",
+        text: "Add the trigram index.",
+      })
+      const asked = lane.append("t1", {
+        type: "question",
+        tool: "q1",
+        questions: [
+          {
+            question: "Keep the old column?",
+            header: "Column",
+            options: [],
+            multiSelect: false,
+          },
+        ],
+      })
+      lane.commit()
+      open.pop()?.close()
+      // The store as a runner of version 7 left it: no search tables.
+      const side = new Database(join(at, STORE_FILE))
+      side.exec("DROP TABLE search_index")
+      side.exec("DROP TABLE search_rows")
+      side.exec("PRAGMA user_version = 7")
+      side.close()
+
+      const again = store(at)
+      function seqs(q: string) {
+        return again
+          .search({ q, archived: "exclude" })
+          .hits.map((hit) => [hit.thread, hit.seq])
+      }
+      expect(seqs("trigram")).toEqual([[THREAD, said.seq]])
+      expect(seqs("old column")).toEqual([[THREAD, asked.seq]])
+      expect(seqs("Migrate")).toEqual([[THREAD, titled.seq]])
+    })
   })
 })

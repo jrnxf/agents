@@ -35,6 +35,7 @@ import { listModule } from "./list"
 import { mailboxModule } from "./mailbox"
 import { FAKE_SOURCE_MARK } from "./mark"
 import { providersModule } from "./providers"
+import { searchModule } from "./search"
 import { settingsModule } from "./settings"
 import { makeFakeStore, runnerState, type FakeStore } from "./store"
 import { threadModule } from "./thread"
@@ -54,6 +55,8 @@ const modules: FakeModule[] = [
   attachmentsModule,
   // The settings path of the runner (tools for threads issue 07).
   settingsModule,
+  // The search of log text (thread protocol issue 14).
+  searchModule,
 ]
 
 /** The fixture threads. */

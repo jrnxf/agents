@@ -1,7 +1,9 @@
 // The palette (desktop shell spec 5.11, issue 08): ⌘K and the search row
-// open it. Three groups, "Go to", then threads, then agents. The thread
-// search runs in the shared core over the summaries the window holds, so a
-// key press sends no request. ↑ and ↓ move, Enter opens, Esc closes.
+// open it. Groups "Go to", then threads, then the hits of the log search,
+// then agents. The thread search runs in the shared core over the
+// summaries the window holds. The log search (thread protocol 5.22) asks
+// each source a moment after the last key press. ↑ and ↓ move, Enter
+// opens, Esc closes.
 import { Autocomplete as AutocompletePrimitive } from "@base-ui/react/autocomplete"
 import { Dialog } from "@base-ui/react/dialog"
 import { useQuery } from "@tanstack/react-query"
@@ -10,7 +12,11 @@ import { BotIcon } from "lucide-react"
 import * as React from "react"
 
 import { agentsQuery } from "@/api/queries"
-import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
+import {
+  useHasHub,
+  useThreadList,
+  useThreadListSnapshot,
+} from "@/app/thread-list"
 import { newThreadPage, newThreadTo } from "@/components/nav"
 import {
   moreLabel,
@@ -19,9 +25,11 @@ import {
   type PaletteAgent,
   type PaletteGroup,
   type PaletteItem,
+  type PaletteLogSearch,
 } from "@/components/palette-view"
 import { RepoMark } from "@/components/repo-mark"
 import { Command, CommandDialog } from "@/components/ui/command"
+import { Skeleton } from "@/components/ui/skeleton"
 import { isPhoneNow } from "@/hooks/use-media-query"
 import { keyLabel, keyRow } from "@/lib/keys"
 
@@ -36,6 +44,56 @@ export type PaletteActions = Partial<
 
 const NO_AGENTS: readonly PaletteAgent[] = []
 
+/** The wait after the last key press before the log search asks. */
+const LOG_SEARCH_WAIT_MS = 150
+
+/** A skeleton row of the log search, in the shape of a hit row. */
+function HitSkeleton({ text }: { text: React.ReactNode }) {
+  return (
+    <div
+      data-slot="palette-hit-skeleton"
+      className="flex h-8.5 items-center gap-2.5 px-2.5"
+    >
+      <Skeleton shape="mark" className="size-4 shrink-0" />
+      {text}
+      <Skeleton className="ml-auto h-3 w-20 shrink-0" />
+    </div>
+  )
+}
+
+/**
+ * The log search of a query (thread protocol 5.22): off for a query of
+ * fewer than 3 or more than 200 characters, or when no source serves the
+ * path. It asks a moment after the last key press, and is pending until
+ * the answer of the query in the field comes.
+ */
+function useLogSearch(query: string): PaletteLogSearch {
+  const list = useThreadList()
+  const q = query.trim()
+  const valid = q.length >= 3 && q.length <= 200
+  const [asked, setAsked] = React.useState(q)
+  React.useEffect(() => {
+    const timer = setTimeout(() => setAsked(q), LOG_SEARCH_WAIT_MS)
+    return () => clearTimeout(timer)
+  }, [q])
+  const result = useQuery({
+    queryKey: ["log-search", asked],
+    queryFn: ({ signal }) => list.searchLog(asked, signal),
+    enabled: valid && asked === q,
+    staleTime: 0,
+    gcTime: 30_000,
+  })
+  const waits = asked !== q || result.isPending
+  const { data } = result
+  // One object for each state, so the groups do not change on each render.
+  return React.useMemo(() => {
+    if (!valid) return { state: "off" }
+    if (waits) return { state: "pending" }
+    if (data === null || data === undefined) return { state: "off" }
+    return { state: "done", search: data }
+  }, [valid, waits, data])
+}
+
 function ItemBody({ item }: { item: PaletteItem }) {
   let lead: React.ReactNode
   let hint = item.hint
@@ -44,7 +102,7 @@ function ItemBody({ item }: { item: PaletteItem }) {
     if (hint === null && item.goTo.key !== undefined) {
       hint = keyLabel(keyRow(item.goTo.key).chord)
     }
-  } else if (item.kind === "thread") {
+  } else if (item.kind === "thread" || item.kind === "hit") {
     lead = (
       <RepoMark
         label={item.place ?? "No folder"}
@@ -84,6 +142,7 @@ function PaletteBody({
   const [query, setQuery] = React.useState("")
   // The palette mounts on each open, so the ages count from then.
   const [now] = React.useState(() => Date.now())
+  const logSearch = useLogSearch(query)
   const handled = React.useMemo(
     () =>
       new Set(
@@ -102,9 +161,20 @@ function PaletteBody({
         needsCount: snapshot.needsYou.size,
         actions: handled,
         now,
+        logSearch,
       }),
-    [query, snapshot.all, snapshot.needsYou, agents, hub, handled, now],
+    [
+      query,
+      snapshot.all,
+      snapshot.needsYou,
+      agents,
+      hub,
+      handled,
+      now,
+      logSearch,
+    ],
   )
+  const pending = logSearch.state === "pending"
   return (
     <Command
       items={groups}
@@ -123,7 +193,7 @@ function PaletteBody({
         className="block h-12 w-full shrink-0 border-b bg-transparent px-4 text-sm text-foreground outline-none placeholder:text-muted-foreground"
       />
       <AutocompletePrimitive.Empty className="px-4 text-ui text-muted-foreground not-empty:py-4">
-        No match.
+        {pending ? null : "No match."}
       </AutocompletePrimitive.Empty>
       <AutocompletePrimitive.List
         data-slot="palette-list"
@@ -151,6 +221,27 @@ function PaletteBody({
                 </AutocompletePrimitive.Item>
               )}
             </AutocompletePrimitive.Collection>
+            {group.pending === true && (
+              <>
+                <HitSkeleton
+                  text={<Skeleton className="h-3 w-3/5 min-w-0" />}
+                />
+                <HitSkeleton
+                  text={<Skeleton className="h-3 w-1/2 min-w-0" />}
+                />
+                <HitSkeleton
+                  text={<Skeleton className="h-3 w-2/3 min-w-0" />}
+                />
+              </>
+            )}
+            {group.refine === true && (
+              <div
+                data-slot="palette-more"
+                className="flex h-8.5 items-center px-2.5 text-xs text-muted-foreground"
+              >
+                Refine your search
+              </div>
+            )}
             {group.more > 0 && (
               <div
                 data-slot="palette-more"
@@ -207,6 +298,17 @@ export function Palette({
       } as const
       picked.current = moves(router.buildLocation(to).pathname)
       void navigate(to)
+    } else if (item.kind === "hit") {
+      // The thread opens at the entry of the hit (thread protocol 5.22).
+      const to = {
+        to: "/threads/$threadId",
+        params: { threadId: item.thread.summary.id },
+      } as const
+      picked.current = moves(router.buildLocation(to).pathname)
+      void navigate({
+        ...to,
+        state: { openAt: { seq: item.seq, key: crypto.randomUUID() } },
+      })
     } else if (item.kind === "agent") {
       const to = {
         to: "/agents/$agentId",

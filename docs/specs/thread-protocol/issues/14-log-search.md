@@ -1,6 +1,6 @@
 # A search of log text
 
-Status: not built.
+Status: built in the pull request of the branch `feat/protocol-log-search`.
 
 Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new path, and the index is a cache that the runner can drop and build again.
 
@@ -15,7 +15,7 @@ Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new pat
    - The store (`runner/store/store.ts`) adds the rows of an entry in the same transaction as the entry. A title change replaces the row of the title.
    - The migration fills the table from the entries that the store holds already.
    - A `thread.delete` removes the rows of its thread.
-3. The query. The store quotes the words of the owner as one FTS5 string, so a quote mark or an operator in `q` is text. It ranks with `bm25`, keeps the best hit of each thread, and gives at most 50 threads. It filters by `archived` on the `threads` table. The runner cuts the snippet of 240 characters around the match itself. Drizzle cannot write a `MATCH` query, so the query carries `oxlint-disable-next-line agents/no-raw-sql -- <reason>`.
+3. The query. The store quotes the words of the owner as one FTS5 string, so a quote mark or an operator in `q` is text. It ranks with `bm25`, keeps the best hit of each thread, and gives at most 50 threads. It filters by `archived` on the `threads` table. The runner cuts the snippet of 240 characters around the match itself. Drizzle cannot write a `MATCH` query, so the query is one `sql` template through `orm.all()`, with each value a bound parameter. The `agents/no-raw-sql` rule flags only a `.query()` call, so the query carries no disable comment (an unused one fails lint).
 4. `GET /v1/search` in `runner/server/server.ts`.
 5. The palette:
    - `chat/client/threads/wire.ts` calls the path. A source that answers `path_unknown` gets only the search of the summaries, as today (`chat/client/threads/search.ts`).
@@ -42,14 +42,23 @@ The trigram tokenizer matches a part of a word, as in a file name or a branch na
 
 ## Tests
 
-1. "a query with a quote mark answers 500"
-2. "a deleted thread shows in the search"
-3. "a search hit opens an archived thread that the palette cannot show"
-4. "a search finds no message that the runner wrote before the index existed"
+The name of each test says what it asserts. The bug that it guards is in parentheses.
+
+1. `runner/server/server.test.ts`: "a query with a quote mark answers 200 and reads it as text" (a quote mark or `NEAR(` answers 500).
+2. `runner/store/store.test.ts`: "a deleted thread does not show in the search" (a deleted thread shows in the search).
+3. `runner/store/store.test.ts`: "a search leaves out archived threads unless it asks for only them, and gives at most 50 threads" (a hit opens an archived thread that the palette cannot show).
+4. `runner/store/store.test.ts`: "a search finds a message that the runner wrote before the index existed" (the migration leaves old messages out of the index).
+5. `runner/store/store.test.ts`: "a search finds part of a word in one of three threads, with its seq and the text around the match" (a search finds tool output, or gives a snippet with no match in it).
+6. `runner/store/store.test.ts`: "a renamed thread shows under its new title and not under its old one" (an old title still finds a renamed thread).
+7. `web/src/components/palette-view.test.ts`: "the text hits come after the summary hits, once for each thread, from a little before the match" (a text hit repeats a thread row, or cuts the match off the row).
 
 ## Files
 
-New: `chat/protocol/search.ts`. Changed: `chat/protocol/index.ts`, `runner/store/migrate.ts`, `runner/store/schema.ts`, `runner/store/store.ts`, `runner/store/store.test.ts`, `runner/server/server.ts`, `chat/client/threads/wire.ts`, `web/src/components/palette-view.ts`, `web/src/components/palette.tsx`.
+New: `chat/protocol/search.ts`, `runner/store/search.ts`, `web/src/api/fake-source/search.ts`, `tests/fixtures/protocol/search.valid.jsonl`, `tests/fixtures/protocol/search.invalid.jsonl`.
+
+Changed: `chat/protocol/index.ts`, `runner/store/migrate.ts`, `runner/store/schema.ts`, `runner/store/store.ts`, `runner/store/store.test.ts`, `runner/core/core.ts`, `runner/server/server.ts`, `runner/server/server.test.ts`, `chat/client/threads/wire.ts`, `chat/client/threads/store.ts`, `web/src/api/fake-source/index.ts`, `web/src/components/palette-view.ts`, `web/src/components/palette-view.test.ts`, `web/src/components/palette.tsx`, `web/src/components/thread/thread-view.tsx`, `web/src/routes/protocol-thread.tsx`, `web/src/router.tsx`, `tests/protocol-fixtures.test.ts`, `tests/fixtures/protocol/README.md`.
+
+The store version of the index is the next free step of `runner/store/migrate.ts` when this lands. Other open branches claim versions too, so the step renumbers at the merge.
 
 ## Dependencies
 
