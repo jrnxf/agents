@@ -393,7 +393,8 @@ export function makeAttachmentStore(
         continue
       }
       removed += await exclusive(async () => {
-        if ((await stampAt(path)) !== stamp) return 0
+        // A stop during the hash ends the sweep before it removes anything.
+        if (signal?.aborted || (await stampAt(path)) !== stamp) return 0
         await rm(path, { force: true })
         rows.remove(id, Number.POSITIVE_INFINITY)
         return 1
