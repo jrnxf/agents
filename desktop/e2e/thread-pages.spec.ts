@@ -42,7 +42,9 @@ import { startHiddenApp, type HiddenApp } from "./app"
 const ID = "8a4c2e6f-1b3d-4f5a-9c7e-2d4f6a8b0c1e"
 const MODEL = "claude-opus-5-5"
 const START = Date.UTC(2026, 11, 20, 9)
-const TURNS = 30
+// Each page takes about 3s on the Linux CI, where frames come about 1s
+// apart. With 30 turns the restore check took 26s of its 30s there.
+const TURNS = 20
 
 const PARAGRAPH =
   "The split timer reads the clock of the first rider, and the second rider waits for it. "
@@ -278,7 +280,10 @@ test("a page that lands above the view keeps the turn at the top in place", asyn
   const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
   await expect(view.locator("[data-message-id]")).toHaveCount(2)
   const earlier = view.locator('[data-slot="earlier-turns"]')
-  await expect(earlier).toHaveAttribute("aria-label", "28 earlier turns")
+  await expect(earlier).toHaveAttribute(
+    "aria-label",
+    `${TURNS - 2} earlier turns`,
+  )
 
   // Scroll to the top, where the skeleton of the earlier turns shows. The
   // 2 turns of the tail are taller than the view, so the view scrolls.
@@ -303,7 +308,10 @@ test("a page that lands above the view keeps the turn at the top in place", asyn
 
   release()
   await expect(view.locator("[data-message-id]")).toHaveCount(7)
-  await expect(earlier).toHaveAttribute("aria-label", "23 earlier turns")
+  await expect(earlier).toHaveAttribute(
+    "aria-label",
+    `${TURNS - 7} earlier turns`,
+  )
   await page.evaluate(
     () =>
       new Promise((done) =>
@@ -341,10 +349,25 @@ test("a thread opens at the older turn the owner left it at", async () => {
   const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
   const messages = view.locator("[data-message-id]")
   await expect(messages.first()).toBeVisible()
-  // Scroll to the top until each page has landed.
+  // Scroll to the top until each page has landed. Wait for the scroll of
+  // each wheel: with slow frames (about 1s on the Linux CI) the browser moves
+  // the view a frame after the wheel, so a wheel that is still in flight
+  // would move the view again after the scroll to turn 8 below.
   await view.hover()
   await expect(async () => {
+    await using scroll = await view.evaluateHandle((element) => ({
+      // At the top, a wheel up does not move the view.
+      ended:
+        element.scrollTop === 0
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              element.addEventListener("scrollend", () => resolve(), {
+                once: true,
+              })
+            }),
+    }))
     await page.mouse.wheel(0, -50_000)
+    await scroll.evaluate(({ ended }) => ended)
     await expect(messages).toHaveCount(TURNS, { timeout: 500 })
   }).toPass()
   await expect(view.locator('[data-slot="earlier-turns"]')).toHaveCount(0)
