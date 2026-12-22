@@ -244,7 +244,7 @@ export function useFullListKeys({
 // --- The top row --------------------------------------------------------------
 
 /**
- * The count line after "Threads" (spec 5.8): "4 open · 1 need you · 3
+ * The count line after the lockup (spec 5.8): "4 open · 1 need you · 3
  * working". A count of 0 does not show. "New" waits on the seen mark in the
  * summary (spec 5.24), so it does not show yet.
  */

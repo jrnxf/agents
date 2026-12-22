@@ -46,6 +46,7 @@ import {
 import * as React from "react"
 
 import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
+import { Lockup } from "@/components/brand"
 import {
   BandLead,
   bandsOpenMs,
@@ -808,7 +809,7 @@ export function ThinSidebar({
         data-slot="sidebar-top"
         className="flex h-11 shrink-0 items-center pr-3 pl-4"
       >
-        <span className="shrink-0 text-ui font-semibold">Threads</span>
+        <Lockup />
         {banded && <CountLine snapshot={snapshot} />}
         {fullList !== undefined && (
           <button
