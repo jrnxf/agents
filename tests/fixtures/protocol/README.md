@@ -37,5 +37,6 @@ Rules of the files:
 - The `thread-tools` and `pull-requests` files hold the additions of the tools for threads spec: `from`, `parent`, `pr.link` and `pullRequests`. The other files hold the older shapes, with none of them.
 - A runner of today does not run a `commands-pr` command. It gives it a refused receipt with the code `command_unknown`.
 - A `from` of a kind that a reader does not know passes (line 5 of `commands.thread-tools.valid.jsonl`). A known kind must fit its shape.
+- The `hub-copy` files hold the additions of the hub copy spec (section 5.13): `hello.versions`, the `machine` frame, `owner.name` and the `device` kind of `from`. A `hello` whose `version` is outside its `versions` fails (line 2 of `frames-runner.hub-copy.invalid.jsonl`). Any text passes as the `client` of a device (line 2 of `commands.hub-copy.valid.jsonl`), but the `device` must be a UUID.
 - Any text passes as `github` of `info` (line 4 of `info.valid.jsonl`). A reader treats a value that it does not know as not known.
 - A fixture holds no real host name, path or address.
