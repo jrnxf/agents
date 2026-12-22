@@ -218,7 +218,7 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
       {fields.map((field, index) => (
         <React.Fragment key={`${index}:${field.label}`}>
           <dt className="text-muted-foreground">{field.label}</dt>
-          <dd className="min-w-0 wrap-break-word whitespace-pre-wrap text-foreground">
+          <dd className="max-h-40 min-w-0 overflow-y-auto wrap-break-word whitespace-pre-wrap text-foreground">
             {field.value}
           </dd>
         </React.Fragment>

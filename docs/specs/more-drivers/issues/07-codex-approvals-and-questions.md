@@ -2,7 +2,7 @@
 
 Wave 4. Spec: [more drivers](../spec.md), section 5.5.
 
-Status: in review as a pull request (branch `feat/codex-approvals`).
+Status: built in PR 589.
 
 ## What
 
@@ -34,6 +34,7 @@ An approval and a question must reach the owner, or the turn waits forever. The 
 4. "a Codex command that the owner denies still runs"
 5. "a Codex command with bidi controls reads as another command"
 6. "a Codex approval of an unknown kind shows as a command"
+7. "a Codex answer that the card did not offer declines"
 
 ## Dependencies
 
@@ -47,8 +48,17 @@ Issues 03 and 06.
 - A card that closes with no answer (the end of the turn, a stop of the host) answers `cancel`. "Deny and stop" also stops the turn as a stop does: the interrupt goes out, and the process ends if Codex does not end the turn in 5s.
 - The old v1 methods `execCommandApproval` and `applyPatchApproval` get the v1 deny, `{ "denied": { "rejection": … } }`, and a line.
 - The real check (Codex CLI 0.167.1, `auto` mode): Codex asked before `curl`, "Allow" ran it in place, and "Deny and stop" ended the next turn. Codex starts the command item before it asks, so the card has the step of the call. A real file change approval was not seen: the model answered in text and did not call `apply_patch`.
-- The session answer names its grant, as Codex CLI 0.167.1 does: "Allow this command for the rest of the session", "Allow network access to `<host>` for the rest of the session", "Allow changes to these files for the rest of the session", or "Allow writes under `<grantRoot>` for the rest of the session". An effect line says that the grant lasts until the Codex process ends (2m after the last turn, or a runner restart), across turns. A stdin write offers no session answer, and an option that the card did not offer declines.
+- The session answer names its grant, as Codex CLI 0.167.1 does: "Allow this command for the rest of the session", "Allow network access to `<host>` for the rest of the session", "Allow changes to these files for the rest of the session", or "Allow writes under `<grantRoot>` for the rest of the session". A "Session" fact says that the grant lasts until the Codex process ends (2m after the last turn, or a runner restart), across turns. It is a fact and not an effect line, because the effect box scrolls at `max-h-40` and a long command hid the line below its fold. A stdin write offers no session answer, and an option that the card did not offer declines.
 - A command approval of the kind `writeStdin` says "Codex wants to send input to a running command" and shows the input. Its 0.167.1 request has no stdin field, so the card reads `stdin` if it comes, else `command`. Any other kind but `command` and `humanCommand` is declined, with a line.
-- Control and bidi characters in model text show as escapes (`\u202e`). Each effect line stops at 2000 characters, and a value in a title or a label at 200, with a "(cut)" mark.
+- A network approval comes with no command and no folder in Codex CLI 0.167.1, so its title is "Codex wants network access to `<host>`."
+- Control, format, line separator and surrogate characters, and each Default_Ignorable_Code_Point (bidi and zero-width characters, tag characters, variation selectors, the Hangul fillers) in model text show as escapes such as `⟨U+202E⟩`. A literal `⟨` shows as an escape too, so model text cannot pass off its own words as one. A newline in a title, a path, a folder or a host shows as `⟨U+000A⟩`; only the command and the reason keep their lines. A bracket that looks like `⟨` shows as an escape too. A non-spacing mark after three others in a row shows as an escape, so a stack of marks cannot draw over the text next to it. Each effect line stops at 2000 characters, and a value in a title or a label at 200, with a "(cut)" mark. The cut never splits an escape or a surrogate pair. A card fact (such as "Why") scrolls past 10rem, so the facts below it stay in view.
 - The Codex answer has no note field, so the owner's note goes to the Codex turn as a steer after the answer. With "Deny and stop", or when the turn already stopped, the thread gets the line "Codex takes no note with an answer."
 - A second request with the id of one that waits gets its cancel and a log line. Each runner line has a step id with the turn id and a count.
+- The runner starts Codex with `capabilities: null`, so `additionalPermissions` never arrives. If the `exec_permission_approvals` feature is ever on, the card must show those permissions and the session label must name them.
+
+## Later
+
+- A stdin request with no `stdin` field shows its whole `command` line, not only the input.
+- An answer to an approval whose Codex process is gone writes no log line.
+- The check for a reused request id looks only at the open requests of the current turn.
+- The command step in the transcript (`runner/drivers/codex/map.ts`) shows the raw command, so a bidi override still reorders it there, above a card that shows the true command. It gets the same escapes as the card.
