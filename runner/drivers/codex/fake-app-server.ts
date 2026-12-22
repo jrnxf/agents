@@ -6,6 +6,8 @@
 // exits with code 2. The steps are one script for each process that the
 // folder starts, one after the other: a later process takes the steps that
 // an earlier one left. Each message that came is a line of `received.jsonl`.
+// The Codex turns that it reported open and not yet completed are in
+// `open-turns.json`, written before the line that changes them goes out.
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -50,6 +52,27 @@ export function receivedBy(folder: string): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>)
 }
 
+/**
+ * The Codex turns that the fake reported open: a `turn/start` answer or a
+ * `turn/started`, with no `turn/completed` after it. A process that was
+ * killed keeps its last list.
+ */
+export function openTurnsOf(folder: string): string[] {
+  try {
+    return JSON.parse(
+      readFileSync(join(folder, "open-turns.json"), "utf8"),
+    ) as string[]
+  } catch {
+    return []
+  }
+}
+
+type Printed = {
+  method?: string
+  params?: { turn?: { id?: string } }
+  result?: { turn?: { id?: string; status?: string } }
+}
+
 function readUsed(path: string): Set<number> {
   try {
     return new Set(
@@ -60,7 +83,20 @@ function readUsed(path: string): Set<number> {
   }
 }
 
-function print(message: unknown) {
+const open = new Set<string>()
+
+function print(message: unknown, folder: string) {
+  const { method, params, result } = message as Printed
+  const before = open.size
+  const started = method === "turn/started" ? params?.turn?.id : undefined
+  const answered =
+    result?.turn?.status === "inProgress" ? result.turn.id : undefined
+  const completed = method === "turn/completed" ? params?.turn?.id : undefined
+  for (const id of [started, answered]) if (id !== undefined) open.add(id)
+  if (completed !== undefined) open.delete(completed)
+  if (open.size !== before) {
+    writeFileSync(join(folder, "open-turns.json"), JSON.stringify([...open]))
+  }
   console.log(JSON.stringify(message))
 }
 
@@ -88,14 +124,14 @@ if (import.meta.main) {
     const step = steps[index]
     if (!step) process.exit(2)
     appendFileSync(usedPath, `${index}\n`)
-    for (const one of step.send ?? []) print(one)
+    for (const one of step.send ?? []) print(one, folder)
     if (step.grandchild) {
       Bun.spawn(["sleep", "30"], { stdio: ["ignore", "inherit", "ignore"] })
     }
     if (step.exit) process.exit(0)
     if ("result" in step || step.error) {
-      print({ id, result: step.result, error: step.error })
+      print({ id, result: step.result, error: step.error }, folder)
     }
-    for (const one of step.after ?? []) print(one)
+    for (const one of step.after ?? []) print(one, folder)
   }
 }

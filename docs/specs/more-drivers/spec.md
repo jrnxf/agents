@@ -226,7 +226,7 @@ The map of Codex:
 | `item/agentMessage/delta` | `text.delta` live, then the text of a model step at `item/completed` |
 | `item/reasoning/summaryTextDelta` | `thinking.delta` live, then a thinking step at `item/completed` |
 | `item/reasoning/textDelta` | Skipped. The summary is the text that Codex shows the user |
-| `commandExecution` | A tool step named `Bash` with the command as input. `item/commandExecution/outputDelta` goes out as `command.delta` live. `item/completed` gives `tool.result` with the output and the exit code |
+| `commandExecution` | A tool step named `Bash` with the command as input. `item/commandExecution/outputDelta` goes out as `tool.output` live. `item/completed` gives `tool.result` with the output and the exit code |
 | `fileChange` | A tool step named `Edit` (one path) or `MultiEdit` (more), with the list of `{path, kind, diff}` as input. `item/completed` gives `tool.result` |
 | `mcpToolCall`, `dynamicToolCall` | A tool step with the server and tool name, its input and its result |
 | `webSearch` | A tool step named `WebSearch` with the query |
@@ -399,7 +399,7 @@ Each row is a reversible pick of this spec. The owner may change it. Each one wa
 | 7 | **The ACP client offers no `fs` and no `terminal`** | T3 Code offers them only to some agents | The runner has no editor buffer to serve. The agent uses its own tools, as it does in a terminal |
 | 8 | **One Codex process for each thread, ended 2m after the last turn** | T3 Code keeps a Codex process across turns, with a 2m idle end | Changed from the draft, which ran one process for each turn. A new process costs 157ms cold and a `thread/resume` |
 | 9 | **One ACP process for each thread, ended 2m after the last turn, or 30m for an agent that cannot load a session** | T3 Code uses these two values | Changed from the draft, which had 10m with no source. No measure of this Mac backs the values |
-| 10 | **Codex output of a command goes out as `command.delta`** | T3 Code has `command_output.delta` | The event exists for live shell output |
+| 10 | **Codex output of a command goes out as `tool.output`** | T3 Code has `command_output.delta` | `tool.output` is the live output of a tool, and both clients read it. Changed from the draft, which used `command.delta`: in the protocol that is the text of the command as the model writes it, so a client would show the output as the command line |
 | 11 | **A short-lived probe for the Codex provider list, kept for 10m** | T3 Code probes with its own short-lived process | The 10m has no source |
 | 12 | **The effort pick sits inside the model menu** | T3 Code. Codex CLI picks both in one flow | Changed from the draft, which put the effort pick beside the model pick |
 | 13 | **The quota bar shows the weekly window of the provider with the highest use** | None found | The bar has room for one number. The weekly window stops work for longer |

@@ -1,6 +1,6 @@
 # The attachment store and its two paths
 
-Status: not built.
+Status: built in PR 556.
 
 Wave 6. Spec: [the runner](../spec.md), rule 8, sections 5.9 and 5.16, and the owner's picks of 2026-12-21 (items 1 to 4). Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.9 and 5.11.
 
@@ -18,7 +18,7 @@ Wave 6. Spec: [the runner](../spec.md), rule 8, sections 5.9 and 5.16, and the o
    - The limits of spec section 5.9 are constants here: an image up to 10 MiB, another file up to 50 MiB, 100 references and 80 MiB for each message.
 4. The kind from the bytes. `platform/attachments/sniff.ts` is pure. Move it to `chat/server/`, and let the host import it from there. The runner imports nothing from `platform/`. An SVG stays a file.
 5. The two paths on the socket, in `runner/server/server.ts`, as spec section 5.9 says:
-   - `POST /v1/attachments?name=<name>`: 411 with no `Content-Length`, 400 for an empty body, 400 `name_invalid` (1 to 255 characters, no `/`, no control character and no leading `.`, as the host checks), 413 `file_too_large` from the header before the body is read, 413 `image_too_large` after the kind is known, and 201 with `{attachment}`. An upload works while "Pause new runs" is on.
+   - `POST /v1/attachments?name=<name>`: 411 with no `Content-Length`, 400 for an empty body, 400 `name_invalid` (1 to 255 characters, no `/` and no control character, as the host checks), 413 `file_too_large` from the header before the body is read, 413 `image_too_large` after the kind is known, and 201 with `{attachment}`. An upload works while "Pause new runs" is on.
    - `GET /v1/attachments/:id`: 404 for an id that is not 64 lowercase hex characters, and for an unknown hash. The media type of an image, or `application/octet-stream` with `Content-Disposition: attachment` and the first name, written as `disposition()` of `platform/http/routes/attachments.ts` writes it. Each answer has the three headers of spec section 5.9.
    - The upload is the one path of the server that reads a large body. It streams the body to `put`, and never holds the whole file in memory.
 6. The limits of a message, in `runner/thread/host.ts`. At `message.send` and `thread.create`, before the queue sees the draft:
@@ -38,7 +38,7 @@ The Mac app must work with no hub (spec section 1, the second round). Three issu
 The security rules of the spec that this issue builds, word for word:
 
 - Rule 8: "**The bytes of a file never change.** The id of an attachment is the SHA-256 of its bytes. The runner gives the agent a copy, never the stored file."
-- Section 5.9, the upload: "Then it finds the kind from the first bytes, as `platform/attachments/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script."
+- Section 5.9, the upload: "Then it finds the kind from the first bytes, as `chat/server/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script."
 - Section 5.9, the read: "Each answer has `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cache-Control: private, max-age=31536000, immutable`."
 - Section 5.9, the sign-in of the two paths: "The runner serves both paths on its socket only, with no token. The file mode of the socket is the check of the owner, as the sign-in spec says for each path of the app to the runner ("App to runner | The Mac app | None. The file mode of the socket"). The two paths never reach the line to the hub."
 - Section 5.7: "It is a security boundary: a person who can send a command to the runner can run code on the Mac."

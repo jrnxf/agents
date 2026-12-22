@@ -62,6 +62,11 @@ export type MadeDriver = {
    * keeps its process across turns has one.
    */
   idle?: () => Promise<void>
+  /**
+   * True while a turn of the agent runs in the kept process. Only a driver
+   * that keeps its process across turns has one.
+   */
+  running?: () => boolean
 }
 
 /** What a driver can do (more drivers spec, section 5.6). */
@@ -194,24 +199,17 @@ export function driverContract(
 ) {
   const { processPerTurn = true, canSteer = true, approvals = true } = options
 
-  // After a stop, either the process of the turn is gone, or no turn runs
-  // in the kept process: the queue can start the next turn at once.
-  async function nothingRuns(
-    record: ReturnType<typeof recordingSink>,
-    made: MadeDriver,
-  ) {
-    if (processPerTurn) {
-      for (const call of record.calls) {
-        if (call.kind !== "process") continue
-        expect(
-          record.calls.some((c) => c.kind === "exited" && c.pid === call.pid),
-        ).toBe(true)
-      }
-      return
+  // After a stop, no turn runs in the kept process: the queue can start the
+  // next turn at once. A driver with a process for each turn proves that its
+  // stop waits for the end of that process in its own tests, with a real
+  // process ("a stopped turn ends while its process still runs" in
+  // claude/process.test.ts). The fake driver has no process to wait for.
+  function nothingRuns(made: MadeDriver) {
+    if (processPerTurn) return
+    if (made.running === undefined) {
+      throw new Error("The maker cannot see the turns of its process.")
     }
-    await made.driver.start("turn-next", draft("dn", "Next."))
-    await made.driver.stop("turn-next")
-    expect(record.endsOf("turn-next")).toHaveLength(1)
+    expect(made.running()).toBe(false)
   }
 
   describe(`${name} keeps the driver contract`, () => {
@@ -257,8 +255,10 @@ export function driverContract(
       ).toBe(true)
       await made.driver.stop("turn-1")
       // Bug: the stop resolves while the agent still runs, so the thread
-      // host opens a new driver that resumes the session beside it.
+      // host opens a new driver that resumes the session beside it, or
+      // starts the next turn beside it in the kept process.
       expect(record.endsOf("turn-1")).toHaveLength(1)
+      nothingRuns(made)
       const outcome = await record.ended("turn-1")
       await settle()
 
@@ -269,7 +269,6 @@ export function driverContract(
       await made.driver.stop("turn-1")
       await settle()
       expect(record.endsOf("turn-1")).toHaveLength(1)
-      await nothingRuns(record, made)
     })
 
     // Bug: a stop while an approval waits never ends the turn, so the
@@ -297,12 +296,12 @@ export function driverContract(
       await made.driver.start("turn-1", draft("d1", "Say hi."))
       await made.held()
       await made.driver.stop("turn-1")
+      nothingRuns(made)
       const outcome = await record.ended("turn-1")
       await settle()
 
       expect(outcome.result.status).toBe("error")
       expect(record.endsOf("turn-1")).toHaveLength(1)
-      await nothingRuns(record, made)
     })
 
     test.skipIf(!canSteer)(
