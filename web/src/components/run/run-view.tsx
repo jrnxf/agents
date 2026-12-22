@@ -560,7 +560,9 @@ function RunViewInner({
           requestAnimationFrame(() =>
             scrollToMessage(pinned.itemId, {
               align: "end",
-              behavior: "smooth",
+              // The browser scrolls smooth even when the owner asks for
+              // less motion, so the jump asks for it only then.
+              behavior: reducedMotion() ? "auto" : "smooth",
               scrollMargin: jumpMargin(anchors, pinned),
             }),
           )
@@ -804,6 +806,10 @@ function jumpMargin(
       : Number.parseFloat(getComputedStyle(content).paddingBottom) || 0
   const room = viewport.clientHeight - padding - box.height
   return Math.min(overlayHeight(anchor), room) - below
+}
+
+function reducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
 /** The run screen: the header, the transcript and the steer composer. */
