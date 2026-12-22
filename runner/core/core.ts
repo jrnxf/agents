@@ -340,43 +340,48 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   /**
-   * A trust mark went: the turn of each thread whose folder no mark covers
-   * now stops, and the queue of a thread with no turn empties. A queued
-   * message that failed to start waits with no turn, and must not start
-   * later in a folder that the owner no longer trusts. The command id comes
-   * from the cause, so a second call for the same turn gets the first
+   * A trust mark went: in each thread whose folder no mark covers now, the
+   * queue empties, the turn stops, and the tasks of the agent in the
+   * background end, as a session keeps the hooks that it read at its start.
+   * A queued message that failed to start waits with no turn, and must not
+   * start later in a folder that the owner no longer trusts. The command id
+   * comes from the cause, so a second call for the same turn gets the first
    * receipt.
    */
   function stopUntrustedTurns() {
     if (stopped) return
+    const trust = new Map<string, boolean>()
     for (const thread of list.summaries()) {
-      const { turn } = thread
+      const host = hosts.get(thread.id)
       const folder = thread.place.folder
-      if (folder === undefined) continue
-      const queued =
-        turn === undefined ? (hosts.get(thread.id)?.state().queued ?? []) : []
-      if (turn === undefined && queued.length === 0) continue
-      if (repositories.trusted(folder).kind === "trusted") continue
-      const failed = () => {
+      if (host === undefined || folder === undefined) continue
+      const kept =
+        trust.get(folder) ?? repositories.trusted(folder).kind === "trusted"
+      trust.set(folder, kept)
+      if (kept) continue
+      const { turn } = thread
+      const queued = turn === undefined ? host.state().queued : []
+      void (async () => {
+        for (const message of queued) {
+          await command({
+            id: causeId(`untrust:${thread.id}:${message.id}`),
+            thread: thread.id,
+            type: "queue.remove",
+            queued: message.id,
+          })
+        }
+        if (turn !== undefined) {
+          await command({
+            id: causeId(`untrust:${thread.id}:${turn}`),
+            thread: thread.id,
+            type: "turn.cancel",
+            turn,
+          })
+        }
+        await host.endTasks()
+      })().catch(() => {
         console.log(`The stop of the thread ${thread.id} failed.`)
-      }
-      for (const message of queued) {
-        void command({
-          id: causeId(`untrust:${thread.id}:${message.id}`),
-          thread: thread.id,
-          type: "queue.remove",
-          queued: message.id,
-        }).catch(failed)
-      }
-      if (turn === undefined) continue
-      // TODO(PR 561): also call driver.endTasks() for this thread, so its
-      // background tasks stop with the turn, once PR 561 lands.
-      void command({
-        id: causeId(`untrust:${thread.id}:${turn}`),
-        thread: thread.id,
-        type: "turn.cancel",
-        turn,
-      }).catch(failed)
+      })
     }
   }
 

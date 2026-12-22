@@ -199,6 +199,13 @@ export type ThreadHost = {
    * when the turn stopped and the lane is empty.
    */
   close(): Promise<void>
+  /**
+   * Ends the tasks that the agent runs in the background: their process
+   * outlives the end of a turn (runner issue 15). The core calls it when
+   * the owner takes back the mark of the thread's folder, so no session
+   * runs on with the hooks that it read at its start.
+   */
+  endTasks(): Promise<void>
   readonly closed: boolean
   /**
    * A `thread.delete` stops the host. The thread is not failed, so the list
@@ -1929,6 +1936,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         await driver.endTasks().catch(() => undefined)
       }
       await endKept()
+    },
+    endTasks: async () => {
+      await driver?.endTasks().catch(() => undefined)
     },
     get closed() {
       return closed

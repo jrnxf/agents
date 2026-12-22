@@ -463,8 +463,12 @@ describe("the trust mark", () => {
         .slice(0, 2)
         .every((thread) => h.core.state(thread)?.state !== "running"),
     )
+    // A task in the background outlives the turn, so it ends too.
+    const ended = () => h.drivers.map((d) => d.tasksEnded > 0)
+    await until(() => ended()[0] === true && ended()[1] === true)
     // A thread in a folder that keeps its mark runs on.
     expect(stops()[2]).toBe(false)
+    expect(ended()[2]).toBe(false)
     expect(h.core.state(threads[2] ?? "")?.state).toBe("running")
   })
 
