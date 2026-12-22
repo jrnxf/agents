@@ -62,11 +62,7 @@ function Composer() {
         state.sends += 1
       }}
     >
-      <NoteTray
-        notes={notes}
-        placeOf={placeOf}
-        onRemove={() => undefined}
-      />
+      <NoteTray notes={notes} placeOf={placeOf} onRemove={() => undefined} />
       <div
         ref={actions?.field}
         data-slot="composer-field"
