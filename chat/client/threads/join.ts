@@ -1,7 +1,9 @@
 // The joined list (desktop shell spec 5.4 and 5.22, protocol 5.8): the
 // summaries of each source, joined by thread id. For a thread of the runner
 // of this Mac, the runner wins over the copy of the hub. An archived thread
-// and a thread in the state `ended` leave the visible list.
+// and a thread in the state `ended` leave the visible list. The default
+// list of a source leaves out archived threads (protocol 5.21), and the
+// Archived view joins the list of `archived=only` with the same rules.
 import type { ThreadRow } from "./gaps"
 import type { SourceKind } from "./sources"
 
@@ -88,7 +90,12 @@ export function isVisible(thread: ListThread): boolean {
   return !thread.summary.archived && thread.summary.state !== "ended"
 }
 
-/** The archived threads, newest first, for the Archived view (spec 5.17). */
+/**
+ * The archived threads, newest first, for the Archived view (spec 5.17).
+ * The store gives it the joined list of `archived=only` (protocol 5.21),
+ * not the default list. A source of before the filter can send each
+ * thread, so it keeps only the archived ones.
+ */
 export function archivedThreads(threads: readonly ListThread[]): ListThread[] {
   return threads
     .filter((thread) => thread.summary.archived)

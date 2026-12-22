@@ -3,7 +3,7 @@
 // crash is `stop()` of the core: it writes nothing more, and a new core
 // starts on the same folder. No test waits on real time: each one waits on
 // a state.
-import { firstGap, REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { firstGap, NOTE_REFUSAL, REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
@@ -12,12 +12,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { attachmentLimits } from "../attachments/limits"
 import {
   claudeThreadOptions,
   isClaudeData,
@@ -35,12 +37,19 @@ import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
 import { HOST_REFUSAL, makeThreadHost } from "../thread/host"
 import { systemProcesses, type ProcessTable } from "../thread/process"
-import { HostStopped, startRunner, UnknownProvider, type Runner } from "./core"
+import {
+  HostStopped,
+  startRunner,
+  UnknownProvider,
+  type Runner,
+  type RunnerOptions,
+} from "./core"
 
 import type {
   AttachmentRef,
   Command,
   Entry,
+  Note,
   ResultEvent,
   SendHow,
   SessionState,
@@ -52,7 +61,6 @@ import type {
   DriverSink,
   QuestionAsk,
 } from "../queue/types"
-import type { MakeDriver } from "../thread/host"
 import type { ListFrame } from "./list"
 
 const done: ResultEvent = {
@@ -133,7 +141,7 @@ type Harness = {
   /** Wraps each driver that the core makes. */
   wrap: (fake: FakeDriver) => Driver
   /** Makes each driver in place of the fake, when set. */
-  make: MakeDriver | null
+  make: RunnerOptions["makeDriver"] | null
   resumeCutTurn: boolean
   runner: Runner
   /** Starts a core on the folder, after a stop of the one before. */
@@ -169,7 +177,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
     },
   }
   function open(): Runner {
-    const makeDriver: MakeDriver = (input) => {
+    const makeDriver: RunnerOptions["makeDriver"] = (input) => {
       if (h.make !== null) return h.make(input)
       const { sink } = input
       const fake = makeFakeDriver({ sink, script: (r) => h.script(r) })
@@ -866,7 +874,7 @@ describe("the thread host", () => {
 
   test("a queued draft with attachments jams the thread", async () => {
     const h = harness()
-    // A driver that takes no files, as the Claude driver until issue 10.
+    // A driver that takes no files, as the Claude driver did before issue 10.
     h.wrap = (fake) => ({ ...fake, attachments: false })
     const runner = await h.start()
     await runner.command(create(h, "a"))
@@ -890,6 +898,131 @@ describe("the thread host", () => {
       r.kind === "start" ? [r.message.text] : [],
     )
     expect(started).toEqual(["a", "c"])
+  })
+
+  // Bug: the owner's notes vanish after a restart: the queue copies a draft
+  // field by field, and a field it does not name is lost (notes issue 01).
+  test("the queue drops the notes of a draft", async () => {
+    const h = harness()
+    h.resumeCutTurn = false
+    const notes: Note[] = [
+      {
+        id: "n1",
+        text: "Why this?",
+        on: {
+          kind: "text",
+          seq: 4,
+          start: 10,
+          end: 22,
+          quote: "the old cache",
+          prefix: "We drop ",
+          suffix: " at start.",
+        },
+      },
+      {
+        id: "n2",
+        text: "Keep the check.",
+        on: {
+          kind: "diff",
+          file: "src/app.ts",
+          side: "new",
+          startSide: "old",
+          start: 12,
+          end: 14,
+          source: { seq: 7 },
+          lines: "-if (a) {\n+if (a && b) {\n+  run()",
+        },
+      },
+      {
+        id: "n3",
+        text: "",
+        on: {
+          kind: "page",
+          page: { attachment: "f1" },
+          selector: "#total",
+          tag: "td",
+          label: "$12.40",
+        },
+      },
+    ]
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "a"),
+      message: { id: crypto.randomUUID(), text: "a", notes },
+    })
+    await driver(h).held()
+    await settle(h)
+    const queued = send(h, "b")
+    if (queued.type !== "message.send") throw new Error("Not a send.")
+    await runner.command({ ...queued, draft: { ...queued.draft, notes } })
+
+    // A kill leaves the store files as they are. The new core reads the
+    // queued draft and the log from them.
+    const restarted = h.crash()
+    await restarted.ready
+    expect(restarted.state(h.thread)?.queued[0]?.notes).toEqual(notes)
+    await restarted.command(send(h, "c"))
+    await waitFor(
+      () => driver(h).requests.some((r) => r.kind === "start"),
+      "b starts",
+    )
+    const sent = (await storedLog(h)).flatMap((entry) =>
+      entry.event.type === "user.message" ? [entry.event.notes] : [],
+    )
+    expect(sent).toEqual([notes, notes])
+  })
+
+  // Bug: a draft over the note limits goes in the log for good, larger than
+  // the entry limit (notes spec 5.2 and decision 9).
+  test("the runner takes a draft over the note limits", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const note = (n: number): Note => ({
+      id: `n${n}`,
+      text: "",
+      on: { kind: "page", page: { attachment: "f1" }, selector: "p", tag: "p" },
+    })
+    const command = send(h, "b")
+    if (command.type !== "message.send") throw new Error("Not a send.")
+    const notes = Array.from({ length: 201 }, (_, n) => note(n))
+    expect(
+      await runner.command({ ...command, draft: { ...command.draft, notes } }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    const first = create({ thread: crypto.randomUUID() }, "x")
+    const long = { ...note(0), text: "x".repeat(8_001) }
+    expect(
+      await runner.command({
+        ...first,
+        message: { ...first.message, notes: [long] },
+      }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    // A kind that this runner does not know has no copy cap, so only the
+    // entry limit stops it.
+    const big: Note = {
+      id: "n1",
+      text: "",
+      on: { kind: "shape", data: "x".repeat(70_000) } as Note["on"],
+    }
+    const large = send(h, "c")
+    if (large.type !== "message.send") throw new Error("Not a send.")
+    expect(
+      await runner.command({
+        ...large,
+        draft: { ...large.draft, notes: [big] },
+      }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.tooLarge },
+    })
+    expect(runner.state(h.thread)?.queued).toEqual([])
   })
 
   // Runner issue 09, test 5 (runner spec section 9, item 8).
@@ -968,6 +1101,85 @@ describe("the thread host", () => {
         attachments: [{ id: svg.id, kind: "file", bytes: svg.bytes }],
       },
     })
+  })
+
+  // Runner issue 10, test 1, "a change of an attached file by the agent
+  // changes the stored file" (runner spec 5.9, rule 8). The Claude driver
+  // plays the `attachments` recording, in a data folder under `Application
+  // Support` as on the Mac.
+  test("the agent's change of its copy leaves the stored file", async () => {
+    const h = harness()
+    h.folder = join(h.folder, "Application Support", "agents")
+    const sdk = fakeQuery([{ messages: load("attachments") }])
+    h.make = ({ sink, settings, files }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+        files,
+      })
+    const runner = await h.start()
+    const fixtures = join(import.meta.dir, "..", "..", "tests", "fixtures")
+    const png = readFileSync(join(fixtures, "files", "red-square.png"))
+    const pdf = readFileSync(join(fixtures, "files", "one-page.pdf"))
+    const image = await runner.attachments.put(png, "red-square.png")
+    const paper = await runner.attachments.put(pdf, "one-page.pdf")
+    await runner.command({
+      ...create(h, "What is in these?"),
+      provider: "claude",
+      model: "claude-opus-5-5",
+      message: {
+        id: crypto.randomUUID(),
+        text: "What is in these?",
+        attachments: [image, paper],
+      },
+    })
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "the end")
+    expect(runner.state(h.thread)?.can.attachments).toEqual({
+      kinds: ["image", "file"],
+      maxBytes: 50 * 1024 * 1024,
+      maxImageBytes: attachmentLimits.imageBytes,
+      maxMessageBytes: attachmentLimits.messageBytes,
+      maxFiles: attachmentLimits.messageFiles,
+    })
+
+    const files = join(h.folder, "threads", h.thread, "files")
+    const copy = join(files, paper.id.slice(0, 12), "one-page.pdf")
+    expect(sdk.calls[0]?.options.additionalDirectories).toEqual([files])
+    // The image goes as a block, the PDF as a line, and the text is last.
+    expect(sdk.calls[0]?.prompts[0]?.message.content).toEqual([
+      {
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: "image/png",
+          data: png.toString("base64"),
+        },
+      },
+      {
+        type: "text",
+        text: `What is in these?\n\nAttached: "one-page.pdf" (597 B) at "${copy}"`,
+      },
+    ])
+
+    // The agent writes over its copy, and the stored file stays.
+    writeFileSync(copy, "changed by the agent")
+    const stored = await runner.attachments.open(paper.id)
+    if (stored === null) throw new Error("The store lost the PDF.")
+    const bytes = await stored.file.bytes()
+    expect(Buffer.from(bytes).equals(pdf)).toBe(true)
+    expect(new Bun.CryptoHasher("sha256").update(bytes).digest("hex")).toBe(
+      paper.id,
+    )
+
+    // Bug: the copies of a deleted thread stay on the disk.
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "thread.delete",
+    })
+    expect(existsSync(files)).toBe(false)
   })
 
   // Bug: a late Stop from a child row cancels the next turn.

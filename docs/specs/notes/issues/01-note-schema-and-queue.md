@@ -1,6 +1,6 @@
 # The note schema and the queue copy
 
-Status: not built.
+Status: built in PR 558. `messageFits` and `ENTRY_MAX_BYTES` are in `chat/protocol/session.ts`, and the runner calls `messageFits` only for a draft with notes until thread protocol issue 08 checks every message.
 
 Wave 1. Spec: [notes on any output](../spec.md), sections 5.2, 5.3 to 5.5 (the anchor types), 5.9, rules 1, 3 and 5, decision 6 item 9, the owner's picks 7.1 and 7.2, and "done when" items 2 and 3. Protocol: [thread protocol](../../thread-protocol/spec.md), section 5.2 and rule 7.
 

@@ -7,7 +7,8 @@
 // with a behavior that the real driver does not have.
 //
 // A case sees only the interface: the requests of the driver and the calls
-// of its sink. What one driver does behind it stays in its own test file.
+// of its sink, or what the thread host does with them. What one driver does
+// behind it stays in its own test file.
 
 import {
   deltaEventSchema,
@@ -17,7 +18,12 @@ import {
   type Draft,
   type StoredEventBody,
 } from "@jrnxf/agents/chat/protocol"
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { startRunner } from "../core/core"
 
 import type {
   ApprovalAsk,
@@ -48,6 +54,12 @@ export type DriverScenario =
   | "resume"
   /** A tool call that asks for approval, then an answer. */
   | "approval"
+  /**
+   * The agent starts a process that does not exit by itself, as the leader
+   * of a process group of its own, and the driver reports it. Then the
+   * stream stands still in a tool call, until `release()` or a stop.
+   */
+  | "process-held"
 
 export type MadeDriver = {
   driver: Driver
@@ -84,10 +96,15 @@ export type ContractOptions = {
   approvals?: boolean
 }
 
-/** Makes a driver that is ready to play a scenario, on the given sink. */
+/**
+ * Makes a driver that is ready to play a scenario, on the given sink. A
+ * case on the thread host passes the folder of the shell records of the
+ * runner.
+ */
 export type DriverMaker = (
   scenario: DriverScenario,
   sink: DriverSink,
+  context?: { records: string },
 ) => MadeDriver
 
 export type SinkCall =
@@ -175,6 +192,36 @@ export function recordingSink(
 
 const draft = (id: string, text: string): Draft => ({ id, text })
 
+/**
+ * Each process group that a driver reported in a case on the thread host.
+ * A test timeout skips its `finally`, so `afterEach` ends them.
+ */
+const reported: number[] = []
+
+function killReported() {
+  for (const group of reported.splice(0)) {
+    try {
+      process.kill(-group, "SIGKILL")
+    } catch {
+      // It ended.
+    }
+  }
+}
+
+/** A process of the group runs, and is not a zombie. */
+async function groupRuns(group: number): Promise<boolean> {
+  const ps = Bun.spawn(["ps", "-A", "-o", "pgid=,stat="], {
+    stdout: "pipe",
+    stderr: "ignore",
+  })
+  const text = await new Response(ps.stdout).text()
+  await ps.exited
+  return text.split("\n").some((line) => {
+    const [pgid, stat] = line.trim().split(/\s+/)
+    return pgid === String(group) && stat !== undefined && !stat.startsWith("Z")
+  })
+}
+
 // A driver makes no call after `ended`. Let the tasks that are due run, so
 // a late call has its chance to show.
 async function settle() {
@@ -213,6 +260,8 @@ export function driverContract(
   }
 
   describe(`${name} keeps the driver contract`, () => {
+    afterEach(killReported)
+
     test("a turn gives each event, then one result through ended", async () => {
       const record = recordingSink()
       const { driver } = make("answer", record.sink)
@@ -388,6 +437,68 @@ export function driverContract(
         expect(record.endsOf("turn-1")).toHaveLength(1)
       },
     )
+
+    // Bug: a stop of the runner during a turn left the agent process group
+    // running when the driver keeps one process for the thread. Its stop
+    // ends the turn and keeps the process for the next turn, and the host
+    // ended no group of a turn that ran.
+    test("a stop of the runner during a turn ends the group of the agent", async () => {
+      const folder = mkdtempSync(join(tmpdir(), "driver-halt-"))
+      const thread = crypto.randomUUID()
+      const groups: number[] = []
+      const box: { made?: MadeDriver } = {}
+      const runner = startRunner({
+        folder,
+        keepAwake: { setTurns() {}, stop() {} },
+        makeDriver: ({ sink, records }) => {
+          const reporting: DriverSink = {
+            ...sink,
+            process(turn, pid) {
+              groups.push(pid)
+              reported.push(pid)
+              sink.process(turn, pid)
+            },
+          }
+          const made = make("process-held", reporting, { records })
+          box.made = made
+          return made.driver
+        },
+      })
+      try {
+        await runner.ready
+        const create = await runner.command({
+          id: crypto.randomUUID(),
+          thread,
+          type: "thread.create",
+          runner: "mac-1",
+          place: {},
+          provider: "fake",
+          model: "",
+          permissionMode: "default",
+          message: draft("d1", "Start the server."),
+        })
+        expect(create.state).toBe("accepted")
+        if (box.made === undefined)
+          throw new Error("The runner made no driver.")
+        await box.made.held()
+        expect(groups.length).toBeGreaterThan(0)
+        // The host keeps the group in the lane of the thread. A command
+        // goes into the lane behind that job.
+        await runner.command({
+          id: crypto.randomUUID(),
+          thread,
+          type: "thread.update",
+          title: "kept",
+        })
+        for (const group of groups) expect(await groupRuns(group)).toBe(true)
+
+        await runner.stop()
+        for (const group of groups) expect(await groupRuns(group)).toBe(false)
+      } finally {
+        await runner.stop()
+        rmSync(folder, { recursive: true, force: true })
+      }
+    }, 15_000)
 
     test("the modes of the driver hold its default mode", () => {
       const { driver } = make("answer", recordingSink().sink)

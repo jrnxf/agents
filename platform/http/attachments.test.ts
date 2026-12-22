@@ -38,11 +38,11 @@ import {
 import echo from "@/tests/fixtures/agents/echo/agent"
 
 import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+import type { ImageBlock } from "@jrnxf/agents/chat/server"
 
 import type { Registry } from "../registry"
 import type { RunState } from "../runs/lifecycle"
 import type {
-  ImageBlock,
   ResumeRunInput,
   RunHandle,
   Runner,

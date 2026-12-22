@@ -4,7 +4,15 @@
 // cursor is the id of this start of the runner and that number. A reader
 // that comes back to the same start gets the changes after its number. A
 // reader with a cursor of another start gets a `reset` and the whole list.
-import type { ThreadSummary } from "@jrnxf/agents/chat/protocol"
+// The archived filter (protocol 5.21) picks the threads of a list from
+// nothing. After a cursor, each change goes out, archived or not, and the
+// reader drops a summary that does not match its filter: the list keeps
+// only the last change of each thread, so an archive change can be gone.
+import {
+  matchesArchived,
+  type ArchivedFilter,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
 
 export type ListFrame =
   /** The cursor is from another start: the reader drops its list. */
@@ -26,10 +34,17 @@ export type ListFollow = {
 export type ThreadList = {
   /** Sets the summary of a thread, or null for a deleted thread. */
   set(thread: string, summary: ThreadSummary | null): void
-  /** Each summary, the newest last entry first. */
-  summaries(): ThreadSummary[]
-  /** The list after a cursor, then each change. */
-  follow(cursor: string | null): ListFollow
+  /**
+   * Each summary, the newest last entry first: only those that match the
+   * filter, or each one with no filter.
+   */
+  summaries(filter?: ArchivedFilter): ThreadSummary[]
+  /**
+   * The list after a cursor, then each change. From no cursor (or a
+   * `reset`), only the threads that match the filter, or each one with no
+   * filter. After a cursor, each change.
+   */
+  follow(cursor: string | null, filter?: ArchivedFilter): ListFollow
   /**
    * Tells each live reader that the info changed. It is not a change of
    * the list: a reader that comes later reads the info first.
@@ -79,14 +94,16 @@ export function makeThreadList(): ThreadList {
     info() {
       for (const reader of readers) reader({ type: "info" })
     },
-    summaries() {
+    summaries(filter) {
       const list: ThreadSummary[] = []
-      for (const change of changes.values()) {
-        if (change.summary !== null) list.push(change.summary)
+      for (const { summary } of changes.values()) {
+        if (summary === null) continue
+        if (filter !== undefined && !matchesArchived(summary, filter)) continue
+        list.push(summary)
       }
       return list.toSorted((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0))
     },
-    follow(cursor) {
+    follow(cursor, filter) {
       const after = cursor === null ? null : parse(cursor)
       const pending: ListFrame[] = []
       if (cursor !== null && after === null) pending.push({ type: "reset" })
@@ -94,9 +111,17 @@ export function makeThreadList(): ThreadList {
         ([, a], [, b]) => a.n - b.n,
       )
       for (const [thread, change] of sorted) {
-        // A reader from nothing needs no word of a thread that is gone.
-        if (after === null && change.summary === null) continue
-        if (after !== null && change.n <= after) continue
+        if (after === null) {
+          // A reader from nothing needs no word of a thread that is gone,
+          // nor of one out of its filter.
+          if (change.summary === null) continue
+          if (
+            filter !== undefined &&
+            !matchesArchived(change.summary, filter)
+          ) {
+            continue
+          }
+        } else if (change.n <= after) continue
         pending.push(frameOf(thread, change))
       }
       pending.push({ type: "live" })
