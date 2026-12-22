@@ -1,6 +1,6 @@
 # The size limit of an entry
 
-Status: not built.
+Status: built in PR 569.
 
 Wave 5. Spec: [thread protocol](../spec.md), sections 5.1 and 5.15, and the owner's picks of 2026-12-21, second round (protocol question 7.4). Runner: [the runner](../../runner/spec.md), section 5.9.
 
