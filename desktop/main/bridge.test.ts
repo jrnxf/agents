@@ -2,6 +2,7 @@
 // Electron check (desktop/e2e/bridge.spec.ts) proves what Chromium sends;
 // this file proves what the bridge does with it, on every CI run.
 
+import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { join } from "node:path"
 
@@ -32,7 +33,7 @@ function schemeRequest(
     body?: string
   } = {},
 ): Request {
-  const headers = new Headers({ "Protocol-Version": "1" })
+  const headers = new Headers({ "Protocol-Version": String(PROTOCOL_VERSION) })
   if (options.dest !== undefined) headers.set("Sec-Fetch-Dest", options.dest)
   const request = new Request(`app://app${path}`, {
     method: options.method ?? "GET",
@@ -115,7 +116,7 @@ test("a command of the page reaches the runner whole, and a missing socket answe
   })
   const [got] = runner.requests
   expect(got?.path).toBe(`/v1/threads/${FAKE_THREAD}/commands?try=1`)
-  expect(got?.headers["protocol-version"]).toBe("1")
+  expect(got?.headers["protocol-version"]).toBe(String(PROTOCOL_VERSION))
   expect(got?.body).toBe(body)
 
   const gone = await runnerBridge(join(runner.path, "..", "none.sock"))(

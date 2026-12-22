@@ -1,5 +1,7 @@
 # The wider question and protocol version 2
 
+Status: built in PR 540.
+
 Wave 1. Spec: [more drivers](../spec.md), sections 5.5, 5.12 and 7.6.
 
 ## What

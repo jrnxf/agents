@@ -3,6 +3,7 @@
 // them. The stream takes its cursor from `after=` or the `Last-Event-ID`
 // header. A command gets its receipt, and writes its entries to the log.
 import {
+  commandErrorMessage,
   commandSchema,
   decide,
   effortOption,
@@ -421,7 +422,11 @@ async function commands(
   if (unknown !== null) return Response.json(receiptSchema.parse(unknown))
   const parsed = commandSchema.safeParse(body)
   if (!parsed.success) {
-    return problem(400, "command_invalid", parsed.error.message)
+    return problem(
+      400,
+      "command_invalid",
+      commandErrorMessage(body, parsed.error),
+    )
   }
   const command = parsed.data
   if (thread === undefined) {

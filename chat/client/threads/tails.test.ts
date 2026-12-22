@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 
+import { PROTOCOL_VERSION } from "../../protocol"
 import { createCommandGate, rowCommandKey } from "./answers"
 import { memoryStorage } from "./marks"
 import { needsYouGroups } from "./needs-you"
@@ -82,7 +83,7 @@ function fakeRunner(threads: readonly ThreadRow[]) {
         kind: "runner",
         id: RUNNER_ID,
         name: "Mac",
-        versions: { min: 1, max: 1 },
+        versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
       })
     }
     if (path === "/v1/threads") {

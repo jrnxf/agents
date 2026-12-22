@@ -243,7 +243,7 @@ A receipt is `{ command, state, reason?, seq? }`. The state is `accepted` or `re
 - The runner answers the request with the receipt. The hub answers with the mailbox state `waiting` (section 5.6), which is not a receipt. The receipt comes later through the mailbox.
 - The runner keeps each receipt with its thread, for the life of the thread. The same id again gets the same receipt. The same id with another body is refused.
 - A command that depends on a state names it. `approval.answer` names its approval, `question.answer` names its question, and `turn.cancel` names its turn. The runner refuses a command whose approval has an answer already, whose question has closed, or whose turn has ended. So an old command from the mailbox cannot hit a new state.
-- The runner refuses a `question.answer` whose replies do not fit the question (`answer_invalid`): a count that differs from the questions, a label that is not an option of its question, a label twice, or two labels for a question with one choice. The labels of one question are unique, and so are the question texts of one event: the schema of the `question` event refuses a twin.
+- A text reply in a new `question.answer` must be nonblank and at most 3000 characters. Longer replies in version 1 logs remain readable. The runner refuses a `question.answer` whose replies do not fit the question (`answer_invalid`): a count that differs from the questions, a label that is not an option of its question, a label twice, or two labels for a question with one choice. The labels of one question are unique, and so are the question texts of one event: the schema of the `question` event refuses a twin.
 - `message.send` with `steer` or `interrupt` falls back to `auto` when no turn runs.
 
 The client keeps the seven functions of the session seam. Six of them send a command. `upload` sends a file with `POST /v1/attachments`.
@@ -320,6 +320,7 @@ An event keeps a reference to a file, never its bytes, as today. An app uploads 
 ### 5.10 The version and the check at run time
 
 - The protocol has one whole number as its version. The first is 1.
+- Version 2 widened the [question item](../more-drivers/spec.md#512-protocol-version-2) to allow an optional id and 0 to 4 options.
 - `GET /v1/info` gives the kind of the source (a runner or the hub), its id and its name, and the lowest and the highest version that it speaks.
 - A runner adds an optional `github`, its GitHub sign-in (tools for threads spec 5.9): `signed_in`, `signed_out`, or `missing` (the runner finds no `gh` in the `PATH` of the owner's shell). Any text passes the schema, so a later runner can add a value. A reader treats a value that it does not know, and a missing field, as "not known" (`githubSignInOf` in `chat/protocol/version.ts`).
 - An app sends its version with each request, in the header `Protocol-Version: <n>` (the owner's decision 8, 2026-12-20). A request with no header counts as version 1. A source that does not speak it answers with an error that says "update the app" or "update the server". A value that is not a whole number above 0 is refused too. `readRequestVersion` in `chat/protocol/version.ts` reads the header and gives the version or the refusal, so the runner and the hub give the same words. The runner and the hub do the same in `hello` and `welcome`.

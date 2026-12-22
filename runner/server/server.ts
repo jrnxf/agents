@@ -4,6 +4,7 @@
 // 0600 in a folder of mode 0700, so only the processes of the owner reach
 // it. It serves the paths of protocol 5.11 that a runner serves today.
 import {
+  commandErrorMessage,
   commandSchema,
   formatCursor,
   parseCursor,
@@ -274,7 +275,11 @@ export function startServer(options: ServerOptions): RunnerServer {
     if (unknown !== null) return Response.json(unknown)
     const parsed = commandSchema.safeParse(body)
     if (!parsed.success) {
-      return problem(400, "command_invalid", parsed.error.message)
+      return problem(
+        400,
+        "command_invalid",
+        commandErrorMessage(body, parsed.error),
+      )
     }
     try {
       return Response.json(await core.command(parsed.data))

@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test"
 
+import { PROTOCOL_VERSION } from "../../protocol"
 import { ownerOf } from "../owner-label"
 import { makeAlertWatch, type ThreadAlert } from "./alerts"
 import { groupByPlace } from "./groups"
@@ -102,7 +103,7 @@ function fakeRunner(threads: readonly ThreadRow[]) {
         kind: "runner",
         id: RUNNER_ID,
         name: "Mac",
-        versions: { min: 1, max: 1 },
+        versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
       })
     }
     if (path === "/v1/threads") {
@@ -664,7 +665,7 @@ test("a sign-in change while the list stream is down reaches the panel", async (
         kind: "runner",
         id: RUNNER_ID,
         name: "Mac",
-        versions: { min: 1, max: 1 },
+        versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
         ...(github === undefined ? {} : { github }),
       })
     }
