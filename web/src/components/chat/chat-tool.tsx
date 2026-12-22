@@ -1,6 +1,7 @@
 import {
   agentCall,
   callArgument,
+  callClockStart,
   callSummary,
   commandLine,
   partialCommandLine,
@@ -703,7 +704,9 @@ export function StepRow({
           )}
           {/* The live clock of the call, from when it starts to run (spec
               4.4). While the model writes the input, it has none. */}
-          {spinning && !many && <LiveTimer startedAt={only.callStartedAt} />}
+          {spinning && !many && (
+            <LiveTimer startedAt={callClockStart(only)} ranMs={only.ranMs} />
+          )}
           {time !== null && <span>{time}</span>}
           <StepClock at={clockAt} />
         </span>
