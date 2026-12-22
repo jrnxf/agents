@@ -10,8 +10,10 @@
 
 import {
   formatCursor,
+  matchesArchived,
   parseCursor,
   PROTOCOL_VERSION,
+  readArchived,
   readRequestVersion,
   receiptSchema,
   sourceInfoSchema,
@@ -277,6 +279,17 @@ export function cursorOf(request: FakeRequest): string | null {
   )
 }
 
+/**
+ * Whether a thread is in the list of a request: the `archived` filter of
+ * the list (protocol 5.21), `exclude` when the query leaves it out.
+ */
+function inList(request: FakeRequest, summary: ThreadSummary): boolean {
+  const url = new URL(request.path, "http://runner")
+  // The server answered 400 for a value out of the filter.
+  const filter = readArchived(url.searchParams.get("archived")) ?? "exclude"
+  return matchesArchived(summary, filter)
+}
+
 /** The log id of the thread stream of the fake runner. */
 const THREAD_LOG = "log-fake"
 
@@ -474,8 +487,11 @@ export const ROUTES: FakeRoute[] = [
   {
     method: "GET",
     path: /^\/v1\/threads$/,
-    handle: ({ response, runner }) =>
-      json(response, 200, { threads: runner.threads, next: null }),
+    handle: ({ request, response, runner }) =>
+      json(response, 200, {
+        threads: runner.threads.filter((one) => inList(request, one)),
+        next: null,
+      }),
   },
   {
     // A `thread` frame of the first thread each FRAME_GAP_MS, its `seq` one
@@ -510,6 +526,16 @@ export const ROUTES: FakeRoute[] = [
         200,
         receiptSchema.parse({ command: body.id, state: "accepted" }),
       )
+      // An archive changes the summary, and the change goes out on the
+      // list stream, as the runner sends it (protocol 5.21).
+      const summary = runner.threads.find(({ id }) => id === match[1])
+      if (
+        body.type === "thread.update" &&
+        typeof body.archived === "boolean" &&
+        summary !== undefined
+      ) {
+        runner.write({ ...summary, archived: body.archived })
+      }
       if (body.type === "approval.answer") {
         answerApproval(runner, match[1] ?? "", body)
       }
@@ -556,6 +582,7 @@ function scriptRoute(
       const n = after === undefined ? null : Number(after)
       if (n === null || n > log.length) {
         for (const thread of runner.threads) {
+          if (!inList(request, thread)) continue
           const last = log.findLast(({ summary }) => summary.id === thread.id)
           response.write(
             sse(
@@ -743,6 +770,21 @@ export async function startFakeRunner(
         problem(response, 400, `version_${version.update}`, version.message)
         return
       }
+    }
+    // As the real runner: the list takes only `exclude` or `only`.
+    const listPath =
+      pathname === "/v1/threads" || pathname === "/v1/threads/events"
+    const archived = new URL(target, "http://runner").searchParams.get(
+      "archived",
+    )
+    if (listPath && readArchived(archived) === null) {
+      problem(
+        response,
+        400,
+        "query_invalid",
+        "archived must be exclude or only.",
+      )
+      return
     }
     for (const route of routes) {
       const match = route.path.exec(pathname)
