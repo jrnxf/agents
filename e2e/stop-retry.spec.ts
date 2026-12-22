@@ -547,18 +547,32 @@ for (const viewport of [
     // smooth scroll ends: on the way the buttons pass a spot clear of the
     // queue, so a poll passed while the scroll ended with them under it.
     // The listener goes on before the click, so the end cannot come first.
+    // As the queue grows, it keeps a view at the end there, so a scroll that
+    // ends at the end of the transcript is not the jump.
     const scrolled = await page
       .locator("[data-slot=message-scroller-viewport]")
       .evaluateHandle((viewport) => ({
         end: new Promise<void>((resolve) =>
-          viewport.addEventListener("scrollend", () => resolve(), {
-            once: true,
+          viewport.addEventListener("scrollend", () => {
+            const below =
+              viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+            if (below > 1) resolve()
           }),
         ),
       }))
     await bar.click()
     await expect(bar).toHaveCount(0)
-    await scrolled.evaluate((handle) => handle.end)
+    await scrolled.evaluate((handle) =>
+      Promise.race([
+        handle.end,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error("the jump of the bar did not scroll")),
+            5000,
+          ),
+        ),
+      ]),
+    )
     const approve = cards.nth(0).getByRole("button", { name: "Approve" })
     expect(await onTop(approve), "the queue covers the buttons").toBe(true)
     // The buttons are away from the end, so the Latest pill shows in the
