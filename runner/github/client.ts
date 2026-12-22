@@ -101,6 +101,8 @@ export class GithubError extends Error {
   }
 }
 
+export type MergeMethod = "squash" | "merge" | "rebase"
+
 /** What GitHub says of a pull request, as the runner keeps it. */
 export type PullRequestRead = {
   title: string
@@ -112,6 +114,8 @@ export type PullRequestRead = {
   /** The head commit, when GitHub gave one. */
   head?: string
   checks: PullRequestCheck[]
+  /** Includes checks beyond the first page. */
+  green?: boolean
   /** GitHub's auto-merge is on for it. */
   autoMerge: boolean
 }
@@ -165,6 +169,23 @@ export type GithubClient = {
     number: number,
     change: { title?: string; body?: string },
   ): Promise<void>
+  /** The first merge method that the repository allows. */
+  mergeMethod(repository: Repository): Promise<MergeMethod>
+  /**
+   * Merges now, only while the head is `head` (`--match-head-commit`). It
+   * throws a `GithubError`.
+   */
+  merge(
+    repository: Repository,
+    number: number,
+    head: string,
+    method: MergeMethod,
+  ): Promise<void>
+  /**
+   * Turns off GitHub auto-merge that is on for a pull request. The runner
+   * never turns it on (spec 5.9).
+   */
+  disableAuto(repository: Repository, number: number): Promise<void>
   /** Marks a draft ready for review. It throws a `GithubError`. */
   ready(repository: Repository, number: number): Promise<void>
   /**
@@ -202,7 +223,7 @@ export const READ_QUERY = `query($owner: String!, $name: String!, $number: Int!)
     pullRequest(number: $number) {
       title url state isDraft mergeStateStatus reviewDecision headRefOid
       autoMergeRequest { enabledAt }
-      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+      commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name status conclusion startedAt completedAt }
         ... on StatusContext { context state createdAt }
@@ -400,6 +421,7 @@ export function readOf(answer: unknown): PullRequestRead | null {
     merge: MERGE[String(pr.mergeStateStatus)] ?? "unknown",
     review: REVIEW[review] ?? null,
     ...(typeof pr.headRefOid === "string" ? { head: pr.headRefOid } : {}),
+    green: asNode(commit?.statusCheckRollup)?.state === "SUCCESS",
     checks: nodesOf(contexts).flatMap((node) => checkOf(node) ?? []),
     autoMerge: asNode(pr.autoMergeRequest) !== null,
   }
@@ -658,6 +680,49 @@ export function makeGithubClient(
         ...(change.body === undefined ? {} : { input: change.body }),
         long: true,
       })
+    },
+
+    async mergeMethod(repository) {
+      const result = await graphql(
+        `
+          query ($owner: String!, $name: String!) {
+            repository(owner: $owner, name: $name) {
+              squashMergeAllowed
+              mergeCommitAllowed
+              rebaseMergeAllowed
+            }
+          }
+        `,
+        { owner: repository.owner, name: repository.name },
+      )
+      const settings = asNode(asNode(asNode(result)?.data)?.repository)
+      if (settings?.squashMergeAllowed === true) return "squash"
+      if (settings?.mergeCommitAllowed === true) return "merge"
+      if (settings?.rebaseMergeAllowed === true) return "rebase"
+      throw new GithubError("failed", "GitHub gave no allowed merge method.")
+    },
+
+    async merge(repository, number, head, method) {
+      checkNumber(number)
+      await write([
+        "pr",
+        "merge",
+        String(number),
+        repoFlag(repository),
+        `--${method}`,
+        `--match-head-commit=${head}`,
+      ])
+    },
+
+    async disableAuto(repository, number) {
+      checkNumber(number)
+      await write([
+        "pr",
+        "merge",
+        String(number),
+        repoFlag(repository),
+        "--disable-auto",
+      ])
     },
 
     async ready(repository, number) {
