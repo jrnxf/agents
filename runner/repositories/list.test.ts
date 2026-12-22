@@ -314,7 +314,8 @@ describe("the trust mark", () => {
     expect(refusal(await h.core.command(above))).toBe(REFUSAL.folderUntrusted)
 
     // A case change of the name finds the same folder on a volume that
-    // ignores case, and stores its name as the disk has it.
+    // ignores case, and stores its name as the disk has it. On a volume
+    // that keeps case, no such folder exists.
     const upper = create(h.core, join(root, "B", "c"))
     const receipt = await h.core.command(upper)
     if (receipt.state === "accepted") {
@@ -323,7 +324,7 @@ describe("the trust mark", () => {
         .find((one) => one.id === upper.thread)?.place
       expect(place?.folder).toBe(join(root, "b", "c"))
     } else {
-      expect(refusal(receipt)).toBe(REFUSAL.folderUntrusted)
+      expect(refusal(receipt)).toBe(REFUSAL.folderMissing)
     }
   })
 
