@@ -1,6 +1,6 @@
 # The access schemas and error codes in the protocol
 
-Status: not built.
+Status: built in PR 546.
 
 Wave 1. Spec: [sign-in and pairing](../spec.md), sections 5.10 (the paths of the hub) and 5.12. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.11 and rule 7.
 
