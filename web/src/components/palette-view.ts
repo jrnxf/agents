@@ -120,26 +120,28 @@ export type PaletteGroup = {
   /** The matches past the cap that the group does not draw. */
   more: number
   /**
-   * The log search runs and has no answer yet: skeleton rows. Base UI draws
-   * no group with no items, so the palette draws them below its list, and
-   * the group of hits is the last one.
+   * The log search runs and has no hit to show yet: skeleton rows. Base UI
+   * draws no group with no items, so the palette draws them below its list,
+   * and the group of hits is the last one.
    */
   pending?: boolean
   /**
-   * The log search has more threads than it gave: "Refine your search",
-   * below the list too.
+   * The answer of the query has more threads than it gave: "Refine your
+   * search", the last row of the group, or below the list with no hit.
    */
   refine?: boolean
 }
 
 /**
  * The log search as the palette knows it: none (a short query, or a source
- * with no search path), running, or its answer.
+ * with no search path), running, or its last answer. `words` are the words
+ * of that answer: while the search of new words waits or runs, they are
+ * the words of the last one.
  */
 export type PaletteLogSearch =
   | { state: "off" }
   | { state: "pending" }
-  | { state: "done"; search: LogSearch }
+  | { state: "done"; words: string; search: LogSearch }
 
 /**
  * The characters of a hit row before the match. The snippet holds up to
@@ -239,6 +241,12 @@ export function paletteGroups(input: {
       .map((thread) => [`${thread.source}:${thread.summary.id}`, thread]),
   )
   const logSearch = input.logSearch ?? { state: "off" }
+  // An answer of other words: the search of the query waits or runs. Only
+  // a hit whose text or title holds the query stays, so Enter does not open
+  // a thread that the query does not find.
+  const query = input.query.trim().toLowerCase()
+  const stale =
+    logSearch.state === "done" && logSearch.words.toLowerCase() !== query
   const hits: PaletteItem[] =
     logSearch.state !== "done"
       ? []
@@ -246,6 +254,14 @@ export function paletteGroups(input: {
           const key = `${hit.source}:${hit.thread}`
           const thread = byKey.get(key)
           if (thread === undefined || drawn.has(`thread:${key}`)) return []
+          if (
+            stale &&
+            !`${hit.snippet}\n${titleOf(thread.summary)}`
+              .toLowerCase()
+              .includes(query)
+          ) {
+            return []
+          }
           return [
             {
               kind: "hit",
@@ -279,8 +295,9 @@ export function paletteGroups(input: {
       value: "Messages",
       items: hits,
       more: 0,
-      pending: logSearch.state === "pending",
-      refine: logSearch.state === "done" && logSearch.search.more,
+      // An old answer with no hit left is no answer yet.
+      pending: logSearch.state === "pending" || (stale && hits.length === 0),
+      refine: logSearch.state === "done" && !stale && logSearch.search.more,
     },
   ]
   return groups.filter(

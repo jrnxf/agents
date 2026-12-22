@@ -127,6 +127,7 @@ describe("palette", () => {
     })
     const found = groups("agent", [byTitle, byText], [], {
       state: "done",
+      words: "agent",
       search: {
         hits: [
           hit("t", 4, "Rebase the agent branch"),
@@ -156,5 +157,48 @@ describe("palette", () => {
       ),
     ).toEqual([["x", 9, "…first, and then of the agent that sends mail."]])
     expect(messages?.refine).toBe(true)
+  })
+
+  test("while the search of new words runs, Enter cannot open a hit of the last words that the new ones do not find", () => {
+    const flaky = thread("f", "Fix the flaky upload", "fix/upload")
+    const login = thread("l", "Fix the login form", "fix/login")
+    const other = thread("t", "Ship the export", "export")
+    const last: PaletteLogSearch = {
+      state: "done",
+      words: "test",
+      search: {
+        hits: [
+          { source: "runner", thread: "f", seq: 3, snippet: "The test fails." },
+          { source: "runner", thread: "l", seq: 5, snippet: "A TESZ test." },
+          { source: "runner", thread: "t", seq: 7, snippet: "Run the test." },
+        ],
+        more: true,
+      },
+    }
+    function messages(query: string) {
+      const found = groups(query, [flaky, login, other], [], last)
+      const group = found.find((one) => one.value === "Messages")
+      return {
+        // The first item of the list is the one that Enter opens.
+        first: found[0]?.items[0]?.value,
+        hits: group?.items.map((item) => item.value),
+        pending: group?.pending,
+        refine: group?.refine,
+      }
+    }
+    // The snippet holds "tesz", in another case.
+    expect(messages("tesz")).toEqual({
+      first: "hit:runner:l",
+      hits: ["hit:runner:l"],
+      pending: false,
+      refine: false,
+    })
+    // No hit holds "tez": skeleton rows, not a hit and not "No match.".
+    expect(messages("tez")).toEqual({
+      first: undefined,
+      hits: [],
+      pending: true,
+      refine: false,
+    })
   })
 })

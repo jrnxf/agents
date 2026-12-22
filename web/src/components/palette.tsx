@@ -68,7 +68,9 @@ function HitSkeleton({ text }: { text: React.ReactNode }) {
  * path refuses (`searchWords`), or when no source serves the path. It asks
  * a moment after the last key press. It is pending only until the first
  * answer: after it, the last answer stays while the next one runs, so the
- * list does not empty and fill again on each key press.
+ * list does not empty and fill again on each key press. The answer keeps
+ * its words, so the palette shows only the hits that the new words find
+ * too (`paletteGroups`). Words that the path refuses drop the last answer.
  */
 function useLogSearch(query: string): PaletteLogSearch {
   const list = useThreadList()
@@ -80,25 +82,30 @@ function useLogSearch(query: string): PaletteLogSearch {
   }, [q])
   const { data } = useQuery({
     queryKey: ["log-search", asked],
-    queryFn: ({ signal }) => list.searchLog(asked ?? "", signal),
+    queryFn: async ({ signal }) => {
+      const words = asked ?? ""
+      const search = await list.searchLog(words, signal)
+      return search === null ? null : { words, search }
+    },
     enabled: q !== null && asked !== null,
-    placeholderData: keepPreviousData,
+    placeholderData:
+      q === null || asked === null ? undefined : keepPreviousData,
     staleTime: 0,
     gcTime: 30_000,
   })
   // One object for each state, so the groups do not change on each render.
-  return React.useMemo(() => {
+  return React.useMemo((): PaletteLogSearch => {
     if (q === null || data === null) return { state: "off" }
     if (data === undefined) return { state: "pending" }
-    return { state: "done", search: data }
+    return { state: "done", words: data.words, search: data.search }
   }, [q, data])
 }
 
 /**
- * The rows of the log search that are not hits: skeleton rows before the
- * first answer, and "Refine your search". Base UI draws no group with no
- * items, so they sit below the list, after the group of hits. With no hit,
- * they draw the label of the group too.
+ * The rows of the log search when it has no hit to draw: skeleton rows
+ * before the first answer, or "Refine your search". Base UI draws no group
+ * with no items, so they sit below the list, after the group of hits, and
+ * draw the label of the group too.
  */
 function LogSearchTail({
   group,
@@ -113,11 +120,9 @@ function LogSearchTail({
       data-slot="palette-log-tail"
       className={cn("px-1.5 pb-1.5", afterList ? "-mt-1.5" : "pt-1.5")}
     >
-      {group.items.length === 0 && (
-        <div className="px-2.5 pt-2 pb-1 text-xs leading-4 font-semibold text-muted-foreground">
-          {group.value}
-        </div>
-      )}
+      <div className="px-2.5 pt-2 pb-1 text-xs leading-4 font-semibold text-muted-foreground">
+        {group.value}
+      </div>
       {group.pending === true && (
         <div aria-hidden>
           <HitSkeleton text={<Skeleton className="h-3 w-3/5 min-w-0" />} />
@@ -125,14 +130,19 @@ function LogSearchTail({
           <HitSkeleton text={<Skeleton className="h-3 w-2/3 min-w-0" />} />
         </div>
       )}
-      {group.refine === true && (
-        <div
-          data-slot="palette-more"
-          className="flex h-8.5 items-center px-2.5 text-xs text-muted-foreground"
-        >
-          Refine your search
-        </div>
-      )}
+      {group.refine === true && <MoreRow>Refine your search</MoreRow>}
+    </div>
+  )
+}
+
+/** The last row of a group that does not draw each match. */
+function MoreRow({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      data-slot="palette-more"
+      className="flex h-8.5 items-center px-2.5 text-xs text-muted-foreground"
+    >
+      {children}
     </div>
   )
 }
@@ -217,8 +227,8 @@ function PaletteBody({
       logSearch,
     ],
   )
-  // Base UI draws no group with no items: the rows of the log search that
-  // are not hits go below the list.
+  // Base UI draws no group with no items: the rows of the log search with
+  // no hit go below the list.
   const listed = React.useMemo(
     () => groups.filter((group) => group.items.length > 0),
     [groups],
@@ -226,6 +236,7 @@ function PaletteBody({
   const tail = groups.find(
     (group) =>
       group.value === "Messages" &&
+      group.items.length === 0 &&
       (group.pending === true || group.refine === true),
   )
   return (
@@ -274,14 +285,8 @@ function PaletteBody({
                 </AutocompletePrimitive.Item>
               )}
             </AutocompletePrimitive.Collection>
-            {group.more > 0 && (
-              <div
-                data-slot="palette-more"
-                className="flex h-8.5 items-center px-2.5 text-xs text-muted-foreground"
-              >
-                {moreLabel(group.more)}
-              </div>
-            )}
+            {group.more > 0 && <MoreRow>{moreLabel(group.more)}</MoreRow>}
+            {group.refine === true && <MoreRow>Refine your search</MoreRow>}
           </AutocompletePrimitive.Group>
         )}
       </AutocompletePrimitive.List>

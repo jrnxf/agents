@@ -1,16 +1,13 @@
-// The query of the log search (thread protocol 5.22). The FTS5 table
-// `search_index` (./migrate.ts) indexes the text of each entry that has text
-// to find (`searchText` and `titleText` of `chat/protocol`) with the trigram
-// tokenizer. It is contentless: the text lives only in `entries`, and the
-// rowid names the thread and the entry (`searchRowid`). The store writes the
-// rows in the transaction of the entry.
+// The query of the log search (thread protocol 5.22). The table `search_rows`
+// holds the text of each entry that has text to find (`searchText` and
+// `titleText` of `chat/protocol`), and its id names the thread and the entry
+// (`searchRowid`). The FTS5 table `search_index` (./migrate.ts) indexes that
+// text with the trigram tokenizer. The store writes the rows in the
+// transaction of the entry.
 import {
   SEARCH_THREADS_MAX,
-  searchText,
   snippetOf,
-  titleText,
   type SearchAnswer,
-  type SearchHit,
   type SearchQuery,
 } from "@jrnxf/agents/chat/protocol"
 import { sql } from "drizzle-orm"
@@ -20,10 +17,17 @@ import { run } from "./run"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /**
- * The rowid of an entry in the index: the key of its thread in
- * `search_threads` above, and the `seq` in the low 32 bits.
+ * The id of an entry in `search_rows`: the key of its thread in
+ * `search_threads` in the high bits, and the `seq` in the low 32 bits. A
+ * key under 2^31 keeps the id under 2^63, the largest rowid of SQLite.
  */
 export function searchRowid(key: number, seq: number): bigint {
+  if (!Number.isInteger(seq) || seq < 0 || seq >= 2 ** 32) {
+    throw new RangeError(`The seq ${seq} does not fit in 32 bits.`)
+  }
+  if (!Number.isInteger(key) || key < 1 || key >= 2 ** 31) {
+    throw new RangeError(`The search key ${key} does not fit in 31 bits.`)
+  }
   return (BigInt(key) << 32n) | BigInt(seq)
 }
 
@@ -39,7 +43,7 @@ export function matchText(q: string): string {
  * The threads whose text matches, best first by `bm25`, with the best entry
  * of each. At most 50 threads, and `more` when more match. The archived
  * filter reads the `threads` table. The snippet reads the text of each hit
- * from `entries`.
+ * from `search_rows`.
  */
 export function searchLog(
   orm: BunSQLiteDatabase,
@@ -50,14 +54,15 @@ export function searchLog(
   // is one `sql` template, with each value a bound parameter. A window
   // keeps the best row of each thread: the best rank, then the latest entry.
   const rows = run(() =>
-    orm.all<{ thread: string; seq: number; body: string }>(sql`
-      SELECT best.thread, best.seq, entries.body FROM (
-        SELECT thread, seq, rank FROM (
-          SELECT thread, seq, rank, row_number() OVER (
+    orm.all<{ thread: string; seq: number; text: string }>(sql`
+      SELECT best.thread, best.seq, search_rows.text FROM (
+        SELECT id, thread, seq, rank FROM (
+          SELECT id, thread, seq, rank, row_number() OVER (
             PARTITION BY thread ORDER BY rank, seq DESC
           ) AS place
           FROM (
-            SELECT search_threads.thread,
+            SELECT search_index.rowid AS id,
+              search_threads.thread,
               search_index.rowid & 4294967295 AS seq,
               bm25(search_index) AS rank
             FROM search_index
@@ -71,22 +76,16 @@ export function searchLog(
         ORDER BY rank, seq DESC
         LIMIT ${SEARCH_THREADS_MAX + 1}
       ) AS best
-      JOIN entries ON entries.thread = best.thread AND entries.seq = best.seq
+      JOIN search_rows ON search_rows.id = best.id
       ORDER BY best.rank, best.seq DESC
     `),
   )
-  const hits: SearchHit[] = []
-  for (const row of rows.slice(0, SEARCH_THREADS_MAX)) {
-    const { event } = JSON.parse(row.body) as {
-      event: { type: string; [key: string]: unknown }
-    }
-    const text = searchText(event) ?? titleText(event)
-    if (text === undefined) continue
-    hits.push({
+  return {
+    hits: rows.slice(0, SEARCH_THREADS_MAX).map((row) => ({
       thread: row.thread,
       seq: row.seq,
-      snippet: snippetOf(text, query.q),
-    })
+      snippet: snippetOf(row.text, query.q),
+    })),
+    more: rows.length > SEARCH_THREADS_MAX,
   }
-  return { hits, more: rows.length > SEARCH_THREADS_MAX }
 }

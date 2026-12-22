@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { SCHEMA_VERSION } from "./migrate"
+import { SCHEMA_VERSION, sqliteFloorProblem } from "./migrate"
 import { openStore, STORE_FILE, StoreLocked } from "./store"
 
 import type { Command, Receipt } from "@jrnxf/agents/chat/protocol"
@@ -280,6 +280,18 @@ describe("the store", () => {
     expect(store(at).runnerId()).toBe(id)
   })
 
+  // On macOS the runner gets the SQLite of the system. Under 3.37.0 a step
+  // fails with a syntax error, so the open names the floor instead.
+  test("a SQLite under 3.37.0 cannot hold the store, and 3.4.0 counts as older", () => {
+    for (const version of ["3.37.0", "3.39.5", "3.100.0", "4.0.0"]) {
+      expect(sqliteFloorProblem(version)).toBeNull()
+    }
+    expect(sqliteFloorProblem("3.36.0")).toBe(
+      "The store needs SQLite 3.37.0 or later, and this runner loaded SQLite 3.36.0.",
+    )
+    expect(sqliteFloorProblem("3.4.0")).not.toBeNull()
+  })
+
   // A store of schema version 1, from a runner of before the runner table,
   // keeps its threads and gets an id at its next open.
   test("a store of version 1 keeps its threads and gets a runner id", () => {
@@ -295,6 +307,8 @@ describe("the store", () => {
     side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
     side.exec("DROP TABLE search_index")
+    side.exec("DROP TABLE search_rows")
+    side.exec("DROP TABLE search_trash")
     side.exec("DROP TABLE search_threads")
     side.exec("PRAGMA user_version = 1")
     side.close()
@@ -486,28 +500,58 @@ describe("the store", () => {
       ])
     })
 
-    test("a deleted thread does not show in the search and leaves no row in the index", () => {
+    test("a deleted thread leaves the search at once, and all its rows leave the index after the delete, also across a reopen", async () => {
       const at = folder()
       const made = store(at)
       create(made)
       create(made, OTHER)
-      say(made, THREAD, "Deploy the hub.")
+      // More rows than one batch of the removal.
+      for (let n = 0; n < 250; n++) say(made, THREAD, `Deploy the hub ${n}.`)
       say(made, OTHER, "Deploy the hub too.")
       made.deleteThread(THREAD)
 
       const { hits } = made.search({ q: "Deploy", archived: "exclude" })
       expect(hits.map((hit) => hit.thread)).toEqual([OTHER])
       // The search joins the threads that exist, so it hides a row that the
-      // delete left. Read the index itself.
+      // delete left. Read the tables, and the FTS5 index by a MATCH.
+      function left() {
+        const side = new Database(join(at, STORE_FILE))
+        const count = (from: string) =>
+          (
+            side.query(`SELECT count(*) AS n FROM ${from}`).get() as {
+              n: number
+            }
+          ).n
+        const found = {
+          rows: count("search_rows"),
+          matched: count(`search_index('"Deploy"')`),
+          trash: count("search_trash"),
+          keys: side.query("SELECT thread FROM search_threads").all(),
+        }
+        // Throws when the index and `search_rows` differ.
+        side.exec(
+          "INSERT INTO search_index (search_index, rank) VALUES ('integrity-check', 1)",
+        )
+        side.close()
+        return found
+      }
+      // A close before the removal runs: the next open goes on with it.
       open.pop()?.close()
-      const side = new Database(join(at, STORE_FILE), { readonly: true })
-      const left = side
-        .query("SELECT count(*) AS n FROM search_index")
-        .get() as { n: number }
-      const keys = side.query("SELECT thread FROM search_threads").all()
-      side.close()
-      expect(left.n).toBe(1)
-      expect(keys).toEqual([{ thread: OTHER }])
+      expect(left()).toEqual({
+        rows: 251,
+        matched: 251,
+        trash: 1,
+        keys: [{ thread: OTHER }],
+      })
+      store(at)
+      await Bun.sleep(200)
+      open.pop()?.close()
+      expect(left()).toEqual({
+        rows: 1,
+        matched: 1,
+        trash: 0,
+        keys: [{ thread: OTHER }],
+      })
     })
 
     test("a thread with two matches gives one hit, at its better entry", () => {
@@ -589,6 +633,8 @@ describe("the store", () => {
       // The store as a runner of version 7 left it: no search tables.
       const side = new Database(join(at, STORE_FILE))
       side.exec("DROP TABLE search_index")
+      side.exec("DROP TABLE search_rows")
+      side.exec("DROP TABLE search_trash")
       side.exec("DROP TABLE search_threads")
       side.exec("PRAGMA user_version = 7")
       side.close()
