@@ -8,6 +8,7 @@ import { readHostThreads, type HostThread } from "./host"
 import { isVisible, joinLists } from "./join"
 import { MARKS_KEY, memoryStorage, readMarks, writeMarks } from "./marks"
 import { needsYouSet, ownerInputOf } from "./needs-you"
+import { hubRefusedDevice } from "./sources"
 import {
   createThreadList,
   SEEN_WRITE_MS,
@@ -948,4 +949,49 @@ test("a sign-in change while the list stream is down reaches the panel", async (
   } finally {
     abort.abort()
   }
+})
+
+// Sign-in issue 08: a device removed from the hub must show "Pair again",
+// and must not try the hub on a loop, while the runner threads stay.
+test("a removed device shows the console and fails each read", async () => {
+  const mac = summary({ title: "On this Mac" })
+  const runner = fakeRunner([mac])
+  const hubCalls: string[] = []
+  const fetch: Fetch = async (input, init) => {
+    const url = new URL(input)
+    if (!url.pathname.startsWith("/hub")) return runner.fetch(input, init)
+    hubCalls.push(url.pathname)
+    return Response.json(
+      { error: { code: "signin_required", message: "Pair this device." } },
+      { status: 401 },
+    )
+  }
+  const list = createThreadList({
+    sources: [
+      { key: "runner", kind: "runner", baseUrl: RUNNER_BASE },
+      { key: "hub", kind: "hub", baseUrl: "http://app.test/hub" },
+    ],
+    storage: memoryStorage(),
+    fetch,
+    now: () => NOW,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+
+  const snapshot = await until(list, (each) => {
+    const hub = each.sources.find((source) => source.config.key === "hub")
+    const mine = each.sources.find((source) => source.config.key === "runner")
+    return hub?.connection === "refused" && mine?.connection === "open"
+  })
+  const hub = snapshot.sources.find((source) => source.config.key === "hub")
+  expect(hub?.signinRequired).toBe(true)
+  expect(hubRefusedDevice(snapshot.sources)).toBe(true)
+  expect(snapshot.all.map((thread) => thread.summary.title)).toEqual([
+    "On this Mac",
+  ])
+  // The refusal is the end: no try after it.
+  const tries = hubCalls.length
+  await Bun.sleep(50)
+  expect(hubCalls.length).toBe(tries)
 })

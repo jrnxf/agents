@@ -1,34 +1,63 @@
 // The Machines screen of the Workspace (desktop shell spec 5.13): a card for
 // each machine. This Mac reads the runner (`GET /v1/info`) and shows only in
 // the shell. Host reads the host API (`/api/machine`) and says "Pair a hub to
-// see this." in the shell. "Pause new runs" and "Pair a machine" are hidden:
-// no source carries them yet (spec 5.24).
+// see this." in the shell. With a hub, "Pair a machine" opens the pairing
+// sheet for a runner, and each paired runner has a card with "Remove from
+// the hub" (sign-in spec 5.11). "Pause new runs" is hidden: no source
+// carries it yet (spec 5.24).
 import { shortAge, type ListThread } from "@jrnxf/agents/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ChevronRightIcon, LaptopIcon, ServerIcon } from "lucide-react"
+import {
+  ChevronRightIcon,
+  EllipsisIcon,
+  LaptopIcon,
+  ServerIcon,
+  Trash2Icon,
+} from "lucide-react"
 import * as React from "react"
 
+import { readsHub, runnersAccessQuery, useRemoveRunner } from "@/api/access"
 import { agoWords, diskState, formatBytes } from "@/api/machine-view"
 import { protocolInfoQuery } from "@/api/protocol-source"
 import { useSuspenseMachine } from "@/api/queries"
 import { useLive } from "@/app/live-runs"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
+import { PairingSheet } from "@/components/access/pairing-sheet"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { useRunnerView } from "@/components/runner-state"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Button } from "@/components/ui/button"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
+import { toast } from "@/components/ui/toast"
 import { PairHubLine, WorkspaceColumn } from "@/components/workspace/parts"
 import { useNow } from "@/hooks/use-now"
 import { shell, readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 import { HostMetrics } from "@/routes/machine"
 
+import type { RunnerAccessRow } from "@jrnxf/agents/chat/protocol"
 import type { ApiLiveRun, MachineResponse } from "@platform/http/api-types"
 
 /** The parts of a machine card. The skeleton uses them too. */
@@ -77,12 +106,15 @@ function CardHead({
   name,
   sub,
   state,
+  menu,
 }: {
   icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>
   name: string
   sub: string
   /** The state pill. */
   state: React.ReactNode
+  /** The menu of the card, after the pill. */
+  menu?: React.ReactNode
 }) {
   return (
     <div className={machineBox.head}>
@@ -94,6 +126,7 @@ function CardHead({
         </span>
       </div>
       {state}
+      {menu}
     </div>
   )
 }
@@ -458,14 +491,155 @@ function HostPairCard() {
   )
 }
 
+// --- Paired runners ---------------------------------------------------------
+
+const cardMenuTrigger =
+  "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-accent aria-expanded:text-foreground [&_svg]:size-4"
+
+/** "Paired 3d ago · last used 2h ago · 192.0.2.10". No space before a unit. */
+function runnerSub(row: RunnerAccessRow, now: number): string {
+  const parts = [`Paired ${shortAge(Math.max(0, now - row.pairedAt))} ago`]
+  if (row.lastUsedAt !== null) {
+    parts.push(`last used ${shortAge(Math.max(0, now - row.lastUsedAt))} ago`)
+  }
+  if (row.lastAddress !== null) parts.push(row.lastAddress)
+  return parts.join(" · ")
+}
+
+/**
+ * The card of a runner paired with the hub. Its numbers and its threads stay
+ * with the hub copy spec (sign-in spec 5.11). Its menu removes it.
+ */
+function PairedRunnerCard({ row, now }: { row: RunnerAccessRow; now: number }) {
+  const [removing, setRemoving] = React.useState(false)
+  const remove = useRemoveRunner()
+  return (
+    <section
+      data-machine="runner"
+      data-runner={row.runner}
+      className={machineBox.card}
+    >
+      <CardHead
+        icon={LaptopIcon}
+        name={row.name}
+        sub={runnerSub(row, now)}
+        state={
+          row.expired ? (
+            <StatePill on={false} label="Expired" />
+          ) : (
+            <StatePill
+              on={row.lineOpen}
+              label={row.lineOpen ? "Online" : "Offline"}
+            />
+          )
+        }
+        menu={
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              data-slot="runner-menu-trigger"
+              render={
+                <button
+                  type="button"
+                  aria-label={`Actions for ${row.name}`}
+                  className={cardMenuTrigger}
+                />
+              }
+            >
+              <EllipsisIcon aria-hidden />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-auto min-w-48">
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => setRemoving(true)}
+              >
+                <Trash2Icon aria-hidden />
+                Remove from the hub…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        }
+      />
+      <AlertDialog open={removing} onOpenChange={setRemoving}>
+        <AlertDialogContent data-slot="remove-runner-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="break-all">
+              Remove {row.name} from the hub?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Its line closes, and it can open no line again until it pairs
+              again. Its threads stay on that Mac.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                setRemoving(false)
+                remove.mutate(row.runner, {
+                  onError: (error) =>
+                    toast.add({
+                      title: "Could not remove the runner",
+                      description:
+                        error instanceof Error ? error.message : String(error),
+                      timeout: 8_000,
+                    }),
+                })
+              }}
+            >
+              Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  )
+}
+
+/**
+ * The cards of the paired runners, under the Host card. They come after the
+ * cards above, so a late answer moves nothing that shows.
+ */
+function PairedRunnerCards() {
+  const { data } = useQuery(runnersAccessQuery)
+  const now = useNow()
+  if (data === undefined) return null
+  return (
+    <>
+      {data.map((row) => (
+        <PairedRunnerCard key={row.runner} row={row} now={now} />
+      ))}
+    </>
+  )
+}
+
+/** "Pair a machine" in the header: the pairing sheet for a runner. */
+function PairMachine() {
+  const [open, setOpen] = React.useState(false)
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        data-slot="pair-machine"
+        onClick={() => setOpen(true)}
+      >
+        Pair a machine
+      </Button>
+      <PairingSheet kind="runner" open={open} onOpenChange={setOpen} />
+    </>
+  )
+}
+
 export function MachinesScreen() {
   return (
     <div data-screen="machines" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Machines" />
+      <PageHeader title="Machines">{readsHub && <PairMachine />}</PageHeader>
       <WorkspaceColumn className="flex flex-col gap-3">
         {/* The browser build has no runner of its own (spec 5.4). */}
         {shell && <ThisMacCard />}
         {readsHost ? <HostCard /> : <HostPairCard />}
+        {readsHub && <PairedRunnerCards />}
       </WorkspaceColumn>
     </div>
   )

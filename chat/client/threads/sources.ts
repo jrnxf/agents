@@ -31,7 +31,8 @@ export type SourceConfig = {
  * - `retrying`: a read failed, and the app tries again.
  * - `refused`: the source refused the version of the app, or answered a
  *   4xx that a new try does not change (such as 401 or 404). The app stops
- *   and shows `problem`.
+ *   and shows `problem`. A 401 also sets `signinRequired`, and the other
+ *   sources go on: the shell keeps the runner threads.
  */
 export type SourceConnection = "connecting" | "open" | "retrying" | "refused"
 
@@ -58,6 +59,13 @@ export type SourceState = {
   downSince: number | null
   /** The side that must update so the app reads the source, or null. */
   update: "app" | "source" | null
+  /**
+   * The source answered 401: this device holds no valid credential for it,
+   * as after a removal from the hub (sign-in spec 5.11). The connection is
+   * `refused`, and each screen that reads the source says "This device was
+   * removed from the hub. Pair again."
+   */
+  signinRequired: boolean
 }
 
 export function initialSourceState(config: SourceConfig): SourceState {
@@ -71,6 +79,7 @@ export function initialSourceState(config: SourceConfig): SourceState {
     answered: false,
     downSince: null,
     update: null,
+    signinRequired: false,
   }
 }
 
@@ -92,4 +101,14 @@ export function shellSources(origin: string): SourceConfig[] {
 /** The sources of the browser build: the host threads of the service. */
 export function browserSources(origin: string): SourceConfig[] {
   return [{ key: "host", kind: "host", baseUrl: origin }]
+}
+
+/** A source of the hub refused this device: it must pair again. */
+export function hubRefusedDevice(sources: readonly SourceState[]): boolean {
+  return sources.some(
+    (source) =>
+      source.config.kind !== "runner" &&
+      source.connection === "refused" &&
+      source.signinRequired,
+  )
 }

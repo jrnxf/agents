@@ -8,6 +8,7 @@ import {
 import { execFileSync } from "node:child_process"
 
 import { SESSION_COOKIE } from "../platform/http/guards"
+import { sharedState } from "./support/session"
 
 // The sign-in of a browser (sign-in spec 5.5 and 5.6, issue 05). Each test
 // starts with a browser that holds no cookie, and makes its pairing with the
@@ -164,4 +165,73 @@ test("a typed code does not sign in the installed web app", async ({
 
   // The name of the device, as the access list of the host shows it.
   expect(agents("devices", "list")).toContain("Home Screen app on iPhone")
+})
+
+// Issue 08, test 1. Score 64: the one place where two devices meet. The
+// redeem itself is proved above, but no other test proves the poll of the
+// sheet against a real redeem, the code after `#` in Copy link, and the end
+// of a code on a close.
+test("the pairing sheet shows Paired after a redeem on another device, and a close ends its code", async ({
+  browser,
+}) => {
+  const origin = new URL(baseURL).origin
+  const owner = await browser.newContext({
+    baseURL,
+    storageState: sharedState(),
+  })
+  await owner.grantPermissions(["clipboard-read", "clipboard-write"])
+  const page = await owner.newPage()
+  const log = requestLog(page)
+  await page.goto("/settings")
+  const pairButton = page
+    .locator('[data-slot="pair-device"]')
+    .getByRole("button", { name: "Pair a device" })
+  const sheet = page.locator('[data-slot="pairing-sheet"]')
+  const shownCode = sheet.locator('[data-slot="pairing-code"]')
+
+  await pairButton.click()
+  const code = (await shownCode.innerText()).replaceAll("-", "")
+  await sheet.getByRole("button", { name: "Copy link" }).click()
+  const link = await page.evaluate(() => navigator.clipboard.readText())
+  // The code goes in the fragment, which the browser does not send. The
+  // public origin of the fake service is a name that no request uses.
+  expect(link).toBe(`https://fake-service.invalid/pair#${code}`)
+
+  // Another device opens the link. The sheet reads the pairing each second.
+  const phone = await browser.newContext({ baseURL })
+  const other = await phone.newPage()
+  await other.goto(`/pair#${code}`)
+  await expect(other).toHaveURL(`${origin}/`)
+  await expect(
+    sheet
+      .locator('[data-slot="pairing-paired"]')
+      .getByText(/^Paired: .+ · Browser$/),
+  ).toBeVisible({ timeout: 2_000 })
+  await expect(shownCode).toHaveCount(0)
+  await phone.close()
+  await page.keyboard.press("Escape")
+  await expect(sheet).toHaveCount(0)
+
+  // A new sheet, closed while its code is open, ends that code.
+  await pairButton.click()
+  const second = (await shownCode.innerText()).replaceAll("-", "")
+  expect(second).not.toBe(code)
+  await page.keyboard.press("Escape")
+  await expect
+    .poll(() =>
+      log.filter(
+        (request) =>
+          request.method === "DELETE" &&
+          new URL(request.url).pathname.startsWith("/v1/pairings/"),
+      ),
+    )
+    .toHaveLength(1)
+  const late = await browser.newContext({ baseURL })
+  const latePage = await late.newPage()
+  await latePage.goto(`/pair#${second}`)
+  await expect(latePage.locator('[data-slot="sign-in-error"]')).toHaveText(
+    "This code does not work. It may be used or ended. Ask for a new one.",
+  )
+  await late.close()
+  await owner.close()
 })

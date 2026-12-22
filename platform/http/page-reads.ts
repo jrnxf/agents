@@ -132,12 +132,14 @@ async function readsOf(
       tickets: ticketReads,
       schedule: ["/api/schedule", "/api/reminders"],
       usage: ["/api/usage"],
-      machines: ["/api/machine"],
+      // The paired runners: runnersAccessQuery of web/src/api/access.ts.
+      machines: ["/api/machine", "/v1/runners/access"],
       // The old link of the Machines screen.
-      machine: ["/api/machine"],
+      machine: ["/api/machine", "/v1/runners/access"],
       repositories: ["/api/repository-marks?images=1"],
       "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
-      settings: [],
+      // The Devices group: devicesQuery of web/src/api/access.ts.
+      settings: ["/v1/devices"],
     }
     return fixed[first] ?? []
   }

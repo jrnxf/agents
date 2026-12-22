@@ -1,6 +1,6 @@
 # Settings → Devices, the pairing sheet, and a refused device
 
-Status: not built.
+Status: built in the pull request of the branch `feat/sign-in-devices-screen`. Devices and "Pair a machine" show in the browser build. The shell shows them once it reads a paired hub (issue 10).
 
 Wave 3. Spec: [sign-in and pairing](../spec.md), section 5.11. The owner's pick: section 6.1.2.
 

@@ -721,6 +721,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
             connection: "refused",
             problem: error.message,
             update: error.isVersion ? updateOfCode(error.code) : null,
+            signinRequired: error.status === 401,
           })
           changed()
           return
@@ -826,6 +827,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           setState(config.key, {
             connection: "refused",
             problem: error.message,
+            signinRequired: error.status === 401,
           })
           changed()
           return

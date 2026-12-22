@@ -374,7 +374,7 @@ The screens hold the level of detail of the owner's mocks. Their data:
 | Screen | What it shows | Where the data comes from |
 |---|---|---|
 | Agents | The agents grouped as Running, Idle and Not set up yet. The cost of the week. "Start a run". An agent page with the tabs Runs, Store and Source, and Pause or Resume | The host API of today (`/api/agents`, `/api/runs`). Not the thread protocol. With no hub: "Pair a hub to see this." |
-| Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs, CPU, memory, disk, and the toggle "Pause new runs" ("Take new runs" when paused). "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub and the numbers of a Mac are gaps. The toggle and "Pair a machine" are hidden (gaps, section 5.24) |
+| Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs, CPU, memory, disk, and the toggle "Pause new runs" ("Take new runs" when paused). "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub: `GET /v1/runners/access` (sign-in spec 5.11), with "Remove from the hub" in the menu of each card. The numbers of a Mac are a gap. "Pair a machine" opens the pairing sheet of the sign-in spec. The toggle is hidden (a gap, section 5.24) |
 | Usage | Meters for the 5-hour window and the week of the plan, the API spend of the week out of its budgets, runs per day, API spend by agent | The host API (`/api/usage`). The Mac account is a gap |
 | Repositories | A table: repository, "New threads run on" (This Mac, or Host once a host runner speaks the protocol, section 5.14), image (Ready, Building), open count, and the default mode. "Add a repository" | The rows: one for each folder in the places of the summaries, plus the host list when a hub is paired. A row shows the `repository` of the place, else the last part of the folder path, through the label function of the thread screens (its issue 01, item 6). "Add a repository" is hidden (a gap, section 5.24) until thread screens issue 12, which shows it and adds the folders of `GET /v1/repositories` of runner issue 12 to the rows. The open count: the summaries. The image: the host API. "New threads run on" and the default mode: settings of the app in the shared core, one of each per repository (section 5.14) |
 | Settings | Section 5.14 below | |
@@ -602,7 +602,8 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Agents, Usage screens | The host API of today |
 | Machines: This Mac | `GET /v1/info` of the runner (wire) |
 | Machines: other Macs, CPU, memory, disk | Gap. Host card: `/api/machine` (host API) |
-| Machines: "Pause new runs" and "Pair a machine" | Gap. Both are hidden |
+| Machines: "Pause new runs" | Gap. It is hidden |
+| Machines: "Pair a machine" | `POST /v1/pairings` of the sign-in spec (issue 08). It shows with a hub |
 | Repository mark | The host API (`GET /api/repository-marks` and the mark route) with a hub. Else the two letters and the hue of `markLetters` and `markHue` (local) |
 | Repositories: open count | The summaries (wire). Image: host API (section 5.24) |
 | Repositories: the rows and "Add a repository" | `GET` and `POST /v1/repositories` of runner issue 12 (wire), shown by thread screens issue 12. Until then, the fallback: the repositories in the places of the summaries, and the host list with a hub. "Add a repository" is hidden |
@@ -634,9 +635,8 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | Offer and New host as reasons of "needs you" | Part 3, the filter | Dropped | The spec of the hub copy |
 | The hub copy of threads | The thread list of the browser build | The host-thread source on `/api/threads` (section 5.4) | The spec of the hub copy |
 | The quota of the Mac account as one view | Quota bar, Usage | The host week only | The runner writes `rate_limit.sample` in each Mac thread, so the samples of each thread are on the wire. Only a view of the account is missing: the drivers spec, through the protocol spec |
-| The list of runners on the hub, and the numbers of a Mac | Machines | This Mac and Host only | The spec of the hub copy |
+| The numbers of a Mac on the hub | Machines | A card for each paired runner with its name, its state and its dates, and no numbers (sign-in issue 08) | The spec of the hub copy |
 | Pause new runs on a machine ("Pause new runs", "Take new runs") | Machines | Hidden | The runner spec, through the protocol spec (This Mac). The host API (Host) |
-| The pairing of a machine, and "Pair a machine" | Machines | Hidden | The sign-in spec (section 10) |
 | A search of log text | Search | Titles, repositories, branches, providers and models only | Protocol section 5.22, issue 14 |
 | Whether `GET /v1/threads` lists archived threads | The Archived view | The archived threads that the list gives, and the threads archived in this session | Protocol section 5.21, issue 12: the list leaves them out, and `archived=only` gives them |
 | A settings path on the runner: keep-awake, resume a cut turn and its override for each repository | Settings | The screens show, and their switches are off and read "Needs a newer runner" | The protocol spec must add the path (the owner's answers of 2026-12-20) |
