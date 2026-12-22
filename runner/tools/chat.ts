@@ -143,7 +143,7 @@ async function darwinUserTemp(): Promise<string | null> {
   }
 }
 
-type Guards = {
+export type Guards = {
   /** The real folders that no folder of a thread may be or hold. */
   held: string[]
   /** On macOS, the real temp folder of the user: see `isGuarded`. */
@@ -177,7 +177,7 @@ async function guardsOf(data: string): Promise<Guards | null> {
  * or holds a held folder, or on macOS it is in the folder of the user and
  * not inside its temp folder.
  */
-function isGuarded(path: string, guards: Guards): boolean {
+export function isGuarded(path: string, guards: Guards): boolean {
   if (path === sep) return true
   if (guards.held.some((one) => path === one || inside(path, one))) return true
   const temp = guards.userTemp

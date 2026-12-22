@@ -34,7 +34,7 @@ import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
 import { FolderTooWide } from "../repositories/list"
 import { markableTempdir } from "../repositories/markable-temp"
-import { NO_FOLDER, NOT_A_FILE, OUTSIDE } from "./chat"
+import { isGuarded, NO_FOLDER, NOT_A_FILE, OUTSIDE } from "./chat"
 import { threadTools, toolInstructions } from "./index"
 
 import type { ProcessTable } from "../thread/process"
@@ -616,4 +616,40 @@ test("a shown file is removed by the sweep while the thread still names it", asy
   ).toMatchObject({ state: "accepted" })
   await s.runner.attachments.sweep(s.clock.t)
   expect(stored()).toBe(false)
+})
+
+// Bug: a place at a folder that holds the home, temp or data folder showed
+// any file in it. The trust check now refuses a thread in most of these
+// folders first, so this case reads the guard alone.
+test("the guard refuses each folder that is or holds a guarded folder", () => {
+  const user = "/var/folders/ab/cd"
+  const guards = {
+    held: ["/home/user", `${user}/T`, "/srv/runner/data", user],
+    userTemp: `${user}/T`,
+  }
+  const cases: [path: string, guarded: boolean][] = [
+    ["/", true],
+    ["/home", true],
+    ["/home/user", true],
+    ["/home/user/work", false],
+    ["/srv/runner", true],
+    ["/srv/runner/data", true],
+    ["/var", true],
+    [user, true],
+    [`${user}/T`, true],
+    [`${user}/T/app`, false],
+    [`${user}/C`, true],
+    [`${user}/X/clone`, true],
+    ["/srv/work", false],
+  ]
+  for (const [path, guarded] of cases) {
+    expect({ path, guarded: isGuarded(path, guards) }).toEqual({
+      path,
+      guarded,
+    })
+  }
+  const linux = { held: ["/home/user", "/tmp"], userTemp: null }
+  expect(isGuarded("/tmp", linux)).toBe(true)
+  expect(isGuarded("/tmp/work", linux)).toBe(false)
+  expect(isGuarded("/srv/work", linux)).toBe(false)
 })
