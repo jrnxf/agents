@@ -3,7 +3,7 @@
 // crash is `stop()` of the core: it writes nothing more, and a new core
 // starts on the same folder. No test waits on real time: each one waits on
 // a state.
-import { firstGap } from "@jrnxf/agents/chat/protocol"
+import { firstGap, NOTE_REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
@@ -965,7 +965,7 @@ describe("the thread host", () => {
   })
 
   // Bug: a draft over the note limits goes in the log for good, larger than
-  // the hub takes in one frame (notes spec decision 9).
+  // the entry limit (notes spec 5.2 and decision 9).
   test("the runner takes a draft over the note limits", async () => {
     const h = harness()
     const runner = await h.start()
@@ -983,7 +983,7 @@ describe("the thread host", () => {
       await runner.command({ ...command, draft: { ...command.draft, notes } }),
     ).toMatchObject({
       state: "refused",
-      reason: { code: HOST_REFUSAL.notes },
+      reason: { code: NOTE_REFUSAL.overLimit },
     })
     const first = create({ thread: crypto.randomUUID() }, "x")
     const long = { ...note(0), text: "x".repeat(8_001) }
@@ -994,7 +994,25 @@ describe("the thread host", () => {
       }),
     ).toMatchObject({
       state: "refused",
-      reason: { code: HOST_REFUSAL.notes },
+      reason: { code: NOTE_REFUSAL.overLimit },
+    })
+    // A kind that this runner does not know has no copy cap, so only the
+    // entry limit stops it.
+    const big: Note = {
+      id: "n1",
+      text: "",
+      on: { kind: "shape", data: "x".repeat(70_000) } as Note["on"],
+    }
+    const large = send(h, "c")
+    if (large.type !== "message.send") throw new Error("Not a send.")
+    expect(
+      await runner.command({
+        ...large,
+        draft: { ...large.draft, notes: [big] },
+      }),
+    ).toMatchObject({
+      state: "refused",
+      reason: { code: NOTE_REFUSAL.tooLarge },
     })
     expect(runner.state(h.thread)?.queued).toEqual([])
   })

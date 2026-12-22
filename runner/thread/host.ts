@@ -129,8 +129,6 @@ export const HOST_REFUSAL = {
   nothingToRetry: "nothing_to_retry",
   /** `thread.create` for a thread that the runner holds. */
   threadExists: "thread_exists",
-  /** The notes of the draft break a limit (notes spec 5.2). */
-  notes: "notes_over_limit",
 } as const
 
 export type ThreadHost = {
@@ -432,14 +430,6 @@ function wasCancelled(facts: Facts, turn: string): boolean {
 
 function hasAttachments(draft: Draft): boolean {
   return (draft.attachments?.length ?? 0) > 0
-}
-
-/** The refusal of a draft whose notes break a limit, or undefined. */
-function notesRefusal(draft: Draft): Refusal | undefined {
-  const problem = notesProblem(draft.notes)
-  return problem === undefined
-    ? undefined
-    : { code: HOST_REFUSAL.notes, message: problem }
 }
 
 function refused(command: Command, reason: Refusal): Receipt {
@@ -1086,19 +1076,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           code: HOST_REFUSAL.threadExists,
           message: "The runner holds this thread already.",
         })
-      case "message.send":
+      case "message.send": {
         if (hasAttachments(command.draft)) {
           const receipt = refused(command, attachmentsRefusal)
           keepReceipt(command, receipt)
           return receipt
         }
-        const overLimit = notesRefusal(command.draft)
+        const overLimit = notesProblem(command.draft)
         if (overLimit !== undefined) {
           const receipt = refused(command, overLimit)
           keepReceipt(command, receipt)
           return receipt
         }
         return runQueue(command, command)
+      }
       case "queue.remove":
       case "turn.cancel":
         return runQueue(command, command)
@@ -1117,6 +1108,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             code: HOST_REFUSAL.nothingToRetry,
             message: "The thread has no message to start again.",
           })
+          keepReceipt(command, receipt)
+          return receipt
+        }
+        // A guard: a stored message passed the limits of its own runner,
+        // which may be looser than the limits of this one.
+        const overLimit = notesProblem(message)
+        if (overLimit !== undefined) {
+          const receipt = refused(command, overLimit)
           keepReceipt(command, receipt)
           return receipt
         }
@@ -1297,7 +1296,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       closed = true
       return refused(command, attachmentsRefusal)
     }
-    const overLimit = notesRefusal(command.message)
+    const overLimit = notesProblem(command.message)
     if (overLimit !== undefined) {
       closed = true
       return refused(command, overLimit)

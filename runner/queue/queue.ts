@@ -265,6 +265,7 @@ export function makeQueue(options: {
             id: draft.id,
             text: draft.text,
             ...(draft.attachments ? { attachments: draft.attachments } : {}),
+            ...(draft.notes ? { notes: draft.notes } : {}),
             command: command.id,
           }
           write(doing, running, event, true)

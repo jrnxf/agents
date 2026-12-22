@@ -163,18 +163,46 @@ export const NOTE_LIMITS = {
   pageQuote: 500,
   pageLabel: 120,
   pageMore: 50,
-  /** The serialized notes of one message. See `notesFit`. */
-  bytes: 512 * 1024,
 } as const
 
 /**
- * Whether the notes of one message fit the size cap. Thread protocol issue
- * 08 replaces this cap with `messageFits`, which counts the whole message
- * against the entry limit (notes spec decision 10).
+ * The size limit of one entry of the log, in bytes of UTF-8 JSON (thread
+ * protocol 5.15).
  */
-export function notesFit(notes: readonly Note[]): boolean {
-  const bytes = new TextEncoder().encode(JSON.stringify(notes)).length
-  return bytes <= NOTE_LIMITS.bytes
+export const ENTRY_MAX_BYTES = 65_536
+
+/** The room for the fields that the runner adds to a `user.message`. */
+const MESSAGE_MARGIN_BYTES = 1_024
+
+/**
+ * Whether the `user.message` of a draft fits the entry limit. It counts the
+ * text, the notes and the attachment references, plus a margin for the
+ * fields that the runner adds. The app and the runner both call it, so they
+ * never disagree (thread protocol issue 08).
+ */
+export function messageFits(draft: Draft): boolean {
+  const message = {
+    type: "user.message",
+    text: draft.text,
+    draftId: draft.id,
+    ...(draft.attachments ? { attachments: draft.attachments } : {}),
+    ...(draft.notes ? { notes: draft.notes } : {}),
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(message)).length
+  return bytes + MESSAGE_MARGIN_BYTES <= ENTRY_MAX_BYTES
+}
+
+/** The refusal codes of a draft whose notes break a limit (notes spec 5.2). */
+export const NOTE_REFUSAL = {
+  /** Too many notes, a long comment, or a copy over its cap. */
+  overLimit: "notes_over_limit",
+  /** The `user.message` with its notes is over the entry limit. */
+  tooLarge: "message_too_large",
+} as const
+
+export type NoteProblem = {
+  code: (typeof NOTE_REFUSAL)[keyof typeof NOTE_REFUSAL]
+  message: string
 }
 
 /**
@@ -231,27 +259,39 @@ function copyProblem(on: Anchor): string | undefined {
   }
 }
 
+function overLimit(message: string): NoteProblem {
+  return { code: NOTE_REFUSAL.overLimit, message }
+}
+
 /**
- * Why the notes of one message break a limit, or undefined when they fit.
- * The app checks them before the send, and the runner again when it takes
- * the message (notes spec 5.2).
+ * Why the notes of a draft break a limit, or undefined when they fit. The
+ * app checks them before the send, and the runner again when it takes the
+ * message (notes spec 5.2). A draft with no notes passes: thread protocol
+ * issue 08 checks the size of every message.
  */
-export function notesProblem(
-  notes: readonly Note[] | undefined,
-): string | undefined {
+export function notesProblem(draft: Draft): NoteProblem | undefined {
+  const { notes } = draft
   if (notes === undefined || notes.length === 0) return undefined
   if (notes.length > NOTE_LIMITS.notes) {
-    return `The message has ${notes.length} notes, and the limit is ${NOTE_LIMITS.notes}.`
+    return overLimit(
+      `The message has ${notes.length} notes, and the limit is ${NOTE_LIMITS.notes}.`,
+    )
   }
   for (const [index, note] of notes.entries()) {
     if (note.text.length > NOTE_LIMITS.comment) {
-      return `Note ${index + 1}: the comment is over ${NOTE_LIMITS.comment} characters.`
+      return overLimit(
+        `Note ${index + 1}: the comment is over ${NOTE_LIMITS.comment} characters.`,
+      )
     }
     const problem = copyProblem(note.on)
-    if (problem !== undefined) return `Note ${index + 1}: ${problem}.`
+    if (problem !== undefined)
+      return overLimit(`Note ${index + 1}: ${problem}.`)
   }
-  if (!notesFit(notes)) {
-    return `The notes of the message are over ${NOTE_LIMITS.bytes / 1024} KB.`
+  if (!messageFits(draft)) {
+    return {
+      code: NOTE_REFUSAL.tooLarge,
+      message: `The message with its notes is over ${ENTRY_MAX_BYTES / 1024} KB.`,
+    }
   }
   return undefined
 }

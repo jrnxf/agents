@@ -166,6 +166,74 @@ export const attachmentRefSchema = z.looseObject({
   bytes: z.number(),
 })
 
+// --- Notes (notes spec 5.2 to 5.5) ------------------------------------------
+// The schemas check the shape. The limits are in `notesProblem`, so a cap
+// can change with no change to what a reader of the log takes.
+
+export const textAnchorSchema = z.looseObject({
+  kind: z.literal("text"),
+  seq: z.number(),
+  start: z.number(),
+  end: z.number(),
+  quote: z.string(),
+  prefix: z.string(),
+  suffix: z.string(),
+})
+
+const diffSideSchema = z.enum(["old", "new"])
+
+export const diffAnchorSchema = z.looseObject({
+  kind: z.literal("diff"),
+  file: z.string(),
+  side: diffSideSchema,
+  startSide: diffSideSchema.optional(),
+  start: z.number(),
+  end: z.number(),
+  source: z.union([
+    z.looseObject({ seq: z.number() }),
+    z.looseObject({ commit: z.string() }),
+  ]),
+  lines: z.string(),
+})
+
+export const pageAnchorSchema = z.looseObject({
+  kind: z.literal("page"),
+  page: z.union([
+    z.looseObject({ attachment: z.string() }),
+    z.looseObject({ seq: z.number(), block: z.number() }),
+  ]),
+  selector: z.string(),
+  tag: z.string(),
+  quote: z.string().optional(),
+  prefix: z.string().optional(),
+  suffix: z.string().optional(),
+  label: z.string().optional(),
+  more: z.array(z.string()).optional(),
+})
+
+const knownKinds: readonly string[] = ANCHOR_KINDS
+
+/**
+ * An anchor of a kind that this reader does not know (rule 3). A known kind
+ * with a wrong shape fails, so it never reads as an unknown one.
+ */
+export const otherAnchorSchema = z.looseObject({
+  kind: z.string().refine((kind) => !knownKinds.includes(kind)),
+})
+
+export const anchorSchema = z.union([
+  textAnchorSchema,
+  diffAnchorSchema,
+  pageAnchorSchema,
+  otherAnchorSchema,
+])
+
+export const noteSchema = z.looseObject({
+  id: z.string(),
+  text: z.string(),
+  on: anchorSchema,
+})
+
 export const approvalStateSchema = z.enum([
   "pending",
   "approved",
@@ -366,6 +434,7 @@ export const steerEventSchema = z.looseObject({
   id: z.string(),
   text: z.string(),
   attachments: z.array(attachmentRefSchema).optional(),
+  notes: z.array(noteSchema).optional(),
   lines: z.array(z.string()).optional(),
 })
 
@@ -770,74 +839,6 @@ export const sessionOptionSchema = z.looseObject({
   label: z.string(),
   value: z.string(),
   choices: z.array(z.looseObject({ value: z.string(), label: z.string() })),
-})
-
-// --- Notes (notes spec 5.2 to 5.5) ------------------------------------------
-// The schemas check the shape. The limits are in `notesProblem`, so a cap
-// can change with no change to what a reader of the log takes.
-
-export const textAnchorSchema = z.looseObject({
-  kind: z.literal("text"),
-  seq: z.number(),
-  start: z.number(),
-  end: z.number(),
-  quote: z.string(),
-  prefix: z.string(),
-  suffix: z.string(),
-})
-
-const diffSideSchema = z.enum(["old", "new"])
-
-export const diffAnchorSchema = z.looseObject({
-  kind: z.literal("diff"),
-  file: z.string(),
-  side: diffSideSchema,
-  startSide: diffSideSchema.optional(),
-  start: z.number(),
-  end: z.number(),
-  source: z.union([
-    z.looseObject({ seq: z.number() }),
-    z.looseObject({ commit: z.string() }),
-  ]),
-  lines: z.string(),
-})
-
-export const pageAnchorSchema = z.looseObject({
-  kind: z.literal("page"),
-  page: z.union([
-    z.looseObject({ attachment: z.string() }),
-    z.looseObject({ seq: z.number(), block: z.number() }),
-  ]),
-  selector: z.string(),
-  tag: z.string(),
-  quote: z.string().optional(),
-  prefix: z.string().optional(),
-  suffix: z.string().optional(),
-  label: z.string().optional(),
-  more: z.array(z.string()).optional(),
-})
-
-const knownKinds: readonly string[] = ANCHOR_KINDS
-
-/**
- * An anchor of a kind that this reader does not know (rule 3). A known kind
- * with a wrong shape fails, so it never reads as an unknown one.
- */
-export const otherAnchorSchema = z.looseObject({
-  kind: z.string().refine((kind) => !knownKinds.includes(kind)),
-})
-
-export const anchorSchema = z.union([
-  textAnchorSchema,
-  diffAnchorSchema,
-  pageAnchorSchema,
-  otherAnchorSchema,
-])
-
-export const noteSchema = z.looseObject({
-  id: z.string(),
-  text: z.string(),
-  on: anchorSchema,
 })
 
 export const draftSchema = z.looseObject({
