@@ -127,7 +127,9 @@ export function ThreadPending({ threadId }: { threadId: string }) {
   })
   const holds = (list: readonly { id: string }[] | undefined) =>
     list?.some((thread) => thread.id === threadId) ?? false
-  if (holds(threads) || holds(archived)) return <ThreadViewSkeleton />
+  if (holds(threads) || holds(archived)) {
+    return <ThreadViewSkeleton threadId={threadId} />
+  }
   if (threads === undefined || archived === undefined) {
     return <div aria-busy className="h-full" />
   }
