@@ -48,6 +48,10 @@ test.afterAll(async () => {
 test.beforeEach(async () => {
   await page.goto("app://app/settings")
   await page.waitForLoadState("load")
+  // The Settings page reads the settings path of the runner once the runner
+  // answers. Its switch shows when that read ends, so it is not one of the
+  // check's own.
+  await page.locator('[data-slot="auto-fix"] [role="switch"]').waitFor()
   runner.requests.length = 0
   runner.closed.length = 0
   consoleLines.length = 0
