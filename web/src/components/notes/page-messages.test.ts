@@ -114,7 +114,7 @@ describe("the page channel", () => {
     first.post(ready)
     first.frame.dispatchEvent(new Event("load"))
     first.frame.dispatchEvent(new Event("load"))
-    first.post(ready)
+    // No new "ready": the second load alone closes the channel.
     first.post(textPick)
     // The loss clears the pick that the app shows, and nothing comes after.
     expect(first.picks).toEqual([null])
