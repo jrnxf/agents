@@ -14,7 +14,7 @@ import { mkdirSync } from "node:fs"
 import { open, readdir, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 
-import { attachmentLimits, nameIsValid } from "./limits"
+import { attachmentLimits, MIB, nameIsValid } from "./limits"
 
 import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
 
@@ -124,8 +124,6 @@ async function* chunksOf(
   }
   yield* body
 }
-
-const MIB = 1024 * 1024
 
 /**
  * Writes the body to `temp` with mode 0600, and hashes it as it reads. It

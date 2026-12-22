@@ -45,7 +45,7 @@ import {
   type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
-import { attachmentLimits, nameIsValid } from "../attachments/limits"
+import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
@@ -438,8 +438,6 @@ const attachmentsRefusal: Refusal = {
   code: HOST_REFUSAL.attachments,
   message: "The agent of this thread takes no attachments yet.",
 }
-
-const MIB = 1024 * 1024
 
 /** The files of a draft that passed the checks, or why they did not. */
 type CheckedFiles =

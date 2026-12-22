@@ -17,7 +17,6 @@ import { disposition } from "@jrnxf/agents/chat/server"
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 
-import { attachmentLimits, nameIsValid } from "../attachments/limits"
 import { AttachmentRefused, type RefusedCode } from "../attachments/store"
 import { HostStopped, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
@@ -246,8 +245,6 @@ const REFUSED_STATUS: Record<RefusedCode, number> = {
   image_too_large: 413,
 }
 
-const FILE_MIB = attachmentLimits.fileBytes / (1024 * 1024)
-
 /** `POST /v1/attachments?name=`: the raw bytes, streamed to the store. */
 async function uploadAttachment(
   core: Runner,
@@ -262,35 +259,26 @@ async function uploadAttachment(
   if (!Number.isSafeInteger(length)) {
     return problem(400, "body_invalid", "The Content-Length is not a number.")
   }
-  if (length === 0 || request.body === null) {
-    return problem(400, "body_invalid", "The file is empty.")
-  }
+  // `put` checks the name, an empty body and the 50 MiB of a file from the
+  // length, before it reads a byte of the body.
   const name = url.searchParams.get("name") ?? ""
-  if (!nameIsValid(name)) {
-    return problem(
-      400,
-      "name_invalid",
-      `A name has 1 to ${attachmentLimits.nameLength} characters, with no "/", no control character and no leading ".".`,
-    )
-  }
-  // From the header, before the runner reads a byte of the body.
-  if (length > attachmentLimits.fileBytes) {
-    return problem(
-      413,
-      "file_too_large",
-      `A file can be at most ${FILE_MIB} MiB.`,
-    )
-  }
   try {
-    const attachment = await core.attachments.put(request.body, name, {
-      length,
-    })
+    const attachment = await core.attachments.put(
+      request.body ?? new Uint8Array(0),
+      name,
+      { length },
+    )
     return Response.json({ attachment }, { status: 201 })
   } catch (error) {
     if (error instanceof AttachmentRefused) {
       return problem(REFUSED_STATUS[error.code], error.code, error.message)
     }
-    throw error
+    // A full disk or a folder the runner cannot write, as a command answers.
+    return problem(
+      500,
+      "runner_failed",
+      error instanceof Error ? error.message : String(error),
+    )
   }
 }
 

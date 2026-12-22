@@ -2,7 +2,8 @@
 // owner's picks of 2026-12-21, item 2). The host has limits of its own
 // (platform/attachments/limits.ts). These follow T3 Code.
 
-const MIB = 1024 * 1024
+/** One mebibyte, the unit of each limit. */
+export const MIB = 1024 * 1024
 
 export const attachmentLimits = {
   /** One image. */
