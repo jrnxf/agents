@@ -35,6 +35,8 @@ const defaultIdleMs = 120_000
 const defaultIdleNoLoadMs = 1_800_000
 const defaultStopGraceMs = 5_000
 const defaultStartupMs = 60_000
+/** The end of the stderr of the agent that a failure shows. */
+const stderrKeep = 4096
 
 /** The JSON-RPC code of an ACP agent that needs a sign-in. */
 const authRequired = -32_000
@@ -148,6 +150,8 @@ type Proc = {
   gone: boolean
   /** Resolves when the driver handled the exit. */
   handled: Promise<void>
+  /** The last bytes of its stderr, for a failure text. Never logged. */
+  stderr: () => string
 }
 
 type Turn = {
@@ -309,7 +313,7 @@ export function makeAcpDriver(
   // the agent before it. "Default" undoes only these: a value that the
   // agent switched to by itself stays.
   const set: Record<"mode" | "model", Pick | null> = { mode: null, model: null }
-  // The cost of the session so far, from `usage_update` (unstable ACP).
+  // The cost of the session so far, from `usage_update`.
   let sessionCost: number | null = null
   let proc: Proc | null = null
   let live: Turn | null = null
@@ -423,20 +427,18 @@ export function makeAcpDriver(
   function onUpdate(p: Proc, params: acp.SessionNotification) {
     if (params.sessionId !== p.sessionId) return
     const update = params.update
-    const kind: string = update.sessionUpdate
-    if (kind === "current_mode_update" && modeSetter?.via === "mode") {
-      p.held.mode = (update as { currentModeId: string }).currentModeId
+    if (
+      update.sessionUpdate === "current_mode_update" &&
+      modeSetter?.via === "mode"
+    ) {
+      p.held.mode = update.currentModeId
     }
-    if (kind === "config_option_update") {
-      readSession(p, {
-        configOptions: (update as { configOptions: acp.SessionConfigOption[] })
-          .configOptions,
-      })
+    if (update.sessionUpdate === "config_option_update") {
+      readSession(p, { configOptions: update.configOptions })
     }
-    if (kind === "usage_update") {
-      const cost = (update as { cost?: unknown }).cost
-      if (isRecord(cost) && cost["currency"] === "USD") {
-        sessionCost = count(cost["amount"])
+    if (update.sessionUpdate === "usage_update") {
+      if (update.cost?.currency === "USD") {
+        sessionCost = count(update.cost.amount)
       }
       return
     }
@@ -530,7 +532,7 @@ export function makeAcpDriver(
         ? stoppedEnd()
         : errorResult(
             "error_during_execution",
-            `${agent.name} exited during the turn.`,
+            withStderr(p, `${agent.name} exited during the turn.`),
           ),
     )
   }
@@ -547,6 +549,14 @@ export function makeAcpDriver(
     return messageOf(error)
   }
 
+  // A failure text with the end of the stderr of the agent.
+  function withStderr(p: Proc, text: string) {
+    const tail = p.stderr()
+    return tail === ""
+      ? text
+      : `${text}\n${agent.name} stderr (last 4 KB):\n${tail}`
+  }
+
   async function call<T>(p: Proc, method: string, run: () => Promise<T>) {
     try {
       return await run()
@@ -560,7 +570,12 @@ export function makeAcpDriver(
       cwd: config.cwd,
       env: { ...process.env, ...agent.env },
       detached: true,
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    let stderr = Buffer.alloc(0)
+    child.stderr?.on("data", (data: Buffer) => {
+      const joined = Buffer.concat([stderr, data])
+      stderr = joined.subarray(Math.max(0, joined.length - stderrKeep))
     })
     const gone = new Promise<void>((resolve) => {
       child.once("exit", () => {
@@ -602,6 +617,7 @@ export function makeAcpDriver(
       owner: turn.id,
       gone: false,
       handled: Promise.resolve(),
+      stderr: () => stderr.toString("utf8").trim(),
     }
     p = started
     started.handled = gone.then(() => {
@@ -637,11 +653,16 @@ export function makeAcpDriver(
     try {
       const init = await call(started, "initialize", () =>
         peer.request("initialize", {
-          protocolVersion: acp.PROTOCOL_VERSION,
+          protocolVersion: 1,
           clientCapabilities: {},
           clientInfo: { name: "agents", version: "1" },
         }),
       )
+      if (init.protocolVersion !== 1) {
+        throw new Error(
+          `${agent.name} speaks ACP version ${init.protocolVersion}, and the runner speaks only version 1.`,
+        )
+      }
       started.canLoad = init.agentCapabilities?.loadSession === true
       const method = init.authMethods?.[0]
       if (method !== undefined) {
@@ -668,17 +689,19 @@ export function makeAcpDriver(
           peer.request("session/new", { cwd: config.cwd, mcpServers: [] }),
         )
         started.sessionId = opened.sessionId
-        // A new session holds no pick of the driver.
+        // A new session holds no pick of the driver and no cost yet.
         set.mode = null
         set.model = null
+        sessionCost = null
         readSession(started, opened)
       }
       sessionId = started.sessionId
       save()
       return started
     } catch (error) {
+      // The exit handled, the stderr is whole.
       await close(started)
-      throw error
+      throw new Error(withStderr(started, messageOf(error)), { cause: error })
     } finally {
       timers.clear(startup)
     }

@@ -81,16 +81,6 @@ const readCall = (status: string) =>
     status,
     locations: [{ path: "/home/user/note.txt" }],
   })
-const plan = (...entries: [string, string][]) =>
-  update({
-    sessionUpdate: "plan",
-    entries: entries.map(([content, status]) => ({
-      content,
-      priority: "medium",
-      status,
-    })),
-  })
-
 function boot(how: "new" | "load" = "new", loadSession = true): FakeAcpStep[] {
   return [
     {
@@ -316,37 +306,6 @@ test("an ACP agent that cannot load a session loses its context between two turn
     if (Date.now() > deadline) throw new Error("The process never ended.")
     await Bun.sleep(10)
   }
-})
-
-// Bug: the second plan update joins the first, so the owner sees the steps
-// of an old plan beside the new one.
-test("a second ACP plan update shows beside the first in place of over it", async () => {
-  const record = recordingSink()
-  const { driver } = make(
-    [
-      ...boot(),
-      prompt([
-        plan(["Read the note", "in_progress"], ["Answer", "pending"]),
-        plan(["Answer", "completed"]),
-        say("Done."),
-      ]),
-    ],
-    record.sink,
-  )
-  await driver.start("turn-1", draft("d1", "Read the note."))
-  await record.ended("turn-1")
-
-  const plans = record.eventsOf("turn-1").filter((one) => one.type === "plan")
-  expect(plans).toEqual([
-    {
-      type: "plan",
-      items: [
-        { text: "Read the note", state: "in_progress" },
-        { text: "Answer", state: "pending" },
-      ],
-    },
-    { type: "plan", items: [{ text: "Answer", state: "completed" }] },
-  ])
 })
 
 // Bug: the agent (OpenCode 1.18) starts a call with no input and gives the

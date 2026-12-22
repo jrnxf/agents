@@ -6,6 +6,7 @@
 // when the next kind of update comes, or at the end of the turn.
 import type {
   ContentBlock,
+  PlanEntry,
   SessionUpdate,
   ToolCall,
   ToolCallContent,
@@ -79,6 +80,16 @@ const planStates: Record<string, PlanEvent["items"][number]["state"]> = {
 // Kinds that need no event and no log line: the message of the user is the
 // entry of the queue, and the command list has no place in the protocol.
 const silent = new Set(["user_message_chunk", "available_commands_update"])
+
+function planOf(entries: readonly PlanEntry[]): PlanEvent {
+  return {
+    type: "plan",
+    items: entries.map((entry) => ({
+      text: entry.content,
+      state: planStates[entry.status] ?? "pending",
+    })),
+  }
+}
 
 function isObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -241,12 +252,12 @@ export function makeAcpMap(options: {
   }
 
   function beginTool(call: ToolCall | ToolCallUpdate): MapOut[] {
+    const out = flush()
     const known = tools.get(call.toolCallId)
     if (known !== undefined) {
       known.call = merge(known.call, call)
-      return []
+      return out
     }
-    const out = flush()
     const { name } = toolView(call)
     const step = nextStep++
     tools.set(call.toolCallId, {
@@ -334,15 +345,16 @@ export function makeAcpMap(options: {
         case "tool_call":
         case "tool_call_update":
           return updateTool(update)
-        case "plan": {
+        case "plan":
           // Each update holds the whole plan, so one event replaces the last.
-          const event: PlanEvent = {
-            type: "plan",
-            items: update.entries.map((entry) => ({
-              text: entry.content,
-              state: planStates[entry.status] ?? "pending",
-            })),
-          }
+          return [...flush(), { kind: "event", event: planOf(update.entries) }]
+        case "plan_update": {
+          // It replaces the whole plan too. A plan in markdown is the note.
+          const { plan } = update
+          const event =
+            plan.type === "items"
+              ? planOf(plan.entries)
+              : { ...planOf([]), note: plan.content }
           return [...flush(), { kind: "event", event }]
         }
         // The driver keeps the mode and the model that the agent holds.
