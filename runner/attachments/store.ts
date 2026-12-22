@@ -305,7 +305,7 @@ export function makeAttachmentStore(
     if (!nameIsValid(name)) {
       throw refused(
         "name_invalid",
-        `A name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character.`,
+        `A name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character, line separator or bidi control.`,
       )
     }
     if (length !== undefined && length > attachmentLimits.fileBytes) {
