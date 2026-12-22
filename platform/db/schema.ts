@@ -876,3 +876,88 @@ export const hubIdentity = pgTable("hub_identity", {
     .defaultNow()
     .notNull(),
 })
+
+// --- The hub copy and the mailbox (hub copy spec 5.5) -----------------------
+
+/** One runner that opened a line to the hub. */
+export const hubRunners = pgTable("hub_runners", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  version: integer("version").notNull(),
+  openedAt: timestamp("opened_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  heardAt: timestamp("heard_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  machine: json("machine"),
+  removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
+})
+
+/** The copy of one thread of a runner. */
+export const threadCopies = pgTable("thread_copies", {
+  threadId: uuid("thread_id").primaryKey(),
+  runnerId: text("runner_id").notNull(),
+  logId: text("log_id").notNull(),
+  seq: integer("seq").default(0).notNull(),
+  summary: json("summary").notNull(),
+  state: json("state"),
+  stateSeq: integer("state_seq").default(0).notNull(),
+  gaps: json("gaps"),
+  change: bigint("change", { mode: "number" })
+    .default(sql`nextval('thread_copy_changes')`)
+    .notNull(),
+  goneAt: timestamp("gone_at", { withTimezone: true, mode: "date" }),
+})
+
+/** The highest `change` of a gone copy that the hub removed. One row. */
+export const threadCopyPurged = pgTable("thread_copy_purged", {
+  id: boolean("id").default(true).primaryKey(),
+  change: bigint("change", { mode: "number" }).default(0).notNull(),
+})
+
+/** One entry of the copy of a thread. */
+export const threadEntries = pgTable(
+  "thread_entries",
+  {
+    threadId: uuid("thread_id").notNull(),
+    seq: integer("seq").notNull(),
+    at: bigint("at", { mode: "number" }).notNull(),
+    turn: text("turn"),
+    type: text("type").notNull(),
+    event: json("event").notNull(),
+    extra: json("extra"),
+  },
+  (table) => [primaryKey({ columns: [table.threadId, table.seq] })],
+)
+
+/** One command in the mailbox of the hub. */
+export const mailboxCommands = pgTable("mailbox_commands", {
+  id: uuid("id").primaryKey(),
+  threadId: uuid("thread_id").notNull(),
+  runnerId: text("runner_id").notNull(),
+  command: json("command").notNull(),
+  state: text("state").notNull(),
+  reason: json("reason"),
+  at: bigint("at", { mode: "number" }).notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true, mode: "date" }),
+  deviceId: uuid("device_id"),
+  position: bigserial("position", { mode: "number" }).notNull(),
+})
+
+/** The seen mark of the hub for one thread. */
+export const threadSeen = pgTable("thread_seen", {
+  threadId: uuid("thread_id").primaryKey(),
+  seq: integer("seq").notNull(),
+})
+
+/** One file that an entry of a copy names. */
+export const hubFiles = pgTable("hub_files", {
+  sha256: text("sha256").primaryKey(),
+  bytes: bigint("bytes", { mode: "number" }).notNull(),
+  mediaType: text("media_type").notNull(),
+  name: text("name"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
