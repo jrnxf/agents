@@ -2119,3 +2119,38 @@ test("a stored Codex thread is refused until a runner restart", async () => {
   await driver(h).held()
   await stateIs(h, "running")
 })
+
+// Bug: the models of Codex come from a probe that starts with the runner,
+// so a create with an effort at the start of the runner is refused.
+test("a create with an effort at the start of the runner is refused", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "runner-core-"))
+  folders.push(folder)
+  let models: Driver["models"] = []
+  // The probe of the provider answers a moment after the create came.
+  const probe = new Promise<void>((resolve) =>
+    setTimeout(() => {
+      models = [{ value: "m", label: "M", efforts: ["low", "high"] }]
+      resolve()
+    }, 20),
+  )
+  const runner = startRunner({
+    folder,
+    makeDriver: ({ sink }) =>
+      Object.defineProperty(
+        makeFakeDriver({ sink, script: holdTurn }),
+        "models",
+        {
+          get: () => models,
+        },
+      ),
+    processes: fakeProcesses().table,
+    keepAwake: { setTurns() {}, stop() {} },
+    beforeCreate: () => probe,
+  })
+  runners.push(runner)
+  const receipt = await runner.command({
+    ...create({ thread: crypto.randomUUID() }, "Say hi."),
+    effort: "high",
+  })
+  expect(receipt.state).toBe("accepted")
+})

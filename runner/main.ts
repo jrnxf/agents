@@ -49,6 +49,7 @@ import {
   codexPath,
   codexProvider,
   installCodex,
+  waitForCodexModels,
 } from "./providers/codex"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
 import { threadTools, toolInstructions } from "./tools"
@@ -299,6 +300,11 @@ async function main() {
   const core: Runner = startRunner({
     folder,
     makeDriver: driver,
+    // The host checks the effort of a new Codex thread against the models
+    // of the probe, which may still run at the start of the runner.
+    beforeCreate: async ({ provider }) => {
+      if (provider === "codex") await waitForCodexModels()
+    },
     onDeleted: (thread) => registry.revoke(thread),
     // The watch runs `gh` with the PATH of the login shell, read above.
     github: makeGithubClient(),
