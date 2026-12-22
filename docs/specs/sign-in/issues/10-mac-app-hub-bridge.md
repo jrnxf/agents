@@ -1,6 +1,6 @@
 # The Mac app keeps a hub credential and reaches the hub through the main process
 
-Status: not built.
+Status: built in PR 629.
 
 Wave 4. Spec: [sign-in and pairing](../spec.md), section 5.7 ("Pair a hub" steps 2 to 4, "The window reaches the hub through the main process" and "Where the credential lives"), and "done when" item 4 (its renderer half) and item 9. The owner's pick: section 6.1.3.
 
