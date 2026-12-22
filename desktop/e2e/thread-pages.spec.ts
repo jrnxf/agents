@@ -352,11 +352,16 @@ test("a thread opens at the older turn the owner left it at", async () => {
   // The owner reads turn 8, far before the tail. It is the first turn of
   // its page, so after the jump back the skeleton of the earlier turns is
   // right above it, in reach of a load on any screen.
-  await view.evaluate((element) => {
+  // Wait for the scroll event too: the view keeps the place from it.
+  await view.evaluate(async (element) => {
     const item = element.querySelector<HTMLElement>('[data-message-id="t8"]')
     if (item === null) return
+    const scrolled = new Promise((resolve) => {
+      element.addEventListener("scroll", resolve, { once: true })
+    })
     element.scrollTop +=
       item.getBoundingClientRect().top - element.getBoundingClientRect().top
+    await scrolled
   })
   await expect.poll(topMessage).toBe("t8")
 
