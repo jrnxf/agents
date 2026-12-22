@@ -680,7 +680,12 @@ async function recordThreadList(): Promise<void> {
     ask: refused,
     watch: () => () => {},
     pulls: null,
-    shows: { folders: refused, put: refused, record: refused },
+    shows: {
+      folders: refused,
+      put: refused,
+      discard: refused,
+      record: refused,
+    },
     children: makeChildren({
       threads: () => threads,
       log: () => null,

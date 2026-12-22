@@ -8,8 +8,9 @@
 // `threads/<thread>/files` when that is a real folder at its own path):
 // 1. The folders and the path go through `realpath`, so `../`, an absolute
 //    path, a link and a link to a folder all end at the real file. A real
-//    path outside each folder is refused. The home folder, and each folder
-//    that holds it (`/` too), is no folder of a thread.
+//    path outside each folder is refused. A folder that holds the home
+//    folder, the temp folder of the user or the data folder of the runner
+//    (`/`, `/Users`, `/private` too) is no folder of a thread.
 // 2. The open of that real path follows no link in any part of it: on macOS
 //    with `O_NOFOLLOW_ANY`. So a folder of the path swapped for a link after
 //    the check fails the open. On Linux, which has no such flag, the kernel
@@ -21,8 +22,8 @@
 
 import { constants } from "node:fs"
 import { open, readlink, realpath, type FileHandle } from "node:fs/promises"
-import { homedir } from "node:os"
-import { basename, isAbsolute, resolve, sep } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
 import { z } from "zod"
 
 import { attachmentLimits, MIB } from "../attachments/limits"
@@ -119,19 +120,39 @@ async function realOrNull(path: string): Promise<string | null> {
 }
 
 /**
- * The real folders of the thread that exist. The home folder and each
- * folder that holds it (`/Users`, `/`) are no folder of a thread: each file
- * of the owner is in them. With no real home folder, no folder counts.
+ * The real folders that no folder of a thread may be or hold: the home
+ * folder, the temp folder of the user and the data folder of the runner.
+ * On macOS the temp folder is `<folder>/T`, and `<folder>/C` beside it
+ * holds the caches of the user, so `<folder>` and `<folder>/C` are guarded. Null when one has
+ * no real path.
  */
-async function realFolders(folders: readonly string[]): Promise<string[]> {
-  const home = await realOrNull(homedir())
-  if (home === null) return []
+async function guardedFolders(data: string): Promise<string[] | null> {
+  const temp = await realOrNull(tmpdir())
+  const guarded = [await realOrNull(homedir()), temp, await realOrNull(data)]
+  if (process.platform === "darwin" && temp !== null && basename(temp) === "T")
+    guarded.push(dirname(temp), join(dirname(temp), "C"))
+  const real = guarded.filter((path) => path !== null)
+  return real.length === guarded.length ? real : null
+}
+
+/**
+ * The real folders of the thread that exist. A folder that is or holds a
+ * guarded folder is no folder of the thread: each file of the owner, or of
+ * the Mac, is in it. With a guarded folder that has no real path, no
+ * folder counts.
+ */
+async function realFolders(
+  folders: readonly string[],
+  data: string,
+): Promise<string[]> {
+  const guarded = await guardedFolders(data)
+  if (guarded === null) return []
   const real: string[] = []
   for (const folder of folders) {
     if (!isAbsolute(folder)) continue
     const path = await realOrNull(folder)
     if (path === null || path === sep) continue
-    if (path === home || inside(path, home)) continue
+    if (guarded.some((one) => path === one || inside(path, one))) continue
     real.push(path)
   }
   return real
@@ -243,26 +264,36 @@ function reserve(thread: string, bytes: number): () => void {
 }
 
 /**
- * The bytes of the open file as a stream. It stops at `cap` bytes, one past
- * the checked size, so a file that grew after the check is seen, and the
- * stream never reads more.
+ * The bytes of the open file as a stream of at most `size` bytes. A file
+ * that grew after the check fails the stream with `AttachmentRefused`, so
+ * the put throws and keeps no file and no row. It reads at most one byte
+ * past `size`.
  */
-function streamOf(handle: FileHandle, cap: number): ReadableStream<Uint8Array> {
+function streamOf(
+  handle: FileHandle,
+  size: number,
+): ReadableStream<Uint8Array> {
   let read = 0
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      const size = Math.min(CHUNK, cap - read)
-      if (size <= 0) {
-        controller.close()
-        return
-      }
-      const buffer = new Uint8Array(size)
-      const { bytesRead } = await handle.read(buffer, 0, size, null)
+      // Up to one byte past `size`, so a file that grew shows it.
+      const want = Math.min(CHUNK, size + 1 - read)
+      const buffer = new Uint8Array(want)
+      const { bytesRead } = await handle.read(buffer, 0, want, null)
       if (bytesRead === 0) {
         controller.close()
         return
       }
       read += bytesRead
+      if (read > size) {
+        controller.error(
+          new AttachmentRefused(
+            "file_too_large",
+            "it grew while the runner read it.",
+          ),
+        )
+        return
+      }
       controller.enqueue(buffer.subarray(0, bytesRead))
     },
   })
@@ -292,7 +323,7 @@ export const chatShow = defineTool({
   changes: false,
   async handler({ path, caption }, { caller, runner, toolUseId }) {
     const folders = await runner.shows.folders(caller.thread)
-    const roots = await realFolders(folders.roots)
+    const roots = await realFolders(folders.roots, folders.data)
     const opened = await openInside(roots, folders.cwd, path)
     if (!opened.ok) return fail(opened.message)
     const name = basename(opened.real)
@@ -310,7 +341,7 @@ export const chatShow = defineTool({
         const over = tooLarge(size, name, busy)
         if (over !== null) return fail(over)
         release = reserve(thread, size)
-        stored = await runner.shows.put(streamOf(opened.handle, size + 1), name)
+        stored = await runner.shows.put(streamOf(opened.handle, size), name)
       } catch (error) {
         if (error instanceof AttachmentRefused) {
           return fail(`${name} was not shown: ${error.message}`)
@@ -319,11 +350,6 @@ export const chatShow = defineTool({
       } finally {
         await opened.handle.close()
       }
-      // The stored file is the checked file, or a part of it.
-      if (stored.bytes > size) {
-        return fail(`${name} was not shown: it grew while the runner read it.`)
-      }
-      if (stored.bytes === 0) return fail(empty)
       const event: ChatShowEvent = {
         type: "chat.show",
         // Claude Code always sends the id of the call. Another client may not:
@@ -342,7 +368,10 @@ export const chatShow = defineTool({
         caller.turn,
         event,
       )
-      if (!recorded) return fail("The calling turn ended.")
+      if (!recorded) {
+        await runner.shows.discard(stored)
+        return fail("The calling turn ended.")
+      }
       return ok(`Shown to the owner: ${name}`)
     } finally {
       release?.()

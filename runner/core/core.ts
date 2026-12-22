@@ -631,7 +631,7 @@ export function startRunner(options: RunnerOptions): Runner {
     async folders(thread) {
       const host = hosts.get(thread)
       if (host === undefined || host.closed || host.deleting) {
-        return { cwd: homedir(), roots: [] }
+        return { cwd: homedir(), roots: [], data: options.folder }
       }
       const { folder } = host.facts().place
       const place = folder === undefined || folder === "" ? null : folder
@@ -641,9 +641,11 @@ export function startRunner(options: RunnerOptions): Runner {
       return {
         cwd: place ?? homedir(),
         roots: [place, files].filter((root) => root !== null),
+        data: options.folder,
       }
     },
     put: (body, name) => attachments.put(body, name),
+    discard: (stored) => attachments.discard(stored),
     async record(thread, turn, event) {
       const host = hosts.get(thread)
       if (host === undefined || host.closed || host.deleting) return false

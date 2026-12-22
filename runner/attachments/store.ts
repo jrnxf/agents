@@ -99,6 +99,13 @@ export type AttachmentStore = {
   hold(owner: string, id: string): void
   release(owner: string, id: string): void
   /**
+   * Removes the file and the row that `put` gave as `stored`, for a show
+   * that did not commit (spec 5.10). It removes nothing when the row came
+   * before that put, another put of the same bytes came after it, an owner
+   * holds it, or a draft pins it. True when it removed them.
+   */
+  discard(stored: StoredAttachment): Promise<boolean>
+  /**
    * Removes each file and row that no owner holds and whose last upload is
    * older than 24h, then each file that has no row. Then it hashes each
    * file that it did not hash before, and removes a file whose bytes do not
@@ -282,6 +289,11 @@ export function makeAttachmentStore(
   // time, so the sweep never removes the file of a row that a put wrote.
   let last: Promise<unknown> = Promise.resolve()
   let made = false
+  // The number of the last put of each id, and the number of each answer
+  // whose put made the row: `discard` takes only the bytes of its own put.
+  let puts = 0
+  const lastPut = new Map<string, number>()
+  const madeBy = new WeakMap<StoredAttachment, number>()
 
   function exclusive<T>(work: () => Promise<T>): Promise<T> {
     const result = last.then(work, work)
@@ -350,6 +362,8 @@ export function makeAttachmentStore(
           // no file.
           await syncFolder(dir)
         }
+        const number = ++puts
+        lastPut.set(written.hash, number)
         const row = rows.add(
           {
             id: written.hash,
@@ -362,7 +376,9 @@ export function makeAttachmentStore(
           },
           now(),
         )
-        return referenceOf(row, name)
+        const answer = referenceOf(row, name)
+        if (known === null) madeBy.set(answer, number)
+        return answer
       })
     } finally {
       inFlight.delete(temp)
@@ -419,6 +435,19 @@ export function makeAttachmentStore(
 
     hold: (owner, id) => rows.hold(owner, id),
     release: (owner, id) => rows.release(owner, id),
+
+    discard(stored) {
+      return exclusive(async () => {
+        const number = madeBy.get(stored)
+        if (number === undefined || lastPut.get(stored.id) !== number) {
+          return false
+        }
+        if (!rows.remove(stored.id, Number.POSITIVE_INFINITY)) return false
+        lastPut.delete(stored.id)
+        await rm(join(dir, stored.id), { force: true })
+        return true
+      })
+    },
 
     async sweep(at, signal) {
       const swept = await exclusive(async () => {

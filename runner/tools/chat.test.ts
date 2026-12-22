@@ -3,10 +3,12 @@
 // path as Claude Code does, with the id of the call in `_meta`.
 import { afterEach, expect, mock, test } from "bun:test"
 import {
+  appendFileSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -62,8 +64,7 @@ type Setup = {
   drivers: Map<string, FakeDriver>
 }
 
-function setup(): Setup {
-  const data = tempFolder("chat-show-data-")
+function setup(data = tempFolder("chat-show-data-")): Setup {
   const clock = { t: 1_767_225_600_000 }
   const registry = makeTokenRegistry()
   const server = startToolServer({
@@ -215,6 +216,8 @@ test("the agent shows a file from outside its folder through a link", async () =
   // `GET /v1/attachments/:id` reads this.
   const opened = await s.runner.attachments.open(hashOf(page))
   expect(await opened?.file.text()).toBe(page)
+  // A show makes no folder of copies.
+  expect(existsSync(join(s.data, THREADS_FOLDER, thread))).toBe(false)
 
   // A link to a file, a link to a folder, `../` and an absolute path.
   for (const path of [
@@ -353,7 +356,9 @@ test("a link in place of the files folder does not widen the roots", async () =>
 })
 
 // Bug: the total was read before each put, so shows at the same time each
-// passed it. Three files of 34 MiB pass 100 MiB, so one must be refused.
+// passed it. Here each record waits, so the shows overlap for sure: a show
+// keeps its bytes of the total until its record ends, then the log counts
+// them. Three files of 34 MiB pass 100 MiB, so one must be refused.
 test("parallel shows store more than the total of a thread", async () => {
   const s = setup()
   const place = tempFolder("chat-show-place-")
@@ -362,37 +367,119 @@ test("parallel shows store more than the total of a thread", async () => {
   for (const n of [1, 2, 3]) {
     writeFileSync(join(place, `part-${n}.bin`), Buffer.alloc(size, n))
   }
+  // After the two, 30 MiB more fits in the total.
+  writeFileSync(join(place, "part-4.bin"), Buffer.alloc(30 * MIB, 4))
   const thread = await threadIn(s, place)
+  const record = s.runner.shows.record
+  let reached = 0
+  let open = () => {}
+  const gate = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  s.runner.shows.record = async (...args) => {
+    reached += 1
+    await gate
+    return record(...args)
+  }
 
-  const answers = await Promise.all(
-    [1, 2, 3].map((n) => show(s, thread, { path: `part-${n}.bin` })),
+  const first = show(s, thread, { path: "part-1.bin" })
+  await waitFor(() => reached === 1, "the first show records")
+  const second = show(s, thread, { path: "part-2.bin" })
+  await waitFor(() => reached === 2, "the second show records")
+  expect((await show(s, thread, { path: "part-3.bin" })).error).toContain(
+    "100 MiB in all",
   )
-  const refused = answers.flatMap((answer) =>
-    answer.error === null ? [] : [answer.error],
-  )
-  expect(refused).toHaveLength(1)
-  expect(refused[0]).toContain("100 MiB in all")
+  open()
+  expect((await first).error).toBeNull()
+  expect((await second).error).toBeNull()
+  // Each show gave its bytes back when it ended.
+  expect((await show(s, thread, { path: "part-4.bin" })).error).toBeNull()
   const total = shown(s, thread).reduce((sum, e) => sum + e.file.bytes, 0)
-  expect(total).toBe(2 * size)
+  expect(total).toBe(2 * size + 30 * MIB)
 })
 
-// Bug: only `/` and the home folder itself were refused, so a place at
-// `/Users` (or `/private` on macOS) showed any file of the Mac.
-test("a place that holds the home folder shows a file of the owner", async () => {
+// Bug: a show that the runner refused after its put left the bytes in the
+// store for 24h, so a file that grows filled the disk with refused shows.
+test("a refused show keeps no file in the store", async () => {
   const s = setup()
+  const place = tempFolder("chat-show-place-")
+  writeFileSync(join(place, "log.txt"), "the first line")
+  writeFileSync(join(place, "page.html"), "<p>The page.</p>")
+  const thread = await threadIn(s, place)
+  const store = join(s.data, ATTACHMENTS_FOLDER)
+  const stored = () => (existsSync(store) ? readdirSync(store) : [])
+  const { put, record } = s.runner.shows
+
+  // The file grows between the check of its size and its read.
+  s.runner.shows.put = (body, name) => {
+    appendFileSync(join(place, "log.txt"), ", and a second one")
+    return put(body, name)
+  }
+  expect((await show(s, thread, { path: "log.txt" })).error).toBe(
+    "log.txt was not shown: it grew while the runner read it.",
+  )
+  expect(stored()).toEqual([])
+
+  s.runner.shows.put = put
+  s.runner.shows.record = async () => false
+  expect((await show(s, thread, { path: "page.html" })).error).toBe(
+    "The calling turn ended.",
+  )
+  expect(stored()).toEqual([])
+  s.runner.shows.record = record
+  expect(shown(s, thread)).toEqual([])
+})
+
+// Bug: only `/` and the home folder itself were refused, so a place at a
+// folder that holds the home folder, the temp and cache folders of the user
+// or the data folder of the runner (`/Users`, `/private` on macOS) showed
+// any file in it.
+test("a place that holds the home, temp or data folder shows a file of the owner", async () => {
+  // The folder that holds the data folder of the runner, and no other.
+  const above = tempFolder("chat-show-above-")
+  const s = setup(join(above, "data"))
   const parent = tempFolder("chat-show-parent-")
-  const home = join(parent, "owner")
-  mkdirSync(home)
+  const owner = { home: join(parent, "owner") }
+  mkdirSync(owner.home)
   writeFileSync(join(parent, "hosts"), "a file of the Mac")
+  // The temp folder of the user, as macOS makes it: `<folder>/T`, beside
+  // the caches in `<folder>/C`.
+  const vars = tempFolder("chat-show-vars-")
+  const user = join(vars, "user")
+  mkdirSync(join(user, "T"), { recursive: true })
+  mkdirSync(join(user, "C"))
+  writeFileSync(join(vars, "secret"), "a file of another user")
+  writeFileSync(join(user, "T", "draft"), "a temp file of another app")
+  writeFileSync(join(user, "C", "cookies"), "a cache of the owner")
+  writeFileSync(join(above, "beside"), "a file beside the data folder")
+  const place = tempFolder("chat-show-place-")
+  writeFileSync(join(place, "notes.txt"), "the notes")
+
   const realOs = { ...os }
-  mock.module("node:os", () => ({ ...realOs, homedir: () => home }))
+  mock.module("node:os", () => ({
+    ...realOs,
+    homedir: () => owner.home,
+    tmpdir: () => join(user, "T"),
+  }))
   try {
-    const thread = await threadIn(s, parent)
-    expect(await show(s, thread, { path: "hosts" })).toEqual({
-      error: NO_FOLDER,
-      value: null,
-    })
-    expect(shown(s, thread)).toEqual([])
+    const refused = async (folder: string, path: string) => {
+      const thread = await threadIn(s, folder)
+      expect(await show(s, thread, { path })).toEqual({
+        error: NO_FOLDER,
+        value: null,
+      })
+    }
+    await refused(parent, "hosts")
+    await refused(vars, "secret")
+    await refused(join(user, "T"), "draft")
+    await refused(above, "beside")
+    // Only macOS keeps the caches of the user beside its temp folder.
+    if (process.platform === "darwin") {
+      await refused(join(user, "C"), "cookies")
+    }
+    // A home folder with no real path: no folder counts.
+    owner.home = join(parent, "gone")
+    await refused(place, "notes.txt")
   } finally {
     mock.module("node:os", () => realOs)
   }

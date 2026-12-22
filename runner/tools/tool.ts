@@ -84,14 +84,19 @@ export type ShowAccess = {
    * Where the thread may show a file from. `cwd` is where its agent works,
    * which a relative path starts at. `roots` are the folders whose files it
    * may show: the folder of its place, and the folder of its copies when
-   * that is a real folder at its own path (spec 5.9).
+   * that is a real folder at its own path (spec 5.9). `data` is the data
+   * folder of the runner: a folder that holds it is no root.
    */
-  folders(thread: string): Promise<{ cwd: string; roots: string[] }>
+  folders(
+    thread: string,
+  ): Promise<{ cwd: string; roots: string[]; data: string }>
   /** Stores bytes with the limits of an upload (`AttachmentStore.put`). */
   put(
     body: ReadableStream<Uint8Array> | Uint8Array,
     name: string,
   ): Promise<StoredAttachment>
+  /** Removes the bytes of a put whose show did not commit (`discard`). */
+  discard(stored: StoredAttachment): Promise<boolean>
   /**
    * Writes the `chat.show` entry in the turn and holds its file for the
    * thread, in one step. False when the turn ended or the thread is gone.
