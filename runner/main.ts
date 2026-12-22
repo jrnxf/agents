@@ -201,6 +201,7 @@ async function makeDriver(
     settings,
     records,
     files,
+    agents,
   }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
       return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
@@ -220,7 +221,7 @@ async function makeDriver(
         ...(data !== null && isCodexData(data) ? { data } : {}),
       })
     }
-    // An ACP agent of AGENTS_RUNNER_ACP_AGENTS (`drivers/acp/agents.ts`).
+    // An ACP agent that the owner added in Settings (`drivers/acp/agents.ts`).
     const acp = makeAcpAgentDriver({
       provider,
       thread,
@@ -229,6 +230,7 @@ async function makeDriver(
       data,
       settings,
       records,
+      agents,
     })
     if (acp !== null) return acp
     if (provider !== "claude") throw new UnknownProvider(provider)

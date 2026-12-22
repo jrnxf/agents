@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -127,6 +127,30 @@ const VERSION_7 = `
 ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 `
 
+// Version 8: the ACP agents of the owner (more drivers spec 5.10), and
+// the receipts of the commands of the runner itself (`acp_agent.add` and
+// `acp_agent.remove`). A receipt keeps a SHA-256 of its command, not the
+// command: an add holds the environment of the agent, and a remove must
+// leave no copy of it. `modes` and `models` hold the lists of the last
+// session of the agent, as JSON text, or null before one.
+const VERSION_8 = `
+CREATE TABLE acp_agents (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  command TEXT NOT NULL,
+  args TEXT NOT NULL,
+  env TEXT NOT NULL,
+  added_at INTEGER NOT NULL,
+  modes TEXT,
+  models TEXT
+) STRICT;
+CREATE TABLE runner_receipts (
+  command TEXT PRIMARY KEY NOT NULL,
+  digest TEXT NOT NULL,
+  receipt TEXT NOT NULL
+) STRICT;
+`
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
 const STEPS = [
   VERSION_1,
@@ -136,6 +160,7 @@ const STEPS = [
   VERSION_5,
   VERSION_6,
   VERSION_7,
+  VERSION_8,
 ]
 
 /**

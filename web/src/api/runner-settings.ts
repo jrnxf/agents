@@ -112,7 +112,7 @@ export function useRunnerSettings(): RunnerSettingsView {
 // reads it through the bridge, and a dev build in the browser reads the fake
 // source. The browser app has no runner, so it gets no path.
 
-function runnerRequest(
+export function runnerRequest(
   send: (request: Request) => Promise<Response>,
 ): RunnerRequest {
   return (path, init = {}) => {

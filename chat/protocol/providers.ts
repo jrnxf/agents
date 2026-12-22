@@ -18,6 +18,18 @@ export const providerInfoSchema = z.looseObject({
   defaultModel: z.string(),
   modes: z.array(z.looseObject({ value: z.string(), label: z.string() })),
   defaultMode: z.string(),
+  /**
+   * The command of an ACP agent that the owner added (spec 5.10), for the
+   * Settings screen. `env` holds only the names of its variables: no
+   * answer of the runner gives a value back.
+   */
+  agent: z
+    .looseObject({
+      command: z.string(),
+      args: z.array(z.string()),
+      env: z.array(z.string()),
+    })
+    .optional(),
 })
 
 export type ProviderInfo = z.infer<typeof providerInfoSchema>

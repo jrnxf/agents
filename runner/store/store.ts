@@ -11,6 +11,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 
+import { acpAgentRows, type AcpAgentRows } from "./acp-agents"
 import { attachmentRows, type AttachmentRows } from "./attachments"
 import { migrate } from "./migrate"
 import { run } from "./run"
@@ -274,6 +275,8 @@ export type Store = {
   deleteThread(thread: string, receipt?: KeptCommand): void
   /** The rows of the attachment store (runner spec 5.16). */
   readonly attachments: AttachmentRows
+  /** The ACP agents of the owner (more drivers spec 5.10). */
+  readonly acpAgents: AcpAgentRows
   close(): void
 }
 
@@ -720,6 +723,7 @@ export function openStore(options: StoreOptions): Store {
   return {
     runnerId: () => id,
     attachments: files,
+    acpAgents: acpAgentRows(orm),
 
     lane(thread) {
       const known = lanes.get(thread)

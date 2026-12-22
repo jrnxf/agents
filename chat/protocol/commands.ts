@@ -295,6 +295,9 @@ export const REFUSAL = {
    * code and rule as `POST /v1/attachments` (runner spec 5.9).
    */
   nameInvalid: "name_invalid",
+  // More drivers issue 11: the ACP agents of the runner.
+  /** The runner holds no ACP agent with this id. */
+  agentUnknown: "agent_unknown",
 } as const
 
 /**
@@ -499,7 +502,7 @@ function refuse(command: Command, reason: Refusal): Receipt {
 
 // JSON with the keys of each object in order, so two bodies that differ
 // only in the order of their keys are the same command.
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) =>
     v !== null && typeof v === "object" && !Array.isArray(v)
       ? Object.fromEntries(
@@ -507,4 +510,79 @@ function canonical(value: unknown): string {
         )
       : v,
   )
+}
+
+// More drivers issue 11: the commands of the runner itself (spec 5.10). They
+// name no thread, so they go to `POST /v1/commands`, not to the path of a
+// thread. The runner keeps a receipt for each id, as for the commands of a
+// thread, so a retry has one effect (rule 6).
+
+/** The name of an environment variable, as a shell takes it. */
+const envNameSchema = z
+  .string()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "A variable name holds A-Z, 0-9 and _.")
+
+/** The most variables and arguments that one agent takes. */
+export const MAX_AGENT_ENV = 64
+export const MAX_AGENT_ARGS = 64
+
+/**
+ * Adds an ACP agent: the command that the owner names (spec 7.2). The id of
+ * the command becomes the id of the agent, which its threads name as their
+ * provider. The environment is stored as plain text on the runner, and no
+ * answer of the runner gives it back.
+ */
+export const acpAgentAddSchema = z.looseObject({
+  id: z.uuid(),
+  type: z.literal("acp_agent.add"),
+  /** The name that the owner reads, as "Gemini CLI". */
+  name: z.string().trim().min(1).max(80),
+  /** The program: a name that the PATH finds, or a full path. */
+  command: z.string().trim().min(1).max(4096),
+  args: z.array(z.string().max(4096)).max(MAX_AGENT_ARGS).optional(),
+  env: z
+    .record(envNameSchema, z.string().max(16_384))
+    .refine((env) => Object.keys(env).length <= MAX_AGENT_ENV, {
+      message: `An agent takes at most ${MAX_AGENT_ENV} variables.`,
+    })
+    .optional(),
+})
+
+/** Removes an ACP agent. Its threads keep their logs. */
+export const acpAgentRemoveSchema = z.looseObject({
+  id: z.uuid(),
+  type: z.literal("acp_agent.remove"),
+  /** The id of the agent: the id of its add command. */
+  agent: z.uuid(),
+})
+
+export const runnerCommandSchema = z.discriminatedUnion("type", [
+  acpAgentAddSchema,
+  acpAgentRemoveSchema,
+])
+
+export type RunnerCommand = z.infer<typeof runnerCommandSchema>
+
+const runnerCommandTypes: ReadonlySet<string> = new Set(
+  runnerCommandSchema.options.map((option) => option.shape.type.value),
+)
+
+const runnerHeadSchema = z.looseObject({ id: z.uuid(), type: z.string() })
+
+/**
+ * The refused receipt of a runner command whose type this runner does not
+ * know, as `refuseUnknownCommand` gives for a thread. Null for any other
+ * body: parse it with `runnerCommandSchema`.
+ */
+export function refuseUnknownRunnerCommand(body: unknown): Receipt | null {
+  const head = runnerHeadSchema.safeParse(body)
+  if (!head.success || runnerCommandTypes.has(head.data.type)) return null
+  return {
+    command: head.data.id,
+    state: "refused",
+    reason: {
+      code: REFUSAL.commandUnknown,
+      message: `This runner does not know the command ${head.data.type}.`,
+    },
+  }
 }

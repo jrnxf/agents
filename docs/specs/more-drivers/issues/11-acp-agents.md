@@ -1,5 +1,7 @@
 # The ACP agents of the owner
 
+Status: in review as a pull request.
+
 Wave 5. Spec: [more drivers](../spec.md), sections 5.10 and 7.2.
 
 ## What
@@ -26,6 +28,18 @@ The owner picked a command that they name, as Zed and T3 Code offer (spec sectio
 
 1. "an added agent with a wrong command shows as ready"
 2. "an agent added twice by a retry shows two times"
+
+## What the work changed
+
+- The id of an agent is the id of its `acp_agent.add` command. Its threads name it as their provider, and it cannot clash with `claude` or `codex`.
+- The runner commands go to a new path, `POST /v1/commands`, with their own schema (`runnerCommandSchema`). They name no thread, so they stay out of the thread commands.
+- A new table `runner_receipts` keeps the receipt of each runner command with a SHA-256 of the command, not the command. The body holds the environment, and a remove must leave no copy of it. A retry after a remove gets the first receipt and adds nothing.
+- `acp_agents` also has `added_at`, `modes` and `models`: the lists of the last session, so a restart keeps them (item 4).
+- A provider of kind `acp` has an `agent` field: the command, the arguments and the names of the environment, never a value. Settings shows the values masked.
+- `acp_agent.remove` of an id that no agent has is refused with the new code `agent_unknown`.
+- The add answers after the check of the agent (at most 15s), so Settings shows the state at once. OpenCode answered `initialize` in about 4.6s on a Mac.
+- The two lines in `runner/server/server.ts` that serve `/v1/commands` and pass the agents to `GET /v1/providers` wait for the release of a claim on that file. The logic is in `runner/server/runner-commands.ts`.
+- The dev variable `AGENTS_RUNNER_ACP_AGENTS` of issue 09 is gone: the store replaces it.
 
 ## Dependencies
 

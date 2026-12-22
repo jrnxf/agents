@@ -180,6 +180,11 @@ export type AcpDriverOptions = {
   stopGraceMs?: number
   startupMs?: number
   log?: (line: string) => void
+  /**
+   * Gets the mode and the model lists of each session, for the provider
+   * list of the agent (spec 5.7).
+   */
+  onSession?: (lists: { modes: DriverChoice[]; models: DriverChoice[] }) => void
 }
 
 /** How the agent takes a pick: a session mode, or a config option. */
@@ -362,6 +367,7 @@ export function makeAcpDriver(
   // The lists of the last session (spec section 5.7).
   let modes: DriverChoice[] = config.data?.modes ?? []
   let models: DriverChoice[] = config.data?.models ?? []
+  let toldLists: string | null = null
   let modeSetter: Setter | null = null
   let modelSetter: Setter | null = null
   // The picks that the driver set in the session, each with the value of
@@ -386,6 +392,12 @@ export function makeAcpDriver(
 
   function save() {
     if (sessionId === null) return
+    // Only a change of the lists goes on: `save` runs a few times a turn.
+    const lists = JSON.stringify([modes, models])
+    if (lists !== toldLists) {
+      toldLists = lists
+      config.onSession?.({ modes, models })
+    }
     sink.saved({
       sessionId,
       nextStep: map.nextStep(),

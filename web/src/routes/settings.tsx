@@ -1,5 +1,5 @@
 // The Settings screen of the Workspace (desktop shell spec 5.14, issue 10):
-// General, This Mac, Notifications, Approvals and Shortcut. The shell shows
+// General, This Mac, Providers, Notifications, Approvals and Shortcut. The shell shows
 // each group. The browser app hides This Mac and Shortcut, and keeps the
 // new thread defaults and the repository marks of the host.
 import { runsOnChoices } from "@jrnxf/agents/chat/client"
@@ -13,6 +13,8 @@ import {
   appSettings,
   useAppSettings,
 } from "@/api/new-thread-ports"
+import { readsMacRunner } from "@/api/runner-settings"
+import { AcpAgentsSetting } from "@/components/acp-agents-setting"
 import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
 import { PageHeader } from "@/components/page"
@@ -327,6 +329,11 @@ export function SettingsScreen() {
           {shell && <OpenAtLoginSetting api={shell} />}
         </SettingsGroup>
         <MacSettings />
+        {readsMacRunner && (
+          <SettingsGroup label="Providers" data-slot="providers">
+            <AcpAgentsSetting />
+          </SettingsGroup>
+        )}
         <SettingsGroup label="Notifications" data-slot="notifications">
           {shell && <MacAlertSettings />}
           {readsHost ? (

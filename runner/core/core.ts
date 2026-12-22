@@ -6,6 +6,11 @@ import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { providerModes } from "../providers"
+import {
+  makeAcpAgents,
+  type AcpAgents,
+  type CheckAcpAgent,
+} from "../providers/acp"
 import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
@@ -58,7 +63,12 @@ export type RunnerOptions = {
    * (runner spec 5.9).
    */
   makeDriver: (
-    input: Parameters<MakeDriver>[0] & { records: string; files: string },
+    input: Parameters<MakeDriver>[0] & {
+      records: string
+      files: string
+      /** The ACP agents of the owner (more drivers spec 5.10). */
+      agents: AcpAgents
+    },
   ) => Driver
   /**
    * Runs before the core takes a `thread.create`. The Codex provider waits
@@ -93,6 +103,8 @@ export type RunnerOptions = {
    * timer: the sweep at the start still runs.
    */
   sweepMs?: number
+  /** The check of an ACP agent. A test passes a fake one. */
+  checkAcpAgent?: CheckAcpAgent
 }
 
 export type Runner = {
@@ -163,6 +175,8 @@ export type Runner = {
   readonly pulls: PullRequestAccess | null
   /** The attachment store: the bytes and their rows (runner spec 5.9). */
   readonly attachments: AttachmentStore
+  /** The ACP agents of the owner, and their commands (spec 5.10). */
+  readonly acpAgents: AcpAgents
   /**
    * Resolves when the runner sent each notice that a crash lost (build
    * plan, gap 15), after `ready`.
@@ -224,6 +238,13 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     store: attachments,
   })
+  // More drivers issue 11: each agent gets its check at the start.
+  const acpAgents = makeAcpAgents({
+    rows: store.acpAgents,
+    now: clock,
+    ...(options.checkAcpAgent ? { check: options.checkAcpAgent } : {}),
+  })
+  acpAgents.checkAll()
   /**
    * The host of each thread. A host whose restart check failed stays here,
    * stopped, so each command of its thread rejects with `HostStopped` until
@@ -363,6 +384,7 @@ export function startRunner(options: RunnerOptions): Runner {
           ...input,
           records,
           files: copies.folder(thread),
+          agents: acpAgents,
         })
         modes.set(thread, providerModes(input.provider, driver.modes))
         models.set(thread, driver.models)
@@ -629,6 +651,7 @@ export function startRunner(options: RunnerOptions): Runner {
     children,
     pulls,
     attachments,
+    acpAgents,
     command,
     threads: (filter) => list.summaries(filter),
     followThreads: (cursor, filter) => list.follow(cursor, filter),
