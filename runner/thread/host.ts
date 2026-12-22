@@ -19,6 +19,7 @@ import {
   type AttachmentRef,
   type ApprovalEvent,
   type ApprovalUpdateEvent,
+  type ChatShowEvent,
   type Command,
   type DeltaEvent,
   type Draft,
@@ -184,6 +185,12 @@ export type ThreadHost = {
    * entry, and the call gives false.
    */
   link(event: PrLinkEvent, read: unknown): Promise<boolean>
+  /**
+   * Writes the `chat.show` entry of a tool call in its turn, and holds the
+   * file for the thread, in one step (runner spec 5.10). False when that
+   * turn no longer runs: the host then writes nothing.
+   */
+  show(turn: string, event: ChatShowEvent): Promise<boolean>
   mergeCancelled(number: number): Promise<void>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
@@ -1776,6 +1783,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           number,
         }
         commit({}, [append(queueState.turn ?? undefined, event)])
+      }),
+    show: (turn, event) =>
+      serial(async () => {
+        if (queueState.turn !== turn || !turnIsLive(turn)) return false
+        commit({ holds: [event.file.id] }, [append(turn, event)])
+        return true
       }),
     link: (event, read) =>
       serial(async () => {
