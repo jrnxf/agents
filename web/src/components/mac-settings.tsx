@@ -9,7 +9,11 @@ import {
 } from "@jrnxf/agents/chat/client"
 import * as React from "react"
 
-import { readsMacRunner, useRunnerSettings } from "@/api/runner-settings"
+import {
+  readsMacRunner,
+  useRunnerSettings,
+  useRunnerSettingsPath,
+} from "@/api/runner-settings"
 import { useRunnerView } from "@/components/runner-state"
 import {
   ChoiceControl,
@@ -284,6 +288,36 @@ function RunnerSettingRows() {
   )
 }
 
+/**
+ * The default of auto-fix for new pull requests (tools for threads issue 07),
+ * from the settings path of the runner.
+ */
+function AutoFixRow() {
+  const { values, change } = useRunnerSettingsPath()
+  return (
+    <SettingRow
+      data-slot="auto-fix"
+      title="Fix failed checks of new pull requests"
+      description={
+        values === null
+          ? NEEDS_NEWER_RUNNER
+          : "A failed check starts a fix turn, at most 3 tries in a row."
+      }
+    >
+      {values === undefined ? (
+        <SwitchSkeleton />
+      ) : (
+        <Switch
+          aria-label="Fix failed checks of new pull requests"
+          checked={values?.autoFix ?? false}
+          disabled={values === null}
+          onCheckedChange={(autoFix) => change({ autoFix })}
+        />
+      )}
+    </SettingRow>
+  )
+}
+
 /** The This Mac group, or nothing in the browser app. */
 export function MacSettings() {
   const view = useRunnerView()
@@ -299,6 +333,7 @@ export function MacSettings() {
         </>
       )}
       {view.state === "ok" && <RunnerSettingRows />}
+      {view.state === "ok" && <AutoFixRow />}
     </SettingsGroup>
   )
 }

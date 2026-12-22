@@ -1,9 +1,10 @@
 // Agent HTML (desktop shell spec, section 5.3, and issue 02, item 10). The
-// HTML of an agent is not trusted: it renders only in a sandboxed frame with
-// no `allow-same-origin` and no `allow-scripts`, so it has an opaque origin
-// and cannot call the runner. The HTML comes through the bridge and goes to
-// the frame as `srcdoc`. The frame never gets a runner URL as `src`: the
-// bridge and the navigation lock of the shell refuse that load.
+// HTML of an agent is not trusted: it renders only in the page frame
+// (notes/page-frame.tsx), with no `allow-same-origin`, so it has an opaque
+// origin and cannot call the runner. Only the page layer runs a script in
+// it. The HTML comes through the bridge and goes to the frame as `srcdoc`.
+// The frame never gets a runner URL as `src`: the bridge and the navigation
+// lock of the shell refuse that load.
 //
 // The real runner serves no attachment yet (runner issue 08), so no screen
 // uses this part until it does.
@@ -15,8 +16,8 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 import { useQuery } from "@tanstack/react-query"
 
-import { AGENT_FRAME_SANDBOX } from "../../../desktop/contract"
 import { keys } from "@/api/keys"
+import { PageFrame } from "@/components/notes/page-frame"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
@@ -33,8 +34,8 @@ async function fetchHtml(path: string, signal: AbortSignal): Promise<string> {
 
 /**
  * One page of agent HTML. `path` is a path of the runner, such as
- * `/v1/attachments/<id>`. `className` sizes the frame: the frame cannot
- * measure its page, as no script runs in it.
+ * `/v1/attachments/<id>`. `className` sizes the frame: the app cannot
+ * measure the page inside an opaque origin.
  */
 export function AgentHtml({
   path,
@@ -65,12 +66,5 @@ export function AgentHtml({
       </div>
     )
   }
-  return (
-    <iframe
-      className={cn(size, "rounded-md border bg-background")}
-      sandbox={AGENT_FRAME_SANDBOX}
-      srcDoc={html.data}
-      title={title}
-    />
-  )
+  return <PageFrame className={size} html={html.data} title={title} />
 }

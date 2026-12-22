@@ -1,19 +1,33 @@
 // One JSON line per expected client message. A step can send server requests
 // or notifications, leave a request open, answer it, or exit mid-request.
-import { readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+//
+// A message takes the first unused step of its method, or for a reply of the
+// client the first unused reply step that equals it. A message with no step
+// exits with code 2. The steps are one script for each process that the
+// folder starts, one after the other: a later process takes the steps that
+// an earlier one left. Each message that came is a line of `received.jsonl`.
+// The Codex turns that it reported open and not yet completed are in
+// `open-turns.json`, written before the line that changes them goes out.
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
-type Step = ({ method: string } | { reply: unknown }) & {
+export type FakeCodexStep = ({ method: string } | { reply: unknown }) & {
+  /** Sent before the answer. */
   send?: unknown[]
   result?: unknown
   error?: { code: number; message: string }
+  /** Sent after the answer. */
+  after?: unknown[]
   exit?: boolean
+  /** Before the exit, start a child that keeps stdout open for 30s. */
+  grandchild?: boolean
 }
 
-export function makeFakeCodex(folder: string, steps: Step[]): string {
+export function makeFakeCodex(folder: string, steps: FakeCodexStep[]): string {
   const script = join(folder, "script.jsonl")
   writeFileSync(script, steps.map((step) => JSON.stringify(step)).join("\n"))
+  rmSync(join(folder, "used"), { force: true })
   const path = join(folder, "codex")
   const args = [process.execPath, import.meta.path, script].map((s) =>
     JSON.stringify(s),
@@ -24,26 +38,100 @@ export function makeFakeCodex(folder: string, steps: Step[]): string {
   return path
 }
 
+/** Each message that the fake Codex of the folder got, in order. */
+export function receivedBy(folder: string): Record<string, unknown>[] {
+  let text = ""
+  try {
+    text = readFileSync(join(folder, "received.jsonl"), "utf8")
+  } catch {
+    return []
+  }
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+}
+
+/**
+ * The Codex turns that the fake reported open: a `turn/start` answer or a
+ * `turn/started`, with no `turn/completed` after it. A process that was
+ * killed keeps its last list.
+ */
+export function openTurnsOf(folder: string): string[] {
+  try {
+    return JSON.parse(
+      readFileSync(join(folder, "open-turns.json"), "utf8"),
+    ) as string[]
+  } catch {
+    return []
+  }
+}
+
+type Printed = {
+  method?: string
+  params?: { turn?: { id?: string } }
+  result?: { turn?: { id?: string; status?: string } }
+}
+
+function readUsed(path: string): Set<number> {
+  try {
+    return new Set(
+      readFileSync(path, "utf8").split("\n").filter(Boolean).map(Number),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+const open = new Set<string>()
+
+function print(message: unknown, folder: string) {
+  const { method, params, result } = message as Printed
+  const before = open.size
+  const started = method === "turn/started" ? params?.turn?.id : undefined
+  const answered =
+    result?.turn?.status === "inProgress" ? result.turn.id : undefined
+  const completed = method === "turn/completed" ? params?.turn?.id : undefined
+  for (const id of [started, answered]) if (id !== undefined) open.add(id)
+  if (completed !== undefined) open.delete(completed)
+  if (open.size !== before) {
+    writeFileSync(join(folder, "open-turns.json"), JSON.stringify([...open]))
+  }
+  console.log(JSON.stringify(message))
+}
+
 if (import.meta.main) {
   const script = process.argv[2]
   if (!script || process.argv[3] !== "app-server") process.exit(2)
-  const steps = readFileSync(script, "utf8").split("\n")
+  const folder = dirname(script)
+  const usedPath = join(folder, "used")
+  const steps = readFileSync(script, "utf8")
+    .split("\n")
+    .map((line) => JSON.parse(line) as FakeCodexStep)
   for await (const line of console) {
     if (!line) continue
+    appendFileSync(join(folder, "received.jsonl"), line + "\n")
     const message = JSON.parse(line) as { id?: number; method?: string }
     const { id, method } = message
-    const next = steps.shift()
-    if (!next) process.exit(2)
-    const step = JSON.parse(next) as Step
-    if ("reply" in step) {
-      if (!isDeepStrictEqual(message, step.reply)) process.exit(2)
-    } else if (method !== step.method) process.exit(2)
-    for (const message of step.send ?? []) console.log(JSON.stringify(message))
+    const used = readUsed(usedPath)
+    const index = steps.findIndex(
+      (step, at) =>
+        !used.has(at) &&
+        (method === undefined
+          ? "reply" in step && isDeepStrictEqual(message, step.reply)
+          : "method" in step && step.method === method),
+    )
+    const step = steps[index]
+    if (!step) process.exit(2)
+    appendFileSync(usedPath, `${index}\n`)
+    for (const one of step.send ?? []) print(one, folder)
+    if (step.grandchild) {
+      Bun.spawn(["sleep", "30"], { stdio: ["ignore", "inherit", "ignore"] })
+    }
     if (step.exit) process.exit(0)
     if ("result" in step || step.error) {
-      console.log(
-        JSON.stringify({ id, result: step.result, error: step.error }),
-      )
+      print({ id, result: step.result, error: step.error }, folder)
     }
+    for (const one of step.after ?? []) print(one, folder)
   }
 }

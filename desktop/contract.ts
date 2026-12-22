@@ -139,13 +139,14 @@ export const SHELL_GLOBAL = "agentsShell"
 export const APP_ORIGIN = "app://app"
 
 /**
- * The `sandbox` attribute of each frame of agent HTML (spec section 5.3): no
- * token, so no `allow-same-origin` and no `allow-scripts`. The frame has an
- * opaque origin, which the bridge refuses, and runs no script. The agent
- * HTML part of the web UI sets it, and the hidden Electron check builds its
- * frame from it.
+ * The `sandbox` attribute of each frame of agent HTML (spec section 5.3, and
+ * notes spec 5.5): `allow-scripts` and never `allow-same-origin`. The frame
+ * has an opaque origin, which the bridge refuses. The document of the frame
+ * lets only the page layer run (web/src/components/notes/page-document.ts).
+ * The page frame of the web UI sets it, and the hidden Electron check builds
+ * its frame from it.
  */
-export const AGENT_FRAME_SANDBOX = ""
+export const AGENT_FRAME_SANDBOX = "allow-scripts"
 
 /**
  * The message that the preload sends as the page subscribes to `onGo`. The

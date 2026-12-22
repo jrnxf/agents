@@ -11,7 +11,14 @@ import {
 } from "@jrnxf/agents/chat/server"
 import { randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
-import { open, readdir, rename, rm, type FileHandle } from "node:fs/promises"
+import {
+  open,
+  readdir,
+  rename,
+  rm,
+  stat,
+  type FileHandle,
+} from "node:fs/promises"
 import { join } from "node:path"
 
 import { attachmentLimits, MIB, nameIsValid } from "./limits"
@@ -83,17 +90,22 @@ export type AttachmentStore = {
     name: string,
     options?: PutOptions,
   ): Promise<StoredAttachment>
-  /** The row and the file of an id, or null for an unknown id. */
+  /**
+   * The row and the file of an id, or null for an unknown id and for a file
+   * whose size is not the size of its row.
+   */
   open(id: string): Promise<OpenedAttachment | null>
   /** Holds a file for an owner: a thread, or `hub` (spec 5.9, the sweep). */
   hold(owner: string, id: string): void
   release(owner: string, id: string): void
   /**
    * Removes each file and row that no owner holds and whose last upload is
-   * older than 24h, then each file that has no row. Gives the count of the
-   * files it removed.
+   * older than 24h, then each file that has no row. Then it hashes each
+   * file that it did not hash before, and removes a file whose bytes do not
+   * have its name, with its row when no owner holds it. Gives the count of
+   * the files it removed. A stop of `signal` ends the hashes early.
    */
-  sweep(now: number): Promise<number>
+  sweep(now: number, signal?: AbortSignal): Promise<number>
 }
 
 export type AttachmentStoreOptions = {
@@ -202,6 +214,44 @@ async function writeBody(
   return { hash: hasher.digest("hex"), bytes: count, image: type !== null }
 }
 
+/** Makes the names in `dir` durable: a rename is a change of the folder. */
+async function syncFolder(dir: string): Promise<void> {
+  const handle = await open(dir, "r")
+  try {
+    await handle.datasync()
+  } finally {
+    await handle.close()
+  }
+}
+
+/** What shows that a file changed: a rename gives a new inode. */
+function stampOf(stats: { ino: number; size: number; mtimeMs: number }) {
+  return `${stats.ino}:${stats.size}:${stats.mtimeMs}`
+}
+
+/** The stamp of a file, or null when it is gone. */
+async function stampAt(path: string): Promise<string | null> {
+  try {
+    return stampOf(await stat(path))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null
+    throw error
+  }
+}
+
+/** The SHA-256 of a file, read as a stream. Null when the signal stopped. */
+async function hashOf(
+  path: string,
+  signal: AbortSignal | undefined,
+): Promise<string | null> {
+  const hasher = new Bun.CryptoHasher("sha256")
+  for await (const chunk of Bun.file(path).stream()) {
+    if (signal?.aborted) return null
+    hasher.update(chunk)
+  }
+  return hasher.digest("hex")
+}
+
 function referenceOf(row: AttachmentRow, name: string): StoredAttachment {
   return {
     id: row.id,
@@ -222,6 +272,12 @@ export function makeAttachmentStore(
   const dir = join(options.folder, ATTACHMENTS_FOLDER)
   /** The temp files of the uploads in flight. The sweep keeps them. */
   const inFlight = new Set<string>()
+  /**
+   * The stamp of each file whose hash the sweep found good. The sweep hashes
+   * a file again only when its stamp changed, so an hourly sweep reads only
+   * the new files. A runner start hashes each file once.
+   */
+  const hashed = new Map<string, string>()
   // The end of a put (the rename and the row) and the sweep run one at a
   // time, so the sweep never removes the file of a row that a put wrote.
   let last: Promise<unknown> = Promise.resolve()
@@ -289,6 +345,10 @@ export function makeAttachmentStore(
           stored.size !== known.bytes
         ) {
           await rename(temp, final)
+          // The name reaches the disk before the row, so a crash leaves a
+          // file with no row, which the sweep removes, and never a row with
+          // no file.
+          await syncFolder(dir)
         }
         const row = rows.add(
           {
@@ -310,6 +370,39 @@ export function makeAttachmentStore(
     }
   }
 
+  /**
+   * Hashes each stored file outside the lock, so an upload never waits for
+   * it. A file whose hash is not its name goes, unless an upload put new
+   * bytes in its place meanwhile. Its row goes too when no owner holds it
+   * and no draft pins it, so a new draft gets `attachment_unknown`. A held
+   * row stays, and the next upload of the same bytes puts the file back.
+   */
+  async function removeDamaged(signal: AbortSignal | undefined) {
+    let removed = 0
+    const ids = rows.ids()
+    for (const id of hashed.keys()) if (!ids.has(id)) hashed.delete(id)
+    for (const id of ids) {
+      if (signal?.aborted) break
+      const path = join(dir, id)
+      const stamp = await stampAt(path)
+      if (stamp === null || hashed.get(id) === stamp) continue
+      const hash = await hashOf(path, signal)
+      if (hash === null) break
+      if (hash === id) {
+        hashed.set(id, stamp)
+        continue
+      }
+      removed += await exclusive(async () => {
+        // A stop during the hash ends the sweep before it removes anything.
+        if (signal?.aborted || (await stampAt(path)) !== stamp) return 0
+        await rm(path, { force: true })
+        rows.remove(id, Number.POSITIVE_INFINITY)
+        return 1
+      })
+    }
+    return removed
+  }
+
   return {
     put,
 
@@ -318,15 +411,17 @@ export function makeAttachmentStore(
       const row = rows.get(id)
       if (row === null) return null
       const file = Bun.file(join(dir, id))
-      if (!(await file.exists())) return null
+      // A file that the disk cut or grew is not served. The next upload of
+      // the same bytes puts the file back (see `put`).
+      if (!(await file.exists()) || file.size !== row.bytes) return null
       return { row, file }
     },
 
     hold: (owner, id) => rows.hold(owner, id),
     release: (owner, id) => rows.release(owner, id),
 
-    sweep(at) {
-      return exclusive(async () => {
+    async sweep(at, signal) {
+      const swept = await exclusive(async () => {
         const before = at - attachmentLimits.unsentMs
         let removed = 0
         for (const id of rows.unheld(before)) {
@@ -355,6 +450,7 @@ export function makeAttachmentStore(
         }
         return removed
       })
+      return swept + (await removeDamaged(signal))
     },
   }
 }
