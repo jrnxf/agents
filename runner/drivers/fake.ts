@@ -61,6 +61,8 @@ export type FakeRequest =
 export type FakeDriver = Driver & {
   /** Each request that the driver took. A rejected request is not here. */
   readonly requests: FakeRequest[]
+  /** The calls of `endTasks`. */
+  readonly tasksEnded: number
   /** Lets the turn that stands still at a `hold` step go on. */
   release(): void
   /** Resolves when the turn stands still at a `hold` step. */
@@ -130,6 +132,7 @@ export function makeFakeDriver(options: {
   }
   const stopTasks = options.stopTasks ?? 3
   const requests: FakeRequest[] = []
+  let tasksEnded = 0
   let live: Playing | null = null
   /** Each turn that has not ended, also a stopped one. */
   const playing = new Map<string, Playing>()
@@ -232,6 +235,13 @@ export function makeFakeDriver(options: {
         if (live === own) live = null
       }
       await own.finished
+    },
+    // The fake starts no process and no task.
+    async endTasks() {
+      tasksEnded += 1
+    },
+    get tasksEnded() {
+      return tasksEnded
     },
     release() {
       holding?.wake?.()

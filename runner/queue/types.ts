@@ -31,10 +31,15 @@ import type {
 export type DriverFile = AttachmentRef & {
   /**
    * The copy, in `threads/<thread>/files/` of the data folder. Null when
-   * the agent put a file or a link where the folder of the copy goes: the
-   * runner makes no copy through it.
+   * the runner made no copy: see `noCopy`.
    */
   path: string | null
+  /**
+   * Why `path` is null. "blocked": the agent put a file or a link where the
+   * folder of the copy goes, and the runner makes no copy through it.
+   * "failed": the system refused the copy, or has no safe call for it.
+   */
+  noCopy?: "blocked" | "failed"
   /** The media type of an image, from its bytes. */
   mediaType?: string
   width?: number
@@ -110,6 +115,14 @@ export type Driver = {
    * deadline, KILL), so a new driver of the thread never runs beside it.
    */
   stop(turn: string): Promise<void>
+  /**
+   * End each task of the agent in the background: close its input and end
+   * its process group (runner spec 5.5). It resolves when the process
+   * exited, so a new driver of the thread never runs beside it. The thread
+   * host calls it after the stop of the turn, at a delete and at a stop of
+   * the runner.
+   */
+  endTasks(): Promise<void>
 }
 
 /**
