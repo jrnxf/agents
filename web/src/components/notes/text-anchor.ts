@@ -112,48 +112,75 @@ export function useSourceMap(text: string, base: number | undefined) {
 /** A part of a shown line, with its offset in the stored text, if any. */
 export type ShownPiece = { text: string; start: number | null }
 
-// The characters that `firstLine` (chat/protocol/title.ts) drops from a
-// stored text: the marks of Markdown and the blank space around them.
-const DROPPED = /[\s*_#>+\-\d.]/
+// The mark at the start of a line that `firstLine` (chat/protocol/title.ts)
+// drops: a heading, a list item or a quote.
+const LINE_MARK = /^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+\.\s+)/
+
+type ShownChar = { char: string; at: number }
+
+/** True for a blank character. */
+function blank(shown: ShownChar | undefined): boolean {
+  return shown !== undefined && /\s/.test(shown.char)
+}
+
+/**
+ * Each character of the line that `firstLine` makes from `text`, with its
+ * offset in `text`. It drops the same marks in the same order: the line
+ * mark, each `**` and `__`, and the blank space at each end. It makes no
+ * thread names and no cut.
+ */
+function shownChars(text: string): ShownChar[] {
+  let start = 0
+  for (const line of text.split("\n")) {
+    const kept: ShownChar[] = []
+    let at = LINE_MARK.exec(line)?.[0].length ?? 0
+    while (at < line.length) {
+      if (line.startsWith("**", at) || line.startsWith("__", at)) {
+        at += 2
+        continue
+      }
+      kept.push({ char: line.charAt(at), at: start + at })
+      at += 1
+    }
+    let from = 0
+    let to = kept.length
+    while (from < to && blank(kept[from])) from += 1
+    while (to > from && blank(kept[to - 1])) to -= 1
+    if (to > from) return kept.slice(from, to)
+    start += line.length + 1
+  }
+  return []
+}
 
 /**
  * The parts of `shown`, a line that a row shows for the stored text `text`
  * with its Markdown marks dropped (`firstLine`), each with its offset in
  * `text`. A row draws each part as its own span, so a selection maps back
  * as in a Markdown text. A cut "…" at the end has no offset. Null when
- * `shown` holds characters that `text` does not have there, as the name
- * that a thread reference shows.
+ * `shown` is not that line, as with the name that a thread reference shows.
  */
 export function shownPieces(text: string, shown: string): ShownPiece[] | null {
+  const chars = shownChars(text)
+  const line = chars.map((shownChar) => shownChar.char).join("")
+  const cut =
+    shown !== line && shown.endsWith("…") && line.startsWith(shown.slice(0, -1))
+  if (shown !== line && !cut) return null
   const pieces: ShownPiece[] = []
-  const chars = [...shown]
-  let at = 0
-  for (const [index, char] of chars.entries()) {
-    let found = at
-    while (found < text.length && !text.startsWith(char, found)) {
-      // Only a dropped mark may sit between two shown characters.
-      if (!DROPPED.test(text.charAt(found))) found = text.length
-      else found += 1
-    }
-    if (found >= text.length) {
-      const cut = char === "…" && index === chars.length - 1
-      if (!cut || pieces.length === 0) return null
-      pieces.push({ text: char, start: null })
-      return pieces
-    }
+  for (const { char, at } of cut ? chars.slice(0, shown.length - 1) : chars) {
     const last = pieces.at(-1)
     if (
       last !== undefined &&
       last.start !== null &&
-      last.start + last.text.length === found
+      last.start + last.text.length === at
     ) {
       last.text += char
     } else {
-      pieces.push({ text: char, start: found })
+      pieces.push({ text: char, start: at })
     }
-    at = found + char.length
   }
-  return pieces.length === 0 ? null : pieces
+  if (pieces.length === 0) return null
+  if (cut) pieces.push({ text: "…", start: null })
+  return pieces
 }
 
 /**
