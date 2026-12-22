@@ -29,8 +29,12 @@ import type {
  * the runner sends as an image.
  */
 export type DriverFile = AttachmentRef & {
-  /** The copy, in `threads/<thread>/files/` of the data folder. */
-  path: string
+  /**
+   * The copy, in `threads/<thread>/files/` of the data folder. Null when
+   * the agent put a file or a link where the folder of the copy goes: the
+   * runner makes no copy through it.
+   */
+  path: string | null
   /** The media type of an image, from its bytes. */
   mediaType?: string
   width?: number

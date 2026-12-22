@@ -19,7 +19,13 @@ import {
   type AttachmentRef,
 } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -683,9 +689,10 @@ describe("the Claude driver", () => {
     expect(fake.calls[0]?.prompts).toHaveLength(1)
   })
 
-  // Runner issue 10, test 2. Bug: an image over 5 MiB goes as a block, and
-  // the API refuses the request, so the turn fails.
-  test("an image over the API limit fails the turn", async () => {
+  // Runner issue 10, test 2, "an image over the API limit fails the turn".
+  // Bug: an image over 5 MiB goes as a block, and the API refuses the
+  // request, so the turn fails.
+  test("an image over 5 MiB goes as a path line", async () => {
     const record = recordingSink()
     const { fake, driver } = make([{ messages: load("text") }], record.sink)
     const big = imageFile("big.png", new Uint8Array(6 * 1024 * 1024))
@@ -694,7 +701,7 @@ describe("the Claude driver", () => {
     expect(textOf(fake.calls[0]?.prompts[0])).toEqual([
       {
         type: "text",
-        text: `See this.\n\nAttached: big.png (6 MiB) at "${big.path}"`,
+        text: `See this.\n\nAttached: "big.png" (6 MiB) at "${big.path}"`,
       },
     ])
   })
@@ -723,6 +730,32 @@ describe("the Claude driver", () => {
     })
     fake.release()
     await record.ended("turn-1")
+  })
+
+  // Bug: the agent writes a file named `files`, and each later turn of the
+  // thread fails at the start of its query.
+  test("a file in place of the copies folder fails no turn", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "claude-files-"))
+    try {
+      const files = join(folder, "files")
+      writeFileSync(files, "the agent's file")
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: load("text") }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: "/home/user/project",
+        options: () => ({}),
+        query: fake.query,
+        now: () => 0,
+        files,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Say hi." })
+      const { result } = await record.ended("turn-1")
+      expect(result.subtype).toBe("success")
+      expect(fake.calls[0]?.options).not.toHaveProperty("additionalDirectories")
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
   })
 
   // Bug: a stop while the runner restores its CLI still starts Claude Code,

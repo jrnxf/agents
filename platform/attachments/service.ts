@@ -4,6 +4,8 @@
 // Images go as base64 blocks. Other files go into the sandbox, and the text
 // of the message gets one `Attached:` line for each.
 
+import { imageBlock } from "@jrnxf/agents/chat/server"
+
 import {
   chatTotalsIn,
   claimAttachmentsIn,
@@ -406,18 +408,4 @@ function shownName(raw: string): string {
   const last = raw.split("/").findLast((part) => part !== "") ?? ""
   const clean = Array.from(last.replace(/\p{Cc}/gu, "_")).slice(0, 255)
   return clean.length === 0 ? "file" : clean.join("")
-}
-
-function imageBlock(
-  mediaType: ImageBlock["source"]["media_type"],
-  bytes: Uint8Array,
-): ImageBlock {
-  return {
-    type: "image",
-    source: {
-      type: "base64",
-      media_type: mediaType,
-      data: Buffer.from(bytes).toString("base64"),
-    },
-  }
 }

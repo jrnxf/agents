@@ -65,7 +65,7 @@ import {
   type UserContent,
 } from "@jrnxf/agents/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
-import { mkdirSync } from "node:fs"
+import { lstatSync, mkdirSync } from "node:fs"
 
 import { stoppedResult } from "../../queue/types"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
@@ -503,7 +503,30 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     sink.ended(turn.id, { result: clean(result) })
   }
 
-  function queryOptions(turn: Turn, resume: string | null): Options {
+  /**
+   * Makes the folder of the copies, and says whether it is a real folder.
+   * The agent can put a file or a link in its place: a file blocks no turn,
+   * and a link never goes into `additionalDirectories`, where it would let
+   * the agent read what it names.
+   */
+  function filesFolder(): string | null {
+    const files = config.files
+    if (files === undefined) return null
+    try {
+      mkdirSync(files, { recursive: true, mode: 0o700 })
+      return lstatSync(files).isDirectory() ? files : null
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === "EEXIST" || code === "ENOTDIR") return null
+      throw error
+    }
+  }
+
+  function queryOptions(
+    turn: Turn,
+    resume: string | null,
+    files: string | null,
+  ): Options {
     const thread = turn.options
     // The tool server (tools for threads spec, section 5.4). `initialize`
     // sends the servers with their header over stdin: the default `argv`
@@ -516,9 +539,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     const timeout = 3_900_000
     return {
       cwd: config.cwd,
-      ...(config.files === undefined
-        ? {}
-        : { additionalDirectories: [config.files] }),
+      ...(files === null ? {} : { additionalDirectories: [files] }),
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3).
       settingSources: ["user", "project", "local"],
@@ -645,9 +666,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     try {
       // Claude Code takes a folder in `additionalDirectories` only when it
       // exists. A steer can bring the first file of the thread.
-      if (config.files !== undefined) {
-        mkdirSync(config.files, { recursive: true, mode: 0o700 })
-      }
+      const files = filesFolder()
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
       if (turn.stopped) {
@@ -656,7 +675,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       }
       const running = query({
         prompt: turn.input.iterable,
-        options: queryOptions(turn, session?.sessionId ?? null),
+        options: queryOptions(turn, session?.sessionId ?? null, files),
       })
       turn.query = running
       for await (const message of running) {

@@ -10,7 +10,9 @@
 
 import {
   formatBytes,
+  imageBlock,
   messageContent,
+  quotedLine,
   type ImageBlock,
   type UserContent,
 } from "@jrnxf/agents/chat/server"
@@ -84,19 +86,28 @@ export function makeInput<T>(): Input<T> {
 const MIB = 1024 * 1024
 
 /**
- * What goes to the API as an image block (Claude API docs, "Vision"). Each
- * other image goes as a path line, so a turn never fails on its size.
+ * What goes to the API as an image block (Claude API docs, "Vision", read
+ * on 2026-12-22). Each other image goes as a path line, so a turn never
+ * fails on its size.
  */
 export const imageBlockLimits = {
-  /** One image, as the host takes it (`platform/attachments/limits.ts`). */
+  /**
+   * One image, as the host takes it (`platform/attachments/limits.ts`):
+   * about 6.7 MiB of base64, under the 10 MB of base64 that the API takes.
+   */
   bytes: 5 * MIB,
-  /** Each side of one image. */
+  /** Each side of one image: the most that the API takes. */
   pixels: 8000,
-  /** Over 20 images in one request, the API takes at most 2,000 px a side. */
+  /**
+   * Over 20 image blocks in one request, the API takes a smaller size a
+   * side, which it names only in its error (it advises 3,000 px or less).
+   */
   blocks: 20,
   /**
-   * The images of one message: about 21.3 MiB of base64, under the 32 MB
-   * of one request of the Messages API, as the host keeps a chat.
+   * The images of one message: about 21.3 MiB of base64. One request of
+   * the Messages API takes up to 128 MB, and it holds the earlier messages
+   * of the session too. The host limits the files of a whole chat. The
+   * runner limits each message, so this keeps a message far under it.
    */
   messageBytes: 16 * MIB,
 } as const
@@ -115,12 +126,16 @@ function isImageMediaType(value: string | undefined): value is ImageMediaType {
 }
 
 /**
- * The line of a file that the agent reads from its path. The path goes as
- * a JSON string: a space, as in `Application Support`, stays in one path,
- * and a quote in a name cannot end it.
+ * The line of a file that the agent reads from its path. The name and the
+ * path go as JSON strings: a space, as in `Application Support`, stays in
+ * one path, and a name cannot end its quotes or start a second line. A
+ * file with no copy goes with no path.
  */
 export function attachedLine(file: DriverFile): string {
-  return `Attached: ${file.name} (${formatBytes(file.bytes)}) at ${JSON.stringify(file.path)}`
+  const head = `Attached: ${quotedLine(file.name)} (${formatBytes(file.bytes)})`
+  return file.path === null
+    ? `${head} has no copy: a file or a link is where its folder goes.`
+    : `${head} at ${quotedLine(file.path)}`
 }
 
 /** Whether a file can go as an image block, from its row. */
@@ -167,14 +182,7 @@ export async function userContent(
       // its row goes by its path.
       if (bytes !== null && bytes.byteLength === file.bytes) {
         imageBytes += bytes.byteLength
-        images.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: file.mediaType,
-            data: Buffer.from(bytes).toString("base64"),
-          },
-        })
+        images.push(imageBlock(file.mediaType, bytes))
         continue
       }
     }

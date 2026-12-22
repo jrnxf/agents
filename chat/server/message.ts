@@ -8,6 +8,8 @@
 // (tests/live/skills.live.ts). The host and the Claude driver of the runner
 // both build their messages here.
 
+import type { ImageType } from "./sniff"
+
 /**
  * An image of the owner, as a base64 block of the Messages API (interactive
  * session spec 5.5). The block goes before the text block of its message.
@@ -16,7 +18,7 @@ export type ImageBlock = {
   type: "image"
   source: {
     type: "base64"
-    media_type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    media_type: ImageType
     data: string
   }
 }
@@ -30,6 +32,21 @@ export type MessageAttachments = { images: ImageBlock[]; lines: string[] }
 export type TextBlock = { type: "text"; text: string }
 
 export type UserContent = (TextBlock | ImageBlock)[]
+
+/** The block of an image, from its bytes. */
+export function imageBlock(
+  mediaType: ImageType,
+  bytes: Uint8Array,
+): ImageBlock {
+  return {
+    type: "image",
+    source: {
+      type: "base64",
+      media_type: mediaType,
+      data: Buffer.from(bytes).toString("base64"),
+    },
+  }
+}
 
 /** The text of a message and its `Attached:` lines. */
 export function messageText(text: string, lines: readonly string[]): string {

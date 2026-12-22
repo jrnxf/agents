@@ -2,6 +2,8 @@
 // owner's picks of 2026-12-21, item 2). The host has limits of its own
 // (platform/attachments/limits.ts). These follow T3 Code.
 
+import { nameBreaksLine } from "@jrnxf/agents/chat/server"
+
 /** One mebibyte, the unit of each limit. */
 export const MIB = 1024 * 1024
 
@@ -24,10 +26,11 @@ export const attachmentLimits = {
 
 /**
  * Whether the runner takes a name from the app: 1 to 255 characters, no
- * `/` and no control character (`\p{Cc}`, which covers NUL and a line
- * break). The name never names a file on the Mac: the bytes live under
- * their hash, so `.gitignore` is a good name. The UI shows the name, and a
- * line break in it would look like a second line.
+ * `/`, and no character that breaks a line of text (`nameBreaksLine`: a
+ * control character, a line or paragraph separator, a bidi control). The
+ * bytes live under their hash, so `.gitignore` is a good name. The UI and
+ * the prompt of the agent show the name, and a line break in it would look
+ * like a second line.
  */
 export function nameIsValid(name: string): boolean {
   const length = [...name].length
@@ -35,6 +38,6 @@ export function nameIsValid(name: string): boolean {
     length >= 1 &&
     length <= attachmentLimits.nameLength &&
     !name.includes("/") &&
-    !/\p{Cc}/u.test(name)
+    !nameBreaksLine(name)
   )
 }

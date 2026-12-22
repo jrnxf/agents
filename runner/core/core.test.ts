@@ -976,10 +976,11 @@ describe("the thread host", () => {
     })
   })
 
-  // Runner issue 10, test 1 (runner spec 5.9, rule 8). The Claude driver
+  // Runner issue 10, test 1, "a change of an attached file by the agent
+  // changes the stored file" (runner spec 5.9, rule 8). The Claude driver
   // plays the `attachments` recording, in a data folder under `Application
   // Support` as on the Mac.
-  test("a change of an attached file by the agent changes the stored file", async () => {
+  test("the agent's change of its copy leaves the stored file", async () => {
     const h = harness()
     h.folder = join(h.folder, "Application Support", "agents")
     const sdk = fakeQuery([{ messages: load("attachments") }])
@@ -1031,7 +1032,7 @@ describe("the thread host", () => {
       },
       {
         type: "text",
-        text: `What is in these?\n\nAttached: one-page.pdf (597 B) at "${copy}"`,
+        text: `What is in these?\n\nAttached: "one-page.pdf" (597 B) at "${copy}"`,
       },
     ])
 

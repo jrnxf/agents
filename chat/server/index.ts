@@ -16,8 +16,10 @@ export {
   type WeightedTokens,
 } from "./mapper"
 export { disposition } from "./disposition"
+export { nameBreaksLine, quotedLine } from "./name"
 export {
   formatBytes,
+  imageBlock,
   messageContent,
   messageText,
   type ImageBlock,

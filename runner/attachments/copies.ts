@@ -8,8 +8,15 @@
 // The runner reads only the stored file. `read` of a driver file reads the
 // bytes from the store, never from the copy: the agent can replace its copy
 // with a link to any file, or with a larger file.
+//
+// The agent can write in the folder of the copies (the Bash sandbox of
+// Claude Code lets it write in `additionalDirectories`), and the runner runs
+// outside the sandbox. So the runner never writes or removes through a link
+// that the agent made: a copy goes only into a folder whose real path is
+// its own path, and the remove of a thread takes a link away, never what it
+// names. A file that gets no copy goes to the agent with no path.
 import { constants } from "node:fs"
-import { copyFile, lstat, mkdir, rm, rmdir } from "node:fs/promises"
+import { copyFile, lstat, mkdir, realpath, rm, rmdir } from "node:fs/promises"
 import { extname, join } from "node:path"
 
 import { isAttachmentId, type AttachmentStore } from "./store"
@@ -77,15 +84,37 @@ export function copyName(name: string): string {
   return stem.join("") + extension
 }
 
-async function exists(path: string): Promise<boolean> {
+function codeOf(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException).code
+}
+
+/** What is at a path, with no link followed. */
+async function kindAt(path: string): Promise<"none" | "folder" | "other"> {
   try {
-    // A link counts: the copy is the agent's, whatever it made of it.
-    await lstat(path)
-    return true
+    // A link counts as "other": the copy is the agent's, whatever it made
+    // of it, and a folder that is a link is no folder of the runner.
+    const stat = await lstat(path)
+    return stat.isDirectory() ? "folder" : "other"
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false
+    if (codeOf(error) === "ENOENT") return "none"
     throw error
   }
+}
+
+/**
+ * Makes a folder of copies, and says whether it is a real folder at its
+ * own path. A file or a link that the agent put in its place makes it
+ * false, and the runner writes nothing there.
+ */
+async function ownFolder(dir: string, expected: string): Promise<boolean> {
+  try {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+  } catch (error) {
+    // A file at `files` or at `<12 hex>`.
+    if (codeOf(error) === "EEXIST" || codeOf(error) === "ENOTDIR") return false
+    throw error
+  }
+  return (await realpath(dir)) === expected
 }
 
 export function makeAttachmentCopies(
@@ -116,20 +145,31 @@ export function makeAttachmentCopies(
     const { row, file } = opened
     const source = file.name
     if (source === undefined) throw new Error("The stored file has no path.")
-    const dir = join(folder(thread), ref.id.slice(0, 12))
-    const path = join(dir, copyName(ref.name))
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    if (!(await exists(path))) {
+    const hex = ref.id.slice(0, 12)
+    const dir = join(folder(thread), hex)
+    // The real path of the data folder: on macOS the temp folder is a link.
+    const expected = join(
+      await realpath(options.folder),
+      THREADS_FOLDER,
+      thread,
+      FILES_FOLDER,
+      hex,
+    )
+    let path: string | null = join(dir, copyName(ref.name))
+    if (!(await ownFolder(dir, expected))) {
+      path = null
+    } else if ((await kindAt(path)) === "none") {
       try {
-        // EXCL: a copy that came first stays. FICLONE: a clone on APFS,
-        // and a plain copy where the file system has no clone.
+        // EXCL: a copy that came first stays, and a link at the path is
+        // never followed. FICLONE: a clone on APFS, and a plain copy where
+        // the file system has no clone.
         await copyFile(
           source,
           path,
           constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
         )
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+        if (codeOf(error) !== "EEXIST") throw error
       }
     }
     return {
@@ -160,7 +200,16 @@ export function makeAttachmentCopies(
     },
     async remove(thread) {
       const own = threadFolder(thread)
-      // `rm` removes a link, never the file or folder that it names.
+      const kind = await kindAt(own)
+      if (kind === "none") return
+      // A link or a file in place of the folder of the thread: `rm` with
+      // no `recursive` takes it away, never what a link names.
+      if (kind === "other") return rm(own, { force: true })
+      // A link at `threads` makes the folder of the thread a real folder
+      // somewhere else: the runner removes nothing there.
+      const real = join(await realpath(options.folder), THREADS_FOLDER, thread)
+      if ((await realpath(own)) !== real) return
+      // `rm` removes a link inside the folder, never what it names.
       await rm(join(own, FILES_FOLDER), { recursive: true, force: true })
       // The folder of the thread goes when nothing else is in it.
       await rmdir(own).catch(() => undefined)
