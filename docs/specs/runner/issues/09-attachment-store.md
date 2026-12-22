@@ -38,7 +38,7 @@ The Mac app must work with no hub (spec section 1, the second round). Three issu
 The security rules of the spec that this issue builds, word for word:
 
 - Rule 8: "**The bytes of a file never change.** The id of an attachment is the SHA-256 of its bytes. The runner gives the agent a copy, never the stored file."
-- Section 5.9, the upload: "Then it finds the kind from the first bytes, as `platform/attachments/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script."
+- Section 5.9, the upload: "Then it finds the kind from the first bytes, as `chat/server/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script."
 - Section 5.9, the read: "Each answer has `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cache-Control: private, max-age=31536000, immutable`."
 - Section 5.9, the sign-in of the two paths: "The runner serves both paths on its socket only, with no token. The file mode of the socket is the check of the owner, as the sign-in spec says for each path of the app to the runner ("App to runner | The Mac app | None. The file mode of the socket"). The two paths never reach the line to the hub."
 - Section 5.7: "It is a security boundary: a person who can send a command to the runner can run code on the Mac."

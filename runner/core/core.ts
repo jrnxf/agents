@@ -75,7 +75,10 @@ export type RunnerOptions = {
   github?: GithubClient
   /** The times of the watch. A test makes them short. */
   watchPace?: Partial<WatchPace>
-  /** The time between two sweeps of the attachments. A test turns it off with 0. */
+  /**
+   * The time between two sweeps of the attachments. 0 turns off only the
+   * timer: the sweep at the start still runs.
+   */
   sweepMs?: number
 }
 
