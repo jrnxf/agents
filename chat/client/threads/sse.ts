@@ -37,9 +37,15 @@ export async function* sseMessages(
   try {
     for (;;) {
       const chunk = await reader.read()
-      if (chunk.done) return
-      // On the whole buffer, so a CRLF cut between two chunks joins first.
-      buffer = (buffer + chunk.value).replaceAll("\r\n", "\n")
+      // CRLF, a lone CR and LF each end a line (the SSE standard). A CR at
+      // the end of a chunk waits for the next one: an LF there makes one
+      // CRLF. At the end of the body, it is a line end.
+      buffer += chunk.done ? "" : chunk.value
+      const held = !chunk.done && buffer.endsWith("\r") ? "\r" : ""
+      buffer = buffer
+        .slice(0, buffer.length - held.length)
+        .replaceAll("\r\n", "\n")
+        .replaceAll("\r", "\n")
       for (;;) {
         const cut = buffer.indexOf("\n\n")
         if (cut === -1) break
@@ -47,6 +53,8 @@ export async function* sseMessages(
         buffer = buffer.slice(cut + 2)
         if (message !== null) yield message
       }
+      if (chunk.done) return
+      buffer += held
     }
   } finally {
     // The reader holds the lock of the body, so the cancel goes through it.
