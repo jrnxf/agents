@@ -324,6 +324,28 @@ describe("threadTurns", () => {
     expect(later?.liveStep?.verb).toBe("Thinking")
   })
 
+  test("a call whose input comes late keeps its live row, so its argument shows at once", () => {
+    // A real Claude call opens its step before its input. Keyed on its
+    // words, the row took the argument for a new label: a bare "Run" for
+    // about 740ms, and a call that ends within 300ms of its input never
+    // showed its argument.
+    const [open, input] = bash("a", 1, "bun test", 1 * s)
+    if (open === undefined || input === undefined) throw new Error("no call")
+    const start: Line[] = [
+      { turn: "a", at: 0, body: message("Run the tests") },
+      { turn: "a", at: 0, body: runStart() },
+      open,
+    ]
+    const [bare] = threadTurns({ log: play(start), now: 1 * s, clock })
+    const [full] = threadTurns({
+      log: play([...start, { ...input, at: 1 * s + 250 }]),
+      now: 1 * s + 300,
+      clock,
+    })
+    expect(full?.liveStep?.argument).toContain("bun test")
+    expect(full?.liveStep?.key).toBe(bare?.liveStep?.key ?? "")
+  })
+
   test("a waiting question shows once: no live row repeats the card", () => {
     // The shape of a real Claude turn (runner, Haiku): a text step, the
     // AskUserQuestion call, then the question event that opens the card.
@@ -557,6 +579,46 @@ describe("threadTurns", () => {
     ])
   })
 
+  test("the cause of a cancel decides the stop line", () => {
+    const cancel = (cause: string) => ({
+      turn: "a",
+      at: 5 * s,
+      body: { type: "run.cancel", from: "running", step: null, cause },
+    })
+    // The runner stopped the turn, then refused or failed to start the
+    // message, so no `user.message` follows the stop.
+    const refused = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      cancel("send_now"),
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(threadTurns({ log: refused, now: 7 * s, clock })[0]?.lines).toEqual(
+      [],
+    )
+    // A stop shows the line, also when a new message starts right after it.
+    const stopped = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      cancel("stop"),
+      { turn: "b", at: 5 * s, body: message("Fix the test first") },
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(threadTurns({ log: stopped, now: 7 * s, clock })[0]?.lines).toEqual([
+      { kind: "stopped", text: "You stopped this turn." },
+    ])
+    // A cause that this reader does not know keeps the rule of the next entry.
+    const newer = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      cancel("timeout"),
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(threadTurns({ log: newer, now: 7 * s, clock })[0]?.lines).toEqual([
+      { kind: "stopped", text: "You stopped this turn." },
+    ])
+  })
+
   test("a closed card leaves the line that its answer names", () => {
     const answered = (state: string) =>
       play([
@@ -600,6 +662,69 @@ describe("threadTurns", () => {
     expect(line("cancelled")).toEqual([
       { kind: "unanswered", text: "The turn ended before you answered." },
     ])
+  })
+
+  // A trust rule: the line names an option only when the approval offers it
+  // and its kind fits the state, so a stray or forged id reads as a plain
+  // answer, never as a lasting grant.
+  test("an answer names only a lasting option that the approval offers", () => {
+    const answered = (state: string, option: string | null) =>
+      play([
+        { turn: "a", at: 0, body: message("Run the migration") },
+        { turn: "a", at: 0, body: runStart() },
+        {
+          turn: "a",
+          at: 1 * s,
+          body: {
+            type: "approval",
+            id: "approval-1",
+            step: 1,
+            toolName: "Bash",
+            question: "Run bun run migrate?",
+            effect: "",
+            fields: [],
+            state: "pending",
+            options: [
+              { id: "once", label: "Allow", kind: "allow_once" },
+              {
+                id: "session",
+                label: "Allow for this session",
+                kind: "allow_always",
+              },
+              { id: "never", label: "Reject always", kind: "reject_always" },
+            ],
+          },
+        },
+        {
+          turn: null,
+          at: 2 * s,
+          body: { type: "approval.update", id: "approval-1", state, option },
+        },
+      ])
+    const text = (state: string, option: string | null) =>
+      threadTurns({ log: answered(state, option), now: 3 * s, clock })[0]
+        ?.answers[0]
+    const cases: [string, string | null, string][] = [
+      [
+        "approved",
+        "session",
+        "You approved `Bash` with “Allow for this session”. It runs now.",
+      ],
+      ["denied", "never", "You denied this step with “Reject always”."],
+      // A once-option reads as a plain answer.
+      ["approved", "once", "You approved `Bash`. It runs now."],
+      // A kind that does not fit the state.
+      ["denied", "session", "You denied this step."],
+      ["approved", "never", "You approved `Bash`. It runs now."],
+      // An id that the approval does not offer, and no id.
+      ["approved", "gone", "You approved `Bash`. It runs now."],
+      ["approved", null, "You approved `Bash`. It runs now."],
+    ]
+    for (const [state, option, expected] of cases) {
+      expect({ state, option, text: text(state, option) }).toMatchObject({
+        text: { text: expected },
+      })
+    }
   })
 
   test("an approved call that ended no longer says it runs now", () => {

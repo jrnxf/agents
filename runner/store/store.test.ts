@@ -287,9 +287,10 @@ describe("the store", () => {
     create(store(at))
     open.pop()?.close()
     const side = new Database(join(at, STORE_FILE))
-    // The tables that came after version 1.
+    // The tables and the column that came after version 1.
     side.exec("DROP TABLE runner")
     side.exec("DROP TABLE pull_requests")
+    side.exec("ALTER TABLE threads DROP COLUMN seen_seq")
     side.exec("DROP TABLE attachments")
     side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
@@ -298,6 +299,7 @@ describe("the store", () => {
 
     const again = store(at)
     expect(again.threads().map((t) => t.id)).toEqual([THREAD])
+    expect(again.seenSeq(THREAD)).toBe(0)
     expect(again.log(THREAD)?.entries.map((e) => e.event.type)).toEqual([
       "thread.start",
     ])

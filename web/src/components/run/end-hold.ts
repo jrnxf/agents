@@ -3,6 +3,7 @@ import {
   RESULT_TOOL,
   writesUnseen,
   type RunView as RunStream,
+  type StreamStep,
   type Turn,
 } from "@jrnxf/agents/chat/client"
 import * as React from "react"
@@ -43,6 +44,11 @@ export function useRowHold(run: ApiRun, view: RunStream): RunStream {
   return { ...view, state: "running", ended: false }
 }
 
+/** A step that says something: not a text step that ended with no text. */
+function said(step: StreamStep): boolean {
+  return step.kind !== "text" || step.status === "running" || step.text !== ""
+}
+
 /**
  * Whether the model works on its next step of a live run, and since when.
  * A Bash call whose command has no text to show yet still counts as
@@ -52,6 +58,14 @@ export function useRowHold(run: ApiRun, view: RunStream): RunStream {
  * "Thinking" never shows beside a finished reply. Nor does a wait right
  * after a reply text: the next step starts 3ms to 14ms after a text in a
  * replay of a real run, and a real thought comes as its own thinking step.
+ * That step is thinking while it streams. Else a thought that joins the
+ * turn of the reply left the reply in place, and "Thinking" showed only in
+ * the 137ms between the end of the thought and the next text, in a replay of
+ * a Codex run.
+ *
+ * A text step that ended with no text says nothing, so it has no turn here.
+ * A Codex run ends with one such step, whose usage makes it a turn of its
+ * own: "Thinking" showed for 17ms to 83ms before the end, beside the reply.
  *
  * The thought of the run starts when its work stops. A thinking step keeps
  * that time, so the count does not start again when the step opens. Nor
@@ -67,14 +81,18 @@ export function liveThinking(input: {
   if (!working) return { thinking: false, thinkingSince: null }
   const replied =
     replyOf(
-      turns.map((turn) => ({ turn, failedStep: null })),
+      turns
+        .filter((turn) => turn.steps.some(said))
+        .map((turn) => ({ turn, failedStep: null })),
       false,
     ).reply !== null
-  const writing = view.steps.find(
-    (s) =>
-      s.step === view.openStep &&
-      (writesUnseen(s) || (s.toolName === RESULT_TOOL && !replied)),
-  )
+  const open = view.steps.find((s) => s.step === view.openStep)
+  const writing =
+    open !== undefined &&
+    (writesUnseen(open) || (open.toolName === RESULT_TOOL && !replied))
+      ? open
+      : undefined
+  const thought = open?.kind === "thinking"
   const resulted = view.steps.some(
     (s) => s.toolName === RESULT_TOOL && s.status === "done" && !s.isError,
   )
@@ -84,7 +102,7 @@ export function liveThinking(input: {
     thinking:
       view.openStep === null
         ? !afterReply && !(resulted && replied)
-        : writing !== undefined,
+        : writing !== undefined || thought,
     thinkingSince: idleSince({
       ...view,
       steps: view.steps.filter((s) => s !== writing),

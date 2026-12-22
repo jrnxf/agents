@@ -1,5 +1,6 @@
 // The hidden Electron check of the scroll position of a long thread
-// (decision 0013, thread screens issue 10). Value score: 70. The owner
+// (decision 0013, thread screens issue 10). Value score: 70. The seen mark
+// check of the place it opens at (protocol 5.16) adds 65. The owner
 // scrolls up in a long thread to read, opens another thread, and comes
 // back: the thread must open where they left it, not at its end, and the
 // composer must not take the focus over that place (spec 5.9). Only a real
@@ -206,6 +207,16 @@ test.afterAll(async () => {
   await runner?.stop()
 })
 
+/** The `seq` of each `PUT /seen` of a thread that reached the runner. */
+function seenWrites(thread: string): number[] {
+  return runner.requests
+    .filter(
+      ({ method, path }) =>
+        method === "PUT" && path === `/v1/threads/${thread}/seen`,
+    )
+    .map(({ body }) => (JSON.parse(body) as { seq: number }).seq)
+}
+
 /** The id of the first message that shows at the top of the thread view. */
 function topMessage(): Promise<string | null> {
   return page.evaluate(() => {
@@ -248,13 +259,19 @@ test("a thread opens at the message the owner left at the top", async () => {
   expect(left).not.toBeNull()
   expect(left).not.toBe("t0")
 
-  // Another thread, then back, in the window.
+  // Another thread, then back, in the window. The long thread gets new
+  // entries while the owner is away.
   await page
     .getByRole("link", { name: /A short thread/ })
     .first()
     .click()
   await page.waitForURL(`app://app/threads/${SHORT}`)
   await expect(view.locator("[data-message-id]")).toHaveCount(1)
+  // It opened at its end, so it wrote its mark then.
+  const seenBefore = seenWrites(LONG)
+  expect(seenBefore).toEqual([12])
+  const long = runner.threads.find((thread) => thread.id === LONG)
+  if (long !== undefined) runner.write({ ...long, seq: long.seq + 4 })
   await page
     .getByRole("link", { name: /A long thread/ })
     .first()
@@ -272,6 +289,11 @@ test("a thread opens at the message the owner left at the top", async () => {
   )
   expect(await topMessage()).toBe(left)
   await expect(page.getByRole("textbox", { name: "Message" })).not.toBeFocused()
+
+  // The view is not at its end, so the new entries stay new: no seen mark
+  // goes out, past the 2s of a write that waits (protocol 5.16).
+  await page.waitForTimeout(2500)
+  expect(seenWrites(LONG)).toEqual(seenBefore)
 })
 
 // Value 82: cross the real editor, picker and command boundary. Losing the

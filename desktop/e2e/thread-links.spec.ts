@@ -73,7 +73,13 @@ test("a link opens the thread with an empty composer and sends nothing", async (
   await link("agents://settings")
   await page.waitForURL("app://app/settings")
   expect(went).toEqual(["app://app/settings"])
-  expect(runner.requests.filter(({ method }) => method !== "GET")).toEqual([])
+  // The open thread may mark itself seen (protocol 5.16). That write is no
+  // message, so only the seen mark may go out.
+  expect(
+    runner.requests.filter(
+      ({ method, path }) => method !== "GET" && !path.endsWith("/seen"),
+    ),
+  ).toEqual([])
 })
 
 test("a link to a thread that no source knows shows the line", async () => {

@@ -13,6 +13,7 @@ import {
   readRequestVersion,
   refuseUnknownCommand,
   runnerSettingsPatchSchema,
+  seenBodySchema,
   type SourceInfo,
 } from "@jrnxf/agents/chat/protocol"
 import { disposition } from "@jrnxf/agents/chat/server"
@@ -228,6 +229,9 @@ const INFO_WAIT_MS = 3_000
 
 const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
 
+/** The seen path of a thread (protocol 5.16). */
+const SEEN_PATH = /^\/v1\/threads\/([^/]+)\/seen$/
+
 // Runner issue 09: the two attachment paths (runner spec 5.9). Only the
 // socket serves them, with no token: the file mode of the socket is the
 // check of the owner. They never reach the line to the hub.
@@ -417,6 +421,29 @@ export function startServer(options: ServerOptions): RunnerServer {
     return stream(request, source, threadMessage, clock)
   }
 
+  /** `PUT /v1/threads/:thread/seen`: raises the seen mark (protocol 5.16). */
+  async function seen(request: Request, thread: string) {
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return problem(400, "body_invalid", "The body is not JSON.")
+    }
+    const parsed = seenBodySchema.safeParse(body)
+    if (!parsed.success) {
+      return problem(
+        400,
+        "body_invalid",
+        "The body must be { seq }, a whole number from 0.",
+      )
+    }
+    const seq = core.markSeen(thread, parsed.data.seq)
+    if (seq === null) {
+      return problem(404, "thread_unknown", "This runner holds no such thread.")
+    }
+    return Response.json({ seq })
+  }
+
   async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url)
     const method = request.method
@@ -501,6 +528,17 @@ export function startServer(options: ServerOptions): RunnerServer {
       if (match[2] === "commands" && method === "POST") {
         return command(request, thread)
       }
+    }
+    // Thread protocol issue 09: the seen mark.
+    const seenMatch = SEEN_PATH.exec(url.pathname)
+    if (seenMatch !== null && method === "PUT") {
+      let thread: string
+      try {
+        thread = decodeURIComponent(seenMatch[1] ?? "")
+      } catch {
+        return problem(404, "path_unknown", "No such path.")
+      }
+      return seen(request, thread)
     }
     return problem(404, "path_unknown", "No such path.")
   }

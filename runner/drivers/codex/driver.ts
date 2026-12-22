@@ -943,6 +943,10 @@ export function makeCodexDriver(
       halt(turn)
       await turn.done.promise
     },
+    // The runner tracks no task of Codex in the background. The thread host
+    // ends the kept process group when it halts (runner spec 5.5), so
+    // nothing is left to end here.
+    async endTasks() {},
     async dispose() {
       disposed = true
       cancelIdle()

@@ -346,6 +346,9 @@ export function ApprovalCardView({
             key={button.key}
             size="xs"
             variant={button.primary ? "default" : "outline"}
+            // An option label of the agent can be long: it wraps inside the
+            // card, and a one-line button keeps the 24px of size xs.
+            className="h-auto min-h-6 max-w-full py-0.75 text-left wrap-break-word whitespace-normal"
             disabled={busy}
             onClick={() => {
               const text = note.trim()
