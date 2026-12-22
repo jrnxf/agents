@@ -452,6 +452,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   function changed() {
     cached = null
     syncTails()
+    syncSeen()
     if (listeners.size === 0) return
     armWake(snapshot())
     for (const listener of listeners) listener()
@@ -520,8 +521,28 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       }, wait)
       return
     }
+    if (held !== undefined && held.timer !== null) clearTimeout(held.timer)
     seenWrites.set(thread, { at: now(), timer: null })
     await writeSeen(fetch, found.config.baseUrl, thread, seq)
+  }
+
+  /**
+   * Writes each local seen mark that is larger than the mark of its source,
+   * at each change of the list, behind the same 2s for each thread. So a
+   * write that waited when the window closed goes out at the next load, a
+   * failed write goes again, and a local mark of before the seen path
+   * reaches the source once (protocol 5.16).
+   */
+  function syncSeen() {
+    if (!running) return
+    const snap = snapshot()
+    for (const row of snap.all) {
+      if (row.place === "host") continue
+      const id = row.summary.id
+      if ((marks.seen[id] ?? 0) <= (row.summary.seenSeq ?? 0)) continue
+      if (states.get(row.source)?.config.seenPath !== true) continue
+      void writeSourceSeen(id).catch(() => undefined)
+    }
   }
 
   function patchRow(key: string, thread: string, patch: Partial<ThreadRow>) {
@@ -873,11 +894,16 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     async markSeen(thread) {
       const found = find(thread)
       if (found === null) return
+      // The last `seq` of the list, not the last entry that the view drew.
+      // The list frame can come a moment before the entry, so the mark can
+      // pass an entry by that moment. The view draws it at once after.
       const { seq } = found.list.summary
       saveMarks((base) => withSeen(base, thread, seq))
       if (found.list.place === "host") {
         await writeHostSeen(fetch, found.config.baseUrl, thread)
       } else {
+        // A mark that moved went out from `changed` already: this call
+        // only waits behind the same 2s.
         await writeSourceSeen(thread)
       }
     },

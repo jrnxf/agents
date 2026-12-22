@@ -564,8 +564,10 @@ export const ROUTES: FakeRoute[] = [
         return
       }
       const seq = raiseSeen(summary.seenSeq ?? 0, body.seq, summary.seq)
-      runner.threads[at] = { ...summary, seenSeq: seq }
       json(response, 200, { seq })
+      // A raise sends the summary again on the list stream.
+      if (seq > (summary.seenSeq ?? 0))
+        runner.write({ ...summary, seenSeq: seq })
     },
   },
   {

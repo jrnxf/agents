@@ -6,7 +6,7 @@ import { makeAlertWatch, type ThreadAlert } from "./alerts"
 import { groupByPlace } from "./groups"
 import { readHostThreads, type HostThread } from "./host"
 import { isVisible, joinLists } from "./join"
-import { MARKS_KEY, memoryStorage, readMarks } from "./marks"
+import { MARKS_KEY, memoryStorage, readMarks, writeMarks } from "./marks"
 import { needsYouSet, ownerInputOf } from "./needs-you"
 import {
   createThreadList,
@@ -268,6 +268,27 @@ async function liveList(
   return { list, runner, storage }
 }
 
+/** A store on a fake runner whose source has the seen path, read until live. */
+async function liveSeenList(
+  runner: ReturnType<typeof fakeRunner>,
+  storage: ReturnType<typeof memoryStorage>,
+  now: () => number,
+) {
+  const list = createThreadList({
+    sources: [
+      { key: "runner", kind: "runner", baseUrl: RUNNER_BASE, seenPath: true },
+    ],
+    storage,
+    fetch: runner.fetch,
+    now,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  await until(list, isLive)
+  return list
+}
+
 /** The ids of the threads of a snapshot, in the order of the fixtures. */
 function idsOf(snapshot: ThreadListSnapshot, order: readonly ThreadRow[]) {
   const ids = new Set(snapshot.all.map((thread) => thread.summary.id))
@@ -449,18 +470,7 @@ test("an open thread sends at most one seen PUT each 2s, with the mark the owner
   const thread = summary({ state: "running", seq: 12 })
   const runner = fakeRunner([thread])
   let clock = NOW
-  const list = createThreadList({
-    sources: [
-      { key: "runner", kind: "runner", baseUrl: RUNNER_BASE, seenPath: true },
-    ],
-    storage: memoryStorage(),
-    fetch: runner.fetch,
-    now: () => clock,
-  })
-  const abort = new AbortController()
-  stops.push(() => abort.abort())
-  void list.start(abort.signal)
-  await until(list, isLive)
+  const list = await liveSeenList(runner, memoryStorage(), () => clock)
 
   await list.markSeen(thread.id)
   expect(runner.seenBodies).toEqual([12])
@@ -486,6 +496,20 @@ test("an open thread sends at most one seen PUT each 2s, with the mark the owner
   } finally {
     jest.useRealTimers()
   }
+})
+
+// Bug: a seen write that waited for its 2s was lost when the window closed,
+// and a failed write never went again.
+test("a local seen mark larger than the runner's goes out at the next load", async () => {
+  const thread = summary({ state: "idle", seq: 14, seenSeq: 12 })
+  const runner = fakeRunner([thread])
+  const storage = memoryStorage()
+  writeMarks(storage, { seen: { [thread.id]: 14 }, snoozes: {} })
+  const list = await liveSeenList(runner, storage, () => NOW)
+  await until(list, (snapshot) =>
+    snapshot.all.some((row) => row.summary.seenSeq === 14),
+  )
+  expect(runner.seenBodies).toEqual([14])
 })
 
 // Risk of the runner update that sets `failed`: each old thread whose last
