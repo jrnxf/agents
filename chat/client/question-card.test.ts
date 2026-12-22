@@ -2,8 +2,10 @@
 // names come from the question card issue (thread screens, issue 11).
 import { expect, test } from "bun:test"
 
+import { checkReplies } from "../protocol"
 import { openCardOf } from "./open-card"
 import {
+  answerFieldNumber,
   answerOf,
   EMPTY_DRAFT,
   pickOption,
@@ -80,6 +82,27 @@ function closed(
     { type: "question.update", id: "q1", ...update },
   ])
 }
+
+test("a question with no options cannot be answered in the app", () => {
+  const item = {
+    ...migration,
+    id: "time",
+    question: "When should I run it?",
+    options: [],
+  }
+  const card = openCardOf(play(asked([item])).entries)
+  if (card?.kind !== "question") throw new Error("Missing question card")
+  const [question] = card.questions
+  if (question === undefined) throw new Error("Missing question")
+  expect(question.id).toBe("time")
+  expect(answerFieldNumber(question)).toBeNull()
+  const reply = answerOf([typeAnswer(EMPTY_DRAFT, "Tonight")])
+  if (reply === null) throw new Error("Missing answer")
+  expect(reply.answers).toEqual([{ text: "Tonight" }])
+  expect(checkReplies(card.questions, reply.answers)).toBeNull()
+  expect(checkReplies(card.questions, [{ skipped: true }])).toBeNull()
+  expect(checkReplies(card.questions, [{ labels: ["Tonight"] }])).not.toBeNull()
+})
 
 test("a waiting question opens the card in place of the composer", () => {
   const log = play(asked([migration, tests]))

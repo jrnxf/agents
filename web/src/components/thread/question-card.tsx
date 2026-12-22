@@ -4,6 +4,7 @@
 // turn. The view model (`chat/client/question-card.ts`) builds the answer
 // and the lines. This file draws them and reads the keys.
 import {
+  answerFieldNumber,
   answerOf,
   draftText,
   EMPTY_DRAFT,
@@ -121,8 +122,8 @@ function OptionRow({
   )
 }
 
-/** The last row: "N Something else…", a field for an answer of the owner's own. */
-function OwnRow({
+/** A text answer, numbered only when it follows a list of options. */
+function AnswerField({
   number,
   value,
   disabled,
@@ -130,7 +131,7 @@ function OwnRow({
   onChange,
   onEnter,
 }: {
-  number: number
+  number: number | null
   value: string
   disabled: boolean
   inputRef: React.Ref<HTMLInputElement>
@@ -144,12 +145,14 @@ function OwnRow({
       data-slot="question-own"
       className="flex cursor-text items-center gap-3 rounded-lg border px-3 py-1.75 transition-colors focus-within:border-foreground hover:bg-muted has-disabled:cursor-default has-disabled:hover:bg-transparent"
     >
-      <span
-        aria-hidden
-        className="w-3 shrink-0 text-center text-ui font-medium text-muted-foreground"
-      >
-        {number}
-      </span>
+      {number !== null && (
+        <span
+          aria-hidden
+          className="w-3 shrink-0 text-center text-ui font-medium text-muted-foreground"
+        >
+          {number}
+        </span>
+      )}
       <span className="sr-only">Your own answer</span>
       <input
         id={id}
@@ -164,7 +167,7 @@ function OwnRow({
             onEnter()
           }
         }}
-        placeholder="Something else…"
+        placeholder={number === null ? "Your answer…" : "Something else…"}
         className="min-w-0 flex-1 bg-transparent py-0.5 text-sm font-medium text-foreground outline-none placeholder:font-normal placeholder:text-muted-foreground"
       />
     </label>
@@ -207,8 +210,8 @@ function QuestionBody({
           onPick={() => onPick(option.label)}
         />
       ))}
-      <OwnRow
-        number={item.options.length + 1}
+      <AnswerField
+        number={answerFieldNumber(item)}
         value={draft.text}
         disabled={busy}
         inputRef={inputRef}
@@ -342,7 +345,7 @@ export function QuestionCardView({
     if (option !== undefined) {
       event.preventDefault()
       pick(option.label)
-    } else if (number === item.options.length + 1) {
+    } else if (number === answerFieldNumber(item)) {
       event.preventDefault()
       inputRef.current?.focus()
     }
@@ -531,7 +534,9 @@ export function QuestionCardView({
         <span>
           {many
             ? "Answer each question, or type your own answer."
-            : "Pick an option, or type your own answer."}
+            : item?.options.length === 0
+              ? "Press Enter to send your answer."
+              : "Pick an option, or type your own answer."}
         </span>
         <button
           type="button"

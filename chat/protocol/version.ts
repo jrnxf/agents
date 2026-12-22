@@ -3,7 +3,7 @@
 // rule 7). A change that breaks that rule takes the next number.
 import { z } from "zod"
 
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 /**
  * The answer of `GET /v1/info`: what a source is, and which versions of

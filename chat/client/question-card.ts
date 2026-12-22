@@ -13,6 +13,11 @@ export type QuestionDraft = { labels: string[]; text: string }
 
 export const EMPTY_DRAFT: QuestionDraft = { labels: [], text: "" }
 
+/** The number beside the text field doubles as its keyboard shortcut. */
+export function answerFieldNumber(item: QuestionItem): number | null {
+  return item.options.length === 0 ? null : item.options.length + 1
+}
+
 /** The draft after a pick of `label`: one for a single choice, a toggle for many. */
 export function pickOption(
   item: QuestionItem,

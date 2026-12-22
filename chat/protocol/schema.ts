@@ -429,9 +429,7 @@ export const questionStateSchema = z.enum([
   "cancelled",
 ])
 
-// The bounds are the ones that Claude Code checks on the input of
-// AskUserQuestion: 1 to 4 questions, 2 to 4 options. It does not check the
-// length of `header`, so neither does this schema.
+// Version 2 also accepts questions with no choices (more drivers, 5.12).
 export const questionOptionSchema = z.looseObject({
   label: z.string(),
   description: z.string(),
@@ -440,12 +438,20 @@ export const questionOptionSchema = z.looseObject({
 
 export const questionItemSchema = z
   .looseObject({
+    id: z.string().optional(),
     question: z.string(),
     header: z.string(),
-    options: z.array(questionOptionSchema).min(2).max(4),
+    options: z.array(questionOptionSchema).max(4),
     multiSelect: z.boolean(),
   })
   .superRefine((item, ctx) => {
+    if (item.options.length === 0 && item.multiSelect) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["multiSelect"],
+        message: "A question without options cannot allow multiple choices.",
+      })
+    }
     const seen = new Set<string>()
     for (const [index, option] of item.options.entries()) {
       if (seen.has(option.label)) {

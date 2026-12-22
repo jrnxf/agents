@@ -4,6 +4,7 @@
 // the launch agent, so a test gives a fake of it, or the real one with a
 // fake `launchctl`. The fake runner of issue 02 plays the socket.
 
+import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import {
   FilesLeftError,
   makeLaunchAgent,
@@ -52,7 +53,7 @@ async function folder(): Promise<string> {
 async function info(bridge: (request: Request) => Promise<Response>) {
   const request = Object.assign(
     new Request("app://app/runner/v1/info", {
-      headers: { "Protocol-Version": "1" },
+      headers: { "Protocol-Version": String(PROTOCOL_VERSION) },
     }),
     { initiatorOrigin: "app://app" },
   )

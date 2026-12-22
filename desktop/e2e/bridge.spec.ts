@@ -4,6 +4,7 @@
 // can run code, and only the page of the app may send one. The stream and
 // the abort are the core promise of a live thread.
 
+import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { expect, test, type Frame, type Page } from "@playwright/test"
 
 import { AGENT_FRAME_SANDBOX } from "../contract"
@@ -17,6 +18,7 @@ import {
 } from "../test/fake-runner"
 import { startHiddenApp, type HiddenApp } from "./app"
 
+const headers = { "Protocol-Version": String(PROTOCOL_VERSION) }
 const RUNNER = "app://app/runner"
 const ATTACHMENT = `${RUNNER}/v1/attachments/${HTML_ATTACHMENT}`
 const COMMANDS = `${RUNNER}/v1/threads/${FAKE_THREAD}/commands`
@@ -112,15 +114,17 @@ function fetchStatus(
 
 test("a command body is cut or lost on the way", async () => {
   // The window reads the runner through the bridge, with no CORS error.
-  const read = await page.evaluate(async (base) => {
-    const headers = { "Protocol-Version": "1" }
-    const info = await fetch(`${base}/v1/info`, { headers })
-    const list = await fetch(`${base}/v1/threads`, { headers })
-    return {
-      info: [info.status, await info.json()],
-      list: [list.status, await list.json()],
-    }
-  }, RUNNER)
+  const read = await page.evaluate(
+    async ({ base, headers }) => {
+      const info = await fetch(`${base}/v1/info`, { headers })
+      const list = await fetch(`${base}/v1/threads`, { headers })
+      return {
+        info: [info.status, await info.json()],
+        list: [list.status, await list.json()],
+      }
+    },
+    { base: RUNNER, headers },
+  )
   expect(read.info).toMatchObject([200, { kind: "runner", id: "runner-fake" }])
   expect(read.list).toMatchObject([200, { threads: [{ id: FAKE_THREAD }] }])
 
@@ -133,18 +137,18 @@ test("a command body is cut or lost on the way", async () => {
     draft: { text: "é".repeat(150_000) },
   })
   const sent = await page.evaluate(
-    async ([url, body]) => {
+    async ([url, body, headers]) => {
       const answer = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Protocol-Version": "1",
+          ...headers,
         },
         body,
       })
       return [answer.status, await answer.json()]
     },
-    [COMMANDS, body] as const,
+    [COMMANDS, body, headers] as const,
   )
   expect(sent).toEqual([
     200,
@@ -277,23 +281,27 @@ test("an HTML answer of the runner opens as a page of the app", async () => {
   expect(reached()).toEqual([])
 
   // A fetch of the page gets the answer, with the two headers.
-  const headers = await page.evaluate(async (url) => {
-    const answer = await fetch(url)
-    return [
-      answer.status,
-      answer.headers.get("Content-Security-Policy"),
-      answer.headers.get("X-Content-Type-Options"),
-    ]
-  }, ATTACHMENT)
-  expect(headers).toEqual([200, "sandbox", "nosniff"])
+  const responseHeaders = await page.evaluate(
+    async ({ url, headers }) => {
+      const answer = await fetch(url, { headers })
+      return [
+        answer.status,
+        answer.headers.get("Content-Security-Policy"),
+        answer.headers.get("X-Content-Type-Options"),
+      ]
+    },
+    { url: ATTACHMENT, headers },
+  )
+  expect(responseHeaders).toEqual([200, "sandbox", "nosniff"])
 })
 
 test("agent HTML in its frame runs a script or reaches the runner", async () => {
   // The agent HTML part of the web UI: the HTML comes through the bridge,
   // and goes to a sandboxed frame as `srcdoc`, never as `src`.
   const html = await page.evaluate(
-    (url) => fetch(url).then((answer) => answer.text()),
-    ATTACHMENT,
+    ({ url, headers }) =>
+      fetch(url, { headers }).then((answer) => answer.text()),
+    { url: ATTACHMENT, headers },
   )
   const frame = await addFrame(AGENT_FRAME_SANDBOX, html)
   await expect
@@ -323,20 +331,25 @@ test("agent HTML in its frame runs a script or reaches the runner", async () => 
 })
 
 test("the stream reaches the window in one batch", async () => {
-  const times = await page.evaluate(async (url) => {
-    const answer = await fetch(url, { headers: { "Protocol-Version": "1" } })
-    const reader = answer.body?.pipeThrough(new TextDecoderStream()).getReader()
-    if (reader === undefined) throw new Error("The stream has no body.")
-    const seen: number[] = []
-    while (seen.length < 6) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      const frames = chunk.value.split("event: thread").length - 1
-      for (let n = 0; n < frames; n += 1) seen.push(performance.now())
-    }
-    await reader.cancel()
-    return seen
-  }, `${RUNNER}/v1/threads/events`)
+  const times = await page.evaluate(
+    async ({ url, headers }) => {
+      const answer = await fetch(url, { headers })
+      const reader = answer.body
+        ?.pipeThrough(new TextDecoderStream())
+        .getReader()
+      if (reader === undefined) throw new Error("The stream has no body.")
+      const seen: number[] = []
+      while (seen.length < 6) {
+        const chunk = await reader.read()
+        if (chunk.done) break
+        const frames = chunk.value.split("event: thread").length - 1
+        for (let n = 0; n < frames; n += 1) seen.push(performance.now())
+      }
+      await reader.cancel()
+      return seen
+    },
+    { url: `${RUNNER}/v1/threads/events`, headers },
+  )
   expect(times).toHaveLength(6)
   // Each frame comes on its own, about FRAME_GAP_MS after the last one. A
   // bridge that held the body would give them all at once, or never.
@@ -347,17 +360,20 @@ test("the stream reaches the window in one batch", async () => {
 })
 
 test("an aborted fetch leaves the runner stream open", async () => {
-  const abortedAt = await page.evaluate(async (url) => {
-    const control = new AbortController()
-    const answer = await fetch(url, {
-      headers: { "Protocol-Version": "1" },
-      signal: control.signal,
-    })
-    const reader = answer.body?.getReader()
-    await reader?.read()
-    control.abort()
-    return Date.now()
-  }, `${RUNNER}/v1/threads/events`)
+  const abortedAt = await page.evaluate(
+    async ({ url, headers }) => {
+      const control = new AbortController()
+      const answer = await fetch(url, {
+        headers,
+        signal: control.signal,
+      })
+      const reader = answer.body?.getReader()
+      await reader?.read()
+      control.abort()
+      return Date.now()
+    },
+    { url: `${RUNNER}/v1/threads/events`, headers },
+  )
   await expect.poll(() => streamClosed() !== undefined).toBe(true)
   const closed = streamClosed()
   expect((closed?.at ?? Infinity) - abortedAt).toBeLessThan(1000)

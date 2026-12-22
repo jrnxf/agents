@@ -3,13 +3,15 @@ import { expect, test } from "bun:test"
 import { readRequestVersion } from "./version"
 
 // Bug: a source takes a request from an app of another protocol version, so
-// the app misreads the stream with no word to the owner; or it refuses an
-// app that sends no header, the version 1 app of today (spec 5.10).
+// the app misreads the stream with no word to the owner (spec 5.10).
 test("a source takes a request of a version that it does not speak", () => {
   const range = { min: 2, max: 3 }
   const of = (value: string | null) => readRequestVersion(value, range)
 
-  expect(readRequestVersion(new Headers())).toEqual({ ok: true, version: 1 })
+  expect(readRequestVersion(new Headers(), { min: 1, max: 1 })).toEqual({
+    ok: true,
+    version: 1,
+  })
   expect(
     readRequestVersion(new Headers({ "protocol-version": "3" }), range),
   ).toEqual({ ok: true, version: 3 })

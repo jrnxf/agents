@@ -444,19 +444,20 @@ export type QuestionOption = {
 }
 
 /**
- * One question of a `question` event, in the shape of the Agent SDK's
- * AskUserQuestion input. The agent is told to keep `header` at 12
+ * One question of a `question` event. Claude is told to keep `header` at 12
  * characters or fewer, but Claude Code does not check it, so a reader cuts
  * a longer one. The labels of a question are unique, and so are the
  * question texts of one event (Claude Code checks both).
  */
 export type QuestionItem = {
+  /** The provider's id for this question, when supplied. */
+  id?: string
   question: string
   /** A short label for a chip, as "Library". */
   header: string
-  /** 2 to 4 choices. The owner may also give a text of their own. */
+  /** 0 to 4 choices. The owner may also give a text of their own. */
   options: QuestionOption[]
-  /** The owner may pick more than one option. */
+  /** The owner may pick more than one option. False with no options. */
   multiSelect: boolean
 }
 

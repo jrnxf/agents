@@ -44,6 +44,9 @@ export function checkReplies(
     }
     // The shape holds, so the reply is one kind of `QuestionReply`.
     if (!("labels" in reply)) continue
+    if (question.options.length === 0) {
+      return `Question ${index + 1} takes only a text answer or a skip.`
+    }
     const labels = reply.labels
     const known = new Set(question.options.map((option) => option.label))
     const unknown = labels.find((label) => !known.has(label))
