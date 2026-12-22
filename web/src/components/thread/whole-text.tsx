@@ -54,7 +54,8 @@ export function useWholeText(
   })
   if (client === null || files === null) return { texts: null, action: null }
   if (query.isSuccess) return { texts: query.data, action: null }
-  if (query.isError) {
+  // A retry keeps the error status while it fetches: it shows the skeleton.
+  if (query.isError && !query.isFetching) {
     return {
       texts: null,
       action: (

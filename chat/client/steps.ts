@@ -328,15 +328,15 @@ export type CutPart = "output" | "input" | "text"
 
 /**
  * The files that hold the whole strings of one part of a step: one for an
- * output or a text, one for each cut string of an input. Null when the part
- * has no cut, or when a cut has no file (`file: null`): then the part shows
- * its cut text and no action.
+ * output or a text, one for each cut string of an input. A cut with no file
+ * (`file: null`) has none, and keeps its cut text. Null when no cut of the
+ * part has a file: then the part shows no action.
  */
 export function wholeFiles(step: StreamStep, part: CutPart): string[] | null {
-  const cuts = (step.cuts ?? []).filter((cut) => cut.path[0] === part)
-  if (cuts.length === 0) return null
-  const files = cuts.map((cut) => cut.file)
-  return files.every((file) => file !== null) ? files : null
+  const files = (step.cuts ?? []).flatMap((cut) =>
+    cut.path[0] === part && cut.file !== null ? [cut.file] : [],
+  )
+  return files.length === 0 ? null : files
 }
 
 /** A copy of `value` with `text` at `path`. A path that leads nowhere changes nothing. */

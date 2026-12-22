@@ -815,7 +815,7 @@ function textFiles(
     (cut) => cut.path.length === 1 && cut.path[0] === "text",
   )
   const files = cuts.flatMap((cut) => (cut.file === null ? [] : [cut.file]))
-  return files.length === 0 || files.length < cuts.length ? null : files
+  return files.length === 0 ? null : files
 }
 
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
