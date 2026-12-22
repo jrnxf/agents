@@ -1,6 +1,6 @@
 # The protocol additions of the hub copy
 
-Status: not built.
+Status: built in PR n.
 
 Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.2 (the close codes), 5.4, 5.12 and 5.13, and the owner's pick 6.1.4. Protocol: [thread protocol](../../thread-protocol/spec.md), sections 5.2, 5.5, 5.7, 5.8, 5.10 and 5.11, rule 7.
 
@@ -45,3 +45,13 @@ The sign-in issue 03 and the notes issue 01 change `chat/protocol` and the proto
 ## Dependencies
 
 None. It lands before wave 2 (spec section 8).
+
+## What changed in the build
+
+- `owner.name` lives on `threadOwnerSchema` in `chat/protocol/thread.ts`, a file that the list above leaves out. The state and the summary of the hub share that object, so one optional field serves both.
+- The spec says to skip a frame type that a side does not know (hub copy spec 5.4), and to close the line with 4400 on a frame that fails its schema (5.2). `readFrame` in `chat/protocol/line.ts` tells the two apart, so the `machine` frame (and each later frame) costs an older hub nothing.
+- `hello` refuses a `version` outside its own `versions`, so two readers cannot get two answers. The runner sends its highest version as `version`.
+- `cpu` of the `machine` frame is the share of all the cores in use, from 0 to 1. Memory and disk are in bytes.
+- The `device` of a `from` is a UUID (the credential id of the sign-in spec). Any text passes as its `client`.
+- The fixtures under `tests/fixtures/protocol` get `hub-copy` files for each new shape.
+- Left for the mailbox line issue (07): the runner queue (`fromHeading` and the steer rule in `runner/queue/queue.ts`) treats each `from` as "not the owner". A device message is the owner's words, so that issue must exempt the `device` kind before the hub sends one.
