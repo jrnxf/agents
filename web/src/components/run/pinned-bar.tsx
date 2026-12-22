@@ -86,6 +86,8 @@ export function useLeftView(anchors: Anchors): boolean {
     const root = first.closest<HTMLElement>(
       "[data-slot=message-scroller-viewport]",
     )
+    // The observer reports at each threshold, many times for one change of
+    // in view, so the state keeps its map when no answer changed.
     const report = (entries: IntersectionObserverEntry[]) =>
       setInView((current) => {
         // The buttons of an answered card are gone from the page.
@@ -98,7 +100,10 @@ export function useLeftView(anchors: Anchors): boolean {
             entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO,
           )
         }
-        return next
+        const same =
+          next.size === current.size &&
+          [...next].every(([element, seen]) => current.get(element) === seen)
+        return same ? current : next
       })
     // The queue lies over the end of the transcript, so the frame stops at
     // its top. The queue grows and shrinks, and an observer keeps the margin
