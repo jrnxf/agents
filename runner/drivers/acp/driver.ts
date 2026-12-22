@@ -74,7 +74,7 @@ export function scrubSecrets(
   // does not leave a part of the other.
   const secrets = [...values]
     .filter((value) => value.length >= 8)
-    .sort((a, b) => b.length - a.length)
+    .toSorted((a, b) => b.length - a.length)
   let clean = text
   for (const secret of secrets) clean = clean.replaceAll(secret, "[redacted]")
   return clean
