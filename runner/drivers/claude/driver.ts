@@ -123,9 +123,10 @@ export type ClaudeDriverOptions = {
    * Loads the project and local settings of the folder: its hooks, its MCP
    * servers and its permission rules. False for a thread with no folder,
    * which runs in the home folder with no trust mark (runner spec 5.11), so
-   * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads.
+   * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads, and for
+   * a folder whose mark the owner took back. Read at each query start.
    */
-  projectSettings: boolean
+  projectSettings: () => boolean
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
   /** The saved data of the thread, from the store. */
@@ -523,7 +524,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3). A
       // thread with no folder loads the user settings only (spec 5.11).
-      settingSources: config.projectSettings
+      settingSources: config.projectSettings()
         ? ["user", "project", "local"]
         : ["user"],
       includePartialMessages: true,

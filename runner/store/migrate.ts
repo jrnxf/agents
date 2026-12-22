@@ -1,9 +1,8 @@
 // The schema version of the store, and the steps that reach it. The version
 // lives in the database as `PRAGMA user_version`.
 import { sql } from "drizzle-orm"
-import { homedir } from "node:os"
 
-import { covers, realFolder } from "../repositories/path"
+import { canHoldMark, realFolder } from "../repositories/path"
 import { run } from "./run"
 import { repositories, threads } from "./schema"
 
@@ -91,21 +90,23 @@ CREATE TABLE repositories (
   folder TEXT NOT NULL UNIQUE,
   repository TEXT,
   added_at INTEGER NOT NULL,
-  trusted_at INTEGER
+  trusted_at INTEGER,
+  read_at INTEGER
 ) STRICT;
 `
 
 /**
  * The marks of the first start of this round (runner spec 5.11). The owner
  * ran a thread in each folder of the places of the threads, so each one gets
- * a mark, at its real path. The step skips the home folder and each folder
- * that holds it: a mark there would trust each folder below it. A folder
- * that is gone gets no row. The step runs once, when the store reaches
- * version 4, so it never marks a folder again.
+ * a mark, at its real path. The step marks only a folder strictly below the
+ * home folder that the owner owns and that no other user can write, and
+ * that does not hold the temp folder (`canHoldMark`): a mark covers each
+ * folder below it, so a mark on a shared folder such as `/tmp` would trust
+ * a folder that another user makes there. A folder that is gone gets no
+ * row. The step runs once, when the store reaches version 4, so it never
+ * marks a folder again.
  */
-function markFirstFolders(orm: BunSQLiteDatabase) {
-  const home = realFolder(homedir()) ?? homedir()
-  const now = Date.now()
+function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
   const rows = run(() =>
     orm.select({ place: threads.place }).from(threads).all(),
   )
@@ -119,7 +120,7 @@ function markFirstFolders(orm: BunSQLiteDatabase) {
     }
     if (typeof folder !== "string" || folder === "") continue
     const real = realFolder(folder)
-    if (real === null || covers(real, home)) continue
+    if (real === null || !canHoldMark(real, { underHome: true })) continue
     folders.add(real)
   }
   for (const folder of folders) {
@@ -132,6 +133,7 @@ function markFirstFolders(orm: BunSQLiteDatabase) {
           repository: null,
           addedAt: now,
           trustedAt: now,
+          readAt: null,
         })
         .onConflictDoNothing()
         .run(),
@@ -140,7 +142,7 @@ function markFirstFolders(orm: BunSQLiteDatabase) {
 }
 
 /** One step: SQL text, or a function that runs in the same transaction. */
-type Step = string | ((orm: BunSQLiteDatabase) => void)
+type Step = string | ((orm: BunSQLiteDatabase, now: number) => void)
 
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
 const STEPS: Step[][] = [
@@ -154,9 +156,13 @@ const STEPS: Step[][] = [
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each
  * step after its version. A database of a newer version stays as it is, and
  * the call throws: this code would write rows that the newer one does not
- * expect.
+ * expect. `now` is the clock of the store.
  */
-export function migrate(client: Database, orm: BunSQLiteDatabase): void {
+export function migrate(
+  client: Database,
+  orm: BunSQLiteDatabase,
+  now: () => number,
+): void {
   // `get` of a raw query gives the values of the row, so read it with `all`.
   function version(): number {
     const [row] = run(() =>
@@ -178,7 +184,7 @@ export function migrate(client: Database, orm: BunSQLiteDatabase): void {
       for (const steps of STEPS.slice(version())) {
         for (const step of steps) {
           if (typeof step === "string") client.exec(step)
-          else step(orm)
+          else step(orm, now())
         }
       }
       client.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)

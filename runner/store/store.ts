@@ -100,6 +100,8 @@ export type StoredRepository = {
   addedAt: number
   /** When the owner trusted it, or null with no mark. */
   trustedAt: number | null
+  /** When the runner read the `origin` remote, or null before the first read. */
+  readAt: number | null
 }
 
 /** The fields of a new thread row. */
@@ -221,15 +223,27 @@ export type Store = {
   repositories(): StoredRepository[]
   /**
    * Adds a folder to the repository list, or finds its row. `trust: true`
-   * sets the mark, and `false` takes it back. `null` keeps the mark of a
-   * row, and gives a new row none. A `repository` that is not null
-   * replaces the one of the row.
+   * sets the mark, and `false` takes it back. A `repository` that is not null
+   * replaces the one of the row. The caller read the `origin` remote just
+   * before, so the row gets the time of the read.
    */
   putRepository(row: {
     folder: string
     repository: string | null
-    trust: boolean | null
+    trust: boolean
   }): StoredRepository
+  /**
+   * Adds a folder with no mark and no repository, before the read of its
+   * `origin` remote. Null when the list holds the folder already.
+   */
+  noteRepository(folder: string): StoredRepository | null
+  /**
+   * Sets the repository that a read of the `origin` remote found (null
+   * keeps the one of the row), and the time of the read. It never adds a
+   * row, so a row that the owner took off the list during the read stays
+   * off.
+   */
+  nameRepository(id: string, repository: string | null): void
   /** Sets or takes back the mark of a row. Null when no row has the id. */
   trustRepository(id: string, trust: boolean): StoredRepository | null
   /** Takes a row off the list, with its mark. False when no row has the id. */
@@ -389,7 +403,7 @@ export function openStore(options: StoreOptions): Store {
   const orm = drizzle({ client })
   try {
     checkDurability(orm)
-    migrate(client, orm)
+    migrate(client, orm, now)
   } catch (error) {
     // `close(true)`: a plain close leaves a zombie connection while a
     // prepared statement of Drizzle lives, and the zombie keeps the
@@ -843,33 +857,63 @@ export function openStore(options: StoreOptions): Store {
               folder,
               repository,
               addedAt: at,
-              trustedAt: trust === true ? at : null,
+              trustedAt: trust ? at : null,
+              readAt: at,
             }
             run(() => tx.insert(repositories).values(row).run())
             return row
           }
           // A second mark keeps the time of the first one.
-          const trustedAt =
-            trust === null
-              ? found.trustedAt
-              : trust
-                ? (found.trustedAt ?? at)
-                : null
+          const trustedAt = trust ? (found.trustedAt ?? at) : null
           const row = {
             ...found,
             repository: repository ?? found.repository,
             trustedAt,
+            readAt: at,
           }
           run(() =>
             tx
               .update(repositories)
-              .set({ repository: row.repository, trustedAt })
+              .set({ repository: row.repository, trustedAt, readAt: at })
               .where(eq(repositories.id, found.id))
               .run(),
           )
           return row
         },
         { behavior: "immediate" },
+      )
+    },
+
+    noteRepository(folder) {
+      const [row] = run(() =>
+        orm
+          .insert(repositories)
+          .values({
+            id: crypto.randomUUID(),
+            folder,
+            repository: null,
+            addedAt: now(),
+            trustedAt: null,
+            readAt: null,
+          })
+          .onConflictDoNothing()
+          .returning()
+          .all(),
+      )
+      return row ?? null
+    },
+
+    nameRepository(id, repository) {
+      const at = now()
+      run(() =>
+        orm
+          .update(repositories)
+          .set({
+            repository: sql`coalesce(${repository}, ${repositories.repository})`,
+            readAt: at,
+          })
+          .where(eq(repositories.id, id))
+          .run(),
       )
     },
 

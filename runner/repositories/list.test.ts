@@ -14,6 +14,9 @@ import {
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -24,15 +27,41 @@ import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
-import { makeFakeDriver, stoppedResult, type FakeTurn } from "../drivers/fake"
+import {
+  makeFakeDriver,
+  stoppedResult,
+  type FakeDriver,
+  type FakeTurn,
+} from "../drivers/fake"
 import { startServer } from "../server/server"
 import { openStore, STORE_FILE } from "../store/store"
+import { makeRepositories } from "./list"
 
 const cleanups: (() => void | Promise<void>)[] = []
 
-/** A turn that stands still until the test ends. */
-const holdTurn = (): FakeTurn => ({
-  steps: [{ kind: "hold" }],
+/**
+ * A turn that stands still until the test ends. A start saves a session, so
+ * a kill leaves a cut turn that can resume.
+ */
+const holdTurn = ({ kind }: { kind: "start" | "resume" }): FakeTurn => ({
+  steps: [
+    ...(kind === "start"
+      ? [
+          {
+            kind: "event" as const,
+            event: {
+              type: "run.start" as const,
+              model: "m",
+              tools: [],
+              sessionId: "sess-1",
+              resumed: false,
+            },
+          },
+          { kind: "saved" as const, data: { sessionId: "sess-1" } },
+        ]
+      : []),
+    { kind: "hold" as const },
+  ],
   result: { ...stoppedResult, status: "success", subtype: "success" },
 })
 
@@ -47,8 +76,23 @@ function tempFolder(prefix: string): string {
   return folder
 }
 
+/**
+ * A new folder strictly below the home folder, at its real path. The first
+ * start marks only such a folder, and Bun reads the home folder of the user
+ * (not `HOME`), so it is the real one.
+ */
+function homeFolder(prefix: string): string {
+  const folder = realpathSync(mkdtempSync(join(homedir(), prefix)))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  return folder
+}
+
 type Harness = {
+  /** The folder of the store. */
+  folder: string
   core: Runner
+  /** Each driver that the core made, in order. */
+  drivers: FakeDriver[]
   /** One request on the socket, as the app sends it. */
   socket(
     path: string,
@@ -57,16 +101,23 @@ type Harness = {
 }
 
 function harness(folder = tempFolder("runner-trust-")): Harness {
+  const drivers: FakeDriver[] = []
   const core = startRunner({
     folder,
-    makeDriver: ({ sink }) => makeFakeDriver({ sink, script: holdTurn }),
+    makeDriver: ({ sink }) => {
+      const fake = makeFakeDriver({ sink, script: holdTurn })
+      drivers.push(fake)
+      return fake
+    },
     keepAwake: { setTurns() {}, stop() {} },
   })
   cleanups.push(() => core.stop())
   const server = startServer({ folder, core, name: "test mac" })
   cleanups.push(() => server.stop())
   return {
+    folder,
     core,
+    drivers,
     socket: (path, init = {}) =>
       fetch(`http://runner${path}`, {
         method: init.method ?? "GET",
@@ -121,6 +172,26 @@ async function trust(h: Harness, folder: string): Promise<Repository> {
 async function list(h: Harness): Promise<Repository[]> {
   const answer = await h.socket("/v1/repositories")
   return ((await answer.json()) as { repositories: Repository[] }).repositories
+}
+
+function send(thread: string, text: string): Command {
+  return {
+    id: crypto.randomUUID(),
+    thread,
+    type: "message.send",
+    draft: { id: crypto.randomUUID(), text },
+    how: "auto",
+  } as Command
+}
+
+/** A new folder with the store files of `folder`, as a kill leaves them. */
+function killCopy(folder: string): string {
+  const copy = tempFolder("runner-trust-crash-")
+  for (const suffix of ["", "-wal"]) {
+    const file = join(folder, STORE_FILE + suffix)
+    if (existsSync(file)) copyFileSync(file, join(copy, STORE_FILE + suffix))
+  }
+  return copy
 }
 
 function refusal(receipt: Receipt): string | undefined {
@@ -255,6 +326,107 @@ describe("the trust mark", () => {
       expect(refusal(receipt)).toBe(REFUSAL.folderUntrusted)
     }
   })
+
+  test("a message starts a turn in a folder whose mark the owner took back", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-back-")
+    const row = await trust(h, folder)
+    const first = create(h.core, folder)
+    expect((await h.core.command(first)).state).toBe("accepted")
+
+    const back = await h.socket(`/v1/repositories/${row.id}`, {
+      method: "PATCH",
+      body: { trust: false },
+    })
+    expect(back.status).toBe(200)
+    const retry = {
+      id: crypto.randomUUID(),
+      thread: first.thread,
+      type: "turn.retry",
+    } as Command
+    expect(refusal(await sendOnSocket(h, send(first.thread, "Again.")))).toBe(
+      REFUSAL.folderUntrusted,
+    )
+    expect(refusal(await h.core.command(retry))).toBe(REFUSAL.folderUntrusted)
+
+    // A folder that is gone gets its own refusal, not the trust dialog.
+    rmSync(folder, { recursive: true })
+    expect(refusal(await h.core.command(send(first.thread, "Again.")))).toBe(
+      REFUSAL.folderMissing,
+    )
+  })
+
+  test("a cut turn resumes after a restart in a folder whose mark the owner took back", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-resume-")
+    const row = await trust(h, folder)
+    const first = create(h.core, folder)
+    expect((await h.core.command(first)).state).toBe("accepted")
+    await h.drivers[0]?.held()
+    // A command after the turn start waits for its writes in the lane.
+    const settle = {
+      id: crypto.randomUUID(),
+      thread: first.thread,
+      type: "thread.update",
+      title: "Settled",
+    } as Command
+    expect((await h.core.command(settle)).state).toBe("accepted")
+
+    // A kill while the mark holds: the cut turn resumes.
+    const trusted = harness(killCopy(h.folder))
+    await trusted.core.ready
+    expect(
+      trusted.drivers.flatMap((d) => d.requests).map((r) => r.kind),
+    ).toEqual(["resume"])
+
+    // A kill after the owner took the mark back: the cut turn waits.
+    expect(h.core.repositories.trust(row.id, false)?.trusted).toBe(false)
+    const untrusted = harness(killCopy(h.folder))
+    await untrusted.core.ready
+    expect(untrusted.drivers.flatMap((d) => d.requests)).toEqual([])
+    expect(untrusted.core.state(first.thread)?.state).not.toBe("running")
+  })
+
+  test("the app trusts a folder that holds the home folder", async () => {
+    const h = harness()
+    const home = realpathSync(homedir())
+    const shared = tempFolder("runner-trust-shared-")
+    chmodSync(shared, 0o777)
+    for (const folder of ["/", home, dirname(home), "/tmp", tmpdir(), shared]) {
+      const answer = await h.socket("/v1/repositories", {
+        method: "POST",
+        body: { folder, trust: true },
+      })
+      expect([folder, answer.status]).toEqual([folder, 400])
+      expect(((await answer.json()) as { code: string }).code).toBe(
+        "folder_too_wide",
+      )
+    }
+    expect(await list(h)).toEqual([])
+
+    // A folder of the owner outside the home folder, such as a repository
+    // on an external volume, stays allowed.
+    const outside = tempFolder("runner-trust-volume-")
+    expect((await trust(h, outside)).trusted).toBe(true)
+  })
+
+  test("a folder that the owner takes off the list comes back", async () => {
+    const folder = tempFolder("runner-trust-gone-")
+    const store = openStore({ folder: tempFolder("runner-trust-store-") })
+    cleanups.push(() => store.close())
+    // The owner takes the row off the list while the runner reads git.
+    const repositories = makeRepositories({
+      ...store,
+      noteRepository(path) {
+        const row = store.noteRepository(path)
+        if (row !== null) store.deleteRepository(row.id)
+        return row
+      },
+    })
+
+    await repositories.note(folder)
+    expect(repositories.list()).toEqual([])
+  })
 })
 
 describe("the marks of the first start", () => {
@@ -282,8 +454,8 @@ describe("the marks of the first start", () => {
   }
 
   test("an old thread stops at the trust dialog after the update", async () => {
-    const one = tempFolder("runner-trust-old-")
-    const two = tempFolder("runner-trust-old-")
+    const one = homeFolder(".runner-trust-old-")
+    const two = homeFolder(".runner-trust-old-")
     const gone = join(one, "gone")
     const h = harness(firstRoundStore([one, join(two, "."), one, gone]))
 
@@ -298,6 +470,16 @@ describe("the marks of the first start", () => {
   test("an old thread in the home folder trusts each repository", async () => {
     const home = realpathSync(homedir())
     const h = harness(firstRoundStore([home, dirname(home), "/"]))
+
+    expect(await list(h)).toEqual([])
+  })
+
+  test("an old thread in a shared folder trusts a folder that another user makes there", async () => {
+    // A folder that each user can write, below the home folder too.
+    const open = homeFolder(".runner-trust-open-")
+    chmodSync(open, 0o777)
+    const places = ["/tmp", tmpdir(), tempFolder("runner-trust-temp-"), open]
+    const h = harness(firstRoundStore(places))
 
     expect(await list(h)).toEqual([])
   })

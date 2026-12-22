@@ -398,7 +398,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
-        projectSettings: true,
+        projectSettings: () => true,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),
@@ -1348,7 +1348,7 @@ describe("the runner core", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
-        projectSettings: true,
+        projectSettings: () => true,
         options: () => ({}),
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),

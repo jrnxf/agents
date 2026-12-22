@@ -11,11 +11,9 @@ import {
   PROTOCOL_VERSION,
   readRequestVersion,
   refuseUnknownCommand,
-  type SourceInfo,
-} from "@jrnxf/agents/chat/protocol"
-import {
   repositoryAddSchema,
   repositoryPatchSchema,
+  type SourceInfo,
 } from "@jrnxf/agents/chat/protocol"
 import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
@@ -23,7 +21,7 @@ import { join } from "node:path"
 import { HostStopped, type Runner } from "../core/core"
 import { SOCKET_FILE } from "../launchd/paths"
 import { providers } from "../providers"
-import { FolderMissing } from "../repositories/list"
+import { FolderMissing, FolderTooWide } from "../repositories/list"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
@@ -361,6 +359,9 @@ export function startServer(options: ServerOptions): RunnerServer {
       } catch (error) {
         if (error instanceof FolderMissing) {
           return problem(400, "folder_missing", error.message)
+        }
+        if (error instanceof FolderTooWide) {
+          return problem(400, "folder_too_wide", error.message)
         }
         throw error
       }

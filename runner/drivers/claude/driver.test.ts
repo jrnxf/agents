@@ -110,7 +110,7 @@ function make(
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
-    projectSettings: true,
+    projectSettings: () => true,
     options: () => options,
     query: fake.query,
     now: () => 0,
@@ -665,7 +665,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
-      projectSettings: true,
+      projectSettings: () => true,
       options: () => ({}),
       query: fake.query,
       now: () => 0,
@@ -714,7 +714,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user",
-      projectSettings: false,
+      projectSettings: () => false,
       options: () => ({}),
       query: fake.query,
       now: () => 0,
@@ -805,7 +805,7 @@ describe("the Claude driver with the thread tools", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
-      projectSettings: true,
+      projectSettings: () => true,
       options: () => ({}),
       threadTools: { urls: { thread: "", pr: "" }, token },
       query() {
@@ -832,7 +832,7 @@ describe("the Claude driver with the thread tools", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: folder,
-        projectSettings: true,
+        projectSettings: () => true,
         options: () => ({}),
         records: join(folder, "shells"),
         stopGraceMs: 20,

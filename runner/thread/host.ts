@@ -93,6 +93,13 @@ export type MakeDriver = (input: {
   /** The saved data of the driver, or null for a new thread. */
   data: DriverData | null
   settings: () => ThreadSettings
+  /**
+   * True when a trust mark covers the folder of the place now. False for a
+   * place with no folder, which runs in the home folder (runner spec 5.11).
+   * A driver reads it at each session start, so it loads the settings of a
+   * folder only while the folder has a mark.
+   */
+  trusted: () => boolean
 }) => Driver
 
 /** What a reader of the thread gets, in the order of the changes. */
@@ -442,6 +449,15 @@ const untrustedRefusal: Refusal = {
   message: "Trust this folder on the Mac first.",
 }
 
+const missingRefusal: Refusal = {
+  code: REFUSAL.folderMissing,
+  message: "The folder of this thread is not on this Mac.",
+}
+
+function trustRefusal(kind: "untrusted" | "missing"): Refusal {
+  return kind === "missing" ? missingRefusal : untrustedRefusal
+}
+
 const attachmentsRefusal: Refusal = {
   code: HOST_REFUSAL.attachments,
   message: "This runner sends no attachments to the agent yet.",
@@ -555,6 +571,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         sink,
         data: (saved?.data as DriverData | null | undefined) ?? null,
         settings: () => ({ ...facts.settings }),
+        trusted: folderTrusted,
       })
       unavailable = undefined
     } catch (error) {
@@ -569,6 +586,22 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       driver?.models.find((m) => m.value === model),
       effort,
     )
+  }
+
+  /**
+   * Why no turn can start in the folder of the thread now, or null. A
+   * thread with no folder runs in the home folder with the user settings
+   * only, and needs no mark.
+   */
+  function untrusted(): Refusal | null {
+    const folder = facts.place.folder
+    if (folder === undefined) return null
+    const trust = options.repositories.trusted(folder)
+    return trust.kind === "trusted" ? null : trustRefusal(trust.kind)
+  }
+
+  function folderTrusted(): boolean {
+    return facts.place.folder !== undefined && untrusted() === null
   }
 
   function needDriver(): Driver {
@@ -586,12 +619,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       },
       // A job that the close lets drain must start no turn: `halt` read the
       // turn once, so nothing would stop it (issue 07, item 1).
+      // A queued message starts its turn after the command that sent it,
+      // so the trust check runs again here (runner spec 5.11).
       start: async (turn, message) => {
         if (closed) throw new HostStopped(thread)
+        const reason = untrusted()
+        if (reason !== null) throw new Error(reason.message)
         return needDriver().start(turn, message)
       },
       resume: async (turn, data, note) => {
         if (closed) throw new HostStopped(thread)
+        const reason = untrusted()
+        if (reason !== null) throw new Error(reason.message)
         return needDriver().resume(turn, data, note)
       },
       steer: (turn, message) => needDriver().steer(turn, message),
@@ -1067,6 +1106,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
     }
+    // Claude Code reads the trust of a folder at each session start, and
+    // the runner starts a session for each turn, so the check holds for each
+    // command that can start one, not only for `thread.create`.
+    if (command.type === "message.send" || command.type === "turn.retry") {
+      const reason = untrusted()
+      if (reason !== null) {
+        const receipt = refused(command, reason)
+        keepReceipt(command, receipt)
+        return receipt
+      }
+    }
     switch (command.type) {
       case "thread.create":
         return refused(command, {
@@ -1267,12 +1317,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // read, so the check and the run use the same folder.
     let place = command.place
     if (place.folder !== undefined) {
-      const real = options.repositories.trusted(place.folder)
-      if (real === null) {
+      const trust = options.repositories.trusted(place.folder)
+      if (trust.kind !== "trusted") {
         closed = true
-        return refused(command, untrustedRefusal)
+        return refused(command, trustRefusal(trust.kind))
       }
-      place = { ...place, folder: real }
+      place = { ...place, folder: trust.folder }
     }
     if (hasAttachments(command.message)) {
       closed = true
@@ -1301,6 +1351,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       sink,
       data: null,
       settings: () => ({ ...facts.settings }),
+      trusted: folderTrusted,
     })
     const effort = effortFor(command.model, command.effort)?.value
     if (command.effort && command.effort !== effort) {
@@ -1381,7 +1432,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const plan = restartRule({
       ...readLog(entries),
       recoveries,
-      resumeCutTurn: resumeCutTurn && unavailable === undefined,
+      // A folder with no mark now waits for the owner, as a turn does when
+      // the provider is gone: the resume would start a session there.
+      resumeCutTurn:
+        resumeCutTurn && unavailable === undefined && untrusted() === null,
       hasDriverData: data !== null,
     })
     const ends = new Map<string, TurnEnd>(

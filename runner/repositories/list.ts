@@ -10,8 +10,9 @@
 // mark.
 import { statSync } from "node:fs"
 
+import { formatRepository } from "../github/client"
 import { originOf } from "../github/git"
-import { covers, realFolder } from "./path"
+import { canHoldMark, covers, realFolder } from "./path"
 
 import type { Repository } from "@jrnxf/agents/chat/protocol"
 
@@ -33,13 +34,32 @@ function exists(folder: string): boolean {
   }
 }
 
+/**
+ * A mark on the folder would trust more than the owner meant: `/`, the home
+ * folder or a folder above it, a folder that holds the temp folder, or a
+ * folder that another user owns or each user can write (`canHoldMark`).
+ */
+export class FolderTooWide extends Error {
+  constructor(folder: string) {
+    super(`${folder} is too wide to trust.`)
+    this.name = "FolderTooWide"
+  }
+}
+
+/**
+ * What the trust rule says about a folder: a mark covers it (with its real
+ * path), no mark covers it, or it is not a folder on the Mac.
+ */
+export type Trust =
+  | { kind: "trusted"; folder: string }
+  | { kind: "untrusted" }
+  | { kind: "missing" }
+
 /** The `owner/name` of the `origin` remote of a folder, or null. */
 async function repositoryOf(folder: string): Promise<string | null> {
   try {
     const origin = await originOf(folder)
-    return origin === null
-      ? null
-      : `${origin.repository.owner}/${origin.repository.name}`
+    return origin === null ? null : formatRepository(origin.repository)
   } catch {
     // Not a repository, or git failed: the list shows no repository.
     return null
@@ -64,24 +84,25 @@ export type Repositories = {
   /**
    * Adds a folder that exists, at its real path, with the repository of
    * its `origin` remote. The same folder again changes only the mark. It
-   * throws `FolderMissing` for a path that is not a folder.
+   * throws `FolderMissing` for a path that is not a folder, and
+   * `FolderTooWide` for a folder that cannot hold a mark.
    */
   add(folder: string, trust: boolean): Promise<Repository>
   /** Sets or takes back the mark of a row. Null for an unknown id. */
   trust(id: string, trust: boolean): Repository | null
   /** Takes a row off the list, with its mark. Its threads stay. */
   remove(id: string): boolean
-  /**
-   * The real path of a folder, when it or a folder above it has a mark.
-   * Null when no mark covers it, and for a path that is not a folder.
-   */
-  trusted(folder: string): string | null
+  /** Whether a mark on the folder or a folder above it covers it. */
+  trusted(folder: string): Trust
   /**
    * Puts the real path of a trusted folder that a thread starts in on the
    * list, with no mark of its own. A folder on the list stays as it is.
    */
   note(folder: string): Promise<void>
-  /** Reads the repository of each row that has none, such as the marks of the first start. */
+  /**
+   * Reads the repository of each row that the runner never read, such as
+   * the marks of the first start.
+   */
   fill(): Promise<void>
 }
 
@@ -92,6 +113,9 @@ export function makeRepositories(store: Store): Repositories {
     async add(folder, trust) {
       const real = realFolder(folder)
       if (real === null) throw new FolderMissing(folder)
+      if (!canHoldMark(real, { underHome: false })) {
+        throw new FolderTooWide(folder)
+      }
       const repository = await repositoryOf(real)
       return view(store.putRepository({ folder: real, repository, trust }))
     },
@@ -105,26 +129,25 @@ export function makeRepositories(store: Store): Repositories {
 
     trusted(folder) {
       const real = realFolder(folder)
-      if (real === null) return null
+      if (real === null) return { kind: "missing" }
       const marked = store
         .repositories()
         .some((row) => row.trustedAt !== null && covers(row.folder, real))
-      return marked ? real : null
+      return marked ? { kind: "trusted", folder: real } : { kind: "untrusted" }
     },
 
+    // The row comes first, and the read of git after it only updates it:
+    // a row that the owner takes off the list during the read stays off.
     async note(folder) {
-      if (store.repositories().some((row) => row.folder === folder)) return
-      const repository = await repositoryOf(folder)
-      store.putRepository({ folder, repository, trust: null })
+      const row = store.noteRepository(folder)
+      if (row === null) return
+      store.nameRepository(row.id, await repositoryOf(folder))
     },
 
     async fill() {
       for (const row of store.repositories()) {
-        if (row.repository !== null) continue
-        const repository = await repositoryOf(row.folder)
-        if (repository !== null) {
-          store.putRepository({ folder: row.folder, repository, trust: null })
-        }
+        if (row.readAt !== null) continue
+        store.nameRepository(row.id, await repositoryOf(row.folder))
       }
     },
   }

@@ -257,10 +257,13 @@ export const REFUSAL = {
   answerInvalid: "answer_invalid",
   // The repository list and the trust mark (runner spec 5.11).
   /**
-   * `thread.create` names a folder that has no trust mark, and no folder
-   * above it has one. Only the Mac sets a mark (runner rule 9).
+   * The folder of the thread has no trust mark, and no folder above it has
+   * one: on `thread.create`, and on each command that starts a turn. Only
+   * the Mac sets a mark (runner rule 9).
    */
   folderUntrusted: "folder_untrusted",
+  /** The folder of the thread is not a folder on the Mac. */
+  folderMissing: "folder_missing",
 } as const
 
 /**

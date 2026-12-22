@@ -177,7 +177,16 @@ async function makeDriver(
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
   const cli = script === null ? await embeddedCli() : null
-  return ({ provider, thread, sink, place, data, settings, records }) => {
+  return ({
+    provider,
+    thread,
+    sink,
+    place,
+    data,
+    settings,
+    records,
+    trusted,
+  }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
       return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
     }
@@ -191,8 +200,9 @@ async function makeDriver(
       sink,
       // A thread with no folder runs in the home folder with no trust mark,
       // so it loads no project or local settings there (runner spec 5.11).
+      // A folder loads them only while a mark covers it.
       cwd: place.folder ?? homedir(),
-      projectSettings: place.folder !== undefined,
+      projectSettings: trusted,
       records,
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).

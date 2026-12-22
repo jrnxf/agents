@@ -133,4 +133,9 @@ export const repositories = sqliteTable("repositories", {
   addedAt: integer("added_at").notNull(),
   /** When the owner trusted it, in ms, or null with no mark. */
   trustedAt: integer("trusted_at"),
+  /**
+   * When the runner read the `origin` remote, in ms, or null before the
+   * first read. The read at each start skips a row with a time.
+   */
+  readAt: integer("read_at"),
 })
