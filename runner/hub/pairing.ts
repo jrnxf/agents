@@ -354,8 +354,10 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     log(`The runner paired with the hub ${hub.name} at ${url}.`)
     // The same hub replaced the old credential with the redeem (sign-in
-    // spec 5.8). Another hub still holds one: remove it there.
-    if (old !== null && (old.url !== url || old.hub.id !== hub.id)) {
+    // spec 5.8). Another hub still holds one: remove it there. The old
+    // credential goes only to its own URL: a new server at that URL with
+    // another hub id is not the hub that holds it.
+    if (old !== null && old.url !== url) {
       void tellHub(old)
     }
     return answerOf(next)
