@@ -15,7 +15,7 @@
   }
 }
 
-/* Fonts: Latin subsets only, inlined by the build. */
+/* Fonts: Latin subsets only. The build preloads both files (preload-fonts.ts). */
 @font-face {
   font-family: "Geist Variable";
   font-style: normal;
