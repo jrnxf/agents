@@ -9,7 +9,7 @@ import {
   type DriverScenario,
   type MadeDriver,
 } from "../contract"
-import { makeAcpDriver, type Timers } from "./driver"
+import { makeAcpDriver, scrubSecrets, type Timers } from "./driver"
 import {
   makeFakeAcp,
   openPromptsOf,
@@ -148,7 +148,10 @@ function scriptOf(scenario: DriverScenario): FakeAcpStep[] {
       return [...boot("load"), prompt([say("Back.")])]
     case "silent":
       return [...boot(), heldPrompt(), cancel(), ...nextTurn]
+    // The agent runs in a group of its own, so the held tool call of its
+    // process serves the case.
     case "tool-held":
+    case "process-held":
       return [
         ...boot(),
         heldPrompt([readCall("pending")]),
@@ -199,7 +202,7 @@ function make(
 
 driverContract(
   "the ACP driver",
-  (scenario, sink): MadeDriver => {
+  (scenario, sink, context): MadeDriver => {
     // The stream stands still at the tool call, or before the first event.
     let seen: () => void = () => {}
     const still = new Promise<void>((resolve) => (seen = resolve))
@@ -213,7 +216,7 @@ driverContract(
       event(turn, event) {
         sink.event(turn, event)
         if (
-          (scenario === "tool-held" &&
+          ((scenario === "tool-held" || scenario === "process-held") &&
             event.type === "step.start" &&
             event.kind === "tool") ||
           (scenario === "silent" && event.type === "run.start")
@@ -222,7 +225,11 @@ driverContract(
         }
       },
     }
-    const { driver, clock, dir } = make(scriptOf(scenario), watched)
+    const { driver, clock, dir } = make(
+      scriptOf(scenario),
+      watched,
+      context === undefined ? {} : { records: context.records },
+    )
     return {
       driver,
       release: () => {},
@@ -407,4 +414,28 @@ test("Approve on an ACP agent with only allow-always makes a permanent rule", as
   expect(replies).toEqual([
     { id: "perm-1", result: { outcome: { outcome: "cancelled" } } },
   ])
+})
+
+// Bug risk: the stderr tail of an agent goes into a failure line that the
+// owner can share, and the agent gets the keys of the runner.
+test("the stderr tail of an ACP agent shows no key of the runner or the agent", () => {
+  const tail = [
+    "401: bad key sk-test-runner-0123456789",
+    "using token agent-own-secret-value",
+    "HOME is /home/user, PATH=/usr/bin:/bin",
+  ].join("\n")
+  const clean = scrubSecrets(
+    tail,
+    {
+      OPENAI_API_KEY: "sk-test-runner-0123456789",
+      HOME: "/home/user",
+      PATH: "/usr/bin:/bin",
+      GH_TOKEN: "short",
+    },
+    { AGENT_CONFIG: "agent-own-secret-value" },
+  )
+  expect(clean).not.toContain("sk-test-runner")
+  expect(clean).not.toContain("agent-own-secret")
+  expect(clean).toContain("/home/user")
+  expect(clean).toContain("/usr/bin:/bin")
 })

@@ -50,6 +50,36 @@ export type AcpAgent = {
   env?: Readonly<Record<string, string>>
 }
 
+/** A name of an environment key that holds a secret, as `GEMINI_API_KEY`. */
+const secretName = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE/i
+
+/**
+ * Removes secrets from the stderr tail of an agent before it goes into a
+ * thread line that the owner can share. The agent gets the environment of
+ * the runner, so its errors can repeat a key. Each value of the agent's own
+ * env goes, and each value of a runner key whose name names a secret.
+ */
+export function scrubSecrets(
+  text: string,
+  env: Readonly<Record<string, string | undefined>>,
+  own: Readonly<Record<string, string>> = {},
+): string {
+  const values = new Set<string>()
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && secretName.test(name)) values.add(value)
+  }
+  for (const value of Object.values(own)) values.add(value)
+  // A short value matches common words, so only a value of 8 characters
+  // or more is removed. The longest goes first, so a value inside another
+  // does not leave a part of the other.
+  const secrets = [...values]
+    .filter((value) => value.length >= 8)
+    .sort((a, b) => b.length - a.length)
+  let clean = text
+  for (const secret of secrets) clean = clean.replaceAll(secret, "[redacted]")
+  return clean
+}
+
 /** The picks of a thread. The empty value takes the default of the agent. */
 export type AcpOptions = { model: string; mode: string }
 
@@ -437,7 +467,9 @@ export function makeAcpDriver(
       readSession(p, { configOptions: update.configOptions })
     }
     if (update.sessionUpdate === "usage_update") {
-      if (update.cost?.currency === "USD") {
+      // A patch: null clears the cost, and a missing field keeps it.
+      if (update.cost === null) sessionCost = null
+      else if (update.cost?.currency === "USD") {
         sessionCost = count(update.cost.amount)
       }
       return
@@ -551,7 +583,7 @@ export function makeAcpDriver(
 
   // A failure text with the end of the stderr of the agent.
   function withStderr(p: Proc, text: string) {
-    const tail = p.stderr()
+    const tail = scrubSecrets(p.stderr(), process.env, agent.env)
     return tail === ""
       ? text
       : `${text}\n${agent.name} stderr (last 4 KB):\n${tail}`
