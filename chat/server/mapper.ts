@@ -948,9 +948,10 @@ function resultText(content: ToolResultContent): string {
 
 /**
  * The longest diff that a tool result keeps, in bytes of its JSON (the
- * measure of the entry limit): the cap of the diff copy of a note (notes
- * spec 5.4). A longer one is left out for good, and the client shows the
- * diff of the input, as GitHub does not render a large diff. A cut
+ * measure of the entry limit, thread protocol spec 5.15). It is not the cap
+ * of the diff copy of a note, which counts characters (`NOTE_LIMITS`). A
+ * longer diff is left out for good, and the client shows the diff of the
+ * input, as GitHub does not render a large diff. A cut
  * (protocol issue 08) would keep the start and the end of it, a diff with
  * wrong line numbers. Under the cap the cut never reaches it: it cuts the
  * longest string first, so a longer output goes first, and a shorter one
@@ -980,6 +981,7 @@ function resultDiff(result: unknown): string | null {
   if (!("structuredPatch" in result)) return null
   const hunks = patchHunksSchema.safeParse(result.structuredPatch)
   if (!hunks.success || hunks.data.length === 0) return null
+  const files = resultFiles(result)
   // jsdiff, as `claude` uses to make the hunks. It writes the start of an
   // empty side one lower, as the unified diff format does.
   const diff = formatPatch(
@@ -988,12 +990,93 @@ function resultDiff(result: unknown): string | null {
       newFileName: "",
       oldHeader: undefined,
       newHeader: undefined,
-      hunks: hunks.data,
+      hunks: hunks.data.map((hunk) => withFileText(hunk, files)),
     },
     OMIT_HEADERS,
   )
   const bytes = new TextEncoder().encode(JSON.stringify(diff)).byteLength
   return bytes > RESULT_DIFF_MAX_BYTES ? null : diff
+}
+
+type PatchHunk = z.infer<typeof patchHunksSchema>[number]
+
+const editResultSchema = z.object({
+  originalFile: z.string(),
+  oldString: z.string(),
+  newString: z.string(),
+  replaceAll: z.boolean().optional(),
+})
+const writeResultSchema = z.object({
+  type: z.literal("update"),
+  originalFile: z.string(),
+  content: z.string(),
+})
+
+/** The lines of a file, with no line end: CRLF and LF each end a line. */
+function linesOf(text: string): string[] {
+  return text.split(/\r?\n/)
+}
+
+/**
+ * The lines of the old and the new file of an Edit or a Write update, or
+ * null for a side that the result does not hold. An Edit gives the new file
+ * as its replace of the old one.
+ */
+function resultFiles(result: object): {
+  old: string[] | null
+  new: string[] | null
+} {
+  const write = writeResultSchema.safeParse(result)
+  if (write.success) {
+    return {
+      old: linesOf(write.data.originalFile),
+      new: linesOf(write.data.content),
+    }
+  }
+  const edit = editResultSchema.safeParse(result)
+  if (!edit.success) return { old: null, new: null }
+  const { originalFile, oldString, newString, replaceAll } = edit.data
+  // A function, so a `$` in the new text is no pattern.
+  const updated =
+    replaceAll === true
+      ? originalFile.replaceAll(oldString, () => newString)
+      : originalFile.replace(oldString, () => newString)
+  return { old: linesOf(originalFile), new: linesOf(updated) }
+}
+
+/** The text of a line with no blank space, to tell that two are one line. */
+function bare(line: string): string {
+  return line.replaceAll(/\s/g, "")
+}
+
+/**
+ * A hunk with the text of each line from its file. `claude` writes each
+ * leading tab of a hunk line as two spaces, and reads CRLF as LF, so a hunk
+ * line can differ from the file in its blank space. A line of the file
+ * takes the place of a hunk line only when the two differ in blank space
+ * alone, so a file that does not match keeps the hunk as it is.
+ */
+function withFileText(
+  hunk: PatchHunk,
+  files: { old: string[] | null; new: string[] | null },
+): PatchHunk {
+  let oldAt = hunk.oldStart - 1
+  let newAt = hunk.newStart - 1
+  const lines = hunk.lines.map((line) => {
+    const mark = line.slice(0, 1)
+    const from =
+      mark === "+"
+        ? files.new?.[newAt]
+        : mark === " " || mark === "-"
+          ? (files.old?.[oldAt] ?? (mark === " " ? files.new?.[newAt] : null))
+          : null
+    if (mark === " " || mark === "-") oldAt += 1
+    if (mark === " " || mark === "+") newAt += 1
+    return typeof from === "string" && bare(from) === bare(line.slice(1))
+      ? `${mark}${from}`
+      : line
+  })
+  return { ...hunk, lines }
 }
 
 // The file calls, by the field that holds their path.

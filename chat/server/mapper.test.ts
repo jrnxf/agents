@@ -1115,9 +1115,8 @@ describe("the diff of an edit result", () => {
     expect(write && "diff" in write).toBe(false)
   })
 
-  // A cut keeps the start and the end of a string: a cut diff would show
-  // wrong line numbers, so a long diff is left out.
-  test("a diff over the cap is left out, not cut", () => {
+  /** The result of the Edit of the recording, with `toolUseResult` in its place. */
+  const editResultWith = (toolUseResult: unknown) => {
     const frames = load("sandbox-builtins")
     const at = frames.findIndex(
       (m) =>
@@ -1126,21 +1125,71 @@ describe("the diff of an edit result", () => {
     )
     const edit = frames[at]
     if (edit?.type !== "user") throw new Error("no Edit result")
-    // 400 lines of 101 bytes: over 32,000 bytes.
-    const lines = Array.from({ length: 400 }, () => `+${"x".repeat(99)}`)
-    frames[at] = {
-      ...edit,
-      tool_use_result: {
-        structuredPatch: [
-          { oldStart: 1, oldLines: 0, newStart: 1, newLines: 400, lines },
-        ],
-      },
-    }
+    frames[at] = { ...edit, tool_use_result: toolUseResult }
     const fresh = createEventMapper({ now: () => 0 })
     const all = frames.flatMap((message) => fresh.map(message))
     const start = starts(all).find((e) => e.toolName === "Edit")
     const id = start?.kind === "tool" ? start.toolUseId : undefined
-    const result = toolResults(all).find((e) => e.toolUseId === id)
+    return toolResults(all).find((e) => e.toolUseId === id)
+  }
+
+  // `claude` writes a leading tab of a hunk line as two spaces, and reads
+  // CRLF as LF. A note on the diff copies its lines, so they must be the
+  // lines of the file.
+  test("a diff keeps the tabs of the file, and no CR", () => {
+    const edit = editResultWith({
+      filePath: "/work/repo/src/f.go",
+      oldString: "\treturn 1",
+      newString: "\treturn 2\n\t// two",
+      originalFile: "func f() int {\n\treturn 1\n}\n",
+      replaceAll: false,
+      structuredPatch: [
+        {
+          oldStart: 1,
+          oldLines: 3,
+          newStart: 1,
+          newLines: 4,
+          lines: [
+            " func f() int {",
+            "-  return 1",
+            "+  return 2",
+            "+  // two",
+            " }",
+          ],
+        },
+      ],
+    })
+    expect(edit?.diff).toBe(
+      "@@ -1,3 +1,4 @@\n func f() int {\n-\treturn 1\n+\treturn 2\n+\t// two\n }\n",
+    )
+    const write = editResultWith({
+      type: "update",
+      filePath: "/work/repo/a.txt",
+      content: "a\r\n\tB\r\nc\r\n",
+      originalFile: "a\r\n\tb\r\nc\r\n",
+      structuredPatch: [
+        {
+          oldStart: 1,
+          oldLines: 3,
+          newStart: 1,
+          newLines: 3,
+          lines: [" a", "-  b", "+  B", " c"],
+        },
+      ],
+    })
+    expect(write?.diff).toBe("@@ -1,3 +1,3 @@\n a\n-\tb\n+\tB\n c\n")
+  })
+
+  // A cut keeps the start and the end of a string: a cut diff would show
+  // wrong line numbers, so a long diff is left out.
+  test("a diff over the cap is left out, not cut", () => {
+    // 400 lines of 101 bytes: over 32,000 bytes.
+    const lines = Array.from({ length: 400 }, () => `+${"x".repeat(99)}`)
+    const result = editResultWith({
+      structuredPatch: [
+        { oldStart: 1, oldLines: 0, newStart: 1, newLines: 400, lines },
+      ],
+    })
     expect(result).toBeDefined()
     expect(result && "diff" in result).toBe(false)
   })
