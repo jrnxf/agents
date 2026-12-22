@@ -53,6 +53,7 @@ import {
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"
+import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
@@ -1539,22 +1540,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       closed = true
       return refused(command, overLimit)
     }
-    const start: ThreadStartEvent = {
-      type: "thread.start",
-      ...(command.title === undefined ? {} : { title: command.title }),
-      runner: command.runner,
-      place: command.place,
-      provider: command.provider,
-      model: command.model,
-      permissionMode: command.permissionMode,
-      ...(command.parent === undefined ? {} : { parent: command.parent }),
-    }
     facts.provider = command.provider
     facts.place = command.place
-    facts.settings = {
-      model: command.model,
-      permissionMode: command.permissionMode,
-    }
     driver = options.makeDriver({
       thread,
       provider: command.provider,
@@ -1563,6 +1550,22 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       data: null,
       settings: () => ({ ...facts.settings }),
     })
+    // A create with no mode takes the default mode of the provider, and
+    // `thread.start` holds the mode that the thread took (protocol 5.20).
+    const permissionMode =
+      command.permissionMode ??
+      providerModes(command.provider, driver.modes).default
+    facts.settings = { model: command.model, permissionMode }
+    const start: ThreadStartEvent = {
+      type: "thread.start",
+      ...(command.title === undefined ? {} : { title: command.title }),
+      runner: command.runner,
+      place: command.place,
+      provider: command.provider,
+      model: command.model,
+      permissionMode,
+      ...(command.parent === undefined ? {} : { parent: command.parent }),
+    }
     if (files.length > 0 && driver.attachments !== true) {
       closed = true
       return refused(command, attachmentsRefusal)
