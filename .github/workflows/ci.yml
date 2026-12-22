@@ -61,6 +61,13 @@ jobs:
       - name: Install Chromium for Playwright
         run: bunx --bun playwright install chromium
 
+      # The page frame test runs in WebKit too (notes spec 5.5). The runner
+      # image lacks the libraries of WebKit, so this step needs the apt
+      # install. Its own time limit keeps a hung mirror from using the job.
+      - name: Install WebKit for Playwright
+        timeout-minutes: 6
+        run: bunx --bun playwright install --with-deps webkit
+
       - run: bun run check
 
       # The traces of the browser tests that failed, to read on another machine.
