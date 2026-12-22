@@ -940,6 +940,35 @@ describe("the thread host", () => {
     }
   })
 
+  // Bug: the app says an SVG is an image of 1 byte, and the driver shows it
+  // as one.
+  test("a draft ref with a false kind reaches the driver", async () => {
+    const h = harness()
+    const runner = await h.start()
+    const svg = await runner.attachments.put(
+      new TextEncoder().encode("<svg><script>alert(1)</script></svg>"),
+      "a.svg",
+    )
+    const bad = create(h, "a")
+    bad.message.attachments = [
+      { ...svg, kind: "image", bytes: 1, name: "a\nb.png" },
+    ]
+    expect(await runner.command(bad)).toMatchObject({
+      state: "refused",
+      reason: { code: HOST_REFUSAL.nameInvalid },
+    })
+    const first = create(h, "a")
+    first.message.attachments = [{ ...svg, kind: "image", bytes: 1 }]
+    expect(await runner.command(first)).toMatchObject({ state: "accepted" })
+    await driver(h).held()
+    expect(driver(h).requests[0]).toMatchObject({
+      kind: "start",
+      message: {
+        attachments: [{ id: svg.id, kind: "file", bytes: svg.bytes }],
+      },
+    })
+  })
+
   // Bug: a late Stop from a child row cancels the next turn.
   test("Stop from an old summary leaves the next turn running", async () => {
     const h = harness()
