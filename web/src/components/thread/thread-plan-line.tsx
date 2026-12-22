@@ -121,7 +121,7 @@ export function ThreadPlanLine() {
   const total = plan.items.length
   return (
     <div data-slot="thread-plan" className="shrink-0 px-4 md:px-5">
-      <div className="mx-auto w-full max-w-[540px] pb-2">
+      <div className="mx-auto w-full max-w-(--chat-width) pb-2">
         <div className="rounded-lg border bg-card">
           <Collapsible className="flex flex-col">
             <CollapsibleTrigger
