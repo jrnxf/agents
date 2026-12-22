@@ -142,15 +142,7 @@ test("a runner refuses a pull request command it cannot handle", () => {
   for (const command of commands) {
     const parsed: unknown = prCommandSchema.parse(command)
     expect(parsed).toEqual(command)
-    if (command.type !== "pr.fix") {
-      expect(refuseUnknownCommand(command)).toBeNull()
-      expect(commandSchema.parse(command)).toMatchObject(command)
-      continue
-    }
-    expect(refuseUnknownCommand(command)).toMatchObject({
-      command: id,
-      state: "refused",
-      reason: { code: "command_unknown" },
-    })
+    expect(refuseUnknownCommand(command)).toBeNull()
+    expect(commandSchema.parse(command)).toMatchObject(command)
   }
 })

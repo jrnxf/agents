@@ -362,7 +362,8 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
         "The runner holds this thread already.",
       )
     case "pr.ready":
-    case "pr.merge": {
+    case "pr.merge":
+    case "pr.fix": {
       const pulls = thread.gaps.pullRequests ?? []
       store.setGaps(thread.id, {
         pullRequests: pulls.map((pr) => {
@@ -372,6 +373,14 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
           )
             return pr
           if (command.type === "pr.ready") return { ...pr, draft: false }
+          if (command.type === "pr.fix") {
+            return {
+              ...pr,
+              autoFix: command.on,
+              tries: command.on && !pr.autoFix ? 0 : pr.tries,
+              triesLimit: command.on ? 3 : null,
+            }
+          }
           if (command.when === "now") return { ...pr, state: "merged" as const }
           return {
             ...pr,

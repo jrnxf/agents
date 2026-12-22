@@ -126,6 +126,11 @@ export const pullRequests = sqliteTable(
     mergeMark: integer("merge_mark", { mode: "boolean" })
       .notNull()
       .default(false),
+    /**
+     * The head commit of the last fix notice of the watch, so one commit
+     * gets one notice (spec 5.9).
+     */
+    fixHead: text("fix_head"),
   },
   (t) => [primaryKey({ columns: [t.thread, t.repository, t.number] })],
 )
@@ -172,3 +177,13 @@ export const attachmentRefs = sqliteTable(
     index("attachment_refs_hash").on(t.hash),
   ],
 )
+
+/**
+ * The settings of the runner (tools for threads spec 5.11 and 5.12): one
+ * row, as the `runner` table. The `key` is always 1.
+ */
+export const settings = sqliteTable("settings", {
+  key: integer("key").primaryKey(),
+  /** Auto-fix is on for each pull request that the runner links from now on. */
+  autoFix: integer("auto_fix", { mode: "boolean" }).notNull().default(false),
+})

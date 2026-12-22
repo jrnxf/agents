@@ -1,6 +1,6 @@
 # The prompt text of the notes and the driver
 
-Status: not built.
+Status: built in PR 570.
 
 Wave 1. Spec: [notes on any output](../spec.md), section 5.8, rule 2, decisions 6 items 1, 3 and 4, and "done when" items 1 and 6.
 

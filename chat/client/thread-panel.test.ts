@@ -9,6 +9,7 @@ import {
   contextUse,
   fixBox,
   pullRequestPanel,
+  runningTurnStart,
   stepsText,
   threadSpent,
 } from "./thread-panel"
@@ -37,6 +38,16 @@ function pr(
     triesLimit: null,
     ...more,
   }
+}
+
+/** The sender of a fix notice of the watch. */
+function watch(number: number) {
+  return { kind: "watch", repository: "example/race-day", number }
+}
+
+/** A fix turn of the watch that runs, for one pull request. */
+function fixTurn(number: number) {
+  return { id: `fix-${number}`, from: watch(number) }
 }
 
 const tokens = {
@@ -80,7 +91,7 @@ describe("the open card", () => {
     // the one that waits on them hides in a row.
     const failing = pr(33, { checks: [check("test", "failed")], tries: 3 })
     const panel = pullRequestPanel([pr(31, { state: "merged" }), failing], {
-      turnRuns: true,
+      running: null,
     })
     expect(panel.open?.pr.number).toBe(33)
     expect(panel.merged.map((p) => p.pr.number)).toEqual([31])
@@ -95,7 +106,7 @@ describe("the open card", () => {
         pr(215, { checks: [check("test", "running")] }),
         pr(216),
       ],
-      { turnRuns: true },
+      { running: fixTurn(214) },
     )
     // No failed check waits on the owner, so the fix of the agent opens.
     expect(panel.open?.pr.number).toBe(214)
@@ -115,9 +126,39 @@ describe("the fix box", () => {
       fixer: "agent",
       tries: 2,
     })
-    const panel = pullRequestPanel([failing], { turnRuns: false })
+    const panel = pullRequestPanel([failing], { running: null })
     expect(panel.open?.state).toBe("waits-on-you")
     expect(fixBox(failing, "waits-on-you")?.who).toBe("you")
+  })
+
+  test("never offers to stop a turn that the owner started", () => {
+    // Bug: the owner sends a message after the fix notice, and "Stop the
+    // fix" cancels the owner's own turn.
+    const failing = pr(214, {
+      repository: "example/race-day",
+      checks: [check("e2e", "failed")],
+      fixer: "agent",
+      tries: 1,
+    })
+    const owner = runningTurnStart([
+      { turn: "fix", event: { type: "user.message", from: watch(214) } },
+      { turn: "fix", event: { type: "result" } },
+      { turn: "owner", event: { type: "user.message" } },
+    ])
+    expect(pullRequestPanel([failing], { running: owner }).open).toMatchObject({
+      state: "waits-on-you",
+      fixTurn: null,
+    })
+    const fixing = runningTurnStart([
+      { turn: "owner", event: { type: "user.message" } },
+      { turn: "owner", event: { type: "result" } },
+      { turn: "fix", event: { type: "user.message", from: watch(214) } },
+      // A steer of the owner into the fix turn keeps it the fix turn.
+      { turn: "fix", event: { type: "steer" } },
+    ])
+    expect(pullRequestPanel([failing], { running: fixing }).open).toMatchObject(
+      { state: "agent-fixing", fixTurn: "fix" },
+    )
   })
 })
 

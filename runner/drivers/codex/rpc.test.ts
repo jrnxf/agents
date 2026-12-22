@@ -39,6 +39,27 @@ test("an open request hangs after the Codex process exits", async () => {
   }
 })
 
+// Bug: the leader exits by itself and a child that it left keeps stdout
+// open, so `close` never comes and each open request hangs.
+test("a Codex process that leaves a child holds its open requests", async () => {
+  const path = makeFakeCodex(folder(), [
+    { method: "first", grandchild: true, exit: true },
+  ])
+  const rpc = startCodex(path)
+  try {
+    const answer = await Promise.race([
+      rpc.request("first").then(
+        () => "answered",
+        () => "rejected",
+      ),
+      Bun.sleep(3_000).then(() => "hung"),
+    ])
+    expect(answer).toBe("rejected")
+  } finally {
+    await rpc.close()
+  }
+})
+
 test("a Codex CLI older than the driver supports shows as ready", async () => {
   const path = makeFakeCodex(folder(), [
     { method: "initialize", result: { userAgent: "codex/0.99.0 (macOS)" } },
