@@ -1156,7 +1156,11 @@ describe("the thread host", () => {
       }),
     ).toMatchObject({
       state: "refused",
-      reason: { code: NOTE_REFUSAL.overLimit },
+      // The text names the places only: an id has no length cap.
+      reason: {
+        code: NOTE_REFUSAL.overLimit,
+        message: "Note 2 has the id of note 1.",
+      },
     })
     const first = create({ thread: crypto.randomUUID() }, "x")
     const long = { ...note(0), text: "x".repeat(8_001) }
