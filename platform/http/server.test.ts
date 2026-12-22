@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib"
 
+import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
@@ -12,6 +13,12 @@ import { folderLabel } from "./routes/agents"
 import { startServer, type HttpServer } from "./server"
 import { loadConfig } from "@/platform/config"
 import { loadRegistry, type Registry } from "@/platform/registry"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type {
   AgentSourceFileResponse,
@@ -22,11 +29,8 @@ import type {
 } from "./api-types"
 
 const origin = "https://agents.example.com"
-const config = loadConfig({
-  DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-  PUBLIC_ORIGIN: origin,
-})
 
+let postgres: TestPostgres
 let root: string
 let staticDir: string
 let server: HttpServer
@@ -34,6 +38,9 @@ let registry: Registry
 let db: Db
 let executor: Executor
 let base: string
+// Each request goes as a signed-in browser (sign-in spec 5.9), so these tests
+// reach the routes. platform/http/sign-in.test.ts holds the proof itself.
+let api: ReturnType<typeof fetchAs>
 
 const hostHeader = { host: "agents.example.com" }
 const post = {
@@ -59,7 +66,13 @@ beforeAll(async () => {
   registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents"),
   )
-  // The pool connects on its first query, and these tests run none.
+  // The guard reads the credential of each request from Postgres.
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  const config = loadConfig({
+    DATABASE_URL: postgres.url,
+    PUBLIC_ORIGIN: origin,
+  })
   db = createDb(config.databaseUrl)
   executor = createExecutor({
     db,
@@ -114,11 +127,14 @@ beforeAll(async () => {
     ],
   })
   base = `http://127.0.0.1:${server.port}`
-})
+  api = fetchAs(await signIn(db))
+}, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
   await server.stop()
+  await executor.close()
   await db.close()
+  await postgres.stop()
   await rm(root, { recursive: true, force: true })
 })
 
@@ -139,7 +155,7 @@ describe("agent routes", () => {
   })
 
   test("GET /api/agents lists agents with a kind, and /api/agents/:id returns the fields the UI reads", async () => {
-    const list = await fetch(`${base}/api/agents`)
+    const list = await api(`${base}/api/agents`)
     expect(list.status).toBe(200)
     expect(list.headers.get("content-type")).toContain("application/json")
     const { agents } = (await list.json()) as {
@@ -149,7 +165,7 @@ describe("agent routes", () => {
     expect(kinds["fixture-agent"]).toBe("agent")
     expect(kinds["fixture-early"]).toBe("placeholder")
 
-    const response = await fetch(`${base}/api/agents/fixture-agent`)
+    const response = await api(`${base}/api/agents/fixture-agent`)
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
       kind: "agent",
@@ -162,7 +178,7 @@ describe("agent routes", () => {
     })
 
     // A placeholder shows its place in the build order.
-    const placeholder = await fetch(`${base}/api/agents/fixture-early`)
+    const placeholder = await api(`${base}/api/agents/fixture-early`)
     expect(await placeholder.json()).toMatchObject({
       kind: "placeholder",
       id: "fixture-early",
@@ -171,7 +187,7 @@ describe("agent routes", () => {
   })
 
   test("GET /api/agents/:id/source lists the folder, and /source/file serves only a listed file", async () => {
-    const response = await fetch(`${base}/api/agents/fixture-agent/source`)
+    const response = await api(`${base}/api/agents/fixture-agent/source`)
     expect(response.status).toBe(200)
     const body = (await response.json()) as AgentSourceResponse
     expect(body).toMatchObject({
@@ -186,7 +202,7 @@ describe("agent routes", () => {
       ],
     })
 
-    const file = await fetch(
+    const file = await api(
       `${base}/api/agents/fixture-agent/source/file?path=${encodeURIComponent(body.entry)}`,
     )
     expect(file.status).toBe(200)
@@ -207,7 +223,7 @@ describe("agent routes", () => {
       "package.json",
       "",
     ]) {
-      const other = await fetch(
+      const other = await api(
         `${base}/api/agents/fixture-agent/source/file?path=${encodeURIComponent(path)}`,
       )
       expect(other.status).toBe(404)
@@ -220,14 +236,14 @@ describe("agent routes", () => {
       "..%2F..%2F..%2Fpackage.json",
       "%2E%2E",
     ]) {
-      const response = await fetch(`${base}/api/agents/${id}/source`)
+      const response = await api(`${base}/api/agents/${id}/source`)
       expect(response.status).toBe(404)
     }
   })
 
   test("an unknown id gives a JSON 404, also for its source", async () => {
     for (const path of ["/api/agents/nope", "/api/agents/nope/source"]) {
-      const response = await fetch(`${base}${path}`)
+      const response = await api(`${base}${path}`)
       expect(response.status).toBe(404)
       expect(await errorOf(response)).toEqual({
         error: { code: "not_found", message: 'No agent with id "nope".' },
@@ -238,21 +254,21 @@ describe("agent routes", () => {
 
 describe("routing", () => {
   test("an unknown /api path gives a JSON 404, not index.html", async () => {
-    const response = await fetch(`${base}/api/nothing/here`)
+    const response = await api(`${base}/api/nothing/here`)
     expect(response.status).toBe(404)
     expect(response.headers.get("content-type")).toContain("application/json")
     expect((await errorOf(response)).error.code).toBe("not_found")
   })
 
   test("a known path with the wrong method gives 405 and Allow", async () => {
-    const response = await fetch(`${base}/api/agents`, post)
+    const response = await api(`${base}/api/agents`, post)
     expect(response.status).toBe(405)
     expect(response.headers.get("allow")).toBe("GET")
     expect((await errorOf(response)).error.code).toBe("method_not_allowed")
   })
 
   test("path params reach the handler, decoded", async () => {
-    const response = await fetch(`${base}/api/dummy/a%20b`, {
+    const response = await api(`${base}/api/dummy/a%20b`, {
       ...post,
       body: JSON.stringify({ n: 1 }),
     })
@@ -261,7 +277,7 @@ describe("routing", () => {
 
   test("a handler that throws gives a generic JSON 500", async () => {
     const log = spyOn(console, "error").mockImplementation(() => {})
-    const response = await fetch(`${base}/api/boom`)
+    const response = await api(`${base}/api/boom`)
     log.mockRestore()
     expect(response.status).toBe(500)
     const body = await errorOf(response)
@@ -272,14 +288,14 @@ describe("routing", () => {
   // The bug: with a hung Podman the Machine screen got a cut connection, as the
   // server closed the request before the 15 s limit of the storage read.
   test("a GET that waits longer than 10 seconds still gets its answer", async () => {
-    const response = await fetch(`${base}/api/slow`)
+    const response = await api(`${base}/api/slow`)
     expect(response.status).toBe(200)
   }, 20_000)
 })
 
 describe("guards", () => {
   test("a Host that is not the public origin or a local address gets 403", async () => {
-    const response = await fetch(`${base}/api/agents`, {
+    const response = await api(`${base}/api/agents`, {
       headers: { host: "evil.example.net" },
     })
     expect(response.status).toBe(403)
@@ -287,32 +303,32 @@ describe("guards", () => {
   })
 
   test("the Host check also covers the UI files", async () => {
-    const response = await fetch(`${base}/`, {
+    const response = await api(`${base}/`, {
       headers: { host: "evil.example.net" },
     })
     expect(response.status).toBe(403)
   })
 
   test("the host of the public origin and the listen address with the bound port pass, another port does not", async () => {
-    const publicHost = await fetch(`${base}/api/agents`, {
+    const publicHost = await api(`${base}/api/agents`, {
       headers: hostHeader,
     })
     expect(publicHost.status).toBe(200)
-    const good = await fetch(`${base}/api/agents`, {
+    const good = await api(`${base}/api/agents`, {
       headers: { host: `localhost:${server.port}` },
     })
     expect(good.status).toBe(200)
-    const bad = await fetch(`${base}/api/agents`, {
+    const bad = await api(`${base}/api/agents`, {
       headers: { host: `localhost:${server.port + 1}` },
     })
     expect(bad.status).toBe(403)
   })
 
   test("a state change without Origin gets 403, and a GET needs no Origin", async () => {
-    const get = await fetch(`${base}/api/stream`)
+    const get = await api(`${base}/api/stream`)
     expect(get.status).toBe(200)
 
-    const response = await fetch(`${base}/api/dummy/1`, {
+    const response = await api(`${base}/api/dummy/1`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{}",
@@ -322,7 +338,7 @@ describe("guards", () => {
 
   test("a state change from another Origin gets 403", async () => {
     for (const bad of ["https://evil.example.net", "null", `${origin}.evil`]) {
-      const response = await fetch(`${base}/api/dummy/1`, {
+      const response = await api(`${base}/api/dummy/1`, {
         method: "POST",
         headers: { origin: bad, "content-type": "application/json" },
         body: "{}",
@@ -333,7 +349,7 @@ describe("guards", () => {
 
   test("every state-changing method is checked", async () => {
     for (const method of ["PUT", "PATCH", "DELETE"]) {
-      const response = await fetch(`${base}/api/dummy/1`, {
+      const response = await api(`${base}/api/dummy/1`, {
         method,
         headers: { "content-type": "application/json" },
         body: "{}",
@@ -344,7 +360,7 @@ describe("guards", () => {
   })
 
   test("a state change whose body is not JSON gets 415, and JSON with a charset passes", async () => {
-    const charset = await fetch(`${base}/api/dummy/1`, {
+    const charset = await api(`${base}/api/dummy/1`, {
       method: "POST",
       headers: { origin, "content-type": "application/json; charset=utf-8" },
       body: "{}",
@@ -352,7 +368,7 @@ describe("guards", () => {
     expect(charset.status).toBe(200)
 
     for (const type of ["text/plain", "application/x-www-form-urlencoded"]) {
-      const response = await fetch(`${base}/api/dummy/1`, {
+      const response = await api(`${base}/api/dummy/1`, {
         method: "POST",
         headers: { origin, "content-type": type },
         body: "a=1",
@@ -365,7 +381,7 @@ describe("guards", () => {
   })
 
   test("a state change with no body needs no content type", async () => {
-    const response = await fetch(`${base}/api/empty`, {
+    const response = await api(`${base}/api/empty`, {
       method: "POST",
       headers: { origin },
     })
@@ -376,7 +392,7 @@ describe("guards", () => {
     // This route reads no body, so only the guard can refuse it: the server
     // takes 26 MiB for an upload, and a route with no `acceptsBytes` gets
     // 1 MiB.
-    const response = await fetch(`${base}/api/empty`, {
+    const response = await api(`${base}/api/empty`, {
       method: "POST",
       headers: { origin, "content-type": "application/json" },
       body: JSON.stringify({ input: "x".repeat(2 * 1024 * 1024) }),
@@ -386,7 +402,7 @@ describe("guards", () => {
   })
 
   test("the public origin passes on a state change, even with the local host", async () => {
-    const response = await fetch(`${base}/api/dummy/1`, {
+    const response = await api(`${base}/api/dummy/1`, {
       ...post,
       body: "{}",
     })
@@ -396,13 +412,13 @@ describe("guards", () => {
 
 describe("UI files", () => {
   test("a UI route falls back to index.html", async () => {
-    const response = await fetch(`${base}/agents/fixture-agent/runs`)
+    const response = await api(`${base}/agents/fixture-agent/runs`)
     expect(response.status).toBe(200)
     expect(await response.text()).toContain("<p>app</p>")
   })
 
   test("an existing asset is served with a long cache", async () => {
-    const response = await fetch(`${base}/assets/app-abc.js`)
+    const response = await api(`${base}/assets/app-abc.js`)
     expect(response.status).toBe(200)
     expect(await response.text()).toBe("console.log(1)")
     expect(response.headers.get("cache-control")).toContain("immutable")
@@ -410,7 +426,7 @@ describe("UI files", () => {
 
   test("a script goes out compressed with its own type, and plain to a client that takes no br", async () => {
     const url = `${base}/assets/app-abc.js`
-    const br = await fetch(url, {
+    const br = await api(url, {
       headers: { "accept-encoding": "gzip, br" },
       decompress: false,
     })
@@ -422,7 +438,7 @@ describe("UI files", () => {
       brotliDecompressSync(new Uint8Array(await br.arrayBuffer())).toString(),
     ).toBe("console.log(1)")
 
-    const plain = await fetch(url, {
+    const plain = await api(url, {
       headers: { "accept-encoding": "identity" },
       decompress: false,
     })
@@ -431,7 +447,7 @@ describe("UI files", () => {
   })
 
   test("a large JSON reply goes out compressed and reads back whole", async () => {
-    const response = await fetch(`${base}/api/big`, {
+    const response = await api(`${base}/api/big`, {
       headers: { "accept-encoding": "br" },
       decompress: false,
     })
@@ -446,7 +462,7 @@ describe("UI files", () => {
   })
 
   test("index.html is not cached", async () => {
-    const response = await fetch(`${base}/`)
+    const response = await api(`${base}/`)
     expect(response.status).toBe(200)
     expect(await response.text()).toContain("<p>app</p>")
     expect(response.headers.get("cache-control")).toBe("no-cache")
@@ -454,20 +470,20 @@ describe("UI files", () => {
 
   test("a missing file with an extension gets 404, not index.html", async () => {
     for (const path of ["/assets/missing.js", "/favicon.ico", "/x/y.css"]) {
-      const response = await fetch(`${base}${path}`)
+      const response = await api(`${base}${path}`)
       expect(response.status).toBe(404)
       expect(await response.text()).not.toContain("<p>app</p>")
     }
   })
 
   test("a path that leaves the folder gets 404", async () => {
-    const response = await fetch(`${base}/..%2fsecret.txt`)
+    const response = await api(`${base}/..%2fsecret.txt`)
     expect(response.status).toBe(404)
     expect(await response.text()).not.toContain("secret")
   })
 
   test("a state change on a UI path is not served as a page", async () => {
-    const response = await fetch(`${base}/agents`, {
+    const response = await api(`${base}/agents`, {
       ...post,
       body: "{}",
     })
@@ -477,11 +493,11 @@ describe("UI files", () => {
 
 describe("security headers", () => {
   test("a response carries them, a guard rejection too", async () => {
-    const rejected = await fetch(`${base}/api/agents`, {
+    const rejected = await api(`${base}/api/agents`, {
       headers: { host: "evil.example.net" },
     })
     expect(rejected.status).toBe(403)
-    for (const response of [await fetch(`${base}/api/agents`), rejected]) {
+    for (const response of [await api(`${base}/api/agents`), rejected]) {
       expect(response.headers.get("x-content-type-options")).toBe("nosniff")
       expect(response.headers.get("referrer-policy")).toBe("no-referrer")
       expect(response.headers.get("x-frame-options")).toBe("DENY")
@@ -493,7 +509,7 @@ describe("security headers", () => {
   })
 
   test("an API response is not cached", async () => {
-    const response = await fetch(`${base}/api/agents`)
+    const response = await api(`${base}/api/agents`)
     expect(response.headers.get("cache-control")).toBe("no-store")
   })
 })

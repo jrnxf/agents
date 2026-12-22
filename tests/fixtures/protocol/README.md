@@ -39,4 +39,5 @@ Rules of the files:
 - A `from` of a kind that a reader does not know passes (line 5 of `commands.thread-tools.valid.jsonl`). A known kind must fit its shape.
 - The `hub-copy` files hold the additions of the hub copy spec (section 5.13): `hello.versions`, the `machine` frame, `owner.name` and the `device` kind of `from`. A `hello` whose `version` is outside its `versions` fails (line 2 of `frames-runner.hub-copy.invalid.jsonl`). Any text passes as the `client` of a device (line 2 of `commands.hub-copy.valid.jsonl`), but the `device` must be a UUID.
 - Any text passes as `github` of `info` (line 4 of `info.valid.jsonl`). A reader treats a value that it does not know as not known.
+- The `seen-mark` files hold the seen mark (spec 5.16): `seenSeq` of a summary and the `seen` frame on each line. A mark is a whole number from 0.
 - A fixture holds no real host name, path or address.

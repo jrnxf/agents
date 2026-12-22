@@ -42,6 +42,7 @@ import {
 import selectAgent from "@/tests/fixtures/agents/select-agent/agent"
 import webhookAgent from "@/tests/fixtures/agents/webhook-agent/agent"
 import { hookedDb } from "@/tests/support/faulty-db"
+import { fetchAs, signIn } from "@/tests/support/sign-in"
 
 import type { ApiError, RunResponse } from "../http/api-types"
 import type { Registry } from "../registry"
@@ -217,6 +218,8 @@ const secrets = {
 
 let postgres: TestPostgres
 let db: Db
+// Each request goes as a signed-in browser (sign-in spec 5.9).
+let api: ReturnType<typeof fetchAs>
 let executor: Executor
 let server: HttpServer
 let base: string
@@ -240,6 +243,7 @@ beforeAll(async () => {
     port: 0,
   })
   base = `http://127.0.0.1:${server.port}`
+  api = fetchAs(await signIn(db))
 }, POSTGRES_START_TIMEOUT_MS)
 
 afterAll(async () => {
@@ -275,7 +279,7 @@ function hook(body: string, options: Options = {}) {
   if (options.delivery !== null) {
     headers["x-delivery-id"] = options.delivery ?? `delivery-${++counter}`
   }
-  return fetch(`${base}/hooks/${options.agent ?? "webhook-agent"}`, {
+  return api(`${base}/hooks/${options.agent ?? "webhook-agent"}`, {
     method: "POST",
     headers,
     body,
@@ -921,7 +925,7 @@ describe("POST /hooks/:agent", () => {
       port: 0,
     })
     try {
-      const response = await fetch(
+      const response = await api(
         `http://127.0.0.1:${stopping.port}/hooks/webhook-agent`,
         {
           method: "POST",

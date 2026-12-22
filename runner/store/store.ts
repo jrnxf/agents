@@ -123,6 +123,8 @@ export type StoredThread = NewThread & {
   lastSeq: number
   archived: boolean
   recoveries: number
+  /** The seen mark (protocol 5.16), 0 for none. */
+  seenSeq: number
 }
 
 /**
@@ -144,6 +146,11 @@ export type StepWrite = {
   archived?: boolean
   /** The count of restart recoveries in a row: 0 after a turn's own end. */
   recoveries?: number
+  /**
+   * Raises the seen mark (protocol 5.16): the step appends a message of the
+   * owner. A smaller mark than the stored one keeps the stored one.
+   */
+  seen?: number
   /**
    * Links a pull request to the thread, with the `pr.link` entry of the
    * same step. A pull request that the thread has keeps its row.
@@ -262,10 +269,18 @@ export type Store = {
   /** Changes the settings that the patch names, and gives them all. */
   changeSettings(patch: Partial<StoredSettings>): StoredSettings
   /**
-   * The one write outside a step (rule 2): the count of restart recoveries,
+   * A write outside a step (rule 2): the count of restart recoveries,
    * before the driver call of a resume.
    */
   setRecoveries(thread: string, count: number): void
+  /** The seen mark of a thread (protocol 5.16), or null for no thread. */
+  seenSeq(thread: string): number | null
+  /**
+   * A write outside a step (rule 2): the seen mark is not an entry, so it
+   * needs no turn and no lane. A smaller mark than the stored one keeps the
+   * stored one. It gives the mark after the write, or null for no thread.
+   */
+  raiseSeen(thread: string, seq: number): number | null
   /**
    * Removes each row of a thread in one transaction (`thread.delete`). The
    * receipt of the delete, when given, stays in the same transaction, so a
@@ -570,6 +585,9 @@ export function openStore(options: StoreOptions): Store {
                 ...(step.recoveries === undefined
                   ? {}
                   : { recoveries: step.recoveries }),
+                ...(step.seen === undefined
+                  ? {}
+                  : { seenSeq: sql`max(${threads.seenSeq}, ${step.seen})` }),
               })
               .where(eq(threads.id, thread))
               .returning({ id: threads.id })
@@ -862,6 +880,7 @@ export function openStore(options: StoreOptions): Store {
         lastSeq: row.lastSeq,
         archived: row.archived,
         recoveries: row.recoveries,
+        seenSeq: row.seenSeq,
       }))
     },
 
@@ -1015,6 +1034,29 @@ export function openStore(options: StoreOptions): Store {
       if (updated.length !== 1) {
         throw new Error(`The store holds no thread ${thread}.`)
       }
+    },
+
+    seenSeq(thread) {
+      const row = run(() =>
+        orm
+          .select({ seenSeq: threads.seenSeq })
+          .from(threads)
+          .where(eq(threads.id, thread))
+          .get(),
+      )
+      return row?.seenSeq ?? null
+    },
+
+    raiseSeen(thread, seq) {
+      const [row] = run(() =>
+        orm
+          .update(threads)
+          .set({ seenSeq: sql`max(${threads.seenSeq}, ${seq})` })
+          .where(eq(threads.id, thread))
+          .returning({ seenSeq: threads.seenSeq })
+          .all(),
+      )
+      return row?.seenSeq ?? null
     },
 
     deleteThread(thread, receipt) {

@@ -43,9 +43,11 @@ import {
   type UserMessageEvent,
   emptyTurnEnds,
   firstLine,
+  isDeviceFrom,
   lastTurnFailed,
   noteTurnEntry,
   notesProblem,
+  raiseSeen,
   type ThreadTurnEnds,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -178,6 +180,12 @@ export type ThreadHost = {
   /** What the list of threads shows of this thread (protocol 5.8). */
   facts(): ThreadFacts
   /**
+   * Raises the seen mark of the thread to `seq`, no higher than its last
+   * entry (protocol 5.16). It gives the mark after the write, or null while
+   * a delete stops the host. A write that raises the mark calls `onChange`.
+   */
+  seen(seq: number): number | null
+  /**
    * Links a pull request to the thread in one step: the `pr.link` entry and
    * the pull request row (tools for threads spec 5.9). `read` is the first
    * read of the row. A pull request that the thread has gets no second
@@ -263,6 +271,23 @@ export type ThreadFacts = {
   lastAt: number | null
   /** The last `seq` of the log, or 0. */
   seq: number
+  /** The seen mark (protocol 5.16): the last `seq` that the owner saw. */
+  seenSeq: number
+}
+
+/**
+ * The `seq` of the last message of the owner in a step: no `from`, or the
+ * `from` of a device (protocol 5.16). The owner wrote it, so it is not new.
+ * 0 when the step holds none.
+ */
+function ownerSeen(staged: readonly Entry[]): number {
+  let seen = 0
+  for (const entry of staged) {
+    const event = entry.event as { type: string; from?: MessageFrom }
+    if (event.type !== "user.message") continue
+    if (event.from === undefined || isDeviceFrom(event.from)) seen = entry.seq
+  }
+  return seen
 }
 
 /**
@@ -318,6 +343,8 @@ type Facts = {
   firstAt: number | null
   lastAt: number | null
   seq: number
+  /** The seen mark that the store holds. */
+  seenSeq: number
   settings: ThreadSettings
   /**
    * The fold of each turn with an entry in the log: its `result`, its stop,
@@ -344,6 +371,7 @@ function emptyFacts(): Facts {
     firstAt: null,
     lastAt: null,
     seq: 0,
+    seenSeq: 0,
     settings: { model: "", permissionMode: "" },
     ends: emptyTurnEnds(),
     approvals: new Map(),
@@ -400,7 +428,9 @@ function observe(facts: Facts, entry: Entry) {
         id: event.draftId ?? crypto.randomUUID(),
         text: event.text,
         ...(event.attachments ? { attachments: event.attachments } : {}),
-        ...(event.notes ? { notes: event.notes } : {}),
+        ...(event.notes && event.notes.length > 0
+          ? { notes: event.notes }
+          : {}),
       }
       facts.lastFrom = event.from
       return
@@ -566,9 +596,18 @@ function checkFiles(
     : { refs: checked }
 }
 
-/** The draft with the checked refs in place of the ones the app sent. */
+/**
+ * The draft as the log gets it: the checked refs in place of the ones the
+ * app sent, and no `notes` field for an empty list. An empty list is no
+ * notes (notes spec 5.2), so the entry leaves the field out.
+ */
 function withRefs(draft: Draft, refs: readonly AttachmentRef[]): Draft {
-  return refs.length === 0 ? draft : { ...draft, attachments: [...refs] }
+  const { notes, ...rest } = draft
+  return {
+    ...rest,
+    ...(refs.length === 0 ? {} : { attachments: [...refs] }),
+    ...(notes === undefined || notes.length === 0 ? {} : { notes }),
+  }
 }
 
 /** One part of a batch of the driver sink, in the order of the calls. */
@@ -613,6 +652,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry)
+  facts.seenSeq = store.seenSeq(thread) ?? 0
   for (const one of store.receipts(thread)) kept.set(one.command.id, one)
   const saved = store.driver(thread)
 
@@ -969,14 +1009,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     staged: readonly Entry[],
     after: readonly HostFrame[] = [],
   ) {
+    const own = ownerSeen(staged)
+    const seen = own > facts.seenSeq ? own : undefined
     try {
-      store.lane(thread).commit(step)
+      store.lane(thread).commit(seen === undefined ? step : { ...step, seen })
     } catch (error) {
       // A refused link wrote nothing, and the lane goes on: no failure.
       if (error instanceof LinkHeld) throw error
       fail(error)
     }
     for (const entry of staged) observe(facts, entry)
+    if (seen !== undefined) facts.seenSeq = seen
     if (staged.some((entry) => entry.event.type === "tool.result")) {
       changes.toolResult()
     }
@@ -1199,7 +1242,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   function view() {
     const approvals = new Map<string, "open" | "answered" | "closed">()
+    const approvalOptions = new Map<string, string[]>()
     for (const [id, approval] of facts.approvals) {
+      const { options } = approval.event
+      if (options !== undefined) {
+        approvalOptions.set(
+          id,
+          options.map((option) => option.id),
+        )
+      }
       // An approval of a turn that ended or that the owner cancelled takes
       // no answer: the driver already told the agent that it got none.
       approvals.set(id, turnIsLive(approval.turn) ? approval.state : "closed")
@@ -1213,7 +1264,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         questions: question.event.questions,
       })
     }
-    return { turn: queueState.turn, approvals, questions }
+    return { turn: queueState.turn, approvals, approvalOptions, questions }
   }
 
   /** Keeps a receipt that changed nothing else, as one step of its own. */
@@ -1320,16 +1371,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           keepReceipt(command, receipt)
           return receipt
         }
-        const overLimit = notesProblem(command.draft)
+        // The size check measures the draft that the log gets, with the
+        // stored refs in place of the ones that the app sent.
+        const draft = withRefs(command.draft, checked.refs)
+        const overLimit = notesProblem(draft)
         if (overLimit !== undefined) {
           const receipt = refused(command, overLimit)
           keepReceipt(command, receipt)
           return receipt
         }
-        const queued = {
-          ...command,
-          draft: withRefs(command.draft, checked.refs),
-        }
+        const queued = { ...command, draft }
         return withFiles(command.draft, (holds) =>
           runQueue(command, queued, holds),
         )
@@ -1374,7 +1425,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }
       case "approval.answer": {
         const approval = facts.approvals.get(command.approval)
-        // decide() refused an unknown or an answered approval.
+        // decide() refused an unknown or an answered approval, and an
+        // option that the approval does not offer.
         if (approval === undefined) throw new Error("No approval.")
         const answer = command.answer
         const allowed =
@@ -1388,6 +1440,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           id: approval.event.id,
           state: allowed ? "approved" : "denied",
           note: command.note ?? null,
+          // The log keeps which option the owner chose, so a reader can show
+          // a lasting grant (spec 5.2).
+          ...(typeof answer === "object" ? { option: answer.option } : {}),
         }
         const entry = append(approval.turn, event)
         const receipt: Receipt = {
@@ -1565,7 +1620,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       closed = true
       return refused(command, checked.refusal)
     }
-    const overLimit = notesProblem(command.message)
+    // The first message as the log gets it, with the stored refs.
+    const draft = withRefs(command.message, checked.refs)
+    const overLimit = notesProblem(draft)
     if (overLimit !== undefined) {
       closed = true
       return refused(command, overLimit)
@@ -1611,7 +1668,6 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     prelude = { events: [start] }
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.
-    const draft = withRefs(command.message, checked.refs)
     return withFiles(command.message, (holds) =>
       createStep(command, place, draft, holds),
     )
@@ -1794,7 +1850,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       firstAt: facts.firstAt,
       lastAt: facts.lastAt,
       seq: facts.seq,
+      seenSeq: facts.seenSeq,
     }),
+    // Not a job of the lane: the mark is not an entry, and a write needs
+    // no turn (protocol 5.16). The store calls are sync, so no commit runs
+    // between the read of the facts and the write.
+    seen(seq) {
+      if (deleting) return null
+      const next = raiseSeen(facts.seenSeq, seq, facts.seq)
+      if (next <= facts.seenSeq) return facts.seenSeq
+      const stored = store.raiseSeen(thread, next)
+      if (stored === null) return null
+      facts.seenSeq = stored
+      options.onChange?.()
+      return stored
+    },
     mergeCancelled: (number) =>
       serial(async () => {
         const event: PrMergeCancelledEvent = {

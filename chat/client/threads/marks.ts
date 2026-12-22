@@ -1,8 +1,9 @@
 // The local marks of this device (desktop shell spec 5.22): the seen mark of
-// each thread and the snooze of each Mac thread. The wire has no snooze, and
-// the seen path waits on protocol question 7.5, so the core keeps both here,
-// behind a storage port that the app gives: `localStorage` in the window, a
-// store of the phone later.
+// each thread and the snooze of each Mac thread. The wire has no snooze, so
+// the core keeps it here. The seen mark of a source (protocol 5.16) can lag
+// or be missing, so the core keeps a local seen mark too, as a fallback,
+// and takes the larger. Both sit behind a storage port that the app gives:
+// `localStorage` in the window, a store of the phone later.
 import { z } from "zod"
 
 /**
