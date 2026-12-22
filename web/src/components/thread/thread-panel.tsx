@@ -20,7 +20,7 @@ import {
   pullRequestAction,
   pullRequestRowWord,
   pullRequestSum,
-  runningTurnOf,
+  runningTurnStart,
   shortAge,
   splitPath,
   stepsText,
@@ -202,7 +202,7 @@ function Toned({ parts }: { parts: readonly TonedPart[] }) {
 }
 
 function OpenCard({
-  item: { pr, state },
+  item: { pr, state, fixTurn },
   repository,
   now,
   onCommand,
@@ -340,13 +340,17 @@ function OpenCard({
       )}
       {(state === "agent-fixing" || state === "waits-on-you") && (
         <div className="mt-1 flex gap-1.5 [&>*]:flex-1">
-          {state === "agent-fixing" && (
+          {state === "agent-fixing" && fixTurn !== null && (
             <Button
               variant="outline"
               size="sm"
               disabled={!canStop || pending}
               onClick={() =>
-                onCommand({ type: "turn.cancel", ...(fix?.on ? { fix } : {}) })
+                onCommand({
+                  type: "turn.cancel",
+                  turn: fixTurn,
+                  ...(fix?.on ? { fix } : {}),
+                })
               }
             >
               Stop the fix
@@ -453,7 +457,12 @@ function PrRow({
 /** A command that the panel sends, less its id and its thread. */
 type PanelCommand =
   | NonNullable<ReturnType<typeof pullRequestAction>>
-  | { type: "turn.cancel"; fix?: { repository: string; number: number } }
+  | {
+      type: "turn.cancel"
+      /** The fix turn of the pull request. */
+      turn: string
+      fix?: { repository: string; number: number }
+    }
   | { type: "message.send"; text: string }
   | { type: "pr.fix"; repository: string; number: number; on: boolean }
 
@@ -997,14 +1006,15 @@ export function ThreadPanel({
     () => (entries === undefined ? null : threadStartOf(entries)),
     [entries],
   )
-  const turn = React.useMemo(
-    () => (entries === undefined ? null : runningTurnOf(entries)),
+  const running = React.useMemo(
+    () => (entries === undefined ? null : runningTurnStart(entries)),
     [entries],
   )
+  const turn = running?.id ?? null
   const prs = summaries.find((summary) => summary.id === threadId)?.pullRequests
   const panel = React.useMemo(
-    () => pullRequestPanel(prs ?? [], { picked, turnRuns: turn !== null }),
-    [prs, picked, turn],
+    () => pullRequestPanel(prs ?? [], { picked, running }),
+    [prs, picked, running],
   )
   const children = React.useMemo(
     () => childThreadsOf(summaries, threadId),
@@ -1018,9 +1028,10 @@ export function ThreadPanel({
       // "Stop the fix" turns auto-fix off first, so no new fix turn starts.
       let fixOff: Command | null = null
       if (body.type === "turn.cancel") {
-        // No turn runs: nothing to stop. The button is off then.
-        if (turn === null) return
-        command = { ...base, type: "turn.cancel", turn }
+        // "Stop the fix" cancels only the fix turn. Once another turn runs,
+        // such as one the owner started, it stops nothing.
+        if (turn === null || body.turn !== turn) return
+        command = { ...base, type: "turn.cancel", turn: body.turn }
         if (body.fix)
           fixOff = {
             ...body.fix,

@@ -15,6 +15,7 @@ import {
   type PullRequestRead,
 } from "../github/client"
 import { causeId } from "../tools/ids"
+import { promptName } from "../tools/references"
 // The watch of pull requests (tools for threads spec 5.9). One loop in the
 // runner, for every thread:
 //
@@ -175,7 +176,7 @@ function markOf(row: StoredPullRequest): string | null {
  */
 export const FIX_TRIES = 3
 
-/** The text of a fix notice (spec 5.9). */
+/** The text of a fix notice (spec 5.9), with names that `promptName` made. */
 export function fixText(number: number, failed: readonly string[]): string {
   if (failed.length === 1) {
     return `The check ${failed[0]} failed on #${number}. Read its log with \`pr.check_log\`, fix it, and push.`
@@ -531,9 +532,11 @@ export function startWatch(options: WatchOptions): Watch {
       return
     }
     const head = found.head
+    // A check name comes from the repository, which an agent can change:
+    // one line with no brackets, so it cannot fake a heading of the runner.
     const failed = found.checks
       .filter((check) => check.state === "failed")
-      .map((check) => check.name)
+      .map((check) => promptName(check.name) || "unnamed")
     if (
       !row.autoFix ||
       failed.length === 0 ||
