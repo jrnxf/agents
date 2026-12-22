@@ -510,4 +510,4 @@ The other build of the Mac app works on the thread panel, the sidebar, the quest
 - Code hosts other than GitHub (decision 0013, decision 2).
 - The full-screen review of changes: a spec of its own.
 - A new thread from a thread that the owner starts from the panel. `thread.create` takes `parent` from the app (section 5.8), and the screens can add the button later.
-- The other fields of the runner settings (keep-awake, resume a cut turn). They joined the settings path of section 5.11 in the runner switches PR.
+- The other fields of the runner settings (keep-awake, resume a cut turn). They joined the settings path of section 5.11 in PR 603.

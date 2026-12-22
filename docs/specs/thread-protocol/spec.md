@@ -845,4 +845,4 @@ These parts wait for other specs or for the owner's approval of this spec:
 - Second round. The `notes` field of `user.message`: notes issue 01. The fields of the sign-in: sign-in issue 03.
 - Second round. The search index of the hub, and the hub side of the history pages: the hub copy spec.
 - Second round. The quota of the Mac account as one view, and the list of modes of a driver: the drivers spec. `GET /v1/providers` already gives the modes.
-- Second round. The other runner settings, such as keep-awake and the resume of a cut turn. They joined the settings path of tools issue 07 in the runner switches PR (section 5.11 of the tools spec).
+- Second round. The other runner settings, such as keep-awake and the resume of a cut turn. They joined the settings path of tools issue 07 in PR 603 (section 5.11 of the tools spec).

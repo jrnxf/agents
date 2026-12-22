@@ -1,8 +1,8 @@
 # The settings screens
 
-Status: built in PR 490.
+Status: built in PR 490. The runner switches: built in PR 603.
 
-The runner keeps the keep-awake, "resume a cut turn" and its override for each repository behind its settings path, and acts on each one (the runner switches PR).
+The runner keeps the keep-awake, "resume a cut turn" and its override for each repository behind its settings path, and acts on each one (PR 603).
 
 Wave 7. Spec: [the desktop shell](../spec.md), section 5.14. The owner's answers of 2026-12-20 set the runner settings home and the global shortcut (spec section 7).
 
