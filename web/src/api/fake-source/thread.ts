@@ -272,6 +272,10 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
             ? "denied"
             : "approved",
           note: command.note ?? null,
+          // The option that the owner chose, as the runner keeps it.
+          ...(typeof command.answer === "object"
+            ? { option: command.answer.option }
+            : {}),
         },
         { turn: turn ?? undefined },
       )

@@ -45,6 +45,7 @@ import {
 } from "./core"
 
 import type {
+  ApprovalOption,
   AttachmentRef,
   Command,
   Entry,
@@ -1954,6 +1955,36 @@ describe("the runner core", () => {
     expect(own.map((e) => e.event)).not.toContainEqual(
       expect.objectContaining({ type: "approval.update", state: "approved" }),
     )
+  })
+
+  // Bug: the log kept only the state of an answer, so "Allow" and "Allow
+  // for this session" both read "You approved", and no screen could show
+  // the lasting grant after the answer.
+  test("an approval answer keeps the option that the owner chose", async () => {
+    const h = harness()
+    const options: ApprovalOption[] = [
+      { id: "once", label: "Allow", kind: "allow_once" },
+      { id: "session", label: "Allow for this session", kind: "allow_always" },
+      { id: "no", label: "Deny", kind: "reject_once" },
+    ]
+    h.script = endsWith(done, [
+      { kind: "approval", request: { ...ask, options } },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    const asked = await entryOf(h, (e) => e.event.type === "approval")
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "approval.answer",
+      approval: String(asked.event.id),
+      answer: { option: "session" },
+    } as Command)
+    const update = await entryOf(h, (e) => e.event.type === "approval.update")
+    expect(update.event).toMatchObject({
+      state: "approved",
+      option: "session",
+    })
   })
 
   test("a thread.delete retried after a restart is refused as unknown", async () => {

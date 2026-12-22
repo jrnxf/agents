@@ -1289,6 +1289,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           id: approval.event.id,
           state: allowed ? "approved" : "denied",
           note: command.note ?? null,
+          // The log keeps which option the owner chose, so a reader can show
+          // a lasting grant (spec 5.2).
+          ...(typeof answer === "object" ? { option: answer.option } : {}),
         }
         const entry = append(approval.turn, event)
         const receipt: Receipt = {
