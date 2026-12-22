@@ -1,6 +1,6 @@
 # The copy tables and the copy store
 
-Status: built in PR n. The gap fields wait for `summaryFacts` (see "What the build changed").
+Status: built in PR 552. The gap fields wait for `summaryFacts` (see "What the build changed").
 
 Wave 1. Spec: [the hub copy and the mailbox](../spec.md), sections 5.5 and 5.6, rule 1, and the owner's pick 6.1.2.
 
