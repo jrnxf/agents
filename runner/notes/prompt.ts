@@ -11,6 +11,9 @@
 // holds its copy, so the agent still reads the part (rule 1).
 
 import { knownAnchor, type Entry, type Note } from "@jrnxf/agents/chat/protocol"
+import remarkGfm from "remark-gfm"
+import remarkParse from "remark-parse"
+import { unified } from "unified"
 
 /** The kind of entry that holds the text of a text note. */
 export type EntryKind = "answer" | "thinking" | "tool output"
@@ -37,6 +40,42 @@ function text(event: Event, key: string): string | undefined {
   return typeof value === "string" ? value : undefined
 }
 
+// The parser of the message renderer: streamdown parses with remark-parse
+// and remark-gfm (web/src/components/ai/markdown.tsx). A diagram block of
+// the app is a fenced block of that tree, so the runner counts the blocks
+// with the same parser, and a `block` number names the same block in both.
+const markdownParser = unified().use(remarkParse).use(remarkGfm)
+
+// The few fields of a Markdown syntax tree node that the count reads.
+type MarkdownNode = {
+  type: string
+  lang?: string | null
+  position?: { start: { offset?: number } }
+  children?: MarkdownNode[]
+}
+
+/**
+ * The info words of each fenced block of a Markdown text, in order: the
+ * first word of the info string, "" for a block with none. The tree gives
+ * an indented block a `code` node too. A fenced node starts at its fence,
+ * and an indented one at its indent, so the first character tells them
+ * apart.
+ */
+function fencedBlocks(markdown: string): string[] {
+  const found: string[] = []
+  const walk = (node: MarkdownNode) => {
+    if (node.type === "code") {
+      const start = node.position?.start.offset
+      const first = start === undefined ? "" : markdown.charAt(start)
+      if (first === "`" || first === "~") found.push(node.lang ?? "")
+      return
+    }
+    for (const child of node.children ?? []) walk(child)
+  }
+  walk(markdownParser.parse(markdown) as MarkdownNode)
+  return found
+}
+
 /**
  * The info string of the fenced block `block` (from 0) of a Markdown text,
  * "" for a block with none, or undefined when the text has no such block.
@@ -45,31 +84,7 @@ export function fencedBlock(
   markdown: string,
   block: number,
 ): string | undefined {
-  let open: { char: string; size: number } | null = null
-  let count = 0
-  for (const line of markdown.split("\n")) {
-    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
-    if (open === null) {
-      if (fence === null) continue
-      const [, mark = "", rest = ""] = fence
-      // A backtick fence has no backtick in its info string (CommonMark).
-      if (mark.startsWith("`") && rest.includes("`")) continue
-      if (count === block) return rest.trim().split(/\s+/)[0] ?? ""
-      count += 1
-      open = { char: mark.charAt(0), size: mark.length }
-      continue
-    }
-    if (fence === null) continue
-    const [, mark = "", rest = ""] = fence
-    if (
-      mark.charAt(0) === open.char &&
-      mark.length >= open.size &&
-      rest.trim() === ""
-    ) {
-      open = null
-    }
-  }
-  return undefined
+  return fencedBlocks(markdown)[block]
 }
 
 /**

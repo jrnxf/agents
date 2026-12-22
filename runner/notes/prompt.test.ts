@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { notePlaces, notesBlock } from "./prompt"
+import { fencedBlock, notePlaces, notesBlock } from "./prompt"
 
 import type { Entry, Note } from "@jrnxf/agents/chat/protocol"
 
@@ -68,4 +68,33 @@ describe("the notes block", () => {
       ].join("\n"),
     )
   })
+})
+
+// Notes issue 07, item 5. Bug: a line scan counts a fence only with at most
+// 3 spaces before it, so it misses a fence in a list item, and a page note
+// names another diagram than the one the renderer shows.
+test("a fence in a list item is not counted as a block", () => {
+  const markdown = [
+    "```sql",
+    "select 1",
+    "```",
+    "",
+    "1. The flow:",
+    "",
+    "    ```mermaid",
+    "    graph TD",
+    "    ```",
+    "",
+    "        ```not-a-fence",
+    "",
+    "~~~ dot",
+    "digraph {}",
+    "~~~",
+  ].join("\n")
+  expect([0, 1, 2, 3].map((block) => fencedBlock(markdown, block))).toEqual([
+    "sql",
+    "mermaid",
+    "dot",
+    undefined,
+  ])
 })
