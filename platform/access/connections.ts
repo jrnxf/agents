@@ -90,9 +90,10 @@ export const connections = createConnections()
 
 /**
  * Closes the open connections of each credential that another process
- * removes, such as `agents devices remove` on the host. After a lost
- * connection to Postgres, the removals of the gap are lost, so it reads which
- * credentials with an open connection still exist and closes the others.
+ * removes, such as `agents devices remove` on the host. The removals before
+ * its first connect, and in the gap of a lost connection, reach no note. So
+ * each connect reads which credentials with an open connection still exist,
+ * and closes the others. At a cold start no connection is open yet.
  */
 export function watchCredentialRemovals(options: {
   databaseUrl: string
@@ -105,7 +106,7 @@ export function watchCredentialRemovals(options: {
   const log = options.log ?? ((message: string) => console.error(message))
   return listenCredentialRemovals(options.databaseUrl, {
     onRemove: (id) => map.close(id),
-    onReconnect: () => {
+    onConnect: () => {
       const ids = map.ids()
       existingCredentialIds(options.db, ids).then(
         (kept) => {

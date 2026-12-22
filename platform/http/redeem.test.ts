@@ -180,7 +180,11 @@ test("the session cookie is set without HttpOnly or with a Domain", async () => 
   ])
 
   // The Mac app and a runner get the credential in the body, and no cookie.
-  const mac = await send("POST", "/v1/pair/redeem", { body: asMac })
+  // The `net.fetch` of Electron sends `Sec-Fetch-Site: none`.
+  const mac = await send("POST", "/v1/pair/redeem", {
+    body: asMac,
+    headers: { "sec-fetch-site": "none" },
+  })
   expect(mac.headers.get("set-cookie")).toBeNull()
   expect(await mac.json()).toEqual({
     id: expect.any(String),
