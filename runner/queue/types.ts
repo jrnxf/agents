@@ -97,9 +97,17 @@ export type Driver = {
   steer(turn: string, message: DriverDraft): Promise<void>
   /**
    * Stop a turn. Unlike the other requests, it resolves only when the turn
-   * has ended (`ended` was called) and the agent process is gone, so a new
-   * driver of the thread never runs beside it. A stop that takes too long
-   * kills the process. A stop of a turn that does not run resolves at once.
+   * has ended: `ended` was called for it. A stop of a turn that does not
+   * run resolves at once.
+   *
+   * A driver with an agent process for each turn ends that process too,
+   * and resolves when it is gone: a stop that takes too long kills it. A
+   * driver with one agent process for the thread may keep it for the next
+   * turn, as a stop cannot tell a cancel from a shutdown. Either way the
+   * driver reports each agent process with `process` of the sink, and its
+   * exit with `exited`. The thread host owns the end of the group: when it
+   * halts, it stops the turn, then ends the group that it keeps (TERM, a
+   * deadline, KILL), so a new driver of the thread never runs beside it.
    */
   stop(turn: string): Promise<void>
 }
