@@ -291,6 +291,7 @@ describe("the store", () => {
     side.exec("DROP TABLE runner")
     side.exec("DROP TABLE pull_requests")
     side.exec("DROP TABLE repositories")
+    side.exec("DROP TABLE worktrees")
     side.exec("PRAGMA user_version = 1")
     side.close()
 

@@ -11,7 +11,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 6
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -139,6 +139,20 @@ function markFirstFolders(orm: BunSQLiteDatabase) {
   }
 }
 
+// Version 6: the `worktrees` table of the worktree place (runner spec 5.12
+// and 5.16).
+const VERSION_6 = `
+CREATE TABLE worktrees (
+  thread TEXT PRIMARY KEY NOT NULL,
+  main TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  base TEXT NOT NULL,
+  snapshot TEXT,
+  removed_at INTEGER
+) STRICT, WITHOUT ROWID;
+`
+
 /** One step: SQL text, or a function that runs in the same transaction. */
 type Step = string | ((orm: BunSQLiteDatabase) => void)
 
@@ -148,6 +162,9 @@ const STEPS: Step[][] = [
   [VERSION_2],
   [VERSION_3],
   [VERSION_4_TABLE, markFirstFolders],
+  // Version 5 is held by another branch that lands first.
+  [],
+  [VERSION_6],
 ]
 
 /**

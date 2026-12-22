@@ -10,6 +10,7 @@
 import { z } from "zod"
 
 import { HostStopped } from "../thread/host"
+import { headOf } from "../worktrees/git"
 import { causeId } from "./ids"
 import {
   childLimit,
@@ -136,7 +137,7 @@ function inTurn<T>(parent: string, work: () => Promise<T>): Promise<T> {
 export const threadStart = defineTool({
   name: "start",
   description:
-    "Starts a child thread in your folder, with the prompt as its first message. It runs on its own: call wait to get its answer, or go on with other work and get a notice when it ends. The child gets your provider, and your model and mode unless you name a narrower mode or another model. A child cannot start threads.",
+    "Starts a child thread in your folder, with the prompt as its first message. It runs on its own: call wait to get its answer, or go on with other work and get a notice when it ends. The child gets your provider, and your model and mode unless you name a narrower mode or another model. With worktree true, the child works in a git worktree of its own, on a new branch from your HEAD commit, so it does not change your files. A child cannot start threads.",
   input: z.object({
     title: z.string().trim().min(1).max(200).describe("A short title."),
     prompt: z.string().min(1).describe("The first message of the child."),
@@ -145,6 +146,12 @@ export const threadStart = defineTool({
       .string()
       .optional()
       .describe("A permission mode as narrow as yours, or narrower."),
+    worktree: z
+      .boolean()
+      .optional()
+      .describe(
+        "True: a worktree of its own, from your HEAD commit. Commit the work that the child needs first.",
+      ),
   }),
   changes: true,
   parentsOnly: true,
@@ -160,7 +167,13 @@ export const threadStart = defineTool({
 })
 
 async function start(
-  input: { title: string; prompt: string; model?: string; mode?: string },
+  input: {
+    title: string
+    prompt: string
+    model?: string
+    mode?: string
+    worktree?: boolean
+  },
   context: ToolContext,
 ) {
   const { caller, runner, toolUseId, signal } = context
@@ -199,6 +212,21 @@ async function start(
     )
   }
 
+  // A child worktree starts from the HEAD commit of the parent, so it has
+  // each commit that the parent made (runner spec 5.12).
+  let base: string | undefined
+  if (input.worktree === true) {
+    const folder = own.place.folder
+    if (folder === undefined) {
+      return fail("A worktree needs a folder in a git repository.")
+    }
+    try {
+      base = await headOf(folder)
+    } catch {
+      return fail("Your folder has no commit to start a worktree from.")
+    }
+  }
+
   const title = oneLine(input.title)
   const thread = idOf(`start-thread:${caller.thread}`, toolUseId)
   const command: Command = {
@@ -217,6 +245,7 @@ async function start(
     title,
     parent: caller.thread,
     from: fromOf(context),
+    ...(base === undefined ? {} : { worktree: { base } }),
   }
   runner.children.chained(command.id, place)
   const receipt = await act(context, command)

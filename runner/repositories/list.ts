@@ -72,7 +72,8 @@ export type Repositories = {
   /** Takes a row off the list, with its mark. Its threads stay. */
   remove(id: string): boolean
   /**
-   * The real path of a folder, when it or a folder above it has a mark.
+   * The real path of a folder, when it or a folder above it has a mark, or
+   * when it is in a worktree of the runner whose main checkout has one.
    * Null when no mark covers it, and for a path that is not a folder.
    */
   trusted(folder: string): string | null
@@ -106,10 +107,25 @@ export function makeRepositories(store: Store): Repositories {
     trusted(folder) {
       const real = realFolder(folder)
       if (real === null) return null
-      const marked = store
+      const marks = store
         .repositories()
-        .some((row) => row.trustedAt !== null && covers(row.folder, real))
-      return marked ? real : null
+        .filter((row) => row.trustedAt !== null)
+        .map((row) => row.folder)
+      const marked = (path: string) => marks.some((mark) => covers(mark, path))
+      if (marked(real)) return real
+      // A worktree that the runner made is trusted while its main checkout
+      // is (runner spec 5.11 and 5.12). The mark of the main checkout is
+      // read now, so a mark that the owner took back holds for each of its
+      // worktrees too.
+      const worktree = store
+        .worktrees()
+        .some(
+          (row) =>
+            row.removedAt === null &&
+            covers(row.folder, real) &&
+            marked(row.main),
+        )
+      return worktree ? real : null
     },
 
     async note(folder) {

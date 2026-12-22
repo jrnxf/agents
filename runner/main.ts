@@ -27,6 +27,7 @@ import {
 import {
   claudeThreadOptions,
   isClaudeData,
+  claudePlaceOptions,
   makeClaudeDriver,
 } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
@@ -189,10 +190,7 @@ async function makeDriver(
     if (!claude.ready) throw new UnknownProvider(provider, claude.reason)
     return makeClaudeDriver({
       sink,
-      // A thread with no folder runs in the home folder with no trust mark,
-      // so it loads no project or local settings there (runner spec 5.11).
-      cwd: place.folder ?? homedir(),
-      projectSettings: place.folder !== undefined,
+      ...claudePlaceOptions(place, homedir()),
       records,
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).

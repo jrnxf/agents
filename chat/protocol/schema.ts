@@ -9,6 +9,8 @@
 // This file imports only zod and the protocol (the chat-wall lint rule).
 import { z } from "zod"
 
+import { placeWorktreeSchema } from "./worktree"
+
 import type {
   ApprovalEvent,
   ApprovalField,
@@ -938,6 +940,8 @@ export const threadPlaceSchema = z.looseObject({
   repository: z.string().optional(),
   branch: z.string().optional(),
   folder: z.string().optional(),
+  /** A worktree that the runner made for the thread (runner spec 5.12). */
+  worktree: placeWorktreeSchema.optional(),
 })
 export type ThreadPlace = z.infer<typeof threadPlaceSchema>
 

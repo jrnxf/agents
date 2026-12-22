@@ -267,6 +267,7 @@ describe("the marks of the first start", () => {
     openStore({ folder }).close()
     const db = new Database(join(folder, STORE_FILE))
     db.exec("DROP TABLE repositories")
+    db.exec("DROP TABLE worktrees")
     for (const place of places) {
       db.query(
         "INSERT INTO threads (id, log_id, provider, place) VALUES (?, ?, 'fake', ?)",

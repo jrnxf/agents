@@ -56,6 +56,7 @@ import {
   type ResultEvent,
   type StoredEvent,
   type StoredEventBody,
+  type ThreadPlace,
 } from "@jrnxf/agents/chat/protocol"
 import {
   createEventMapper,
@@ -115,6 +116,25 @@ export type ClaudeData = {
   nextStep: number
 }
 
+/**
+ * The folder options of the driver for the place of a thread. A thread with
+ * no folder runs in the home folder with no trust mark, so it loads no
+ * project or local settings there (runner spec 5.11). A worktree runs in its
+ * folder, with the main checkout as `projectConfigRoot` (runner spec 2).
+ */
+export function claudePlaceOptions(
+  place: ThreadPlace,
+  home: string,
+): Pick<ClaudeDriverOptions, "cwd" | "projectSettings" | "projectConfigRoot"> {
+  return {
+    cwd: place.folder ?? home,
+    projectSettings: place.folder !== undefined,
+    ...(place.folder === undefined || place.worktree === undefined
+      ? {}
+      : { projectConfigRoot: place.worktree.main }),
+  }
+}
+
 export type ClaudeDriverOptions = {
   sink: DriverSink
   /** The folder of the thread. */
@@ -126,6 +146,12 @@ export type ClaudeDriverOptions = {
    * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads.
    */
   projectSettings: boolean
+  /**
+   * The main checkout of a worktree (runner spec 2 and 5.12). The session
+   * reads its project settings, hooks, `.mcp.json` and `.claude` folder
+   * from it, not from the branch in `cwd`.
+   */
+  projectConfigRoot?: string
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
   /** The saved data of the thread, from the store. */
@@ -526,6 +552,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       settingSources: config.projectSettings
         ? ["user", "project", "local"]
         : ["user"],
+      ...(config.projectConfigRoot === undefined
+        ? {}
+        : { projectConfigRoot: config.projectConfigRoot }),
       includePartialMessages: true,
       // Claude Code reads back each user message as it takes it into a turn.
       extraArgs: { "replay-user-messages": null },

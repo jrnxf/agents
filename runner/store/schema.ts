@@ -134,3 +134,23 @@ export const repositories = sqliteTable("repositories", {
   /** When the owner trusted it, in ms, or null with no mark. */
   trustedAt: integer("trusted_at"),
 })
+
+/**
+ * The worktree of each thread that runs in one (runner spec 5.12 and 5.16).
+ * The row keeps the folder, so a later root for new worktrees moves no
+ * worktree that exists.
+ */
+export const worktrees = sqliteTable("worktrees", {
+  thread: text("thread").primaryKey(),
+  /** The real path of the main checkout. */
+  main: text("main").notNull(),
+  /** The real path of the worktree. */
+  folder: text("folder").notNull(),
+  branch: text("branch").notNull(),
+  /** The commit of the base. */
+  base: text("base").notNull(),
+  /** The ref of the snapshot of an archive, or null (issue 14). */
+  snapshot: text("snapshot"),
+  /** When the folder was removed, in ms, or null (issue 14). */
+  removedAt: integer("removed_at"),
+})

@@ -22,6 +22,7 @@ import {
   repositories,
   runner,
   threads,
+  worktrees,
 } from "./schema"
 
 import type {
@@ -102,6 +103,24 @@ export type StoredRepository = {
   trustedAt: number | null
 }
 
+/** The worktree of a thread (runner spec 5.12). Each path is a real path. */
+export type StoredWorktree = {
+  thread: string
+  main: string
+  folder: string
+  branch: string
+  /** The commit of the base. */
+  base: string
+  snapshot: string | null
+  removedAt: number | null
+}
+
+/** The fields of a new worktree row. */
+export type NewWorktree = Pick<
+  StoredWorktree,
+  "main" | "folder" | "branch" | "base"
+>
+
 /** The fields of a new thread row. */
 export type NewThread = { logId: string; provider: string; place: ThreadPlace }
 
@@ -137,6 +156,11 @@ export type StepWrite = {
    * same step. A pull request that the thread has keeps its row.
    */
   pullRequest?: NewPullRequest
+  /**
+   * The worktree that the step made before the driver started its turn
+   * (runner spec 5.12). The row of the thread is replaced.
+   */
+  worktree?: NewWorktree
 }
 
 /** The serial lane of one thread (rule 3). */
@@ -217,6 +241,10 @@ export type Store = {
    * retry of the delete gets it, also after a restart (protocol rule 6).
    */
   deleteThread(thread: string, receipt?: KeptCommand): void
+  /** The worktree of each thread that runs in one (runner spec 5.12). */
+  worktrees(): StoredWorktree[]
+  /** The worktree of a thread, or null. */
+  worktree(thread: string): StoredWorktree | null
   /** The repository list, by folder. */
   repositories(): StoredRepository[]
   /**
@@ -524,6 +552,19 @@ export function openStore(options: StoreOptions): Store {
               run(() => tx.insert(queued).values(rows).run())
             }
           }
+          if (step.worktree) {
+            const row = { thread, ...step.worktree }
+            run(() =>
+              tx
+                .insert(worktrees)
+                .values(row)
+                .onConflictDoUpdate({
+                  target: worktrees.thread,
+                  set: { ...step.worktree, snapshot: null, removedAt: null },
+                })
+                .run(),
+            )
+          }
           if (step.pullRequest) {
             const { repository, number, by, read } = step.pullRequest
             run(() =>
@@ -813,11 +854,25 @@ export function openStore(options: StoreOptions): Store {
               .where(eq(pullRequests.thread, thread))
               .run(),
           )
+          run(() =>
+            tx.delete(worktrees).where(eq(worktrees.thread, thread)).run(),
+          )
           run(() => tx.delete(threads).where(eq(threads.id, thread)).run())
         },
         { behavior: "immediate" },
       )
       lanes.get(thread)?.stop()
+    },
+
+    worktrees() {
+      return run(() => orm.select().from(worktrees).all())
+    },
+
+    worktree(thread) {
+      const row = run(() =>
+        orm.select().from(worktrees).where(eq(worktrees.thread, thread)).get(),
+      )
+      return row ?? null
     },
 
     repositories() {

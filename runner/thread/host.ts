@@ -42,10 +42,14 @@ import {
   noteTurnEntry,
   REFUSAL,
   type ThreadTurnEnds,
+  type PlaceWorktree,
+  type WorktreeChanges,
+  type WorktreeRequest,
 } from "@jrnxf/agents/chat/protocol"
 
 import { makeQueue } from "../queue/queue"
 import { stoppedResult } from "../queue/types"
+import { covers } from "../repositories/path"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
@@ -55,6 +59,18 @@ import {
   type TurnEnd,
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
+import { changesOf, repositoryOf, removeWorktree } from "../worktrees/git"
+import {
+  defaultWorktreeRoot,
+  failureLine,
+  makeWorktree,
+  type MadeWorktree,
+  placeFolder,
+  planFromPlace,
+  planWorktree,
+  worktreeFailedResult,
+  type WorktreePlan,
+} from "../worktrees/place"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { endIfSame, type ProcessTable } from "./process"
 
@@ -214,6 +230,11 @@ export type HostOptions = {
   titleOf?: (thread: string) => string | undefined
   /** The times of the reads of the changes of the place. A test makes them short. */
   changesTiming?: Partial<ChangesTiming>
+  /**
+   * The root of new worktrees (runner spec 5.12), `~/.agents/worktrees` by
+   * default. A test gives a temporary folder.
+   */
+  worktreeRoot?: string
 }
 
 /**
@@ -233,6 +254,8 @@ export type ThreadFacts = {
   lastAt: number | null
   /** The last `seq` of the log, or 0. */
   seq: number
+  /** The changes of the worktree of the thread, after its last turn. */
+  worktree?: WorktreeChanges
 }
 
 /**
@@ -442,9 +465,20 @@ const untrustedRefusal: Refusal = {
   message: "Trust this folder on the Mac first.",
 }
 
+const notARepositoryRefusal: Refusal = {
+  code: REFUSAL.notARepository,
+  message: "A worktree needs a folder in a git repository.",
+}
+
 const attachmentsRefusal: Refusal = {
   code: HOST_REFUSAL.attachments,
   message: "This runner sends no attachments to the agent yet.",
+}
+
+/** The row of a made worktree, with only the fields of the table. */
+function rowOf(made: MadeWorktree) {
+  const { main, folder, branch, base } = made
+  return { main, folder, branch, base }
 }
 
 /** One part of a batch of the driver sink, in the order of the calls. */
@@ -485,6 +519,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let halting: Promise<void> | null = null
   /** The restart check runs. */
   let recovering = false
+  const worktreeRoot = options.worktreeRoot ?? defaultWorktreeRoot()
+  /** The plan of the worktree of this thread, while it is not made. */
+  let worktreePlan: WorktreePlan | null = null
+  /** The try of `thread.create`, which its first turn takes. */
+  let firstTry: { made: MadeWorktree } | { failed: string } | null = null
+  /** A worktree that the next commit writes in the same step (rule 2). */
+  let madeWorktree: MadeWorktree | null = null
+  /** The turns that ended for a failed worktree, with no turn of the driver. */
+  const failedTurns = new Set<string>()
+  let worktreeChanges: WorktreeChanges | undefined
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry)
@@ -562,7 +606,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       unavailable = error.message
     }
   }
-  if (log !== null) loadDriver()
+  if (log !== null) {
+    loadDriver()
+    readWorktree()
+  }
 
   function effortFor(model: string, effort = facts.settings.effort) {
     return effortOption(
@@ -588,6 +635,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // turn once, so nothing would stop it (issue 07, item 1).
       start: async (turn, message) => {
         if (closed) throw new HostStopped(thread)
+        // The worktree is made before the driver starts (spec rule 4). A
+        // failed step ends the turn with its own result, and the driver
+        // gets no call.
+        const failed = await prepareWorktree()
+        if (failed !== null) {
+          failedTurns.add(turn)
+          sink.ended(turn, { result: worktreeFailedResult(failed) })
+          return
+        }
         return needDriver().start(turn, message)
       },
       resume: async (turn, data, note) => {
@@ -595,7 +651,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return needDriver().resume(turn, data, note)
       },
       steer: (turn, message) => needDriver().steer(turn, message),
-      stop: (turn) => needDriver().stop(turn),
+      stop: (turn) =>
+        failedTurns.has(turn) ? Promise.resolve() : needDriver().stop(turn),
     },
     append(turn, event) {
       // The create stages `thread.start` only when its first message
@@ -747,7 +804,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         question.reply = undefined
       }
       const running = queue.turn()
-      if (running !== null && driver !== null) {
+      if (running !== null && driver !== null && !failedTurns.has(running)) {
         await driver.stop(running).catch(() => undefined)
       }
       // The stop above waited for the exit of the agent of a running
@@ -779,13 +836,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     staged: readonly Entry[],
     after: readonly HostFrame[] = [],
   ) {
+    const made = madeWorktree
     try {
-      store.lane(thread).commit(step)
+      store
+        .lane(thread)
+        .commit(made === null ? step : { ...step, worktree: rowOf(made) })
     } catch (error) {
       // A refused link wrote nothing, and the lane goes on: no failure.
       if (error instanceof LinkHeld) throw error
       fail(error)
     }
+    madeWorktree = null
     for (const entry of staged) observe(facts, entry)
     if (staged.some((entry) => entry.event.type === "tool.result")) {
       changes.toolResult()
@@ -896,6 +957,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     staged.push(...step.entries)
     commit({ queue: step.state, recoveries: 0 }, staged)
     changes.turnEnded()
+    readWorktree()
     options.onTurnEnded?.(turn, result)
   }
 
@@ -1259,13 +1321,140 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return receipt
   }
 
+  /** The live worktree that holds a folder, of any thread, or undefined. */
+  function worktreeHolding(folder: string) {
+    return store
+      .worktrees()
+      .find((row) => row.removedAt === null && covers(row.folder, folder))
+  }
+
+  /**
+   * Makes the worktree of the thread before a turn starts, when its place
+   * names one that no row holds yet: the first turn, a retry after a failed
+   * step, or the first turn after a restart. It gives the line of a failed
+   * step, or null. A made worktree waits in `madeWorktree` for the commit
+   * of the step.
+   */
+  async function prepareWorktree(): Promise<string | null> {
+    const { folder, worktree } = facts.place
+    if (worktree === undefined || folder === undefined) return null
+    if (madeWorktree !== null || store.worktree(thread) !== null) return null
+    if (worktreeHolding(folder) !== undefined) return null
+    const tried = firstTry
+    firstTry = null
+    if (tried !== null) {
+      if ("failed" in tried) return tried.failed
+      madeWorktree = tried.made
+      return null
+    }
+    worktreePlan ??= planAgain()
+    if (worktreePlan === null) {
+      return "The runner cannot read the worktree of this thread."
+    }
+    try {
+      madeWorktree = await makeWorktree(worktreePlan)
+      return null
+    } catch (error) {
+      return failureLine(error)
+    }
+  }
+
+  /** The plan from the place and the kept create, after a restart. */
+  function planAgain(): WorktreePlan | null {
+    const { folder, branch, worktree } = facts.place
+    if (folder === undefined || branch === undefined || !worktree) return null
+    let request: WorktreeRequest | undefined
+    for (const { command } of kept.values()) {
+      if (command.type === "thread.create") request = command.worktree
+    }
+    return planFromPlace({
+      folder,
+      branch,
+      worktree,
+      request,
+      root: worktreeRoot,
+    })
+  }
+
+  /**
+   * Reads the changes of the worktree of the thread beside the lane, so a
+   * slow git never holds a turn. The summary shows them (runner spec 5.12).
+   */
+  function readWorktree() {
+    const row = store.worktree(thread)
+    if (closed || row === null || row.removedAt !== null) return
+    void changesOf(row.folder).then(
+      (read) => {
+        if (closed) return
+        worktreeChanges = { ...read, removed: false }
+        options.onChange?.()
+      },
+      () => undefined,
+    )
+  }
+
+  /**
+   * The place of a thread with `worktree` (runner spec 5.12): the folder
+   * must be in a work tree of git whose main checkout has a mark. The new
+   * place holds the folder of the worktree, its branch and the main
+   * checkout. It gives a refusal, or the place and the plan.
+   */
+  async function worktreePlace(
+    command: ThreadCreate,
+    folder: string,
+    request: WorktreeRequest,
+  ): Promise<
+    { refusal: Refusal } | { place: ThreadPlace; plan: WorktreePlan }
+  > {
+    const found = await repositoryOf(folder).catch(() => null)
+    if (found === null) return { refusal: notARepositoryRefusal }
+    // The session reads its settings, hooks and MCP servers from the main
+    // checkout, so the main checkout needs the mark, not only the folder.
+    const main = options.repositories.trusted(found.main)
+    if (main === null) return { refusal: untrustedRefusal }
+    try {
+      const plan = await planWorktree({
+        main,
+        top: found.top,
+        folder,
+        request,
+        firstLine: firstLine(command.message.text),
+        root: worktreeRoot,
+      })
+      const worktree: PlaceWorktree = { main }
+      const { repository } = command.place
+      const place: ThreadPlace = {
+        ...(repository === undefined ? {} : { repository }),
+        folder: placeFolder(plan),
+        branch: plan.branch,
+        worktree,
+      }
+      return { place, plan }
+    } catch (error) {
+      return {
+        refusal: {
+          code: notARepositoryRefusal.code,
+          message: failureLine(error),
+        },
+      }
+    }
+  }
+
   async function create(command: ThreadCreate): Promise<Receipt> {
     // The trust check comes first, before any write (runner spec 5.11). It
     // holds for a command from the app, the hub and a tool alike. A place
     // with no folder runs in the home folder with the user settings only,
     // and needs no mark. The place keeps the real path that the check
     // read, so the check and the run use the same folder.
-    let place = command.place
+    // A device never names the main checkout of a place: it sets where the
+    // session reads its hooks. The runner takes it from its own rows only.
+    const { worktree: _named, ...asked } = command.place
+    let place: ThreadPlace = asked
+    const request = command.worktree
+    if (request !== undefined && place.folder === undefined) {
+      closed = true
+      return refused(command, notARepositoryRefusal)
+    }
     if (place.folder !== undefined) {
       const real = options.repositories.trusted(place.folder)
       if (real === null) {
@@ -1277,6 +1466,22 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (hasAttachments(command.message)) {
       closed = true
       return refused(command, attachmentsRefusal)
+    }
+    if (request !== undefined && place.folder !== undefined) {
+      const planned = await worktreePlace(command, place.folder, request)
+      if ("refusal" in planned) {
+        closed = true
+        return refused(command, planned.refusal)
+      }
+      place = planned.place
+      worktreePlan = planned.plan
+    } else if (place.folder !== undefined) {
+      // A thread in the folder of a worktree, as a child that shares the
+      // place of its parent, reads its settings from the main checkout too.
+      const row = worktreeHolding(place.folder)
+      if (row !== undefined) {
+        place = { ...place, worktree: { main: row.main, base: row.base } }
+      }
     }
     const start: ThreadStartEvent = {
       type: "thread.start",
@@ -1311,6 +1516,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       start.effort = effort
       facts.settings.effort = effort
     }
+    // The first try runs after each refusal of the create, so a refused
+    // create leaves no worktree. The first turn takes its outcome. The
+    // commit of the base goes in the place of `thread.start`, so a retry
+    // uses the same commit.
+    if (worktreePlan !== null) {
+      try {
+        firstTry = { made: await makeWorktree(worktreePlan) }
+      } catch (error) {
+        firstTry = { failed: failureLine(error) }
+      }
+      const base = worktreePlan.baseCommit
+      if (base !== undefined && place.worktree !== undefined) {
+        place.worktree.base = base
+      }
+    }
     prelude = { events: [start] }
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.
@@ -1325,8 +1545,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const first = prelude.entries?.[0]
     prelude = null
     if (taken.receipt.state === "refused" || first === undefined) {
-      // Nothing ran. The thread does not exist, so a retry runs again.
+      // Nothing ran. The thread does not exist, so a retry runs again. A
+      // worktree that the first try made goes too.
       closed = true
+      const made =
+        madeWorktree ?? (firstTry && "made" in firstTry ? firstTry.made : null)
+      madeWorktree = null
+      firstTry = null
+      if (made !== null) await removeWorktree(made).catch(() => undefined)
       return { ...taken.receipt, command: command.id }
     }
     const staged = [first, ...taken.entries]
@@ -1346,9 +1572,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     )
     // A trusted folder that is not on the list joins it, with no mark of
     // its own. The list is not a part of the step: a failed read of the
-    // remote never fails the thread.
-    if (place.folder !== undefined) {
-      void options.repositories.note(place.folder).catch(() => {})
+    // remote never fails the thread. A worktree adds its main checkout.
+    const listed = place.worktree?.main ?? place.folder
+    if (listed !== undefined) {
+      void options.repositories.note(listed).catch(() => {})
     }
     return receipt
   }
@@ -1480,6 +1707,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       firstAt: facts.firstAt,
       lastAt: facts.lastAt,
       seq: facts.seq,
+      ...(worktreeChanges === undefined ? {} : { worktree: worktreeChanges }),
     }),
     link: (event, read) =>
       serial(async () => {
@@ -1526,7 +1754,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // A driver call that was in flight at the close can still start a
       // turn, after `halt` read the turn. It stops here.
       const late = queue.turn()
-      if (late !== null && driver !== null) {
+      if (late !== null && driver !== null && !failedTurns.has(late)) {
         await driver.stop(late).catch(() => undefined)
       }
     },

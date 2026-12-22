@@ -11,6 +11,7 @@ import {
   sessionStateSchema,
   threadPlaceSchema,
 } from "./schema"
+import { worktreeChangesSchema } from "./worktree"
 
 import type { Cursor } from "./session"
 
@@ -267,5 +268,7 @@ export const threadSummarySchema = z.looseObject({
   owner: threadOwnerSchema.optional(),
   /** Hub only: how many commands of the thread wait in the mailbox. */
   mailboxWaiting: z.number().int().nonnegative().optional(),
+  /** The changes of a worktree place, after its last turn (runner spec 5.12). */
+  worktree: worktreeChangesSchema.optional(),
 })
 export type ThreadSummary = z.infer<typeof threadSummarySchema>

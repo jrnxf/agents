@@ -14,6 +14,7 @@ import {
   questionReplySchema,
   threadPlaceSchema,
 } from "./schema"
+import { worktreeRequestSchema } from "./worktree"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
@@ -55,6 +56,11 @@ export const threadCreateSchema = z.looseObject({
    * server and the watch set it (tools for threads spec 5.8).
    */
   from: messageFromSchema.optional(),
+  /**
+   * Runs the thread in a new git worktree of the repository of the place
+   * (runner spec 5.12). With none, it runs in the folder of the place.
+   */
+  worktree: worktreeRequestSchema.optional(),
 })
 
 export const messageSendSchema = z.looseObject({
@@ -261,6 +267,9 @@ export const REFUSAL = {
    * above it has one. Only the Mac sets a mark (runner rule 9).
    */
   folderUntrusted: "folder_untrusted",
+  // The worktree place (runner spec 5.12).
+  /** `thread.create` with `worktree` names a folder in no git repository. */
+  notARepository: "not_a_repository",
 } as const
 
 /**

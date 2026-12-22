@@ -3,7 +3,14 @@
 // HTTP to the tool server as Claude Code does, with the id of the tool call
 // in `_meta`, and waits on a state, not on time.
 import { afterEach, describe, expect, test } from "bun:test"
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs"
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -90,6 +97,7 @@ function setup(
     resume?: boolean
     /** A tool call starts to watch the list. */
     onWatch?: () => void
+    worktreeRoot?: string
   } = {},
 ): Setup {
   const folder = options.folder ?? mkdtempSync(join(tmpdir(), "thread-tools-"))
@@ -113,6 +121,9 @@ function setup(
     now: () => (clock.t += 1),
     keepAwake: { setTurns() {}, stop() {} },
     resumeCutTurn: () => options.resume ?? true,
+    ...(options.worktreeRoot === undefined
+      ? {}
+      : { worktreeRoot: options.worktreeRoot }),
     onDeleted: (thread) => registry.revoke(thread),
     makeDriver({ thread, sink }) {
       s.tokens.set(thread, server.access(thread).token)
@@ -340,6 +351,50 @@ describe("the child thread tools", () => {
       "The runner refused it: Trust this folder on the Mac first.",
     )
     expect(s.runner.threads()).toHaveLength(1)
+  })
+
+  // Bug: a child worktree started from `origin`, so it missed the commits
+  // that its parent made and had not pushed (runner spec 5.12).
+  test("a child worktree misses the work of its parent", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "thread-tools-git-")))
+    cleanups.push(() => rmSync(base, { recursive: true, force: true }))
+    const git = (cwd: string, ...args: string[]) => {
+      const done = Bun.spawnSync(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+        { cwd, stdin: "ignore" },
+      )
+      expect(done.exitCode).toBe(0)
+      return done.stdout.toString().trim()
+    }
+    const origin = join(base, "origin.git")
+    const main = join(base, "app")
+    git(base, "init", "-q", "--bare", "-b", "main", origin)
+    git(base, "init", "-q", "-b", "main", main)
+    git(main, "remote", "add", "origin", origin)
+    writeFileSync(join(main, "a.txt"), "a\n")
+    git(main, "add", "-A")
+    git(main, "commit", "-q", "-m", "start")
+    git(main, "push", "-q", "-u", "origin", "main")
+    git(main, "remote", "set-head", "origin", "main")
+    const s = setup({ worktreeRoot: join(base, "worktrees") })
+    await s.runner.repositories.add(main, true)
+    const parent = await ownerThread(s, "default", "Go.", { folder: main })
+    // The parent commits work that it has not pushed.
+    writeFileSync(join(main, "parent.txt"), "parent\n")
+    git(main, "add", "-A")
+    git(main, "commit", "-q", "-m", "parent work")
+
+    const child = await startChild(s, parent, { worktree: true })
+    const place = s.runner.threads().find((one) => one.id === child)?.place
+    expect(place?.worktree).toEqual({
+      main,
+      base: git(main, "rev-parse", "HEAD"),
+    })
+    const folder = place?.folder
+    if (folder === undefined) throw new Error("The child has no folder.")
+    expect(folder.startsWith(join(base, "worktrees"))).toBe(true)
+    expect(existsSync(join(folder, "parent.txt"))).toBe(true)
+    expect(git(main, "status", "--porcelain")).toBe("")
   })
 
   // Bug: rule 5 says a child gets the mode of its parent or a narrower one.

@@ -1,6 +1,6 @@
 # The worktree place
 
-Status: not built.
+Status: built, in review.
 
 Wave 7. Spec: [the runner](../spec.md), rule 4, sections 5.12 and 5.16, the owner's pick of question 7.3 (section 6, the picks of the second round), and the reversible picks of the second round (items 6 to 8). Tools: [tools for threads](../../thread-tools/spec.md), section 6, item 3.
 

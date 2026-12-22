@@ -30,3 +30,6 @@ export * from "./providers"
 
 // The repository list and the trust mark (runner issue 12).
 export * from "./repositories"
+
+// The worktree place (runner issue 13).
+export * from "./worktree"

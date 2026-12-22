@@ -55,6 +55,11 @@ export type RunnerOptions = {
    */
   makeDriver: (input: Parameters<MakeDriver>[0] & { records: string }) => Driver
   processes?: ProcessTable
+  /**
+   * The root of new worktrees (runner spec 5.12), `~/.agents/worktrees` by
+   * default. A test gives a temporary folder.
+   */
+  worktreeRoot?: string
   /** The keep-awake. The default holds the Mac awake while a turn runs. */
   keepAwake?: Pick<KeepAwake, "setTurns" | "stop">
   /** The owner setting "resume a cut turn" for the place of a thread. */
@@ -281,6 +286,7 @@ export function startRunner(options: RunnerOptions): Runner {
       seq: facts.seq,
       archived: facts.archived,
       ...pullRequestsOf(host.thread),
+      ...(facts.worktree === undefined ? {} : { worktree: facts.worktree }),
     }
   }
 
@@ -324,6 +330,9 @@ export function startRunner(options: RunnerOptions): Runner {
         return driver
       },
       processes,
+      ...(options.worktreeRoot === undefined
+        ? {}
+        : { worktreeRoot: options.worktreeRoot }),
       onChange() {
         countTurns()
         if (hosts.get(thread) === host) show(thread)
