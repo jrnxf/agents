@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
+import { writeFile } from "node:fs/promises"
 
-import { liveRunInput } from "../scripts/fake-service"
+import { gatePath, heldSteerInput } from "../scripts/fake-service"
 
 // The guard of the stop and the retry (docs/specs/live-run-stability). A
 // failure, a retry or a queued steer changes the run page in place: no frame
@@ -428,13 +429,15 @@ test("a queued steer leaves the transcript and the composer in place", async ({
   page,
 }) => {
   await page.addInitScript(watchPage)
-  const runId = await startRun(page, "echo", liveRunInput)
+  const runId = await startRun(page, "echo", heldSteerInput)
   await page.goto(`/runs/${runId}`)
   const view = page.locator("[data-slot=run-view]")
   await expect(view).toHaveAttribute("data-run-state", "running")
   // live-run thinks for about 2s, then runs its first command. A steer in
-  // that command waits for the next step, and the agent reads it with no
-  // click.
+  // that command waits for the next model call, and the agent reads it with
+  // no click. That call held until the gate opens: the first command fails
+  // at once, and on a busy machine the agent read the steer before the page
+  // showed it in the queue.
   // An ended call goes into a closed fold, so only the live one shows.
   await expect(
     page
@@ -448,6 +451,7 @@ test("a queued steer leaves the transcript and the composer in place", async ({
   await field.press("Enter")
   const queued = page.locator("[data-slot=queued-steer]")
   await expect(queued).toBeVisible()
+  await writeFile(gatePath(runId), "")
   // The agent reads the steer at its next step, and the queue goes with no
   // click.
   await expect(queued).toHaveCount(0)

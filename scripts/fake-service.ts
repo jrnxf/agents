@@ -22,7 +22,9 @@
 //   run plays a plain text answer.
 // - `handoff-agent` passes with a result that offers a handoff to pr-agent.
 // - `echo` with the input "live-run" plays a coding run with the spend lines
-//   of its model proxy (tests/fixtures/sdk/live-run.jsonl).
+//   of its model proxy (tests/fixtures/sdk/live-run.jsonl). With the input
+//   "live-run-held" it holds its second model call until a test opens its
+//   gate (gatePath).
 // - `echo` with the input "tape" plays the tape of the options, the events
 //   of a real run at their recorded times (platform/runtime/tape-runner.ts).
 // Every other agent plays the recording of the options.
@@ -202,6 +204,14 @@ async function writeNoResult(dir: string): Promise<void> {
 // requests its spend drops, as the spend of the model proxy does.
 export const liveRunInput = "live-run"
 
+// The input of an echo run that plays live-run and holds its second model
+// call until a test opens its gate (gatePath). The model reads a steer at
+// its next call, and the first command fails at once: the call after it
+// starts about 0.7s after the command. A steer in that command could be read
+// before a slow page showed it in the queue. The gate keeps it queued until
+// the test has seen it.
+export const heldSteerInput = "live-run-held"
+
 // The input of an echo run that plays the tape of the options.
 export const tapeInput = "tape"
 
@@ -364,6 +374,15 @@ function fixtureRunner(
     inputDeltaDelayMs: liveRunInputDeltaMs,
     requestDelayMs: liveRunRequestMs,
   })
+  const liveRunHeld = createFakeRunner({
+    ...base,
+    recordings: { start: "live-run" },
+    inputDeltaDelayMs: liveRunInputDeltaMs,
+    requestDelayMs: liveRunRequestMs,
+    beforeModelCall: async ({ runId, number }) => {
+      if (number === 2) await gateOpens(runId)
+    },
+  })
   // The first run of failing-tool runs its tool handler, so it fails at
   // step 4. A retry is a new run with its own runner: it plays echo-read with
   // the recorded tool result, so the retry passes. The handler fails on
@@ -405,6 +424,9 @@ function fixtureRunner(
       if (input.agent.id === "handoff-agent") return handoffRun.start(input)
       if (input.agent.id === "echo" && input.context.input === liveRunInput) {
         return liveRun.start(input)
+      }
+      if (input.agent.id === "echo" && input.context.input === heldSteerInput) {
+        return liveRunHeld.start(input)
       }
       if (
         taped !== null &&

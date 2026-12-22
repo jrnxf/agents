@@ -112,13 +112,15 @@ test("Approve at the card runs the call, and the run goes on", async ({
 
   await expect(view).toHaveAttribute("data-run-state", "succeeded")
   await expect(cards).toHaveCount(0)
-  // The call ran, and the model wrote its answer. The work of a reply that
-  // the page watched live stays open at the end, so nothing moves. A click
-  // on its header closes it. The row of the call says who approved the
-  // call, and it opens to the output.
+  // The call ran, and the model wrote its answer. This page watched the run
+  // live, so the work stays open at the end and nothing moves. (A click on
+  // its header closed it, and the click on the row below won only while the
+  // close animation ran: on a busy machine the row was hidden first.) The
+  // newest call keeps its own row, which says who approved the call, and it
+  // opens to the output.
   await expect(
-    transcript.locator("[data-slot=chain-of-thought-header]"),
-  ).toHaveAttribute("aria-expanded", "true")
+    transcript.locator("[data-slot=chain-of-thought]"),
+  ).toHaveAttribute("data-open")
   const step = transcript.locator("[data-slot=step][data-step='1']")
   await expect(step).toContainText("approved by you")
   await step.getByText("demo.save_note").click()
@@ -155,10 +157,11 @@ test("Deny sends the note of the composer with the answer", async ({
   expect(answer).toMatchObject({ state: "denied", note: denyNote })
 
   // The step says that the owner denied the call, and it opens to what the
-  // model got: the denial with the note. The watched work stays open.
+  // model got: the denial with the note. This page watched the run live, so
+  // the work stays open at the end, and the newest call keeps its own row.
   await expect(
-    transcript.locator("[data-slot=chain-of-thought-header]"),
-  ).toHaveAttribute("aria-expanded", "true")
+    transcript.locator("[data-slot=chain-of-thought]"),
+  ).toHaveAttribute("data-open")
   const step = transcript.locator("[data-slot=step][data-step='1']")
   await expect(step).toContainText("Denied demo.save_note")
   await expect(step.getByText("denied by you")).toBeVisible()
