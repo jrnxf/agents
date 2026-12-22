@@ -125,6 +125,7 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull(),
+  deviceId: uuid("device_id"),
 })
 
 export const missedSlots = pgTable("missed_slots", {
@@ -822,6 +823,140 @@ export const blockedAttempts = pgTable("blocked_attempts", {
   subject: text("subject").notNull(),
   detail: text("detail"),
   toolUseId: text("tool_use_id"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
+/**
+ * A credential of a paired device or runner (sign-in spec 5.10). The row holds
+ * the SHA-256 digest of the credential, never the credential.
+ */
+export const accessCredentials = pgTable("access_credentials", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  kind: text("kind").$type<"device" | "runner">().notNull(),
+  digest: text("digest").notNull().unique(),
+  name: text("name").notNull(),
+  client: text("client")
+    .$type<"browser" | "mac-app" | "phone-app" | "runner">()
+    .notNull(),
+  runnerId: text("runner_id").unique(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  createdBy: uuid("created_by"),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true, mode: "date" }),
+  lastAddress: text("last_address"),
+})
+
+/**
+ * A one-time grant that makes one credential (sign-in spec 5.3). The row holds
+ * the SHA-256 digest of the pairing code, never the code.
+ */
+export const accessPairings = pgTable("access_pairings", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  kind: text("kind").$type<"device" | "runner">().notNull(),
+  digest: text("digest").notNull().unique(),
+  createdBy: uuid("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  expiresAt: timestamp("expires_at", {
+    withTimezone: true,
+    mode: "date",
+  }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true, mode: "date" }),
+  usedBy: uuid("used_by"),
+})
+
+/** The one row that names this hub (sign-in spec 5.8). */
+export const hubIdentity = pgTable("hub_identity", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+})
+
+// --- The hub copy and the mailbox (hub copy spec 5.5) -----------------------
+
+/** One runner that opened a line to the hub. */
+export const hubRunners = pgTable("hub_runners", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  version: integer("version").notNull(),
+  openedAt: timestamp("opened_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  heardAt: timestamp("heard_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  machine: json("machine"),
+  removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
+})
+
+/** The copy of one thread of a runner. */
+export const threadCopies = pgTable("thread_copies", {
+  threadId: uuid("thread_id").primaryKey(),
+  runnerId: text("runner_id").notNull(),
+  logId: text("log_id").notNull(),
+  seq: integer("seq").default(0).notNull(),
+  summary: json("summary").notNull(),
+  state: json("state"),
+  stateSeq: integer("state_seq").default(0).notNull(),
+  gaps: json("gaps"),
+  change: bigint("change", { mode: "number" })
+    .default(sql`nextval('thread_copy_changes')`)
+    .notNull(),
+  goneAt: timestamp("gone_at", { withTimezone: true, mode: "date" }),
+})
+
+/** The highest `change` of a gone copy that the hub removed. One row. */
+export const threadCopyPurged = pgTable("thread_copy_purged", {
+  id: boolean("id").default(true).primaryKey(),
+  change: bigint("change", { mode: "number" }).default(0).notNull(),
+})
+
+/** One entry of the copy of a thread. */
+export const threadEntries = pgTable(
+  "thread_entries",
+  {
+    threadId: uuid("thread_id").notNull(),
+    seq: integer("seq").notNull(),
+    at: bigint("at", { mode: "number" }).notNull(),
+    turn: text("turn"),
+    type: text("type").notNull(),
+    event: json("event").notNull(),
+    extra: json("extra"),
+  },
+  (table) => [primaryKey({ columns: [table.threadId, table.seq] })],
+)
+
+/** One command in the mailbox of the hub. */
+export const mailboxCommands = pgTable("mailbox_commands", {
+  id: uuid("id").primaryKey(),
+  threadId: uuid("thread_id").notNull(),
+  runnerId: text("runner_id").notNull(),
+  command: json("command").notNull(),
+  state: text("state").notNull(),
+  reason: json("reason"),
+  at: bigint("at", { mode: "number" }).notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true, mode: "date" }),
+  deviceId: uuid("device_id"),
+  position: bigserial("position", { mode: "number" }).notNull(),
+})
+
+/** The seen mark of the hub for one thread. */
+export const threadSeen = pgTable("thread_seen", {
+  threadId: uuid("thread_id").primaryKey(),
+  seq: integer("seq").notNull(),
+})
+
+/** One file that an entry of a copy names. */
+export const hubFiles = pgTable("hub_files", {
+  sha256: text("sha256").primaryKey(),
+  bytes: bigint("bytes", { mode: "number" }).notNull(),
+  mediaType: text("media_type").notNull(),
+  name: text("name"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull(),
