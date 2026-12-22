@@ -316,6 +316,22 @@ function useLiveRow(turn: ThreadTurn): LiveRow | null {
     )
     return () => clearTimeout(timer)
   }, [wakeAt])
+  // A label stamps its time at render, and paints a frame or more later, so
+  // its hold counted short: 541-552ms on a busy host. The frame that paints
+  // it stamps it again, so the hold counts from the paint.
+  const { key: shownKey, kind: shownKind } = state.shown
+  React.useLayoutEffect(() => {
+    if (shownKind !== "label") return
+    const frame = requestAnimationFrame(() => {
+      const at = Date.now()
+      setPrev((p) =>
+        p === null || p.shown.key !== shownKey || at <= p.shown.since
+          ? p
+          : { ...p, shown: { ...p.shown, since: at } },
+      )
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [shownKey, shownKind])
   const { key, value } = state.shown
   if (key === want.key) return want.value
   // A label that holds keeps the clock of the turn going while the next
