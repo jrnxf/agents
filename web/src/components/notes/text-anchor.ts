@@ -19,7 +19,12 @@
 // So the offsets slice the selected words out of the source, and the quote,
 // the prefix and the suffix still find the place where the map is loose.
 
-import { NOTE_LIMITS, type TextAnchor } from "@jrnxf/agents/chat/protocol"
+import {
+  BOLD_MARK,
+  LINE_MARK,
+  NOTE_LIMITS,
+  type TextAnchor,
+} from "@jrnxf/agents/chat/protocol"
 import * as React from "react"
 
 // The few fields of a HTML syntax tree node that the map reads. The types of
@@ -112,10 +117,6 @@ export function useSourceMap(text: string, base: number | undefined) {
 /** A part of a shown line, with its offset in the stored text, if any. */
 export type ShownPiece = { text: string; start: number | null }
 
-// The mark at the start of a line that `firstLine` (chat/protocol/title.ts)
-// drops: a heading, a list item or a quote.
-const LINE_MARK = /^\s*(#{1,6}\s+|[-*+]\s+|>\s*|\d+\.\s+)/
-
 type ShownChar = { char: string; at: number }
 
 /** True for a blank character. */
@@ -125,18 +126,23 @@ function blank(shown: ShownChar | undefined): boolean {
 
 /**
  * Each character of the line that `firstLine` makes from `text`, with its
- * offset in `text`. It drops the same marks in the same order: the line
- * mark, each `**` and `__`, and the blank space at each end. It makes no
- * thread names and no cut.
+ * offset in `text`. It drops the same marks in the same order, with the
+ * patterns of `firstLine`: the line mark (`LINE_MARK`), each bold mark
+ * (`BOLD_MARK`), and the blank space at each end. It makes no thread names
+ * and no cut.
  */
 function shownChars(text: string): ShownChar[] {
+  const bold = new RegExp(BOLD_MARK.source, "y")
   let start = 0
   for (const line of text.split("\n")) {
     const kept: ShownChar[] = []
     let at = LINE_MARK.exec(line)?.[0].length ?? 0
     while (at < line.length) {
-      if (line.startsWith("**", at) || line.startsWith("__", at)) {
-        at += 2
+      // The bold marks of `firstLine`, read at this place only.
+      bold.lastIndex = at
+      const mark = bold.exec(line)
+      if (mark !== null) {
+        at += mark[0].length
         continue
       }
       kept.push({ char: line.charAt(at), at: start + at })
