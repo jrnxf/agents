@@ -44,6 +44,11 @@ async function openTimelines(page: Page): Promise<void> {
   const headers = page.locator("[data-slot=chain-of-thought-header]")
   await expect(headers.first()).toBeVisible()
   for (const header of await headers.all()) await header.click()
+  // A step row shows its clock only on hover, so the text of the row under
+  // the mouse has the clock. The rows move in under the header as the work
+  // opens, so the hovered row differed between two reads. The mouse leaves
+  // the transcript.
+  await page.mouse.move(0, 0)
 }
 
 async function waitForState(

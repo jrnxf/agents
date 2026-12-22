@@ -18,7 +18,7 @@ export type PushSubscriptionRecord = {
 export async function addPushSubscription(
   db: Db,
   subscription: PushSubscriptionRecord,
-  deviceId: string | null = null,
+  deviceId: string | null,
 ): Promise<void> {
   await run(
     db.orm

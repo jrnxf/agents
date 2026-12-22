@@ -461,8 +461,8 @@ test("a queued steer leaves the transcript and the composer in place", async ({
     timeout: 20_000,
   })
   const { frames, shifts, marks } = await recorded(page)
-  // The end of the run closes its work, which is the fold of another guard,
-  // so the window ends with the last live frame.
+  // The end of the run belongs to the guard of e2e/end-of-run.spec.ts, so
+  // the window ends with the last live frame.
   const end =
     frames.findLast((frame) => frame.state === "running")?.at ?? Infinity
   const steered = marks.steer ?? 0
@@ -543,13 +543,38 @@ for (const viewport of [
     await expect(page.locator("[data-slot=queued-note]")).toBeVisible()
     await expect(bar).toBeInViewport({ ratio: 1 })
     expect(await onTop(bar), "the bar is under another element").toBe(true)
-    // The bar brings the buttons back, clear of the queue.
+    // The bar brings the buttons back, clear of the queue. Read where the
+    // smooth scroll ends: on the way the buttons pass a spot clear of the
+    // queue, so a poll passed while the scroll ended with them under it.
+    // The listener goes on before the click, so the end cannot come first.
+    // As the queue grows, it keeps a view at the end there, so a scroll that
+    // ends at the end of the transcript is not the jump.
+    const scrolled = await page
+      .locator("[data-slot=message-scroller-viewport]")
+      .evaluateHandle((viewport) => ({
+        end: new Promise<void>((resolve) =>
+          viewport.addEventListener("scrollend", () => {
+            const below =
+              viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+            if (below > 1) resolve()
+          }),
+        ),
+      }))
     await bar.click()
     await expect(bar).toHaveCount(0)
+    await scrolled.evaluate((handle) =>
+      Promise.race([
+        handle.end,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error("the jump of the bar did not scroll")),
+            5000,
+          ),
+        ),
+      ]),
+    )
     const approve = cards.nth(0).getByRole("button", { name: "Approve" })
-    await expect
-      .poll(() => onTop(approve), { message: "the queue covers the buttons" })
-      .toBe(true)
+    expect(await onTop(approve), "the queue covers the buttons").toBe(true)
     // The buttons are away from the end, so the Latest pill shows in the
     // fade, above the queue that lies over the end of the transcript.
     const latest = page.getByRole("button", { name: "Latest" })
@@ -559,5 +584,23 @@ for (const viewport of [
         message: "the queue covers the Latest pill",
       })
       .toBe(true)
+    // The owner scrolls up until the buttons sit under the queue: in the
+    // frame of the transcript, but hidden. The bar comes back.
+    await approve.evaluate((button) => {
+      const viewport = button.closest("[data-slot=message-scroller-viewport]")
+      if (viewport === null) return
+      const overlay = getComputedStyle(viewport).getPropertyValue(
+        "--conversation-overlay",
+      )
+      const queueTop =
+        viewport.getBoundingClientRect().bottom - Number.parseFloat(overlay)
+      viewport.scrollBy({
+        top: button.getBoundingClientRect().top - queueTop - 4,
+      })
+    })
+    expect(await onTop(approve), "the queue is not over the buttons").toBe(
+      false,
+    )
+    await expect(bar).toBeVisible()
   })
 }

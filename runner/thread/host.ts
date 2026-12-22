@@ -19,7 +19,9 @@ import {
   type AttachmentRef,
   type ApprovalEvent,
   type ApprovalUpdateEvent,
+  type ChatShowEvent,
   type Command,
+  type Cut,
   type DeltaEvent,
   type Draft,
   type Entry,
@@ -55,7 +57,7 @@ import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"
 import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
-import { stoppedResult } from "../queue/types"
+import { AskRefused, stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
@@ -66,10 +68,21 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
+import {
+  cutEvent,
+  cutFileName,
+  MAX_DEPTH,
+  standInResult,
+  tooDeep,
+  writable,
+  type CutOutcome,
+  type CutPart,
+} from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
 import { trackOpen } from "./snapshot"
 
 import type { AttachmentCopies } from "../attachments/copies"
+import type { AttachmentStore } from "../attachments/store"
 import type {
   ApprovalAsk,
   ApprovalReply,
@@ -184,6 +197,12 @@ export type ThreadHost = {
    * entry, and the call gives false.
    */
   link(event: PrLinkEvent, read: unknown): Promise<boolean>
+  /**
+   * Writes the `chat.show` entry of a tool call in its turn, and holds the
+   * file for the thread, in one step (runner spec 5.10). False when that
+   * turn no longer runs: the host then writes nothing.
+   */
+  show(turn: string, event: ChatShowEvent): Promise<boolean>
   mergeCancelled(number: number): Promise<void>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
@@ -239,6 +258,12 @@ export type HostOptions = {
    * draft with files.
    */
   copies?: AttachmentCopies
+  // Protocol issue 08.
+  /**
+   * The file store that keeps the whole string of each cut of an event over
+   * the size limit (spec 5.15). With none, each cut gets `file: null`.
+   */
+  files?: Pick<AttachmentStore, "put">
 }
 
 /**
@@ -537,7 +562,7 @@ function checkFiles(
       return {
         refusal: {
           code: REFUSAL.nameInvalid,
-          message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character.`,
+          message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character, line separator or bidi control.`,
         },
       }
     }
@@ -981,6 +1006,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (batch === items) batch = null
     const staged: Entry[] = []
     const after: HostFrame[] = []
+    const holds: string[] = []
     let data: DriverData | undefined
     for (const item of items) {
       if (item.kind === "saved") {
@@ -994,7 +1020,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }
       // The result comes through `ended` only.
       if (item.event.type === "result") continue
-      staged.push(append(item.turn, item.event))
+      const fitted = await fitEvent(item.event)
+      if (fitted === null) continue
+      holds.push(...fitted.holds)
+      staged.push(append(item.turn, fitted.event))
     }
     if (staged.length === 0 && data === undefined && after.length === 0) {
       return
@@ -1004,7 +1033,93 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return
     }
     // A delta goes only to the readers, after the entries before it.
-    commit(data === undefined ? {} : { driver: { data } }, staged, after)
+    commit(
+      {
+        ...(data === undefined ? {} : { driver: { data } }),
+        ...(holds.length > 0 ? { holds } : {}),
+      },
+      staged,
+      after,
+    )
+  }
+
+  /**
+   * The event cut to the size limit of an entry (protocol issue 08, spec
+   * 5.15), with the whole string of each cut in the file store. The file is
+   * written before its entry, and the commit of the entry holds it for the
+   * thread. A crash between the two leaves a file that no row holds, and
+   * the sweep removes it after 24h. A string over the file limit, a host
+   * with no file store, or a write that fails gets `file: null`. Null for
+   * an event that the store cannot write: the caller drops it.
+   */
+  async function fitEvent<T extends { type: string }>(
+    event: T,
+  ): Promise<{ event: T; holds: string[] } | null> {
+    // An event nested deeper than the store takes would halt the host and
+    // lose the batch: it is dropped, and the rest of the batch goes on.
+    if (tooDeep(event)) {
+      console.error(
+        `The ${event.type} in the thread ${thread} cannot be stored: it nests more than ${MAX_DEPTH} levels.`,
+      )
+      return null
+    }
+    let outcome: CutOutcome<T>
+    try {
+      outcome = cutEvent(event)
+    } catch (error) {
+      // A cut that fails keeps the event whole, as an event that does not
+      // fit (spec 5.15), when the store can write it. An event that the
+      // store cannot write either (a BigInt, a cycle) is dropped.
+      if (writable(event)) {
+        console.error(
+          `The cut of ${event.type} in the thread ${thread} failed.`,
+          error,
+        )
+        return { event, holds: [] }
+      }
+      console.error(
+        `The ${event.type} in the thread ${thread} cannot be stored.`,
+        error,
+      )
+      return null
+    }
+    const { event: fitted, parts } = outcome
+    if (parts.length === 0) return { event, holds: [] }
+    const holds: string[] = []
+    const cuts: Cut[] = []
+    for (const part of parts) {
+      const file = await storeWhole(event.type, part)
+      if (file !== null) holds.push(file)
+      cuts.push({ path: part.path, bytes: part.bytes, file })
+    }
+    return { event: { ...fitted, cut: cuts }, holds }
+  }
+
+  async function storeWhole(
+    type: string,
+    part: CutPart,
+  ): Promise<string | null> {
+    if (
+      options.files === undefined ||
+      part.bytes > attachmentLimits.fileBytes
+    ) {
+      return null
+    }
+    try {
+      const stored = await options.files.put(
+        new TextEncoder().encode(part.whole),
+        cutFileName(type, part.path),
+      )
+      return stored.id
+    } catch (error) {
+      // A full disk or a failed write loses the whole string, but never
+      // the event: the entry keeps its cut with no file.
+      console.error(
+        `The file of a cut of ${type} in the thread ${thread} was not stored.`,
+        error,
+      )
+      return null
+    }
   }
 
   /** The approval updates that close each open approval of a turn. */
@@ -1055,7 +1170,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const result = wasCancelled(facts, turn)
       ? stoppedResult(outcome.result)
       : outcome.result
-    staged.push(append(turn, result))
+    // A result that the store cannot write gets a stand-in: the turn must
+    // end with a result.
+    const kept = await fitEvent(result)
+    const ended = kept === null ? standInResult(result) : result
+    const fitted = kept ??
+      (await fitEvent(ended)) ?? { event: ended, holds: [] }
+    staged.push(append(turn, fitted.event))
     // The agent process stays kept after its turn: a shell that it started
     // in the background belongs to the session, as in Claude Code (runner
     // spec 5.5), and the next turn runs in the same process (spec 5.13).
@@ -1065,9 +1186,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
     staged.push(...step.entries)
-    commit({ queue: step.state, recoveries: 0 }, staged)
+    commit(
+      {
+        queue: step.state,
+        recoveries: 0,
+        ...(fitted.holds.length > 0 ? { holds: fitted.holds } : {}),
+      },
+      staged,
+    )
     changes.turnEnded()
-    options.onTurnEnded?.(turn, result)
+    options.onTurnEnded?.(turn, ended)
   }
 
   async function ask(
@@ -1085,8 +1213,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       id: crypto.randomUUID(),
       state: "pending",
     }
-    const entry = append(turn, event)
-    commit({}, [entry])
+    // The input of an approval can be long: it is cut too.
+    const fitted = await fitEvent(event)
+    if (fitted === null) {
+      reply.reject(
+        new AskRefused(
+          `The runner denied this ${request.toolName} call, and the owner did not see it: its input nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
+      return
+    }
+    const entry = append(turn, fitted.event)
+    commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const approval = facts.approvals.get(event.id)
     if (approval) approval.reply = reply
   }
@@ -1106,8 +1244,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       id: crypto.randomUUID(),
       state: "pending",
     }
-    const entry = append(turn, event)
-    commit({}, [entry])
+    // The text of a question can be long: it is cut too.
+    const fitted = await fitEvent(event)
+    if (fitted === null) {
+      reply.reject(
+        new AskRefused(
+          `The owner did not see this question: it nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
+      return
+    }
+    const entry = append(turn, fitted.event)
+    commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const question = facts.questions.get(event.id)
     if (question) question.reply = reply
   }
@@ -1776,6 +1924,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           number,
         }
         commit({}, [append(queueState.turn ?? undefined, event)])
+      }),
+    show: (turn, event) =>
+      serial(async () => {
+        if (queueState.turn !== turn || !turnIsLive(turn)) return false
+        commit({ holds: [event.file.id] }, [append(turn, event)])
+        return true
       }),
     link: (event, read) =>
       serial(async () => {
