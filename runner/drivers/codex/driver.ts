@@ -15,7 +15,7 @@ import { endProcessGroup } from "../claude/process"
 import { makeCodexMap, noTokens, turnMethods, type MapOut } from "./map"
 import { startCodex } from "./rpc"
 import {
-  rateLimitsUpdated,
+  rateLimitSnapshot,
   threadOpened,
   turnNotice,
   turnStarted,
@@ -474,8 +474,9 @@ export function makeCodexDriver(
   // The windows go to the plan limits of the runner, and a turn writes one
   // sample of each into its log, as a Claude turn does (spec section 5.8).
   function onRateLimits(p: Proc, params: unknown): boolean {
-    const one = rateLimitsUpdated.safeParse(params)
+    const one = rateLimitSnapshot.safeParse(params)
     if (!one.success) return false
+    // A sparse update: a null window keeps the last value of that window.
     const windows = recordCodexLimits(one.data.rateLimits, "update")
     const turn = turnOn(p)
     if (turn === null) return true

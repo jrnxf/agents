@@ -41,14 +41,15 @@ const windowSchema = z.looseObject({
   windowDurationMins: z.number().nullable(),
   resetsAt: z.number().nullable(),
 })
-const snapshot = z.looseObject({
-  limitId: z.string().nullish(),
-  primary: windowSchema.nullable(),
-  secondary: windowSchema.nullable(),
+// The answer of `account/rateLimits/read` and the params of
+// `account/rateLimits/updated`.
+export const rateLimitSnapshot = z.looseObject({
+  rateLimits: z.looseObject({
+    limitId: z.string().nullish(),
+    primary: windowSchema.nullable(),
+    secondary: windowSchema.nullable(),
+  }),
 })
-export const rateLimitsRead = z.looseObject({ rateLimits: snapshot })
-// A sparse update: a null window keeps the last value of that window.
-export const rateLimitsUpdated = z.looseObject({ rateLimits: snapshot })
 
 // The driver's requests and the notifications of a turn.
 const turn = z.looseObject({
