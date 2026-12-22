@@ -11,7 +11,7 @@ import {
 } from "@tanstack/react-router"
 import * as React from "react"
 
-import { ApiRequestError } from "@/api/client"
+import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
@@ -84,10 +84,30 @@ import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
+import { PAIR_PATH, SignInPage } from "@/routes/sign-in"
 import { TicketsScreen } from "@/routes/tickets"
 import { UsageScreen, UsageSkeleton } from "@/routes/usage"
 
-const rootRoute = createRootRoute({ component: Outlet })
+// A page of the hub with no valid cookie shows the sign-in page in place of
+// its screen, at its own URL (sign-in spec 5.5). The shell reads no host, so
+// it never shows it.
+function Root() {
+  const signinRequired = React.useSyncExternalStore(
+    signinGate.subscribe,
+    signinGate.get,
+  )
+  return signinRequired && readsHost ? <SignInPage /> : <Outlet />
+}
+
+const rootRoute = createRootRoute({ component: Root })
+
+// The pairing link, `https://<hub>/pair#<code>`, opens the sign-in page. It
+// sits outside the sidebar layout, and reads only the public info of the hub.
+const signInRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: PAIR_PATH,
+  component: SignInPage,
+})
 
 // The sidebar and its pages share one layout route with no path of its own.
 // The phone approval page sits outside it: it has no sidebar.
@@ -779,6 +799,7 @@ const routeTree = rootRoute.addChildren([
     ...settingsScreenRoutes,
   ]),
   approveRoute,
+  signInRoute,
 ])
 
 export const router = createRouter({
