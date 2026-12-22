@@ -1,6 +1,6 @@
 # Auto-fix of a failed check
 
-Status: open.
+Status: built in PR NNN.
 
 Wave 4. Spec: [tools for threads](../spec.md), sections 5.9, 5.11 and 5.12. The owner's pick: section 7.4.
 
@@ -12,6 +12,18 @@ Wave 4. Spec: [tools for threads](../spec.md), sections 5.9, 5.11 and 5.12. The 
 4. The fix notice: when a check fails on a pull request with auto-fix on, the watch sends a `message.send` with `from: { kind: "watch", repository, number }` and the command id `fix:<pr>:<head sha>:<check>`. It stops after 3 tries in a row. A run where each check passes sets the count to 0. The summary carries `fixer`, `tries` and `triesLimit`.
 5. The switch on each pull request card in the panel. "Stop the fix" sends `pr.fix` with `on: false`, then `turn.cancel`.
 6. The switch "Fix failed checks of new pull requests" in Settings. It reads and writes the runner settings path. `chat/client/runner-settings.ts` reads the path when the runner gives it, so "Needs a newer runner" goes away for this field only.
+
+## What the build changed
+
+- One notice for each head commit, not one for each failed check. The notice names each failed check, and its command id is a v5 UUID (`causeId`) of `fix:<repository>#<number>:<head sha>:<first failed check>`. So two failed checks on one commit cost one try and one turn. The row keeps the head of the last notice in a new `fix_head` column (store version 5).
+- The watch sends the notice first and then counts the try. A crash between the two sends the same command id again, and the receipt of the first send answers it.
+- One fixer for one pull request (gap 22 of the plan). Auto-fix on in one thread turns it off in the other rows of that pull request. A new row takes the default of Settings only when no other thread fixes that pull request.
+- Auto-fix on, from off, sets the tries to 0, so the owner gets 3 new tries.
+- `triesLimit` is 3 while auto-fix is on, else null. `fixer` is `agent` while auto-fix is on and the head is the head of the last notice.
+- No notice goes to an archived thread.
+- `pr.fix` was not in `commandSchema` yet, so this build adds it there. `runner/thread/host.ts` takes `pr.fix` with `pr.ready` and `pr.merge` (2 lines).
+- The migration writes the one settings row, so a read never finds none.
+- One more test: "two threads fix one pull request" (gap 22), in `runner/store/store.test.ts`.
 
 ## Why
 

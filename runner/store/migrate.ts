@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -86,8 +86,21 @@ const VERSION_4 = `
 ALTER TABLE pull_requests ADD COLUMN approved_head TEXT;
 `
 
+// Version 5: auto-fix of a failed check (tools for threads issue 07). The
+// `settings` table holds one row, made here, with the default of each new
+// pull request. `fix_head` is the head commit of the last fix notice of a
+// pull request, so one commit gets one notice.
+const VERSION_5 = `
+CREATE TABLE settings (
+  key INTEGER PRIMARY KEY NOT NULL CHECK (key = 1),
+  auto_fix INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO settings (key) VALUES (1);
+ALTER TABLE pull_requests ADD COLUMN fix_head TEXT;
+`
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
-const STEPS = [VERSION_1, VERSION_2, VERSION_3, VERSION_4]
+const STEPS = [VERSION_1, VERSION_2, VERSION_3, VERSION_4, VERSION_5]
 
 /**
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each

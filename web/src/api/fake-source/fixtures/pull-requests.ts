@@ -150,6 +150,7 @@ export const pullRequests: FakeFixture = {
         fixer: "agent",
         tries: 2,
         triesLimit: 3,
+        autoFix: true,
       },
       {
         number: 215,
@@ -166,6 +167,7 @@ export const pullRequests: FakeFixture = {
         fixer: null,
         tries: 0,
         triesLimit: null,
+        autoFix: false,
       },
       {
         number: 216,

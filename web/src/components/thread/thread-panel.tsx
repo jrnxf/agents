@@ -64,6 +64,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -221,6 +222,12 @@ function OpenCard({
   const box = fixBox(pr, state)
   const url = pullRequestUrl(pr.repository ?? repository, pr.number)
   const action = pullRequestAction({ pr, state })
+  // Auto-fix of this pull request (tools for threads issue 07). A source that
+  // sends no `autoFix` has none, so the card shows no switch.
+  const fix =
+    pr.state === "open" && pr.repository && pr.autoFix !== undefined
+      ? { repository: pr.repository, number: pr.number, on: pr.autoFix }
+      : null
   return (
     <div
       data-slot="thread-panel-card"
@@ -319,6 +326,18 @@ function OpenCard({
           </span>
         </div>
       )}
+      {fix !== null && (
+        <div className="flex h-5 items-center justify-between text-xs text-muted-foreground">
+          Fix failed checks
+          <Switch
+            size="sm"
+            aria-label={`Fix failed checks of #${pr.number}`}
+            checked={fix.on}
+            disabled={pending}
+            onCheckedChange={(on) => onCommand({ type: "pr.fix", ...fix, on })}
+          />
+        </div>
+      )}
       {(state === "agent-fixing" || state === "waits-on-you") && (
         <div className="mt-1 flex gap-1.5 [&>*]:flex-1">
           {state === "agent-fixing" && (
@@ -326,7 +345,9 @@ function OpenCard({
               variant="outline"
               size="sm"
               disabled={!canStop || pending}
-              onClick={() => onCommand({ type: "turn.cancel" })}
+              onClick={() =>
+                onCommand({ type: "turn.cancel", ...(fix?.on ? { fix } : {}) })
+              }
             >
               Stop the fix
             </Button>
@@ -432,8 +453,9 @@ function PrRow({
 /** A command that the panel sends, less its id and its thread. */
 type PanelCommand =
   | NonNullable<ReturnType<typeof pullRequestAction>>
-  | { type: "turn.cancel" }
+  | { type: "turn.cancel"; fix?: { repository: string; number: number } }
   | { type: "message.send"; text: string }
+  | { type: "pr.fix"; repository: string; number: number; on: boolean }
 
 function PullRequests({
   panel,
@@ -993,10 +1015,20 @@ export function ThreadPanel({
       if (inFlight.current) return
       const base = { id: crypto.randomUUID(), thread: threadId }
       let command: Command
+      // "Stop the fix" turns auto-fix off first, so no new fix turn starts.
+      let fixOff: Command | null = null
       if (body.type === "turn.cancel") {
         // No turn runs: nothing to stop. The button is off then.
         if (turn === null) return
         command = { ...base, type: "turn.cancel", turn }
+        if (body.fix)
+          fixOff = {
+            ...body.fix,
+            id: crypto.randomUUID(),
+            thread: threadId,
+            type: "pr.fix",
+            on: false,
+          }
       } else if (body.type === "message.send") {
         command = {
           ...base,
@@ -1008,8 +1040,8 @@ export function ThreadPanel({
       inFlight.current = true
       setFailure(null)
       setPending(true)
-      client
-        .command(command)
+      ;(fixOff === null ? Promise.resolve() : client.command(fixOff))
+        .then(() => client.command(command))
         .then(
           (answer) => {
             if (answer.state === "refused") setFailure(answer.reason.message)

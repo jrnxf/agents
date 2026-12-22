@@ -199,6 +199,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   threadDeleteSchema,
   prMergeSchema,
   prReadySchema,
+  prFixSchema,
 ])
 
 /** An invalid answer reaches the owner in the question card. */

@@ -1,6 +1,8 @@
 import {
   commitShaSchema,
   type Command,
+  type PullRequestCheck,
+  type Receipt,
   type Refusal,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -12,6 +14,7 @@ import {
   type GithubClient,
   type PullRequestRead,
 } from "../github/client"
+import { causeId } from "../tools/ids"
 // The watch of pull requests (tools for threads spec 5.9). One loop in the
 // runner, for every thread:
 //
@@ -24,6 +27,9 @@ import {
 //   while a turn runs, and once after a turn ends. One find for each
 //   repository and branch in a tick serves each thread that asks for it.
 //   A link by branch never takes a pull request that a thread holds.
+// - It sends a fix notice to the thread when a check fails on a pull request
+//   with auto-fix on: one for each head commit, at most `FIX_TRIES` in a
+//   row. A run where each check passes sets the count to 0.
 //
 // Each call runs on its own, with the time limit of the client, so a call
 // that hangs holds one slot and no other thread. At most `calls` run at
@@ -80,7 +86,13 @@ export type WatchOptions = {
   github: GithubClient
   store: Pick<
     Store,
-    "pullRequests" | "openPullRequests" | "saveRead" | "setMergeMark"
+    | "pullRequests"
+    | "openPullRequests"
+    | "saveRead"
+    | "setMergeMark"
+    | "setAutoFix"
+    | "saveFix"
+    | "clearTries"
   >
   /** Each thread of the runner now. */
   threads(): WatchedThread[]
@@ -95,6 +107,8 @@ export type WatchOptions = {
   ): Promise<boolean>
   /** The head moved away from the approved head: the mark is cleared. */
   mergeCancelled(thread: string, number: number): Promise<void>
+  /** Sends a fix notice: a `message.send` with `from` of the watch. */
+  send(command: Command): Promise<Receipt>
   /** The pull requests of a thread changed, or of each thread for null. */
   changed(thread: string | null): void
   /** The branch and the repository of a place. A test gives its own. */
@@ -103,9 +117,12 @@ export type WatchOptions = {
   now?: () => number
 }
 
-type PullCommand = Extract<Command, { type: "pr.ready" | "pr.merge" }>
+type PullCommand = Extract<
+  Command,
+  { type: "pr.ready" | "pr.merge" | "pr.fix" }
+>
 export type Watch = {
-  /** Runs `pr.ready` or `pr.merge`. Null when it is done. */
+  /** Runs `pr.ready`, `pr.merge` or `pr.fix`. Null when it is done. */
   command(command: PullCommand): Promise<Refusal | null>
   /** The sign-in of `gh`, or undefined before the first check ends. */
   github(): GithubSignIn | undefined
@@ -152,20 +169,43 @@ function markOf(row: StoredPullRequest): string | null {
   return row.mergeMark ? row.approvedHead : null
 }
 
+/**
+ * The most fix notices in a row for one pull request (spec 5.9). After them
+ * the watch leaves the pull request to the owner.
+ */
+export const FIX_TRIES = 3
+
+/** The text of a fix notice (spec 5.9). */
+export function fixText(number: number, failed: readonly string[]): string {
+  if (failed.length === 1) {
+    return `The check ${failed[0]} failed on #${number}. Read its log with \`pr.check_log\`, fix it, and push.`
+  }
+  const names = `${failed.slice(0, -1).join(", ")} and ${failed.at(-1)}`
+  return `The checks ${names} failed on #${number}. Read their logs with \`pr.check_log\`, fix them, and push.`
+}
+
+/** Each check passed: a run that sets the tries to 0. */
+function allPassed(checks: readonly PullRequestCheck[]): boolean {
+  return checks.length > 0 && checks.every((check) => check.state === "passed")
+}
+
 /** The view of a row on the summary (tools for threads spec 5.11). */
 export function viewOf(row: StoredPullRequest): PullRequestView | null {
   if (!isRead(row.read)) return null
   const read = row.read
   const marked = markOf(row) !== null
   const mergeWhenGreen = read.autoMerge || marked
+  // The agent fixes the head commit of the last fix notice.
+  const fixing =
+    row.autoFix && row.fixHead !== null && read.head === row.fixHead
   return {
     number: row.number,
     title: read.title,
     state: read.state,
     checks: read.checks,
-    fixer: null,
+    fixer: fixing ? "agent" : null,
     tries: row.tries,
-    triesLimit: null,
+    triesLimit: row.autoFix ? FIX_TRIES : null,
     mergeWhenGreen,
     ...(mergeWhenGreen
       ? { mergeWhenGreenBy: marked ? "runner" : "github" }
@@ -240,6 +280,22 @@ export function startWatch(options: WatchOptions): Watch {
         message: "This pull request is not linked to this thread.",
       }
     const key = keyOf(row)
+    if (action.type === "pr.fix") {
+      if (!store.setAutoFix(row, action.on))
+        return {
+          code: "pr_unknown",
+          message: "This pull request is not linked to this thread.",
+        }
+      // On turns it off in the other rows of the pull request (gap 22).
+      for (const other of store.pullRequests()) {
+        if (other.repository === row.repository && other.number === number)
+          options.changed(other.thread)
+      }
+      // A check that failed already gets its fix at the next tick.
+      readSoon.add(thread)
+      queueMicrotask(tick)
+      return null
+    }
     // GitHub auto-merge that is on already (the runner never turns it on).
     const last = isRead(row.read) ? row.read : null
     const auto = last?.autoMerge === true
@@ -413,6 +469,8 @@ export function startWatch(options: WatchOptions): Watch {
       if (stopped || reading.get(key) !== row) return
       if (!store.saveRead(row, found, now())) return
       options.changed(row.thread)
+      await fix(row, found)
+      if (stopped || reading.get(key) !== row) return
       const mark = markOf(row)
       if (mark === null) return
       if (found.state !== "open" || found.head !== mark) {
@@ -448,6 +506,68 @@ export function startWatch(options: WatchOptions): Watch {
       )
         options.changed(row.thread)
     })
+  }
+
+  /**
+   * Sends a fix notice for a failed check, after a read (spec 5.9). The
+   * read slot stays busy until it ends, so no other read repeats it. The
+   * command id names the pull request, the head and the check, so a second
+   * send of the same failure, also after a crash, gets the first receipt.
+   */
+  async function fix(stale: StoredPullRequest, found: PullRequestRead) {
+    // The row now: a command can change auto-fix or the tries in a read.
+    const row = store
+      .pullRequests(stale.thread)
+      .find((one) => keyOf(one) === keyOf(stale))
+    if (row === undefined || found.state !== "open") return
+    if (allPassed(found.checks)) {
+      if (row.tries > 0) {
+        store.clearTries(row)
+        options.changed(row.thread)
+      }
+      return
+    }
+    const head = found.head
+    const failed = found.checks
+      .filter((check) => check.state === "failed")
+      .map((check) => check.name)
+    if (
+      !row.autoFix ||
+      failed.length === 0 ||
+      head === undefined ||
+      head === row.fixHead ||
+      row.tries >= FIX_TRIES
+    )
+      return
+    // An archived thread does no new work.
+    const thread = options.threads().find((one) => one.id === row.thread)
+    if (thread === undefined || thread.archived) return
+    const id = causeId(
+      `fix:${row.repository}#${row.number}:${head}:${failed[0]}`,
+    )
+    let receipt: Receipt
+    try {
+      receipt = await options.send({
+        id,
+        thread: row.thread,
+        type: "message.send",
+        draft: { id, text: fixText(row.number, failed) },
+        how: "auto",
+        from: { kind: "watch", repository: row.repository, number: row.number },
+      })
+    } catch (error) {
+      // The host stopped: the next read sends it again, with the same id.
+      console.log(
+        `The fix notice of ${row.repository}#${row.number} failed: ${error instanceof Error ? error.name : "error"}.`,
+      )
+      return
+    }
+    if (receipt.state === "refused") {
+      console.log(
+        `The fix notice of ${row.repository}#${row.number} was refused: ${receipt.reason.code}.`,
+      )
+    }
+    if (store.saveFix(row, head)) options.changed(row.thread)
   }
 
   /** The find of a branch, shared by each look of the same tick. */
