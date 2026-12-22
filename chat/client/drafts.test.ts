@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test"
 
-import { draftStore } from "./drafts"
+import {
+  addDraftNote,
+  draftStore,
+  DRAFTS_KEY,
+  DRAFTS_V1_KEY,
+  removeDraftNote,
+} from "./drafts"
 import { memoryStorage } from "./threads"
+
+import type { NewNote } from "./composer"
 
 // The risk (decision 0013, the test list of the phone): the owner types half
 // a message, goes back to the list, opens another thread and comes back, or
@@ -37,4 +45,86 @@ test("a sent draft stays gone when another tab writes", () => {
   expect(second.read("thread-a").text).toBe("")
   expect(draftStore(storage).read("thread-a").text).toBe("")
   expect(draftStore(storage).read("thread-b").text).toBe("Merge it now")
+})
+
+const textNote: NewNote = {
+  text: "Is this still true after a restart?",
+  on: {
+    kind: "text",
+    seq: 42,
+    start: 120,
+    end: 163,
+    quote: "The queue writes the message from the draft.",
+    prefix: "a crash. ",
+    suffix: " Then the",
+  },
+}
+
+const diffNote: NewNote = {
+  text: "",
+  on: {
+    kind: "diff",
+    file: "runner/queue/queue.ts",
+    side: "new",
+    startSide: "old",
+    start: 128,
+    end: 142,
+    source: { seq: 40 },
+    lines: "-    const old = 1\n+    const entry = {",
+  },
+}
+
+// The risk (notes spec 5.7, decision 6 item 5): the owner adds notes, then
+// the page loads again. The notes must come back with the same comment and
+// the same anchor, each id once, and the text field must hold no marker.
+test("a reload drops the notes of a draft", () => {
+  const storage = memoryStorage()
+  const drafts = draftStore(storage)
+  drafts.write("thread-a", { text: "Fix both" })
+  // The same id twice from the maker: the draft still gets two ids.
+  const ids = ["note-1", "note-1", "note-2"]
+  const first = addDraftNote(
+    drafts,
+    "thread-a",
+    textNote,
+    () => ids.shift() ?? "",
+  )
+  const second = addDraftNote(
+    drafts,
+    "thread-a",
+    diffNote,
+    () => ids.shift() ?? "",
+  )
+  expect(first.id).not.toBe(second.id)
+
+  const later = draftStore(storage).read("thread-a")
+  expect(later.text).toBe("Fix both")
+  expect(later.notes).toEqual([first, second])
+  expect(later.notes.map((n) => n.on)).toEqual([textNote.on, diffNote.on])
+
+  // A draft of notes and no text stays too.
+  draftStore(storage).write("thread-a", { text: "" })
+  expect(draftStore(storage).read("thread-a").notes).toHaveLength(2)
+  removeDraftNote(draftStore(storage), "thread-a", first.id)
+  removeDraftNote(draftStore(storage), "thread-a", second.id)
+  expect(JSON.parse(storage.get(DRAFTS_KEY) ?? "")).toEqual({})
+})
+
+// The risk: the owner updates the app with a half message in a thread. The
+// store of the first version kept the text alone, under its own key.
+test("a v1 draft entry fails to load after the move to v2", () => {
+  const storage = memoryStorage()
+  storage.set(
+    DRAFTS_V1_KEY,
+    JSON.stringify({ "thread-a": "Check the date header at" }),
+  )
+  expect(draftStore(storage).read("thread-a")).toEqual({
+    text: "Check the date header at",
+    notes: [],
+  })
+  // The first write of v2 keeps the v1 drafts of the other threads.
+  draftStore(storage).write("thread-b", { text: "Merge it" })
+  expect(draftStore(storage).read("thread-a").text).toBe(
+    "Check the date header at",
+  )
 })
