@@ -311,8 +311,8 @@ test("a thread that the runner and the hub both list shows once, from the runner
   const other = summary({ runner: HUB_RUNNER_ID, title: "On the other Mac" })
   const joined = joinLists(
     [
-      { source: "hub", kind: "hub", summaries: [hubCopy, other] },
-      { source: "runner", kind: "runner", summaries: [shared] },
+      { source: "hub", kind: "hub", summaries: [hubCopy, other], loaded: true },
+      { source: "runner", kind: "runner", summaries: [shared], loaded: true },
     ],
     RUNNER_ID,
   )
@@ -321,6 +321,37 @@ test("a thread that the runner and the hub both list shows once, from the runner
   ).toEqual([
     ["Shared", "runner", "mac"],
     ["On the other Mac", "hub", "remote"],
+  ])
+})
+
+// Bug: a thread that the owner deleted on this Mac comes back from the copy
+// of the hub, which has not caught up with the delete.
+test("a hub copy of a thread of this Mac that the runner dropped stays out", () => {
+  const deleted = summary({ title: "Deleted on this Mac" })
+  const other = summary({ runner: HUB_RUNNER_ID, title: "On the other Mac" })
+  const titles = (runnerLoaded: boolean) =>
+    joinLists(
+      [
+        {
+          source: "runner",
+          kind: "runner",
+          summaries: [],
+          loaded: runnerLoaded,
+        },
+        {
+          source: "hub",
+          kind: "hub",
+          summaries: [deleted, other],
+          loaded: true,
+        },
+      ],
+      RUNNER_ID,
+    ).map((thread) => thread.summary.title)
+  expect(titles(true)).toEqual(["On the other Mac"])
+  // Before the runner gives its list, the copy is all the app has.
+  expect(titles(false).toSorted()).toEqual([
+    "Deleted on this Mac",
+    "On the other Mac",
   ])
 })
 
@@ -371,7 +402,7 @@ test("the host threads show once each, in their repository group", async () => {
     Response.json(answers[new URL(input).pathname] ?? {})
   const rows = await readHostThreads(fetch, "http://host.test")
   const joined = joinLists(
-    [{ source: "host", kind: "host", summaries: rows }],
+    [{ source: "host", kind: "host", summaries: rows, loaded: true }],
     null,
   )
   expect(

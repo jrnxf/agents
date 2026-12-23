@@ -299,6 +299,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         source: state.config.key,
         kind: state.config.kind,
         summaries: lists.get(state.config.key)?.values() ?? [],
+        loaded: state.loaded,
       })),
       ownRunner,
     )
@@ -309,6 +310,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           source: config.key,
           kind: config.kind,
           summaries: archivedLists.get(config.key)?.values() ?? [],
+          loaded: archivedSettled.has(config.key),
         })),
         ownRunner,
       ),
@@ -355,8 +357,17 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     wakeTimer = setTimeout(changed, Math.min(delay, MAX_TIMEOUT_MS))
   }
 
-  /** The source of a thread, from all its rows (an archived one too). */
+  /**
+   * The source of a thread: the source of its joined row, so the pick does
+   * not hang on the order of the sources. Else the first source with a row
+   * of it (an archived one too).
+   */
   function sourceOf(thread: string): string | null {
+    const snap = snapshot()
+    const joined =
+      snap.all.find((item) => item.summary.id === thread) ??
+      snap.archived.find((item) => item.summary.id === thread)
+    if (joined !== undefined) return joined.source
     for (const [source, rows] of lists) {
       if (rows.has(thread)) return source
     }
