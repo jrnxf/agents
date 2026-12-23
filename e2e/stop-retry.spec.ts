@@ -208,7 +208,13 @@ function watchPage(): void {
           .map((source) => {
             const node = source.node
             if (!(node instanceof Element)) return node?.nodeName ?? "?"
-            return node.getAttribute("data-slot") ?? node.nodeName
+            const own = node.getAttribute("data-slot") ?? node.nodeName
+            // A bare "DIV" names no part, so the entry names the part that
+            // holds the node: "DIV in input-group-addon".
+            const part = node.parentElement
+              ?.closest("[data-slot]")
+              ?.getAttribute("data-slot")
+            return part == null ? own : `${own} in ${part}`
           })
           .join(", "),
       })
