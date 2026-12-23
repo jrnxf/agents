@@ -14,8 +14,7 @@ import {
   type Outgoing,
 } from "./composer"
 
-import type { DiffAnchor } from "../protocol"
-import type { SessionInfo } from "../protocol"
+import type { DiffAnchor, SessionInfo } from "../protocol"
 
 function session(mode: string): SessionInfo {
   return {
