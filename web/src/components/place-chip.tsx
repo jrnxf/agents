@@ -21,8 +21,9 @@ const SHOWS_NOTHING = /[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800\p{Cs}]/gu
  */
 export function remoteName(thread: ListThread): string | null {
   if (thread.place !== "remote") return null
+  // A tab or a line break between two words leaves one space.
   const name = (thread.summary.owner?.name ?? "")
-    .replace(BREAKS, "")
+    .replace(BREAKS, (c) => (/\s/.test(c) ? " " : ""))
     .replace(/\s+/g, " ")
     .trim()
   return name.replace(SHOWS_NOTHING, "") === "" ? null : name
