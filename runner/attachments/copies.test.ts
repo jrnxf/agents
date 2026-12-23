@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -108,8 +109,15 @@ test.skipIf(process.platform !== "darwin")(
     const mount = join(scratch, "volume")
     run(["hdiutil", "create", "-quiet", "-size", "8m", "-fs", "HFS+", image])
     const attach = ["attach", "-quiet", "-nobrowse", "-noverify"]
+    // The cleanup comes first: an attach that passes its time limit can
+    // still mount the volume after.
+    cleanups.push(() => {
+      // A mounted volume has a device of its own.
+      const mounted =
+        existsSync(mount) && statSync(mount).dev !== statSync(scratch).dev
+      if (mounted) run(["hdiutil", "detach", "-quiet", "-force", mount])
+    })
     run(["hdiutil", ...attach, "-mountpoint", mount, image])
-    cleanups.push(() => run(["hdiutil", "detach", "-quiet", "-force", mount]))
     const { copies, put, thread } = setup(mount)
     const ref = await put("the owner's bytes", "a.txt")
     const [file] = await copies.files(thread, [ref])
