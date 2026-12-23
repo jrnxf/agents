@@ -521,9 +521,11 @@ function RunViewInner({
   // the transcript, and the browser clamped its scroll to the top.
   const ending = goesOn && !view.ended
   const composer = live || goesOn || queued
-  // The bar lies over the end of the transcript and holds a room there, with
-  // or without a composer. When it shows at the end, it stays in the page
-  // hidden while its buttons are in view, so its room stays (useLeftAtEnd).
+  // The bar lies over the end of the transcript, with or without a composer.
+  // It holds a room there only while useLeftAtEnd is true (useBarRoom). When
+  // it shows at the end, it stays in the page hidden while its buttons are in
+  // view, so its room stays. A bar that shows only away from the end has no
+  // room.
   const waitsHidden = leftAtEnd && !leftView
   const showBar = pinned !== null && (leftView || waitsHidden)
   // A phone shows the actions of an ended run at the bottom. The approval
