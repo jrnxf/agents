@@ -277,6 +277,65 @@ const STEPS = [
 ]
 
 /**
+ * The statements of a step, each one without its closing `;`. The scan skips
+ * strings, quoted names and comments, so a `;` inside them does not end a
+ * statement. The body of a trigger holds `;` too: it ends at the `END` that
+ * closes it, and a `CASE ... END` inside it does not count.
+ */
+export function statementsOf(step: string): string[] {
+  const found: string[] = []
+  let start = 0
+  let words: string[] = []
+  let cases = 0
+  let at = 0
+  function finish(end: number): void {
+    const text = step.slice(start, end).trim()
+    if (text !== "") found.push(text)
+    start = end + 1
+    words = []
+    cases = 0
+  }
+  while (at < step.length) {
+    const char = step.charAt(at)
+    const pair = step.slice(at, at + 2)
+    if (pair === "--") {
+      const end = step.indexOf("\n", at)
+      at = end === -1 ? step.length : end
+    } else if (pair === "/*") {
+      const end = step.indexOf("*/", at + 2)
+      at = end === -1 ? step.length : end + 2
+    } else if (char === "'" || char === '"' || char === "`") {
+      // A doubled quote inside is two quotes in a row, so the scan reads it
+      // as the end of one text and the start of the next.
+      const end = step.indexOf(char, at + 1)
+      at = end === -1 ? step.length : end + 1
+    } else if (/[A-Za-z_]/.test(char)) {
+      const word = /^[A-Za-z_0-9]+/.exec(step.slice(at))?.[0] ?? char
+      const upper = word.toUpperCase()
+      if (upper === "CASE") cases += 1
+      else if (upper === "END" && cases > 0) cases -= 1
+      else words.push(upper)
+      at += word.length
+    } else {
+      if (char === ";") {
+        const trigger =
+          words[0] === "CREATE" && words.slice(1, 3).includes("TRIGGER")
+        if (!trigger || words.at(-1) === "END") finish(at)
+      }
+      at += 1
+    }
+  }
+  finish(step.length)
+  return found
+}
+
+// The statements of each step. `exec` of Bun 1.4.3 does not throw when a
+// statement before the last one fails at run time (a constraint, a trigger
+// `RAISE`, a malformed JSON text), so the migration runs one statement at a
+// time, and a failure stops it.
+const STEP_STATEMENTS = STEPS.map(statementsOf)
+
+/**
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each
  * step after its version. A database of a newer version stays as it is, and
  * the call throws: this code would write rows that the newer one does not
@@ -306,7 +365,9 @@ export function migrate(client: Database, orm: BunSQLiteDatabase): void {
     .transaction(() => {
       // Read again under the write lock: another process can open the same
       // file and migrate it first.
-      for (const step of STEPS.slice(version())) client.exec(step)
+      for (const statements of STEP_STATEMENTS.slice(version())) {
+        for (const statement of statements) client.exec(statement)
+      }
       client.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
     .immediate()
