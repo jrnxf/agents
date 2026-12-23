@@ -815,7 +815,7 @@ function ReplyText({
         : textFiles(entries, source.seq),
     [entries, source],
   )
-  const whole = useWholeText(files, "Show the whole text")
+  const whole = useWholeText(files, "text")
   const wholeText =
     files === null || whole.texts === null
       ? undefined
