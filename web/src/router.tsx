@@ -452,10 +452,15 @@ const threadRoute = createRoute({
     // The thread source decides: a thread that it holds gets the thread
     // view, any other id the run page (thread screens spec 6.3, item 8). A
     // production build has no such source yet, so this answers at once.
-    // The page reads the info of the source from the thread list, so a
-    // runner that is down does not fail the route (desktop shell 5.5).
+    // A runner that is down does not fail the route (desktop shell 5.5): the
+    // page then reads the info of the source from the thread list.
     if (await isProtocolThread(queryClient, threadId)) {
-      const client = await protocolClient()
+      // The info names the place in the first frame ("This Mac"). A runner
+      // that does not answer leaves it to the thread list.
+      const [client] = await Promise.all([
+        protocolClient(),
+        queryClient.ensureQueryData(protocolInfoQuery).catch(() => null),
+      ])
       if (client !== null) return { protocol: client }
     }
     if (!readsHost) gone()
