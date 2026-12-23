@@ -318,15 +318,15 @@ export function startWatch(options: WatchOptions): Watch {
     reading.set(key, "command")
     try {
       if (action.type === "pr.ready") {
-        await github.ready(repository, number)
+        await github.ready(repository, number, calls.signal)
       } else if (action.when === "off") {
         store.setMergeMark(row, null)
         if (last?.autoMerge) {
-          await github.disableAuto(repository, number)
+          await github.disableAuto(repository, number, calls.signal)
           store.saveRead(row, { ...last, autoMerge: false }, now())
         }
       } else {
-        const found = await github.read(repository, number)
+        const found = await github.read(repository, number, calls.signal)
         store.saveRead(row, found, now())
         options.changed(thread)
         const head = action.head
@@ -343,8 +343,8 @@ export function startWatch(options: WatchOptions): Watch {
           }
         }
         if (action.when === "now") {
-          const method = await github.mergeMethod(repository)
-          await github.merge(repository, number, head, method)
+          const method = await github.mergeMethod(repository, calls.signal)
+          await github.merge(repository, number, head, method, calls.signal)
           store.setMergeMark(row, null)
         } else if (found.checks.length === 0) {
           return {
@@ -374,6 +374,8 @@ export function startWatch(options: WatchOptions): Watch {
   let signInDue = Number.NEGATIVE_INFINITY
   let checking = false
   let stopped = false
+  /** Ends the `gh` calls that run when the watch stops. */
+  const calls = new AbortController()
   /** No read until then: the rate limit is used up. */
   let pausedUntil = 0
   let running = 0
@@ -407,7 +409,7 @@ export function startWatch(options: WatchOptions): Watch {
     checking = true
     signInDue = now() + pace.signIn
     void github
-      .signIn()
+      .signIn(calls.signal)
       .then((found) => {
         if (stopped) return
         if (found === "timeout") {
@@ -437,6 +439,8 @@ export function startWatch(options: WatchOptions): Watch {
 
   /** A failed call: a sign-in problem checks the sign-in at once. */
   function failed(error: unknown, what: string) {
+    // A stop ends the calls that run: their failure is no news.
+    if (stopped) return
     if (!(error instanceof GithubError)) {
       console.error(error)
       return
@@ -481,7 +485,7 @@ export function startWatch(options: WatchOptions): Watch {
     if (reading.get(key) === "command") return true
     return launch(key, what, async () => {
       reading.set(key, row)
-      const found = await github.read(repository, row.number)
+      const found = await github.read(repository, row.number, calls.signal)
       // The store closes after a stop. A command during the read made it
       // stale.
       if (stopped || reading.get(key) !== row) return
@@ -510,13 +514,13 @@ export function startWatch(options: WatchOptions): Watch {
         return
       // The slot stays busy through the merge, so no other tick can repeat
       // it. `--match-head-commit` makes GitHub refuse any other head.
-      const method = await github.mergeMethod(repository)
+      const method = await github.mergeMethod(repository, calls.signal)
       if (stopped || reading.get(key) !== row) return
-      await github.merge(repository, row.number, mark, method)
+      await github.merge(repository, row.number, mark, method, calls.signal)
       if (stopped) return
       store.setMergeMark(row, null)
       options.changed(row.thread)
-      const after = await github.read(repository, row.number)
+      const after = await github.read(repository, row.number, calls.signal)
       if (
         !stopped &&
         reading.get(key) === row &&
@@ -611,7 +615,7 @@ export function startWatch(options: WatchOptions): Watch {
     const key = `${formatRepository(repository).toLowerCase()}\n${branch}`
     const shared = finds.get(key)
     if (shared !== undefined && shared.round === at) return shared.found
-    const found = github.find(repository, branch)
+    const found = github.find(repository, branch, calls.signal)
     finds.set(key, { round: at, found })
     // Each look that waits on it handles a failure. This catch keeps a
     // failure with no look left from being unhandled.
@@ -805,6 +809,7 @@ export function startWatch(options: WatchOptions): Watch {
     stop() {
       stopped = true
       clearInterval(timer)
+      calls.abort()
     },
   }
 }
