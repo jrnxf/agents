@@ -604,6 +604,10 @@ test("a token split by an escape that a delta break cuts leaves no raw piece", (
     [`{"t":"${head}\\u00`, `0a${rest}"}`],
     [`T='${head}\u001b`, `[0m${rest}'`],
     [`T='${head}\u001b[0`, `1;31m${rest}'`],
+    [`T='${head}\u001b[1;4;38;2;255;255;255;48;2;255;255;255`, `m${rest}'`],
+    // A whole escape just before the cut one goes out whole.
+    [`id=${head}\\n\\`, `t done`],
+    [`id=${head}\\u00e9\\u0`, `041 done`],
   ]
   for (const parts of splits) {
     const record = recordingSink()

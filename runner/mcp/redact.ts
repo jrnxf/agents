@@ -39,11 +39,12 @@ function tailOf(text: string, max: number): string {
 // The fewest characters of a piece of the token that the sink marks at
 // the edge of a text. A plain word matches a piece of 6 by chance about
 // once in 10^9 checks, so a real word is almost never marked. After a
-// mark, the sink drops each token character that follows it, up to the
-// next other character, so a client sees at most the 5 raw characters
-// before the first mark: 30 of the 256 bits of a token. A command gap or
-// an output cut starts a new run, so each part between them can show 5
-// more on the wire. No driver sends a gap or a cut today.
+// mark, the sink drops the token characters that follow it up to the
+// first character that the token does not hold, and drops the glue after
+// that too when it holds a piece of 6. So a client sees no more than 5 raw
+// characters of the token in a row: 30 of the 256 bits of a token. A
+// command gap or an output cut starts a new run, so each part between
+// them can show 5 more on the wire. No driver sends a gap or a cut today.
 const minPiece = 6
 
 // The leading run of token characters of a text.
@@ -212,10 +213,10 @@ export function redactedSink(
   const endsWithGap = new RegExp(`(?:${gap})$`, "u")
   // A JSON escape or a colour code that the end of a live text cuts: a lone
   // backslash, `\u` with fewer than 4 hex digits, or an escape character with
-  // the start of its code. A code of more than 32 parameter bytes does not
+  // the start of its code. A code of more than 64 parameter bytes does not
   // wait, so a long one cannot hold the stream back.
   const cutEscape = new RegExp(
-    String.raw`(?:\\(?:u[0-9A-Fa-f]{0,3})?|\x1b(?:\[[0-9;?]{0,32})?)$`,
+    String.raw`(?:\\(?:u[0-9A-Fa-f]{0,3})?|\x1b(?:\[[0-9;?]{0,64})?)$`,
     "u",
   )
 
@@ -272,8 +273,11 @@ export function redactedSink(
 
   // The escape at the end of a held tail that a delta break cut, or "".
   function cutEscapeOf(text: string): string {
-    return cutEscape.exec(text.slice(-40))?.[0] ?? ""
+    return cutEscape.exec(text.slice(-72))?.[0] ?? ""
   }
+
+  // The start of an escape, up to the token characters of its end.
+  const escapeStart = /(?:\\(?:u[0-9A-Fa-f]{0,3})?|\x1b\[[0-9;?]{0,64})$/u
 
   // The end of a live text that waits for the next delta: its run of token
   // characters, up to one less than a token. When the text ends with a cut
@@ -282,7 +286,18 @@ export function redactedSink(
   function heldOf(text: string): string {
     const escape = cutEscapeOf(text)
     if (escape === "") return tailOf(text, hold)
-    return tailOf(text.slice(0, text.length - escape.length), hold) + escape
+    const body = text.slice(0, text.length - escape.length)
+    const from = body.length - tailOf(body, hold).length
+    // The run before a cut escape can end a whole escape, such as the `n`
+    // of `\n\`. That escape goes out whole, so it stays one gap.
+    const inside = escapeStart.exec(body.slice(Math.max(0, from - 72), from))
+    if (inside !== null) {
+      gapAt.lastIndex = from - inside[0].length
+      if (gapAt.test(body) && gapAt.lastIndex > from) {
+        return body.slice(gapAt.lastIndex) + escape
+      }
+    }
+    return body.slice(from) + escape
   }
 
   // The characters of the token itself.
