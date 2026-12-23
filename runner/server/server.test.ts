@@ -24,7 +24,8 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { startRunner, type Runner } from "../core/core"
+import { keepAwakeOnPower } from "../awake/fake"
+import { startRunner, type Runner, type RunnerOptions } from "../core/core"
 import {
   makeFakeDriver,
   stoppedResult,
@@ -83,7 +84,12 @@ type Harness = {
   post(path: string, body: unknown): Promise<Response>
 }
 
-function harness(options: { wrap?: (core: Runner) => Runner } = {}): Harness {
+function harness(
+  options: {
+    wrap?: (core: Runner) => Runner
+    keepAwake?: RunnerOptions["keepAwake"]
+  } = {},
+): Harness {
   const folder = tempFolder()
   const drivers: FakeDriver[] = []
   const h = { folder, drivers, hold: false } as Harness
@@ -94,7 +100,7 @@ function harness(options: { wrap?: (core: Runner) => Runner } = {}): Harness {
       drivers.push(fake)
       return fake
     },
-    keepAwake: { setTurns() {}, stop() {} },
+    keepAwake: options.keepAwake ?? { setTurns() {}, stop() {} },
   })
   cleanups.push(() => core.stop())
   h.core = core
@@ -734,6 +740,30 @@ describe("the server on the Unix socket", () => {
 })
 
 // Thread protocol issue 09: the seen mark (spec 5.16).
+describe("the settings path", () => {
+  // Bug: keep-awake "off" in Settings left the Mac awake through the turn:
+  // the route passed only auto-fix, and the core never gave the setting to
+  // the keep-awake (runner spec 5.6).
+  test("a PATCH of keep-awake off ends the hold of a running turn", async () => {
+    const power = keepAwakeOnPower()
+    const h = harness({ keepAwake: power.awake })
+    h.hold = true
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    await h.drivers[0]?.held()
+    expect(power.held()).toBe(true)
+
+    const answer = await h.get("/v1/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ keepAwake: "off" }),
+      headers: { "content-type": "application/json" },
+    })
+
+    expect(await answer.json()).toMatchObject({ keepAwake: "off" })
+    expect(power.held()).toBe(false)
+  })
+})
+
 describe("the seen mark", () => {
   type Summary = { id: string; seq: number; seenSeq?: number; state: string }
 
