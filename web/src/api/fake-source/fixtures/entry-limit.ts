@@ -106,7 +106,8 @@ function cutLines(): Line[] {
     "e1",
     2,
     "text",
-    cutText(REPORT_TEXT, 3 * 1024),
+    // As large as a real cut: 48 KiB of the start and 8 KiB of the end.
+    cutText(REPORT_TEXT, 56 * 1024),
     ago(5, 40),
     ago(5, 30),
   )
