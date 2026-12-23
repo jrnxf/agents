@@ -44,6 +44,7 @@ test("the menu hides the commands of the terminal and tags each source", () => {
   const folder = repository()
   const rows = slashCommands(
     [
+      sdk("clear"),
       sdk("clear", { builtin: true }),
       sdk("config", { builtin: true }),
       sdk("review", { argumentHint: " [pr] " }),

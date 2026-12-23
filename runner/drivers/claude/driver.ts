@@ -139,6 +139,11 @@ export type ClaudeDriverOptions = {
   sink: DriverSink
   /** The folder of the thread. */
   cwd: string
+  /**
+   * The folder the thread belongs to. A thread with no folder runs in the
+   * home folder, and its commands are not commands of a repository.
+   */
+  folder?: string
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
   /** The saved data of the thread, from the store. */
@@ -1323,13 +1328,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       q.query = running
       // The rows of the slash menu come from the start of the query, and
       // their tags from its `init` message (commands.ts).
-      const commandList = makeCommandList(config.cwd, (list) =>
+      const commandList = makeCommandList(config.folder, (list) =>
         sink.commands(list),
       )
-      running.initializationResult().then(
-        (result) => commandList.rows(result.commands),
-        () => undefined,
-      )
+      running
+        .initializationResult()
+        .then((result) => commandList.rows(result.commands))
+        .catch(() => undefined)
       for await (const message of running) {
         // A message only narrows the mode. It can come after a newer mode
         // that a hook gave: the SDK queues each message, while it answers

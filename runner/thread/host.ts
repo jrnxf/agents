@@ -83,6 +83,7 @@ import {
   type CutPart,
 } from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
+import { cleanCommands } from "./slash-commands"
 import { trackOpen } from "./snapshot"
 
 import type { AttachmentCopies } from "../attachments/copies"
@@ -834,7 +835,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     },
     commands(list) {
       if (closed) return
-      commands = [...list]
+      commands = cleanCommands(list)
       options.commandCache?.set(facts.provider, facts.place.folder, commands)
       options.onChange?.()
     },

@@ -998,7 +998,11 @@ export const slashCommandSchema = z.looseObject({
   name: z.string(),
   description: z.string(),
   hint: z.string().optional(),
-  source: z.enum(["agent", "repository", "user", "plugin", "skill"]),
+  source: z
+    .string()
+    .pipe(
+      z.enum(["agent", "repository", "user", "plugin", "skill"]).catch("user"),
+    ),
 })
 
 export const sessionInfoSchema = z.looseObject({
