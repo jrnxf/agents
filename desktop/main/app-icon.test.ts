@@ -25,10 +25,11 @@ afterEach(() => {
   }
 })
 
+// Not hidden: the hidden check leaves the Dock alone.
 function context(): ShellContext {
   const dataDir = mkdtempSync(join(tmpdir(), "app-icon-"))
   folders.push(dataDir)
-  return { window: () => null, dataDir, hidden: true }
+  return { window: () => null, dataDir, hidden: false }
 }
 
 async function setAppIcon(shell: ShellContext, icon: unknown): Promise<void> {

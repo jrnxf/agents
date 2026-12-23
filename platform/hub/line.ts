@@ -48,6 +48,7 @@ import {
   storeMachine,
 } from "../db/hub-line"
 import { HttpError, type Route } from "../http/router"
+import { type CopyBus, createCopyBus } from "./bus"
 
 import type { CheckedCredential } from "../access/credential"
 import type { Db } from "../db/pool"
@@ -229,6 +230,8 @@ export type LineServer = {
   onReady(listener: (runner: string) => void): () => void
   /** True while the runner has a welcomed line. */
   isOpen(runner: string): boolean
+  /** Wakes the copy streams after each write of the copy that a frame made. */
+  readonly bus: CopyBus
   /** Closes each line with 1001, for a stop of the hub, and waits for them. */
   close(): Promise<void>
 }
@@ -241,6 +244,8 @@ export type LineServerOptions = {
   versions?: VersionRange
   log?: (message: string) => void
   now?: () => Date
+  /** The bus that each copy write wakes. Default: a new one. */
+  bus?: CopyBus
 }
 
 // How long a stop waits for the close of each line.
@@ -257,6 +262,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
   const log =
     options.log ?? ((message: string) => console.warn(`line: ${message}`))
   const now = options.now ?? (() => new Date())
+  const bus = options.bus ?? createCopyBus(log)
   // The id of the hub, which `welcome` names (sign-in spec 5.8).
   const hubIdOf = hubIdReader(db)
 
@@ -381,6 +387,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
       }
       owners.set(item.thread, runner)
       taken.push(item)
+      bus.publish(item.thread)
       for (const reply of result.reply) send(line, reply)
     }
     // The larger seen mark wins (protocol spec 5.16). The `index` carries
@@ -406,6 +413,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
           )
         } else {
           held = taken.seq
+          bus.publish(item.thread)
         }
       }
       if (held > theirs) {
@@ -455,6 +463,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
           )
           return
         }
+        if (result.added > 0 || result.dropped) bus.publish(each.thread)
         for (const reply of result.reply) send(line, reply)
         return
       }
@@ -466,6 +475,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
             `state:${each.thread}:${result.reason.code}`,
             result.reason.message,
           )
+        } else if (result.kind === "stored") {
+          bus.publish(each.thread)
         }
         return
       }
@@ -482,6 +493,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
         // A later frame of the thread is of a thread that the runner no
         // longer owns, until an `index` takes it again.
         owners.delete(each.thread)
+        bus.publish(each.thread)
         return
       }
       case "delta":
@@ -506,6 +518,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
           )
           return
         }
+        bus.publish(each.thread)
         // The hub holds a larger mark: the runner keeps the larger one too.
         if (taken.seq > each.seq) {
           send(line, { type: "seen", thread: each.thread, seq: taken.seq })
@@ -729,6 +742,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
       const line = lines.get(runner)
       return line !== undefined && !line.closed
     },
+    bus,
     async close() {
       stopping = true
       if (sockets.size === 0) return
