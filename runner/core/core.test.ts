@@ -3269,6 +3269,32 @@ describe("the task turn", () => {
     driver(h).reportTasks([])
     expect(runner.threads()[0]).not.toHaveProperty("tasks")
   })
+
+  // The slash menu (thread screens issue 14): a new list of the driver
+  // replaces the one before, and a new thread in the same place shows the
+  // last list before its own driver gives one, so its menu is not empty.
+  test("the commands of the driver reach the state, and a new thread in the place starts with them", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const first = [
+      { name: "compact", description: "Compact.", source: "agent" as const },
+      { name: "review", description: "Review.", source: "repository" as const },
+    ]
+    driver(h).reportCommands(first)
+    expect(runner.state(h.thread)?.commands).toEqual(first)
+    const second = [
+      { name: "compact", description: "Compact.", source: "agent" as const },
+    ]
+    driver(h).reportCommands(second)
+    expect(runner.state(h.thread)?.commands).toEqual(second)
+
+    const other = { thread: crypto.randomUUID() }
+    await runner.command(create(other, "b"))
+    await driver(h).held()
+    expect(runner.state(other.thread)?.commands).toEqual(second)
+  })
 })
 
 describe("the summary facts", () => {

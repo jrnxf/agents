@@ -82,6 +82,7 @@ import { AskRefused, stoppedResult } from "../../queue/types"
 import { callerRank } from "../../tools/modes"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
+import { makeCommandList } from "./commands"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
 import {
   endProcessGroup,
@@ -1320,6 +1321,15 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         options: queryOptions(q, session?.sessionId ?? null, files),
       })
       q.query = running
+      // The rows of the slash menu come from the start of the query, and
+      // their tags from its `init` message (commands.ts).
+      const commandList = makeCommandList(config.cwd, (list) =>
+        sink.commands(list),
+      )
+      running.initializationResult().then(
+        (result) => commandList.rows(result.commands),
+        () => undefined,
+      )
       for await (const message of running) {
         // A message only narrows the mode. It can come after a newer mode
         // that a hook gave: the SDK queues each message, while it answers
@@ -1352,6 +1362,20 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           setTasks(q, tasksOf(q, message.tasks))
           rest(q)
           continue
+        }
+        if (message.type === "system" && message.subtype === "init") {
+          commandList.tags({
+            skills: message.skills,
+            terminal: message.terminal_slash_commands ?? [],
+          })
+        }
+        // Claude Code sends the whole list again, and the SDK says to
+        // replace the list with it.
+        if (
+          message.type === "system" &&
+          message.subtype === "commands_changed"
+        ) {
+          commandList.rows(message.commands)
         }
         const turn = q.turn
         if (turn === null) onOwnTurn(q, message)

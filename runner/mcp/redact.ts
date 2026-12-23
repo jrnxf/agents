@@ -408,5 +408,6 @@ export function redactedSink(
     exited: (turn, pid, end) => sink.exited(turn, pid, end),
     mode: (turn, mode) => sink.mode(turn, mode),
     modeChanged: (mode) => sink.modeChanged(mode),
+    commands: (list) => sink.commands(list),
   }
 }
