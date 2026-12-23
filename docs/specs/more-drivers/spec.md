@@ -289,14 +289,17 @@ type ProviderInfo = {
   id: string            // "claude", "codex", or the id of an ACP agent
   label: string         // "Claude", "Codex", "Gemini CLI"
   kind: "claude" | "codex" | "acp"
-  ready: boolean        // installed and signed in
+  ready: boolean        // it can start a thread: Claude installed, Codex installed and signed in
   reason?: string       // why it is not ready: "Run `codex login` in a terminal."
+  notReady?: "not_installed" | "signed_out" | "outdated" | "unresponsive" // the same, for a client that acts on it
   models: { value: string; label: string; efforts: string[]; defaultEffort?: string }[]
   defaultModel: string
   modes: { value: string; label: string }[]
   defaultMode: string
 }
 ```
+
+`notReady` is optional. Claude gives only `not_installed`, because the runner cannot see the sign-in of Claude. A runner before this field leaves it out. A newer runner can add a value, so a client reads a value it does not know as no value, and still reads the list.
 
 - **Claude.** The models are the hand list of `choices.ts`, each with the efforts `low`, `medium`, `high`, `xhigh` and `max`. The runner checks that the `claude` CLI exists. It does not start a query to call `supportedModels()`, because a query costs a turn.
 - **Codex.** The runner starts a short-lived `codex app-server`, calls `initialize`, `account/read`, `model/list` and `account/rateLimits/read`, and ends the process. T3 Code probes the same way, apart from the process of a thread (section 2.5). The runner keeps the answer for 10m, and a new Codex process reads it again. The measured cost is 21ms warm and about 101 MB for the short life of the probe. The 10m has no source: this spec did not find the refresh time of T3 Code.

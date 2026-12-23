@@ -30,7 +30,11 @@ import * as React from "react"
 
 import { whileChecking } from "@/api/acp-agents"
 import { HOST_SPEAKS, type ChooseFolder } from "@/api/new-thread-ports"
-import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
+import {
+  protocolInfoQuery,
+  protocolProvidersQuery,
+  protocolThreadsQuery,
+} from "@/api/protocol-source"
 import {
   ComposerShell,
   type ComposerShellProps,
@@ -219,7 +223,7 @@ export function ProtocolNewThreadPage({
     refetchInterval: retryDown,
   })
   const providersQuery = useQuery({
-    queryKey: ["protocol", "providers"],
+    ...protocolProvidersQuery,
     queryFn: () => client.providers(),
     refetchOnMount: "always",
     refetchInterval: (query) =>

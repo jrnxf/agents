@@ -8,6 +8,16 @@ export const providerInfoSchema = z.looseObject({
   ready: z.boolean(),
   reason: z.string().optional(),
   /**
+   * Why the provider is not ready, for a client that acts on it: the CLI is
+   * not installed, is signed out, is too old, or did not respond. A runner
+   * before this field leaves it out. Any other value (a newer reason, null,
+   * a number) reads as undefined, so the list still parses in an older app.
+   */
+  notReady: z
+    .enum(["not_installed", "signed_out", "outdated", "unresponsive"])
+    .optional()
+    .catch(undefined),
+  /**
    * True while the runner checks an ACP agent that has no result yet
    * (spec 5.10). Such a provider is not ready. A client reads the list
    * again until no provider is `checking`.

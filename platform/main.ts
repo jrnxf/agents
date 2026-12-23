@@ -36,6 +36,11 @@ import { createGitHubGraphQL } from "./github/app"
 import { createGitHubClient } from "./github/app"
 import { handoffOf } from "./http/routes/run-extras"
 import { startServer, type HttpServer } from "./http/server"
+import {
+  createHubFileStore,
+  startHubFileSweeper,
+  type HubFileSweeper,
+} from "./hub/files"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { createModelPicker } from "./model-pick/router"
 import { createSdkRouterCall } from "./model-pick/sdk-call"
@@ -154,6 +159,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
   let relay: RelayPuller | undefined
   let sweeper: Sweeper | undefined
   let attachmentSweeper: AttachmentSweeper | undefined
+  let hubFileSweeper: HubFileSweeper | undefined
   let markLookup: MarkLookup | undefined
   let ticketChanges: TicketChangeListener | undefined
   let accessRemovals: ChannelListener | undefined
@@ -478,6 +484,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       markLookup = createMarkLookup({ db, github })
       markLookup.start()
     }
+    // One store for the routes and the sweep, so they share the lock of
+    // each id (hub copy spec 5.10).
+    const hubFiles = createHubFileStore({
+      db,
+      dataDir: resolve(config.dataDir),
+      minFreeDiskGb: config.sandbox.minFreeDiskGb,
+    })
     server = startServer({
       config,
       deps: {
@@ -495,6 +508,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         channel,
         watchers,
         attachments,
+        hubFiles,
         skills,
         credentialHealth,
         profiles: profileHeads,
@@ -504,6 +518,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       },
       staticDir: options.staticDir,
     })
+    hubFileSweeper = startHubFileSweeper({ store: hubFiles, log })
     // The CLI writes ticket lists in its own process, so the live stream
     // hears each change through Postgres.
     ticketChanges = listenTicketChanges(
@@ -528,6 +543,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       relay,
       sweeper,
       attachmentSweeper,
+      hubFileSweeper,
       markLookup,
       ticketChanges,
       accessRemovals,
@@ -544,6 +560,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     credentialHealth?.close()
     await sweeper?.stop().catch(() => undefined)
     await attachmentSweeper?.stop().catch(() => undefined)
+    await hubFileSweeper?.stop().catch(() => undefined)
     await markLookup?.stop().catch(() => undefined)
     await sampler?.stop().catch(() => undefined)
     await triggers?.stop().catch(() => undefined)
@@ -586,6 +603,7 @@ export function serviceOf(parts: {
   relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
   attachmentSweeper?: Pick<AttachmentSweeper, "stop">
+  hubFileSweeper?: Pick<HubFileSweeper, "stop">
   markLookup?: Pick<MarkLookup, "stop">
   ticketChanges?: Pick<TicketChangeListener, "stop">
   accessRemovals?: Pick<ChannelListener, "stop">
@@ -645,6 +663,7 @@ export function serviceOf(parts: {
         // it. The live runs let go first.
         await attempt(async () => sweeper?.stop())
         await attempt(async () => attachmentSweeper?.stop())
+        await attempt(async () => parts.hubFileSweeper?.stop())
         // An open title call writes to the pool.
         await attempt(async () => parts.titles?.close())
         await attempt(async () => markLookup?.stop())
