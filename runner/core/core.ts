@@ -42,6 +42,8 @@ import type {
   LogCursor,
   PrLinkEvent,
   Receipt,
+  SearchAnswer,
+  SearchQuery,
   RunnerSettingsPatch,
   ThreadPlace,
   ThreadState,
@@ -160,6 +162,8 @@ export type Runner = {
    * that raises the mark sends the summary again on the list stream.
    */
   markSeen(thread: string, seq: number): number | null
+  /** The search of log text (protocol 5.22), from the index of the store. */
+  search(query: SearchQuery): SearchAnswer
   /**
    * The GitHub sign-in of the watch, for `GET /v1/info`, or undefined with
    * no watch or before its first check.
@@ -834,6 +838,7 @@ export function startRunner(options: RunnerOptions): Runner {
       if (host === undefined || host.facts().seq === 0) return null
       return host.seen(seq)
     },
+    search: (query) => store.search(query),
     github: () => watch?.github(),
     githubChecked: () => watch?.checked ?? Promise.resolve(),
     settings: () => store.settings(),

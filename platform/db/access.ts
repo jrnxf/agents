@@ -210,6 +210,22 @@ export async function ensureHubId(db: Db): Promise<string> {
   return made.id
 }
 
+/**
+ * A reader of the id of this hub for one service. The id never changes while
+ * the service runs, so it is read once. A read that fails is read again by
+ * the next call.
+ */
+export function hubIdReader(db: Db): () => Promise<string> {
+  let hubId: Promise<string> | undefined
+  return () => {
+    hubId ??= ensureHubId(db).catch((error: unknown) => {
+      hubId = undefined
+      throw error
+    })
+    return hubId
+  }
+}
+
 export type AccessListRow = {
   id: string
   kind: AccessKind

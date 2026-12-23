@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { SCHEMA_VERSION } from "./migrate"
+import { SCHEMA_VERSION, sqliteFloorProblem } from "./migrate"
 import { openStore, STORE_FILE, StoreLocked } from "./store"
 
 import type { Command, Receipt } from "@jrnxf/agents/chat/protocol"
@@ -280,6 +280,18 @@ describe("the store", () => {
     expect(store(at).runnerId()).toBe(id)
   })
 
+  // On macOS the runner gets the SQLite of the system. Under 3.37.0 a step
+  // fails with a syntax error, so the open names the floor instead.
+  test("a SQLite under 3.37.0 cannot hold the store, and 3.4.0 counts as older", () => {
+    for (const version of ["3.37.0", "3.39.5", "3.100.0", "4.0.0"]) {
+      expect(sqliteFloorProblem(version)).toBeNull()
+    }
+    expect(sqliteFloorProblem("3.36.0")).toBe(
+      "The store needs SQLite 3.37.0 or later, and this runner loaded SQLite 3.36.0.",
+    )
+    expect(sqliteFloorProblem("3.4.0")).not.toBeNull()
+  })
+
   // A store of schema version 1, from a runner of before the runner table,
   // keeps its threads and gets an id at its next open.
   test("a store of version 1 keeps its threads and gets a runner id", () => {
@@ -296,6 +308,10 @@ describe("the store", () => {
     side.exec("DROP TABLE attachments")
     side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
+    side.exec("DROP TABLE search_index")
+    side.exec("DROP TABLE search_rows")
+    side.exec("DROP TABLE search_trash")
+    side.exec("DROP TABLE search_threads")
     side.exec("DROP TABLE repository_settings")
     side.exec("DROP INDEX entries_turn")
     side.exec("PRAGMA user_version = 1")
@@ -479,5 +495,246 @@ describe("the store", () => {
     const key = { repository: "acme/widgets", number: 7 }
     expect(s.setAutoFix({ ...key, thread: OTHER }, true, true)).toBe(true)
     expect(fixers()).toEqual([OTHER])
+  })
+
+  describe("the log search", () => {
+    function say(s: Store, thread: string, text: string): number {
+      const lane = s.lane(thread)
+      const entry = lane.append("t1", { type: "user.message", text })
+      lane.commit()
+      return entry.seq
+    }
+
+    function archive(s: Store, thread: string) {
+      const lane = s.lane(thread)
+      lane.append(undefined, { type: "thread.update", archived: true })
+      lane.commit({ archived: true })
+    }
+
+    function threadId(n: number): string {
+      return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
+    }
+
+    test("a search finds part of a word in one of three threads, with its seq and the text around the match", () => {
+      const made = store(folder())
+      for (const thread of [THREAD, OTHER, threadId(3)]) create(made, thread)
+      say(made, THREAD, "Run the tests.")
+      const seq = say(
+        made,
+        OTHER,
+        `${"Some words first. ".repeat(20)}Rebase on feat/protocol-log-search, then push.${" More words after.".repeat(20)}`,
+      )
+      say(made, threadId(3), "Open the pull request.")
+      const tool = made.lane(threadId(3))
+      tool.append("t1", {
+        type: "step.end",
+        step: "s1",
+        kind: "tool",
+        status: "done",
+        text: "log-search in tool output",
+      })
+      tool.commit()
+
+      const { hits, more } = made.search({ q: "LOG-SEA", archived: "exclude" })
+      expect(more).toBe(false)
+      expect(hits.map((hit) => [hit.thread, hit.seq])).toEqual([[OTHER, seq]])
+      const snippet = hits[0]?.snippet ?? ""
+      expect(snippet).toContain("feat/protocol-log-search")
+      expect(snippet.length).toBeLessThanOrEqual(240)
+      expect(snippet.startsWith("…")).toBe(true)
+      expect(snippet.endsWith("…")).toBe(true)
+    })
+
+    test("a renamed thread shows under its new title and not under its old one", () => {
+      const made = store(folder())
+      create(made)
+      const lane = made.lane(THREAD)
+      lane.append(undefined, {
+        type: "thread.update",
+        title: "Fix the flaky upload",
+      })
+      lane.commit()
+      const renamed = made.lane(THREAD)
+      const entry = renamed.append(undefined, {
+        type: "thread.update",
+        title: "Speed up the sandbox",
+      })
+      renamed.commit()
+
+      expect(made.search({ q: "flaky", archived: "exclude" }).hits).toEqual([])
+      expect(made.search({ q: "sandbox", archived: "exclude" }).hits).toEqual([
+        { thread: THREAD, seq: entry.seq, snippet: "Speed up the sandbox" },
+      ])
+    })
+
+    test("a deleted thread leaves the search at once, and all its rows leave the index after the delete, also across a reopen", async () => {
+      const at = folder()
+      const made = store(at)
+      create(made)
+      create(made, OTHER)
+      // More rows than one batch of the removal.
+      for (let n = 0; n < 250; n++) say(made, THREAD, `Deploy the hub ${n}.`)
+      say(made, OTHER, "Deploy the hub too.")
+      made.deleteThread(THREAD)
+
+      const { hits } = made.search({ q: "Deploy", archived: "exclude" })
+      expect(hits.map((hit) => hit.thread)).toEqual([OTHER])
+      // The search joins the threads that exist, so it hides a row that the
+      // delete left. Read the tables, and the FTS5 index by a MATCH.
+      function left() {
+        const side = new Database(join(at, STORE_FILE))
+        const count = (from: string) =>
+          (
+            side.query(`SELECT count(*) AS n FROM ${from}`).get() as {
+              n: number
+            }
+          ).n
+        const found = {
+          rows: count("search_rows"),
+          matched: count(`search_index('"Deploy"')`),
+          trash: count("search_trash"),
+          keys: side.query("SELECT thread FROM search_threads").all(),
+        }
+        // Throws when the index and `search_rows` differ.
+        side.exec(
+          "INSERT INTO search_index (search_index, rank) VALUES ('integrity-check', 1)",
+        )
+        side.close()
+        return found
+      }
+      // A close before the removal runs: the next open goes on with it.
+      open.pop()?.close()
+      expect(left()).toEqual({
+        rows: 251,
+        matched: 251,
+        trash: 1,
+        keys: [{ thread: OTHER }],
+      })
+      // The store holds its file alone, so read the tables between opens.
+      // Each open goes on with the removal, one batch for each 0ms timer.
+      // Timers of the same delay fire in the order they were set, so ten
+      // turns of a 0ms timer give the removal ten batches at any load. Poll
+      // until the trash is empty, with a deadline.
+      const deadline = Date.now() + 15_000
+      let opens = 0
+      let after = left()
+      while (after.trash > 0 && Date.now() < deadline) {
+        store(at)
+        opens += 1
+        for (let turn = 0; turn < 10; turn++) {
+          await new Promise((done) => setTimeout(done, 0))
+        }
+        open.pop()?.close()
+        after = left()
+      }
+      expect(after).toEqual({
+        rows: 1,
+        matched: 1,
+        trash: 0,
+        keys: [{ thread: OTHER }],
+      })
+      // A removal that stops after one batch needs three opens.
+      expect(opens).toBe(1)
+    }, 20_000)
+
+    test("a thread with two matches gives one hit, at its better entry", () => {
+      const made = store(folder())
+      create(made)
+      const better = say(made, THREAD, "Fix the flaky test, the flaky one.")
+      say(
+        made,
+        THREAD,
+        `${"Some other words of the log. ".repeat(10)}One flaky run.`,
+      )
+
+      expect(
+        made
+          .search({ q: "flaky", archived: "exclude" })
+          .hits.map((hit) => [hit.thread, hit.seq]),
+      ).toEqual([[THREAD, better]])
+    })
+
+    test("a search leaves out archived threads unless it asks for only them, and gives at most 50 threads", () => {
+      const made = store(folder())
+      let first = 0
+      for (let n = 1; n <= 61; n++) {
+        create(made, threadId(n))
+        const seq = say(made, threadId(n), `Bump the version to 0.${n}.`)
+        if (n === 1) first = seq
+      }
+      archive(made, threadId(1))
+
+      const live = made.search({ q: "Bump", archived: "exclude" })
+      expect(live.hits).toHaveLength(50)
+      expect(live.more).toBe(true)
+      expect(live.hits.map((hit) => hit.thread)).not.toContain(threadId(1))
+      expect(made.search({ q: "Bump", archived: "only" })).toEqual({
+        hits: [
+          {
+            thread: threadId(1),
+            seq: first,
+            snippet: "Bump the version to 0.1.",
+          },
+        ],
+        more: false,
+      })
+    })
+
+    test("a search finds a message that the runner wrote before the index existed", () => {
+      const at = folder()
+      const made = store(at)
+      create(made)
+      const lane = made.lane(THREAD)
+      const titled = lane.append(undefined, {
+        type: "thread.update",
+        title: "Migrate the store",
+      })
+      const said = lane.append("t1", {
+        type: "user.message",
+        text: "Add the trigram index.",
+      })
+      const asked = lane.append("t1", {
+        type: "question",
+        tool: "q1",
+        questions: [
+          {
+            question: "Keep the old column?",
+            header: "Column",
+            options: [],
+            multiSelect: false,
+          },
+          {
+            question: "Drop the old index?",
+            header: "Index",
+            options: [],
+            multiSelect: false,
+          },
+        ],
+      })
+      lane.commit()
+      open.pop()?.close()
+      // The store as a runner of version 9 left it: no search tables.
+      const side = new Database(join(at, STORE_FILE))
+      side.exec("DROP TABLE search_index")
+      side.exec("DROP TABLE search_rows")
+      side.exec("DROP TABLE search_trash")
+      side.exec("DROP TABLE search_threads")
+      side.exec("PRAGMA user_version = 9")
+      side.close()
+
+      const again = store(at)
+      function seqs(q: string) {
+        return again
+          .search({ q, archived: "exclude" })
+          .hits.map((hit) => [hit.thread, hit.seq])
+      }
+      expect(seqs("trigram")).toEqual([[THREAD, said.seq]])
+      expect(seqs("old column")).toEqual([[THREAD, asked.seq]])
+      // The step joins the questions in order, as the store does.
+      expect(
+        again.search({ q: "old index", archived: "exclude" }).hits[0]?.snippet,
+      ).toBe("Keep the old column? Drop the old index?")
+      expect(seqs("Migrate")).toEqual([[THREAD, titled.seq]])
+    })
   })
 })

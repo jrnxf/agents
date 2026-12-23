@@ -28,6 +28,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
+import { ThreadComposerSkeleton } from "./composer-frame"
 import {
   PanelPlaceContext,
   ThreadViewProvider,
@@ -152,7 +153,7 @@ function PillShape({ children }: { children: React.ReactNode }) {
       className="relative overflow-hidden border-transparent text-transparent [&_svg]:text-transparent"
     >
       {children}
-      <Skeleton className="absolute inset-0" />
+      <Skeleton render={<span />} className="absolute inset-0" />
     </Pill>
   )
 }
@@ -185,10 +186,11 @@ function WorkingRing() {
 }
 
 /**
- * The time of "Working", in a slot as wide as its widest value: "00m"
- * (23.2px), wider than "23h" and "99d". The time "5s" is 12.6px and "12m"
- * 23.2px, so with no slot the pill moves at each change of width. Null
- * holds the slot with a skeleton while the time comes with the log.
+ * The time of "Working", in a slot as wide as "00m" (23.2px). That holds
+ * every value from "0s" to "99d": "59s" is 19.4px, "23h" 20.0px and "99d"
+ * 20.2px. With no slot, the pill moves at each change of width. The time
+ * sits at the end of the slot, so the space before the outline stays even.
+ * Null holds the slot with a skeleton while the time comes with the log.
  */
 function TimeSlot({ ms }: { ms: number | null }) {
   return (
@@ -197,9 +199,11 @@ function TimeSlot({ ms }: { ms: number | null }) {
         00m
       </span>
       {ms === null ? (
-        <Skeleton aria-hidden className="col-start-1 row-start-1" />
+        <Skeleton render={<span />} className="col-start-1 row-start-1" />
       ) : (
-        <span className="col-start-1 row-start-1">{shortAge(ms)}</span>
+        <span className="col-start-1 row-start-1 justify-self-end">
+          {shortAge(ms)}
+        </span>
       )}
     </span>
   )
@@ -600,6 +604,7 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
         <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
           <ThreadTurnsSkeleton />
         </div>
+        <ThreadComposerSkeleton />
       </div>
     )
   }
@@ -632,8 +637,11 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
         />
       )}
       <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col justify-end overflow-hidden">
-          <ThreadTurnsSkeleton />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+            <ThreadTurnsSkeleton />
+          </div>
+          <ThreadComposerSkeleton />
         </div>
         {panelOpen && <ThreadPanelSkeleton />}
       </div>
@@ -688,10 +696,11 @@ function topMessage(view: HTMLElement): string | null {
 }
 
 /**
- * Opens the view at the kept message. The jump stops the follow of the end,
- * so a resize or a new line does not move the view, and a cut turn line
- * does not take the focus (spec 5.9). It runs before the first paint, after
- * the items are in place.
+ * Opens the view at the kept message, or at the turn of a hit of the log
+ * search. A message in a turn before the tail loads the pages until it
+ * shows. The jump stops the follow of the end, so a resize or a new line
+ * does not move the view, and a cut turn line does not take the focus
+ * (spec 5.9). It runs before the first paint, after the items are in place.
  *
  * `onDone` runs when the scroller has seen the jump. The scroller keeps the
  * place of the message that was at the top at its last scroll event, so a
@@ -702,19 +711,20 @@ function topMessage(view: HTMLElement): string | null {
  */
 function RestoreScroll({
   anchor,
-  shown,
   earlier,
+  turns,
   viewport,
   onDone,
 }: {
-  anchor: string
-  /** The view holds the turn of the kept message. */
-  shown: boolean
+  /** The message to open at, or none yet while its page loads. */
+  anchor: string | undefined
   earlier: EarlierTurns | null
+  turns: readonly ThreadTurn[]
   viewport: React.RefObject<HTMLDivElement | null>
   onDone: () => void
 }) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
+  const shown = anchor !== undefined && turns.some((turn) => turn.id === anchor)
   const done = React.useRef(false)
   const waited = React.useRef(false)
   const more = earlier !== null && !earlier.failed
@@ -733,7 +743,8 @@ function RestoreScroll({
       done.current = true
       const view = viewport.current
       const top = view?.scrollTop
-      if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
+      if (anchor === undefined || !scrollToMessage(anchor, { align: "start" }))
+        scrollToEnd()
       // No move, so no scroll event: the scroller holds the place already.
       if (view === null || view.scrollTop === top) return onDone()
       // No cleanup removes this listener: the jump runs once, so a remount
@@ -762,26 +773,50 @@ function RestoreScroll({
   return null
 }
 
+/**
+ * The turn of the entry of a `seq`, for a hit of the log search (thread
+ * protocol 5.22). An entry of no turn (a title) takes the turn of the next
+ * entry that has one. Undefined when the log has no such turn.
+ */
+function turnOfSeq(
+  entries: readonly { seq: number; turn?: string | null }[],
+  seq: number,
+): string | undefined {
+  return (
+    entries.find((entry) => entry.seq >= seq && typeof entry.turn === "string")
+      ?.turn ?? undefined
+  )
+}
+
 function Turns({
   turns,
   threadId,
   earlier,
+  jump,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
   /** The turns before a tail, or null when the log holds them all. */
   earlier: EarlierTurns | null
+  /**
+   * The turn that a hit of the log search opens at, and its history key.
+   * No turn yet while the hit is in a page that has not loaded.
+   */
+  jump: { turn: string | undefined; key: string } | undefined
 }) {
-  // Read once: the view opens where the owner left it.
+  // Read once: the view opens where the owner left it, or at the turn of a
+  // hit of the log search.
   const [restore] = React.useState(() =>
     threadId === undefined ? undefined : scrollAnchors.get(threadId),
   )
   const viewport = React.useRef<HTMLDivElement>(null)
-  // The view opens at a kept message, and no page of earlier turns loads by
-  // itself until the scroller has seen the jump, or until the owner scrolls.
-  const [restoring, setRestoring] = React.useState(restore !== undefined)
+  // The view opens at a hit of the log search, else at a kept message.
+  const opensAt = jump !== undefined || restore !== undefined
+  // No page of earlier turns loads by itself until the scroller has seen
+  // the jump, or until the owner scrolls.
+  const [restoring, setRestoring] = React.useState(opensAt)
   // The same, for the scroll listeners: they run between renders.
-  const restoringNow = React.useRef(restore !== undefined)
+  const restoringNow = React.useRef(opensAt)
   const restored = React.useCallback(() => {
     restoringNow.current = false
     setRestoring(false)
@@ -848,7 +883,9 @@ function Turns({
   return (
     <ConversationProvider
       autoScroll
-      defaultScrollPosition={restore === undefined ? "end" : "start"}
+      defaultScrollPosition={
+        restore === undefined && jump === undefined ? "end" : "start"
+      }
     >
       <Conversation>
         <ConversationContent
@@ -872,11 +909,11 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
-      {restore !== undefined && restoring && (
+      {opensAt && restoring && (
         <RestoreScroll
-          anchor={restore}
-          shown={turns.some((turn) => turn.id === restore)}
+          anchor={jump === undefined ? restore : jump.turn}
           earlier={earlier}
+          turns={turns}
           viewport={viewport}
           onDone={restored}
         />
@@ -892,6 +929,7 @@ export function ThreadView({
   info,
   threadId,
   slots = {},
+  openAt,
 }: {
   source: SessionSource
   /** Loads the pages before the tail of the view (thread protocol 5.14). */
@@ -906,6 +944,8 @@ export function ThreadView({
   /** The source that serves the view, for the place pill. */
   info: SourceInfo | null
   slots?: ThreadSlots
+  /** The entry to open at, from a hit of the log search, with its history key. */
+  openAt?: { seq: number; key: string }
 }) {
   const { log, connection, earlier } = useThreadLog(source, history)
   const working =
@@ -926,6 +966,25 @@ export function ThreadView({
     [log, info, now, turns],
   )
   const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
+  // A hit before the first entry of the log is in a page that has not
+  // loaded (thread protocol 5.14): the jump has no turn until it does.
+  const first = log.entries[0]?.seq
+  const beforeLog =
+    openAt !== undefined &&
+    earlier !== null &&
+    first !== undefined &&
+    openAt.seq < first
+  const jumpTurn =
+    openAt === undefined || beforeLog
+      ? undefined
+      : turnOfSeq(log.entries, openAt.seq)
+  const jump = React.useMemo(
+    () =>
+      openAt === undefined || (jumpTurn === undefined && !beforeLog)
+        ? undefined
+        : { turn: jumpTurn, key: openAt.key },
+    [openAt, jumpTurn, beforeLog],
+  )
 
   const start = threadStartOf(log.entries)
   // A tail holds no `thread.start` until its first page loads, and its
@@ -1015,10 +1074,16 @@ export function ThreadView({
               <div className="flex min-w-0 flex-1 flex-col">
                 {log.live ? (
                   <Turns
-                    key={threadId}
+                    // A new hit of the log search opens the view again.
+                    key={
+                      openAt === undefined
+                        ? threadId
+                        : `${threadId ?? ""} ${openAt.key}`
+                    }
                     turns={turns}
                     threadId={threadId}
                     earlier={earlier}
+                    jump={jump}
                   />
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">

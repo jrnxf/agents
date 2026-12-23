@@ -4,6 +4,10 @@
 // origin check here is the security boundary: a command of the runner can
 // run code on the Mac, and only the page of the app may send one.
 //
+// The bridge to the hub (sign-in spec 5.7, issue 10) passes each request
+// under app://app/hub/ to the paired hub, with the same checks. It adds the
+// device credential, so the window never holds it.
+//
 // This file imports no Electron, so a unit test runs it on a socket of its
 // own.
 //
@@ -12,15 +16,22 @@
 
 import {
   BRIDGE_PATH,
+  PROTOCOL_VERSION,
+  PROTOCOL_VERSION_HEADER,
   RUNNER_DATA_FOLDER,
   RUNNER_SOCKET_FILE,
 } from "@jrnxf/agents/chat/protocol"
-import { request as httpRequest, type IncomingMessage } from "node:http"
+import {
+  request as httpRequest,
+  type ClientRequest,
+  type IncomingMessage,
+} from "node:http"
+import { request as httpsRequest, type Agent } from "node:https"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 
-import { APP_ORIGIN } from "../contract"
+import { APP_ORIGIN, HUB_BRIDGE_PATH } from "../contract"
 import { runnerWatch, type RunnerWatch } from "./runner-watch"
 
 /**
@@ -86,6 +97,8 @@ const HOP_HEADERS = new Set([
   "host",
 ])
 
+const NONE: ReadonlySet<string> = new Set()
+
 // A final status that has no body (the Fetch standard, "null body status").
 // Node gives no 1xx status as the answer, so 101 and 103 never come here.
 const NO_BODY = new Set([204, 205, 304])
@@ -143,10 +156,15 @@ function forwardHeaders(request: Request): Record<string, string> {
   return out
 }
 
-function answerHeaders(answer: IncomingMessage): Headers {
+function answerHeaders(
+  answer: IncomingMessage,
+  drop: ReadonlySet<string> = NONE,
+): Headers {
   const out = new Headers()
   for (const [name, value] of Object.entries(answer.headers)) {
-    if (value === undefined || HOP_HEADERS.has(name)) continue
+    if (value === undefined || HOP_HEADERS.has(name) || drop.has(name)) {
+      continue
+    }
     for (const one of Array.isArray(value) ? value : [value]) {
       out.append(name, one)
     }
@@ -202,24 +220,33 @@ function streamOf(
   })
 }
 
-/** Passes one allowed request to the socket, and its answer back. */
-function forward(
-  socketPath: string,
+/** What the relay does at each end of one request. */
+type RelayHooks = {
+  /** How long the source has to start its answer. */
+  timeoutMs: number
+  /** The answer when the source starts none in time. */
+  timedOut(): Response
+  /** The answer when the request fails before an answer. */
+  failed(error: NodeJS.ErrnoException): Response
+  /** An answer of the source in place of its own, or null to pass it on. */
+  answered(answer: IncomingMessage): Response | null
+}
+
+/**
+ * Passes one allowed request to its source (the socket of the runner, or
+ * the hub), and the answer back. A close of the window closes the request,
+ * and the end of the answer closes it too.
+ */
+function relay(
   request: Request,
-  path: string,
-  timeoutMs: number,
-  watch: RunnerWatch,
+  upstream: ClientRequest,
+  hooks: RelayHooks,
+  answerDrop: ReadonlySet<string> = NONE,
 ): Promise<Response> {
   return new Promise((resolve) => {
-    const upstream = httpRequest({
-      socketPath,
-      method: request.method,
-      path,
-      headers: forwardHeaders(request),
-      // One connection for each request: a stream holds its own.
-      agent: false,
-    })
     let closed = false
+    /** The source started its answer: no timer starts after it. */
+    let answered = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const close = () => {
       if (closed) return
@@ -229,50 +256,44 @@ function forward(
     }
     request.signal.addEventListener("abort", close, { once: true })
 
-    // Until the first byte of the answer. The answer clears it, so an SSE
-    // stream stays open.
-    timer = setTimeout(() => {
-      console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
-      resolve(
-        problem(504, "runner_timeout", "The runner did not answer in time.", {
-          // A hung runner gets the grace timers too, so the window ends at
-          // the banner and not at "Starting the runner…" for good.
-          reason: watch.reason(),
-        }),
-      )
-      close()
-    }, timeoutMs)
+    // From the end of the request body of the window until the first byte
+    // of the answer, so a slow upload does not count. It starts at our end,
+    // not at a flush to the socket, so a source that never takes the
+    // connection still times out. The answer clears it, so an SSE stream
+    // stays open.
+    const startTimer = () => {
+      if (closed || answered) return
+      timer = setTimeout(() => {
+        resolve(hooks.timedOut())
+        close()
+      }, hooks.timeoutMs)
+    }
 
-    // Before an answer: the socket is missing or refused the connect, or
+    // Before an answer: the source is missing or refused the connect, or
     // the window left first. After an answer, the body stream ends it.
     upstream.on("error", (error: NodeJS.ErrnoException) => {
       // Our own close (the window left, or the timeout above) destroys the
       // request, and Node then sends this event. That is no failure of the
-      // runner, so it must not start the restart grace of the watch.
+      // source, so it must not start the restart grace of the watch.
       if (closed) {
         resolve(problem(499, "request_closed", "The request closed first."))
         return
       }
-      console.warn(
-        `[bridge] the runner did not answer: ${error.code ?? error.message}`,
-      )
       close()
-      // The window reads the state of the runner from the reason (spec
-      // 5.5). Each 503 has one, so a stream that drops gets it too.
-      resolve(
-        problem(
-          503,
-          "runner_unreachable",
-          "The runner does not answer on its socket.",
-          { reason: watch.reason() },
-        ),
-      )
+      resolve(hooks.failed(error))
     })
     upstream.on("response", (answer) => {
+      answered = true
       clearTimeout(timer)
-      watch.answered()
+      const own = hooks.answered(answer)
+      if (own !== null) {
+        answer.resume()
+        close()
+        resolve(own)
+        return
+      }
       const status = answer.statusCode ?? 502
-      const headers = answerHeaders(answer)
+      const headers = answerHeaders(answer, answerDrop)
       if (NO_BODY.has(status)) {
         answer.resume()
         answer.on("end", close)
@@ -284,11 +305,62 @@ function forward(
 
     if (request.body === null) {
       upstream.end()
+      startTimer()
       return
     }
     const body = Readable.from(request.body)
     body.on("error", close)
+    body.on("end", startTimer)
     body.pipe(upstream)
+  })
+}
+
+/** Passes one allowed request to the socket, and its answer back. */
+function forward(
+  socketPath: string,
+  request: Request,
+  path: string,
+  timeoutMs: number,
+  watch: RunnerWatch,
+): Promise<Response> {
+  const upstream = httpRequest({
+    socketPath,
+    method: request.method,
+    path,
+    headers: forwardHeaders(request),
+    // One connection for each request: a stream holds its own.
+    agent: false,
+  })
+  return relay(request, upstream, {
+    timeoutMs,
+    timedOut() {
+      console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
+      return problem(
+        504,
+        "runner_timeout",
+        "The runner did not answer in time.",
+        // A hung runner gets the grace timers too, so the window ends at
+        // the banner and not at "Starting the runner…" for good.
+        { reason: watch.reason() },
+      )
+    },
+    failed(error) {
+      console.warn(
+        `[bridge] the runner did not answer: ${error.code ?? error.message}`,
+      )
+      // The window reads the state of the runner from the reason (spec
+      // 5.5). Each 503 has one, so a stream that drops gets it too.
+      return problem(
+        503,
+        "runner_unreachable",
+        "The runner does not answer on its socket.",
+        { reason: watch.reason() },
+      )
+    },
+    answered() {
+      watch.answered()
+      return null
+    },
   })
 }
 
@@ -313,5 +385,217 @@ export function runnerBridge(
     const path = runnerPath(new URL(request.url))
     if (path === null) return problem(404, "path_unknown", "No such path.")
     return forward(socketPath, request, path, timeoutMs, watch)
+  }
+}
+
+// --- The hub ------------------------------------------------------------------
+
+/** The origin of the paired hub and the device credential (hub.ts). */
+export type HubAccess = {
+  origin: string
+  credential: string
+  /** The public id of the credential, as `/v1/devices/:id` names it. */
+  credentialId: string
+}
+
+/**
+ * The request headers of the window that go to the hub. Each other header
+ * stays here: a proxy in front of the hub may act on one that the window
+ * sets, such as `X-Original-URL`, `X-HTTP-Method-Override` or `Forwarded`.
+ * The bridge sets the credential itself. The upload of the hub needs the
+ * `Content-Length`.
+ */
+const HUB_REQUEST_KEEP: ReadonlySet<string> = new Set([
+  "accept",
+  "accept-language",
+  "cache-control",
+  "content-length",
+  "content-type",
+  "if-none-match",
+  "last-event-id",
+  PROTOCOL_VERSION_HEADER.toLowerCase(),
+])
+
+/** The answer headers of the hub that never reach the window. */
+const HUB_ANSWER_DROP: ReadonlySet<string> = new Set(["set-cookie"])
+
+/**
+ * An encoded slash, backslash or percent sign in a path. No route of the hub
+ * needs one, and a proxy in front of the hub may decode it, so the hub could
+ * read another route than the bridge checked: `/v1/pair%2Fredeem` would be a
+ * redeem.
+ */
+const ENCODED_SEPARATOR = /%(?:2f|5c|25)/i
+
+/**
+ * The path of a URL as the hub reads it, decoded. Null for a path that no
+ * route of the hub has, and that a proxy in front of the hub may read in its
+ * own way: an encoded separator, an escape that does not decode (`%u002f`,
+ * which an IIS-style proxy reads as a slash, or the overlong `%c0%af`), or a
+ * `;` (a Tomcat-style proxy drops what follows it in a segment). With no
+ * `%25`, one decode leaves no escape.
+ */
+function hubPathOf(url: URL): string | null {
+  if (ENCODED_SEPARATOR.test(url.pathname)) return null
+  let path: string
+  try {
+    path = decodeURIComponent(url.pathname)
+  } catch {
+    return null
+  }
+  return path.includes(";") ? null : path
+}
+
+/**
+ * True for a path that the window may not call. A redeem through the bridge
+ * would give a script of the window a credential of its own, which outlasts
+ * the window. The removal of this Mac goes only through `leaveHub`, which
+ * also removes the file and the runner pairing.
+ *
+ * The check takes the decoded path (`hubPathOf`), parses it again, then
+ * drops empty segments as the hub router does and lowercases each one: a
+ * refusal of more is safe.
+ */
+function hubRefuses(
+  method: string,
+  path: string,
+  credentialId: string,
+): boolean {
+  const segments = new URL(path, "https://hub.invalid").pathname
+    .toLowerCase()
+    .split("/")
+    .filter((segment) => segment !== "")
+  const is = (...expected: string[]) =>
+    segments.length === expected.length &&
+    expected.every((segment, index) => segments[index] === segment)
+  if (is("v1", "pair", "redeem")) return true
+  return (
+    method === "DELETE" &&
+    (is("v1", "devices", "current") ||
+      is("v1", "devices", credentialId.toLowerCase()))
+  )
+}
+
+/** A redirect would send the window to another URL than the bridge. */
+const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
+
+/**
+ * The path of the hub for a URL under /hub/, with the query, as
+ * `runnerPath` reads a runner path. Null when the raw path does not start
+ * with the prefix.
+ */
+export function hubPath(url: URL): string | null {
+  const { pathname, search } = url
+  if (pathname === HUB_BRIDGE_PATH) return `/${search}`
+  if (!pathname.startsWith(`${HUB_BRIDGE_PATH}/`)) return null
+  return `${pathname.slice(HUB_BRIDGE_PATH.length)}${search}`
+}
+
+/**
+ * The URL of a path on the hub, or null when the path would leave the hub:
+ * a path such as `//other.example.com/v1/info` names another host.
+ */
+export function hubUrlOf(path: string, origin: string): URL | null {
+  let url: URL
+  try {
+    url = new URL(path, origin)
+  } catch {
+    return null
+  }
+  return url.protocol === "https:" && url.origin === new URL(origin).origin
+    ? url
+    : null
+}
+
+/**
+ * The handler of the paths under app://app/hub/ (sign-in spec 5.7). It
+ * keeps each check of the runner bridge: the same refusal, the same answer
+ * headers, and a close of the answer closes the request. It adds the device
+ * credential as a bearer and sends the request over HTTPS with the agent of
+ * the hub. The window never sees the credential.
+ */
+export function hubBridge(options: {
+  access(): Promise<HubAccess | null>
+  agent(): Agent | null
+  /**
+   * Each status of the hub, with the access that the request carried, so
+   * the pairing sees a 401 to its own credential.
+   */
+  saw?(status: number, access: HubAccess): void
+  answerTimeoutMs?: number
+}) {
+  const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
+  return async (raw: Request): Promise<Response> => {
+    const request = raw as SchemeRequest
+    const why = refusal(request)
+    if (why !== null) {
+      console.warn(`[hub] refused ${request.method}: ${why}`)
+      return problem(403, "forbidden", "Only the app may call the hub.")
+    }
+    const path = hubPath(new URL(request.url))
+    if (path === null) return problem(404, "path_unknown", "No such path.")
+    const access = await options.access()
+    const agent = options.agent()
+    if (access === null || agent === null) {
+      return problem(404, "hub_none", "This Mac has no hub.")
+    }
+    const url = hubUrlOf(path, access.origin)
+    if (url === null) {
+      console.warn(`[hub] refused ${request.method}: the path leaves the hub`)
+      return problem(400, "path_invalid", "The path leaves the hub.")
+    }
+    const decoded = hubPathOf(url)
+    if (decoded === null) {
+      console.warn(`[hub] refused ${request.method}: a path no route has`)
+      return problem(
+        400,
+        "path_invalid",
+        "The path holds an encoded separator, a bad escape or a semicolon.",
+      )
+    }
+    if (hubRefuses(request.method, decoded, access.credentialId)) {
+      console.warn(`[hub] refused ${request.method} ${url.pathname}`)
+      return problem(403, "forbidden", "The app does this itself.")
+    }
+    const headers: Record<string, string> = {}
+    for (const [name, value] of request.headers) {
+      if (HUB_REQUEST_KEEP.has(name)) headers[name] = value
+    }
+    headers.authorization = `Bearer ${access.credential}`
+    headers[PROTOCOL_VERSION_HEADER.toLowerCase()] ??= String(PROTOCOL_VERSION)
+    const upstream = httpsRequest(url, {
+      method: request.method,
+      headers,
+      agent,
+    })
+    return relay(
+      request,
+      upstream,
+      {
+        timeoutMs,
+        timedOut() {
+          console.warn(`[hub] the hub did not answer in ${timeoutMs}ms`)
+          return problem(504, "hub_timeout", "The hub did not answer in time.")
+        },
+        failed(error) {
+          console.warn(
+            `[hub] the hub did not answer: ${error.code ?? error.message}`,
+          )
+          return problem(
+            502,
+            "hub_unreachable",
+            "The hub could not be reached.",
+          )
+        },
+        answered(answer) {
+          const status = answer.statusCode ?? 502
+          options.saw?.(status, access)
+          if (!REDIRECTS.has(status)) return null
+          console.warn(`[hub] refused a redirect ${status} of the hub`)
+          return problem(502, "hub_redirect", "The hub answered a redirect.")
+        },
+      },
+      HUB_ANSWER_DROP,
+    )
   }
 }

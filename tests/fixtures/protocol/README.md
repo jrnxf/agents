@@ -25,6 +25,7 @@ The name of a file is `<kind>.<what>.<outcome>.jsonl`. The last part says what t
 | `settings-patch` | One body of `PATCH /v1/settings`                              |
 | `gap`           | One `gap` frame of a tail stream (spec 5.13)                   |
 | `history`       | One answer of `GET /v1/threads/:thread/history` (spec 5.14)    |
+| `search`        | One answer of `GET /v1/search` (spec 5.22)                     |
 
 Rules of the files:
 
@@ -45,5 +46,6 @@ Rules of the files:
 - The `cancel-cause` and `default-mode` files hold the additions of spec sections 5.19 and 5.20. A `cause` that a reader does not know passes (line 3 of `events.cancel-cause.valid.jsonl`), and the reader maps it to `unknown`. A `run.cancel` with no `cause` is from a runner of today (line 4). A `thread.create` with no `permissionMode` passes: the runner takes the default mode of the provider. A mode that is not a string fails (`commands.default-mode.invalid.jsonl`).
 - The `seen-mark` files hold the seen mark (spec 5.16): `seenSeq` of a summary and the `seen` frame on each line. A mark is a whole number from 0.
 - The `summary-facts` files hold the facts of a summary (spec 5.17): `stateSince`, `latestEvent`, `lastResult`, `lastCardAnswer`, `limit`, and the `since` of a `state` frame. Line 1 of `summaries.summary-facts.valid.jsonl` has each field, and lines 2 to 7 have each kind of `latestEvent`. A kind that version 1 does not know passes as it came (line 8), and a reader reads it as absent. So does an `answer` that it does not know (line 9). A text value is one line of at most 160 UTF-16 code units: line 11 has 160, and line 1 of the invalid file has 161.
+- The `search` files hold the answer of `GET /v1/search` (spec 5.22). A hit with a field that the protocol does not name passes, as does an answer with one (line 3 of `search.valid.jsonl`). A snippet over 240 characters fails (line 1 of `search.invalid.jsonl`), as do a negative `seq` (line 2), an answer with no `more` (line 3) and a hit with no `seq` (line 4).
 - A fixture holds no real host name, path or address.
 - A `history` page is a range of `seq` with no hole. It starts one after the `seq` of its `before`, or at `seq` 1 when `before` is null (lines 1 to 3 of `history.invalid.jsonl`). Line 1 of `history.valid.jsonl` holds the late `result` of an older turn: a page holds each entry of its range.

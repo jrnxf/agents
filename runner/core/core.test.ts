@@ -2869,6 +2869,14 @@ describe("the summary facts", () => {
     // The store as the runner before the summary facts left it: version 7.
     // Each step after version 8 is undone first.
     const side = new Database(join(h.folder, STORE_FILE))
+    for (const table of [
+      "search_index",
+      "search_rows",
+      "search_trash",
+      "search_threads",
+    ]) {
+      side.exec(`DROP TABLE ${table}`)
+    }
     side.exec("DROP TABLE repository_settings")
     side.exec("ALTER TABLE settings DROP COLUMN keep_awake")
     side.exec("ALTER TABLE settings DROP COLUMN resume_cut_turn")
