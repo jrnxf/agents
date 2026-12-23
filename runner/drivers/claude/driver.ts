@@ -84,12 +84,14 @@ import { TOOL_SERVERS } from "../../tools/tool"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { makeCommandList } from "./commands"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
+import { denyLaterRun, readCheckoutDeny } from "./later-run"
 import {
   endProcessGroup,
   killGroup,
   spawnInGroup,
   type SpawnedGroup,
 } from "./process"
+import { globAbove, rulePath } from "./rule-path"
 import { quietExpectedShadow, THREAD_TOOL_RULES } from "./shadow-warning"
 
 import type {
@@ -1207,13 +1209,27 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // Once for the driver: the data folder of the runner does not move while
-  // it runs.
-  const deny = denyWrite(config.dataFolder, config.realDataFolder)
+  // it runs. The places where a written file runs code later get their
+  // rules too (runner spec 5.9, issue 26). Their real paths are read as the
+  // driver of the thread starts, and the rule of each path as given holds
+  // whatever a link does later.
+  const fixedDeny = [
+    ...denyWrite(config.dataFolder, config.realDataFolder),
+    ...denyLaterRun(),
+  ]
+  // The git folders of the thread's checkout and the files that the global
+  // git config includes, read once with the runner's git as the driver
+  // starts. Each query awaits it. It rejects only for a git config that the
+  // runner cannot read, and then each turn ends with the reason.
+  const checkoutDeny = readCheckoutDeny(config.cwd)
+  // A rejection before the first query is not an unhandled one.
+  checkoutDeny.catch(() => undefined)
 
   function queryOptions(
     q: Live,
     resume: string | null,
     files: string | null,
+    deny: string[],
   ): Options {
     const thread = q.options
     q.project = config.projectSettings()
@@ -1336,6 +1352,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       const files = filesFolder()
       q.files = files
       await config.beforeQuery?.()
+      const deny = [...fixedDeny, ...(await checkoutDeny)]
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
       // The query starts with the options of now. An option change between
@@ -1349,7 +1366,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       quietExpectedShadow()
       const running = query({
         prompt: q.input.iterable,
-        options: queryOptions(q, session?.sessionId ?? null, files),
+        options: queryOptions(q, session?.sessionId ?? null, files, deny),
       })
       q.query = running
       // The rows of the slash menu come from the start of the query, and
@@ -1768,9 +1785,6 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 }
 
-/** The characters that a rule of Claude Code reads as a glob. */
-const GLOB = /[*?[\]\\]/
-
 /**
  * A data folder that the deny rule cannot pin. A glob character in a folder
  * above the last one leaves that folder free to move: in a live run of
@@ -1805,29 +1819,7 @@ export function denyWrite(folder: string, real?: string): string[] {
     // The runner makes the data folder before a thread starts.
   }
   for (const path of paths) {
-    if (
-      path
-        .split("/")
-        .slice(0, -1)
-        .some((segment) => GLOB.test(segment))
-    ) {
-      throw new DataFolderRefused(path)
-    }
+    if (globAbove(path)) throw new DataFolderRefused(path)
   }
   return paths.map((path) => `Edit(/${rulePath(path)}/**)`)
-}
-
-/**
- * A path as the pattern of a rule. Claude Code reads an `Edit` rule as a
- * gitignore pattern, and gives it to the Bash sandbox as a glob, so a glob
- * character in the last folder would change what the rule names: a folder
- * `d[x]` would stay writable. A backslash escape holds for the Write tool
- * but not for the sandbox, so each such character becomes `?`, which both
- * read as one character (live runs of Claude Code 2.1.332: the Write tool,
- * a `touch` and a `mv` of the folder were all refused). The rule then also
- * covers a path that differs only in that character. `denyWrite` refuses a
- * glob character above the last folder.
- */
-export function rulePath(path: string): string {
-  return path.replace(new RegExp(GLOB.source, "g"), "?")
 }
