@@ -215,18 +215,25 @@ export function codexProvider() {
     cached = undefined
     return unavailable(installCodex)
   }
-  if (!cached || cached.path !== path || Date.now() >= cached.until) {
-    const entry: NonNullable<typeof cached> = {
-      path,
-      until: Infinity,
-      answer: probeCodex(path),
-    }
-    cached = entry
-    void entry.answer.then(({ provider }) => {
-      entry.ready = provider.ready
-      entry.until = Date.now() + (provider.ready ? 600_000 : 15_000)
-      if (provider.ready) lastModels = provider.models
-    })
+  const stale = cached?.path === path ? cached : undefined
+  if (stale && Date.now() < stale.until) return stale.answer
+  const entry: NonNullable<typeof cached> = {
+    path,
+    until: Infinity,
+    answer: probeCodex(path),
   }
-  return cached.answer
+  void entry.answer.then(({ provider }) => {
+    entry.ready = provider.ready
+    entry.until = Date.now() + (provider.ready ? 600_000 : 15_000)
+    if (provider.ready) lastModels = provider.models
+    if (stale && cached === stale) cached = entry
+  })
+  if (!stale) {
+    cached = entry
+    return entry.answer
+  }
+  // Stale while it reads again: a list read gets the last answer at once,
+  // and only the first probe of a runner start waits. One probe at a time.
+  stale.until = Infinity
+  return stale.answer
 }
