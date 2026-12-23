@@ -46,7 +46,11 @@ export const entries = sqliteTable(
     /** The whole entry, as JSON text. */
     body: text("body").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.thread, t.seq] })],
+  (t) => [
+    primaryKey({ columns: [t.thread, t.seq] }),
+    // The turn starts of a log (schema version 13).
+    index("entries_turn").on(t.thread, t.turn, t.seq),
+  ],
 )
 
 /** Each command and its receipt, for the life of the thread (protocol rule 6). */

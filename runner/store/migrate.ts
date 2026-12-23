@@ -10,7 +10,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 13
+export const SCHEMA_VERSION = 14
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -313,12 +313,23 @@ const VERSION_12 = `
 ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
 `
 
-// Version 13: the `repositories` table of the trust mark (runner spec 5.11
+// Version 13: an index of the turn starts of each log (thread protocol 5.13
+// and 5.14). The tail read and the history pages find the first entry of
+// each turn from it, and read no body. To go back to version 12: `DROP
+// INDEX entries_turn; PRAGMA user_version = 12;`. IF NOT EXISTS lets the
+// step run on a store that holds the index already. A dev store from an
+// earlier build of this branch, when this step had a lower number, skipped
+// the steps of main that took that number: delete such a store.
+const VERSION_13 = `
+CREATE INDEX IF NOT EXISTS entries_turn ON entries (thread, turn, seq);
+`
+
+// Version 14: the `repositories` table of the trust mark (runner spec 5.11
 // and 5.16), and the marks of the first start of this round. A step runs by
 // its place in STEPS, so a dev store from an earlier build of this branch
 // skipped each step of main that took the number of this one. Delete such a
 // store: it opens, but it is broken.
-const VERSION_13_TABLE = `
+const VERSION_14_TABLE = `
 CREATE TABLE IF NOT EXISTS repositories (
   id TEXT PRIMARY KEY NOT NULL,
   folder TEXT NOT NULL UNIQUE,
@@ -337,7 +348,7 @@ CREATE TABLE IF NOT EXISTS repositories (
  * that does not hold the temp folder (`canHoldMark`): a mark covers each
  * folder below it, so a mark on a shared folder such as `/tmp` would trust
  * a folder that another user makes there. A folder that is gone gets no
- * row. The step runs once, when the store reaches version 13, so it never
+ * row. The step runs once, when the store reaches version 14, so it never
  * marks a folder again.
  */
 function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
@@ -392,7 +403,8 @@ const STEPS: Step[][] = [
   [VERSION_10],
   [VERSION_11],
   [VERSION_12],
-  [VERSION_13_TABLE, markFirstFolders],
+  [VERSION_13],
+  [VERSION_14_TABLE, markFirstFolders],
 ]
 
 /**

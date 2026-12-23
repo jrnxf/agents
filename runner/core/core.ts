@@ -1,7 +1,13 @@
+// The runner core (runner issue 06, item 3). It opens the store, makes a
+// thread host for each thread, and runs the restart rule on each one before
+// any command of that thread (rule 6). It tells the keep-awake how many
+// turns run after each change.
 import {
   ENTRY_MAX_BYTES,
+  formatCursor,
   messageFits,
   REFUSAL,
+  type HistoryPage,
 } from "@jrnxf/agents/chat/protocol"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -35,10 +41,6 @@ import { startWatch, type Watch, type WatchPace } from "../watch/watch"
 import { makeChildren, type Children } from "./children"
 import { makeThreadList, type ListFollow } from "./list"
 
-// The runner core (runner issue 06, item 3). It opens the store, makes a
-// thread host for each thread, and runs the restart rule on each one before
-// any command of that thread (rule 6). It tells the keep-awake how many
-// turns run after each change.
 import type {
   ArchivedFilter,
   Command,
@@ -135,8 +137,26 @@ export type Runner = {
   command(command: Command): Promise<Receipt>
   /** The state of a thread, or null. */
   state(thread: string): ThreadState | null
-  /** The source of the stream of a thread, or null. */
-  follow(thread: string, cursor: LogCursor | null): Follow | null
+  /**
+   * The source of the stream of a thread, or null. `tail` reads the last
+   * turns when no cursor of the log is given (thread protocol 5.13).
+   */
+  follow(
+    thread: string,
+    cursor: LogCursor | null,
+    tail?: number | null,
+  ): Follow | null
+  /**
+   * A history page of a thread (thread protocol 5.14): the entries up to
+   * and including the entry of the cursor, from the start of the turn
+   * `turns` turns back. `cursor_invalid` for a cursor of another log or past
+   * its end. Null for a thread that the runner does not hold.
+   */
+  history(
+    thread: string,
+    cursor: LogCursor,
+    turns: number,
+  ): HistoryPage | "cursor_invalid" | null
   /**
    * The summary of each thread (protocol 5.8), the newest first. With a
    * filter, only the threads that match it (protocol 5.21). With none, each
@@ -895,10 +915,10 @@ export function startRunner(options: RunnerOptions): Runner {
       const host = hosts.get(thread)
       return host === undefined || host.closed ? null : host.state()
     },
-    follow(thread, cursor) {
+    follow(thread, cursor, tail) {
       const host = hosts.get(thread)
       if (host === undefined) return null
-      const source = follow({ store, host, cursor })
+      const source = follow({ store, host, cursor, tail: tail ?? null })
       if (source === null) return null
       // While a window shows the thread, the watch reads at its fast pace.
       shown.set(thread, (shown.get(thread) ?? 0) + 1)
@@ -914,6 +934,26 @@ export function startRunner(options: RunnerOptions): Runner {
           }
           source.close()
         },
+      }
+    },
+    history(thread, cursor, turns) {
+      if (stopped || !hosts.has(thread)) return null
+      const head = store.head(thread)
+      if (head === null) return null
+      if (
+        cursor.log !== head.id ||
+        cursor.seq < 1 ||
+        cursor.seq > head.lastSeq
+      ) {
+        return "cursor_invalid"
+      }
+      const { entries, earlier } = store.page(thread, cursor.seq, turns)
+      const first = entries[0]?.seq ?? cursor.seq + 1
+      return {
+        entries,
+        before:
+          first <= 1 ? null : formatCursor({ log: head.id, seq: first - 1 }),
+        turns: earlier,
       }
     },
     log(thread) {

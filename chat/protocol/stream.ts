@@ -1,7 +1,7 @@
 // The frames of the run stream (GET /api/runs/:id/events in agents, spec
 // 5.4) on top of the stored events.
 import type { StepStartEvent, ToolInputEvent } from "./events"
-import type { OpenState, SessionInfo } from "./session"
+import type { Cursor, OpenState, SessionInfo } from "./session"
 
 // The states of a run. A run ends in `succeeded`, `failed` or `cancelled`.
 export type RunState =
@@ -130,3 +130,10 @@ export type ApiSession = { type: "session" } & SessionInfo
 
 // The history changed below the client. It clears and starts from 0.
 export type ApiReset = { type: "reset" }
+
+// The tail read (thread protocol spec 5.13). `gap` is the first frame of a
+// stream with `tail=`, with no `id:`. `before` is the cursor of the entry
+// before the first entry that the stream sends: the app gives it to the
+// first history page (spec 5.14). `turns` is the count of turn starts before
+// that entry. A stream that reaches `seq` 1 sends no `gap`.
+export type ApiGap = { type: "gap"; before: Cursor; turns: number }
