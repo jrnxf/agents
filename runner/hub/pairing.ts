@@ -301,8 +301,10 @@ async function writeHubFile(file: string, value: HubFile): Promise<void> {
 /** The code of an error answer of the hub, `{ error: { code } }`. */
 async function hubCodeOf(response: Response): Promise<string | null> {
   try {
-    const body = (await response.json()) as { error?: { code?: unknown } }
-    const code = body.error?.code
+    const body = (await jsonOf(response)) as {
+      error?: { code?: unknown }
+    } | null
+    const code = body?.error?.code
     return typeof code === "string" ? code : null
   } catch {
     return null

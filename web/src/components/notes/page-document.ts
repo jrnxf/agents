@@ -42,7 +42,10 @@ export function pageDocument(html: string, layerUrl: string): PageDocument {
   // removes the policy meta before the parser reaches the page, so no style
   // of the page can read the nonce from its content. The policy stays in
   // force: a meta policy applies as the parser inserts the element, and its
-  // removal does not lift it.
+  // removal does not lift it. The browser hides the nonce attribute of the
+  // layer script only because the app sends its own policy as a header (the
+  // service and the Mac app both do). A meta policy alone would leave that
+  // attribute readable.
   const srcdoc = [
     "<!doctype html>",
     `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'">`,
