@@ -59,7 +59,7 @@ sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modul
 
 After that, a signed-in device pairs the next one: in Settings, under Devices, choose "Pair a device". The host command still works for each device. If you removed or lost each device, run `agents pair` on the host again.
 
-The link uses `PUBLIC_ORIGIN`. It must start with `https://`, or be `http://` on a loopback host (`127.0.0.1`, `[::1]` or `localhost`). The service refuses to start with an `http://` origin on any other host. The session cookie is `Secure` and has the `__Host-` prefix, and a browser keeps such a cookie from a plain `http://` page only on a loopback host. A code works one time. It ends after 10 minutes. If it ends first, run `agents pair` again.
+The link uses `PUBLIC_ORIGIN`. It must start with `https://`, or be `http://` on a loopback host (`127.0.0.1`, `[::1]` or `localhost`). The service refuses to start with an `http://` origin on any other host. The session cookie is `Secure` and has the `__Host-` prefix, so no browser keeps it from a plain `http://` page on another host. On a loopback host, Chromium and the desktop app keep it, and Safari does not. A code works one time. It ends after 10 minutes. If it ends first, run `agents pair` again.
 
 The command line of the host (`agents runs`, `agents reminders` and `agents tickets`) does not pair. It sends the runs token. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers).
 
