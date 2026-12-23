@@ -90,8 +90,8 @@ if (!values["no-runner"]) {
 }
 
 /**
- * The files of desktop/ that the app needs: the bundles, package.json and
- * the template image of the menu bar item.
+ * The files of desktop/ that the app needs: the bundles, package.json, the
+ * template image of the menu bar item and the Dock tiles of the app icon.
  */
 const KEEP = new Set([
   "package.json",
@@ -101,6 +101,10 @@ const KEEP = new Set([
   "assets",
   "assets/trayTemplate.png",
   "assets/trayTemplate@2x.png",
+  "assets/dock",
+  "assets/dock/dark-on-green.png",
+  "assets/dock/green-on-dark.png",
+  "assets/dock/white-on-dark.png",
 ])
 
 const [app] = await packager({

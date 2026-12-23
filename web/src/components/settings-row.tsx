@@ -75,11 +75,15 @@ export function PlainValue({ children }: { children: React.ReactNode }) {
   )
 }
 
-/** One value of a pick. `title` is the tooltip of its item. */
+/**
+ * One value of a pick. `title` is the tooltip of its item. An item with an
+ * `icon` shows the icon in place of the label, and the label names it.
+ */
 export type Choice<T extends string> = {
   value: T
   label: string
   title?: string
+  icon?: React.ReactNode
 }
 
 /** A pick of one value, as a segmented control. */
@@ -113,6 +117,7 @@ export function ChoiceControl<T extends string>({
           value={choice.value}
           data-choice={choice.value}
           {...(choice.title === undefined ? {} : { title: choice.title })}
+          {...(choice.icon === undefined ? {} : { "aria-label": choice.label })}
           // The item is a native <button>, so Base UI must not add the
           // button role and key handling of a <span>.
           nativeButton
@@ -120,7 +125,7 @@ export function ChoiceControl<T extends string>({
           // the rows.
           render={<SegmentedControlItem className="h-6 sm:h-6" />}
         >
-          {choice.label}
+          {choice.icon ?? choice.label}
         </Radio.Root>
       ))}
     </RadioGroup>

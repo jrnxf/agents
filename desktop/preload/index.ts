@@ -10,6 +10,7 @@ import { contextBridge } from "electron"
 
 import { SHELL_GLOBAL, type ShellApi } from "../contract"
 import { alertsCalls } from "./alerts"
+import { appIconCalls } from "./app-icon"
 import { externalCalls } from "./external"
 import { folderCalls } from "./folder"
 import { loginCalls } from "./login"
@@ -33,6 +34,7 @@ const api: ShellApi = {
   ...loginCalls,
   ...shortcutCalls,
   ...trayCalls,
+  ...appIconCalls,
 }
 
 contextBridge.exposeInMainWorld(SHELL_GLOBAL, api)

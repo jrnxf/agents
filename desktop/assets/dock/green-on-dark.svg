@@ -1,0 +1,20 @@
+<!-- The Dock tile of the app icon setting (desktop shell spec 5.25), on
+     the grid of the macOS app icon template, scaled from 1024 to 512: an
+     824 tile at 100, with a corner of 185.4 and a shadow of 28 blur, 12
+     down, at 50%. The leaf takes 56% of the tile, as in web/icons/app-icon.svg.
+     Make the PNG with:
+     rsvg-convert -w 512 -h 512 desktop/assets/dock/green-on-dark.svg -o desktop/assets/dock/green-on-dark.png -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000" flood-opacity="0.5" />
+    </filter>
+  </defs>
+  <rect x="50" y="50" width="412" height="412" rx="92.7" fill="#171717" filter="url(#shadow)" />
+  <svg x="140.64" y="140.64" width="230.72" height="230.72" viewBox="32 32 192 192">
+    <g fill="#c2de67">
+      <path d="M32 224V128A96 96 0 0 1 128 32H224A116.063291139 116.063291139 0 0 1 144.08 114.56A114 114 0 0 0 62 224Z" />
+      <path d="M90 224A86 86 0 0 1 151.92 141.44A144.063291139 144.063291139 0 0 0 224 93.23079251V128A96 96 0 0 1 128 224Z" />
+    </g>
+  </svg>
+</svg>
