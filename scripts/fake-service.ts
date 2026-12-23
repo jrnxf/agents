@@ -747,7 +747,7 @@ async function startApp(
       DATABASE_URL: databaseUrl,
       // The origin check takes the local hosts at the bound port, so the
       // public origin is a name that no request uses. It is https as a real
-      // hub is: the client refuses a pairing link that is not.
+      // hub is. The client does not check the scheme of a pairing link.
       PUBLIC_ORIGIN: "https://fake-service.invalid",
       // The Usage screen needs a cap to show the agent plan dollars against.
       AGENT_PLAN_USD_PER_WEEK: "20",
