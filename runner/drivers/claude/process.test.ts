@@ -61,6 +61,7 @@ test("a tool process lives on after its process group is killed", async () => {
   const driver = makeClaudeDriver({
     sink: record.sink,
     cwd: dir,
+    projectSettings: () => true,
     dataFolder: dir,
     options: () => ({}),
     query: fake.query,
@@ -124,6 +125,7 @@ test("a stopped turn ends while its process still runs", async () => {
   const driver = makeClaudeDriver({
     sink: record.sink,
     cwd: dir,
+    projectSettings: () => true,
     dataFolder: dir,
     options: () => ({}),
     query: fake.query,
@@ -169,6 +171,7 @@ test("a background shell of a Claude Code that exited still runs", async () => {
   const driver = makeClaudeDriver({
     sink: record.sink,
     cwd: dir,
+    projectSettings: () => true,
     dataFolder: dir,
     options: () => ({}),
     query: fake.query,
@@ -238,6 +241,7 @@ test("a background process that calls setsid ends with its turn", async () => {
   const driver = makeClaudeDriver({
     sink: record.sink,
     cwd: dir,
+    projectSettings: () => true,
     options: () => ({}),
     query: fake.query,
     records: dir,
@@ -343,6 +347,7 @@ test.skipIf(process.platform !== "linux" || !canStartScope())(
       query: fake.query,
       records: dir,
       dataFolder: dir,
+      projectSettings: () => true,
     })
     let job = 0
     try {
