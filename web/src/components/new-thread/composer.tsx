@@ -211,9 +211,7 @@ export function NewThreadComposer({
   }
 
   const placeholder = takesText
-    ? repository === null
-      ? "Ask an agent to do something"
-      : `Ask an agent to do something in ${repository}`
+    ? "Ask an agent to do something"
     : `${agent.id} takes no text. Send starts it.`
 
   return (

@@ -36,7 +36,6 @@ import {
   InboxIcon,
   Maximize2Icon,
   Minimize2Icon,
-  PanelLeftIcon,
   SearchIcon,
   Settings2Icon,
   SquarePenIcon,
@@ -44,7 +43,6 @@ import {
 import * as React from "react"
 
 import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
-import { Lockup } from "@/components/brand"
 import {
   BandLead,
   bandsOpenMs,
@@ -68,6 +66,7 @@ import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
+import { SidebarTop } from "@/components/window-bar"
 import { reducedMotion, useIsPhone } from "@/hooks/use-media-query"
 import { useClock } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
@@ -560,10 +559,6 @@ function SkeletonRows() {
   )
 }
 
-/** A sidebar icon button of the top row. */
-const topButton =
-  "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none [&_svg]:size-4"
-
 /** A row of the nav: "Needs you", "Workspace", and the rows of the foot slot. */
 export const navRow =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
@@ -577,7 +572,6 @@ export function ThinSidebar({
   onNeedsOnly,
   slots = {},
   onSearch,
-  onHide,
   onNavigate,
   fullList,
   className,
@@ -595,8 +589,6 @@ export function ThinSidebar({
   onNeedsOnly: (on: boolean) => void
   slots?: SidebarSlots
   onSearch: () => void
-  /** Hides the sidebar. The narrow sheet has none. */
-  onHide?: () => void
   /** Runs after a click on a link: the sheet closes. */
   onNavigate?: () => void
   /**
@@ -621,7 +613,6 @@ export function ThinSidebar({
   )
   const needsCount = snapshot.needsYou.size
   const palette = keyRow("palette").chord
-  const hide = keyRow("sidebar").chord
   const fullKey = keyRow("full-list").chord
   const navigate = useNavigate()
   const banded = fullList?.mounted ?? false
@@ -799,54 +790,14 @@ export function ThinSidebar({
         className,
       )}
     >
-      <div
-        data-slot="sidebar-top"
-        className="flex h-11 shrink-0 items-center pr-3 pl-4"
-      >
-        <Lockup />
-        {banded && <CountLine snapshot={snapshot} />}
-        {fullList !== undefined && (
-          <button
-            type="button"
-            data-slot="full-list-toggle"
-            onClick={fullList.toggle}
-            aria-label={full ? "Back to the sidebar" : "Show the full list"}
-            aria-expanded={full}
-            aria-keyshortcuts={keyAria(fullKey)}
-            title={
-              full
-                ? "Back to the sidebar (Esc)"
-                : `Show the full list (${keyLabel(fullKey)})`
-            }
-            className={cn(topButton, "ml-auto")}
-          >
-            {full ? (
-              <Minimize2Icon aria-hidden />
-            ) : (
-              <Maximize2Icon aria-hidden />
-            )}
-          </button>
-        )}
-        {onHide !== undefined && (
-          <button
-            type="button"
-            onClick={onHide}
-            aria-label="Hide the sidebar"
-            aria-keyshortcuts={keyAria(hide)}
-            title={`Hide the sidebar (${keyLabel(hide)})`}
-            className={cn(topButton, fullList === undefined && "ml-auto")}
-          >
-            <PanelLeftIcon aria-hidden />
-          </button>
-        )}
-      </div>
+      <SidebarTop>{banded && <CountLine snapshot={snapshot} />}</SidebarTop>
       <div className="flex h-8 shrink-0 items-center gap-1 px-2">
         <button
           type="button"
           data-slot="search-row"
           aria-keyshortcuts={keyAria(palette)}
           onClick={onSearch}
-          className="flex h-8 w-45 shrink-0 items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex h-8 w-36 shrink-0 items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           <SearchIcon aria-hidden className="size-3.5 shrink-0" />
           Search
@@ -867,6 +818,28 @@ export function ThinSidebar({
         >
           <SquarePenIcon aria-hidden />
         </Link>
+        {fullList !== undefined && (
+          <button
+            type="button"
+            data-slot="full-list-toggle"
+            onClick={fullList.toggle}
+            aria-label={full ? "Back to the sidebar" : "Show the full list"}
+            aria-expanded={full}
+            aria-keyshortcuts={keyAria(fullKey)}
+            title={
+              full
+                ? "Back to the sidebar (Esc)"
+                : `Show the full list (${keyLabel(fullKey)})`
+            }
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4"
+          >
+            {full ? (
+              <Minimize2Icon aria-hidden />
+            ) : (
+              <Maximize2Icon aria-hidden />
+            )}
+          </button>
+        )}
         {banded && <KeyHint />}
       </div>
       {slots.banner}
