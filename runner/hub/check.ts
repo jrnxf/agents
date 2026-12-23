@@ -12,10 +12,12 @@
 //   client and reports nothing new.
 //
 // Each refusal drops the credential from `hub.json` (`pairing.ts`), so the
-// runner sends it nowhere until the owner pairs it again.
+// runner sends it nowhere until the owner pairs it again. Each check decides
+// first, then records the refusal: a write of `hub.json` that fails is
+// logged, and the line stops all the same.
 import type { LineWelcome } from "@jrnxf/agents/chat/protocol"
 
-import type { HubPairing, PairedFile } from "./pairing"
+import type { HubPairing, PairedFile, RefusedCode } from "./pairing"
 
 /** What the line client does after an answer of the hub. */
 export type LineNext =
@@ -38,13 +40,14 @@ export async function checkWelcome(
   pairing: HubPairing,
   paired: PairedFile,
   welcome: LineWelcome,
+  log: (message: string) => void = console.log,
 ): Promise<boolean> {
   // No case fold and no trim: only the same id is the same hub. A welcome
   // with no id fails too.
   if (typeof welcome.hub === "string" && welcome.hub === paired.hub.id) {
     return true
   }
-  await pairing.refuse("hub_mismatch", paired.credentialId)
+  await record(pairing, paired, "hub_mismatch", log)
   return false
 }
 
@@ -59,12 +62,14 @@ export async function checkUpgrade(
   log: (message: string) => void = console.log,
 ): Promise<LineNext> {
   if (status === 401) {
-    await pairing.refuse("signin_required", paired.credentialId)
+    await record(pairing, paired, "signin_required", log)
     return "stop"
   }
   if (status === 403) {
+    // The peer rule and the Host check of the guard both answer 403
+    // `forbidden`, so the log names no cause.
     log(
-      `The hub at ${paired.url} refused the line from this address (403). The runner is still paired, and tries again with the backoff.`,
+      `The hub at ${paired.url} refused the line (403). The runner is still paired, and tries again with the backoff.`,
     )
     return "retry"
   }
@@ -79,8 +84,29 @@ export async function checkClose(
   pairing: HubPairing,
   paired: PairedFile,
   code: number,
+  log: (message: string) => void = console.log,
 ): Promise<LineNext> {
   if (code !== CLOSE_SIGNIN_REQUIRED) return "other"
-  await pairing.refuse("signin_required", paired.credentialId)
+  await record(pairing, paired, "signin_required", log)
   return "stop"
+}
+
+/**
+ * Records a refusal in `hub.json`. A write that fails does not change the
+ * decision: the caller stops the line all the same.
+ */
+async function record(
+  pairing: HubPairing,
+  paired: PairedFile,
+  code: RefusedCode,
+  log: (message: string) => void,
+): Promise<void> {
+  try {
+    await pairing.refuse(code, paired.credential)
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error)
+    log(
+      `The runner stopped the line (${code}), but could not record it in hub.json: ${text}`,
+    )
+  }
 }

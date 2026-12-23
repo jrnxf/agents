@@ -174,3 +174,34 @@ test("a runner tries again after a 401", async () => {
     code: "signin_required",
   })
 })
+
+test("a check throws when hub.json cannot be written", async () => {
+  const runner = await pairedRunner()
+  const logs: string[] = []
+  const broken = {
+    ...runner.pairing,
+    refuse: () => Promise.reject(new Error("ENOSPC: no space left on device")),
+  }
+
+  // Each check decides first. A failed write is logged, and the line stops.
+  expect(
+    await checkWelcome(broken, runner.paired, welcome("hub-2"), (message) =>
+      logs.push(message),
+    ),
+  ).toBe(false)
+  expect(
+    await checkUpgrade(broken, runner.paired, 401, (message) =>
+      logs.push(message),
+    ),
+  ).toBe("stop")
+  expect(
+    await checkClose(broken, runner.paired, 4401, (message) =>
+      logs.push(message),
+    ),
+  ).toBe("stop")
+  expect(logs).toEqual([
+    "The runner stopped the line (hub_mismatch), but could not record it in hub.json: ENOSPC: no space left on device",
+    "The runner stopped the line (signin_required), but could not record it in hub.json: ENOSPC: no space left on device",
+    "The runner stopped the line (signin_required), but could not record it in hub.json: ENOSPC: no space left on device",
+  ])
+})

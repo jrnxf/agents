@@ -111,9 +111,11 @@ export type HubPairing = {
    * Stops the line of the pairing with this credential for good, until a
    * new pairing: `hub.json` keeps the URL, the hub and the reason, and
    * drops the credential. A pairing with another credential stays, so a
-   * late answer to an old line cannot refuse a new pairing.
+   * late answer to an old line cannot refuse a new pairing. The match is on
+   * the `agr_…` secret of the file, which only the runner holds, not on the
+   * id that the hub made.
    */
-  refuse(code: RefusedCode, credentialId: string): Promise<RunnerHub>
+  refuse(code: RefusedCode, credential: string): Promise<RunnerHub>
 }
 
 export type HubPairingOptions = {
@@ -186,10 +188,6 @@ export async function readHubFile(
     if (mode !== 0o600) {
       await handle.chmod(0o600)
       log(`${file} had mode ${mode.toString(8)}. The runner set 0600.`)
-      // Another user could read the credential until now.
-      log(
-        "Another user could read the runner credential. Pair this runner with the hub again.",
-      )
     }
     let body: unknown
     try {
@@ -202,6 +200,12 @@ export async function readHubFile(
     if (!parsed.success) {
       log(`${file} holds no pairing. The runner reads no hub from it.`)
       return null
+    }
+    // A group or other bit let another user read the credential until now.
+    if ((mode & 0o077) !== 0 && isPaired(parsed.data)) {
+      log(
+        "Another user could read the runner credential. Pair this runner with the hub again.",
+      )
     }
     return parsed.data
   } finally {
@@ -425,10 +429,10 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
 
   async function refuse(
     code: RefusedCode,
-    credentialId: string,
+    credential: string,
   ): Promise<RunnerHub> {
     const old = await read()
-    if (!isPaired(old) || old.credentialId !== credentialId) {
+    if (!isPaired(old) || old.credential !== credential) {
       return answerOf(old)
     }
     const next: RefusedFile = {
@@ -439,7 +443,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     await writeHubFile(file, next)
     log(
       code === "hub_mismatch"
-        ? `The server at ${old.url} is not the hub ${old.hub.name}. The runner closed the line and stops its tries. Pair this runner again.`
+        ? `The server at ${old.url} is not the hub ${old.hub.name}. It got the credential of this runner with the upgrade of the line. The runner closed the line and stops its tries. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`
         : `The hub ${old.hub.name} at ${old.url} refused the credential of this runner. The runner stops its tries and keeps its threads. Pair this runner again.`,
     )
     return answerOf(next)
@@ -453,6 +457,6 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
       const current = await read()
       return isPaired(current) ? current : null
     },
-    refuse: (code, credentialId) => serial(() => refuse(code, credentialId)),
+    refuse: (code, credential) => serial(() => refuse(code, credential)),
   }
 }
