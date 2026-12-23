@@ -436,10 +436,19 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       do {
         syncAgain = false
         const snap = snapshot()
+        const protocol = snap.sources.filter(
+          (state) => state.config.kind !== "host",
+        )
         const bases = new Map(
-          snap.sources
-            .filter((state) => state.config.kind !== "host")
-            .map((state) => [state.config.key, state.config.baseUrl]),
+          protocol.map((state) => [state.config.key, state.config.baseUrl]),
+        )
+        // The list stream of the Archived view takes one more place.
+        const archivedPlace = archivedViews > 0 ? 1 : 0
+        const caps = new Map(
+          protocol.map((state) => [
+            state.config.key,
+            (state.config.tailCap ?? TAIL_CAP) - archivedPlace,
+          ]),
         )
         const candidates = snap.threads.filter((thread) =>
           bases.has(thread.source),
@@ -458,8 +467,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           })),
           open: openSource,
           inView,
-          // The list stream of the Archived view takes one more place.
-          cap: archivedViews > 0 ? TAIL_CAP - 1 : TAIL_CAP,
+          caps,
         })
         tailPlan = plan
         const targets: TailTarget[] = []
@@ -1191,7 +1199,10 @@ function childOf(parent: AbortSignal): AbortController {
 /** Whether two configs name the same source in the same way. */
 function sameConfig(a: SourceConfig, b: SourceConfig): boolean {
   return (
-    a.kind === b.kind && a.baseUrl === b.baseUrl && a.seenPath === b.seenPath
+    a.kind === b.kind &&
+    a.baseUrl === b.baseUrl &&
+    a.seenPath === b.seenPath &&
+    a.tailCap === b.tailCap
   )
 }
 

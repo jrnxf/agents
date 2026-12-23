@@ -5,7 +5,7 @@ import { FAKE_BASE, threadSources } from "./thread-sources"
 const origin = "https://agents.example.com"
 
 const kinds = (build: { dev: boolean; inShell: boolean; hub?: boolean }) =>
-  threadSources(origin, { hub: false, ...build }).map(
+  threadSources(origin, { hub: false, http2: true, ...build }).map(
     (source) => `${source.kind} ${source.baseUrl}`,
   )
 
@@ -25,6 +25,16 @@ test("the browser reads the host and its hub, and the shell reads the hub only o
     "runner app://app/runner",
     "hub app://app/hub",
   ])
+  // Over HTTP/1.1 the hub shares the 6 connections of its origin.
+  const caps = (http2: boolean) =>
+    threadSources(origin, {
+      dev: false,
+      inShell: false,
+      hub: false,
+      http2,
+    }).map((source) => source.tailCap)
+  expect(caps(false)).toEqual([undefined, 2])
+  expect(caps(true)).toEqual([undefined, undefined])
 })
 
 // Bug: a dev build lists fake rows in the shell, whose thread view reads

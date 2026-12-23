@@ -25,6 +25,11 @@ export type SourceConfig = {
    * app keeps its local seen mark as well, and takes the larger.
    */
   seenPath?: boolean
+  /**
+   * The most thread streams of the source at once, the open thread
+   * included. Else `TAIL_CAP` of `tails.ts`.
+   */
+  tailCap?: number
 }
 
 /**
@@ -105,12 +110,15 @@ export function shellSources(origin: string, hub?: string): SourceConfig[] {
 /**
  * The sources of the browser build: the host threads of the service, and
  * the copy of the hub at the same origin. The page sends its cookie only to
- * its own origin.
+ * its own origin. `hub.tailCap` caps the thread streams of the hub.
  */
-export function browserSources(origin: string): SourceConfig[] {
+export function browserSources(
+  origin: string,
+  hub: { tailCap?: number } = {},
+): SourceConfig[] {
   return [
     { key: "host", kind: "host", baseUrl: origin },
-    { key: "hub", kind: "hub", baseUrl: origin, seenPath: true },
+    { key: "hub", kind: "hub", baseUrl: origin, seenPath: true, ...hub },
   ]
 }
 

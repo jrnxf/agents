@@ -13,6 +13,7 @@
 import {
   browserSources,
   createThreadList,
+  HTTP1_SHARED_TAIL_CAP,
   shellSources,
   type Fetch,
   type SourceConfig,
@@ -69,10 +70,13 @@ export async function toBridge(request: Request): Promise<Response> {
 /**
  * Which sources the window reads, by where it runs. `hub` says that the
  * shell holds a pairing. The browser always reads the hub of its origin.
+ * `http2` says that the page came over HTTP/2 or later: over HTTP/1.1 the
+ * hub shares the 6 connections of the origin with the host streams, so it
+ * gets a lower cap of thread streams.
  */
 export function threadSources(
   origin: string,
-  build: { dev: boolean; inShell: boolean; hub: boolean },
+  build: { dev: boolean; inShell: boolean; hub: boolean; http2: boolean },
 ): SourceConfig[] {
   if (build.inShell) {
     return shellSources(
@@ -80,7 +84,10 @@ export function threadSources(
       build.hub ? `${APP_ORIGIN}${HUB_BRIDGE_PATH}` : undefined,
     )
   }
-  const host = browserSources(origin)
+  const host = browserSources(
+    origin,
+    build.http2 ? {} : { tailCap: HTTP1_SHARED_TAIL_CAP },
+  )
   if (!build.dev) return host
   return [...host, { key: "runner", kind: "runner", baseUrl: FAKE_BASE }]
 }
@@ -115,6 +122,21 @@ export const windowStorage: StoragePort = {
 let list: ThreadList | null = null
 
 /**
+ * The page came over HTTP/2 or later, from its navigation entry. An empty
+ * protocol (a browser that does not say) counts as HTTP/1.1.
+ */
+function pageOverHttp2(): boolean {
+  try {
+    const [entry] = performance.getEntriesByType("navigation")
+    const protocol =
+      entry instanceof PerformanceNavigationTiming ? entry.nextHopProtocol : ""
+    return protocol === "h2" || protocol === "h3"
+  } catch {
+    return false
+  }
+}
+
+/**
  * The thread list of the window. It starts at the first call and follows
  * for good: a hidden window keeps its alerts and its Dock badge.
  */
@@ -125,6 +147,7 @@ export function appThreadList(): ThreadList {
       dev: import.meta.env.DEV,
       inShell: shell !== undefined,
       hub: false,
+      http2: pageOverHttp2(),
     }),
     storage: windowStorage,
     fetch: windowFetch,
@@ -159,6 +182,7 @@ export async function syncHubSource(): Promise<void> {
     dev: import.meta.env.DEV,
     inShell: true,
     hub: paired,
+    http2: false,
   })
   const held = threads
     .snapshot()
