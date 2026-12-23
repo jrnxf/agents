@@ -203,6 +203,18 @@ let answerAll = false
  * when the hold was set) wait for `open`.
  */
 let hold: { from: number; count: number; open: Promise<void> } | null = null
+let openHold: () => void = () => {}
+
+/** Holds the pages from the `from`-th request on, until `openHold`. */
+function holdPages(from: number) {
+  hold = {
+    from,
+    count: 0,
+    open: new Promise<void>((resolve) => {
+      openHold = resolve
+    }),
+  }
+}
 
 /**
  * `GET /v1/threads/:thread/history`: the first page waits for `release`, and
@@ -424,14 +436,7 @@ test("a thread opens at the older turn the owner left it at", async () => {
   // first page has landed: the place to keep is still turn 8, not the turn
   // that the landed page left at the top (a guard of round 4 of the
   // review). Hold the second page and each page after it.
-  let open: () => void = () => {}
-  hold = {
-    from: 2,
-    count: 0,
-    open: new Promise<void>((resolve) => {
-      open = resolve
-    }),
-  }
+  holdPages(2)
   await page.getByRole("link", { name: "Workspace" }).click()
   await page.waitForURL("app://app/agents")
   await page.getByRole("link", { name: /^Threads/ }).click()
@@ -443,7 +448,7 @@ test("a thread opens at the older turn the owner left it at", async () => {
   await page.waitForURL("app://app/agents")
   await page.getByRole("link", { name: /^Threads/ }).click()
   await page.waitForURL(`app://app/threads/${ID}`)
-  open()
+  openHold()
   await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
   await expect.poll(topMessage).toBe("t8")
   hold = null
