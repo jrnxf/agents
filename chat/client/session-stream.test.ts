@@ -521,6 +521,33 @@ describe("follow", () => {
     ])
     expect(clock.sleeps).toEqual([1_000, 2_000, 1_000])
   })
+
+  // Bug: a host that sends a reset at the start of each stream gets
+  // requests from the page at network speed for good.
+  test("a host that resets each stream gets a wait before every second try", async () => {
+    const clock = testClock()
+    let calls = 0
+    const source: SessionSource = {
+      async *subscribe() {
+        calls += 1
+        if (calls > 5) throw new SessionGoneError()
+        yield { type: "reset" }
+        yield { type: "event", cursor: "1", event: runStart }
+        yield { type: "end", state: "succeeded" }
+      },
+    }
+    await follow(
+      source,
+      new AbortController().signal,
+      { frame: () => undefined, connection: () => undefined },
+      clock,
+    )
+    // The first try is from the start, so it waits. Then a try from the
+    // cursor skips the wait one time, and the next one waits again. Each
+    // event sets the wait back to the first delay.
+    expect(calls).toBe(6)
+    expect(clock.sleeps).toEqual([1_000, 1_000, 1_000])
+  })
 })
 
 /** A clock that moves only when the test moves it, and never waits. */
