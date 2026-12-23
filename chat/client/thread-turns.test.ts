@@ -340,7 +340,7 @@ describe("threadTurns", () => {
     expect(bare?.liveStep?.verb).toBe("Thinking")
     // The row counts the reveal of the call from here, so a call that ends
     // soon after its input still shows.
-    expect(bare?.liveStep?.opening).toBe("step:1")
+    expect(bare?.liveOpening).toBe("step:1")
     const [full] = threadTurns({
       log: play([...start, { ...input, at: 1 * s + 250 }]),
       now: 1 * s + 300,
@@ -371,7 +371,34 @@ describe("threadTurns", () => {
     })
     expect(turn?.liveStep?.key).toBe("step:1")
     expect(turn?.liveStep?.argument).toContain("bun test long")
-    expect(turn?.liveStep?.opening).toBe("step:2")
+    expect(turn?.liveOpening).toBe("step:2")
+  })
+
+  test("a call right after a text keeps no row until its input comes", () => {
+    // A text cleared the row, the next call opened with no input, and
+    // "Thinking" showed at 300ms and held 600ms. So a call whose input came
+    // 1.1s after its open and that ran 196ms never showed.
+    const [open, input] = bash("a", 2, "bun run lint", 3 * s)
+    if (open === undefined || input === undefined) throw new Error("no call")
+    const start: Line[] = [
+      { turn: "a", at: 0, body: message("Lint it") },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "I run the lint now.", 2 * s - 3),
+      open,
+    ]
+    const [quiet] = threadTurns({ log: play(start), now: 3 * s + 900, clock })
+    expect(quiet?.liveStep).toBeNull()
+    // The row still counts the reveal of the call from its open.
+    expect(quiet?.liveOpening).toBe("step:2")
+    const [full] = threadTurns({
+      log: play([...start, { ...input, at: 3 * s + 950 }]),
+      now: 3 * s + 950,
+      clock,
+    })
+    expect(full?.liveStep?.key).toBe("step:2")
+    // With no input after the wait, the row says Thinking.
+    const [late] = threadTurns({ log: play(start), now: 4 * s, clock })
+    expect(late?.liveStep?.verb).toBe("Thinking")
   })
 
   test("a waiting question shows once: no live row repeats the card", () => {

@@ -89,16 +89,13 @@ export type ThreadStep = {
 /**
  * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
  * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
- * row whose clock or argument changes stays the same row. `opening` is the
- * key of the newest call that runs with no input yet, so the row can count
- * its reveal from its open.
+ * row whose clock or argument changes stays the same row.
  */
 export type LiveRow = {
   key: string
   verb: string
   argument: string
   ms: number
-  opening: string | null
 }
 
 /**
@@ -192,10 +189,18 @@ export type ThreadTurn = {
   /**
    * The row under the text while the turn runs: the call that runs, or
    * "Thinking". Null while text streams, as the text shows the work, and for
-   * 750ms after a text ends, so a short pause shows no word. Null when the
-   * turn does not run or waits.
+   * 750ms after a text ends, so a short pause shows no word. Null for up to
+   * 1000ms after a text ends while the next call waits for its input, so
+   * the call shows as its input comes. Null when the turn does not run or
+   * waits.
    */
   liveStep: LiveRow | null
+  /**
+   * The key of the newest call that runs with no input yet (`step:<n>`), so
+   * the row can count its reveal from its open. Null when no call waits for
+   * its input, or the turn does not run or waits.
+   */
+  liveOpening: string | null
   /**
    * The texts of the turn before its answer, in order. They stay in view
    * while the turn runs and after it ends, so nothing folds away at the end.
@@ -428,6 +433,19 @@ function threadStep(
 export const LIVE_QUIET_MS = 750
 
 /**
+ * How long the row stays empty after a text ends while the next call waits
+ * for its input. "Thinking" holds 600ms once it shows, so a call that opened
+ * under it could show no sooner than 900ms after it opened, and a call that
+ * ended sooner never showed. A call is lost when its input comes after this
+ * wait plus the 300ms reveal, and it ends before the wait plus 900ms. In a
+ * real turn of seven calls the inputs came 392ms to 2,087ms after the open:
+ * 750ms lost the call whose input took 1,110ms, and any wait from 810ms
+ * showed all seven. 1000ms leaves room for late timers, and keeps the row
+ * empty no longer than a text then a call did before (about 1s).
+ */
+export const LIVE_CALL_QUIET_MS = 1000
+
+/**
  * The live row of a running turn, with the time of the turn. A call shows
  * its verb and argument. A thought, a gap between two steps, a text with no
  * word yet and a call with no input yet say "Thinking". The verb and the
@@ -439,7 +457,8 @@ export const LIVE_QUIET_MS = 750
  * while the newer one streams. A text that streams has no row: the text
  * shows the work, and the row stays until its first word, so the two swap
  * in one frame. After a text ends the row waits `LIVE_QUIET_MS`, so a short
- * pause flashes no word.
+ * pause flashes no word. A call that opens right after a text keeps the row
+ * empty for `LIVE_CALL_QUIET_MS`, so it shows as its input comes.
  */
 function liveStepOf(
   steps: readonly StreamStep[],
@@ -454,12 +473,16 @@ function liveStepOf(
   const waiting = steps.findLast(
     (s) => s.kind === "tool" && s.status === "running" && s.input === null,
   )
-  const opening = waiting === undefined ? null : `step:${waiting.step}`
   if (call !== undefined) {
     const { verb, argument } = threadStep(call, folder, waits, now)
-    return { key: `step:${call.step}`, verb, argument, ms: workMs, opening }
+    return { key: `step:${call.step}`, verb, argument, ms: workMs }
   }
-  if (waiting !== undefined) return thinkingRow(workMs, opening)
+  if (waiting !== undefined) {
+    const before = steps[steps.indexOf(waiting) - 1]
+    const said = before?.kind === "text" ? stepEnd(before) : null
+    if (said !== null && now - said < LIVE_CALL_QUIET_MS) return null
+    return thinkingRow(workMs)
+  }
   const open = steps.findLast((s) => s.status === "running")
   if (open?.kind === "text" && open.text.trim() !== "") return null
   const last = steps.at(-1)
@@ -472,11 +495,19 @@ function liveStepOf(
   ) {
     return null
   }
-  return thinkingRow(workMs, null)
+  return thinkingRow(workMs)
 }
 
-function thinkingRow(ms: number, opening: string | null): LiveRow {
-  return { key: "thinking", verb: "Thinking", argument: "", ms, opening }
+function thinkingRow(ms: number): LiveRow {
+  return { key: "thinking", verb: "Thinking", argument: "", ms }
+}
+
+/** The key of the newest call that runs with no input yet, or null. */
+function liveOpeningOf(steps: readonly StreamStep[]): string | null {
+  const waiting = steps.findLast(
+    (s) => s.kind === "tool" && s.status === "running" && s.input === null,
+  )
+  return waiting === undefined ? null : `step:${waiting.step}`
 }
 
 /** The first paragraph of a text, and the rest. */
@@ -1022,6 +1053,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
         running && !waiting
           ? liveStepOf(own, folder, waits, now, workMs)
           : null,
+      liveOpening: running && !waiting ? liveOpeningOf(own) : null,
       notes: notes.map((s) => ({ step: s.step, text: s.text })),
       answer:
         answerStep === null

@@ -321,10 +321,15 @@ function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
     return { key: "end", value: null, kind: "end" }
   }
   const row = turn.liveStep
-  if (row === null) return { key: "blank", value: null, kind: "blank" }
-  return row.opening === null
-    ? { key: row.key, value: row, kind: "label" }
-    : { key: row.key, value: row, kind: "label", opening: row.opening }
+  const want: LiveWant<LiveRow | null> =
+    row === null
+      ? { key: "blank", value: null, kind: "blank" }
+      : { key: row.key, value: row, kind: "label" }
+  // A call that waits for its input counts its reveal from its open, under
+  // "Thinking" or under no row after a text.
+  return turn.liveOpening === null
+    ? want
+    : { ...want, opening: turn.liveOpening }
 }
 
 /** Whether two rows say the same words: the clock of the turn aside. */

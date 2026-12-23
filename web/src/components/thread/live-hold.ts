@@ -18,8 +18,9 @@ export type LiveWant<T> = {
   kind: "label" | "blank" | "end"
   /**
    * The key of a call that opened and waits for the words it shows, as a
-   * call waits for its input. Its reveal counts from when the row first saw
-   * it here, not from when it becomes the state the row wants.
+   * call waits for its input. Any kind can carry it: "Thinking", or no row
+   * right after a text. Its reveal counts from when the row first saw it
+   * here, not from when it becomes the state the row wants.
    */
   opening?: string
 }
@@ -55,7 +56,8 @@ export type LiveHold<T> = {
  * - A call that opened before it could show (`LiveWant.opening`) counts
  *   its reveal from when the row first saw it open. A call that lasts the
  *   reveal from its open shows as its words come, and a fast call after a
- *   slow input still shows.
+ *   slow input still shows. This counts under no row too, so a call right
+ *   after a text shows as its input comes.
  * - A label that showed stays for `MIN_DISPLAY_MS`, then the newest state
  *   that is ready takes its place.
  * - No row (a blank or the end) needs no reveal and no minimum of its own,
