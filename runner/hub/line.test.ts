@@ -499,3 +499,38 @@ test("a wake during GET /v1/info asks it again and doubles the next wait", async
   expect(sockets).toHaveLength(0)
   await line.stop()
 })
+
+test("a read of before that finds no hub keeps the wake timer of a new pairing", async () => {
+  // The bug: a pairing during a read starts a new try beside the read of
+  // before. When that read ends with no hub, it stopped the wake timer of
+  // the new line, so the line stayed shut after the Mac woke.
+  const { line, clock, sockets, gates } = startLine()
+  await settle()
+  await line.leave()
+  await line.stop()
+  let release = () => {}
+  gates.push(
+    new Promise<void>((done) => {
+      release = done
+    }),
+  )
+  line.start()
+  await settle()
+  // The read of the start holds with no hub. The owner pairs, and the new
+  // try connects.
+  await line.pair({ url: PAIRED.url, code: "123456" })
+  await settle()
+  await answer(last(sockets), {
+    type: "welcome",
+    version: PROTOCOL_VERSION,
+    hub: PAIRED.hub.id,
+  })
+  expect(sockets).toHaveLength(2)
+  release()
+  await settle()
+  expect(clock.pending()).toBeGreaterThan(0)
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  expect(sockets).toHaveLength(3)
+  await line.stop()
+})

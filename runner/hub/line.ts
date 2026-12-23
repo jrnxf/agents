@@ -376,13 +376,16 @@ export function openHubLine(options: HubLineOptions): HubLine {
     try {
       paired = await pairing.line()
     } catch (error) {
+      // A stale read: the try of the newer pairing owns the backoff.
+      if (count !== pairings) return
       log(`The runner could not read its hub: ${textOf(error)}`)
       schedule()
       return
     }
     // No hub, or a refused one: no line, and no wake timer, until a new
-    // pairing.
+    // pairing. A stale read leaves the wake timer of the newer try alone.
     if (paired === null) {
+      if (count !== pairings) return
       endWake()
       return
     }
