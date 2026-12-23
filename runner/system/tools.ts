@@ -11,7 +11,8 @@
 // A program that comes with the system runs from `SYSTEM_PATH` only. A
 // program that the owner installs, such as git or gh, runs from a trusted
 // folder of the `PATH` only (`trustedPath`): one whose real path is outside
-// the home folder, the temp folders and the data folder. The owner may need
+// the home folder, the temp folders and the data folder, and no folder above
+// it can be written by others. The owner may need
 // a newer git than the one of the system, as for a repository in the
 // reftable format. The limit of this rule: a program outside those folders
 // that the runner user owns, such as one in `/opt/homebrew/bin`, is trusted
@@ -51,10 +52,11 @@ function real(path: string): string | null {
 
 /**
  * The real paths of the folders that an agent can write: the home folder,
- * the temp folders (with `/var/tmp`), `/Users/Shared` and the data folder.
- * On macOS `/tmp` and `/var` are links
- * to `/private`, so each one is a real path, as is each path it is compared
- * with.
+ * the temp folders (with `/var/tmp`), `/Users/Shared`, `$XDG_RUNTIME_DIR`
+ * and the data folder. On macOS `/tmp` and `/var` are links to `/private`,
+ * so each one is a real path, as is each path it is compared with. This list
+ * is a fast path: the real guard is the rule on the folders above a folder
+ * in `trustedFolder`, which also covers a shared folder that is not listed.
  */
 function writable(): string[] {
   const folders = [
@@ -66,6 +68,7 @@ function writable(): string[] {
     "/var/folders",
     "/var/tmp",
     "/Users/Shared",
+    process.env.XDG_RUNTIME_DIR,
     process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder(),
   ]
   return folders.flatMap((folder) => {
@@ -83,16 +86,22 @@ function inside(path: string, folder: string): boolean {
 
 /**
  * The real path of a folder that no agent can write, else null: absolute,
- * owned by root or by the runner user, not writable by others, and outside
- * each folder of `writable()`. It checks only this folder, not its parents,
- * and it does not check group write. So an agent that can write a parent
- * folder, or that is in the group of the folder, can still swap it.
+ * owned by root or by the runner user, and outside each folder of
+ * `writable()`. Neither the folder nor any folder above its real path may be
+ * writable by others, with or without the sticky bit. In a shared folder
+ * such as `/Library/Caches` or `/dev/shm`, an agent can make a folder of its
+ * own, and a link from the home folder can point there. It does not check
+ * group write. So an agent in the group of a folder can still swap it.
  */
 function trustedFolder(folder: string, out: string[]): string | null {
   if (!isAbsolute(folder)) return null
   const path = real(folder)
   if (path === null || out.some((root) => inside(path, root))) return null
   try {
+    for (let above = path; ; above = dirname(above)) {
+      if ((statSync(above).mode & 0o002) !== 0) return null
+      if (above === dirname(above)) break
+    }
     const info = statSync(path)
     const owner = info.uid === 0 || info.uid === process.getuid?.()
     return info.isDirectory() && owner && (info.mode & 0o002) === 0
@@ -210,9 +219,9 @@ function shebang(file: string): string | null {
  *
  * The `#!` line comes from `file` itself, and the command names that same
  * path and the real path of each interpreter. So a link that an agent swaps
- * after the check does not change what runs. A file that does not exist
- * gives `[file]`, so a start fails as for a missing program. Any other case
- * throws, with the reason for the owner.
+ * after the check does not change what runs. A program that does not exist
+ * has no `#!` line, so it gives `[file]`, and a start fails as for a missing
+ * program. Any other case throws, with the reason for the owner.
  */
 export function scriptCommand(file: string, path = process.env.PATH): string[] {
   return resolveScript(file, path, writable(), 0)
@@ -227,14 +236,12 @@ function resolveScript(
   // The caller gives the real path of the program, already checked, so it
   // is read and run as it is. Each interpreter is checked here.
   const found = depth === 0 ? file : isAbsolute(file) ? real(file) : null
+  // Only an interpreter can be null here. One that does not exist yet could
+  // be made after the check.
   if (found === null) {
-    // An interpreter that does not exist yet could be made after the check.
-    if (depth > 0) {
-      throw new Error(
-        `The interpreter ${file} was not found, so the runner does not run it.`,
-      )
-    }
-    return [file]
+    throw new Error(
+      `The interpreter ${file} was not found, so the runner does not run it.`,
+    )
   }
   if (depth > 0 && trustedFolder(dirname(found), out) === null) {
     throw new Error(

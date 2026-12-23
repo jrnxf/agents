@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdtempSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
@@ -171,3 +172,30 @@ test("a missing interpreter is refused", () => {
     rmSync(folder, { recursive: true, force: true })
   }
 })
+
+// A shared folder that others can write, as on a stock Mac or Linux. An agent
+// makes a folder of its own there, owned by the runner user with mode 755.
+const shared = ["/Library/Caches", "/dev/shm"].find(
+  (folder) => existsSync(folder) && (statSync(folder).mode & 0o002) !== 0,
+)
+
+test.skipIf(shared === undefined)(
+  "a folder below one that others can write is not trusted (skips with no /Library/Caches or /dev/shm that others can write)",
+  () => {
+    const folder = mkdtempSync(join(shared ?? "/nowhere", "planted-"))
+    const ran = join(folder, "ran")
+    const path = process.env.PATH
+    try {
+      chmodSync(folder, 0o755)
+      writeFileSync(join(folder, "git"), `#!/bin/sh\ntouch '${ran}'\n`)
+      chmodSync(join(folder, "git"), 0o755)
+      process.env.PATH = `${folder}:${path ?? ""}`
+      const git = Bun.spawnSync([ownerTool("git"), "--version"])
+      expect(existsSync(ran)).toBe(false)
+      expect(git.stdout.toString()).toStartWith("git version")
+    } finally {
+      process.env.PATH = path
+      rmSync(folder, { recursive: true, force: true })
+    }
+  },
+)
