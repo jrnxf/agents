@@ -11,7 +11,9 @@ import { sharedState } from "./support/session"
 // owner did not cause. Each bug lived for one or two frames (17-33ms), so a
 // screenshot almost never catches one. The watcher is the one of
 // e2e/live-states.spec.ts: a MutationObserver marks the page as changed, and
-// the next animation frame reads it, so each entry is a painted frame.
+// the next animation frame reads it. A read of the log also reads the page at
+// once (pageFlush), so an entry is a state of the page, not always a painted
+// frame.
 //
 // The bugs it guards: the transcript blanks or jumps to the top when a run
 // fails or a retry opens, a pinned bar pops over the composer while its
@@ -35,9 +37,9 @@ test.use({ viewport: { width: 1280, height: 460 } })
 // composer was 0.011 to 0.017. A text that grows by a pixel is about 0.0001.
 const shiftLimit = 0.001
 
-/** One painted frame of the run page. */
+/** One read of the run page, at an animation frame or at a flush. */
 type Frame = {
-  /** The time of the frame, from requestAnimationFrame. */
+  /** The time of the read, from requestAnimationFrame or performance.now(). */
   at: number
   path: string
   /** The visible run views. */
