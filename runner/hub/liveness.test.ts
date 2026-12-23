@@ -454,7 +454,7 @@ test("a foreign server with another version is refused as another hub", async ()
   await line.stop()
 })
 
-test("a welcome with no hub id or a bad version stops the tries, and a hub id of another type is skipped", async () => {
+test("a welcome with no hub id or a bad version stops the tries, and a hub id of another type closes the line", async () => {
   // Thread protocol spec 5.7: only a missing or empty id means an old hub.
   // Spec 5.10: the runner stops on a version that it does not speak.
   const old = startLine()
@@ -486,7 +486,7 @@ test("a welcome with no hub id or a bad version stops the tries, and a hub id of
     JSON.stringify({ type: "welcome", version: PROTOCOL_VERSION, hub: 123 }),
   )
   await settle()
-  expect(last(bad.sockets).closed).toBeNull()
+  expect(last(bad.sockets).closed).toBe(4400)
   expect(bad.refused).toEqual([])
   await bad.line.stop()
 })
