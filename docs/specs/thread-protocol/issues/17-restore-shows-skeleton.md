@@ -12,7 +12,7 @@ Follow-up of issue 07 (the tail read and the history pages) and issue 14 (the lo
 
 ## Why
 
-A restore into an older turn loads the pages until that turn shows. Each page lands above the turns, and the view shows the tail, then the landed pages, then the kept turn. The view moves twice before the jump, and the owner sees turns that are not the place they left. The review of issue 07 found that main moves the view in the same way before its jump, so issue 07 leaves it as it is.
+A restore into an older turn loads the pages until that turn shows. Each page lands above the turns, and the view shows the tail, then the landed pages, then the kept turn. The view moves twice before the jump, and the owner sees turns that are not the place they left. The review of issue 07 found that main moves the view in the same way before its jump, so issue 07 leaves it as it is. The review also saw two flashes of one frame each, which the skeleton hides too: a frame at the place before the jump (c0, then c1), and a frame of the old view on a switch to another thread during a restore.
 
 ## Acceptance check
 
