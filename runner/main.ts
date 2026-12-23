@@ -47,6 +47,7 @@ import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
 import { readShellPath } from "./launchd/shell-path"
+import { admitStart } from "./launchd/starts"
 import { makeTokenRegistry } from "./mcp/registry"
 import { startToolServer, type ToolServer } from "./mcp/server"
 import { claudeProvider } from "./providers"
@@ -325,6 +326,10 @@ function stopOn(
 }
 
 async function main() {
+  // Before the log opens: its rotation would move the lines of the last
+  // failed start to the old file (runner issue 27).
+  const started = admitStart(logFolder())
+  if (started === null) process.exit(0)
   const log = openRunnerLog(logFolder())
   useLog(log)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
@@ -342,8 +347,10 @@ async function main() {
   try {
     mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
   } catch (error) {
-    // A file or a link to nothing at the path: the guard names the cause.
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    // A file, or a link to nothing at the path or on the way to it: the
+    // guard names the cause.
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== "EEXIST" && code !== "ENOENT") throw error
   }
   const folder = guardFolder(dataFolder())
   // A data folder that the deny rule of a Claude thread cannot pin stops
@@ -393,6 +400,7 @@ async function main() {
   }
   stopOn({ path: server.path, stop }, tools, core, log)
   console.log(`The runner serves ${server.path}.`)
+  started.stable()
 }
 
 if (process.argv[2] === "mcp-bridge") {
