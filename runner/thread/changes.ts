@@ -9,11 +9,11 @@
 // reader has the stream open: when a reader opens it, after a tool result
 // (at most once in 500ms), at each turn end, at a change in the work tree,
 // `HEAD`, the index or a ref that matters (a file watcher, about 200ms
-// after the last change), and 5s after a read ends as a safety net. With
-// no reader open, no watcher or timer runs, and the list is cleared. A
-// folder in no repo gets one watcher of the folder itself, without
-// recursion: a `git init` in it starts the watchers of the new repo and a
-// read, with no reopen.
+// after the last change), when another watch of the process closes its
+// watchers, and 5s after a read ends as a safety net. With no reader open,
+// no watcher or timer runs, and the list is cleared. A folder in no repo
+// gets one watcher of the folder itself, without recursion: a `git init` in
+// it starts the watchers of the new repo and a read, with no reopen.
 //
 // The watcher is `fs.watch` of Node, as Bun gives it, in recursive mode: on
 // macOS one FSEvents stream covers the whole tree, with no handle per
@@ -664,6 +664,35 @@ function ignoreError() {
 }
 
 /**
+ * The watches that have a reader open, each by its read-again callback. On
+ * macOS, a close of an `fs.watch` watcher restarts the one FSEvents stream
+ * of the process "since now", so an event in flight for another watch can be
+ * lost (in a measure, 5 of 35 writes within 10ms before a close, and 5 of
+ * 60 within 10ms after it). So each other watch reads again after a close.
+ */
+const openWatches = new Set<() => void>()
+
+/** The watches that closed watchers in this tick, while a notice waits. */
+let closing: Set<() => void> | null = null
+
+/**
+ * A watch closed its watchers: each other open watch reads again, once for
+ * all the closes of one tick, in a microtask. So a shutdown, which stops
+ * every watch in one tick, reads nothing, and a burst reads each watch once.
+ */
+function watchersClosed(own: () => void) {
+  if (closing === null) {
+    const closed = new Set<() => void>()
+    closing = closed
+    queueMicrotask(() => {
+      closing = null
+      for (const other of openWatches) if (!closed.has(other)) other()
+    })
+  }
+  closing.add(own)
+}
+
+/**
  * The watch of the changes of one place. `folder` gives the folder of the
  * place, or undefined for none. `changed` is called after each read whose
  * list differs from the one before, and after the first read of each time
@@ -787,6 +816,8 @@ export function makeChangesWatch(options: {
   /** Ends the watch session: the watchers, the timers, the list and the memo. */
   function closeWatchers() {
     generation++
+    openWatches.delete(readAgain)
+    const closed = watchers.length > 0
     for (const watcher of watchers) watcher.close()
     watchers = []
     clearTimers()
@@ -794,6 +825,7 @@ export function makeChangesWatch(options: {
     current = null
     landed = false
     shown = ""
+    if (closed) watchersClosed(readAgain)
   }
 
   /** The changes since the last read start one, unless git ignores each path. */
@@ -876,9 +908,15 @@ export function makeChangesWatch(options: {
   /** When the last `lstat` of `.git` after another change ran. */
   let lastGitCheck = Number.NEGATIVE_INFINITY
 
+  /** Another watch of the process closed its watchers: read again. */
+  function readAgain() {
+    if (active()) request()
+  }
+
   /** The first reader opened the stream: a new watch session. */
   function startWatchers() {
     generation++
+    openWatches.add(readAgain)
     repoWatched = false
     gitWaits = 0
     gitSeen = null
@@ -929,8 +967,11 @@ export function makeChangesWatch(options: {
       gitAfter(own, timing.maxWaitMs, () => lookForRepo())
       return
     }
+    // The watcher of the plain folder closes: a close for the others too.
+    const closed = watchers.length > 0
     for (const watcher of watchers) watcher.close()
     watchers = []
+    if (closed) watchersClosed(readAgain)
     repoWatched = true
     // A look that waits is of no use now.
     for (const timer of [gitTimer, quiet]) {

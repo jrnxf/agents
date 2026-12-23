@@ -202,6 +202,7 @@ When the runner reads:
 - After a tool result, at most once each 500ms.
 - At each turn end.
 - When a file of the work tree changes, or `HEAD`, the index, `packed-refs` or the ref of the current branch or of a base, about 200ms after the last change. A change to a path that git ignores does not count. In a linked worktree, the refs and `packed-refs` are in the shared git folder, and the runner watches them there. So a `reset --soft`, an `update-ref` or a fetch that moves the base reads at once.
+- When the watch of another thread of the runner closes watchers: its last reader leaves, its host stops while a reader is open (a thread delete or a failed check), or the watcher of a folder in no repo gives way to the watchers of a new repo. On macOS a close restarts the file events of the whole process, and an event in flight can be lost. The closes of one moment give one read.
 - As a safety net, 5s after a read ends. A timeout doubles the very next wait, up to 60s. A successful read resets the wait to 5s.
 
 The runner watches and reads only while at least one reader is open. When the last reader leaves, it clears the list, so a new reader never sees an old one: it gets `"reading"` first. A read has a limit of 2s and never overlaps another read. It counts the lines of new files a few at a time, within its budget, and keeps the counts of a file while its size and time stay the same. A failed read keeps the last list. A new `session` frame goes out only when the lists changed.
