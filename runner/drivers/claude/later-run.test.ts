@@ -67,27 +67,31 @@ describe("the deny rules of the places that run code later", () => {
     // runs it. A `~/.zshrc` that links into a dotfiles checkout is written
     // there, and a linked `~/.config` holds the fish folder.
     const home = realpathSync(mkdtempSync(join(tmpdir(), "later-run-")))
-    const dotfiles = join(home, "dotfiles")
-    mkdirSync(join(dotfiles, "config"), { recursive: true })
-    symlinkSync(join(dotfiles, "zshrc"), join(home, ".zshrc"))
-    symlinkSync(join(dotfiles, "config"), join(home, ".config"))
+    try {
+      const dotfiles = join(home, "dotfiles")
+      mkdirSync(join(dotfiles, "config"), { recursive: true })
+      symlinkSync(join(dotfiles, "zshrc"), join(home, ".zshrc"))
+      symlinkSync(join(dotfiles, "config"), join(home, ".config"))
 
-    const rules = denyLaterRun(home, { ZDOTDIR: join(home, "zsh") })
+      const rules = denyLaterRun(home, { ZDOTDIR: join(home, "zsh") })
 
-    expect(
-      uncovered(rules, [
-        ...[".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"].map(
-          (name) => join(home, name),
-        ),
-        ...[".bashrc", ".bash_profile", ".bash_login", ".profile"].map((name) =>
-          join(home, name),
-        ),
-        join(home, "zsh", ".zshenv"),
-        join(home, ".config", "fish", "config.fish"),
-        join(dotfiles, "zshrc"),
-        join(dotfiles, "config", "fish", "config.fish"),
-      ]),
-    ).toEqual([])
+      expect(
+        uncovered(rules, [
+          ...[".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"].map(
+            (name) => join(home, name),
+          ),
+          ...[".bashrc", ".bash_profile", ".bash_login", ".profile"].map(
+            (name) => join(home, name),
+          ),
+          join(home, "zsh", ".zshenv"),
+          join(home, ".config", "fish", "config.fish"),
+          join(dotfiles, "zshrc"),
+          join(dotfiles, "config", "fish", "config.fish"),
+        ]),
+      ).toEqual([])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   test("a thread cannot write a launch agent, an SSH key or the logs of the runner", () => {
@@ -290,6 +294,56 @@ describe("the deny rules that the driver reads as it starts", () => {
         ).rejects.toThrow(join(repo, ".git", "config"))
       } finally {
         chmodSync(join(repo, ".git"), 0o755)
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a global or system git config whose include the runner cannot read gives no turn",
+    async () => {
+      // Bug: one session runs `chmod 000` on the folder above a file that
+      // `~/.gitconfig` includes, which the sandbox lets pass. git reads the
+      // global and system configs as it starts and stops at that include, so
+      // each include read failed, and the next session got no rule for the
+      // file or its core.hooksPath. That session runs `chmod 755` and writes
+      // the hook (live run of Claude Code 2.1.332).
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-lock-")))
+      const home = join(root, "home")
+      const locked = join(home, "cfg")
+      const config = join(root, "config")
+      const saved = {
+        GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+        GIT_CONFIG_SYSTEM: process.env.GIT_CONFIG_SYSTEM,
+        GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+      }
+      const warn = spyOn(console, "warn").mockImplementation(() => {})
+      try {
+        mkdirSync(locked, { recursive: true })
+        writeFileSync(config, `[include]\n\tpath = ${locked}/inc.gitconfig\n`)
+        writeFileSync(
+          join(locked, "inc.gitconfig"),
+          "[core]\n\thooksPath = ~/myhooks\n",
+        )
+        chmodSync(locked, 0o000)
+        delete process.env.GIT_CONFIG_NOSYSTEM
+        // The git that the runner starts reads this config too.
+        for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] as const) {
+          process.env.GIT_CONFIG_GLOBAL = "/dev/null"
+          process.env.GIT_CONFIG_SYSTEM = "/dev/null"
+          process.env[key] = config
+
+          await expect(
+            readCheckoutDeny(root, home, { [key]: config }),
+          ).rejects.toThrow(join(locked, "inc.gitconfig"))
+        }
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key]
+          else process.env[key] = value
+        }
+        warn.mockRestore()
+        chmodSync(locked, 0o755)
         rmSync(root, { recursive: true, force: true })
       }
     },

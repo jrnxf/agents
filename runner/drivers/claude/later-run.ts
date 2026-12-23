@@ -279,8 +279,9 @@ const MAX_POINTER_BYTES = 4096
  * and goes on to the next `.git` above it. With no `.git` above `cwd`, a
  * relative value resolves against `cwd`, where a later `git init` puts
  * the top. It rejects only when a config that the read must open is there
- * but the runner cannot read it, as after `chmod 000 .git`: git fails
- * there too, and the files that run code are unknown.
+ * but the runner cannot read it, as after `chmod 000 .git` or on the
+ * folder above an include, or when git fails on it: git fails there too,
+ * and the files that run code are unknown.
  */
 export async function readCheckoutDeny(
   cwd: string,
@@ -332,7 +333,7 @@ export async function readCheckoutDeny(
   )
   if (hidden.length > 0) {
     throw new Error(
-      `The runner cannot read ${hidden.join(", ")}, so it does not know which files run code in the checkout of ${cwd}. Make them readable, then restart the runner.`,
+      `The runner cannot read these git config files, or git fails on them: ${unique(hidden).join(", ")}. So it does not know which files run code in the checkout of ${cwd}. Make them readable and valid, then restart the runner.`,
     )
   }
   const files = [...systemFiles, ...includes]
@@ -548,7 +549,8 @@ function gitConfigFiles(home: string, env: Env): string[] {
  * It also gives each `core.hooksPath` of the files it reads, as written
  * (`hooks`), so a value under `includeIf "onbranch:..."` counts on every
  * branch. A file in the home folder or under a top that is there but that
- * the runner cannot read comes back in `hidden`: git fails on it too.
+ * the runner cannot read comes back in `hidden`, and so does a file that
+ * git fails on: git fails on each of them too.
  */
 async function readIncludes(
   roots: readonly string[],
@@ -580,6 +582,7 @@ async function readIncludes(
       read.add(real)
       // One file at a time, so the count bound holds.
       const values = await includePaths(file, left)
+      if (!values.read) hidden.push(real)
       hooks.push(...values.hooks)
       for (const value of values.includes) {
         const target = includeTarget(value, file, home)

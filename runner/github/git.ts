@@ -515,13 +515,14 @@ export async function gitFolders(folder: string): Promise<GitFolders | null> {
  * The values of each `include.path` and `includeIf.<condition>.path` of one
  * config file (`includes`), and of each `core.hooksPath` (`hooks`), as
  * written: git does not follow or expand them in this read. Both lists are
- * empty when the file does not exist or has none. The caller resolves `~/`
- * and a relative path, and bounds the walk.
+ * empty when the file does not exist or has none. `read` is false when git
+ * fails on the file, as on a bad line: its values are then unknown. The
+ * caller resolves `~/` and a relative path, and bounds the walk.
  */
 export async function includePaths(
   file: string,
   limitMs = LOCAL_LIMIT_MS,
-): Promise<{ includes: string[]; hooks: string[] }> {
+): Promise<{ includes: string[]; hooks: string[]; read: boolean }> {
   // From `/`: git looks for a repository in its cwd and the folders above
   // it first, and a bad `.git` file there fails the read.
   const done = await git(
@@ -534,11 +535,22 @@ export async function includePaths(
       "--get-regexp",
       String.raw`^(include(if\..*)?\.path|core\.hookspath)$`,
     ],
-    { limitMs },
+    {
+      limitMs,
+      // Only the file itself: git reads the global and system configs as
+      // it starts, and an include there that it cannot open stops the read.
+      env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    },
   ).catch(() => null)
   const includes: string[] = []
   const hooks: string[] = []
-  if (done === null || done.code !== 0) return { includes, hooks }
+  if (done !== null && done.code > 1) return { includes, hooks, read: false }
+  // Exit 1: no key matches. git 2.54.0 also exits 1, with only a warning,
+  // for a config file with mode 000, so this read cannot tell the two apart.
+  // A thread cannot make that mode: each file read here has an exact rule,
+  // and the sandbox refuses `chmod` on such a file (live run of Claude Code
+  // 2.1.332).
+  if (done === null || done.code !== 0) return { includes, hooks, read: true }
   // `--null` ends each entry with NUL, and puts a newline between the key
   // and its value. A key with no value has no newline. Git prints each key
   // in lower case. An empty `core.hooksPath` stays, so the caller can say
@@ -550,7 +562,7 @@ export async function includePaths(
     if (entry.slice(0, end) === "core.hookspath") hooks.push(value)
     else if (value !== "") includes.push(value)
   }
-  return { includes, hooks }
+  return { includes, hooks, read: true }
 }
 
 /** The system git config files, and whether git named them itself. */
