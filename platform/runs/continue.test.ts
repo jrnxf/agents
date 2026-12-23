@@ -3,6 +3,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
+import { closeSync, existsSync, openSync } from "node:fs"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -73,4 +74,33 @@ describe("the state check of a continue", () => {
     expect(commit.stderr).toBe("")
     expect(commit.status).toBe(0)
   })
+
+  // The scan reads /proc, so it runs on Linux only (the sandbox and CI). The
+  // sandbox image runs it with dash, so the test does too.
+  const dash = Bun.which("dash")
+  test.skipIf(!existsSync("/proc/self/fd") || dash === null)(
+    "a continue keeps a git lock that a live process holds open",
+    async () => {
+      const work = await mkdtemp(join(tmpdir(), "state-check-"))
+      folders.push(work)
+      const repo = join(work, "repo")
+      await mkdir(repo)
+      expect(run(repo, "git", ["init", "--quiet"]).status).toBe(0)
+      const lock = join(repo, ".git", "index.lock")
+      await writeFile(lock, "")
+      // This test process stands for a git process that still writes.
+      const fd = openSync(lock, "r")
+      try {
+        const check = run(work, dash ?? "dash", [
+          "-c",
+          stateCheckScript({ repo, configDir: work, sessionId: null }),
+        ])
+        expect(check.status).toBe(0)
+        expect(parseStateCheck(check.stdout).lock).toBe("held")
+        expect(existsSync(lock)).toBe(true)
+      } finally {
+        closeSync(fd)
+      }
+    },
+  )
 })

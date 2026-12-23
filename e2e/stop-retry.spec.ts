@@ -52,6 +52,7 @@ type Frame = {
   retryInView: boolean
   /** The retry button of the transcript is in the page, in view or not. */
   retry: boolean
+  /** A pinned bar paints, shown or one that should wait hidden. */
   bar: boolean
   scrollTop: number | null
   /** How far the scroll is from the end. */
@@ -126,9 +127,13 @@ function watchPage(): void {
       const frame = scroller.getBoundingClientRect()
       retryInView = box.top >= frame.top && box.bottom <= frame.bottom
     }
-    const bar = [...document.querySelectorAll("[data-slot=pinned-bar]")].some(
-      (element) => visible(element),
-    )
+    // The bar that waits hidden for the end (data-pinned-hidden) counts too
+    // when it paints.
+    const bar = [
+      ...document.querySelectorAll(
+        "[data-slot=pinned-bar], [data-pinned-hidden]",
+      ),
+    ].some((element) => visible(element))
     const queue = document.querySelector("[data-slot=composer-queue]")
     const last = [
       ...(transcript?.querySelectorAll("[data-message-id]") ?? []),
@@ -378,6 +383,33 @@ test("a failure shows in place, at the end of the transcript", async ({
   await test.step("the layout shifts with no input", () => {
     const quiet = quietShifts(shifts, frames[0]?.at ?? 0)
     expect.soft(sum(quiet), JSON.stringify(quiet)).toBeLessThan(shiftLimit)
+  })
+  await test.step("the bar that waits hidden shows over the retry", async () => {
+    // A follow-up that did not go stays under the retry. A long one puts the
+    // retry out of the frame at the end, so the bar shows there, and it
+    // waits hidden while the retry is in view (useLeftAtEnd).
+    await page.route("**/api/runs/*/follow-up", (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "The service is not ready." }),
+      }),
+    )
+    const lines = Array.from({ length: 30 }, (_, n) => `Line ${n + 1}.`)
+    await page.getByLabel("Message the agent").fill(lines.join("\n\n"))
+    await page.getByRole("button", { name: "Send", exact: true }).click()
+    await expect(page.locator("[data-slot=send-failure]")).toBeVisible()
+    await page
+      .locator('[aria-label="Run transcript"]')
+      .getByRole("button", { name: "Retry from step 4" })
+      .evaluate((button) => button.scrollIntoView({ block: "center" }))
+    await settled(page)
+    await expect(page.locator("[data-pinned-hidden]")).toHaveCount(1)
+    // The settled frame: the observer of the buttons reports one frame
+    // after an instant scroll, so the shown bar can stay for that frame.
+    const last = (await recorded(page)).frames.at(-1)
+    expect(last?.retryInView).toBe(true)
+    expect(last?.bar, "the hidden bar paints over the retry").toBe(false)
   })
 })
 
