@@ -153,6 +153,10 @@ function ownServer(options: Omit<LineServerOptions, "db">) {
   return { server: own, url: `ws://127.0.0.1:${own.port}${LINE_PATH}` }
 }
 
+// A close that does not come in 1s fails at once, not at the test timeout.
+const withinOneSecond = <T>(closed: Promise<T>) =>
+  Promise.race([closed, Bun.sleep(1000).then(() => "still open" as const)])
+
 async function seenRow(thread: string) {
   const rows = await db.query<{ seq: number }>(
     "SELECT seq FROM thread_seen WHERE thread_id = $1",
@@ -265,6 +269,24 @@ test("a runner that speaks only 3 gets a welcome", async () => {
   expect(newRunner.received).toEqual([])
 })
 
+// Bug: the welcome does not name the hub, so a runner that checks the id in
+// its hub.json refuses every line (sign-in spec 5.8).
+test("the welcome does not name the hub", async () => {
+  const credential = await signIn(db, { runner: "mac-hub-id" })
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-hub-id"),
+  })
+  const info = await fetch(`http://127.0.0.1:${server.port}/v1/info`)
+  const { id } = (await info.json()) as { id: string }
+  expect(await runner.next("welcome")).toEqual({
+    type: "welcome",
+    version: 2,
+    hub: id,
+  })
+  runner.close()
+})
+
 // Bug: a runner credential opens the line of another runner, so a stolen
 // credential of one Mac writes the threads of another (sign-in spec 5.8).
 test("a runner credential opens the line of another runner", async () => {
@@ -274,7 +296,7 @@ test("a runner credential opens the line of another runner", async () => {
     authorization: thief.authorization,
     hello: hello("mac-victim"),
   })
-  expect(await runner.closed).toEqual({
+  expect(await withinOneSecond(runner.closed)).toEqual({
     code: 4403,
     reason: "runner_mismatch",
   })
