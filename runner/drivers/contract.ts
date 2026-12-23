@@ -26,6 +26,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { startRunner } from "../core/core"
+import { systemTool } from "../system/tools"
 
 import type {
   ApprovalAsk,
@@ -222,7 +223,7 @@ function killReported() {
 
 /** A process of the group runs, and is not a zombie. */
 async function groupRuns(group: number): Promise<boolean> {
-  const ps = Bun.spawn(["ps", "-A", "-o", "pgid=,stat="], {
+  const ps = Bun.spawn([systemTool("ps"), "-A", "-o", "pgid=,stat="], {
     stdout: "pipe",
     stderr: "ignore",
   })
@@ -343,6 +344,9 @@ export function driverContract(
         await record.asked()
         // An approval is an event of the log once the host gives it an id,
         // so a bad piece of its parts fails here, not in the card.
+        expect(
+          record.calls.filter((call) => call.kind === "approval"),
+        ).toHaveLength(1)
         for (const call of record.calls) {
           if (call.kind !== "approval") continue
           const event = {

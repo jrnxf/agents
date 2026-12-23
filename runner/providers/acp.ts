@@ -24,7 +24,11 @@ import { spawn } from "node:child_process"
 import { homedir } from "node:os"
 import { Readable, Writable } from "node:stream"
 
-import { scrubSecrets, type AcpAgent } from "../drivers/acp/driver"
+import {
+  agentCommand,
+  scrubSecrets,
+  type AcpAgent,
+} from "../drivers/acp/driver"
 import { killGroup } from "../drivers/claude/process"
 
 import type {
@@ -67,9 +71,19 @@ export async function checkAcpAgent(
 ): Promise<AcpCheck> {
   const scrub = (text: string) => scrubSecrets(text, process.env, agent.env)
   const terminal = `Run \`${agent.command}\` in a terminal to see why.`
-  const child = spawn(agent.command, [...(agent.args ?? [])], {
+  const env = { ...process.env, ...agent.env }
+  // A bare name runs from a trusted folder of the `PATH` only, as in the
+  // driver: an agent can write the home folder.
+  let command: string[]
+  try {
+    command = agentCommand(agent.command, env.PATH)
+  } catch (error) {
+    return { ready: false, reason: messageOf(error) }
+  }
+  const [program = "", ...head] = command
+  const child = spawn(program, [...head, ...(agent.args ?? [])], {
     cwd: homedir(),
-    env: { ...process.env, ...agent.env },
+    env,
     detached: true,
     stdio: ["pipe", "pipe", "pipe"],
   })
@@ -94,7 +108,7 @@ export async function checkAcpAgent(
       if (error.code === "ENOENT") {
         resolve({
           ready: false,
-          reason: `The command \`${agent.command}\` was not found. Install ${agent.name}, or give the full path of its command.`,
+          reason: `The command \`${agent.command}\` was not found when the runner started it. Install ${agent.name} in a folder such as /usr/local/bin or /opt/homebrew/bin, or give the full path of its command there.`,
         })
       } else if (error.code === "EACCES") {
         resolve({

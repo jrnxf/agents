@@ -15,7 +15,9 @@
 // A refused line (sign-in issue 13, `check.ts`) writes `refused` in place of
 // the pairing: the URL, the hub and the reason, with no credential. The
 // runner then opens no line and sends the credential nowhere, until a new
-// pairing. The threads of the runner stay.
+// pairing. The threads of the runner stay. Before each line, the runner asks
+// `GET /v1/info` of the URL (`hubIdAt`), so a credential that stays on disk
+// goes only to a server that names the hub of the pairing.
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
@@ -151,6 +153,41 @@ function textOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** The most bytes that the runner reads from one answer of a hub URL. */
+const ANSWER_LIMIT = 64 * 1024
+
+/**
+ * The JSON body of an answer, or null when it is not JSON, cannot be read,
+ * or holds more than `ANSWER_LIMIT` bytes. The owner types the URL, so it
+ * can name any server: the runner never reads an answer of any size.
+ */
+async function jsonOf(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader()
+  if (reader === undefined) return null
+  // The header can say the size first, but only the read counts the bytes.
+  if (Number(response.headers.get("content-length")) > ANSWER_LIMIT) {
+    await reader.cancel().catch(() => {})
+    return null
+  }
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > ANSWER_LIMIT) {
+        await reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+    return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)))
+  } catch {
+    return null
+  }
+}
+
 /** The answer of a hub path: the schema keeps only what it names. */
 function answerOf(file: HubFile | null): RunnerHub {
   if (file === null) return NONE
@@ -213,7 +250,10 @@ export async function readHubFile(
     }
     const parsed = hubFileSchema.safeParse(body)
     if (!parsed.success) {
-      log(`${file} holds no pairing. The runner reads no hub from it.`)
+      // The fixed rule only: the input can hold the credential.
+      log(
+        `${file} holds no pairing. The runner reads no hub from it. Its hub URL must be https, or http on 127.0.0.0/8 or [::1].`,
+      )
       return null
     }
     // A group or other bit let another user read the credential until now.
@@ -263,8 +303,10 @@ async function writeHubFile(file: string, value: HubFile): Promise<void> {
 /** The code of an error answer of the hub, `{ error: { code } }`. */
 async function hubCodeOf(response: Response): Promise<string | null> {
   try {
-    const body = (await response.json()) as { error?: { code?: unknown } }
-    const code = body.error?.code
+    const body = (await jsonOf(response)) as {
+      error?: { code?: unknown }
+    } | null
+    const code = body?.error?.code
     return typeof code === "string" ? code : null
   } catch {
     return null
@@ -284,7 +326,9 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
   // credential to send. While the file is gone, or still holds that
   // credential because the delete failed too, the runner acts as refused:
   // `line()` gives null and `GET /v1/hub` says `refused`, so no caller
-  // sends the credential to that URL again.
+  // sends the credential to that URL again. A restart forgets this, but the
+  // line asks `GET /v1/info` first (`checkInfo` of `check.ts`): a server
+  // that names another hub is refused again before the credential leaves.
   let unrecorded: { credential: string; next: RefusedFile } | null = null
   async function current(): Promise<HubFile | null> {
     const found = await read()
@@ -350,7 +394,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     try {
       const response = await toHub(`${url}/v1/info`)
       info = response.ok
-        ? sourceInfoSchema.safeParse(await response.json().catch(() => null))
+        ? sourceInfoSchema.safeParse(await jsonOf(response))
         : null
     } catch (error) {
       log(`The hub ${url} could not be reached: ${textOf(error)}`)
@@ -386,7 +430,12 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     if (!response.ok) {
       const code = await hubCodeOf(response)
-      log(`The hub ${url} refused the pairing: ${response.status} ${code}.`)
+      // The server chose the code: log 64 characters at most, with no
+      // control character (C0, DEL and C1), and quoted.
+      const shown = JSON.stringify(
+        code?.slice(0, 64).replaceAll(/\p{Cc}/gu, "") ?? null,
+      )
+      log(`The hub ${url} refused the pairing: ${response.status} ${shown}.`)
       // The codes of a code that the owner can fix: pass them on.
       if (code === "pairing_invalid" || code === "pairing_limit") {
         throw new HubPairingError(
@@ -403,9 +452,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
         `${url} answered ${response.status}.`,
       )
     }
-    const answer = redeemAnswerSchema.safeParse(
-      await response.json().catch(() => null),
-    )
+    const answer = redeemAnswerSchema.safeParse(await jsonOf(response))
     const credential = answer.success ? answer.data.credential : undefined
     if (
       !answer.success ||
@@ -455,9 +502,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     try {
       const response = await toHub(`${url}/v1/info`)
       if (!response.ok) return null
-      const info = sourceInfoSchema.safeParse(
-        await response.json().catch(() => null),
-      )
+      const info = sourceInfoSchema.safeParse(await jsonOf(response))
       return info.success && info.data.kind === "hub" ? info.data.id : null
     } catch {
       return null
@@ -506,7 +551,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
         (failed: unknown) => {
           if ((failed as NodeJS.ErrnoException).code === "ENOENT") return
           error(
-            `ERROR: The runner could not delete ${file} either: ${textOf(failed)}. The runner credential is still on disk, and the runner sends it to ${old.url} after a restart. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`,
+            `ERROR: The runner could not delete ${file} either: ${textOf(failed)}. The runner credential is still on disk. After a restart the runner sends it only to a server at ${old.url} that names the hub ${old.hub.name}. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`,
           )
         },
       )
@@ -514,7 +559,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     log(
       code === "hub_mismatch"
-        ? `The server at ${old.url} is not the hub ${old.hub.name}. It got the credential of this runner with the upgrade of the line. The runner closed the line and stops its tries. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`
+        ? `The server at ${old.url} is not the hub ${old.hub.name}. Unless the runner refused it before the connect, the server got the credential of this runner, with the upgrade of the line and with the check after a refused upgrade. The runner stops its tries. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`
         : `The hub ${old.hub.name} at ${old.url} refused the credential of this runner. The runner stops its tries and keeps its threads. Pair this runner again.`,
     )
     return answerOf(next)

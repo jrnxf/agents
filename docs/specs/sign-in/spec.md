@@ -240,11 +240,11 @@ This replaces two lines of the desktop shell spec section 5.4: the hub origin in
 2. The runner id of `hello` is the id bound to the credential. Else the hub closes the line with the code `runner_mismatch`.
 3. Each frame of the line acts only for that runner. Protocol section 5.7 has the rule for entries already.
 
-**The runner checks the hub too.** The line uses HTTPS with a certificate that the Mac trusts. `welcome` names the id of the hub. A runner that reads another id than the one in `hub.json` closes the line and reports `refused` with `hub_mismatch`. So a runner takes commands only from the hub that it paired with (decision 0007). A URL that now points to another server cannot feed it commands. The check does not keep the credential from that server: the runner sends it on the upgrade, before it reads `welcome`. A refusal drops the credential from `hub.json`, so the runner sends it there no more. The owner removes the runner on the hub, which ends the credential.
+**The runner checks the hub too.** The line uses HTTPS with a certificate that the Mac trusts. `welcome` names the id of the hub. A runner that reads another id than the one in `hub.json` closes the line and reports `refused` with `hub_mismatch`. So a runner takes commands only from the hub that it paired with (decision 0007). A URL that now points to another server cannot feed it commands. Before each connect, the runner reads `GET /v1/info` of the URL, with no credential. When that names another id than `hub.json`, the runner sends nothing and reports `refused` with `hub_mismatch`. When the URL names no hub (no answer, a redirect, or a server that is not a hub), the runner sends nothing and tries again with the backoff. The credential still reaches another server in two cases. First, a server that copies the public hub id into `GET /v1/info` passes the read, as it passes the `welcome` check. Second, the URL changes hands (a DNS change, round-robin DNS or a stale load-balancer member) after the read: the upgrade carries the credential, before the runner reads `welcome`, and so does the probe after a failed upgrade. In the second case, the `welcome` check or the 401 check stops the line, or the next read sends nothing. A refusal drops the credential from `hub.json`, so the runner sends it there no more. The owner removes the runner on the hub, which ends the credential.
 
 **The loopback exception.** A hub URL may use `http` when its host is `127.0.0.1` (any address of 127.0.0.0/8) or `[::1]`, so the quickstart on one computer can pair. A hub URL never holds a user name or a password, as in `http://user:pass@host`. Traffic to a loopback host never leaves the computer. `localhost` does not count for a hub URL: it can name both `127.0.0.1` and `[::1]`, and a client may try `[::1]` first. While the hub runs on `127.0.0.1:P`, a second process can listen on `[::1]:P` and get the bearer of each request to `http://localhost:P`, with no stop of the hub. `PUBLIC_ORIGIN` may still use `localhost`: a browser sends its sign-in cookie to each port of the host anyway (see below), so `localhost` opens no new gap there. The rest of this section holds, with one gap: no certificate binds the URL to the hub. If the hub stops and another local process takes its port, that process gets the `agr_…` bearer of the runner on the next try, and it can send the hub id of `hub.json` in `welcome`. So the exception trusts every process of the computer, and it is for development only. A browser on loopback `http` also sends the sign-in cookie to every port of that host, as a cookie does not name a port. Chromium keeps the `Secure` `__Host-` cookie on loopback `http`. Safari drops it, so a Safari sign-in needs `https`.
 
-**A refused line.** A 401 on the line means the owner removed the runner, or its credential expired. The runner stops the tries, reports `refused` in `GET /v1/hub`, and keeps its threads. The app shows "The hub removed this Mac. Pair again." with the button "Pair again". A server with another id answers 401 too, as it does not know the credential. So after a 401 the runner reads `GET /v1/info` of the URL, with no credential. When that names another id than `hub.json`, the runner reports `hub_mismatch` in place of `signin_required`. When the URL cannot be reached, or names the same id, it reports `signin_required`. A dishonest server can name any id, so this read picks only the message, never what the runner trusts.
+**A refused line.** A 401 on the line means the owner removed the runner, or its credential expired. The runner stops the tries, reports `refused` in `GET /v1/hub`, and keeps its threads. The app shows "The hub removed this Mac. Pair again." with the button "Pair again". A server with another id answers 401 too, as it does not know the credential. So after a 401 the runner reads `GET /v1/info` of the URL, with no credential. When that names another id than `hub.json`, the runner reports `hub_mismatch` in place of `signin_required`. When the URL cannot be reached, or names the same id, it reports `signin_required`. A dishonest server can name any id. So each `/v1/info` read can only refuse the line, delay the connect, or pick the message. It never makes the runner trust a server more.
 
 ### 5.9 What each request carries
 
@@ -272,7 +272,7 @@ A stream (SSE) carries the same proof as a request: the cookie, or the bearer he
 
 1. The peer rule of today, unchanged (`TRUSTED_PEERS`).
 2. The `Host` check, unchanged.
-3. The proof: a public path, a token of today on a route that takes it, a device credential, or a runner credential on the line path. Else 401 with `signin_required`. A credential of the wrong kind gets 403 with `credential_kind`.
+3. The proof: a public path, a token of today on a route that takes it, a device credential, or a runner credential as a bearer on a runner path (section 5.10). Else 401 with `signin_required`. A credential of the wrong kind gets 403 with `credential_kind`.
 4. The `Origin` check on a request that changes state and carries a cookie. A request with a bearer skips it, as a token request does today: a page of another site cannot set that header.
 5. The size cap and the JSON check, unchanged.
 
@@ -298,7 +298,7 @@ The hub checks the proof on each peer, loopback too. The reverse proxy connects 
 | `DELETE /v1/devices/:id` | Removes a device. `current` names the device that asks: that is sign out |
 | `GET /v1/runners/access` | The paired runners: runner id, name, paired, last use, last address, line open |
 | `DELETE /v1/runners/:id/access` | Removes a runner |
-| `DELETE /v1/runners/current` | A runner removes itself, with its own credential. The one path that a runner credential reaches besides the line |
+| `DELETE /v1/runners/current` | A runner removes itself, with its own credential. A runner credential reaches this path, the line and the two file paths of the hub copy spec (`/v1/runner/files/:sha256`), and no other |
 
 The schemas of these paths join `chat/protocol` as an addition (protocol rule 7), in a file of their own, `chat/protocol/access.ts`. So each app uses one client code.
 
@@ -334,7 +334,7 @@ New codes for the list of protocol section 5.11. The list only grows.
 | Code | Status | When |
 |---|---|---|
 | `signin_required` | 401 | The request carries no valid credential, or an expired one |
-| `credential_kind` | 403 | A runner credential on a device path, or the reverse |
+| `credential_kind` | 403 | A runner credential on a device path, or the reverse. A runner credential in the session cookie of a request with no bearer, on any path that is not public: a runner sends it only as a bearer. |
 | `pairing_invalid` | 400 | The code is not a code of an open pairing of that kind. One code for a wrong, used and ended code, so an answer tells nothing |
 | `pairing_limit` | 429 | Too many failed redeems in the last minute |
 | `runner_mismatch` | 403 | The runner id of `hello` is not the id of the credential |

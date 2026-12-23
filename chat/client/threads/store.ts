@@ -33,6 +33,7 @@ import {
   seenSeqOf,
   type ThreadCounts,
 } from "./needs-you"
+import { runnerSourceOf } from "./runner-state"
 import {
   initialSourceState,
   type SourceConfig,
@@ -112,6 +113,13 @@ export type ThreadListOptions = {
 export type ThreadList = {
   /** Follows each source until the signal aborts. */
   start(signal: AbortSignal): Promise<void>
+  /**
+   * Changes the sources while the list runs, as when the owner pairs or
+   * leaves a hub. A source that leaves stops its follow, and its rows leave.
+   * A new source starts its follow when the list runs. A source whose config
+   * is the same keeps its stream.
+   */
+  setSources(sources: readonly SourceConfig[]): void
   snapshot(): ThreadListSnapshot
   subscribe(listener: () => void): () => void
   /** Reads the host sources again: they have no stream. */
@@ -256,10 +264,14 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
 
   const states = new Map<string, SourceState>()
   const lists = new Map<string, Map<string, ThreadRow>>()
-  for (const config of options.sources) {
+  /** The sources of now, in their order. */
+  let configs: readonly SourceConfig[] = options.sources
+  /** Adds the state and the rows of a source that is new to the list. */
+  function addSource(config: SourceConfig) {
     states.set(config.key, initialSourceState(config))
     lists.set(config.key, new Map())
   }
+  for (const config of configs) addSource(config)
   let marks = readMarks(storage)
   /** The cards that the page reports for the threads it follows. */
   let pageCards: ReadonlyMap<string, OpenCard> = new Map()
@@ -285,30 +297,36 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   /** How many Archived views follow, and the stop of their follow. */
   let archivedViews = 0
   let archivedFollow: AbortController | null = null
-  const protocolSources = options.sources.filter(
-    (config) => config.kind !== "host",
-  )
+  /** The stop of the archived follow of each protocol source. */
+  const archivedFollows = new Map<string, AbortController>()
+  /** The signal of the running list, and the stop of each follow. */
+  let listSignal: AbortSignal | null = null
+  const follows = new Map<string, AbortController>()
+  function protocolSources(): SourceConfig[] {
+    return configs.filter((config) => config.kind !== "host")
+  }
 
   function build(): ThreadListSnapshot {
     const at = now()
     const sources = [...states.values()]
-    const ownRunner =
-      sources.find((state) => state.config.kind === "runner")?.info?.id ?? null
+    const ownRunner = runnerSourceOf({ sources })?.info?.id ?? null
     const all = joinLists(
       sources.map((state) => ({
         source: state.config.key,
         kind: state.config.kind,
         summaries: lists.get(state.config.key)?.values() ?? [],
+        loaded: state.loaded,
       })),
       ownRunner,
     )
     const threads = all.filter(isVisible)
     const archived = archivedThreads(
       joinLists(
-        protocolSources.map((config) => ({
+        protocolSources().map((config) => ({
           source: config.key,
           kind: config.kind,
           summaries: archivedLists.get(config.key)?.values() ?? [],
+          loaded: archivedSettled.has(config.key),
         })),
         ownRunner,
       ),
@@ -330,7 +348,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       marks,
       openCards,
       archived,
-      archivedLoaded: protocolSources.every((config) =>
+      archivedLoaded: protocolSources().every((config) =>
         archivedSettled.has(config.key),
       ),
       loaded: sources.every(isSettled),
@@ -355,8 +373,17 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     wakeTimer = setTimeout(changed, Math.min(delay, MAX_TIMEOUT_MS))
   }
 
-  /** The source of a thread, from all its rows (an archived one too). */
+  /**
+   * The source of a thread: the source of its joined row, so the pick does
+   * not hang on the order of the sources. Else the first source with a row
+   * of it (an archived one too).
+   */
   function sourceOf(thread: string): string | null {
+    const snap = snapshot()
+    const joined =
+      snap.all.find((item) => item.summary.id === thread) ??
+      snap.archived.find((item) => item.summary.id === thread)
+    if (joined !== undefined) return joined.source
     for (const [source, rows] of lists) {
       if (rows.has(thread)) return source
     }
@@ -409,10 +436,19 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       do {
         syncAgain = false
         const snap = snapshot()
+        const protocol = snap.sources.filter(
+          (state) => state.config.kind !== "host",
+        )
         const bases = new Map(
-          snap.sources
-            .filter((state) => state.config.kind !== "host")
-            .map((state) => [state.config.key, state.config.baseUrl]),
+          protocol.map((state) => [state.config.key, state.config.baseUrl]),
+        )
+        // The list stream of the Archived view takes one more place.
+        const archivedPlace = archivedViews > 0 ? 1 : 0
+        const caps = new Map(
+          protocol.map((state) => [
+            state.config.key,
+            (state.config.tailCap ?? TAIL_CAP) - archivedPlace,
+          ]),
         )
         const candidates = snap.threads.filter((thread) =>
           bases.has(thread.source),
@@ -431,8 +467,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           })),
           open: openSource,
           inView,
-          // The list stream of the Archived view takes one more place.
-          cap: archivedViews > 0 ? TAIL_CAP - 1 : TAIL_CAP,
+          caps,
         })
         tailPlan = plan
         const targets: TailTarget[] = []
@@ -671,6 +706,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       try {
         if (stream.cursor === null) {
           const info = await readInfo(fetch, base, signal)
+          // A source that left the list writes nothing more.
+          if (signal.aborted) return
           const answer = { answered: true, reason: null, downSince: null }
           const problem = versionProblem(info)
           if (problem !== null) {
@@ -686,6 +723,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           }
           setState(key, { ...answer, info, update: null })
           const rows = await readThreads(fetch, base, "exclude", signal)
+          if (signal.aborted) return
           lists.set(key, pageRows(rows, "exclude"))
           setState(key, { loaded: true })
           changed()
@@ -811,22 +849,55 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   /** Follows the archived list of each protocol source, while the list runs. */
   function startArchived() {
     if (!running || archivedFollow !== null) return
-    const follow = new AbortController()
-    archivedFollow = follow
-    for (const config of protocolSources) {
-      void followArchived(config, follow.signal)
-    }
+    archivedFollow = new AbortController()
+    for (const config of protocolSources()) startArchivedSource(config)
+  }
+
+  /** Follows the archived list of one source, while a view follows. */
+  function startArchivedSource(config: SourceConfig) {
+    if (archivedFollow === null || config.kind === "host") return
+    const stop = childOf(archivedFollow.signal)
+    archivedFollows.set(config.key, stop)
+    void followArchived(config, stop.signal)
   }
 
   function stopArchived() {
     archivedFollow?.abort()
     archivedFollow = null
+    archivedFollows.clear()
     archivedLists.clear()
     archivedSettled.clear()
   }
 
+  /** Follows one source until the list stops or the source leaves. */
+  function startSource(config: SourceConfig): Promise<void> {
+    if (listSignal === null || !running) return Promise.resolve()
+    const stop = childOf(listSignal)
+    follows.set(config.key, stop)
+    return config.kind === "host"
+      ? followHost(config, stop.signal)
+      : follow(config, stop.signal)
+  }
+
+  /** Stops a source that left the list, and drops all it held. */
+  function dropSource(key: string) {
+    follows.get(key)?.abort()
+    follows.delete(key)
+    archivedFollows.get(key)?.abort()
+    archivedFollows.delete(key)
+    states.delete(key)
+    lists.delete(key)
+    archivedLists.delete(key)
+    archivedSettled.delete(key)
+  }
+
   async function readHost(config: SourceConfig, signal?: AbortSignal) {
     const rows = await readHostThreads(fetch, config.baseUrl, signal)
+    // The source left the list, or now reads another address, while the
+    // read was out: its answer is stale, so it changes nothing.
+    const held = states.get(config.key)
+    if (signal?.aborted || held === undefined) return
+    if (!sameConfig(held.config, config)) return
     replaceList(config.key, rows)
     setState(config.key, { connection: "open", loaded: true, problem: null })
     changed()
@@ -864,6 +935,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   return {
     async start(signal) {
       running = true
+      listSignal = signal
       signal.addEventListener(
         "abort",
         () => {
@@ -875,6 +947,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           seenWrites.clear()
           seenRefused.clear()
           running = false
+          listSignal = null
+          follows.clear()
           tailStreams.stop()
           stopArchived()
         },
@@ -882,13 +956,33 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       )
       // A view that opened before the start follows now.
       if (archivedViews > 0) startArchived()
-      await Promise.all(
-        options.sources.map((config) =>
-          config.kind === "host"
-            ? followHost(config, signal)
-            : follow(config, signal),
-        ),
-      )
+      await Promise.all(configs.map((config) => startSource(config)))
+    },
+
+    setSources(next) {
+      const byKey = new Map(next.map((config) => [config.key, config]))
+      for (const [key, state] of states) {
+        const config = byKey.get(key)
+        if (config === undefined || !sameConfig(config, state.config)) {
+          dropSource(key)
+        }
+      }
+      for (const config of next) {
+        if (states.has(config.key)) continue
+        addSource(config)
+        void startSource(config)
+        startArchivedSource(config)
+      }
+      configs = next
+      // The snapshot lists the sources in the order of the configs.
+      const kept = new Map(states)
+      states.clear()
+      for (const config of next) {
+        const state = kept.get(config.key)
+        if (state !== undefined) states.set(config.key, state)
+      }
+      // The tail streams of a source that left close here.
+      changed()
     },
 
     snapshot,
@@ -907,7 +1001,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
 
     async refresh() {
       await Promise.all(
-        options.sources
+        configs
           .filter((config) => config.kind === "host")
           .map((config) => readHost(config)),
       )
@@ -915,7 +1009,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
 
     async searchLog(q, signal) {
       const answers = await Promise.all(
-        protocolSources.map(async (config) => {
+        protocolSources().map(async (config) => {
           const answer = await searchLog(fetch, config.baseUrl, q, signal)
             // A source that is down gives no hits, and the others still show.
             .catch(() => ({ hits: [], more: false }))
@@ -1095,6 +1189,26 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       changed()
     },
   }
+}
+
+/** A stop of its own, which the parent signal also aborts. */
+function childOf(parent: AbortSignal): AbortController {
+  const child = new AbortController()
+  if (parent.aborted) child.abort()
+  else {
+    parent.addEventListener("abort", () => child.abort(), { once: true })
+  }
+  return child
+}
+
+/** Whether two configs name the same source in the same way. */
+function sameConfig(a: SourceConfig, b: SourceConfig): boolean {
+  return (
+    a.kind === b.kind &&
+    a.baseUrl === b.baseUrl &&
+    a.seenPath === b.seenPath &&
+    a.tailCap === b.tailCap
+  )
 }
 
 /** Whether two sets of marks hold the same seen marks and snoozes. */

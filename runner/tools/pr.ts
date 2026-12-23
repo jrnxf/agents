@@ -23,6 +23,7 @@ import {
   type Repository,
 } from "../github/client"
 import { currentBranch, GitError, originOf, pushBranch } from "../github/git"
+import { refusedReason } from "../system/tools"
 import { FIX_TRIES } from "../watch/watch"
 import { causeId } from "./ids"
 import {
@@ -46,7 +47,7 @@ export const LOG_LINE_CHARS = 2_000
 const MAX_BODY = 65_536
 
 const SIGN_IN = "Sign in to GitHub with `gh auth login` on this Mac."
-const INSTALL = "Install the GitHub CLI (`gh`) on this Mac."
+const INSTALL = refusedReason("The GitHub CLI (`gh`)")
 
 /** A sentence for the agent, as a tool result. */
 class Refusal extends Error {}

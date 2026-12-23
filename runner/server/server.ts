@@ -6,12 +6,15 @@
 import {
   commandErrorMessage,
   commandSchema,
+  entryFrame,
   formatCursor,
   parseCursor,
   PROTOCOL_VERSION,
   readArchived,
+  readPageTurns,
   readRequestVersion,
   readSearchQuery,
+  readTail,
   refuseUnknownCommand,
   runnerHubPairSchema,
   runnerSettingsPatchSchema,
@@ -100,9 +103,20 @@ export function guardFolder(folder: string): string {
   try {
     real = realpathSync(folder)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOTDIR") {
+      throw new SocketError(
+        `The data folder ${folder}, or a folder on the way to it, is a file, not a folder. Move the file, or make that path a folder.`,
+      )
+    }
+    if (code === "ELOOP") {
+      throw new SocketError(
+        `The data folder ${folder}, or a folder on the way to it, is a link in a loop, or the start of too many links in a row. Remove the loop, or point the link straight at the folder.`,
+      )
+    }
+    if (code !== "ENOENT") throw error
     throw new SocketError(
-      `The data folder ${folder} is a link to a path that does not exist. Remove the link, or make the folder that it names.`,
+      `The data folder ${folder}, or a folder on the way to it, is a link to a path that does not exist. Remove the link, or make the folder that it names.`,
     )
   }
   // An error names the real path too, so the owner finds a folder behind a
@@ -153,17 +167,10 @@ function threadMessage(frame: StreamFrame): string | null {
   switch (frame.type) {
     case "entry": {
       const { entry } = frame
-      // The event, with its `seq`, its time in the log and its turn, as
-      // protocol 5.4 gives an entry frame. `id:` is its cursor. `turnId`,
-      // not `turn`: a `step.start` has a `turn` of its own.
+      // `id:` is its cursor.
       return sse(
         entry.event.type,
-        {
-          ...entry.event,
-          seq: entry.seq,
-          loggedAt: entry.at,
-          ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
-        },
+        entryFrame(entry),
         formatCursor(frame.cursor),
       )
     }
@@ -177,6 +184,13 @@ function threadMessage(frame: StreamFrame): string | null {
       return sse("live", { type: "live" })
     case "reset":
       return sse("reset", { type: "reset" })
+    // No `id:`: a gap is no entry, so a reader keeps no cursor of it.
+    case "gap":
+      return sse("gap", {
+        type: "gap",
+        before: formatCursor(frame.before),
+        turns: frame.turns,
+      })
     case "gone":
       return null
   }
@@ -266,7 +280,7 @@ function cursorOf(request: Request, url: URL): string | null {
  */
 const INFO_WAIT_MS = 3_000
 
-const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands)$/
+const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history)$/
 
 /** The seen path of a thread (protocol 5.16). */
 const SEEN_PATH = /^\/v1\/threads\/([^/]+)\/seen$/
@@ -486,6 +500,32 @@ export function startServer(options: ServerOptions): RunnerServer {
     }
   }
 
+  /** A history page of a thread (thread protocol 5.14). */
+  function history(url: URL, thread: string): Response {
+    const turns = readPageTurns(url.searchParams.get("turns"))
+    if (!turns.ok) return problem(400, "query_invalid", turns.message)
+    const text = url.searchParams.get("before")
+    if (text === null) {
+      return problem(400, "query_invalid", "A page needs a before cursor.")
+    }
+    const before = parseCursor(text)
+    const page =
+      before === null
+        ? "cursor_invalid"
+        : core.history(thread, before, turns.value)
+    if (page === null) {
+      return problem(404, "thread_unknown", "This runner holds no such thread.")
+    }
+    if (page === "cursor_invalid") {
+      return problem(
+        400,
+        "cursor_invalid",
+        "The cursor is not one of the log of this thread.",
+      )
+    }
+    return Response.json(page)
+  }
+
   function events(request: Request, url: URL, thread: string) {
     const text = cursorOf(request, url)
     const cursor = text === null ? null : parseCursor(text)
@@ -496,7 +536,9 @@ export function startServer(options: ServerOptions): RunnerServer {
         "The cursor is not one of this runner.",
       )
     }
-    const source = core.follow(thread, cursor)
+    const tail = readTail(url.searchParams.get("tail"))
+    if (!tail.ok) return problem(400, "query_invalid", tail.message)
+    const source = core.follow(thread, cursor, tail.value)
     if (source === null) {
       return problem(404, "thread_unknown", "This runner holds no such thread.")
     }
@@ -631,6 +673,9 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       if (match[2] === "commands" && method === "POST") {
         return command(request, thread)
+      }
+      if (match[2] === "history" && method === "GET") {
+        return history(url, thread)
       }
     }
     // Thread protocol issue 09: the seen mark.

@@ -1,0 +1,467 @@
+// The line of a real runner to a real hub, end to end (hub copy issue 04):
+// the runner core with a fake driver, the line client of `runner/hub/line.ts`
+// and the hub server with Postgres. The pairing is a stub that gives the
+// runner credential that the hub made, so `hub.json` stays out of the test.
+import {
+  PROTOCOL_VERSION,
+  type Command,
+  type Entry,
+  type ResultEvent,
+} from "@jrnxf/agents/chat/protocol"
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { connect as tcpConnect, createServer, type Server } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { loadConfig, type Config } from "@/platform/config"
+import { hubIdReader } from "@/platform/db/access"
+import { readCopy } from "@/platform/db/copy"
+import { migrate } from "@/platform/db/migrate"
+import { createDb, type Db } from "@/platform/db/pool"
+import { startServer, type HttpServer } from "@/platform/http/server"
+import { createLineServer, type LineServer } from "@/platform/hub/line"
+import { loadRegistry, type Registry } from "@/platform/registry"
+import { createExecutor, type Executor } from "@/platform/runs/executor"
+import { createFakeRunner } from "@/platform/runtime/fake-runner"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { startRunner, type Runner } from "@/runner/core/core"
+import {
+  makeFakeDriver,
+  stoppedResult,
+  type FakeStep,
+} from "@/runner/drivers/fake"
+import { openHubLine, type HubLine } from "@/runner/hub/line"
+import { systemTimers, type Timers } from "@/runner/hub/liveness"
+import { signIn } from "@/tests/support/sign-in"
+
+import type { HubPairing, PairedFile } from "@/runner/hub/pairing"
+
+let postgres: TestPostgres
+let db: Db
+let config: Config
+let registry: Registry
+let executor: Executor
+let hubId: string
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  config = loadConfig({
+    DATABASE_URL: postgres.url,
+    PUBLIC_ORIGIN: "https://agents.example.com",
+  })
+  registry = await loadRegistry(join(import.meta.dir, "fixtures/agents"))
+  executor = createExecutor({
+    db,
+    registry,
+    runner: createFakeRunner({ recordings: "text" }),
+    liveRunLimit: config.liveRunLimit,
+  })
+  hubId = await hubIdReader(db)()
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
+})
+
+const cleanups: (() => Promise<void> | void)[] = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
+})
+
+/** A hub on this port, or on a free one. */
+function startHub(port = 0): { server: HttpServer; line: LineServer } {
+  const line = createLineServer({ db, log: () => {} })
+  const server = startServer({
+    config,
+    deps: { registry, db, executor, line },
+    port,
+  })
+  return { server, line }
+}
+
+const done: ResultEvent = {
+  ...stoppedResult,
+  status: "success",
+  subtype: "success",
+}
+
+/**
+ * Each turn: `pairs` text steps of `size` characters, then the result. Large
+ * turns make a copy of several batches, so a drop can fall in the middle.
+ */
+function startCore(turn: { pairs: number; size: number }): Runner {
+  const folder = mkdtempSync(join(tmpdir(), "hub-line-"))
+  const core = startRunner({
+    folder,
+    makeDriver: ({ sink }) =>
+      makeFakeDriver({
+        sink,
+        script: ({ kind, text }) => {
+          const steps: FakeStep[] = []
+          if (kind === "start") {
+            steps.push(
+              {
+                kind: "event",
+                event: {
+                  type: "run.start",
+                  model: "m",
+                  tools: [],
+                  sessionId: "session-1",
+                  resumed: false,
+                },
+              },
+              { kind: "saved", data: { sessionId: "session-1" } },
+            )
+          }
+          for (let step = 1; step <= turn.pairs; step++) {
+            steps.push(
+              {
+                kind: "event",
+                event: { type: "step.start", step, kind: "text" },
+              },
+              {
+                kind: "event",
+                event: {
+                  type: "step.end",
+                  step,
+                  kind: "text",
+                  status: "done",
+                  durationMs: 1,
+                  text: `${text} ${step} `.padEnd(turn.size, "."),
+                },
+              },
+            )
+          }
+          return { steps, result: done }
+        },
+      }),
+    processes: {
+      startedAt: async () => null,
+      bootedAt: async () => 0,
+      end: async () => {},
+    },
+    keepAwake: { setTurns() {}, stop() {} },
+  })
+  cleanups.push(async () => {
+    await core.stop()
+    rmSync(folder, { recursive: true, force: true })
+  })
+  return core
+}
+
+async function waitFor(
+  check: () => boolean | Promise<boolean>,
+  what: string,
+  ms = 20_000,
+) {
+  const deadline = Date.now() + ms
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${what}`)
+    await Bun.sleep(10)
+  }
+}
+
+function results(core: Runner, thread: string): number {
+  return (core.log(thread) ?? []).filter(
+    (entry) => entry.event.type === "result",
+  ).length
+}
+
+/** Runs one turn of a thread and waits for its result. */
+async function runTurn(
+  core: Runner,
+  thread: string,
+  text: string,
+  first: boolean,
+) {
+  const before = results(core, thread)
+  const command: Command = first
+    ? {
+        id: crypto.randomUUID(),
+        thread,
+        type: "thread.create",
+        runner: core.id,
+        place: {},
+        provider: "fake",
+        model: "m",
+        permissionMode: "default",
+        message: { id: crypto.randomUUID(), text },
+      }
+    : {
+        id: crypto.randomUUID(),
+        thread,
+        type: "message.send",
+        draft: { id: crypto.randomUUID(), text },
+        how: "auto",
+      }
+  const receipt = await core.command(command)
+  expect(receipt.state).not.toBe("refused")
+  await waitFor(() => results(core, thread) > before, `the turn "${text}" ends`)
+}
+
+/** A pairing with a credential that the hub made for this runner. */
+async function pairingFor(
+  core: Runner,
+  url: string,
+  hub = hubId,
+): Promise<HubPairing> {
+  const credential = await signIn(db, { runner: core.id })
+  const paired: PairedFile = {
+    url,
+    hub: { id: hub, name: "Test hub" },
+    credentialId: credential.id,
+    credential: credential.secret,
+    pairedAt: Date.now(),
+  }
+  return {
+    state: async () => ({ state: "paired", url, hub: paired.hub, line: false }),
+    pair: async () => ({ state: "paired", url, hub: paired.hub, line: false }),
+    leave: async () => ({ state: "none" }),
+    line: async () => paired,
+    refuse: async () => {
+      throw new Error("The hub refused the line in this test.")
+    },
+    // `GET /v1/info` names the hub of the pairing, so the line connects.
+    hubIdAt: async () => paired.hub.id,
+  }
+}
+
+function startLine(
+  core: Runner,
+  pairing: HubPairing,
+  timers?: Timers,
+): HubLine {
+  const line = openHubLine({
+    core,
+    pairing,
+    name: "Test Mac",
+    folder: tmpdir(),
+    timers,
+    log: () => {},
+  })
+  line.start()
+  cleanups.push(() => line.stop())
+  return line
+}
+
+/** The copy on the hub equals the log of the runner. */
+async function copyEquals(core: Runner, thread: string): Promise<boolean> {
+  const log = core.logAfter(thread, 0, 100_000)
+  const copy = await readCopy(db, thread)
+  if (log === null || copy === null) return false
+  if (copy.id !== log.id || copy.entries.length !== log.entries.length)
+    return false
+  return Bun.deepEquals(copy.entries, log.entries)
+}
+
+/**
+ * A TCP proxy to the hub that cuts its first connection after `cutAfter`
+ * bytes from the runner: a drop in the middle of a frame.
+ */
+async function startProxy(hubPort: number, cutAfter: number) {
+  let connections = 0
+  let cut = false
+  let own = ""
+  const server: Server = createServer((client) => {
+    connections++
+    const first = connections === 1
+    let sent = 0
+    let head = true
+    const hub = tcpConnect(hubPort, "127.0.0.1")
+    const drop = () => {
+      client.destroy()
+      hub.destroy()
+    }
+    hub.on("error", drop)
+    client.on("error", drop)
+    hub.on("close", drop)
+    client.on("close", drop)
+    hub.pipe(client)
+    client.on("data", (chunk: Buffer) => {
+      sent += chunk.byteLength
+      if (first && sent > cutAfter) {
+        cut = true
+        drop()
+        return
+      }
+      // The Host check of the hub takes only the port that it listens on.
+      const text = head ? chunk.toString("latin1") : null
+      head = false
+      hub.write(
+        text === null
+          ? chunk
+          : Buffer.from(text.replace(own, `127.0.0.1:${hubPort}`), "latin1"),
+      )
+    })
+  })
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done))
+  const address = server.address()
+  if (address === null || typeof address === "string")
+    throw new Error("No port.")
+  own = `127.0.0.1:${address.port}`
+  cleanups.push(() => new Promise<void>((done) => server.close(() => done())))
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    cut: () => cut,
+    connections: () => connections,
+  }
+}
+
+// Bug: a drop of the line in the middle of a batch, or a restart of the hub,
+// leaves the copy on the phone short of the log on the Mac.
+test("a drop and a hub restart leave the copy short of the log", async () => {
+  const core = startCore({ pairs: 300, size: 4_000 })
+  await core.ready
+  const thread = crypto.randomUUID()
+  await runTurn(core, thread, "One", true)
+  await runTurn(core, thread, "Two", false)
+  // Each turn is about 1.2 MB, so the copy takes several batches of 1 MB.
+  let hub = startHub()
+  const port = hub.server.port
+  cleanups.push(() => hub.server.stop())
+  const proxy = await startProxy(port, 1_500_000)
+  const line = startLine(core, await pairingFor(core, proxy.url))
+
+  await waitFor(() => proxy.cut(), "the proxy cuts the first line")
+  await waitFor(() => copyEquals(core, thread), "the copy after the drop")
+  expect(proxy.connections()).toBeGreaterThanOrEqual(2)
+  expect(await line.state()).toMatchObject({ state: "paired", line: true })
+
+  // The hub restarts while the runner runs a turn.
+  await hub.server.stop()
+  await runTurn(core, thread, "Three", false)
+  hub = startHub(port)
+  await waitFor(() => copyEquals(core, thread), "the copy after the restart")
+  const copy = await readCopy(db, thread)
+  const texts = (copy?.entries ?? [])
+    .filter((entry: Entry) => entry.event.type === "user.message")
+    .map((entry) => String(entry.event.text))
+  expect(texts).toEqual(["One", "Two", "Three"])
+
+  // `DELETE /v1/hub` closes the line.
+  await waitFor(() => hub.line.isOpen(core.id), "the line opens on the new hub")
+  await line.leave()
+  await waitFor(() => !hub.line.isOpen(core.id), "the leave closes the line")
+}, 60_000)
+
+// Bug: after the Mac sleeps, the runner waits 45s for a dead socket, or it
+// runs a command of the hub a second time on the new line.
+test("a wake takes 45s to connect, and a command runs twice", async () => {
+  const core = startCore({ pairs: 1, size: 10 })
+  await core.ready
+  const thread = crypto.randomUUID()
+  await runTurn(core, thread, "Start", true)
+  const hub = startHub()
+  cleanups.push(() => hub.server.stop())
+  const welcomes: number[] = []
+  hub.line.onReady((runner) => {
+    if (runner === core.id) welcomes.push(Date.now())
+  })
+  let skew = 0
+  const timers: Timers = { ...systemTimers, now: () => Date.now() + skew }
+  startLine(core, await pairingFor(core, hub.server.url), timers)
+  await waitFor(() => welcomes.length === 1, "the first welcome")
+
+  const again: Command = {
+    id: crypto.randomUUID(),
+    thread,
+    type: "message.send",
+    draft: { id: crypto.randomUUID(), text: "Again" },
+    how: "auto",
+  }
+  expect(hub.line.sendCommand(core.id, again)).toBe("sent")
+  await waitFor(() => results(core, thread) === 2, "the command runs")
+
+  // The Mac sleeps for 10m: its timers stop, and the wall clock goes on.
+  skew += 10 * 60_000
+  const woke = Date.now()
+  await waitFor(
+    () => welcomes.length === 2,
+    "the welcome after the wake",
+    10_000,
+  )
+  expect((welcomes[1] ?? Infinity) - woke).toBeLessThanOrEqual(6_000)
+
+  // The mailbox sends a command again when it got no receipt on the old line.
+  expect(hub.line.sendCommand(core.id, again)).toBe("sent")
+  const fence: Command = {
+    id: crypto.randomUUID(),
+    thread,
+    type: "message.send",
+    draft: { id: crypto.randomUUID(), text: "Fence" },
+    how: "auto",
+  }
+  expect(hub.line.sendCommand(core.id, fence)).toBe("sent")
+  await waitFor(() => results(core, thread) === 3, "the fence runs")
+  const sent = (core.log(thread) ?? [])
+    .filter((entry) => entry.event.type === "user.message")
+    .map((entry) => String(entry.event.text))
+  expect(sent).toEqual(["Start", "Again", "Fence"])
+}, 30_000)
+
+// Bug: a hub that reads the line but never answers `want` or `ack` holds
+// up the turns of the Mac (hub copy rule 3).
+test("a held line makes a turn wait", async () => {
+  const core = startCore({ pairs: 50, size: 100 })
+  await core.ready
+  // The store syncs to the disk at each step, so the time of a turn is the
+  // time of the disk: 0.1s on tmpfs, 2.3s on a CI runner. The same turn
+  // with no line is the measure of this disk. The faster of two turns
+  // keeps one slow turn out of the measure.
+  const turn = async (text: string) => {
+    const started = Date.now()
+    await runTurn(core, crypto.randomUUID(), text, true)
+    return Date.now() - started
+  }
+  const alone = Math.min(await turn("Alone"), await turn("Again"))
+  let welcomed = false
+  // A hub that answers `hello` and then never answers a frame of the copy.
+  const held = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request, server) {
+      if (server.upgrade(request)) return undefined
+      return new Response("This path takes a WebSocket upgrade.", {
+        status: 400,
+      })
+    },
+    websocket: {
+      message(socket, message) {
+        if (welcomed || typeof message !== "string") return
+        if ((JSON.parse(message) as { type?: string }).type !== "hello") return
+        welcomed = true
+        socket.send(
+          JSON.stringify({
+            type: "welcome",
+            version: PROTOCOL_VERSION,
+            hub: "hub-held",
+          }),
+        )
+      },
+    },
+  })
+  cleanups.push(() => held.stop(true))
+  const line = startLine(
+    core,
+    await pairingFor(core, `http://127.0.0.1:${held.port}`, "hub-held"),
+  )
+  await waitFor(
+    async () => (await line.state()).state === "paired" && welcomed,
+    "the welcome",
+  )
+  await waitFor(async () => {
+    const state = await line.state()
+    return state.state === "paired" && state.line
+  }, "the line opens")
+
+  expect(await turn("Go")).toBeLessThan(2 * alone + 500)
+}, 30_000)

@@ -21,7 +21,10 @@
 //   runner on. The reader sees the end of the body after the texts that
 //   its socket holds, and reads again from its last cursor.
 
-import type { IdleTimeoutServer } from "@jrnxf/agents/chat/server"
+import {
+  CLOSED_IDLE_SECONDS,
+  type IdleTimeoutServer,
+} from "@jrnxf/agents/chat/server"
 
 export type CopyBus = {
   /**
@@ -212,6 +215,10 @@ export function pullStream(
     closed = true
     abort.abort()
     request.signal.removeEventListener("abort", close)
+    // The idle timeout comes back. A reader that never reads again holds
+    // the end of the body in its socket, and the socket would stay open
+    // for good with the timeout off.
+    server?.timeout(request, CLOSED_IDLE_SECONDS)
     // A generator that waits ends at the abort, and its `finally` runs
     // then. One that has not started never runs.
     void texts.return(undefined).catch(onError)

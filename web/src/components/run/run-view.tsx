@@ -502,7 +502,7 @@ function RunViewInner({
   const leftAtEnd = useLeftAtEnd(anchors)
   usePillClear(anchors)
   useFollowToTarget(pinned?.anchorId ?? null)
-  const barRoom = useBarRoom()
+  const barRoom = useBarRoom(leftAtEnd)
 
   const live = state === "running" || state === "waiting"
   const queued = state === "queued"
@@ -521,10 +521,12 @@ function RunViewInner({
   // the transcript, and the browser clamped its scroll to the top.
   const ending = goesOn && !view.ended
   const composer = live || goesOn || queued
-  // Over the composer, the bar lies over the end of the transcript and
-  // holds a room there. When it shows at the end, it stays in the page
-  // hidden while its buttons are in view, so its room stays (useLeftAtEnd).
-  const waitsHidden = composer && leftAtEnd && !leftView
+  // The bar lies over the end of the transcript, with or without a composer.
+  // It holds a room there only while useLeftAtEnd is true (useBarRoom). When
+  // it shows at the end, it stays in the page hidden while its buttons are in
+  // view, so its room stays. A bar that shows only away from the end has no
+  // room.
+  const waitsHidden = leftAtEnd && !leftView
   const showBar = pinned !== null && (leftView || waitsHidden)
   // A phone shows the actions of an ended run at the bottom. The approval
   // screen of a phone has no start dialog.
@@ -554,7 +556,7 @@ function RunViewInner({
       ? null
       : (view.steps.find((s) => s.approval?.id === shown)?.approval ?? null)
 
-  const bar =
+  const pinnedBar =
     showBar && pinned ? (
       <PinnedBar
         target={pinned}
@@ -580,6 +582,41 @@ function RunViewInner({
         }}
       />
     ) : null
+  // The bar lies over the end of the transcript, with or without a
+  // composer, and takes no place in the flow. Over a composer it sits above
+  // its queue (--conversation-overlay) or its field: in the flow, the queue
+  // that lies over the transcript covered it. With no composer it sits at
+  // the end of the page, above the dock of a phone: in the flow, it made the
+  // transcript 82px taller as it went, the browser moved the scroll back to
+  // the new end, and a jump to the buttons landed in two steps.
+  // The key starts the slide in of the bar when it comes out of hiding.
+  const bar = pinnedBar !== null && (
+    <div
+      ref={barRoom}
+      inert={waitsHidden}
+      className={cn(
+        "pointer-events-none absolute inset-x-4 md:inset-x-5",
+        // The failed bar shows its "Jump to step" text at @md/composer. The
+        // composer area is that container over a composer. With none, this
+        // box is, and it has the same width.
+        composer
+          ? "bottom-[calc(100%-0.25rem+var(--conversation-overlay,0px))]"
+          : "@container/composer bottom-[max(1rem,env(safe-area-inset-bottom))]",
+        // The dock holds one row of 2.75rem buttons on its bottom padding.
+        !composer &&
+          docked &&
+          "max-md:bottom-[calc(max(1rem,env(safe-area-inset-bottom))+2.75rem)]",
+        waitsHidden && "invisible",
+      )}
+    >
+      <div
+        key={waitsHidden ? "hidden" : "shown"}
+        className="pointer-events-auto mx-auto w-full max-w-3xl"
+      >
+        {pinnedBar}
+      </div>
+    </div>
+  )
   return (
     <div
       data-slot="run-view"
@@ -637,63 +674,33 @@ function RunViewInner({
             {docked && (
               <PhoneDock run={run} start={start} link={link} offer={offer} />
             )}
+            {!composer && bar}
           </div>
         </CallSheetProvider>
-        {(showBar || composer) && (
+        {composer && (
           <div
             data-slot="composer-area"
             className="@container/composer relative shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
           >
-            {composer ? (
-              <>
-                {bar !== null && (
-                  // The bar lies over the end of the transcript, above the
-                  // queue of the composer (--conversation-overlay) or the
-                  // field. In the flow, the queue that lies over the
-                  // transcript covered it.
-                  // The key starts the slide in of the bar when it comes out
-                  // of hiding.
-                  <div
-                    ref={barRoom}
-                    inert={waitsHidden}
-                    className={cn(
-                      "pointer-events-none absolute inset-x-4 bottom-[calc(100%-0.25rem+var(--conversation-overlay,0px))] md:inset-x-5",
-                      waitsHidden && "invisible",
-                    )}
-                  >
-                    <div
-                      key={waitsHidden ? "hidden" : "shown"}
-                      className="pointer-events-auto mx-auto w-full max-w-3xl"
-                    >
-                      {bar}
-                    </div>
-                  </div>
-                )}
-                <div className="mx-auto w-full max-w-3xl">
-                  {/* A queued run takes no steer yet, and an ending run no
-                      follow-up. The composer holds its place, so it does
-                      not pop in or out when the state changes. */}
-                  <div inert={queued || ending} className="contents">
-                    <Composer
-                      run={run}
-                      mode={
-                        state === "running" || queued
-                          ? "steer"
-                          : state === "waiting"
-                            ? "note"
-                            : "follow-up"
-                      }
-                      view={view}
-                    />
-                  </div>
-                </div>
-              </>
-            ) : (
-              // With no composer, nothing lies over the end of the
-              // transcript. The bar takes its place under it, above the dock
-              // of a phone.
-              <div className="mx-auto w-full max-w-3xl">{bar}</div>
-            )}
+            {bar}
+            <div className="mx-auto w-full max-w-3xl">
+              {/* A queued run takes no steer yet, and an ending run no
+                  follow-up. The composer holds its place, so it does not
+                  pop in or out when the state changes. */}
+              <div inert={queued || ending} className="contents">
+                <Composer
+                  run={run}
+                  mode={
+                    state === "running" || queued
+                      ? "steer"
+                      : state === "waiting"
+                        ? "note"
+                        : "follow-up"
+                  }
+                  view={view}
+                />
+              </div>
+            </div>
           </div>
         )}
       </div>

@@ -460,7 +460,7 @@ test("a runner that connects again misses the larger seen mark of the hub", asyn
   first.close()
   await first.closed
   // A device raises the mark on the hub while the Mac is away.
-  expect(await raiseSeen(db, id, 3)).toBe(3)
+  expect(await raiseSeen(db, id, 3)).toEqual({ seq: 3, raised: true })
 
   const again = await connectFakeRunner(url, options)
   expect(await again.next("seen", (seen) => seen.thread === id)).toEqual({

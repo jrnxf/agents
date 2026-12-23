@@ -7,6 +7,7 @@ import {
   rateLimitSnapshot,
 } from "../drivers/codex/schema"
 import { codexWindows, planLimits } from "../limits"
+import { findOwnerTool } from "../system/tools"
 import { access } from "./modes"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
@@ -39,12 +40,18 @@ const base = {
   defaultMode: codexModes.default,
 } satisfies Partial<ProviderInfo>
 
-function unavailable(reason: string): Probe {
+type NotReady = NonNullable<ProviderInfo["notReady"]>
+
+/** Why Codex is not ready, and the line that names what to do. */
+export type CodexRefusal = { notReady: NotReady; reason: string }
+
+function unavailable({ notReady, reason }: CodexRefusal): Probe {
   return {
     provider: {
       ...base,
       ready: false,
       reason,
+      notReady,
       models: [],
       defaultModel: "",
     },
@@ -72,12 +79,12 @@ export const loginCodex = "Run `codex login` in a terminal."
 
 /**
  * The checks of a new app-server process (more drivers spec, section 5.2):
- * the version of the CLI, then the sign-in. It gives the line that names
- * what to do, or null when Codex is ready.
+ * the version of the CLI, then the sign-in. It gives why Codex is not ready
+ * with the line that names what to do, or null when Codex is ready.
  */
 export async function checkCodex(
   rpc: ReturnType<typeof startCodex>,
-): Promise<string | null> {
+): Promise<CodexRefusal | null> {
   const { userAgent } = await rpc.read(
     "initialize",
     {
@@ -88,7 +95,7 @@ export async function checkCodex(
   )
   const version = userAgent.match(/\/(\d+\.\d+\.\d+[^\s]*)/)?.[1]
   if (!version || Bun.semver.order(version, MIN_CODEX_VERSION) < 0) {
-    return updateCodex
+    return { notReady: "outdated", reason: updateCodex }
   }
   rpc.notify("initialized")
   const auth = await rpc.read(
@@ -96,7 +103,9 @@ export async function checkCodex(
     { refreshToken: false },
     accountRead,
   )
-  if (auth.account === null && auth.requiresOpenaiAuth) return loginCodex
+  if (auth.account === null && auth.requiresOpenaiAuth) {
+    return { notReady: "signed_out", reason: loginCodex }
+  }
   return null
 }
 
@@ -149,8 +158,17 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
 export const PROBE_TIMEOUT_MS = 5_000
 
 export async function probeCodex(path: string): Promise<Probe> {
+  let rpc: ReturnType<typeof startCodex>
   try {
-    const rpc = startCodex(path)
+    rpc = startCodex(path)
+  } catch (error) {
+    // A refused interpreter says why (`scriptCommand`).
+    return unavailable({
+      notReady: "unresponsive",
+      reason: error instanceof Error ? error.message : String(error),
+    })
+  }
+  try {
     const timeout = setTimeout(() => void rpc.close(), PROBE_TIMEOUT_MS)
     try {
       return await inspect(rpc)
@@ -159,7 +177,10 @@ export async function probeCodex(path: string): Promise<Probe> {
       await rpc.close()
     }
   } catch {
-    return unavailable("Codex CLI did not respond. Run `codex` in a terminal.")
+    return unavailable({
+      notReady: "unresponsive",
+      reason: "Codex CLI did not respond. Run `codex` in a terminal.",
+    })
   }
 }
 
@@ -168,7 +189,7 @@ export const installCodex =
 
 export function codexPath() {
   // The runner replaces launchd's PATH with the login shell's after startup.
-  return Bun.which("codex", { PATH: process.env.PATH ?? "" })
+  return findOwnerTool("codex")
 }
 
 let cached:
@@ -180,6 +201,9 @@ let cached:
       answer: Promise<Probe>
     }
   | undefined
+// The answer of the last probe that answered, for the limits read. It stays
+// when the cache ends and while a new probe runs.
+let lastAnswer: { path: string; ready: boolean } | undefined
 // The models of the last probe that answered ready. The thread host reads
 // the models of a new driver at once, to check the effort of the create.
 let lastModels: ProviderInfo["models"] = []
@@ -209,11 +233,21 @@ export async function waitForCodexModels(): Promise<void> {
   clearTimeout(timer)
 }
 
-export function codexProvider() {
+/**
+ * True when the last probe of this Codex answered not ready: Codex is signed
+ * out, too old, or did not respond. Such a Codex gives no limits, so the
+ * limits read neither starts a probe nor waits for one. The provider list
+ * probes it again, so a sign-in shows there first.
+ */
+export function codexAnsweredNotReady(): boolean {
   const path = codexPath()
+  return path !== null && lastAnswer?.path === path && !lastAnswer.ready
+}
+
+export function codexProvider(path = codexPath()) {
   if (!path) {
     cached = undefined
-    return unavailable(installCodex)
+    return unavailable({ notReady: "not_installed", reason: installCodex })
   }
   const stale = cached?.path === path ? cached : undefined
   if (stale && Date.now() < stale.until) return stale.answer
@@ -224,6 +258,7 @@ export function codexProvider() {
   }
   void entry.answer.then(({ provider }) => {
     entry.ready = provider.ready
+    lastAnswer = { path, ready: provider.ready }
     entry.until = Date.now() + (provider.ready ? 600_000 : 15_000)
     if (provider.ready) lastModels = provider.models
     if (stale && cached === stale) cached = entry

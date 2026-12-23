@@ -353,24 +353,31 @@ export function useFollowToTarget(key: string | null): void {
  * Gives the transcript room at its end for the pinned bar that lies over it,
  * so the last message stays in reach. It sets --conversation-bar
  * (ConversationContent) on the run view while the box of the bar is in the
- * page: while the bar shows, and while it waits hidden for the end
- * (useLeftAtEnd).
+ * page and `atEnd` (useLeftAtEnd) is true: the bar shows at the end, or waits
+ * hidden for it. A bar that shows only away from the end lies over the
+ * transcript with no room, as it is gone when the view reaches the end. A
+ * room that came with that bar made the transcript taller while the view was
+ * away from the end, and a fling that reached the end in one frame stepped
+ * back by the height of the bar when the bar went.
  */
-export function useBarRoom(): React.RefCallback<HTMLDivElement> {
-  return React.useCallback((box: HTMLDivElement | null) => {
-    if (box === null) return
-    const host = box.closest<HTMLElement>("[data-slot=run-view]")
-    if (host === null) return
-    const set = () =>
-      host.style.setProperty("--conversation-bar", `${box.offsetHeight}px`)
-    set()
-    const observer = new ResizeObserver(set)
-    observer.observe(box)
-    return () => {
-      observer.disconnect()
-      host.style.removeProperty("--conversation-bar")
-    }
-  }, [])
+export function useBarRoom(atEnd: boolean): React.RefCallback<HTMLDivElement> {
+  return React.useCallback(
+    (box: HTMLDivElement | null) => {
+      if (box === null || !atEnd) return
+      const host = box.closest<HTMLElement>("[data-slot=run-view]")
+      if (host === null) return
+      const set = () =>
+        host.style.setProperty("--conversation-bar", `${box.offsetHeight}px`)
+      set()
+      const observer = new ResizeObserver(set)
+      observer.observe(box)
+      return () => {
+        observer.disconnect()
+        host.style.removeProperty("--conversation-bar")
+      }
+    },
+    [atEnd],
+  )
 }
 
 /**
@@ -389,21 +396,28 @@ export function PinnedBar({
   /** The bar holds its room hidden, so it is not the pinned bar yet. */
   hidden?: boolean
 }) {
-  const slot = hidden ? undefined : "pinned-bar"
+  // A hidden bar has no data-slot, so the Latest pill and the tests do not
+  // count it as the pinned bar. data-pinned-hidden names it, so a frame
+  // check can see a hidden bar that paints.
+  const marks: BarMarks = hidden
+    ? { "data-pinned-hidden": "" }
+    : { "data-slot": "pinned-bar" }
   if (target.kind === "approval") {
-    return <ApprovalChip target={target} onJump={onJump} slot={slot} />
+    return <ApprovalChip target={target} onJump={onJump} marks={marks} />
   }
-  return <FailedBar target={target} onJump={onJump} slot={slot} />
+  return <FailedBar target={target} onJump={onJump} marks={marks} />
 }
+
+type BarMarks = { "data-slot": "pinned-bar" } | { "data-pinned-hidden": "" }
 
 function ApprovalChip({
   target,
   onJump,
-  slot,
+  marks,
 }: {
   target: PinnedTarget & { kind: "approval" }
   onJump: () => void
-  slot: string | undefined
+  marks: BarMarks
 }) {
   const controls = useRunControls()
   const error =
@@ -420,7 +434,7 @@ function ApprovalChip({
     <>
       <button
         type="button"
-        data-slot={slot}
+        {...marks}
         onClick={onJump}
         className="bar-in mb-2 flex h-10 w-full items-center gap-2 rounded-full border bg-card pr-3 pl-2 text-left shadow-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
       >
@@ -454,11 +468,11 @@ function ApprovalChip({
 function FailedBar({
   target,
   onJump,
-  slot,
+  marks,
 }: {
   target: PinnedTarget & { kind: "failed" }
   onJump: () => void
-  slot: string | undefined
+  marks: BarMarks
 }) {
   const controls = useRunControls()
   const { stepNumber } = target
@@ -467,7 +481,7 @@ function FailedBar({
     stepNumber === null ? "Jump to the end" : `Jump to step ${stepNumber}`
   return (
     <div
-      data-slot={slot}
+      {...marks}
       className="bar-in mb-2 flex items-center gap-2.5 rounded-xl border bg-card py-2 pr-2 pl-3 shadow-sm"
     >
       <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-destructive/10 text-destructive [&_svg]:size-4">

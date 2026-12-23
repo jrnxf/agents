@@ -49,6 +49,7 @@ import {
   isDeviceFrom,
   lastTurnFailed,
   notesProblem,
+  questionItemsSchema,
   raiseSeen,
   summaryFacts,
   type SummaryFacts,
@@ -156,6 +157,13 @@ export const HOST_REFUSAL = {
   threadExists: "thread_exists",
 } as const
 
+/**
+ * The `reason` of the state of an idle thread whose message waits for "Take
+ * new runs" (runner spec 5.14). It is text for the owner, as the reason of a
+ * thread that cannot run is.
+ */
+export const PAUSED_REASON = "New runs are paused on this Mac."
+
 export type ThreadHost = {
   readonly thread: string
   /** Does one command. A command with a known id gets its first receipt. */
@@ -175,6 +183,31 @@ export type ThreadHost = {
   open(): OpenState | null
   /** The turn that runs, or null. */
   turn(): string | null
+  /**
+   * "Pause new runs" changed (runner spec 5.14). Off, the first waiting
+   * message starts, as at the end of a turn. Either way the state shows it.
+   */
+  pauseChanged(): Promise<void>
+  /**
+   * When the first waiting message began to wait, while no turn runs, or
+   * null. "Take new runs" starts the threads by it, the oldest first.
+   */
+  waitingSince(): number | null
+  /**
+   * The cut turn waits for the owner after a restart, and each queued
+   * message joined the queue before that wait. "Take new runs" then starts
+   * nothing in the thread, as no start does without the pause. A message
+   * that joins later ends the wait, as it would start the queue then.
+   */
+  waitsForOwner(): boolean
+  /**
+   * A queued message starts a turn later: the host is open, runs no turn,
+   * holds a queue, and does not wait for the owner. The pause holds it, or
+   * "Take new runs" has not reached it yet. A wait of a parent goes on.
+   * A queued start that failed does not count: nothing starts it again
+   * until a turn starts or a new message joins the queue.
+   */
+  startsLater(): boolean
   /**
    * The live tasks of the agent in the background, from the last list of
    * the driver (runner spec 5.13). Empty after the host stopped.
@@ -253,6 +286,13 @@ export type HostOptions = {
   }) => void
   /** The state or the log changed. */
   onChange?: () => void
+  /**
+   * "Pause new runs" is on (runner spec 5.14): no new turn starts, and each
+   * message that would start one waits in the queue.
+   */
+  held?: () => boolean
+  /** The clock of the waiting messages. */
+  now?: () => number
   /**
    * A turn ended with its result, after the commit of that result. It runs
    * before the readers that `onChange` woke get to run, so a wait of a parent
@@ -357,6 +397,14 @@ type Question = {
   reply?: { resolve(answer: QuestionAnswer): void; reject(error: Error): void }
 }
 
+/** The `result` subtypes of a cut turn that waits for the owner. */
+const OWNER_WAITS: ReadonlySet<string> = new Set([
+  RESTART_SUBTYPE.approval,
+  RESTART_SUBTYPE.noSession,
+  RESTART_SUBTYPE.limit,
+  RESTART_SUBTYPE.setting,
+])
+
 /** The facts of the log that the host needs, kept up to date at each commit. */
 type Facts = {
   provider: string
@@ -385,6 +433,12 @@ type Facts = {
   approvals: Map<string, Approval>
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
+  /**
+   * The time of the last `result` of a cut turn that waits for the owner
+   * after a restart (an approval, no session, the limit or the setting),
+   * while no turn ran after it. Null otherwise.
+   */
+  ownerWaitAt: number | null
   lastMessage?: Draft
   /**
    * Who sent the last message, when it was not the owner. A retry sends it
@@ -406,6 +460,7 @@ function emptyFacts(): Facts {
     summary: emptySummaryFold(),
     approvals: new Map(),
     questions: new Map(),
+    ownerWaitAt: null,
   }
 }
 
@@ -451,6 +506,10 @@ function observe(facts: Facts, entry: Entry) {
       return
     case "run.start":
       facts.lastRunStart = event
+      facts.ownerWaitAt = null
+      return
+    case "result":
+      if (OWNER_WAITS.has(event.subtype)) facts.ownerWaitAt = entry.at
       return
     case "user.message":
       facts.firstLine ??= firstLine(event.text)
@@ -838,10 +897,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       kept: [...kept.values()],
     },
     ...(options.titleOf === undefined ? {} : { titleOf: options.titleOf }),
+    held: () => options.held?.() ?? false,
+    ...(options.now === undefined ? {} : { now: options.now }),
   })
   let queueState: QueueState = {
     turn: null,
     queued: store.queue(thread)?.queued ?? [],
+  }
+  // The ids of the queue at a queued start that failed. Nothing starts it
+  // again until a turn starts or a new message joins the queue, so a wait of
+  // a parent does not hold for it, as Codex treats an errored agent as final.
+  let failedIds: ReadonlySet<string> | null = null
+  function markFailed(queue: QueueState) {
+    failedIds = new Set(queue.queued.map((queued) => queued.id))
   }
 
   // One job at a time, in the order of the calls (rule 3). A job that
@@ -923,8 +991,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const turn = queueState.turn
     const name = stateName()
     stateSince()
+    // A message waits for "Take new runs", so the banner can say why
+    // nothing runs (runner spec 5.14).
+    const paused =
+      turn === null &&
+      queueState.queued.length > 0 &&
+      (options.held?.() ?? false)
     return {
       ...(unavailable !== undefined && { reason: unavailable }),
+      ...(unavailable === undefined && paused && { reason: PAUSED_REASON }),
       state: name,
       can: {
         send: { whileBusy: "queue", interrupt: true },
@@ -1058,6 +1133,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       changes.toolResult()
     }
     if (step.queue) queueState = step.queue
+    if (queueState.turn !== null) failedIds = null
     for (const entry of staged) emit({ type: "entry", entry })
     for (const frame of after) emit(frame)
     emit({ type: "state", state: state() })
@@ -1256,6 +1332,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
+    if (step.error !== undefined) markFailed(step.state)
     staged.push(...step.entries)
     commit(
       {
@@ -1339,6 +1416,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       reply.reject(
         new AskRefused(
           `The owner did not see this question: it nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
+      return
+    }
+    // The driver checks the questions before the redact and the cut, and
+    // each one can make two labels or two question texts the same. A client
+    // skips a card that fails the schema, so the owner would not see it,
+    // and the agent would wait until the turn ends.
+    if (!questionItemsSchema.safeParse(fitted.event.questions).success) {
+      reply.reject(
+        new AskRefused(
+          "The owner did not see this question: after the runner removed the thread token from it and cut it to size, it is no longer a question that the app can show.",
         ),
       )
       return
@@ -1454,6 +1543,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     holds: readonly string[] = [],
   ): Promise<Receipt> {
     const taken = await queue.take(queued)
+    if (taken.error !== undefined) markFailed(taken.state)
     // The receipt names the command that the owner sent.
     const receipt = { ...taken.receipt, command: command.id }
     kept.set(command.id, { command, receipt })
@@ -1853,6 +1943,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       how: "auto",
       ...(command.from === undefined ? {} : { from: command.from }),
     })
+    // A pause held the first message (runner spec 5.14): it waits in the
+    // queue of a thread that exists, so `thread.start` goes in alone.
+    if (
+      taken.receipt.state === "accepted" &&
+      prelude !== null &&
+      prelude.entries === undefined &&
+      taken.state.queued.length > 0
+    ) {
+      const { turn: own, events } = prelude
+      prelude.entries = events.map((event) => append(own, event))
+    }
     const first = prelude?.entries?.[0]
     prelude = null
     if (taken.receipt.state === "refused" || first === undefined) {
@@ -1971,6 +2072,30 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     ])
   }
 
+  function waitsForOwner(): boolean {
+    const since = facts.ownerWaitAt
+    if (since === null) return false
+    return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
+  }
+
+  // The mark of a failed start stands while each queued message was in the
+  // queue at the failure. So the late result of a stopped turn and a remove
+  // keep it, and a new message ends it. A turn start clears it in commit.
+  function startFailed(failed: ReadonlySet<string> | null): boolean {
+    return failed !== null && queueState.queued.every((q) => failed.has(q.id))
+  }
+
+  function startsLater(): boolean {
+    return (
+      !closed &&
+      !deleting &&
+      queueState.turn === null &&
+      queueState.queued.length > 0 &&
+      !startFailed(failedIds) &&
+      !waitsForOwner()
+    )
+  }
+
   return {
     thread,
     command: (command) => serial(() => run(command)),
@@ -1997,6 +2122,28 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     state,
     open: () => opened.open(),
     turn: () => queueState.turn,
+    pauseChanged: () =>
+      serial(async () => {
+        // Read the wait in the lane: a "Take new runs" during the start
+        // comes before the restart rule writes it (runner issue 17).
+        if (waitsForOwner()) {
+          emit({ type: "state", state: state() })
+          options.onChange?.()
+          return
+        }
+        const step = await queue.release()
+        if (step.entries.length > 0) {
+          commit({ queue: step.state }, step.entries)
+          return
+        }
+        // A failed start writes no entry, so it comes only here.
+        if (step.error !== undefined) markFailed(queueState)
+        emit({ type: "state", state: state() })
+        options.onChange?.()
+      }),
+    waitingSince: () => queue.waitingSince(),
+    waitsForOwner,
+    startsLater,
     tasks: () => tasks,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),

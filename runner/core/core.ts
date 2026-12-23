@@ -1,7 +1,13 @@
+// The runner core (runner issue 06, item 3). It opens the store, makes a
+// thread host for each thread, and runs the restart rule on each one before
+// any command of that thread (rule 6). It tells the keep-awake how many
+// turns run after each change.
 import {
   ENTRY_MAX_BYTES,
+  formatCursor,
   messageFits,
   REFUSAL,
+  type HistoryPage,
 } from "@jrnxf/agents/chat/protocol"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -33,10 +39,6 @@ import { startWatch, type Watch, type WatchPace } from "../watch/watch"
 import { makeChildren, type Children } from "./children"
 import { makeThreadList, type ListFollow } from "./list"
 
-// The runner core (runner issue 06, item 3). It opens the store, makes a
-// thread host for each thread, and runs the restart rule on each one before
-// any command of that thread (rule 6). It tells the keep-awake how many
-// turns run after each change.
 import type {
   ArchivedFilter,
   Command,
@@ -133,8 +135,26 @@ export type Runner = {
   command(command: Command): Promise<Receipt>
   /** The state of a thread, or null. */
   state(thread: string): ThreadState | null
-  /** The source of the stream of a thread, or null. */
-  follow(thread: string, cursor: LogCursor | null): Follow | null
+  /**
+   * The source of the stream of a thread, or null. `tail` reads the last
+   * turns when no cursor of the log is given (thread protocol 5.13).
+   */
+  follow(
+    thread: string,
+    cursor: LogCursor | null,
+    tail?: number | null,
+  ): Follow | null
+  /**
+   * A history page of a thread (thread protocol 5.14): the entries up to
+   * and including the entry of the cursor, from the start of the turn
+   * `turns` turns back. `cursor_invalid` for a cursor of another log or past
+   * its end. Null for a thread that the runner does not hold.
+   */
+  history(
+    thread: string,
+    cursor: LogCursor,
+    turns: number,
+  ): HistoryPage | "cursor_invalid" | null
   /**
    * The summary of each thread (protocol 5.8), the newest first. With a
    * filter, only the threads that match it (protocol 5.21). With none, each
@@ -148,6 +168,8 @@ export type Runner = {
   followThreads(cursor: string | null, filter?: ArchivedFilter): ListFollow
   /** The whole log of a thread, archived ones too, or null. */
   log(thread: string): Entry[] | null
+  /** A queued message of the thread starts a turn later (ThreadHost). */
+  startsLater(thread: string): boolean
   /**
    * Raises the seen mark of a thread (protocol 5.16). It gives the mark
    * after the write, or null for a thread that the runner lacks. A write
@@ -188,6 +210,16 @@ export type Runner = {
   ): Promise<ApprovalReply>
   /** Calls the listener after each change of the list. Gives back the stop. */
   watch(listener: () => void): () => void
+  /**
+   * The id of the log of a thread and its entries after `after`, at most
+   * `limit` (hub copy spec 5.6). Null for a thread that the store lacks, or
+   * for an `after` past the end of the log.
+   */
+  logAfter(
+    thread: string,
+    after: number,
+    limit: number,
+  ): { id: string; entries: Entry[] } | null
   /** The waits, the notices and the chains of the child threads. */
   readonly children: Children
   /** The pull requests for the `pr` tools, or null with no GitHub client. */
@@ -488,6 +520,8 @@ export function startRunner(options: RunnerOptions): Runner {
         return driver
       },
       processes,
+      held: () => store.settings().paused,
+      now: clock,
       onChange() {
         countTurns()
         if (hosts.get(thread) === host) show(thread)
@@ -551,6 +585,25 @@ export function startRunner(options: RunnerOptions): Runner {
       if (group !== undefined) groups.add(group)
     }
     return groups
+  }
+
+  /**
+   * "Pause new runs" changed (runner spec 5.14). Each thread shows it in its
+   * state. At "Take new runs", each thread with a waiting message starts
+   * it, the oldest message first, across threads: each start waits for the
+   * one before it.
+   */
+  async function pauseChanged() {
+    const order = [...hosts.values()]
+      .filter((host) => !host.closed && !host.deleting && !host.waitsForOwner())
+      .map((host) => ({ host, since: host.waitingSince() ?? Infinity }))
+      .toSorted((a, b) => a.since - b.since)
+    for (const { host } of order) {
+      if (stopped) return
+      // A host that stops or fails meanwhile keeps its queue for the next
+      // start, and the others go on.
+      await host.pauseChanged().catch(() => undefined)
+    }
   }
 
   /** Links a pull request: the `pr.link` entry and the row in one step. */
@@ -735,6 +788,15 @@ export function startRunner(options: RunnerOptions): Runner {
     () => undefined,
   )
 
+  // A stop during "Take new runs" leaves the rest of the queue in idle
+  // threads, and the recover of a host starts no queued message. So a start
+  // with new runs not paused runs the same pass once (runner issue 17). A
+  // thread whose cut turn waits for the owner keeps its queue, as before.
+  void ready.then(
+    () => (stopped || store.settings().paused ? undefined : pauseChanged()),
+    () => undefined,
+  )
+
   function modeOfThread(thread: string): ThreadMode | null {
     const host = hosts.get(thread)
     if (host === undefined || host.deleting) return null
@@ -792,10 +854,10 @@ export function startRunner(options: RunnerOptions): Runner {
       const host = hosts.get(thread)
       return host === undefined || host.closed ? null : host.state()
     },
-    follow(thread, cursor) {
+    follow(thread, cursor, tail) {
       const host = hosts.get(thread)
       if (host === undefined) return null
-      const source = follow({ store, host, cursor })
+      const source = follow({ store, host, cursor, tail: tail ?? null })
       if (source === null) return null
       // While a window shows the thread, the watch reads at its fast pace.
       shown.set(thread, (shown.get(thread) ?? 0) + 1)
@@ -813,6 +875,26 @@ export function startRunner(options: RunnerOptions): Runner {
         },
       }
     },
+    history(thread, cursor, turns) {
+      if (stopped || !hosts.has(thread)) return null
+      const head = store.head(thread)
+      if (head === null) return null
+      if (
+        cursor.log !== head.id ||
+        cursor.seq < 1 ||
+        cursor.seq > head.lastSeq
+      ) {
+        return "cursor_invalid"
+      }
+      const { entries, earlier } = store.page(thread, cursor.seq, turns)
+      const first = entries[0]?.seq ?? cursor.seq + 1
+      return {
+        entries,
+        before:
+          first <= 1 ? null : formatCursor({ log: head.id, seq: first - 1 }),
+        turns: earlier,
+      }
+    },
     log(thread) {
       if (stopped) return null
       return store.log(thread)?.entries ?? null
@@ -828,8 +910,10 @@ export function startRunner(options: RunnerOptions): Runner {
     githubChecked: () => watch?.checked ?? Promise.resolve(),
     settings: () => store.settings(),
     changeSettings(patch) {
+      const was = store.settings().paused
       const next = store.changeSettings(keyedSettingsPatch(patch))
       keepAwake.setSetting?.(next.keepAwake)
+      if (next.paused !== was && !stopped) void pauseChanged()
       return next
     },
     caller(thread) {
@@ -867,6 +951,10 @@ export function startRunner(options: RunnerOptions): Runner {
       return { modes: own, models: models.get(thread) ?? [] }
     },
     modeOf: modeOfThread,
+    startsLater(thread) {
+      const host = hosts.get(thread)
+      return host !== undefined && host.startsLater()
+    },
     ask(thread, turn, request) {
       const host = hosts.get(thread)
       if (stopped || host === undefined || host.closed || host.deleting) {
@@ -874,6 +962,23 @@ export function startRunner(options: RunnerOptions): Runner {
       }
       return host.ask(turn, request)
     },
+    // The log id of a thread never changes after its create, so one read
+    // of the rows serves each later call.
+    logAfter: (() => {
+      const logIds = new Map<string, string>()
+      return (thread: string, after: number, limit: number) => {
+        if (stopped) return null
+        if (!logIds.has(thread)) {
+          for (const row of store.threads()) logIds.set(row.id, row.logId)
+        }
+        const log = logIds.get(thread)
+        if (log === undefined) return null
+        const read = store.readAfter(thread, { log, seq: after }, limit)
+        return read?.kind === "entries"
+          ? { id: log, entries: read.entries }
+          : null
+      }
+    })(),
     watch(listener) {
       watchers.add(listener)
       return () => {

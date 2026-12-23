@@ -20,6 +20,7 @@ import {
   type LineEntries,
   type LineState,
   type Log,
+  namedFiles,
   type Refusal,
 } from "@jrnxf/agents/chat/protocol"
 import {
@@ -41,6 +42,7 @@ import {
   threadCopies,
   threadCopyPurged,
   threadEntries,
+  threadFiles,
   threadSeen,
 } from "./schema"
 
@@ -242,6 +244,17 @@ export async function copyEntries(
           .insert(threadEntries)
           .values(move.added.map((entry) => entryRow(frame.thread, entry))),
       )
+      // The files that the new entries name, for the sweep of `hub_files`
+      // (hub copy issue 10). The runner sends their bytes after the ack.
+      const files = namedFiles(move.added)
+      if (files.length > 0) {
+        await run(
+          tx
+            .insert(threadFiles)
+            .values(files.map((sha256) => ({ threadId: frame.thread, sha256 })))
+            .onConflictDoNothing(),
+        )
+      }
     }
     await lockChanges(tx)
     await run(
@@ -424,8 +437,9 @@ export async function readCopy(db: Db, thread: string): Promise<Log | null> {
  * client of the hub (the phone). The larger mark wins, and a `seq` past the
  * last entry of the copy is lowered to it. A mark that grows bumps
  * `change`, so the list stream sends the summary again (protocol spec
- * 5.16). Gives the mark that the hub holds after, or null when the hub
- * holds no copy of the thread.
+ * 5.16). Gives the mark that the hub holds after, and whether this write
+ * raised it, or null when the hub holds no copy of the thread. Of two
+ * writes at once, only one raises the mark.
  *
  * A `seen` frame or an `index` mark of the runner must not come here: the
  * copy can lag the log, so it goes through `takeRunnerSeen` with no limit
@@ -435,7 +449,7 @@ export async function raiseSeen(
   db: Db,
   thread: string,
   seq: number,
-): Promise<number | null> {
+): Promise<SeenStore | null> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const row = await lockCopy(tx, thread)
@@ -443,6 +457,9 @@ export async function raiseSeen(
     return storeSeen(tx, thread, Math.min(seq, row.seq), row)
   })
 }
+
+/** The mark that the hub holds after a write, and whether the write raised it. */
+export type SeenStore = { seq: number; raised: boolean }
 
 const seenTooLarge: Refusal = {
   code: COPY_REFUSAL.seenTooLarge,
@@ -479,18 +496,20 @@ export async function takeRunnerSeen(
     if (row !== null && (row.goneAt !== null || row.runnerId !== runner)) {
       return { kind: "refused", reason: notOwner }
     }
-    return { kind: "held", seq: await storeSeen(tx, thread, seq, row) }
+    const { seq: held } = await storeSeen(tx, thread, seq, row)
+    return { kind: "held", seq: held }
   })
 }
 
-// Keeps the larger of the stored mark and `mark`, and gives the mark after.
-// A mark that grows bumps `change` of the copy, when there is one.
+// Keeps the larger of the stored mark and `mark`, and gives the mark after
+// and whether this write raised it. A mark that grows bumps `change` of the
+// copy, when there is one.
 async function storeSeen(
   tx: Orm,
   thread: string,
   mark: number,
   row: CopyRow | null,
-): Promise<number> {
+): Promise<SeenStore> {
   const [raised] = await run(
     tx
       .insert(threadSeen)
@@ -509,7 +528,7 @@ async function storeSeen(
         .from(threadSeen)
         .where(eq(threadSeen.threadId, thread)),
     )
-    return held?.seq ?? mark
+    return { seq: held?.seq ?? mark, raised: false }
   }
   if (row !== null) {
     await lockChanges(tx)
@@ -520,7 +539,7 @@ async function storeSeen(
         .where(eq(threadCopies.threadId, thread)),
     )
   }
-  return raised.seq
+  return { seq: raised.seq, raised: true }
 }
 
 async function lockCopy(tx: Orm, thread: string): Promise<CopyRow | null> {
@@ -568,9 +587,11 @@ async function viewOf(
   return { id: row.logId, entries }
 }
 
-// A reset or a gone: the entries and the seen mark belong to the old log.
+// A reset or a gone: the entries, the files that they name and the seen mark
+// belong to the old log.
 async function dropLog(tx: Orm, thread: string): Promise<void> {
   await run(tx.delete(threadEntries).where(eq(threadEntries.threadId, thread)))
+  await run(tx.delete(threadFiles).where(eq(threadFiles.threadId, thread)))
   await run(tx.delete(threadSeen).where(eq(threadSeen.threadId, thread)))
 }
 

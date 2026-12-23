@@ -131,14 +131,11 @@ export function versionUpdate(info: SourceInfo): "app" | "source" | null {
  * banner: "update the app" or "update the runner".
  */
 export function versionProblem(info: SourceInfo): string | null {
+  const update = versionUpdate(info)
+  if (update === null) return null
   const { min, max } = info.versions
-  if (PROTOCOL_VERSION < min) {
-    return `${info.name} speaks protocol ${min} to ${max}, and this app speaks ${PROTOCOL_VERSION}: update the app.`
-  }
-  if (PROTOCOL_VERSION > max) {
-    return `${info.name} speaks protocol ${min} to ${max}, and this app speaks ${PROTOCOL_VERSION}: update the ${info.kind}.`
-  }
-  return null
+  const side = update === "app" ? "app" : info.kind
+  return `${info.name} speaks protocol ${min} to ${max}, and this app speaks ${PROTOCOL_VERSION}: update the ${side}.`
 }
 
 /** Each summary that passes the schema. A summary that does not is left out. */
@@ -164,9 +161,9 @@ function listUrl(base: string, path: string, archived: ArchivedFilter) {
 /**
  * `GET /v1/threads`: the first page of summaries, of the threads that match
  * the archived filter (protocol 5.21). A runner gives them all on one page
- * (`next: null`). The protocol names no query for the next page yet, and
- * the stream with no cursor gives each thread, so the app reads one page
- * and lets the stream fill the rest. A source of before the filter gives
+ * (`next: null`). A hub gives 200 summaries on a page (hub copy spec 5.1).
+ * The app reads one page only: the stream with no cursor gives each thread,
+ * so it fills the rest. A source of before the filter gives
  * each thread, so the reader drops the ones out of its filter.
  */
 export async function readThreads(
@@ -287,9 +284,10 @@ export async function writeSeen(
 
 /**
  * `GET /v1/search`: the threads whose log text holds `q`, with the best
- * entry of each (protocol 5.22). Null from a source that has no such path
- * (`path_unknown`): the palette then searches only the summaries. A hit
- * that does not pass the schema is left out.
+ * entry of each (protocol 5.22). Null from a source that has no such path:
+ * a runner of before the path answers 404 `path_unknown`, and a hub, which
+ * has no log, answers 404 `not_found`. The palette then searches only the
+ * summaries. A hit that does not pass the schema is left out.
  */
 export async function searchLog(
   fetch: Fetch,
@@ -305,9 +303,7 @@ export async function searchLog(
       signal,
     )
   } catch (error) {
-    if (error instanceof SourceError && error.code === "path_unknown") {
-      return null
-    }
+    if (error instanceof SourceError && error.status === 404) return null
     throw error
   }
   if (typeof body !== "object" || body === null) {

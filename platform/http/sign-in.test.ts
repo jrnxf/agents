@@ -137,9 +137,11 @@ function routeTable() {
 test("a route with no public mark answers a request with no credential", async () => {
   const answered: string[] = []
   const publicRoutes: string[] = []
+  const runnerRoutes: string[] = []
   for (const { route, name, path } of routeTable()) {
     const response = await send(route.method, path)
     const code = await codeOf(response)
+    if (route.runnerPath === true) runnerRoutes.push(name)
     if (route.public === true) {
       publicRoutes.push(name)
       // The webhook route answers 401 itself, to a delivery with no
@@ -157,6 +159,20 @@ test("a route with no public mark answers a request with no credential", async (
     "POST /hooks/:agent",
     "POST /v1/pair/redeem",
   ])
+  // The runner paths of sign-in spec 5.9, and no others: a runner credential
+  // reaches these alone. A new runner path fails here until the spec names it.
+  expect(runnerRoutes.toSorted()).toEqual([
+    "DELETE /v1/runners/current",
+    "GET /v1/runner/files/:sha256",
+    "GET /v1/runner/line",
+    "GET /v1/test/line",
+    "PUT /v1/runner/files/:sha256",
+  ])
+  // The file paths of a device (hub copy issue 11) are in the walk above, so
+  // each answered 401 with no credential.
+  const names = routeTable().map((row) => row.name)
+  expect(names).toContain("POST /v1/attachments")
+  expect(names).toContain("GET /v1/attachments/:id")
 
   // A path or a method with no route tells nothing without a credential.
   for (const [method, path] of [

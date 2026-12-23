@@ -67,6 +67,13 @@ export type ApiErrorCode =
   // content that fails a check.
   | "profile_changed"
   | "profile_refused"
+  // The refusals of a put of a runner file (hub copy spec 5.10): bytes of
+  // another hash (400), and a file that no entry of the runner names (409).
+  | "hash_mismatch"
+  | "file_unnamed"
+  // A file of the hub whose body did not come in its time (hub copy spec
+  // 5.10), a 408.
+  | "timeout"
   // The refusals of sign-in (sign-in spec 5.12): signin_required,
   // credential_kind and the pairing codes.
   | (typeof ACCESS_REFUSAL)[keyof typeof ACCESS_REFUSAL]

@@ -4,6 +4,11 @@ import { resolve, sep } from "node:path"
 import { checkCredential } from "../access/credential"
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
 import { createCanceller } from "../controls/cancel"
+import {
+  createHubFileStore,
+  HUB_FILE_REQUEST_BYTES,
+  type HubFileStore,
+} from "../hub/files"
 import { createLineServer, type Line, type LineServer } from "../hub/line"
 import { createRunMemory } from "../profile/run"
 import { remember } from "../remember"
@@ -28,12 +33,13 @@ import {
 } from "./router"
 import { accessRoutes } from "./routes/access"
 import { agentRoutes } from "./routes/agents"
-import { attachmentRoutes } from "./routes/attachments"
+import { attachmentRoutes, hubAttachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
 import { credentialRoutes } from "./routes/credentials"
 import { eventRoutes } from "./routes/events"
 import { findingRoutes } from "./routes/findings"
 import { hookRoutes } from "./routes/hooks"
+import { hubFileRoutes } from "./routes/hub-files"
 import { infoRoutes } from "./routes/info"
 import { machineRoutes } from "./routes/machine"
 import { modelPickRoutes } from "./routes/model-pick"
@@ -125,6 +131,10 @@ export type ServerDeps = {
   // The line server of the hub (hub copy spec 5.2). With none, the server
   // makes its own.
   line?: LineServer
+  // The files on the hub (hub copy spec 5.10). The sweep of the service
+  // shares the store, and so its lock of each id. With none, the server
+  // makes its own in the data folder.
+  hubFiles?: HubFileStore
 }
 
 export type ServerOptions = {
@@ -269,6 +279,12 @@ export function defaultRoutes(
     }),
     ...infoRoutes(deps, config.publicOrigin),
     ...(deps.line?.routes ?? []),
+    ...(deps.hubFiles === undefined
+      ? []
+      : [
+          ...hubFileRoutes({ db: deps.db, store: deps.hubFiles }),
+          ...hubAttachmentRoutes({ db: deps.db, store: deps.hubFiles }),
+        ]),
     ...accessRoutes(deps, config.publicOrigin),
   ]
 }
@@ -436,8 +452,15 @@ export function startServer(options: ServerOptions): HttpServer {
   const staticRoot = resolve(options.staticDir ?? defaultStaticDir)
   const liveBuffer = createLiveBuffer(deps.executor)
   const line = deps.line ?? createLineServer({ db: deps.db })
+  const hubFiles =
+    deps.hubFiles ??
+    createHubFileStore({
+      db: deps.db,
+      dataDir: config.dataDir,
+      minFreeDiskGb: config.sandbox.minFreeDiskGb,
+    })
   const router = new Router([
-    ...defaultRoutes({ ...deps, line }, config, {
+    ...defaultRoutes({ ...deps, line, hubFiles }, config, {
       liveBuffer,
       keepaliveMs: options.sse?.keepaliveMs ?? defaultKeepaliveMs,
     }),
@@ -549,11 +572,16 @@ export function startServer(options: ServerOptions): HttpServer {
   const server = Bun.serve<Line>({
     port: options.port ?? config.listenPort,
     hostname: options.hostname ?? config.listenHost,
-    // A hard cap for every route, before a handler reads the body: the upload
-    // route takes a file of 25 MiB and its headers. Every other route keeps
-    // its own cap inside: 64 KiB through readBody, and 68 KiB for the set
-    // route of the agent store (interactive session spec 8).
-    maxRequestBodySize: MAX_UPLOAD_REQUEST_BYTES,
+    // A hard cap for every route, before a handler reads the body: the put
+    // of a hub file takes a file of 50 MiB (hub copy spec 5.10), and the
+    // upload of a host run one of 25 MiB. Every other route keeps its own cap
+    // inside: the guard refuses a declared body over 1 MiB, readBody reads
+    // 64 KiB, the set route of the agent store 68 KiB (interactive session
+    // spec 8), and each byte route checks its Content-Length first.
+    maxRequestBodySize: Math.max(
+      MAX_UPLOAD_REQUEST_BYTES,
+      HUB_FILE_REQUEST_BYTES,
+    ),
     // The seconds that a quiet request stays open. A route can wait 15 s for
     // Podman (the storage read of the Machine screen), and the default of 10 s
     // cuts that request before its answer.

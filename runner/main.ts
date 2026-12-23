@@ -42,10 +42,12 @@ import {
 } from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
+import { openRunnerHubLine } from "./hub/line"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
 import { readShellPath } from "./launchd/shell-path"
+import { admitStart } from "./launchd/starts"
 import { makeTokenRegistry } from "./mcp/registry"
 import { startToolServer, type ToolServer } from "./mcp/server"
 import { claudeProvider } from "./providers"
@@ -324,6 +326,10 @@ function stopOn(
 }
 
 async function main() {
+  // Before the log opens: its rotation would move the lines of the last
+  // failed start to the old file (runner issue 27).
+  const started = admitStart(logFolder())
+  if (started === null) process.exit(0)
   const log = openRunnerLog(logFolder())
   useLog(log)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
@@ -341,8 +347,11 @@ async function main() {
   try {
     mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
   } catch (error) {
-    // A file or a link to nothing at the path: the guard names the cause.
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    // A file, a link to nothing, a link loop or too long a chain of links, at
+    // the path or on the way to it: the guard names the cause.
+    const code = (error as NodeJS.ErrnoException).code
+    const named = ["EEXIST", "ENOENT", "ENOTDIR", "ELOOP"]
+    if (code === undefined || !named.includes(code)) throw error
   }
   const folder = guardFolder(dataFolder())
   // A data folder that the deny rule of a Claude thread cannot pin stops
@@ -374,16 +383,25 @@ async function main() {
     github: makeGithubClient(),
   })
   tools.bind(core)
+  // The line to the hub (hub copy issue 04). The socket serves its pairing.
+  const hub = openRunnerHubLine({ folder, core, name })
   let server: RunnerServer
   try {
-    server = startServer({ folder, core, name })
+    server = startServer({ folder, core, name, hub })
   } catch (error) {
     await tools.stop()
     await core.stop()
     throw error
   }
-  stopOn(server, tools, core, log)
+  hub.start()
+  const served = server
+  const stop = async () => {
+    await hub.stop()
+    await served.stop()
+  }
+  stopOn({ path: server.path, stop }, tools, core, log)
   console.log(`The runner serves ${server.path}.`)
+  started.stable()
 }
 
 if (process.argv[2] === "mcp-bridge") {

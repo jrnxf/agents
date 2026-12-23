@@ -34,7 +34,7 @@ Contents:
 | Disk | Room for your project, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.7 GB, with the browser not measured). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
 | Network in | The private network only. The browser and the phone reach the service there. No public path. A relay takes the GitHub events, and the service pulls them. The console has a sign-in, and it is a second wall inside the network gate, see [Access to the console](#access-to-the-console) |
-| HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS. Only a loopback origin may use plain `http://` |
+| HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS. Only a loopback origin may use plain `http://`. Serve it over HTTP/2 if you can: over HTTP/1.1 a browser opens at most 6 connections to one origin, so the thread list of a browser tab follows at most 2 waiting threads of the hub live, and 5 over HTTP/2. The limit of 6 covers every tab of the browser, and each tab counts only its own streams, so two tabs over HTTP/1.1 can fill it |
 | Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. For a run with a workspace, HTTPS to the hosts of its network level: the platform list and the egress list of the agent at `limited`, and any public host at `full`. HTTPS to `github.com`, if an agent has a workspace. For GitHub events: HTTPS to the Cloudflare API, to the GitHub API and to the address that GitHub gives for a job log. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
 | Backup | A copy of the database, the env file and the data folder on another machine. See [Backups](#backups) |
@@ -298,6 +298,10 @@ The owner can attach images and other files to the messages of a run. The servic
 
 The values are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
 
+### The files of the hub copy
+
+A paired runner sends the files that its threads name, and a device puts the files of a command for a runner ([hub copy spec](specs/hub-copy/spec.md), section 5.10). The service keeps them in `DATA_DIR/hub-files/<sha256>`, with mode 0600, and a put in flight in `DATA_DIR/hub-files/tmp`. One image can be 10 MiB, and one other file 50 MiB. A put keeps `SANDBOX_MIN_FREE_DISK_GB` free. A daily sweep deletes each file that no thread and no waiting or sent command names, 24h after its last put. There is no setting.
+
 - An upload fails with 507 when the unsent uploads would pass 1 GiB, or when the disk of the data folder would fall under `SANDBOX_MIN_FREE_DISK_GB`. At 0, the second check is off.
 - The model proxy refuses a request over 32 MiB. A thread with many images can reach it. Its run then fails with a reason, and the owner starts a new thread.
 
@@ -386,7 +390,7 @@ Back up three things, and keep the copies on another machine. A copy on the same
 
 - The database. It holds the agents' runs, transcripts, stores, budgets and phone subscriptions.
 - The env file. It holds every secret. Keep its copy encrypted, for example in a password manager.
-- The data folder (`DATA_DIR`). It holds the files of the Claude CLI, the working folder of each agent and the uploaded attachments.
+- The data folder (`DATA_DIR`). It holds the files of the Claude CLI, the working folder of each agent, the uploaded attachments and the files of the hub copy.
 
 Dump the database in the custom format of `pg_dump`. The service can keep running. Run it as the `postgres` account over the local socket, so no password goes on the command line.
 

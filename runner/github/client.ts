@@ -1,5 +1,6 @@
 // The GitHub client of the runner (tools for threads spec 5.1 and 5.9). It
-// runs `gh` with the `PATH` of the owner's shell, and `gh` holds the
+// runs the `gh` of a trusted folder of the owner's shell `PATH`, with only
+// those folders on its `PATH` (`ownerTool`, `trustedPath`). `gh` holds the
 // owner's sign-in: the runner never reads a GitHub token (rule 7).
 //
 // Each call:
@@ -10,6 +11,8 @@
 // - has a time limit, after which the process group of `gh` is killed;
 // - keeps the output of `gh auth status` out of each log: it holds a masked
 //   token line, so the check reads only the exit code.
+
+import { ownerTool, refusedReason, trustedPath } from "../system/tools"
 import {
   RunAborted,
   runLimited,
@@ -89,7 +92,7 @@ export type GithubFailure =
   | "failed"
 
 const SENTENCES: Record<GithubFailure, string> = {
-  missing: "Install the GitHub CLI (`gh`) on this Mac.",
+  missing: refusedReason("The GitHub CLI (`gh`)"),
   signed_out: "Sign in to GitHub with `gh auth login` on this Mac.",
   not_found:
     "GitHub has no such pull request, or the sign-in of this Mac cannot see it.",
@@ -515,7 +518,7 @@ type RunMore = {
 export function makeGithubClient(
   options: GithubClientOptions = {},
 ): GithubClient {
-  const gh = options.gh ?? "gh"
+  const gh = () => options.gh ?? ownerTool("gh")
   const limitMs = options.limitMs ?? GH_LIMIT_MS
   const longLimitMs = options.longLimitMs ?? GH_LONG_LIMIT_MS
 
@@ -530,7 +533,7 @@ export function makeGithubClient(
     more: RunMore = {},
   ): Promise<GhRun> {
     try {
-      return await runLimited([gh, ...args], {
+      return await runLimited([gh(), ...args], {
         limitMs: more.long === true ? longLimitMs : limitMs,
         output,
         ...(more.input === undefined ? {} : { input: more.input }),
@@ -539,6 +542,8 @@ export function makeGithubClient(
         env: {
           ...process.env,
           ...options.env,
+          // A program that gh runs, such as git, comes from a trusted folder.
+          PATH: trustedPath(),
           // No prompt, no colour, no update check.
           GH_PROMPT_DISABLED: "1",
           GH_NO_UPDATE_NOTIFIER: "1",

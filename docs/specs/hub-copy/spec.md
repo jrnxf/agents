@@ -56,7 +56,7 @@ The spec is a success when all of these are true:
 | Fact | Where |
 |---|---|
 | A runner holds `agr_…` in `hub.json` and sends `Authorization: Bearer agr_…` "on the request that opens the line: an HTTP request, or the upgrade of a WebSocket" | Sign-in spec section 5.8 |
-| A runner credential reaches only the line path and `DELETE /v1/runners/current` | Sign-in spec section 5.10 |
+| A runner credential reaches only the line path, the two file paths (`/v1/runner/files/:sha256`) and `DELETE /v1/runners/current` | Sign-in spec section 5.10 |
 | The hub checks that the runner id of `hello` is the id of the credential (`runner_mismatch`). The runner checks the hub id in `welcome` (`hub_mismatch`) | Sign-in spec section 5.8 |
 | A 401 on the line stops the tries. The runner reports `refused` | Sign-in spec section 5.8 |
 | A removal closes each stream and the line of the credential within 1s | Sign-in spec section 5.10 |
@@ -194,7 +194,8 @@ Section 6.1.2 holds the costly choice. The pick: one row for each entry, as `run
 | `thread_entries` | `thread_id`, `seq`, `at` (bigint, ms), `turn`, `type`, `event` (json) | Primary key `(thread_id, seq)`. An index on `(thread_id, turn, seq)` finds the starts of turns for `tail` and `history`: the first `seq` of each `turn` (protocol section 5.13) |
 | `mailbox_commands` | `id` (the command id, primary key), `thread_id`, `runner_id`, `command` (json), `state`, `reason` (json), `at`, `sent_at`, `device_id`, `position` (bigserial) | `position` keeps the order in which commands came |
 | `thread_seen` | `thread_id` (primary key), `seq` | The seen mark of the hub. Only grows |
-| `hub_files` | `sha256` (primary key), `bytes`, `media_type`, `name`, `created_at` | The bytes are files in the data folder, `hub-files/<sha256>` |
+| `hub_files` | `sha256` (primary key), `bytes`, `media_type`, `name`, `created_at`, `last_put_at` | The bytes are files in the data folder, `hub-files/<sha256>`. Each put moves `last_put_at` (issue 10) |
+| `thread_files` | `thread_id`, `sha256` | Primary key `(thread_id, sha256)`. One row for each file that an entry of the copy names, written with the entries. It goes with the entries (issue 10) |
 
 - The columns use `json`, as `run_events` does, so the hub stores the text that the runner sent.
 - A `reset` of a log (a new log id, or an entry that differs) deletes the rows of that thread and takes the log from 1 (protocol section 5.7). It is one transaction.
@@ -265,12 +266,16 @@ The sign-in spec removes the credential and closes the line. This spec adds:
 Section 6.1.5 holds the costly choice. The pick: the runner sends each file that an entry of a copied thread names, in the background.
 
 - `PUT /v1/runner/files/:sha256` with the runner credential and the bytes. The hub checks the hash and the size, writes `hub-files/<sha256>`, then the row. The same hash again answers 200 with no write.
-- `GET /v1/runner/files/:sha256` with the runner credential gives the bytes of a file that a device uploaded to the hub. The runner reads them before it accepts the command that names the file (protocol section 5.6).
+- `PUT` answers 409 `file_unnamed` for a file that no entry of a live copy of that runner names (issue 10).
+- `GET /v1/runner/files/:sha256` with the runner credential gives the bytes of a file that a device uploaded to the hub. The runner reads them before it accepts the command that names the file (protocol section 5.6). The hub serves a file only when a waiting or sent command of that same runner names it. Each other hash answers 404.
 - These are the two new paths that a runner credential reaches. The sign-in spec lists the line path and `DELETE /v1/runners/current` today. This spec adds these two.
 - The runner sends a file after the batch that names it is acked, and before it sends more files of later batches. A file never blocks a batch (rule 3).
 - The limits are the limits of the runner store: an image up to 10 MiB, another file up to 50 MiB (the build 3 plan, decision 5, from T3 Code).
+- `POST /v1/attachments?name=` on the hub takes the bytes of a device, with the codes of the same path on the runner (issue 11). The SHA-256 of the bytes is the id, and the same bytes again answer the same id with no new file.
 - `GET /v1/attachments/:id` on the hub serves the bytes to a device. A file that has not come yet answers 404 with `file_pending`. The screen shows "On the Mac. Not copied yet."
-- A daily sweep deletes each file that no entry and no waiting command names.
+- Each put has a time limit for its whole body: 60s, then its length at 32 KiB/s, with 408 `timeout` after it (issue 11). A file of 50 MiB gets about 27.7m. So a body that trickles cannot hold its count of the free disk for as long as it stays connected.
+- A device puts a file again before a command when its last put is older than 1h (issue 11). A younger put is safe inside the 24h of the sweep.
+- A daily sweep deletes each file that no entry and no waiting or sent command names, once its last put is older than 24h. A sent command goes back to waiting after a drop, so its files stay (issue 10).
 
 ### 5.11 Push
 

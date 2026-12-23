@@ -28,6 +28,9 @@ export * from "./thread-reference"
 // More drivers, issue 01.
 export * from "./providers"
 
+// The thread protocol, issue 07: the tail read and the history pages.
+export * from "./history"
+
 // More drivers, issue 08.
 export * from "./limits"
 
@@ -42,3 +45,9 @@ export * from "./summary-facts"
 
 // Thread protocol issue 14: the search of log text.
 export * from "./search"
+
+// Hub copy issue 10: the files of a thread.
+export * from "./files"
+
+// Chips follow-up: the rule of the hidden characters.
+export * from "./hidden"

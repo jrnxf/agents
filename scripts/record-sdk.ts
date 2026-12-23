@@ -797,6 +797,7 @@ async function recordThreadList(): Promise<void> {
     threads: () => threads,
     state: () => null,
     log: () => null,
+    startsLater: () => false,
     command: refused,
     driver: () => null,
     modeOf: () => null,
