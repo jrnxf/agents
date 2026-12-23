@@ -99,7 +99,7 @@ const badTime: Refusal = {
 
 const badText: Refusal = {
   code: COPY_REFUSAL.badText,
-  message: "The turn or the type of an entry holds U+0000.",
+  message: "The log id, or the turn or the type of an entry, holds U+0000.",
 }
 
 const nextChange = sql`nextval('thread_copy_changes')`
@@ -129,6 +129,8 @@ export async function copyIndex(
   runner: string,
   item: IndexThread,
 ): Promise<CopyResult> {
+  // `log_id` is a text column, which refuses U+0000.
+  if (item.log.includes("\u0000")) return { kind: "refused", reason: badText }
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const row = await lockCopy(tx, item.thread)
@@ -572,6 +574,7 @@ async function dropLog(tx: Orm, thread: string): Promise<void> {
 // refuses U+0000, and the throw would close the line for each thread. The
 // event itself is a json column, which keeps it as the escape `\u0000`.
 function refuseStore(frame: LineEntries): Refusal | null {
+  if (frame.log.includes("\u0000")) return badText
   for (const entry of frame.entries) {
     if (entry.seq > PG_INTEGER_MAX) return seqTooLarge
     if (!Number.isSafeInteger(entry.at)) return badTime

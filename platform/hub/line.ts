@@ -342,7 +342,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
       return
     }
     const at = now()
-    const name = Array.from(frame.name)
+    // `hub_runners.name` is a text column, which refuses U+0000.
+    const name = Array.from(frame.name.replaceAll("\u0000", ""))
       .slice(0, RUNNER_NAME_MAX_LENGTH)
       .join("")
     // The hello passed its checks, so the timer stops before the write. A

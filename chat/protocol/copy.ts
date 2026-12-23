@@ -33,7 +33,7 @@ export const COPY_REFUSAL = {
   seqTooLarge: "copy_seq_too_large",
   /** The `at` of an entry is not a whole number of ms that the hub can store. */
   badTime: "copy_entry_time_invalid",
-  /** The `turn` or the `type` of an entry holds U+0000, which a text column refuses. */
+  /** The log id, or the `turn` or the `type` of an entry, holds U+0000, which a text column refuses. */
   badText: "copy_entry_text_invalid",
 } as const
 
