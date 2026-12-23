@@ -513,7 +513,10 @@ export function startRunner(options: RunnerOptions): Runner {
       .recover({
         resumeCutTurn: resume && resumesCutTurn(store.settings(), place),
       })
-      .then(settle, settle)
+      .then((outcome) => {
+        if (outcome === "idle") idleAtStart.add(thread)
+        settle()
+      }, settle)
   }
 
   /**
@@ -537,9 +540,10 @@ export function startRunner(options: RunnerOptions): Runner {
    * it, the oldest message first, across threads: each start waits for the
    * one before it.
    */
-  async function pauseChanged() {
+  async function pauseChanged(only?: ReadonlySet<string>) {
     const order = [...hosts.values()]
       .filter((host) => !host.closed && !host.deleting)
+      .filter((host) => only === undefined || only.has(host.thread))
       .map((host) => ({ host, since: host.waitingSince() ?? Infinity }))
       .toSorted((a, b) => a.since - b.since)
     for (const { host } of order) {
@@ -631,6 +635,8 @@ export function startRunner(options: RunnerOptions): Runner {
       store.receipts(thread).some((kept) => kept.command.id === one),
   })
   const startedAt = (options.now ?? Date.now)()
+  // The threads that came out of the restart rule with no cut turn.
+  const idleAtStart = new Set<string>()
   const ready = Promise.all(store.threads().map((row) => open(row.id))).then(
     () =>
       sweepShellRecords(records, { keep: named, booted: processes.bootedAt }),
@@ -729,6 +735,18 @@ export function startRunner(options: RunnerOptions): Runner {
 
   const recovered = ready.then(
     () => (stopped ? undefined : children.recover(startedAt)),
+    () => undefined,
+  )
+
+  // A stop during "Take new runs" leaves the rest of the queue in idle
+  // threads, and the recover of a host starts no queued message. So a start
+  // with new runs not paused runs the same pass once (runner issue 17). A
+  // thread whose cut turn waits for the owner keeps its queue, as before.
+  void ready.then(
+    () =>
+      stopped || store.settings().paused
+        ? undefined
+        : pauseChanged(idleAtStart),
     () => undefined,
   )
 

@@ -140,11 +140,12 @@ export function makeQueue(options: {
     (from.kept ?? []).map((one) => [one.command.id, one]),
   )
   let turn: string | null = from.turn ?? null
-  // The store keeps no time of a saved message, so each one waits from the
-  // start of the queue, in its order.
-  const startedAt = now()
+  // A saved message keeps the time it joined the queue, so the oldest
+  // message across threads still starts first after a restart. A message
+  // that a runner saved before it kept the time waits from the load.
+  const loadedAt = now()
   let waiting: Waiting[] = (from.queued ?? []).map((queued) => ({
-    at: startedAt,
+    at: queued.at ?? loadedAt,
     command: queued.id,
     draft: {
       id: queued.draftId ?? queued.id,
@@ -167,9 +168,10 @@ export function makeQueue(options: {
   function state(): QueueState {
     return {
       turn,
-      queued: waiting.map(({ command, draft, from }) => ({
+      queued: waiting.map(({ command, draft, from, at }) => ({
         id: command,
         text: draft.text,
+        at,
         draftId: draft.id,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.notes ? { notes: draft.notes } : {}),

@@ -148,6 +148,8 @@ type Harness = {
   resumeCutTurn: boolean
   /** The keep-awake of the core in place of the fake, when set. */
   keepAwake: RunnerOptions["keepAwake"] | null
+  /** The clock of the core in place of Date.now, when set. */
+  now: (() => number) | null
   runner: Runner
   /** Starts a core on the folder, after a stop of the one before. */
   start(): Promise<Runner>
@@ -172,6 +174,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
     make: null,
     resumeCutTurn: true,
     keepAwake: null,
+    now: null,
     runner: undefined as unknown as Runner,
     async start() {
       await h.runner.stop()
@@ -198,6 +201,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
         setTurns: (n) => h.turns.push(n),
         stop() {},
       },
+      ...(h.now === null ? {} : { now: h.now }),
     })
     runners.push(runner)
     h.runner = runner
@@ -2537,8 +2541,8 @@ describe("pause new runs", () => {
     expect(runner.state(h.thread)?.reason).toBeUndefined()
   })
 
-  // Bug: a cancel while paused started the next queued message.
-  test("a cancel while paused ends the turn and leaves the next message queued", async () => {
+  // Bug: a cancel or a Send now while paused started a queued message.
+  test("a cancel or a Send now while paused ends the turn and starts nothing", async () => {
     const h = harness()
     const runner = await h.start()
     await runner.command(create(h, "a"))
@@ -2555,6 +2559,43 @@ describe("pause new runs", () => {
     await settle(h)
     expect(starts(driver(h))).toEqual(["a"])
     expect(queued(runner, h.thread)).toEqual(["b"])
+
+    runner.changeSettings({ paused: false })
+    await waitFor(() => starts(driver(h)).length === 2, "the start of b")
+    runner.changeSettings({ paused: true })
+    await runner.command(send(h, "c", "interrupt"))
+    await stateIs(h, "idle")
+    await settle(h)
+    expect(starts(driver(h))).toEqual(["a", "b"])
+    expect(queued(runner, h.thread)).toEqual(["c"])
+  })
+
+  // Bug: Take new runs while a turn ran started the next message beside
+  // it, so two turns of one thread ran at once.
+  test("Take new runs while a turn runs starts the next message only after it ends", async () => {
+    const h = harness()
+    // Each call, also one that the fake refuses because a turn still runs.
+    const calls: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        calls.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    runner.changeSettings({ paused: true })
+    await runner.command(send(h, "b"))
+    runner.changeSettings({ paused: false })
+    await settle(h)
+    expect(calls).toEqual(["a"])
+    expect(queued(runner, h.thread)).toEqual(["b"])
+
+    driver(h).release()
+    await waitFor(() => calls.length === 2, "the start of b")
+    expect(starts(driver(h))).toEqual(["a", "b"])
   })
 
   // Bug: a restart forgot the pause, or the pause also held the resume of
@@ -2577,10 +2618,51 @@ describe("pause new runs", () => {
     expect(queued(runner, h.thread)).toEqual(["b"])
   })
 
-  // Bug: Take new runs started the threads in the order of the map, not
-  // the oldest waiting message first.
-  test("Take new runs starts the oldest waiting message first, across threads", async () => {
+  // Bug: a stop during Take new runs left the rest of the queue waiting
+  // after the restart, with new runs no longer paused.
+  test("a start with new runs not paused starts the queue of an idle thread, and not of a thread whose cut turn waits", async () => {
     const h = harness()
+    h.resumeCutTurn = false
+    const calls: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        calls.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    driver(h).release()
+    await stateIs(h, "idle")
+    const cut = { thread: crypto.randomUUID() }
+    await runner.command(create(cut, "c1"))
+    await driver(h).held()
+    await runner.command(send(cut, "c2"))
+    runner.changeSettings({ paused: true })
+    await runner.command(send(h, "b"))
+    await runner.stop()
+    // The pause went off, and the stop came before the start of b.
+    const store = openStore({ folder: h.folder })
+    store.changeSettings({ paused: false })
+    store.close()
+
+    const again = await h.start()
+    await again.ready
+    await waitFor(() => calls.includes("b"), "the start of b")
+    await settle({ ...h, ...cut, runner: again })
+    expect(calls).toEqual(["a", "c1", "b"])
+    expect(queued(again, cut.thread)).toEqual(["c2"])
+  })
+
+  // Bug: Take new runs started the threads in the order of the map, not
+  // the oldest waiting message first, and a restart forgot when each
+  // message joined the queue.
+  test("Take new runs starts the oldest waiting message first, across threads and after a restart", async () => {
+    const h = harness()
+    let clock = 1_000
+    h.now = () => clock
     const order: string[] = []
     h.wrap = (fake) => ({
       ...fake,
@@ -2598,12 +2680,16 @@ describe("pause new runs", () => {
     runner.changeSettings({ paused: true })
     const other = { thread: crypto.randomUUID() }
     expect((await runner.command(create(other, "b1"))).state).toBe("accepted")
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    clock += 1_000
     await runner.command(send(h, "a2"))
     expect(order).toEqual(["a1"])
     expect(queued(runner, other.thread)).toEqual(["b1"])
 
-    runner.changeSettings({ paused: false })
+    // The thread of a2 loads first, at the same time as the other.
+    clock += 1_000
+    const again = await h.start()
+    await again.ready
+    again.changeSettings({ paused: false })
     await waitFor(() => order.length === 3, "both starts")
     expect(order).toEqual(["a1", "b1", "a2"])
   })

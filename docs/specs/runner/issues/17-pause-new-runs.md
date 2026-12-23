@@ -33,24 +33,29 @@ The Machines screen of the desktop shell has the toggle "Pause new runs" for Thi
 - With `paused` on, a `message.send` to an idle thread queues it, and a running turn ends with its own `result`. "Take new runs" starts it (spec section 9, item 13).
 - With `paused` on, a cancel of a running turn ends the turn, and the next queued message stays queued.
 - A pause survives a restart of the runner. A cut turn still resumes by the restart rule.
-- "Take new runs" starts the oldest queued message first, across threads.
+- "Take new runs" starts the oldest queued message first, across threads, also after a restart.
+- A start with the pause off starts the queue of each idle thread.
 - `bun preflight` passes.
 
 ## The picks of the build
 
 1. **The reason of a held thread is text for the owner.** The state of a thread with a queued message, no turn and the pause on gets `reason: "New runs are paused on this Mac."` (`PAUSED_REASON` in `runner/thread/host.ts`). `reason` is already text for the owner when a thread cannot run (the composer shows it when send is off), so a code would break that use.
-2. **The order after a restart is approximate.** The store keeps no time for a queued message. A queue that a restart loads gives each saved message the time of its load. So "Take new runs" after a restart starts those threads in load order, before the messages that came after the restart. The order of the messages of one thread does not change.
+2. **A queued message keeps its time.** The saved JSON of each queued message gets `at`, the time it joined the queue, as Jenkins keeps `inQueueSince` for each queued item. So "Take new runs" after a restart still starts the oldest message first. The column already holds JSON text, so no store step is needed. A message that an older runner saved has no `at`, and it counts from the load of its queue. The order of the messages of one thread does not change.
 3. **A task turn runs while paused.** The queue `begin` of issue 16 does not read the pause. When a task turn ends, the next queued message stays held. If issue 16 lands after this issue, the same rule holds with no change, because the gate is in the start of the next queued message.
 4. **Each start goes through one gate.** `turn.retry`, `thread.send` (the notice of a child) and a fix of auto-fix each send a `message.send` to the queue, so the gate of the queue holds all of them. The first message of a `thread.create` waits in the queue too.
+5. **A start with the pause off runs "Take new runs" once.** A stop during "Take new runs" leaves the rest of the queue in idle threads, and the restart rule starts no queued message. So after the start, each thread that came out of the restart rule with no cut turn starts its first message, the oldest first. A thread whose cut turn waits for the owner keeps its queue, as before.
+6. **The store step reads the columns first.** SQLite has no `ADD COLUMN IF NOT EXISTS`, so the step adds `paused` only when `PRAGMA table_info(settings)` does not list it. A dev store that ran the step at another number still opens.
 
 ## Tests
 
 1. "a pause holds a new message, the running turn ends, and Take new runs starts it" (assert: a pause cuts the turn that runs, or a held message starts at once)
-2. "a cancel while paused ends the turn and leaves the next message queued" (assert: a cancel while paused starts the next queued message)
+2. "a cancel or a Send now while paused ends the turn and starts nothing" (assert: a cancel or a Send now while paused starts a queued message)
 3. "a pause holds after a restart, and a cut turn still resumes" (assert: a pause is lost at a restart, or it blocks the restart rule)
-4. "Take new runs starts the oldest waiting message first, across threads" (assert: the threads start in an arbitrary order)
+4. "Take new runs starts the oldest waiting message first, across threads and after a restart" (assert: the threads start in an arbitrary order, or a restart forgets when each message joined the queue)
+5. "Take new runs while a turn runs starts the next message only after it ends" (assert: two turns of one thread start at once)
+6. "a start with new runs not paused starts the queue of an idle thread, and not of a thread whose cut turn waits" (assert: a stop during "Take new runs" strands the rest of the queue, or the start skips the owner's wait)
 
-All four are in `runner/core/core.test.ts`, with the fake driver and a throwaway store.
+All six are in `runner/core/core.test.ts`, with the fake driver and a throwaway store.
 
 ## Files
 

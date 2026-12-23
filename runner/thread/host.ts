@@ -162,15 +162,23 @@ export const HOST_REFUSAL = {
  */
 export const PAUSED_REASON = "New runs are paused on this Mac."
 
+/**
+ * How a thread came out of the restart rule: `idle` with no cut turn,
+ * `resumed` with its cut turn running again, or `waits` with its cut turn
+ * waiting for the owner.
+ */
+export type RecoverOutcome = "idle" | "resumed" | "waits"
+
 export type ThreadHost = {
   readonly thread: string
   /** Does one command. A command with a known id gets its first receipt. */
   command(command: Command): Promise<Receipt>
   /**
    * Runs the restart rule (rule 6), as the first job of the lane. A command
-   * that comes during it waits. It resolves when the rule has decided.
+   * that comes during it waits. It resolves when the rule has decided, with
+   * how the thread came out of it.
    */
-  recover(options: { resumeCutTurn: boolean }): Promise<void>
+  recover(options: { resumeCutTurn: boolean }): Promise<RecoverOutcome>
   /**
    * The step of `thread.create` for a new host. A refused create writes
    * nothing, and the host stops.
@@ -1872,7 +1880,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return (end?.events ?? []).map((event) => append(end?.turn, event))
   }
 
-  async function recover({ resumeCutTurn }: { resumeCutTurn: boolean }) {
+  async function recover({
+    resumeCutTurn,
+  }: {
+    resumeCutTurn: boolean
+  }): Promise<RecoverOutcome> {
     // The agent process left from before ends first, so a resume never runs
     // a second agent on the session of the first one.
     const leftover = store.driver(thread)
@@ -1901,14 +1913,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const ran = plan.ran
     if (ran.kind === "none") {
       commit({ queue: queueState, driver: { process: null } }, [])
-      return
+      return "idle"
     }
     if (ran.kind === "wait") {
       commit(
         { queue: queueState, driver: { process: null } },
         stage(ends.get(ran.turn)),
       )
-      return
+      return "waits"
     }
     // A resume counts in a write of its own, before the driver call, so a
     // crash inside the resume still counts toward the limit.
@@ -1929,7 +1941,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
     // A stop came during the check, and the guard refused the resume. The
     // cut turn stays cut, so the next start resumes it (issue 07, item 1).
-    if (step.error !== undefined && closed) return
+    if (step.error !== undefined && closed) return "waits"
     if (step.error !== undefined) {
       // The driver refused the resume, so no turn runs: the cut turn waits
       // for the owner, as with no session to resume.
@@ -1942,14 +1954,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         { queue: step.state, driver: { process: null } },
         stage(end && { turn: end.turn, events }),
       )
-      return
+      return "waits"
     }
     commit({ queue: step.state, driver: { process: null } }, [
       ...before,
       ...step.entries,
     ])
+    return "resumed"
   }
-
   return {
     thread,
     command: (command) => serial(() => run(command)),
@@ -1957,7 +1969,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       serial(async () => {
         recovering = true
         try {
-          await recover(input)
+          return await recover(input)
         } catch (error) {
           // A failed check leaves the host stopped (rule 6). A resume that
           // started before the throw stops too.
