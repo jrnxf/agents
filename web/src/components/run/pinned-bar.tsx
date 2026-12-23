@@ -203,6 +203,103 @@ function leavesFrame(
 }
 
 /**
+ * Hides the pinned bar on the scroll of the transcript, in the frame of the
+ * scroll, while buttons are in view. Give it to the box of the bar.
+ *
+ * useLeftView hides the bar too, but an observer reports after the frame
+ * paints, and its state commits later still. The compositor also moves the
+ * scroll a frame before the main thread runs. So a fling to the end painted
+ * the bar over the retry for two frames (33ms), and a hide in the scroll
+ * event would still paint it for one. An animation on a scroll timeline runs
+ * on the compositor with the scroll. It must be in effect at every offset:
+ * one that starts to take effect in the middle of the scroll reached the
+ * compositor a frame late in Chromium. So one animation covers the whole
+ * scroll, at opacity 1, with a step to 0 over each range of offsets in which
+ * buttons are in view, as useLeftView counts them. With no scroll timelines
+ * in the browser, useLeftView alone hides the bar.
+ */
+export function useBarFade(
+  anchors: Anchors,
+): React.RefCallback<HTMLDivElement> {
+  return React.useCallback(
+    (box: HTMLDivElement | null) => {
+      if (box === null || typeof ScrollTimeline === "undefined") return
+      const [first] = anchors.values()
+      if (first === undefined) return
+      const viewport = first.closest<HTMLElement>(
+        "[data-slot=message-scroller-viewport]",
+      )
+      if (viewport === null) return
+      const fade = box.animate(null, {
+        timeline: new ScrollTimeline({ source: viewport, axis: "block" }),
+        fill: "both",
+      })
+      const effect = fade.effect
+      if (!(effect instanceof KeyframeEffect)) return () => fade.cancel()
+      const check = () => effect.setKeyframes(fadeFrames(anchors, viewport))
+      check()
+      // As in useLeftAtEnd: the queue and the room of the bar set the height
+      // of the spacer at the end of the transcript. New keyframes on each
+      // size change, and a new animation on a new anchors map, may reach the
+      // compositor a frame late. That is accepted: a failed run does not
+      // stream, and anchors change seldom.
+      const sizes = new ResizeObserver(check)
+      sizes.observe(viewport)
+      for (const child of viewport.children) sizes.observe(child)
+      return () => {
+        sizes.disconnect()
+        fade.cancel()
+      }
+    },
+    [anchors],
+  )
+}
+
+/**
+ * The opacity of the bar over the scroll of the transcript, as keyframes
+ * from its top (offset 0) to its end (offset 1): 0 where an anchor is in
+ * view, else 1. An anchor shows IN_VIEW_RATIO of itself from the offset at
+ * which that much of it rose over the bottom of the frame, to the offset at
+ * which only that much of it is under the top. An anchor with no box, or
+ * taller than the frame, is skipped here: the fade stays at 1, while
+ * useLeftView may still hide the bar. That error is safe.
+ */
+function fadeFrames(anchors: Anchors, viewport: HTMLElement): Keyframe[] {
+  const end = viewport.scrollHeight - viewport.clientHeight
+  if (end <= 0) return []
+  const view = viewport.getBoundingClientRect()
+  const frameTop = view.top + viewport.clientTop
+  const frameHeight = viewport.clientHeight - overlayHeight(viewport)
+  const ranges: [number, number][] = []
+  for (const anchor of anchors.values()) {
+    const box = anchor.getBoundingClientRect()
+    if (box.height === 0 || box.height > frameHeight) continue
+    // The top of the anchor in the transcript, at offset 0.
+    const top = box.top - frameTop + viewport.scrollTop
+    const from = Math.max(0, top + IN_VIEW_RATIO * box.height - frameHeight)
+    const to = Math.min(end, top + (1 - IN_VIEW_RATIO) * box.height)
+    if (from <= to) ranges.push([from / end, to / end])
+  }
+  ranges.sort(([a], [b]) => a - b)
+  const merged: [number, number][] = []
+  for (const [from, to] of ranges) {
+    const last = merged.at(-1)
+    if (last !== undefined && from <= last[1]) last[1] = Math.max(last[1], to)
+    else merged.push([from, to])
+  }
+  // Two keyframes at one offset make a step. At offset 1 the last keyframe
+  // holds, so a range that reaches the end ends the list.
+  const frames: Keyframe[] = [{ offset: 0, opacity: 1 }]
+  for (const [from, to] of merged) {
+    frames.push({ offset: from, opacity: 1 }, { offset: from, opacity: 0 })
+    frames.push({ offset: to, opacity: 0 })
+    if (to < 1) frames.push({ offset: to, opacity: 1 })
+  }
+  if (frames.at(-1)?.opacity === 1) frames.push({ offset: 1, opacity: 1 })
+  return frames
+}
+
+/**
  * Hides the "Latest" pill of the transcript while it lies over the buttons
  * at the steps, so they stay in reach. The pill keeps its place above the
  * composer, as the scroll button of T3 Code does, and the buttons win the
