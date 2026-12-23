@@ -69,7 +69,8 @@ import {
   type UserContent,
 } from "@jrnxf/agents/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
-import { lstatSync, mkdirSync } from "node:fs"
+import { lstatSync, mkdirSync, realpathSync } from "node:fs"
+import { resolve as resolvePath } from "node:path"
 
 import { claudeWindow, planLimits } from "../../limits"
 import { redactedSink } from "../../mcp/redact"
@@ -139,6 +140,13 @@ export type ClaudeDriverOptions = {
   /** The query of the SDK. The tests pass a fake that plays recordings. */
   query?: typeof sdkQuery
   pathToClaudeCodeExecutable?: string
+  /**
+   * The data folder of the runner. Each query denies the agent a write in
+   * it (runner spec 5.9), so a thread in home, or in a place folder above
+   * the data folder, cannot change its store, its copies or the runner binary.
+   * Required, so a driver without the rule does not type-check.
+   */
+  dataFolder: string
   /**
    * Runs before each query. The runner puts back a CLI copy that another
    * runner of this user removed (`runner/drivers/claude/extract.ts`).
@@ -862,6 +870,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
   }
 
+  // Once for the driver: the data folder of the runner does not move while
+  // it runs.
+  const deny = denyWrite(config.dataFolder)
+
   function queryOptions(
     q: Live,
     resume: string | null,
@@ -880,6 +892,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     return {
       cwd: config.cwd,
       ...(files === null ? {} : { additionalDirectories: [files] }),
+      // The data folder stays outside every folder the agent can write
+      // (runner spec 5.9). A deny rule holds in every mode, bypass too, and
+      // Claude Code adds it to the write rules of the Bash sandbox. The
+      // flag settings join the settings of the owner, so their rules stay.
+      settings: { permissions: { deny } },
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3).
       settingSources: ["user", "project", "local"],
@@ -1298,4 +1315,65 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       await last
     },
   }
+}
+
+/** The characters that a rule of Claude Code reads as a glob. */
+const GLOB = /[*?[\]\\]/
+
+/**
+ * A data folder that the deny rule cannot pin. A glob character in a folder
+ * above the last one leaves that folder free to move: in a live run of
+ * Claude Code 2.1.332, sandboxed Bash moved `d[x]` past the rule
+ * `d?x?/runner/**`. The agent could then put a link there, and the runner
+ * would open a store that the agent owns.
+ */
+export class DataFolderRefused extends Error {
+  constructor(path: string) {
+    super(
+      `The data folder ${path} has one of * ? [ ] \\ in a folder above its last one, so the deny rule of a Claude thread cannot hold it. Set AGENTS_RUNNER_DATA to a folder with no such character above its last one.`,
+    )
+    this.name = "DataFolderRefused"
+  }
+}
+
+/**
+ * The `Edit` deny rules for a folder: its path and, when a link sits on the
+ * way, its real path. `//` starts an absolute path in a rule of Claude Code.
+ * Each path goes through `rulePath`. It throws `DataFolderRefused` for a
+ * path that the rule cannot pin.
+ */
+export function denyWrite(folder: string): string[] {
+  const paths = [resolvePath(folder)]
+  try {
+    const real = realpathSync(folder)
+    if (real !== paths[0]) paths.push(real)
+  } catch {
+    // The runner makes the data folder before a thread starts.
+  }
+  for (const path of paths) {
+    if (
+      path
+        .split("/")
+        .slice(0, -1)
+        .some((segment) => GLOB.test(segment))
+    ) {
+      throw new DataFolderRefused(path)
+    }
+  }
+  return paths.map((path) => `Edit(/${rulePath(path)}/**)`)
+}
+
+/**
+ * A path as the pattern of a rule. Claude Code reads an `Edit` rule as a
+ * gitignore pattern, and gives it to the Bash sandbox as a glob, so a glob
+ * character in the last folder would change what the rule names: a folder
+ * `d[x]` would stay writable. A backslash escape holds for the Write tool
+ * but not for the sandbox, so each such character becomes `?`, which both
+ * read as one character (live runs of Claude Code 2.1.332: the Write tool,
+ * a `touch` and a `mv` of the folder were all refused). The rule then also
+ * covers a path that differs only in that character. `denyWrite` refuses a
+ * glob character above the last folder.
+ */
+export function rulePath(path: string): string {
+  return path.replace(new RegExp(GLOB.source, "g"), "?")
 }
