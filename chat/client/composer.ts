@@ -437,8 +437,12 @@ export function notePlace(
   }
 }
 
-/** The copy of the target of a note, as plain text. */
-function noteCopy(anchor: Anchor): string {
+/**
+ * The copy of the target of a note, as plain text. An anchor of a kind that
+ * this reader does not know shows the copy field of a kind it knows, when it
+ * has one (notes spec rule 3): `quote`, `label` or `lines`.
+ */
+export function noteCopy(anchor: Anchor): string {
   const on = knownAnchor(anchor)
   switch (on?.kind) {
     case "text":
@@ -449,8 +453,17 @@ function noteCopy(anchor: Anchor): string {
     case "page":
       // The place shows the selector already.
       return on.quote ?? on.label ?? ""
-    case undefined:
-      return ""
+    case undefined: {
+      const fields: Record<string, unknown> = anchor
+      const lines =
+        typeof fields.lines === "string"
+          ? fields.lines.replaceAll(/^[+ -]/gm, "")
+          : undefined
+      const copy = [fields.quote, fields.label, lines].find(
+        (value) => typeof value === "string" && value.trim() !== "",
+      )
+      return typeof copy === "string" ? copy : ""
+    }
   }
 }
 

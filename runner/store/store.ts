@@ -5,8 +5,20 @@
 // gives each its `seq`. The commit of a step writes the staged entries, the
 // receipt, the queue and the driver data in one transaction. After a crash,
 // the store holds all of them or none.
+import { searchText, titleText } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
-import { and, asc, eq, gt, isNull, ne, notInArray, or, sql } from "drizzle-orm"
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -21,10 +33,15 @@ import {
   pullRequests,
   queued,
   receipts,
+  repositorySettings,
   runner,
+  searchRows,
+  searchThreads,
+  searchTrash,
   settings,
   threads,
 } from "./schema"
+import { searchLog, searchRowid } from "./search"
 
 import type {
   Command,
@@ -32,7 +49,11 @@ import type {
   KeptCommand,
   LogCursor,
   QueuedDraft,
+  KeepAwake,
   Receipt,
+  SearchAnswer,
+  SearchQuery,
+  RunnerSettingsPatch,
   ThreadPlace,
 } from "@jrnxf/agents/chat/protocol"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
@@ -97,7 +118,13 @@ export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
 }
 
 /** The settings of the runner (tools for threads spec 5.11). */
-export type StoredSettings = { autoFix: boolean }
+export type StoredSettings = {
+  autoFix: boolean
+  keepAwake: KeepAwake
+  resumeCutTurn: boolean
+  /** The overrides of each repository, by its `owner/name`. */
+  repositories: Record<string, { resumeCutTurn: boolean }>
+}
 
 /** The state name of a thread, and the time in ms that it got it. */
 export type StateMark = { name: string; since: number }
@@ -254,8 +281,11 @@ export type Store = {
   clearTries(key: { thread: string; repository: string; number: number }): void
   /** The settings of the runner. */
   settings(): StoredSettings
-  /** Changes the settings that the patch names, and gives them all. */
-  changeSettings(patch: Partial<StoredSettings>): StoredSettings
+  /**
+   * Changes the settings that the patch names, in one transaction, and
+   * gives them all. A null override of a repository removes it.
+   */
+  changeSettings(patch: RunnerSettingsPatch): StoredSettings
   /**
    * A write outside a step (rule 2): the count of restart recoveries,
    * before the driver call of a resume.
@@ -287,6 +317,8 @@ export type Store = {
    * retry of the delete gets it, also after a restart (protocol rule 6).
    */
   deleteThread(thread: string, receipt?: KeptCommand): void
+  /** The search of log text (thread protocol 5.22). */
+  search(query: SearchQuery): SearchAnswer
   /** The rows of the attachment store (runner spec 5.16). */
   readonly attachments: AttachmentRows
   close(): void
@@ -297,6 +329,145 @@ export type StoreOptions = {
   folder: string
   /** The clock of `at`, in ms. */
   now?: () => number
+}
+
+/** The transaction of a write. */
+type Tx = Parameters<Parameters<BunSQLiteDatabase["transaction"]>[0]>[0]
+
+/**
+ * The rows of the log search for the entries of one step (thread protocol
+ * 5.22), in the transaction of the entries. The id of a row names the thread
+ * and the entry (./search.ts), and the triggers of `search_rows` keep the
+ * FTS5 index in step. A title replaces the row of the title, and an empty
+ * title only removes it.
+ */
+function writeSearchRows(
+  tx: Tx,
+  thread: string,
+  staged: StoredEntry<{ type: string }>[],
+): void {
+  const rows: { seq: number; text: string }[] = []
+  let title: { seq: number; text: string } | undefined
+  for (const entry of staged) {
+    const text = searchText(entry.event)
+    if (text !== null) rows.push({ seq: entry.seq, text })
+    const next = titleText(entry.event)
+    if (next !== undefined) title = { seq: entry.seq, text: next }
+  }
+  if (rows.length === 0 && title === undefined) return
+  const [found] = run(() =>
+    tx
+      .select({ id: searchThreads.id, titleSeq: searchThreads.titleSeq })
+      .from(searchThreads)
+      .where(eq(searchThreads.thread, thread))
+      .all(),
+  )
+  const key =
+    found ??
+    run(() =>
+      tx
+        .insert(searchThreads)
+        .values({ thread })
+        .returning({ id: searchThreads.id, titleSeq: searchThreads.titleSeq })
+        .get(),
+    )
+  if (title !== undefined) {
+    if (key.titleSeq !== null) {
+      const old = searchRowid(key.id, key.titleSeq)
+      run(() =>
+        tx
+          .delete(searchRows)
+          .where(eq(searchRows.id, sql`${old}`))
+          .run(),
+      )
+    }
+    if (title.text !== "") rows.push(title)
+    const titleSeq = title.text === "" ? null : title.seq
+    run(() =>
+      tx
+        .update(searchThreads)
+        .set({ titleSeq })
+        .where(eq(searchThreads.id, key.id))
+        .run(),
+    )
+  }
+  if (rows.length === 0) return
+  // The id passes as a bigint: past 2^53 a number loses its low bits.
+  run(() =>
+    tx
+      .insert(searchRows)
+      .values(
+        rows.map((row) => ({
+          id: sql<number>`${searchRowid(key.id, row.seq)}`,
+          text: row.text,
+        })),
+      )
+      .run(),
+  )
+}
+
+/**
+ * Takes a deleted thread out of the log search: its key leaves
+ * `search_threads`, so no search finds its rows, and goes to `search_trash`.
+ * The rows stay for `pruneSearchRows`, because their removal from the FTS5
+ * index costs time for each row.
+ */
+function trashSearchRows(tx: Tx, thread: string): boolean {
+  const [found] = run(() =>
+    tx
+      .delete(searchThreads)
+      .where(eq(searchThreads.thread, thread))
+      .returning({ id: searchThreads.id })
+      .all(),
+  )
+  if (found === undefined) return false
+  run(() => tx.insert(searchTrash).values({ key: found.id }).run())
+  return true
+}
+
+/** The count of rows that one call of `pruneSearchRows` removes at most. */
+const PRUNE_BATCH = 100
+/** The count of failed batches in a row after which the removal stops. */
+const PRUNE_TRIES = 5
+/** The pause before a failed batch runs again. */
+const PRUNE_RETRY_MS = 1000
+
+/**
+ * Removes at most `PRUNE_BATCH` rows of one deleted thread from the log
+ * search, in a short transaction of its own. Gives true while rows of
+ * deleted threads remain.
+ */
+function pruneSearchRows(orm: BunSQLiteDatabase): boolean {
+  return orm.transaction(
+    (tx) => {
+      const trash = run(() =>
+        tx.select({ key: searchTrash.key }).from(searchTrash).limit(1).get(),
+      )
+      if (trash === undefined) return false
+      const from = searchRowid(trash.key, 0)
+      const to = from + 2n ** 32n
+      const batch = tx
+        .select({ id: searchRows.id })
+        .from(searchRows)
+        .where(sql`${searchRows.id} >= ${from} AND ${searchRows.id} < ${to}`)
+        .limit(PRUNE_BATCH)
+      // Only the count of the ids counts: past 2^53 a number is not exact.
+      const removed = run(() =>
+        tx
+          .delete(searchRows)
+          .where(inArray(searchRows.id, batch))
+          .returning({ id: searchRows.id })
+          .all(),
+      )
+      if (removed.length < PRUNE_BATCH) {
+        run(() =>
+          tx.delete(searchTrash).where(eq(searchTrash.key, trash.key)).run(),
+        )
+      }
+      return true
+    },
+    { behavior: "immediate" },
+  )
 }
 
 function parseEntries(rows: { body: string }[]): Entry[] {
@@ -478,15 +649,67 @@ export function openStore(options: StoreOptions): Store {
 
   const lanes = new Map<string, Lane & { stop(): void }>()
 
+  // The removal of the search rows of deleted threads: one batch for each
+  // turn of the event loop, so a delete of a long thread does not hold the
+  // runner. A store that closes with rows left goes on at the next open.
+  // A failed batch (a busy store, for example) tries again after a pause, up
+  // to PRUNE_TRIES times in a row. After that the removal waits for the next
+  // delete or open.
+  let pruneTimer: ReturnType<typeof setTimeout> | null = null
+  let pruneFails = 0
+  let closed = false
+  function prune(delay = 0): void {
+    if (pruneTimer !== null || closed) return
+    pruneTimer = setTimeout(() => {
+      pruneTimer = null
+      if (closed) return
+      try {
+        const more = pruneSearchRows(orm)
+        pruneFails = 0
+        if (more) prune()
+      } catch (error) {
+        pruneFails += 1
+        if (pruneFails < PRUNE_TRIES) {
+          prune(PRUNE_RETRY_MS)
+          return
+        }
+        pruneFails = 0
+        console.error("The removal of old search rows failed.", error)
+      }
+    }, delay)
+  }
+  prune()
+
   function readSettings(): StoredSettings {
     const row = run(() =>
       orm
-        .select({ autoFix: settings.autoFix })
+        .select({
+          autoFix: settings.autoFix,
+          keepAwake: settings.keepAwake,
+          resumeCutTurn: settings.resumeCutTurn,
+        })
         .from(settings)
         .where(eq(settings.key, 1))
         .get(),
     )
-    return { autoFix: row?.autoFix ?? false }
+    const overrides = run(() =>
+      orm
+        .select()
+        .from(repositorySettings)
+        .orderBy(asc(repositorySettings.repository))
+        .all(),
+    )
+    return {
+      autoFix: row?.autoFix ?? false,
+      keepAwake: row?.keepAwake ?? "power",
+      resumeCutTurn: row?.resumeCutTurn ?? true,
+      repositories: Object.fromEntries(
+        overrides.map((o) => [
+          o.repository,
+          { resumeCutTurn: o.resumeCutTurn },
+        ]),
+      ),
+    }
   }
 
   function lastSeq(thread: string): number {
@@ -575,6 +798,7 @@ export function openStore(options: StoreOptions): Store {
               body: JSON.stringify(entry),
             }))
             run(() => tx.insert(entries).values(rows).run())
+            writeSearchRows(tx, thread, staged)
           }
           if (step.receipt) {
             const { command, receipt } = step.receipt
@@ -981,16 +1205,47 @@ export function openStore(options: StoreOptions): Store {
     settings: readSettings,
 
     changeSettings(patch) {
-      if (patch.autoFix !== undefined) {
-        const autoFix = patch.autoFix
-        run(() =>
-          orm
-            .insert(settings)
-            .values({ key: 1, autoFix })
-            .onConflictDoUpdate({ target: settings.key, set: { autoFix } })
-            .run(),
-        )
+      const { autoFix, keepAwake, resumeCutTurn } = patch
+      const row = {
+        ...(autoFix === undefined ? {} : { autoFix }),
+        ...(keepAwake === undefined ? {} : { keepAwake }),
+        ...(resumeCutTurn === undefined ? {} : { resumeCutTurn }),
       }
+      orm.transaction(
+        (tx) => {
+          if (Object.keys(row).length > 0) {
+            run(() =>
+              tx
+                .insert(settings)
+                .values({ key: 1, ...row })
+                .onConflictDoUpdate({ target: settings.key, set: row })
+                .run(),
+            )
+          }
+          for (const [repository, override] of Object.entries(
+            patch.repositories ?? {},
+          )) {
+            const value = override.resumeCutTurn
+            if (value === undefined) continue
+            run(() =>
+              value === null
+                ? tx
+                    .delete(repositorySettings)
+                    .where(eq(repositorySettings.repository, repository))
+                    .run()
+                : tx
+                    .insert(repositorySettings)
+                    .values({ repository, resumeCutTurn: value })
+                    .onConflictDoUpdate({
+                      target: repositorySettings.repository,
+                      set: { resumeCutTurn: value },
+                    })
+                    .run(),
+            )
+          }
+        },
+        { behavior: "immediate" },
+      )
       return readSettings()
     },
 
@@ -1055,10 +1310,16 @@ export function openStore(options: StoreOptions): Store {
       return updated.length === 1
     },
 
+    search(query) {
+      return searchLog(orm, query)
+    },
+
     deleteThread(thread, receipt) {
+      let trashed = false
       orm.transaction(
         (tx) => {
           run(() => tx.delete(entries).where(eq(entries.thread, thread)).run())
+          trashed = trashSearchRows(tx, thread)
           run(() =>
             tx.delete(receipts).where(eq(receipts.thread, thread)).run(),
           )
@@ -1095,9 +1356,12 @@ export function openStore(options: StoreOptions): Store {
         { behavior: "immediate" },
       )
       lanes.get(thread)?.stop()
+      if (trashed) prune()
     },
 
     close() {
+      closed = true
+      if (pruneTimer !== null) clearTimeout(pruneTimer)
       for (const lane of lanes.values()) lane.stop()
       // `true` finalizes the statements that Drizzle prepared. With `false`,
       // the connection and its lock stay until the GC collects them, so a

@@ -181,7 +181,7 @@ The window cannot open a Unix socket. So the main process serves the paths of th
 7. Each answer outside `/runner/` (the pages and files of the web build) gets a Content Security Policy from the protocol handler, so no `<meta>` tag is needed:
    `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'`.
    - `script-src 'self'` runs only scripts of the app origin. The runner path is on that origin too, so item 4 refuses a runner path as a script. Thus only the script files of the build run. No inline script, no `eval` and no script of another origin runs. So a script that a rendered message or a bad dependency injects does not run, and it cannot send a runner command through the origin check of item 3. The theme script of today (`web/index.html`) is a file, `/theme.js`, so it runs.
-   - `connect-src 'self'` covers the runner path and nothing else. The sign-in spec adds the hub origin to `connect-src` and to `img-src` when it pairs a hub (section 5.4).
+   - `connect-src 'self'` covers the runner path and the hub path (`app://app/hub/`), and nothing else. No hub origin joins `connect-src` or `img-src` (section 5.4).
    - `img-src` adds `blob:` for the image previews of an upload (`URL.createObjectURL` in `web/src/hooks/use-uploads.ts`). The attachments of the runner come from the app origin, through the bridge. The repository marks come from the host API (needs-you sidebar spec, issue 06): `web/src/components/repo-mark.tsx` reads `GET /api/repository-marks` and loads each image from `/api/repositories/:owner/:name/mark`. With no hub, those paths resolve to `app://app/api/…`, which names no file of the build, so the mark shows its two letters (section 5.24).
    - `frame-src 'none'` loads no frame by URL. The agent HTML component uses `srcdoc`. Not verified: that `frame-src 'none'` lets a `srcdoc` frame load. Issue 01 checks it, and uses `frame-src 'self'` if Chromium blocks the frame. A `srcdoc` document takes the policy of its parent, so a script in agent HTML does not run either.
    - The fonts, the icons and the manifest of the build come from the app origin, through `default-src 'self'`.
@@ -208,8 +208,8 @@ A port on `127.0.0.1` is not an option. The owner picked the socket (section 6, 
 
 ### 5.4 The line to the hub, and the browser build
 
-- When a hub is paired, the window reads it over HTTPS at its URL, with the same client code.
-- The hub is another origin than `app://app`, so it must allow that origin in its CORS answer. The pairing, the sign-in and the request headers of the hub are the sign-in spec. The shell keeps a place for the hub URL in the source list and sends nothing to it before that spec exists.
+- When a hub is paired, the window reads it at the base URL `app://app/hub`, with the same client code. The main process sends each request to the hub over HTTPS and adds the device credential. The window never holds the credential ([sign-in spec](../sign-in/spec.md) section 5.7).
+- So the hub sees no `app://app` origin and needs no CORS answer for it. The bridge of the hub keeps each check of the runner bridge (section 5.3).
 - The app joins the two lists by thread id. For a thread of its own runner, it shows the runner, not the copy (protocol section 5.8).
 - In the shell, until the sign-in spec lands, each screen that reads the host API shows one line: "Pair a hub to see this." That covers the screens Agents and Usage, and the routes `/runs`, `/known-issues`, `/tickets` and `/schedule`. It also covers three parts: the Host card of Machines, the image column of Repositories and the host rows of Settings. The quota bar does not show (section 5.12).
 
@@ -256,7 +256,7 @@ The runner build owns the code. Runner issue 07 builds `install`, `ensure()`, `s
 - "Start the runner" calls `start()`. "Stop the runner" calls `stop()`. "Remove the runner" calls `uninstall()`, after a confirm dialog that says "The threads stay on this Mac." The store stays (runner issue 07, item 4). Settings holds the three buttons (section 5.14). The banners of section 5.5 hold the start too.
 - `stop()` disables the agent, so the runner stays down at the next login too, until the owner starts it from the app (runner issue 07, item 4).
 - The update. At each start, the main process calls the update of runner issue 07 (its item 5). The update compares the two binaries, waits until no turn runs, and then restarts the runner. The shell restarts nothing itself, and an update of the app does not restart the runner. While the update waits for running turns, Settings shows the line "A runner update waits for the running turns to end." with the button "Update now". A runner that still gives no thread list after the first poll shows the same row: an old runner that never answers cannot block its own update. "Update now" is the ask of the owner in runner issue 07, item 5: the update goes on at once, and the restart rule decides for each turn (runner spec section 5.5). So a runner update needs no "Restart to update" row (section 5.21).
-- The log. The runner writes its log to `~/Library/Logs/agents/runner.log`, and starts a new file at 10 MB (runner issue 07, item 6). Settings shows the row "Runner log" with the button "Show in Finder" (`showRunnerLog()`). The runner has no log setting of its own. A log level or a log size would go through the settings path of the runner, which is a gap (section 5.24).
+- The log. The runner writes its log to `~/Library/Logs/agents/runner.log`, and starts a new file at 10 MB (runner issue 07, item 6). Settings shows the row "Runner log" with the button "Show in Finder" (`showRunnerLog()`). The runner has no log setting of its own. A log level or a log size would be a new field of the settings path of the runner (tools for threads spec 5.11).
 - Each install, update and remove of the runner is a step of the app. The owner runs no command.
 - The window of the app does not open at login. ChatGPT and Docker Desktop have "open at login" off by default (section 2). Ollama is the one product found that registers itself at install. Settings has the switch "Open the app at login", off.
 - A dev build (`bun run desktop`, issue 14) carries no runner binary, so it calls neither `ensure()` nor the update, and hides the runner buttons. It reads a runner that runs by hand (`bun runner/main.ts`, runner issue 08, item 5), or the fake runner of issue 02. Until one runs, the banner says "The runner is not running. Run `bun runner/main.ts` to start one."
@@ -374,7 +374,7 @@ The screens hold the level of detail of the owner's mocks. Their data:
 | Screen | What it shows | Where the data comes from |
 |---|---|---|
 | Agents | The agents grouped as Running, Idle and Not set up yet. The cost of the week. "Start a run". An agent page with the tabs Runs, Store and Source, and Pause or Resume | The host API of today (`/api/agents`, `/api/runs`). Not the thread protocol. With no hub: "Pair a hub to see this." |
-| Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs, CPU, memory, disk, and the toggle "Pause new runs" ("Take new runs" when paused). "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub and the numbers of a Mac are gaps. The toggle and "Pair a machine" are hidden (gaps, section 5.24) |
+| Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs, CPU, memory, disk, and the toggle "Pause new runs" ("Take new runs" when paused). "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub: `GET /v1/runners/access` (sign-in spec 5.11), with "Remove from the hub" in the menu of each card. The numbers of a Mac are a gap. "Pair a machine" opens the pairing sheet of the sign-in spec. The toggle is hidden (a gap, section 5.24) |
 | Usage | Meters for the 5-hour window and the week of the plan, the API spend of the week out of its budgets, runs per day, API spend by agent | The host API (`/api/usage`). The Mac account is a gap |
 | Repositories | A table: repository, "New threads run on" (This Mac, or Host once a host runner speaks the protocol, section 5.14), image (Ready, Building), open count, and the default mode. "Add a repository" | The rows: one for each folder in the places of the summaries, plus the host list when a hub is paired. A row shows the `repository` of the place, else the last part of the folder path, through the label function of the thread screens (its issue 01, item 6). "Add a repository" is hidden (a gap, section 5.24) until thread screens issue 12, which shows it and adds the folders of `GET /v1/repositories` of runner issue 12 to the rows. The open count: the summaries. The image: the host API. "New threads run on" and the default mode: settings of the app in the shared core, one of each per repository (section 5.14) |
 | Settings | Section 5.14 below | |
@@ -385,7 +385,7 @@ The "Open" action of a repository row goes back to the full list and scrolls to 
 
 The shell owns these screens. The thread screens own the mode pick inside a thread. The runner spec (section 8) gives the screens of the keep-awake, "resume a cut turn" and the default mode to "the screens of a thread". That row of the runner spec needs the same change. This spec does not edit the runner spec.
 
-The owner answered on 2026-12-20 that the runner settings live on the runner, behind a settings path that the protocol spec adds. That path is a gap (section 5.24).
+The owner answered on 2026-12-20 that the runner settings live on the runner, behind a settings path that the protocol spec adds. The path is `GET` and `PATCH /v1/settings` (tools for threads spec 5.11). A runner whose answer leaves a field out does not keep that setting, and its row reads "Needs a newer runner" (section 5.24).
 
 | Group | Setting | Values | Where it lives |
 |---|---|---|---|
@@ -397,10 +397,10 @@ The owner answered on 2026-12-20 that the runner settings live on the runner, be
 | This Mac | Remove the runner | A button, with a confirm dialog | The main process: `uninstall()` of runner issue 07. The store stays (section 5.6) |
 | This Mac | Runner update | None, or "A runner update waits for the running turns to end." with "Update now" | The main process: the update of runner issue 07, item 5 (section 5.6) |
 | This Mac | Runner log | "Show in Finder" | The main process: `shell.showItemInFolder` of the log file of runner issue 07, item 6. No log setting exists (section 5.6) |
-| This Mac | Keep the Mac awake while a turn runs | Off, On power only (the default), Also on battery | The runner, through its settings path (gap) |
-| This Mac | Resume a cut turn after a restart | On (the default) | The runner, through its settings path (gap) |
+| This Mac | Keep the Mac awake while a turn runs | Off, On power only (the default), Also on battery | The runner, through its settings path (`keepAwake`) |
+| This Mac | Resume a cut turn after a restart | On (the default) | The runner, through its settings path (`resumeCutTurn`) |
 | Repository | New threads run on | Use the default, This Mac, Host | The shared core settings, stored by the app. It overrides "Where a new thread runs" for one repository. The thread screens spec reads it for the default of the place chip. A folder with no repository has no such setting, so its new thread falls back to "Where a new thread runs". "Host" shows only when a host runner speaks the protocol, as in the row "Where a new thread runs" |
-| Repository | Resume a cut turn: an override | Use the default, On, Off | The runner, through its settings path (gap) |
+| Repository | Resume a cut turn: an override | Use the default, On, Off | The runner, through its settings path (`repositories`, by `owner/name` in lowercase) |
 | Repository | Default mode for new threads | "The default of the provider", then the modes of the provider | The shared core settings, stored by the app. `thread.create` requires a mode (protocol section 5.5), so the app always sends one by name. "The default of the provider" sends the default mode of the provider. A folder with no repository has no such setting, so its new thread uses the default mode of the provider. The list of modes of a driver is a gap. Until it exists, the pick reads the fixed provider list of the thread screens (its issue 02) |
 | Notifications | Alert on this Mac when a thread needs you | On (the default) | Local, in the window. The window decides when to alert (section 5.18) |
 | Notifications | Alert on this Mac when a turn ends | Only when the app is in the background (the default), Always, Never | Local, in the window |
@@ -602,11 +602,12 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Agents, Usage screens | The host API of today |
 | Machines: This Mac | `GET /v1/info` of the runner (wire) |
 | Machines: other Macs, CPU, memory, disk | Gap. Host card: `/api/machine` (host API) |
-| Machines: "Pause new runs" and "Pair a machine" | Gap. Both are hidden |
+| Machines: "Pause new runs" | Gap. It is hidden |
+| Machines: "Pair a machine" | `POST /v1/pairings` of the sign-in spec (issue 08). It shows with a hub |
 | Repository mark | The host API (`GET /api/repository-marks` and the mark route) with a hub. Else the two letters and the hue of `markLetters` and `markHue` (local) |
 | Repositories: open count | The summaries (wire). Image: host API (section 5.24) |
 | Repositories: the rows and "Add a repository" | `GET` and `POST /v1/repositories` of runner issue 12 (wire), shown by thread screens issue 12. Until then, the fallback: the repositories in the places of the summaries, and the host list with a hub. "Add a repository" is hidden |
-| Settings: keep-awake, resume a cut turn | The settings path of the runner: gap (section 5.14) |
+| Settings: keep-awake, resume a cut turn | The settings path of the runner (wire, section 5.14) |
 | Settings: where new threads run, default mode of a repository | The shared core settings (local), sent with `thread.create` (wire). The list of modes of a driver: gap. Fallback: the fixed provider list of the thread screens (its issue 02) |
 | Settings: theme, notifications on this Mac, open at login, shortcut, show the app in | Local |
 | Notifications | The summary stream (wire), shown by the main process (local) |
@@ -634,12 +635,11 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | Offer and New host as reasons of "needs you" | Part 3, the filter | Dropped | The spec of the hub copy |
 | The hub copy of threads | The thread list of the browser build | The host-thread source on `/api/threads` (section 5.4) | The spec of the hub copy |
 | The quota of the Mac account as one view | Quota bar, Usage | The host week only | The runner writes `rate_limit.sample` in each Mac thread, so the samples of each thread are on the wire. Only a view of the account is missing: the drivers spec, through the protocol spec |
-| The list of runners on the hub, and the numbers of a Mac | Machines | This Mac and Host only | The spec of the hub copy |
+| The numbers of a Mac on the hub | Machines | A card for each paired runner with its name, its state and its dates, and no numbers (sign-in issue 08) | The spec of the hub copy |
 | Pause new runs on a machine ("Pause new runs", "Take new runs") | Machines | Hidden | The runner spec, through the protocol spec (This Mac). The host API (Host) |
-| The pairing of a machine, and "Pair a machine" | Machines | Hidden | The sign-in spec (section 10) |
 | A search of log text | Search | Titles, repositories, branches, providers and models only | Protocol section 5.22, issue 14 |
 | Whether `GET /v1/threads` lists archived threads | The Archived view | The archived threads that the list gives, and the threads archived in this session | Protocol section 5.21, issue 12: the list leaves them out, and `archived=only` gives them |
-| A settings path on the runner: keep-awake, resume a cut turn and its override for each repository | Settings | The screens show, and their switches are off and read "Needs a newer runner" | The protocol spec must add the path (the owner's answers of 2026-12-20) |
+| A settings path on the runner: keep-awake, resume a cut turn and its override for each repository | Settings | A row whose field the runner leaves out shows its default, off, and reads "Needs a newer runner" | Built: `GET` and `PATCH /v1/settings` give `keepAwake`, `resumeCutTurn` and `repositories` (tools for threads spec 5.11), and the runner acts on each one (runner spec 5.5 and 5.6) |
 | The list of modes of a driver | The default mode of a repository | Only the fixed provider list of the thread screens (its issue 02). The app sends the provider's default mode by name | The drivers spec, through the protocol spec |
 | The image state of a repository (built for the browser) | The Image column of Repositories | The unpaired shell shows "Pair a hub to see this." | `GET /api/repository-marks?images=1` gives the current profile image state and the creation time for a ready image |
 | Runs per day (built for the browser) | Usage | The unpaired shell shows "Pair a hub to see this." | `GET /api/usage` gives seven counts from the start of the plan week, including empty days |
@@ -673,7 +673,7 @@ Items 3 to 12 are each a reversible pick of this draft under the product rule. T
 
 The owner answered all five questions on 2026-12-20. The source is the owner's answers of 2026-12-20. The spec is written with each answer in place.
 
-1. **Where the runner settings live: a settings path on the runner.** The protocol spec adds the path. Until it does, the path is a gap (section 5.24), and the screens read "Needs a newer runner". The phone can read a path through the hub. A file in the data folder would work only on the Mac and only from the shell. T3 Code keeps the same two settings in its settings contract (runner spec section 2). The default mode of a repository is not part of this answer: the app stores it and sends it with `thread.create` (section 5.14).
+1. **Where the runner settings live: a settings path on the runner.** The protocol spec adds the path, `GET` and `PATCH /v1/settings`. An older runner without a field reads "Needs a newer runner" for it (section 5.24). The phone can read a path through the hub. A file in the data folder would work only on the Mac and only from the shell. T3 Code keeps the same two settings in its settings contract (runner spec section 2). The default mode of a repository is not part of this answer: the app stores it and sends it with `thread.create` (section 5.14).
 2. **Which events alert on the Mac by default: "needs you", plus a turn end while the app is in the background.** Codex offers the background choice for a turn end. It keeps approvals on their own switch. ChatGPT alerts when a reply ends in the background (section 2).
 3. **The global shortcut: off, with a key picker in Settings.** Claude and ChatGPT both use Option+Space, so a default would clash. On macOS `globalShortcut.register` gives `true` for a key that another app holds (Electron 45.7.0), so Electron fails with no sign there. The picker turns down the keys of macOS and asks for two modifiers or more (section 5.14).
 4. **The Workspace layout: a section sidebar of the five screens.** It is the default of the owner's mocks, and the open count stays in view (section 5.12).
@@ -721,7 +721,7 @@ These parts wait:
 |---|---|
 | The socket server of the runner | Runner [issue 08](../runner/issues/08-socket-server.md) and the owner's answers to its open questions. Its two list paths also wait for the schema of a thread summary (its open question 2, `threadSummarySchema`). Until both land, done-when item 1 passes with the fake runner of issue 02 |
 | The launch agent of the runner: its install, start, stop, remove and update | Runner [issue 07](../runner/issues/07-launch-agent.md) and the owner's answer to its open question 1. Issue 15 needs it on a real Mac. Until then, a runner runs by hand with `bun runner/main.ts` (runner issue 08, item 5) |
-| The runner group of Settings, wired to the runner | The settings path of the runner, through the protocol spec (the owner's answers of 2026-12-20) |
+| The runner group of Settings, wired to the runner | The settings path of the runner, through the protocol spec (the owner's answers of 2026-12-20). Built: tools for threads spec 5.11 |
 | The protocol rule of the "needs you" mark | Protocol issue 11 (section 5.18). Until then, `ownerOf` works it out in the shared core |
 | The tail read | Protocol issue 07 (section 5.13). Until then, a read with no cursor |
 | The seen path | Protocol issue 09 (section 5.16). Until then, a local seen mark |
