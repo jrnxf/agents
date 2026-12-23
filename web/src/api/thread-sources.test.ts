@@ -61,7 +61,8 @@ test("a dev build adds the fake source in the browser only", () => {
 
 // Bug: the Mac app showed no hub threads after a pairing, because a newer
 // hub check that failed dropped the answer of the older one. And an older
-// "unpaired" answer must not remove the hub after a newer "paired" one.
+// "unpaired" answer must not remove the hub, not even for a moment, while a
+// newer check is out or after a newer "paired" one.
 test("a failed newer hub check keeps the older answer, and an older answer cannot undo a newer one", async () => {
   const runner: HubState["runner"] = { state: "none" }
   const paired: HubState = {
@@ -106,12 +107,23 @@ test("a failed newer hub check keeps the older answer, and an older answer canno
     await newer
     expect(kinds()).toEqual(["runner", "hub"])
 
+    // An older "none" that answers while a newer check is out changes
+    // nothing yet, so the hub row does not go and come back.
+    const leave = syncHubSource()
+    const pair = syncHubSource()
+    answers[2]?.resolve(unpaired)
+    await leave
+    expect(kinds()).toEqual(["runner", "hub"])
+    answers[3]?.resolve(paired)
+    await pair
+    expect(kinds()).toEqual(["runner", "hub"])
+
     // A leave starts a check, and a pairing a newer one that answers first.
     const older = syncHubSource()
     const newest = syncHubSource()
-    answers[3]?.resolve(paired)
+    answers[5]?.resolve(paired)
     await newest
-    answers[2]?.resolve(unpaired)
+    answers[4]?.resolve(unpaired)
     await older
     expect(kinds()).toEqual(["runner", "hub"])
   } finally {
