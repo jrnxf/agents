@@ -252,6 +252,13 @@ export type DriverSink = {
    * wrapper of a sink must pass it on, so it is not optional.
    */
   mode(turn: string, mode: string): void
+  /**
+   * The main agent changed its own mode (Claude Code reports it in a status
+   * message after EnterPlanMode and an approved ExitPlanMode). The thread
+   * setting follows it, so the mode pick and the next turn agree with the
+   * agent. A subagent never calls it. Not optional, as `mode`.
+   */
+  modeChanged(mode: string): void
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */

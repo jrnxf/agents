@@ -95,7 +95,7 @@ A turn of a runner thread is a segment, as a run of a host chat is today. Its fi
 The new events:
 
 - `thread.start`: the first entry. It holds the title, the runner, the place (the repository, the branch and the folder), the provider, the model, the permission mode and, for a child thread, its parent.
-- `thread.update`: a change of the title, the model, the permission mode or the archived mark. It holds only the fields that changed.
+- `thread.update`: a change of the title, the model, the permission mode or the archived mark. It holds only the fields that changed. `by: "agent"` marks a permission mode that the agent took by itself (Claude Code enters plan mode). A change with no `by` comes from the owner.
 - `question`: the agent asks the owner one to four questions, and its turn waits (question 7.6). It holds an `id`, the `step` and `toolUseId` of the call, `questions` and the state `pending`. Each question has the shape of the Agent SDK's AskUserQuestion input: `question`, `header`, `options` (2 to 4, each with `label`, `description` and an optional `preview`) and `multiSelect`.
 - `question.update`: the question closed. Its state is `answered`, `skipped` or `cancelled` (the turn ended first). An answered one holds `answers`, one reply for each question in order: `{ labels }` for the picked options, `{ text }` for the owner's own text, or `{ skipped: true }` for a question that the owner skipped. A reply holds exactly one of these fields. A skip and a cancel hold `answers: null`. So a reader of the log shows the card in its last state, and `replayQuestions` gives that state. A reader that meets a close state it does not know shows the card as closed, not as pending.
 
