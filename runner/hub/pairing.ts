@@ -20,6 +20,7 @@ import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
   redeemAnswerSchema,
+  runnerHubPairSchema,
   runnerHubSchema,
   sourceInfoSchema,
   type RunnerHub,
@@ -39,14 +40,21 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 /** Why the runner stopped its line, as `GET /v1/hub` reports it. */
 export type RefusedCode = "signin_required" | "hub_mismatch"
 
+/**
+ * The URL rule of `PUT /v1/hub`: `https:`, or `http:` on 127.0.0.0/8 or
+ * `[::1]` only, never `localhost`. It gives the origin.
+ */
+const hubUrl = runnerHubPairSchema.shape.url
+
 /** A pairing in `hub.json`. */
 const pairedFileSchema = z.object({
   /**
-   * The origin of the hub, such as `https://hub.example.com`. Only `https:`,
-   * as `PUT /v1/hub` takes: a file with an `http:` URL holds no hub, so the
-   * runner never sends its credential in clear text.
+   * The origin of the hub, such as `https://hub.example.com`. The rule of
+   * `PUT /v1/hub`: a file with an `http:` URL on any other host holds no
+   * hub, so the runner never sends its credential in clear text over the
+   * network.
    */
-  url: z.url({ protocol: /^https$/ }),
+  url: hubUrl,
   hub: z.object({ id: z.string().min(1), name: z.string() }),
   /** The public id of the runner credential on the hub. */
   credentialId: z.string(),
@@ -59,7 +67,7 @@ export type PairedFile = z.infer<typeof pairedFileSchema>
 
 /** A refused line in `hub.json`: no credential, so none can leave the Mac. */
 const refusedFileSchema = z.object({
-  url: z.url({ protocol: /^https$/ }),
+  url: hubUrl,
   hub: z.object({ id: z.string().min(1), name: z.string() }),
   refused: z.object({
     code: z.enum(["signin_required", "hub_mismatch"]),
@@ -116,6 +124,11 @@ export type HubPairing = {
    * id that the hub made.
    */
   refuse(code: RefusedCode, credential: string): Promise<RunnerHub>
+  /**
+   * The id that `GET /v1/info` of the URL names, or null when the URL gives
+   * no hub or cannot be reached. The request carries no credential.
+   */
+  hubIdAt(url: string): Promise<string | null>
 }
 
 export type HubPairingOptions = {
@@ -328,7 +341,8 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
   }
 
   async function pair(body: RunnerHubPair): Promise<RunnerHub> {
-    // The schema takes only `https:`. A URL is the origin of the hub: the
+    // The schema takes `https:`, or `http:` on 127.0.0.0/8 or `[::1]` only,
+    // never `localhost`. A URL is the origin of the hub: the
     // link `https://<hub>/pair#…` that the app pastes gives the same one.
     const url = new URL(body.url).origin
 
@@ -437,6 +451,19 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     return answerOf(next)
   }
 
+  async function hubIdAt(url: string): Promise<string | null> {
+    try {
+      const response = await toHub(`${url}/v1/info`)
+      if (!response.ok) return null
+      const info = sourceInfoSchema.safeParse(
+        await response.json().catch(() => null),
+      )
+      return info.success && info.data.kind === "hub" ? info.data.id : null
+    } catch {
+      return null
+    }
+  }
+
   async function leave(): Promise<RunnerHub> {
     const old = await current()
     // The file goes first, so a hub that hangs or is gone keeps no pairing.
@@ -502,5 +529,6 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
       return isPaired(found) ? found : null
     },
     refuse: (code, credential) => serial(() => refuse(code, credential)),
+    hubIdAt,
   }
 }

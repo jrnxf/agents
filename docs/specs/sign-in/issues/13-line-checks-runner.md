@@ -11,6 +11,8 @@ The hub copy spec owns the line client. This issue builds only the checks that t
 1. A check in the runner, in `runner/hub/check.ts`: `welcome` names the id of the hub. A runner that reads another id than the one in `hub.json` closes the line and reports `refused` with `hub_mismatch` in `GET /v1/hub`.
 2. A 401 on the line: the runner stops the tries, reports `refused` in `GET /v1/hub`, and keeps its threads.
 3. A 403 `forbidden` on the line is the peer rule of the guard, not a removal. The runner does not report it as "The hub removed this Mac".
+4. A `welcome` with no hub id comes from a hub older than the field (thread protocol spec 5.7). The runner closes the line, stops its tries and says "Update the hub". It keeps its pairing.
+5. A 401 from a server with another id: the runner reads `GET /v1/info` of the URL, with no credential, and reports `hub_mismatch` when it names another id.
 
 ## Why
 
@@ -32,6 +34,8 @@ Checks:
 
 1. "a runner obeys a hub with another id"
 2. "a runner tries again after a 401"
+3. "a runner tries again for ever after a welcome with no hub id"
+4. "a 401 from another server says that the hub removed this Mac"
 
 ## Files
 

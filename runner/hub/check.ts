@@ -4,9 +4,16 @@
 // - `welcome` must name the id of the hub in `hub.json`, exactly. Else the
 //   runner closes the line and reports `refused` with `hub_mismatch`: a URL
 //   that now points to another server cannot feed it commands.
+// - A `welcome` with no hub id comes from a hub older than the field. The
+//   runner closes the line, stops its tries and says "Update the hub", as
+//   for a version that it does not speak (thread protocol spec 5.7, hub
+//   copy spec 5.4). It keeps its pairing.
 // - A 401 on the upgrade, or a close with 4401, means the hub removed the
 //   runner or its credential ended. The runner stops its tries for good
-//   and reports `refused` with `signin_required`. Its threads stay.
+//   and reports `refused` with `signin_required`. Its threads stay. A
+//   server with another id answers 401 too, as it does not know the
+//   credential: when `GET /v1/info` of the URL names another id, the
+//   runner reports `hub_mismatch`.
 // - A 403 `forbidden` on the upgrade is the peer rule of the guard of the
 //   hub, not a removal. The runner tries again with the backoff of the line
 //   client and reports nothing new.
@@ -15,7 +22,7 @@
 // runner sends it nowhere until the owner pairs it again. Each check decides
 // first, then records the refusal: a write of `hub.json` that fails is
 // logged, and the line stops all the same.
-import type { LineWelcome } from "@jrnxf/agents/chat/protocol"
+import { lineWelcomeSchema } from "@jrnxf/agents/chat/protocol"
 
 import type { HubPairing, PairedFile, RefusedCode } from "./pairing"
 
@@ -28,13 +35,22 @@ export type LineNext =
   /** Not a sign-in answer: the rules of the line client decide. */
   | "other"
 
+/** What the line client does with the first frame of the hub. */
+export type WelcomeNext =
+  /** The hub is the one of `hub.json`: the line goes on. */
+  | "go"
+  /** Close the line and stop all tries. */
+  | "stop"
+  /** Not a `welcome`: the rules of the line client decide. */
+  | "other"
+
 /** The close code of the hub for `signin_required` (hub copy spec 5.2). */
 const CLOSE_SIGNIN_REQUIRED = 4401
 
 /**
- * Checks the hub id of `welcome` against the pairing that the line opened
- * with. Returns true when the line may go on. On false the caller closes the
- * line and makes no more tries: `GET /v1/hub` reports `hub_mismatch`.
+ * Checks the first frame of the hub, as it came, against the pairing that
+ * the line opened with. On "stop" for another id, `GET /v1/hub` reports
+ * `hub_mismatch`.
  *
  * The caller treats a rejected promise of any check here as a stop: it
  * closes the line and makes no more tries.
@@ -42,14 +58,28 @@ const CLOSE_SIGNIN_REQUIRED = 4401
 export async function checkWelcome(
   pairing: HubPairing,
   paired: PairedFile,
-  welcome: LineWelcome,
+  frame: unknown,
   log: (message: string) => void = console.log,
-): Promise<boolean> {
-  // No case fold and no trim: only the same id is the same hub. The line
-  // schema already refuses a welcome with no id.
-  if (welcome.hub === paired.hub.id) return true
+): Promise<WelcomeNext> {
+  if (typeof frame !== "object" || frame === null) return "other"
+  if (!("type" in frame) || frame.type !== "welcome") return "other"
+  const hub = "hub" in frame ? frame.hub : undefined
+  if (typeof hub !== "string" || hub === "") {
+    // A hub from before the field. Its id is not known, so the pairing and
+    // its credential stay: the owner updates the hub, and the runner
+    // connects after its next start.
+    log(
+      `The hub at ${paired.url} sent no hub id in its welcome. The runner closed the line and stops its tries. Update the hub.`,
+    )
+    return "stop"
+  }
+  // The version and the other fields: the rules of the line client decide.
+  const welcome = lineWelcomeSchema.safeParse(frame)
+  if (!welcome.success) return "other"
+  // No case fold and no trim: only the same id is the same hub.
+  if (welcome.data.hub === paired.hub.id) return "go"
   await record(pairing, paired, "hub_mismatch", log)
-  return false
+  return "stop"
 }
 
 /**
@@ -63,7 +93,15 @@ export async function checkUpgrade(
   log: (message: string) => void = console.log,
 ): Promise<LineNext> {
   if (status === 401) {
-    await record(pairing, paired, "signin_required", log)
+    // The upgrade carried the credential, so a server with another id got
+    // it whatever the runner does now. An honest one says who it is: then
+    // the owner reads that the URL is wrong, not that the hub removed this
+    // Mac. A server that cannot be reached, or that names the id of
+    // `hub.json`, gives `signin_required`.
+    const id = await pairing.hubIdAt(paired.url)
+    const code =
+      id !== null && id !== paired.hub.id ? "hub_mismatch" : "signin_required"
+    await record(pairing, paired, code, log)
     return "stop"
   }
   if (status === 403) {

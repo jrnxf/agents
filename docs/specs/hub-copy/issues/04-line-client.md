@@ -14,7 +14,7 @@ Wave 2. Spec: [the hub copy and the mailbox](../spec.md), sections 5.2 (the clos
    - When no frame came for 45s, it closes the socket with `terminate()` and connects again.
    - A timer each 5s. When the wall clock moved 15s more than the timer, the Mac slept. The runner closes the line and connects at once, with no backoff.
 5. The backoff: 1s, then double, at most 60s, with full jitter. It resets after a line stays open for 60s.
-6. What stops the tries: 4401, 4403, 4426, and a 401 on the upgrade. The runner shows the reason in `GET /v1/hub`. 4426 shows "Update the runner". A `welcome` with a version that the runner does not speak shows "Update the hub".
+6. What stops the tries: 4401, 4403, 4426, and a 401 on the upgrade. The runner shows the reason in `GET /v1/hub`. 4426 shows "Update the runner". A `welcome` with a version that the runner does not speak shows "Update the hub", and so does a `welcome` with no hub id (`checkWelcome` of sign-in issue 13 says "stop" for it).
 7. 4409 stops the tries from that line only. 4400 and 1001 connect again with the backoff.
 8. `PUT /v1/hub` of the sign-in issue 09 opens the line. `DELETE /v1/hub` closes it.
 9. A `machine` frame each 60s (issue 01): live turns, CPU, memory, free disk.

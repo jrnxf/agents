@@ -2,7 +2,9 @@
 // The bugs: a runner obeys a hub with another id, so a URL that now points
 // to another server feeds it commands. A runner tries again after a 401, so
 // a removed runner keeps knocking with a dead credential, and a late 401 of
-// an old line could undo a new pairing.
+// an old line could undo a new pairing. A hub older than the hub id of
+// `welcome` makes the runner try again for ever, with no word. A 401 from
+// another server says that the hub removed this Mac.
 //
 // The hub is a small fake on loopback, as in `pairing.test.ts`. The tests
 // read the state through `GET /v1/hub` on the real socket of a runner.
@@ -24,17 +26,21 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
 })
 
-/** A hub with the id `hub-1` that takes any code. */
-function fakeHub(): Fetch {
+/**
+ * A hub with the id `hub-1` that takes any code. A test can change the id,
+ * as if the URL now pointed to another server.
+ */
+function fakeHub(seen: { id: string; infoAuth: (string | null)[] }): Fetch {
   const hub = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch(request) {
       const { pathname } = new URL(request.url)
       if (pathname === "/v1/info") {
+        seen.infoAuth.push(request.headers.get("authorization"))
         return Response.json({
           kind: "hub",
-          id: "hub-1",
+          id: seen.id,
           name: "agents-hub",
           versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
         })
@@ -69,10 +75,11 @@ async function pairedRunner() {
   })
   cleanups.push(() => core.stop())
   const logs: string[] = []
+  const hub = { id: "hub-1", infoAuth: [] as (string | null)[] }
   const pairing = openHubPairing({
     file: join(folder, HUB_FILE),
     runner: { id: core.id, name: "test mac" },
-    fetch: fakeHub(),
+    fetch: fakeHub(hub),
     log: (message) => logs.push(message),
     error: (message) => logs.push(message),
   })
@@ -95,7 +102,15 @@ async function pairedRunner() {
   await pair()
   const paired = await pairing.line()
   if (paired === null) throw new Error("The runner did not pair.")
-  return { file: join(folder, HUB_FILE), logs, pairing, paired, call, pair }
+  return {
+    file: join(folder, HUB_FILE),
+    hub,
+    logs,
+    pairing,
+    paired,
+    call,
+    pair,
+  }
 }
 
 const welcome = (hub: string) => ({
@@ -108,7 +123,7 @@ test("a runner obeys a hub with another id", async () => {
   const runner = await pairedRunner()
   expect(
     await checkWelcome(runner.pairing, runner.paired, welcome("hub-1")),
-  ).toBe(true)
+  ).toBe("go")
   expect(JSON.parse(await runner.call("GET"))).toMatchObject({
     state: "paired",
   })
@@ -117,7 +132,7 @@ test("a runner obeys a hub with another id", async () => {
   for (const other of ["Hub-1", "hub-1 ", "hub-2"]) {
     expect(
       await checkWelcome(runner.pairing, runner.paired, welcome(other)),
-    ).toBe(false)
+    ).toBe("stop")
   }
   const answer = await runner.call("GET")
   expect(JSON.parse(answer)).toEqual({
@@ -130,6 +145,51 @@ test("a runner obeys a hub with another id", async () => {
   expect(await runner.pairing.line()).toBeNull()
   expect(readFileSync(runner.file, "utf8")).not.toContain("agr_")
   expect(answer).not.toContain("agr_")
+})
+
+test("a runner tries again for ever after a welcome with no hub id", async () => {
+  const runner = await pairedRunner()
+  const logs: string[] = []
+  const push = (message: string) => logs.push(message)
+  // A hub from before the field, and one with an empty id.
+  for (const old of [
+    { type: "welcome", version: PROTOCOL_VERSION },
+    { type: "welcome", version: PROTOCOL_VERSION, hub: "" },
+  ]) {
+    expect(await checkWelcome(runner.pairing, runner.paired, old, push)).toBe(
+      "stop",
+    )
+  }
+  expect(logs).toHaveLength(2)
+  for (const line of logs) expect(line).toEndWith("Update the hub.")
+  // The hub may be the right one, only old: the pairing stays.
+  expect(JSON.parse(await runner.call("GET"))).toMatchObject({
+    state: "paired",
+  })
+  expect(await runner.pairing.line()).not.toBeNull()
+  // A frame that is not a welcome is for the line client.
+  expect(
+    await checkWelcome(runner.pairing, runner.paired, { type: "want" }, push),
+  ).toBe("other")
+})
+
+test("a 401 from another server says that the hub removed this Mac", async () => {
+  const runner = await pairedRunner()
+  // The URL now points to a server with another id. It does not know the
+  // credential, so it answers 401.
+  runner.hub.id = "hub-2"
+  runner.hub.infoAuth.length = 0
+  expect(await checkUpgrade(runner.pairing, runner.paired, 401)).toBe("stop")
+  const answer = await runner.call("GET")
+  expect(JSON.parse(answer)).toEqual({
+    state: "refused",
+    url: "https://hub.example.com",
+    code: "hub_mismatch",
+  })
+  expect(answer).not.toContain("agr_")
+  expect(await runner.pairing.line()).toBeNull()
+  // The read of its id carries no credential.
+  expect(runner.hub.infoAuth).toEqual([null])
 })
 
 test("a runner tries again after a 401", async () => {
@@ -200,7 +260,7 @@ test("a check throws when hub.json cannot be written", async () => {
     // stops.
     expect(
       await checkWelcome(runner.pairing, runner.paired, welcome("hub-2"), push),
-    ).toBe(false)
+    ).toBe("stop")
     expect(await checkUpgrade(runner.pairing, runner.paired, 401, push)).toBe(
       "stop",
     )
