@@ -200,6 +200,11 @@ export type ThreadHost = {
    */
   waitingSince(): number | null
   /**
+   * The mode that the agent of `turn` reported last (`DriverSink.mode`), or
+   * null when it reported none in that turn.
+   */
+  agentMode(turn: string): string | null
+  /**
    * Asks the owner about an act of a tool handler of the runner, in this
    * thread, as the driver asks about a tool call (tools for threads spec,
    * rule 5). It rejects when the turn ended, and when the card closed with
@@ -672,6 +677,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let halting: Promise<void> | null = null
   /** The restart check runs. */
   let recovering = false
+  /** The mode that the agent reported last, and the turn it ran in. */
+  let agentMode: { turn: string; mode: string } | null = null
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry)
@@ -739,6 +746,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // exit still bounds the end of the group.
       if (closed) return exitedWhileHalting(pid, end)
       void serial(async () => processExited(pid, end)).catch(() => undefined)
+    },
+    mode(turn, mode) {
+      // At once, not in the lane: the tool server reads it for the next
+      // tool call of the same turn.
+      if (closed) return
+      agentMode = { turn, mode }
     },
   }
 
@@ -1999,6 +2012,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         options.onChange?.()
       }),
     waitingSince: () => queue.waitingSince(),
+    agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({
       ...titleOf(facts),
