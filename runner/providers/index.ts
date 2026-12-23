@@ -4,6 +4,7 @@ import { codexModes, codexProvider } from "./codex"
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
 import type { DriverModes } from "../queue/types"
+import type { AcpAgents } from "./acp"
 
 /** The same ranks for the caller and target of thread.send, even when
  * both providers call a different mode "auto". */
@@ -49,6 +50,11 @@ export function claudeProvider(): ProviderInfo {
   }
 }
 
-export async function providers(): Promise<ProviderInfo[]> {
-  return [claudeProvider(), (await codexProvider()).provider]
+/** Claude, Codex, then the ACP agents of the owner (spec 5.10). */
+export async function providers(agents?: AcpAgents): Promise<ProviderInfo[]> {
+  const [codex, acp] = await Promise.all([
+    codexProvider(),
+    agents?.providers() ?? [],
+  ])
+  return [claudeProvider(), codex.provider, ...acp]
 }

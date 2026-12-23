@@ -19,7 +19,13 @@ import {
   type SourceInfo,
 } from "@jrnxf/agents/chat/protocol"
 import { disposition } from "@jrnxf/agents/chat/server"
-import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
+import {
+  chmodSync,
+  lstatSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from "node:fs"
 import { join } from "node:path"
 
 import { AttachmentRefused, type RefusedCode } from "../attachments/store"
@@ -33,6 +39,7 @@ import {
 import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
+import { runnerCommand } from "./runner-commands"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
@@ -81,19 +88,38 @@ export class SocketError extends Error {
  * Makes the data folder private: it must belong to the user who runs the
  * runner, and a wider mode becomes 0700. The runner calls it before the
  * store opens there, and the server again before it binds the socket.
+ *
+ * Gives the real path of the folder. The runner reads each link on the way
+ * once, at its start, and uses only that path after it. A link in the middle
+ * of a chain gets no deny rule, so a thread could point it elsewhere, and a
+ * runner that went on through the links would open a folder of the agent
+ * (runner spec 5.9).
  */
-export function guardFolder(folder: string) {
-  const stat = statSync(folder)
+export function guardFolder(folder: string): string {
+  let real: string
+  try {
+    real = realpathSync(folder)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    throw new SocketError(
+      `The data folder ${folder} is a link to a path that does not exist. Remove the link, or make the folder that it names.`,
+    )
+  }
+  // An error names the real path too, so the owner finds a folder behind a
+  // link.
+  const named = real === folder ? folder : `${folder} (real path ${real})`
+  const stat = statSync(real)
   if (!stat.isDirectory()) {
-    throw new SocketError(`The data folder ${folder} is not a folder.`)
+    throw new SocketError(`The data folder ${named} is not a folder.`)
   }
   const uid = process.getuid?.()
   if (uid !== undefined && stat.uid !== uid) {
     throw new SocketError(
-      `The data folder ${folder} belongs to another user. Give it to this user before you start the runner.`,
+      `The data folder ${named} belongs to another user. Give it to this user before you start the runner.`,
     )
   }
-  if ((stat.mode & 0o777) !== 0o700) chmodSync(folder, 0o700)
+  if ((stat.mode & 0o777) !== 0o700) chmodSync(real, 0o700)
+  return real
 }
 
 /**
@@ -523,7 +549,10 @@ export function startServer(options: ServerOptions): RunnerServer {
       return problem(400, `version_${version.update}`, version.message)
     }
     if (url.pathname === "/v1/providers" && method === "GET") {
-      return Response.json({ providers: await providers() })
+      return Response.json({ providers: await providers(core.acpAgents) })
+    }
+    if (url.pathname === "/v1/commands" && method === "POST") {
+      return runnerCommand(core.acpAgents, request)
     }
     if (url.pathname === "/v1/limits" && method === "GET") {
       return Response.json({ limits: await readLimits() })

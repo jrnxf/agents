@@ -11,12 +11,14 @@
 // behind it stays in its own test file.
 
 import {
+  approvalEventSchema,
   deltaEventSchema,
   resultEventSchema,
   storedEventBodySchema,
   type DeltaEvent,
   type Draft,
   type StoredEventBody,
+  type ThreadTask,
 } from "@jrnxf/agents/chat/protocol"
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -123,6 +125,8 @@ export type SinkCall =
       pid: number
       end: { at: number; gone: boolean }
     }
+  | { kind: "begin"; turn: string }
+  | { kind: "tasks"; list: readonly ThreadTask[] }
 
 /**
  * A sink that keeps each call. It approves each approval, or with `answer`
@@ -135,6 +139,7 @@ export function recordingSink(
     Promise.resolve({ answer: "approve" }),
   reply: (request: QuestionAsk) => Promise<QuestionAnswer> = () =>
     Promise.resolve("skip"),
+  begin: (turn: string) => Promise<boolean> = () => Promise.resolve(true),
 ) {
   const calls: SinkCall[] = []
   const waiters = new Map<string, ((outcome: TurnOutcome) => void)[]>()
@@ -162,6 +167,11 @@ export function recordingSink(
     saved: (data) => calls.push({ kind: "saved", data }),
     process: (turn, pid) => calls.push({ kind: "process", turn, pid }),
     exited: (turn, pid, end) => calls.push({ kind: "exited", turn, pid, end }),
+    begin(turn) {
+      calls.push({ kind: "begin", turn })
+      return begin(turn)
+    },
+    tasks: (list) => calls.push({ kind: "tasks", list }),
     mode: (turn, mode) => calls.push({ kind: "mode", turn, mode }),
   }
   return {
@@ -332,6 +342,18 @@ export function driverContract(
         const made = make("approval", record.sink)
         await made.driver.start("turn-1", draft("d1", "Read the note."))
         await record.asked()
+        // An approval is an event of the log once the host gives it an id,
+        // so a bad piece of its parts fails here, not in the card.
+        for (const call of record.calls) {
+          if (call.kind !== "approval") continue
+          const event = {
+            ...call.request,
+            type: "approval",
+            id: "a1",
+            state: "pending",
+          }
+          expect(approvalEventSchema.safeParse(event).success).toBe(true)
+        }
         await made.driver.stop("turn-1")
         const outcome = await record.ended("turn-1")
         await settle()

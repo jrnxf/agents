@@ -5,7 +5,11 @@
 // with the type that its bytes show, any other file as a download, both with
 // nosniff and a sandbox CSP.
 
-import { disposition, nameBreaksLine } from "@jrnxf/agents/chat/server"
+import {
+  disposition,
+  nameBreaksLine,
+  nameHasSeparator,
+} from "@jrnxf/agents/chat/server"
 
 import { attachmentLimits } from "../../attachments/limits"
 import { UploadError, type AttachmentStore } from "../../attachments/store"
@@ -82,6 +86,11 @@ export function attachmentRoutes(deps: {
             "bad_request",
             `The name is longer than ${attachmentLimits.nameLength} characters.`,
           )
+        }
+        // The runner refuses a name with a path separator, so a file of
+        // the hub could not go to the runner with its name.
+        if (nameHasSeparator(name)) {
+          throw new HttpError(400, "bad_request", "The name holds a / or a \\.")
         }
         // The UI shows the name as text, and a line break in it would
         // look like a second line. The runner takes the same names.
