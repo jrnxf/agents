@@ -179,13 +179,14 @@ export function useRefreshHostThreads(): () => void {
 }
 
 /**
- * True when a host source answers: the hub of the browser build, whose marks
- * can have an image. The shell has no hub yet (desktop shell spec 5.4).
+ * True when the host source answers: the service of the browser build, whose
+ * host API the screens may read (its marks can have an image). The shell
+ * reads no host path, also with a paired hub (desktop shell spec 5.4).
  */
 export function useHasHub(): boolean {
   const snapshot = useThreadListSnapshot()
   return snapshot.sources.some(
-    (source) => source.config.kind !== "runner" && source.connection === "open",
+    (source) => source.config.kind === "host" && source.connection === "open",
   )
 }
 

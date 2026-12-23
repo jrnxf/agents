@@ -12,6 +12,8 @@ import {
   threadTitle,
   threadTurns,
   useThreadLog,
+  type EarlierTurns,
+  type LoadHistory,
   type ThreadLog,
   type ThreadStatus,
   type ThreadTurn,
@@ -70,7 +72,11 @@ import { useIsPhone } from "@/hooks/use-media-query"
 import { setThreadAtEnd } from "@/lib/thread-at-end"
 import { cn } from "@/lib/utils"
 
-import type { SessionSource, SourceInfo } from "@jrnxf/agents/chat/protocol"
+import type {
+  SessionSource,
+  SourceInfo,
+  ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
 
 /**
  * The parts that later issues give the view. Each is a plain slot: the view
@@ -427,6 +433,18 @@ function Shape({ className }: { className: string }) {
   )
 }
 
+/** The shape of one turn: the message, the fold, and two lines of answer. */
+function TurnSkeleton() {
+  return (
+    <div className="flex flex-col gap-3">
+      <Shape className="h-9 w-3/5 self-end rounded-xl" />
+      <Shape className="h-[30px] w-44 rounded-lg" />
+      <Skeleton className="h-4 w-4/5" />
+      <Skeleton className="h-4 w-2/3" />
+    </div>
+  )
+}
+
 /**
  * The shape of three turns while the replay of the log loads. The gutter
  * and the column are those of `ConversationContent`, so each turn comes in
@@ -437,12 +455,7 @@ export function ThreadTurnsSkeleton() {
     <div data-slot="thread-skeleton" aria-hidden className="px-4 md:px-5">
       <div className={cn("mx-auto flex w-full flex-col justify-end", COLUMN)}>
         {[0, 1, 2].map((turn) => (
-          <div key={turn} className="flex flex-col gap-3">
-            <Shape className="h-9 w-3/5 self-end rounded-xl" />
-            <Shape className="h-[30px] w-44 rounded-lg" />
-            <Skeleton className="h-4 w-4/5" />
-            <Skeleton className="h-4 w-2/3" />
-          </div>
+          <TurnSkeleton key={turn} />
         ))}
       </div>
     </div>
@@ -509,6 +522,65 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
       summaryStatus(summary.state, snapshot.openCards.get(threadId) ?? null) ??
       "unknown",
   }
+}
+
+/**
+ * The turns before the tail (thread protocol 5.13 and 5.14), at the top of
+ * the conversation: two turns in the shape of a turn. The next page loads
+ * when they come into view, so the same shapes show while it loads, and
+ * the page takes their place. A failed load keeps them, with a retry.
+ */
+function EarlierTurnsSkeleton({
+  earlier,
+  viewport,
+  paused,
+}: {
+  earlier: EarlierTurns
+  viewport: React.RefObject<HTMLDivElement | null>
+  /** The view opens at a kept message: no page loads until it shows. */
+  paused: boolean
+}) {
+  const shape = React.useRef<HTMLDivElement>(null)
+  const { load, failed } = earlier
+  React.useEffect(() => {
+    const element = shape.current
+    if (element === null || failed || paused) return
+    const observer = new IntersectionObserver(
+      (seen) => {
+        if (seen.some((entry) => entry.isIntersecting)) load()
+      },
+      // A page loads a screen before the owner reaches the top.
+      { root: viewport.current, rootMargin: "100% 0px 0px 0px" },
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [load, failed, paused, viewport])
+  return (
+    <div
+      ref={shape}
+      data-slot="earlier-turns"
+      data-loading={earlier.loading ? "" : undefined}
+      aria-busy={earlier.loading}
+      aria-label={`${earlier.count} earlier turns`}
+      // The column of the turns. The bottom space and the top space of the
+      // turns make the gap between two turns.
+      className="mx-auto flex w-full max-w-(--chat-width) flex-col gap-7 pt-5 pb-2 md:pt-6"
+    >
+      {failed ? (
+        <div className="flex items-center justify-center gap-2 text-ui text-muted-foreground">
+          <span>The earlier turns did not load.</span>
+          <Button variant="ghost" size="sm" onClick={load}>
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <>
+          <TurnSkeleton />
+          <TurnSkeleton />
+        </>
+      )}
+    </div>
+  )
 }
 
 /**
@@ -601,6 +673,34 @@ function ThreadGone() {
  */
 const scrollAnchors = new Map<string, string>()
 
+/** The keys that scroll a focused view. */
+const SCROLL_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+])
+
+/**
+ * Whether a scroll key on this target scrolls the view. In a text field the
+ * keys move the caret, and Space presses a focused button or link.
+ */
+function keyScrolls(event: KeyboardEvent): boolean {
+  if (!SCROLL_KEYS.has(event.key)) return false
+  const target = event.target
+  if (!(target instanceof Element)) return true
+  if (target.closest("input, textarea, select, [contenteditable='true']")) {
+    return false
+  }
+  return (
+    event.key !== " " ||
+    target.closest("button, a[href], summary, [role='button']") === null
+  )
+}
+
 /** The id of the first message that shows at the top of the view. */
 function topMessage(view: HTMLElement): string | null {
   const top = view.getBoundingClientRect().top
@@ -613,30 +713,102 @@ function topMessage(view: HTMLElement): string | null {
 }
 
 /**
- * Opens the view at the kept message. The jump stops the follow of the end,
- * so a resize or a new line does not move the view, and a cut turn line
- * does not take the focus (spec 5.9). It runs before the first paint, after
- * the items are in place.
+ * Opens the view at the kept message, or at the turn of a hit of the log
+ * search. A message in a turn before the tail loads the pages until it
+ * shows. The jump stops the follow of the end, so a resize or a new line
+ * does not move the view, and a cut turn line does not take the focus
+ * (spec 5.9). It runs before the first paint, after the items are in place.
+ *
+ * `onDone` runs when the scroller has seen the jump. The scroller keeps the
+ * place of the message that was at the top at its last scroll event, so a
+ * page that lands before the scroll event of the jump would take the view
+ * back to the old place. The skeleton of the earlier turns loads no page
+ * until then. A wheel, touch, scrollbar drag or scroll key of the owner
+ * before the jump removes this part, so the jump does not come. `onJump`
+ * runs at the jump: the view is at the owner's place from then on.
  */
 function RestoreScroll({
   anchor,
+  earlier,
+  turns,
+  viewport,
+  onJump,
+  onDone,
   scrollRef,
 }: {
-  anchor: string
+  /** The message to open at, or none yet while its page loads. */
+  anchor: string | undefined
+  earlier: EarlierTurns | null
+  turns: readonly ThreadTurn[]
+  viewport: React.RefObject<HTMLDivElement | null>
+  onJump: () => void
+  onDone: () => void
+  /** Set to the scroll to the end when the kept message is gone. */
   scrollRef: React.RefObject<(() => void) | null>
 }) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
+  const shown = anchor !== undefined && turns.some((turn) => turn.id === anchor)
+  const done = React.useRef(false)
+  const waited = React.useRef(false)
+  const more = earlier !== null && !earlier.failed
+  const load = earlier?.load
   React.useLayoutEffect(() => {
-    if (scrollToMessage(anchor, { align: "start" })) return
-    // A message that is gone (a log that the runner cut) opens at the end.
-    // At the mount of the turns, `AfterComposer` scrolls to the end again
-    // after the editor mounts.
-    scrollToEnd()
-    scrollRef.current = () => scrollToEnd()
-    return () => {
-      scrollRef.current = null
+    if (done.current) return
+    // The kept message is in a turn before the tail (thread protocol
+    // 5.14): load the pages until it shows, or until the log starts.
+    if (!shown && more) {
+      waited.current = true
+      load?.()
+      return
     }
-  }, [anchor, scrollRef, scrollToMessage, scrollToEnd])
+    // A message that is gone (a log that the runner cut) opens at the end.
+    const jump = () => {
+      done.current = true
+      onJump()
+      const view = viewport.current
+      const top = view?.scrollTop
+      if (
+        anchor === undefined ||
+        !scrollToMessage(anchor, { align: "start" })
+      ) {
+        scrollToEnd()
+        // At the mount of the turns, `AfterComposer` scrolls to the end
+        // again after the editor mounts.
+        scrollRef.current = () => scrollToEnd()
+      }
+      // No move, so no scroll event: the scroller holds the place already.
+      if (view === null || view.scrollTop === top) return onDone()
+      // No cleanup removes this listener: the jump runs once, so a remount
+      // (React StrictMode) would not add it again. An onDone after the
+      // unmount only ends a pause that has no use then.
+      view.addEventListener("scroll", onDone, { once: true, passive: true })
+    }
+    if (!waited.current) {
+      jump()
+      return
+    }
+    // The scroller keeps the place of the old first turn after a page
+    // lands, in a task after this effect: jump after it.
+    const frame = requestAnimationFrame(jump)
+    return () => cancelAnimationFrame(frame)
+  }, [
+    anchor,
+    shown,
+    more,
+    load,
+    scrollToMessage,
+    scrollToEnd,
+    viewport,
+    onJump,
+    onDone,
+    scrollRef,
+  ])
+  React.useLayoutEffect(
+    () => () => {
+      scrollRef.current = null
+    },
+    [scrollRef],
+  )
   return null
 }
 
@@ -693,13 +865,19 @@ function AfterComposer({
 function Turns({
   turns,
   threadId,
+  earlier,
   jump,
   endScrollRef,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
-  /** The turn that a hit of the log search opens at, and its history key. */
-  jump: { turn: string; key: string } | undefined
+  /** The turns before a tail, or null when the log holds them all. */
+  earlier: EarlierTurns | null
+  /**
+   * The turn that a hit of the log search opens at, and its history key.
+   * No turn yet while the hit is in a page that has not loaded.
+   */
+  jump: { turn: string | undefined; key: string } | undefined
   endScrollRef: React.RefObject<(() => void) | null>
 }) {
   // Read once: the view opens where the owner left it, or at the turn of a
@@ -708,6 +886,65 @@ function Turns({
     threadId === undefined ? undefined : scrollAnchors.get(threadId),
   )
   const viewport = React.useRef<HTMLDivElement>(null)
+  // The view opens at a hit of the log search, else at a kept message.
+  const opensAt = jump !== undefined || restore !== undefined
+  // No page of earlier turns loads by itself until the scroller has seen
+  // the jump, or until the owner scrolls.
+  const [restoring, setRestoring] = React.useState(opensAt)
+  // The same, for the scroll listeners: they run between renders.
+  const restoringNow = React.useRef(opensAt)
+  // From the jump on, the scroll events keep the place again: the scroll of
+  // the jump itself keeps the turn it opened at, or the end when the kept
+  // message is gone. The pause of the pages ends at that scroll event.
+  const jumped = React.useCallback(() => {
+    restoringNow.current = false
+  }, [])
+  const restored = React.useCallback(() => {
+    restoringNow.current = false
+    setRestoring(false)
+  }, [])
+  // An owner who scrolls before the jump keeps that place: the jump does
+  // not come, as in the history restore of Chromium.
+  React.useEffect(() => {
+    const view = viewport.current
+    if (view === null || !restoring) return
+    const onKey = (event: KeyboardEvent) => {
+      if (keyScrolls(event)) restored()
+    }
+    // A drag of the scrollbar thumb is a scroll of the owner, as in
+    // Chromium. A press on the view itself, not on a part inside it, may be
+    // on its scrollbar or in its side margin. The target, not the place of
+    // the press: an overlay scrollbar (macOS) has no width. So the press
+    // only arms the cancel, and a scroll before the press ends cancels the
+    // jump. A press in the margin does not scroll, and the jump still comes.
+    let pressed = false
+    const onPointer = (event: PointerEvent) => {
+      if (event.target === event.currentTarget) pressed = true
+    }
+    const onRelease = () => {
+      pressed = false
+    }
+    const onScroll = () => {
+      if (pressed) restored()
+    }
+    view.addEventListener("wheel", restored, { passive: true })
+    view.addEventListener("touchmove", restored, { passive: true })
+    view.addEventListener("keydown", onKey)
+    view.addEventListener("pointerdown", onPointer)
+    view.addEventListener("scroll", onScroll, { passive: true })
+    // The press can end outside the view.
+    window.addEventListener("pointerup", onRelease, true)
+    window.addEventListener("pointercancel", onRelease, true)
+    return () => {
+      view.removeEventListener("wheel", restored)
+      view.removeEventListener("touchmove", restored)
+      view.removeEventListener("keydown", onKey)
+      view.removeEventListener("pointerdown", onPointer)
+      view.removeEventListener("scroll", onScroll)
+      window.removeEventListener("pointerup", onRelease, true)
+      window.removeEventListener("pointercancel", onRelease, true)
+    }
+  }, [restoring, restored])
   // The place of each scroll, kept when the view closes: the element is out
   // of the page by then. It starts at the kept place, so a view that closes
   // before a scroll (the second mount of React dev) keeps it.
@@ -716,6 +953,9 @@ function Turns({
     if (view === null || threadId === undefined) return
     let anchor: string | null = restore ?? null
     const onScroll = () => {
+      // While the view loads the pages up to the kept message, its place
+      // is not the owner's: a switch away then keeps the kept message.
+      if (restoringNow.current) return
       const gap = view.scrollHeight - view.scrollTop - view.clientHeight
       anchor = gap <= END_SLACK_PX ? null : topMessage(view)
     }
@@ -759,6 +999,15 @@ function Turns({
           className={cn(COLUMN, AT_END)}
           label="Thread"
           viewportRef={viewport}
+          before={
+            earlier !== null && (
+              <EarlierTurnsSkeleton
+                earlier={earlier}
+                viewport={viewport}
+                paused={restoring}
+              />
+            )
+          }
         >
           {turns.map((turn) => (
             <ConversationItem key={turn.id} id={turn.id}>
@@ -767,29 +1016,39 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
-      {jump !== undefined ? (
+      {opensAt && restoring && (
         <RestoreScroll
-          key={jump.key}
-          anchor={jump.turn}
+          anchor={jump === undefined ? restore : jump.turn}
+          earlier={earlier}
+          turns={turns}
+          viewport={viewport}
+          onJump={jumped}
+          onDone={restored}
           scrollRef={endScrollRef}
         />
-      ) : restore !== undefined ? (
-        <RestoreScroll anchor={restore} scrollRef={endScrollRef} />
-      ) : (
-        <EndScroll scrollRef={endScrollRef} />
       )}
+      {!opensAt && <EndScroll scrollRef={endScrollRef} />}
     </ConversationProvider>
   )
 }
 
 export function ThreadView({
   source,
+  history,
+  summary,
   info,
   threadId,
   slots = {},
   openAt,
 }: {
   source: SessionSource
+  /** Loads the pages before the tail of the view (thread protocol 5.14). */
+  history?: LoadHistory
+  /**
+   * The summary of the thread: its title and place while the view holds a
+   * tail with no `thread.start`.
+   */
+  summary?: ThreadSummary
   /** The id of the thread, for the open state of its panel. */
   threadId?: string
   /** The source that serves the view, for the place pill. */
@@ -798,11 +1057,15 @@ export function ThreadView({
   /** The entry to open at, from a hit of the log search, with its history key. */
   openAt?: { seq: number; key: string }
 }) {
-  const { log, connection } = useThreadLog(source)
+  const { log, connection, earlier } = useThreadLog(source, history)
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
   const now = useRunnerNow(working, log.clockOffsetMs)
-  const turns = React.useMemo(() => threadTurns({ log, now }), [log, now])
+  const placeFolder = summary?.place.folder ?? null
+  const turns = React.useMemo(
+    () => threadTurns({ log, now, placeFolder }),
+    [log, now, placeFolder],
+  )
   const [panelOpen, togglePanel] = usePanelOpen(threadId)
   // The phone has no panel: the more menu opens it as a sheet (spec 5.12).
   const phone = useIsPhone()
@@ -814,21 +1077,42 @@ export function ThreadView({
   )
   const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
   const endScrollRef = React.useRef<(() => void) | null>(null)
+  // A hit before the first entry of the log is in a page that has not
+  // loaded (thread protocol 5.14): the jump has no turn until it does.
+  const first = log.entries[0]?.seq
+  const beforeLog =
+    openAt !== undefined &&
+    earlier !== null &&
+    first !== undefined &&
+    openAt.seq < first
   const jumpTurn =
-    openAt === undefined ? undefined : turnOfSeq(log.entries, openAt.seq)
+    openAt === undefined || beforeLog
+      ? undefined
+      : turnOfSeq(log.entries, openAt.seq)
   const jump = React.useMemo(
     () =>
-      openAt === undefined || jumpTurn === undefined
+      openAt === undefined || (jumpTurn === undefined && !beforeLog)
         ? undefined
         : { turn: jumpTurn, key: openAt.key },
-    [openAt, jumpTurn],
+    [openAt, jumpTurn, beforeLog],
   )
 
   const start = threadStartOf(log.entries)
-  const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")
+  // A tail holds no `thread.start` until its first page loads, and its
+  // first message is not the first of the thread: the summary has the
+  // title and the place (thread protocol 5.13). With no summary, a tail
+  // takes a title only from a `thread.update`, never from a message.
+  const tail = start === null && log.before !== null
+  const title = tail
+    ? (summary?.title ??
+      threadTitle(log.entries.filter((e) => e.event.type !== "user.message")) ??
+      "Thread")
+    : (threadTitle(log.entries) ?? (log.live ? "New thread" : ""))
+  const runner = start?.runner ?? summary?.runner
+  const threadPlace = start?.place ?? summary?.place
   // "This Mac" for a thread of the own runner. Else "Mac": each thread of
   // the protocol runs on a Mac until the host runner moves to it (5.2).
-  const place = placeOf(start?.runner, info)
+  const place = placeOf(runner, info)
 
   if (connection === "not_found") return <ThreadGone />
   if (!log.live && log.entries.length === 0) {
@@ -847,7 +1131,7 @@ export function ThreadView({
   // The follow subscribes again from its cursor after a drop. Until then
   // the turns stay, with a notice in place of the state pill.
   const reconnecting = connection === "connecting"
-  const label = repositoryLabel(start?.place)
+  const label = repositoryLabel(threadPlace)
   const status = log.state === null ? null : threadStatus(log, turns)
 
   return (
@@ -861,7 +1145,7 @@ export function ThreadView({
                 line={
                   <PlaceLine
                     label={label}
-                    repository={start?.place.repository}
+                    repository={threadPlace?.repository}
                     rest={
                       <>
                         <span className="shrink-0">{place ?? "Mac"}</span>
@@ -885,7 +1169,7 @@ export function ThreadView({
             ) : (
               <TopBar
                 title={title}
-                repository={start?.place.repository}
+                repository={threadPlace?.repository}
                 label={label}
                 place={place}
                 status={status}
@@ -901,9 +1185,15 @@ export function ThreadView({
               <div className="flex min-w-0 flex-1 flex-col">
                 {log.live ? (
                   <Turns
-                    key={threadId}
+                    // A new hit of the log search opens the view again.
+                    key={
+                      openAt === undefined
+                        ? threadId
+                        : `${threadId ?? ""} ${openAt.key}`
+                    }
                     turns={turns}
                     threadId={threadId}
+                    earlier={earlier}
                     endScrollRef={endScrollRef}
                     jump={jump}
                   />

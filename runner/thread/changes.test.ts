@@ -58,8 +58,10 @@ function repository(): string {
 
 // macOS can send a file event late: up to about 5s was seen on a busy machine.
 const EVENT_MS = 10_000
-// A test that waits for file events gets room for a few such waits.
-const EVENT_TEST_MS = 30_000
+// The edit test makes up to 8 waits of EVENT_MS: the barrier, the edit, and
+// 3 rounds of a barrier and the ignored event. A slow event then fails with
+// the name of its wait, not with the limit of the test.
+const EVENT_TEST_MS = 9 * EVENT_MS
 
 async function waitFor(check: () => boolean, what: string, ms = 3_000) {
   const deadline = Date.now() + ms
@@ -337,7 +339,11 @@ describe("the watch", () => {
           const next = Date.now() + 300
           while (!seen.includes(dir) && Date.now() < next) await Bun.sleep(5)
           if (seen.includes(dir)) return
-          if (Date.now() > deadline) throw new Error(`Timed out: ${name}`)
+          if (Date.now() > deadline) {
+            throw new Error(
+              `Timed out: ${name}. The own watcher of the test got no event in ${EVENT_MS}ms, so the file events of the process stopped, not the watch.`,
+            )
+          }
         }
       },
     }
@@ -406,6 +412,9 @@ describe("the watch", () => {
       await waitFor(() => w.paths().includes("a.txt"), "the edit")
       await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
       await events.alive("before")
+      // The barrier starts a read. It ends here, so only an event of the
+      // index or a ref can empty the list after the commit.
+      await w.watch.idle()
 
       git(folder, "commit", "-q", "-am", "edit")
 

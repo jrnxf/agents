@@ -6,7 +6,9 @@
 //
 // At most 5 thread streams are open at once for each source, the stream of
 // the open thread included: a browser opens 6 connections to one origin over
-// HTTP/1.1, and the list stream takes one. A row in view comes first, then
+// HTTP/1.1, and the list stream takes one. A source can set a lower cap, as
+// the hub of a browser page does when its origin shares those 6 with the
+// streams of the host API. A row in view comes first, then
 // the newest last entry. No DOM: the web layer passes the ids of the rows in
 // view.
 import { PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER } from "../../protocol"
@@ -18,6 +20,13 @@ import { sourceUrl, type Fetch } from "./wire"
 
 /** The most thread streams of one source, the open thread included. */
 export const TAIL_CAP = 5
+
+/**
+ * The cap of the hub of a browser page over HTTP/1.1: the hub list stream,
+ * the host event stream (`/api/events`) and the stream of a run page share
+ * the 6 connections of the origin, so 2 thread streams leave one for reads.
+ */
+export const HTTP1_SHARED_TAIL_CAP = 2
 
 /** A thread that can get a tail stream, as the list knows it. */
 export type TailCandidate = {
@@ -33,8 +42,8 @@ export type TailCandidate = {
 /**
  * The threads that get a tail stream: for each source, the threads in the
  * state `waiting`, the rows in view first, then the newest last entry, up
- * to the cap. The open thread has a stream of its own (the thread view), so
- * it takes one place of its source and gets no tail stream.
+ * to the cap of the source. The open thread has a stream of its own (the
+ * thread view), so it takes one place of its source and gets no tail stream.
  */
 export function planTails(input: {
   threads: readonly TailCandidate[]
@@ -47,9 +56,12 @@ export function planTails(input: {
   open: { id: string; source: string | null } | null
   /** The ids of the rows in view. */
   inView: ReadonlySet<string>
+  /** The cap of each source, by its key. Else `cap`. */
+  caps?: ReadonlyMap<string, number>
+  /** The cap of a source with none in `caps`. */
   cap?: number
 }): Set<string> {
-  const cap = input.cap ?? TAIL_CAP
+  const fallback = input.cap ?? TAIL_CAP
   const bySource = new Map<string, TailCandidate[]>()
   for (const thread of input.threads) {
     const list = bySource.get(thread.source) ?? []
@@ -61,6 +73,7 @@ export function planTails(input: {
   for (const [source, threads] of bySource) {
     const opens =
       open !== null && (open.source === null || open.source === source)
+    const cap = input.caps?.get(source) ?? fallback
     const room = cap - (opens ? 1 : 0)
     const waiting = threads
       .filter((thread) => thread.state === "waiting")
