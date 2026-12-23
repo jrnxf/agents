@@ -417,6 +417,23 @@ describe("POST /api/attachments", () => {
     ])
     expect(await unsent(bigIds)).toBe(true)
   }, 30_000)
+
+  test("refuses a name with a path separator or a bidi mark", async () => {
+    // Bug: a file of the hub with a / in its name could not go to the
+    // runner, which refuses that name. And U+200F and U+061C, which reorder
+    // the text around them, passed the check of the bidi controls.
+    for (const name of [
+      "notes/plan.txt",
+      "notes\\plan.txt",
+      "notes\u200Ftxt.exe",
+      "notes\u061Ctxt.exe",
+    ]) {
+      expect(
+        await errorOf(await post(uploadPath(name), new TextEncoder().encode("The notes."))),
+        name,
+      ).toEqual([400, "bad_request"])
+    }
+  })
 })
 
 describe("GET /api/attachments/:id", () => {

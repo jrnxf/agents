@@ -16,7 +16,13 @@ export {
   type WeightedTokens,
 } from "./mapper"
 export { disposition } from "./disposition"
-export { nameBreaksLine, quotedLine } from "./name"
+export {
+  MARK_STACK,
+  nameBreaksLine,
+  nameHasSeparator,
+  plainName,
+  quotedLine,
+} from "./name"
 export {
   formatBytes,
   imageBlock,
