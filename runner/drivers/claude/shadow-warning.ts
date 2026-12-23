@@ -53,7 +53,6 @@ export function quietExpectedShadow(): void {
   const emit = process.emitWarning.bind(process)
   const filtered = (warning: string | Error, ...rest: unknown[]): void => {
     if (isExpectedShadow(warning, codeOf(rest))) return
-    // oxlint-disable-next-line typescript/no-unsafe-argument -- the rest goes back to the overloads of emitWarning unchanged
     Reflect.apply(emit, process, [warning, ...rest])
   }
   process.emitWarning = filtered as typeof process.emitWarning
