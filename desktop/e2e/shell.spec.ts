@@ -132,6 +132,7 @@ test("the renderer can reach Node", async () => {
       "openExternal",
       "removeRunner",
       "restartToUpdate",
+      "setAppIcon",
       "setMenuKeys",
       "setNeedsYou",
       "setOpenAtLogin",
