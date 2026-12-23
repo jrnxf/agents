@@ -106,10 +106,16 @@ function fakePairing() {
       : { state: "paired", url: PAIRED.url, hub: PAIRED.hub, line: false }
   const pairing: HubPairing = {
     state: async () => answer(),
-    pair: async () => answer(),
+    // A new pairing writes a new credential.
+    pair: async () => {
+      paired = { ...PAIRED, credential: "agr_new" }
+      return answer()
+    },
     leave: async () => ({ state: "none" }),
     line: async () => paired,
-    refuse: async (code) => {
+    // As `pairing.ts` does: a refusal of a credential of before is skipped.
+    refuse: async (code, credential) => {
+      if (paired !== null && paired.credential !== credential) return answer()
       refused.push(code)
       paired = null
       return answer()
@@ -130,7 +136,10 @@ const core: LineCore = {
 }
 
 function startLine(
-  input: { probe?: number | null; core?: Partial<LineCore> } = {},
+  input: {
+    probe?: number | null | (() => Promise<number | null>)
+    core?: Partial<LineCore>
+  } = {},
 ) {
   const clock = fakeClock()
   const sockets: FakeSocket[] = []
@@ -160,7 +169,8 @@ function startLine(
     name: "Mac",
     folder: import.meta.dir,
     connect,
-    probe: async () => input.probe ?? null,
+    probe: async () =>
+      typeof input.probe === "function" ? input.probe() : (input.probe ?? null),
     timers: clock.timers,
     log: () => {},
   })
@@ -443,4 +453,31 @@ test("the probe of a refused upgrade follows no redirect", async () => {
     await hub.stop(true)
     await other.stop(true)
   }
+})
+
+test("a pairing during the probe of a line of before keeps the new line whole", async () => {
+  const probe = Promise.withResolvers<number | null>()
+  const { line, clock, sockets, refused } = startLine({
+    probe: () => probe.promise,
+  })
+  await settle()
+  // Line A fails its upgrade, and its probe holds open.
+  await refuseUpgrade(sockets)
+  // The owner pairs again: line B opens with the new credential.
+  await line.pair({ url: PAIRED.url, code: "123456" })
+  await settle()
+  expect(sockets).toHaveLength(2)
+  await welcome(last(sockets))
+  // The probe of line A ends with a 401 for the credential of before.
+  probe.resolve(401)
+  await settle()
+  expect(refused).toEqual([])
+  expect(await line.state()).toMatchObject({ state: "paired", line: true })
+  // Line B kept the wake timer: a wake drops it and connects again.
+  const b = last(sockets)
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  expect(b.terminated).toBe(true)
+  expect(sockets).toHaveLength(3)
+  await line.stop()
 })

@@ -222,6 +222,8 @@ type Copy = {
 /** One connect: a socket and what it knows of the copy. */
 type Connection = {
   socket: LineSocket | null
+  /** The pairing count when the line opened (`pairings` of `openHubLine`). */
+  pairing: number
   paired: PairedFile
   authorization: string
   welcomed: boolean
@@ -250,6 +252,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
   /** A newer line of the same runner took over (4409): no tries from here. */
   let replaced = false
   let current: Connection | null = null
+  /** Counts each new pairing and each leave, so a line of before knows it is stale. */
+  let pairings = 0
   let wait: unknown = null
   let stopWake: (() => void) | null = null
   let cpu = cpuSample()
@@ -333,6 +337,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     stopWake ??= watchWake(timers, wake)
     const line: Connection = {
       socket: null,
+      pairing: pairings,
       paired,
       authorization: `Bearer ${paired.credential}`,
       welcomed: false,
@@ -423,11 +428,16 @@ export function openHubLine(options: HubLineOptions): HubLine {
     opened: boolean,
   ): Promise<void> {
     backoff.closed(timers.now())
+    // A probe or a check takes time. A pairing of now, or a newer line, may
+    // come in it: the answer of this line must then stop nothing.
+    const stale = () => line.pairing !== pairings || current !== null
     try {
       if (!opened) {
         const status = await probe(line.paired.url, line.authorization)
+        if (stale()) return
         if (status !== null) {
           const next = await checkUpgrade(pairing, line.paired, status, log)
+          if (stale()) return
           if (next === "stop") {
             endWake()
             return
@@ -437,11 +447,13 @@ export function openHubLine(options: HubLineOptions): HubLine {
         return
       }
       const next = await checkClose(pairing, line.paired, code, log)
+      if (stale()) return
       if (next === "stop") {
         endWake()
         return
       }
     } catch (error) {
+      if (stale()) return
       // A check that throws stops the line (`check.ts`).
       endWake()
       log(`The runner stopped the line: ${textOf(error)}`)
@@ -463,6 +475,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       case LINE_CLOSE.replaced.code:
         replaced = true
         clearWait()
+        endWake()
         log("A newer line of this runner opened on the hub. This line stops.")
         return
       default:
@@ -835,6 +848,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
 
   /** Closes the line of before and connects with the pairing of now. */
   function restart(): void {
+    pairings++
     if (current !== null) close(current, 1000, "pairing")
     clearWait()
     halt = null
@@ -858,6 +872,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     },
     async leave() {
       // The line closes first, so the removal on the hub closes no open line.
+      pairings++
       if (current !== null) close(current, 1000, "leave")
       clearWait()
       endWake()
