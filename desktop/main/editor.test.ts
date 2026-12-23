@@ -9,6 +9,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   realpath,
   rm,
   stat,
@@ -503,13 +504,14 @@ test.skipIf(process.platform !== "darwin")(
     const image = join(images, "owned.dmg")
     const mnt = join(root, "owned", "mnt")
     const other = process.getuid?.() === 502 ? 503 : 502
+    let detach
     try {
       hdiutil(
-        ["create", "-quiet", "-size", "10m", "-fs", "HFS+"],
+        ["create", "-size", "10m", "-fs", "HFS+"],
         ["-uid", String(other), "-gid", "20", "-mode", "755", image],
       )
       hdiutil(
-        ["attach", "-quiet", "-nobrowse", "-owners", "on"],
+        ["attach", "-nobrowse", "-owners", "on"],
         ["-mountpoint", mnt, image],
       )
       const { uid, mode } = await stat(mnt)
@@ -525,8 +527,17 @@ test.skipIf(process.platform !== "darwin")(
       ).toEqual({ ok: false, code: "outside_the_folder" })
       expect(launched).toEqual([])
     } finally {
-      realChildProcess.spawnSync("hdiutil", ["detach", "-force", "-quiet", mnt])
+      detach = realChildProcess.spawnSync(
+        "hdiutil",
+        ["detach", "-force", mnt],
+        { encoding: "utf8" },
+      )
       await rm(images, { recursive: true, force: true })
+    }
+    if (detach.status !== 0) {
+      throw new Error(
+        `hdiutil detach ${mnt} failed: ${detach.error?.message ?? detach.stderr}`,
+      )
     }
   },
   30_000,
@@ -544,14 +555,15 @@ function hdiutil(...parts: string[][]): void {
 }
 
 /**
- * Detaches each image that a killed run of this file left attached. The
- * folder of an image names the pid of its run, so a run that still lives
- * keeps its image.
+ * Detaches each image that a killed run of this file left attached, and
+ * removes the image folders of killed runs. The folder of an image names the
+ * pid of its run, so a run that still lives keeps its image and its folder.
  */
 async function detachStale(): Promise<void> {
   const info = realChildProcess.execFileSync("hdiutil", ["info"], {
     encoding: "utf8",
   })
+  const kept = new Set<string>()
   for (const block of info.split(/^=+$/m)) {
     const image =
       /^image-path\s*:\s*(.*\/desktop-editor-image-(\d+)-[^/]+)\/owned\.dmg$/m.exec(
@@ -561,7 +573,19 @@ async function detachStale(): Promise<void> {
     const pid = image?.[2]
     const disk = /^(\/dev\/disk\d+)\s/m.exec(block)?.[1]
     if (!folder || !pid || !disk || alive(Number(pid))) continue
-    realChildProcess.spawnSync("hdiutil", ["detach", "-force", "-quiet", disk])
+    const detach = realChildProcess.spawnSync("hdiutil", [
+      "detach",
+      "-force",
+      "-quiet",
+      disk,
+    ])
+    if (detach.status !== 0) kept.add(folder)
+  }
+  const tmp = os.tmpdir()
+  for (const name of await readdir(tmp)) {
+    const pid = /^desktop-editor-image-(\d+)-/.exec(name)?.[1]
+    const folder = join(tmp, name)
+    if (!pid || alive(Number(pid)) || kept.has(folder)) continue
     await rm(folder, { recursive: true, force: true })
   }
 }
