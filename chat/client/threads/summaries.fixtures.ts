@@ -2,6 +2,7 @@
 // shell issue 04, item 11), with each gap field of spec 5.24 filled. They
 // are no fake source: the screens use the fake source of the thread screens.
 // Test data only: no screen imports it.
+import type { LastResult } from "../../protocol"
 import type { ThreadRow } from "./gaps"
 
 export const RUNNER_ID = "runner-mac"
@@ -11,6 +12,14 @@ export const HUB_RUNNER_ID = "runner-other-mac"
 export const NOW = Date.UTC(2026, 11, 20, 12)
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
+
+/** The last result of a turn that ended an hour ago. */
+export function lastResult(
+  status: LastResult["status"],
+  subtype: string,
+): LastResult {
+  return { turn: "turn-1", status, subtype, at: NOW - HOUR }
+}
 
 let next = 0
 /** A uuid that is new for each call. */
@@ -42,9 +51,9 @@ export function summary(more: Partial<ThreadRow> = {}): ThreadRow {
 export function gapSummary(more: Partial<ThreadRow> = {}): ThreadRow {
   return summary({
     seenSeq: 12,
-    latestEvent: "Ran bun test: 41 passed",
+    latestEvent: { kind: "text", text: "Ran bun test: 41 passed" },
     stateSince: NOW - HOUR,
-    lastResult: { status: "success", subtype: "success", cancelled: false },
+    lastResult: lastResult("success", "success"),
     lastCardAnswer: null,
     limit: null,
     pullRequests: [],
@@ -67,7 +76,7 @@ export function fixtureThreads(): ThreadRow[] {
       state: "waiting",
       stateSince: NOW - 22 * MINUTE,
       lastAt: NOW - 22 * MINUTE,
-      latestEvent: "Asks to run pr.open",
+      latestEvent: { kind: "approval", tool: "pr.open", arg: null },
       lastResult: null,
       toPush: { commits: 2, branch: "feat/export" },
     }),
@@ -84,29 +93,17 @@ export function fixtureThreads(): ThreadRow[] {
       state: "idle",
       seq: 20,
       seenSeq: 14,
-      lastResult: {
-        status: "error",
-        subtype: "error_during_execution",
-        cancelled: false,
-      },
+      lastResult: lastResult("error", "error_during_execution"),
     }),
     gapSummary({
       title: "Move the cron to UTC",
       state: "idle",
-      lastResult: {
-        status: "error",
-        subtype: "runner_restart_approval",
-        cancelled: false,
-      },
+      lastResult: lastResult("error", "runner_restart_approval"),
     }),
     gapSummary({
       title: "Rewrite the docs index",
       state: "idle",
-      lastResult: {
-        status: "error",
-        subtype: "error_during_execution",
-        cancelled: false,
-      },
+      lastResult: lastResult("error", "error_during_execution"),
       limit: { window: "five_hour", resetsAt: NOW / 1000 + 6 * 3600 },
     }),
     gapSummary({
