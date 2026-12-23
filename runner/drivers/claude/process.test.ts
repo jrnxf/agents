@@ -195,3 +195,94 @@ test("a background shell of a Claude Code that exited still runs", async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 }, 15_000)
+
+// A fake Claude Code whose Bash tool runs a job that calls setsid(), as the
+// live check of issue 20 did: the job leads a session of its own, and its
+// parent exits.
+const fakeClaudeWithSetsid = `
+import { spawn } from "node:child_process"
+const shell = process.env.CLAUDE_CODE_SHELL ?? "/bin/sh"
+const job = "perl -MPOSIX -e 'POSIX::setsid(); exec \\"/bin/sleep\\", \\"300\\"'"
+const bash = spawn(shell, ["-c", job + " >/dev/null 2>&1 & echo $!"], {
+  stdio: ["ignore", "pipe", "ignore"],
+  detached: true,
+})
+let out = ""
+bash.stdout.on("data", (chunk) => (out += chunk))
+bash.once("exit", () =>
+  console.log(JSON.stringify({ job: Number(out), claude: process.pid })),
+)
+`
+
+// Bug: a job that calls setsid() is in no group of a shell and under no
+// process of it, so it ran on after its turn (issue 22). A process that has
+// another file on the same descriptor, or the mark on another descriptor,
+// is not the agent's and runs on.
+test("a background process that calls setsid ends with its turn", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "claude-setsid-"))
+  const script = join(dir, "claude.ts")
+  writeFileSync(script, fakeClaudeWithSetsid)
+  writeFileSync(join(dir, "other"), "")
+  const record = recordingSink()
+  const fake = fakeQuery([{ messages: load("text"), holdAt: 0 }])
+  const driver = makeClaudeDriver({
+    sink: record.sink,
+    cwd: dir,
+    options: () => ({}),
+    query: fake.query,
+    records: dir,
+  })
+  const pids: number[] = []
+  const outside = async (open: string) => {
+    const run = Bun.spawn(
+      [
+        "sh",
+        "-c",
+        `${open}; perl -MPOSIX -e 'POSIX::setsid(); exec "/bin/sleep", "300"' >/dev/null 2>&1 & echo $!`,
+      ],
+      { cwd: dir, stdout: "pipe", stderr: "ignore" },
+    )
+    const pid = Number(await new Response(run.stdout).text())
+    pids.push(pid)
+    return pid
+  }
+  try {
+    await driver.start("turn-1", { id: "d1", text: "Run it." })
+    await fake.held()
+    const spawn = fake.calls[0]?.options.spawnClaudeCodeProcess
+    if (spawn === undefined) throw new Error("The driver passed no spawn.")
+    const child = spawn({
+      command: process.execPath,
+      args: [script],
+      cwd: dir,
+      env: { ...process.env },
+      signal: new AbortController().signal,
+    })
+    const exited = new Promise((resolve) => child.once("exit", resolve))
+    const line = await new Promise<string>((resolve) =>
+      child.stdout.once("data", (chunk: Buffer) => resolve(String(chunk))),
+    )
+    const { job, claude } = JSON.parse(line) as { job: number; claude: number }
+    pids.push(job)
+    const otherFile = await outside("exec 9<other")
+    const otherFd = await outside(`exec 7<${claude}/mark`)
+    await exited
+    // Perl takes a moment to load before it calls setsid().
+    while ((await ps(job)).split(/\s+/)[0] !== String(job)) await Bun.sleep(20)
+    expect(await running(job)).toBe(true)
+
+    await driver.stop("turn-1")
+    expect(await running(job)).toBe(false)
+    expect(await running(otherFile)).toBe(true)
+    expect(await running(otherFd)).toBe(true)
+  } finally {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {
+        // It ended.
+      }
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 15_000)
