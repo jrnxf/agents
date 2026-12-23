@@ -6,6 +6,7 @@ import { PROTOCOL_VERSION, type RunnerHub } from "@jrnxf/agents/chat/protocol"
 import { expect, test } from "bun:test"
 
 import {
+  fetchProbe,
   openHubLine,
   type Connect,
   type LineCore,
@@ -128,7 +129,9 @@ const core: LineCore = {
   logAfter: () => null,
 }
 
-function startLine(input: { probe?: number | null } = {}) {
+function startLine(
+  input: { probe?: number | null; core?: Partial<LineCore> } = {},
+) {
   const clock = fakeClock()
   const sockets: FakeSocket[] = []
   const connect: Connect = (_url, _authorization, on) => {
@@ -152,7 +155,7 @@ function startLine(input: { probe?: number | null } = {}) {
   }
   const { pairing, refused } = fakePairing()
   const line = openHubLine({
-    core,
+    core: { ...core, ...input.core },
     pairing,
     name: "Mac",
     folder: import.meta.dir,
@@ -258,6 +261,23 @@ test("a wake waits for the backoff", async () => {
   await line.stop()
 })
 
+test("a sleep of 14s is no wake, and a sleep of 16s is one", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  const socket = last(sockets)
+  await welcome(socket)
+  // The tick comes 5s plus the sleep after the last one.
+  clock.sleep(14_000)
+  await clock.advance(5_000)
+  expect(socket.terminated).toBe(false)
+  expect(sockets).toHaveLength(1)
+  clock.sleep(16_000)
+  await clock.advance(5_000)
+  expect(socket.terminated).toBe(true)
+  expect(sockets).toHaveLength(2)
+  await line.stop()
+})
+
 test("the backoff grows past 60s", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
@@ -326,4 +346,101 @@ test("a 401 on the upgrade keeps the runner knocking, and a 403 stops it", async
   expect(removed.sockets).toHaveLength(1)
   expect(removed.refused).toEqual(["signin_required"])
   await removed.line.stop()
+})
+
+test("a slow command on one thread does not hold back a cancel on another", async () => {
+  const slow = "00000000-0000-4000-8000-00000000000a"
+  const other = "00000000-0000-4000-8000-00000000000b"
+  const ran: string[] = []
+  const { line, sockets } = startLine({
+    core: {
+      // The command on the first thread never ends, as a create that waits
+      // for the models probe.
+      command: (command) => {
+        ran.push(command.type)
+        return command.thread === slow
+          ? new Promise(() => {})
+          : Promise.resolve({ command: command.id, state: "accepted" })
+      },
+    },
+  })
+  await settle()
+  const socket = last(sockets)
+  await welcome(socket)
+  const send = (command: Record<string, string>) =>
+    socket.on.message(JSON.stringify({ type: "command", command }))
+  send({
+    type: "turn.retry",
+    id: "00000000-0000-4000-8000-000000000001",
+    thread: slow,
+  })
+  send({
+    type: "turn.cancel",
+    id: "00000000-0000-4000-8000-000000000002",
+    thread: other,
+    turn: "turn-1",
+  })
+  await settle()
+  expect(ran).toEqual(["turn.retry", "turn.cancel"])
+  expect(socket.sent).toContainEqual(
+    expect.objectContaining({ type: "receipt", thread: other }),
+  )
+  await line.stop()
+})
+
+test("the runner sends a machine frame at once and each 60s", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  const socket = last(sockets)
+  await welcome(socket)
+  const machines = () =>
+    socket.sent.filter((frame) => frame.type === "machine").length
+  // The free disk is a real read, so each frame waits for it.
+  const until = async (count: number) => {
+    for (let i = 0; i < 100 && machines() < count; i++) await settle()
+  }
+  await until(1)
+  expect(machines()).toBe(1)
+  await clock.advance(30_000)
+  socket.on.message(JSON.stringify({ type: "pong" }))
+  await clock.advance(29_999)
+  await until(2)
+  expect(machines()).toBe(1)
+  await clock.advance(1)
+  await until(2)
+  expect(machines()).toBe(2)
+  await line.stop()
+})
+
+test("a foreign server with another version is refused as another hub", async () => {
+  const { line, sockets, refused } = startLine()
+  await settle()
+  const socket = last(sockets)
+  socket.on.open()
+  socket.on.message(
+    JSON.stringify({ type: "welcome", version: 99, hub: "hub-2" }),
+  )
+  await settle()
+  expect(refused).toEqual(["hub_mismatch"])
+  await line.stop()
+})
+
+test("the probe of a refused upgrade follows no redirect", async () => {
+  // A 401 of the server behind a redirect would refuse the pairing.
+  const other = Bun.serve({
+    port: 0,
+    fetch: () => new Response(null, { status: 401 }),
+  })
+  const hub = Bun.serve({
+    port: 0,
+    fetch: () => Response.redirect(`http://127.0.0.1:${other.port}/`, 302),
+  })
+  try {
+    expect(await fetchProbe(`http://127.0.0.1:${hub.port}`, "Bearer x")).toBe(
+      302,
+    )
+  } finally {
+    await hub.stop(true)
+    await other.stop(true)
+  }
 })

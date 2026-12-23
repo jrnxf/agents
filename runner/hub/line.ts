@@ -14,8 +14,10 @@
 // The bearer goes only in the `Authorization` header: never in the URL, a
 // log line or a frame.
 import {
+  type Command,
   hubFrameSchema,
   type IndexThread,
+  LINE_CLOSE,
   type LineMachine,
   type Log,
   MAX_BATCH_ENTRIES,
@@ -58,14 +60,6 @@ const INDEX_CHUNK = 200
 
 /** How long the request that reads the status of a refused upgrade may take. */
 const PROBE_TIMEOUT_MS = 10_000
-
-/** The close codes that the runner reads (hub copy spec 5.2). */
-const CLOSE = {
-  signinRequired: 4401,
-  runnerMismatch: 4403,
-  replaced: 4409,
-  versionRunner: 4426,
-} as const
 
 /**
  * Why the line stopped its tries, as `GET /v1/hub` reports it next to the
@@ -143,7 +137,7 @@ export type HubLineOptions = {
  * `DELETE` closes the line before it leaves the hub.
  */
 export type HubLine = HubPairing & {
-  /** Starts the line, and the timer that finds a wake. */
+  /** Starts the line, and the timer that finds a wake once it has a hub. */
   start(): void
   /** Closes the line and stops each timer. */
   stop(): Promise<void>
@@ -182,8 +176,11 @@ export const bunConnect: Connect = (url, authorization, on) => {
 
 export const fetchProbe: Probe = async (url, authorization) => {
   try {
+    // No redirect, as `pairing.ts` does: a 401 of another server must not
+    // refuse the pairing. A 3xx goes to `checkUpgrade`, which tries again.
     const response = await fetch(new URL(LINE_PATH, url), {
       headers: { Authorization: authorization },
+      redirect: "manual",
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     })
     await response.body?.cancel()
@@ -234,8 +231,6 @@ type Connection = {
   follows: Map<string, { close(): void }>
   /** Frames are read one at a time, in order. */
   frames: Promise<void>
-  /** Commands run one at a time, in order. */
-  commands: Promise<void>
   stopCore: (() => void) | null
   flushing: boolean
   logged: Set<string>
@@ -257,6 +252,13 @@ export function openHubLine(options: HubLineOptions): HubLine {
   let wait: unknown = null
   let stopWake: (() => void) | null = null
   let cpu = cpuSample()
+  /**
+   * The commands of each thread run one at a time, in order. Each thread
+   * has its own chain, so a slow command holds back no other thread (a
+   * `turn.cancel` too). The chains outlive a line: a command that the hub
+   * sends again on a new line runs after the first run, not beside it.
+   */
+  const commands = new Map<string, Promise<void>>()
 
   function logOnce(line: Connection, key: string, message: string): void {
     if (line.logged.has(key)) return
@@ -313,9 +315,15 @@ export function openHubLine(options: HubLineOptions): HubLine {
       schedule()
       return
     }
-    // No hub, or a refused one: no line until a new pairing.
-    if (paired === null) return
+    // No hub, or a refused one: no line, and no wake timer, until a new
+    // pairing.
+    if (paired === null) {
+      stopWake?.()
+      stopWake = null
+      return
+    }
     if (!running || halt !== null || replaced || current !== null) return
+    stopWake ??= watchWake(timers, wake)
     const line: Connection = {
       socket: null,
       paired,
@@ -326,7 +334,6 @@ export function openHubLine(options: HubLineOptions): HubLine {
       copies: new Map(),
       follows: new Map(),
       frames: Promise.resolve(),
-      commands: Promise.resolve(),
       stopCore: null,
       flushing: false,
       logged: new Set(),
@@ -427,19 +434,19 @@ export function openHubLine(options: HubLineOptions): HubLine {
       return
     }
     switch (code) {
-      case CLOSE.runnerMismatch:
+      case LINE_CLOSE.runnerMismatch.code:
         stopTries(
           "runner_mismatch",
           "The hub says that the credential belongs to another runner. Pair this runner again.",
         )
         return
-      case CLOSE.versionRunner:
+      case LINE_CLOSE.versionRunner.code:
         stopTries(
           "version_runner",
           "The hub does not speak the protocol of this runner. Update the runner.",
         )
         return
-      case CLOSE.replaced:
+      case LINE_CLOSE.replaced.code:
         replaced = true
         clearWait()
         log("A newer line of this runner opened on the hub. This line stops.")
@@ -526,18 +533,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         }
         return
       case "command":
-        line.commands = line.commands.then(async () => {
-          try {
-            const receipt = await core.command(each.command)
-            send(line, {
-              type: "receipt",
-              thread: each.command.thread,
-              receipt,
-            })
-          } catch (error) {
-            log(`A command from the hub failed: ${textOf(error)}`)
-          }
-        })
+        runCommand(each.command)
         return
       case "ping":
         send(line, { type: "pong" })
@@ -547,20 +543,33 @@ export function openHubLine(options: HubLineOptions): HubLine {
     }
   }
 
+  function runCommand(command: Command): void {
+    const { thread } = command
+    const next = (commands.get(thread) ?? Promise.resolve()).then(async () => {
+      try {
+        const receipt = await core.command(command)
+        // The receipt goes on the line of now, which may be a newer one.
+        if (current?.welcomed === true) {
+          send(current, { type: "receipt", thread, receipt })
+        }
+      } catch (error) {
+        log(`A command from the hub failed: ${textOf(error)}`)
+      }
+    })
+    commands.set(thread, next)
+    void next.then(() => {
+      if (commands.get(thread) === next) commands.delete(thread)
+    })
+  }
+
   async function welcome(
     line: Connection,
     version: number,
     frame: HubFrame & { type: "welcome" },
   ): Promise<void> {
     if (line.welcomed) return
-    if (version !== PROTOCOL_VERSION) {
-      close(line, 1000, "version_hub")
-      stopTries(
-        "version_hub",
-        `The hub speaks protocol version ${version}, which this runner does not. Update the hub.`,
-      )
-      return
-    }
+    // The hub id first: a foreign server must not keep the credential as a
+    // hub of another version would.
     let ok: boolean
     try {
       ok = await checkWelcome(pairing, line.paired, frame, log)
@@ -572,6 +581,14 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (!ok) {
       // `check.ts` recorded the refusal, so `pairing.line()` gives null.
       close(line, 1000, "hub_mismatch")
+      return
+    }
+    if (version !== PROTOCOL_VERSION) {
+      close(line, 1000, "version_hub")
+      stopTries(
+        "version_hub",
+        `The hub speaks protocol version ${version}, which this runner does not. Update the hub.`,
+      )
       return
     }
     line.welcomed = true
@@ -837,7 +854,6 @@ export function openHubLine(options: HubLineOptions): HubLine {
     start() {
       if (running) return
       running = true
-      stopWake = watchWake(timers, wake)
       void open()
     },
     async stop() {
