@@ -91,8 +91,8 @@ test("the phone list shows a thread of a Mac that sleeps", async ({
 })
 
 /**
- * A thread whose last turn failed. Its summary is of before the failure, so
- * only the fold of the hub gives the failed result.
+ * A thread whose last turn failed. Its summary has no last result, so only
+ * the fold of the hub gives the failed result.
  */
 function failedThread(runner: string): { log: Log; summary: ThreadSummary } {
   const id = crypto.randomUUID()
@@ -139,8 +139,8 @@ function failedThread(runner: string): { log: Log; summary: ThreadSummary } {
       provider: "claude",
       model: "claude-opus-5-5",
       firstAt: at,
-      lastAt: at + 1000,
-      seq: 2,
+      lastAt: at + 2000,
+      seq: 3,
       archived: false,
       lastResult: null,
     },
@@ -164,7 +164,7 @@ type Frame = Record<string, unknown> & { type?: unknown }
 
 type Line = {
   send(frame: unknown): void
-  /** Waits for the first frame from the hub that fits. */
+  /** Waits for the first frame from the hub that fits, until a close. */
   next(fits: (frame: Frame) => boolean): Promise<Frame>
   close(): Promise<void>
 }
@@ -220,8 +220,17 @@ async function openLine(
     if (frame.type === "ping") send({ type: "pong" })
     for (const wake of waits) wake()
   })
+  let closeText: string | null = null
   const closed = new Promise<void>((resolve) => {
-    socket.addEventListener("close", () => resolve(), { once: true })
+    socket.addEventListener(
+      "close",
+      (event) => {
+        closeText = `${event.code} ${event.reason}`
+        for (const wake of waits) wake()
+        resolve()
+      },
+      { once: true },
+    )
   })
   await new Promise<void>((resolve, reject) => {
     socket.addEventListener("open", () => resolve(), { once: true })
@@ -235,12 +244,16 @@ async function openLine(
   return {
     send,
     next: (fits) =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
         const check = () => {
           const frame = frames.find(fits)
-          if (frame === undefined) return
-          waits.delete(check)
-          resolve(frame)
+          if (frame !== undefined) {
+            waits.delete(check)
+            resolve(frame)
+          } else if (closeText !== null) {
+            waits.delete(check)
+            reject(new Error(`The hub closed the line: ${closeText}.`))
+          }
         }
         waits.add(check)
         check()
