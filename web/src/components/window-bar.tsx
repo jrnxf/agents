@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils"
 
 /** A small icon button of the window bar: 20px, with a 13px icon. */
 export const barButton =
-  "inline-flex size-5 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground outline-none hover:bg-fg7 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-3.25"
+  "inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-fg7 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-3.25"
 
 /** The lockup of the window bar: 14px tall, the leaf in line with the rows. */
 export function BarLockup() {
