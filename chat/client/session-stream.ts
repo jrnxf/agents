@@ -701,8 +701,9 @@ const realClock: FollowClock = { now: () => performance.now(), sleep }
  * Follows a session until `signal` aborts: it subscribes, and subscribes
  * again from the last cursor when the frames end. It stops after a
  * `SessionGoneError`, or when the frames end after a complete replay with
- * the state `ended`. After a `reset`, it subscribes again from the start at
- * once. A body that ends with no error at least 15s after `live` is a
+ * the state `ended`. After a `reset` of a cursor, it subscribes again from
+ * the start at once, but only when the try before it waited, so a host that
+ * resets each stream still gets a wait before every second try. A body that ends with no error at least 15s after `live` is a
  * rotation: a hub ends a quiet stream at its age (thread protocol 5.4). The
  * next try waits the first delay, but the connection stays `open`, so the
  * page shows no "Reconnecting" for it. A try that then fails shows it. A
@@ -719,6 +720,8 @@ export async function follow<E extends { type: string }>(
 ): Promise<void> {
   let cursor: Cursor | null = null
   let delay = firstRetryMs
+  // The try before this one skipped its wait after a reset.
+  let skipped = false
   while (!signal.aborted) {
     // The state and the live mark of this subscription. A reset starts both
     // again, as the history after it is new.
@@ -778,9 +781,14 @@ export async function follow<E extends { type: string }>(
     if (lasted) delay = firstRetryMs
     if (!(clean && lasted)) on.connection("connecting")
     // A reset of a cursor subscribes again from the start with no wait. A
-    // reset from the start itself waits, so a host that resets each time
-    // does not get a tight loop.
-    if (reset && from !== null) continue
+    // reset from the start itself waits, and so does a reset right after a
+    // skipped wait, so a host that resets each time does not get a tight
+    // loop.
+    if (reset && from !== null && !skipped) {
+      skipped = true
+      continue
+    }
+    skipped = false
     await clock.sleep(delay, signal)
     delay = Math.min(delay * 2, maxRetryMs)
   }
