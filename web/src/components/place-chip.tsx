@@ -7,14 +7,25 @@ import { LaptopIcon, ServerIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
+// The same classes as the file names of chat/server/name.ts. A control
+// character, a line or paragraph separator or a bidi control can make a
+// second line or turn `mac.exe` around, so it goes. A character that shows
+// nothing stays (a zero-width joiner holds an emoji together), but a name
+// of only such characters counts as blank.
+const BREAKS = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu
+const SHOWS_NOTHING = /[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800\p{Cs}]/gu
+
 /**
  * The name of the other Mac, on one line, or null when the hub gave none.
  * The name is text from another machine, so a blank one counts as none.
  */
-function remoteName(thread: ListThread): string | null {
+export function remoteName(thread: ListThread): string | null {
   if (thread.place !== "remote") return null
-  const name = thread.summary.owner?.name?.replace(/\s+/g, " ").trim() ?? ""
-  return name === "" ? null : name
+  const name = (thread.summary.owner?.name ?? "")
+    .replace(BREAKS, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  return name.replace(SHOWS_NOTHING, "") === "" ? null : name
 }
 
 export function PlaceChip({ thread }: { thread: ListThread }) {
@@ -28,16 +39,17 @@ export function PlaceChip({ thread }: { thread: ListThread }) {
       title={name ?? undefined}
       className={cn(
         "inline-flex h-4 items-center gap-0.75 rounded-xs bg-fg7 pr-1.25 pl-1 chip-size font-medium",
-        // A long name shrinks first, to an ellipsis. The fixed words keep
-        // their width.
-        name === null ? "shrink-0" : "max-w-28 min-w-0",
+        // A name keeps its width up to 80px, then ends in an ellipsis. A
+        // chip that shrank with the row would cut a short name and leave a
+        // long one wide.
+        name === null ? "shrink-0" : "max-w-20 shrink-0",
       )}
     >
       <PlaceIcon aria-hidden className="size-[11px] shrink-0" />
       {name === null ? (
         place
       ) : (
-        // `dir="auto"` isolates the name, so a direction mark in it cannot
+        // `dir="auto"` isolates the name, so a right-to-left name cannot
         // turn the text around it.
         <span dir="auto" className="truncate">
           {name}
