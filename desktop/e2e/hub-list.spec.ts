@@ -1,8 +1,8 @@
 // The hidden Electron check of the hub source of the Mac app (hub copy issue
 // 06). Value score: 68. The bug: "the Mac app with a hub shows no thread of
-// the other Mac, or shows its own thread twice". A unit test proves the join
-// and the sources, but only Electron proves the base URL of the hub, the list
-// and its stream through the bridge, and the id match together.
+// the other Mac". Only Electron proves the base URL of the hub, and the list
+// and its stream through the bridge. The join keys rows by id, so a thread
+// cannot show twice here: list.test.ts proves the own-thread case.
 
 import { expect, test, type Page } from "@playwright/test"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -81,7 +81,7 @@ test("the list of a paired Mac app shows the threads of the hub", async () => {
     page.locator(`[data-slot="thin-row"][data-thread="${id}"]`)
   await expect(row(other.id)).toBeVisible()
   await expect(row(other.id)).toContainText("Rename the upload queue")
-  await expect(row(shared.id)).toHaveCount(1)
+  await expect(row(shared.id)).toBeVisible()
 
   // The list and its stream reached the hub through the bridge.
   const credential = hub.issued.at(-1)
