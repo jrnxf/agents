@@ -203,7 +203,17 @@ async function runTurn(
         draft: { id: crypto.randomUUID(), text },
         how: "auto",
       }
-  const receipt = await core.command(command)
+  // The same deadline as the wait for the result, so a receipt that never
+  // comes fails with its name before the limit of the test.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Timed out: the receipt of the turn "${text}"`))
+    }, 20_000)
+  })
+  const receipt = await Promise.race([core.command(command), late]).finally(
+    () => clearTimeout(timer),
+  )
   expect(receipt.state).not.toBe("refused")
   await waitFor(() => results(core, thread) > before, `the turn "${text}" ends`)
 }
@@ -410,7 +420,7 @@ test("a wake takes 45s to connect, and a command runs twice", async () => {
 
 // Bug: a hub that reads the line but never answers `want` or `ack` holds
 // up the turns of the Mac (hub copy rule 3).
-test("a held line makes a turn wait", async () => {
+test("a held line lets a turn end", async () => {
   const core = startCore({ pairs: 50, size: 100 })
   await core.ready
   let welcomed = false
@@ -469,8 +479,13 @@ test("a held line makes a turn wait", async () => {
   try {
     await runTurn(core, thread, "Go", true)
   } catch (error) {
+    // Only a timeout of the receipt or of the result means that the turn
+    // waits for the hub. A refused receipt keeps its own error.
+    if (!(error instanceof Error) || !error.message.startsWith("Timed out:"))
+      throw error
     throw new Error(
-      `The turn waits for an answer of the held hub (hub copy rule 3). ${String(error)}`,
+      `The turn waits for an answer of the held hub (hub copy rule 3): ${error.message}`,
+      { cause: error },
     )
   }
   // The line saw the turn: it sent the index of the new thread, and the hub
