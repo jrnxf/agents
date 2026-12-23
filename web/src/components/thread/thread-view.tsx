@@ -146,7 +146,7 @@ function PillShape({ children }: { children: React.ReactNode }) {
       className="relative overflow-hidden border-transparent text-transparent [&_svg]:text-transparent"
     >
       {children}
-      <Skeleton className="absolute inset-0" />
+      <Skeleton render={<span />} className="absolute inset-0" />
     </Pill>
   )
 }
@@ -179,10 +179,11 @@ function WorkingRing() {
 }
 
 /**
- * The time of "Working", in a slot as wide as its widest value: "00m"
- * (23.2px), wider than "23h" and "99d". The time "5s" is 12.6px and "12m"
- * 23.2px, so with no slot the pill moves at each change of width. Null
- * holds the slot with a skeleton while the time comes with the log.
+ * The time of "Working", in a slot as wide as "00m" (23.2px). That holds
+ * every value from "0s" to "99d": "59s" is 19.4px, "23h" 20.0px and "99d"
+ * 20.2px. With no slot, the pill moves at each change of width. The time
+ * sits at the end of the slot, so the space before the outline stays even.
+ * Null holds the slot with a skeleton while the time comes with the log.
  */
 function TimeSlot({ ms }: { ms: number | null }) {
   return (
@@ -191,9 +192,11 @@ function TimeSlot({ ms }: { ms: number | null }) {
         00m
       </span>
       {ms === null ? (
-        <Skeleton aria-hidden className="col-start-1 row-start-1" />
+        <Skeleton render={<span />} className="col-start-1 row-start-1" />
       ) : (
-        <span className="col-start-1 row-start-1">{shortAge(ms)}</span>
+        <span className="col-start-1 row-start-1 justify-self-end">
+          {shortAge(ms)}
+        </span>
       )}
     </span>
   )
