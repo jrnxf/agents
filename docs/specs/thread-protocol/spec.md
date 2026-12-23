@@ -397,7 +397,7 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `runner_removed` | 409 | Hub only: the owner removed the runner of the thread (hub copy spec 5.9). The hub refuses each command of its mailbox with the same code |
   | `file_pending` | 404 | Hub only: `GET /v1/attachments/:id` of a file whose bytes the runner has not sent yet (hub copy spec 5.10) |
   | `signin_required` | 401 | The request carries no valid credential, or an expired one (sign-in spec 5.12) |
-  | `credential_kind` | 403 | A runner credential on a device path, or the reverse |
+  | `credential_kind` | 403 | A runner credential on a device path, or the reverse. A runner credential in the session cookie of a request with no bearer, on any path that is not public: a runner sends it only as a bearer. |
   | `pairing_invalid` | 400 | The code is not a code of an open pairing of that kind. One code for a wrong, used and ended code |
   | `pairing_limit` | 429 | Too many failed redeems in the last minute |
   | `runner_mismatch` | 403 | The runner id of `hello` is not the id of the credential |
