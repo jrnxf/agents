@@ -594,6 +594,9 @@ function RunViewInner({
       inert={waitsHidden}
       className={cn(
         "pointer-events-none absolute inset-x-4 md:inset-x-5",
+        // The failed bar shows its "Jump to step" text at @md/composer. The
+        // composer area is that container over a composer. With none, this
+        // box is, and it has the same width.
         composer
           ? "bottom-[calc(100%-0.25rem+var(--conversation-overlay,0px))]"
           : "@container/composer bottom-[max(1rem,env(safe-area-inset-bottom))]",
