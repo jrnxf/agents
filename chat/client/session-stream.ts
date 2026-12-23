@@ -784,7 +784,9 @@ export async function follow<E extends { type: string }>(
     // A reset of a cursor subscribes again at once, with no wait. A
     // reset from the start itself waits, and so does a reset right after a
     // skipped wait, so a host that resets each time does not get a tight
-    // loop.
+    // loop. A stream that lasted resets that count, so a long stream that
+    // starts with a reset does not make the next one wait.
+    if (lasted) skipped = false
     if (reset && from !== null && !skipped) {
       skipped = true
       continue
