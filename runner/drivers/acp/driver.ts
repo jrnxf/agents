@@ -8,6 +8,7 @@
 // thread queues the message (`can.send.whileBusy: "queue"`).
 import * as acp from "@agentclientprotocol/sdk"
 import { spawn, type ChildProcess } from "node:child_process"
+import { join } from "node:path"
 import { Readable, Writable } from "node:stream"
 
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
@@ -21,6 +22,7 @@ import {
   type DriverSink,
   type ToolServerAccess,
 } from "../../queue/types"
+import { findOwnerTool } from "../../system/tools"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
@@ -709,9 +711,14 @@ export function makeAcpDriver(
   }
 
   function startProcess(turn: Turn): Proc {
-    const child = spawn(agent.command, [...(agent.args ?? [])], {
+    const env = { ...process.env, ...agent.env }
+    // A bare name comes from the safe folders of the PATH, not from one that
+    // an agent can write.
+    const command =
+      findOwnerTool(agent.command, env.PATH) ?? join("/usr/bin", agent.command)
+    const child = spawn(command, [...(agent.args ?? [])], {
       cwd: config.cwd,
-      env: { ...process.env, ...agent.env },
+      env,
       detached: true,
       stdio: ["pipe", "pipe", "pipe"],
     })

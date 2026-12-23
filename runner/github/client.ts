@@ -1,5 +1,6 @@
+import { ownerTool } from "../system/tools"
 // The GitHub client of the runner (tools for threads spec 5.1 and 5.9). It
-// runs `gh` with the `PATH` of the owner's shell, and `gh` holds the
+// runs the `gh` of the owner's shell `PATH` (`ownerTool`), and `gh` holds the
 // owner's sign-in: the runner never reads a GitHub token (rule 7).
 //
 // Each call:
@@ -515,7 +516,7 @@ type RunMore = {
 export function makeGithubClient(
   options: GithubClientOptions = {},
 ): GithubClient {
-  const gh = options.gh ?? "gh"
+  const gh = () => options.gh ?? ownerTool("gh")
   const limitMs = options.limitMs ?? GH_LIMIT_MS
   const longLimitMs = options.longLimitMs ?? GH_LONG_LIMIT_MS
 
@@ -530,7 +531,7 @@ export function makeGithubClient(
     more: RunMore = {},
   ): Promise<GhRun> {
     try {
-      return await runLimited([gh, ...args], {
+      return await runLimited([gh(), ...args], {
         limitMs: more.long === true ? longLimitMs : limitMs,
         output,
         ...(more.input === undefined ? {} : { input: more.input }),

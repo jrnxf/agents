@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, sep } from "node:path"
 
+import { ownerTool } from "../system/tools"
 import { isBranchName, repositoryOfRemote, type Repository } from "./client"
 import {
   RunAborted,
@@ -76,7 +77,7 @@ async function git(
   let done: LimitedRun
   try {
     done = await runLimited(
-      ["git", "--no-lazy-fetch", ...SAFE_CONFIG, ...args],
+      [ownerTool("git"), "--no-lazy-fetch", ...SAFE_CONFIG, ...args],
       {
         limitMs,
         cwd: folder,

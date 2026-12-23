@@ -7,6 +7,7 @@ import {
   rateLimitSnapshot,
 } from "../drivers/codex/schema"
 import { codexWindows, planLimits } from "../limits"
+import { findOwnerTool } from "../system/tools"
 import { access } from "./modes"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
@@ -168,7 +169,7 @@ export const installCodex =
 
 export function codexPath() {
   // The runner replaces launchd's PATH with the login shell's after startup.
-  return Bun.which("codex", { PATH: process.env.PATH ?? "" })
+  return findOwnerTool("codex")
 }
 
 let cached:

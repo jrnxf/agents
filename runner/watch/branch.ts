@@ -10,6 +10,7 @@ import {
   type Repository,
 } from "../github/client"
 import { runLimited } from "../github/limited"
+import { ownerTool } from "../system/tools"
 
 import type { ThreadPlace } from "@jrnxf/agents/chat/protocol"
 
@@ -21,7 +22,7 @@ export type PlaceBranch = { repository: Repository; branch: string }
 /** Runs git in a folder. Null when it fails, times out or cannot start. */
 async function git(folder: string, args: readonly string[]) {
   try {
-    const done = await runLimited(["git", ...args], {
+    const done = await runLimited([ownerTool("git"), ...args], {
       limitMs: GIT_LIMIT_MS,
       cwd: folder,
       output: "pipe",

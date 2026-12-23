@@ -28,6 +28,8 @@ import { lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
+import { ownerTool } from "../system/tools"
+
 /** The time limit of one read, in ms. */
 export const CHANGES_LIMIT_MS = 2_000
 
@@ -112,7 +114,7 @@ async function git(
   input?: string | ReadableStream<Uint8Array>,
 ): Promise<{ code: number; out: string; err: string }> {
   if (signal.aborted) throw new ChangesTimeout()
-  const child = Bun.spawn(["git", ...args], {
+  const child = Bun.spawn([ownerTool("git"), ...args], {
     cwd,
     signal,
     stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
@@ -311,7 +313,7 @@ async function countAgainstBlob(
   )
   if (Number(size) > COUNT_LIMIT_BYTES) return { uncounted: true }
   if (signal.aborted) throw new ChangesTimeout()
-  const blob = Bun.spawn(["git", "cat-file", "blob", before], {
+  const blob = Bun.spawn([ownerTool("git"), "cat-file", "blob", before], {
     cwd: top,
     signal,
     stdout: "pipe",
