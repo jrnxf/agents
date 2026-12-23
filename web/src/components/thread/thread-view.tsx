@@ -684,6 +684,23 @@ const SCROLL_KEYS = new Set([
   " ",
 ])
 
+/**
+ * Whether a scroll key on this target scrolls the view. In a text field the
+ * keys move the caret, and Space presses a focused button or link.
+ */
+function keyScrolls(event: KeyboardEvent): boolean {
+  if (!SCROLL_KEYS.has(event.key)) return false
+  const target = event.target
+  if (!(target instanceof Element)) return true
+  if (target.closest("input, textarea, select, [contenteditable='true']")) {
+    return false
+  }
+  return (
+    event.key !== " " ||
+    target.closest("button, a[href], summary, [role='button']") === null
+  )
+}
+
 /** The id of the first message that shows at the top of the view. */
 function topMessage(view: HTMLElement): string | null {
   const top = view.getBoundingClientRect().top
@@ -706,14 +723,16 @@ function topMessage(view: HTMLElement): string | null {
  * place of the message that was at the top at its last scroll event, so a
  * page that lands before the scroll event of the jump would take the view
  * back to the old place. The skeleton of the earlier turns loads no page
- * until then. A wheel, touch or scroll key of the owner before the jump
- * removes this part, so the jump does not come.
+ * until then. A wheel, touch, scrollbar drag or scroll key of the owner
+ * before the jump removes this part, so the jump does not come. `onJump`
+ * runs at the jump: the view is at the owner's place from then on.
  */
 function RestoreScroll({
   anchor,
   earlier,
   turns,
   viewport,
+  onJump,
   onDone,
 }: {
   /** The message to open at, or none yet while its page loads. */
@@ -721,6 +740,7 @@ function RestoreScroll({
   earlier: EarlierTurns | null
   turns: readonly ThreadTurn[]
   viewport: React.RefObject<HTMLDivElement | null>
+  onJump: () => void
   onDone: () => void
 }) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
@@ -741,6 +761,7 @@ function RestoreScroll({
     // A message that is gone (a log that the runner cut) opens at the end.
     const jump = () => {
       done.current = true
+      onJump()
       const view = viewport.current
       const top = view?.scrollTop
       if (anchor === undefined || !scrollToMessage(anchor, { align: "start" }))
@@ -768,6 +789,7 @@ function RestoreScroll({
     scrollToMessage,
     scrollToEnd,
     viewport,
+    onJump,
     onDone,
   ])
   return null
@@ -817,6 +839,12 @@ function Turns({
   const [restoring, setRestoring] = React.useState(opensAt)
   // The same, for the scroll listeners: they run between renders.
   const restoringNow = React.useRef(opensAt)
+  // From the jump on, the scroll events keep the place again: the scroll of
+  // the jump itself keeps the turn it opened at, or the end when the kept
+  // message is gone. The pause of the pages ends at that scroll event.
+  const jumped = React.useCallback(() => {
+    restoringNow.current = false
+  }, [])
   const restored = React.useCallback(() => {
     restoringNow.current = false
     setRestoring(false)
@@ -827,15 +855,25 @@ function Turns({
     const view = viewport.current
     if (view === null || !restoring) return
     const onKey = (event: KeyboardEvent) => {
-      if (SCROLL_KEYS.has(event.key)) restored()
+      if (keyScrolls(event)) restored()
+    }
+    // A press on the view itself, not on a part inside it, is on its
+    // scrollbar: Chromium takes a drag of the thumb as a scroll of the
+    // owner. The target, not the place of the press: an overlay scrollbar
+    // (macOS) has no width. A press in the side margin of the view also
+    // lands here, and it keeps the place too.
+    const onPointer = (event: PointerEvent) => {
+      if (event.target === event.currentTarget) restored()
     }
     view.addEventListener("wheel", restored, { passive: true })
     view.addEventListener("touchmove", restored, { passive: true })
     view.addEventListener("keydown", onKey)
+    view.addEventListener("pointerdown", onPointer)
     return () => {
       view.removeEventListener("wheel", restored)
       view.removeEventListener("touchmove", restored)
       view.removeEventListener("keydown", onKey)
+      view.removeEventListener("pointerdown", onPointer)
     }
   }, [restoring, restored])
   // The place of each scroll, kept when the view closes: the element is out
@@ -915,6 +953,7 @@ function Turns({
           earlier={earlier}
           turns={turns}
           viewport={viewport}
+          onJump={jumped}
           onDone={restored}
         />
       )}
