@@ -156,8 +156,9 @@ CREATE TABLE repository_settings (
 // (`./receipt-key.ts`), not the command: an add holds the environment of
 // the agent, and a remove must leave no copy of it. `modes` and `models`
 // hold the lists of the last session of the agent, as JSON text, or null
-// before one. `IF NOT EXISTS`: a dev store that ran this step under
-// another number before a renumber still opens.
+// before one. A step runs by its place in STEPS, so a dev store from an
+// earlier build of this branch, at version 8 or 9, skipped the step of main
+// with that number. Delete such a store: it opens, but it is broken.
 const VERSION_10 = `
 CREATE TABLE IF NOT EXISTS acp_agents (
   id TEXT PRIMARY KEY NOT NULL,
