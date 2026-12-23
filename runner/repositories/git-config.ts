@@ -22,9 +22,11 @@ import { ownerTool, trustedPath } from "../system/tools"
  * `:(`, which git expands or strips to a path that the rule does not know,
  * when a command starts with `%(` or `:(`, and when the base of an
  * `insteadOf` is the start of `ext::`, which makes an `ext::` address from
- * the rest of a remote address. `commands` is true when the config holds a
- * command: a key whose value git runs, or an `ext::` address, whose words
- * git runs.
+ * the rest of a remote address, and when the config sets `protocol.allow`
+ * or `protocol.ext.allow` to a value other than `never`, which lets git
+ * run an `ext::` address from any key that names a remote. `commands` is
+ * true when the config holds a command: a key whose value git runs, or an
+ * `ext::` address, whose words git runs.
  */
 export type ConfigPaths = {
   files: string[]
@@ -260,12 +262,23 @@ export function configPaths(text: string, home: string): ConfigPaths {
     const named = cut < 0 ? entry : entry.slice(0, cut)
     const key = named.toLowerCase()
     const value = cut < 0 ? "" : entry.slice(cut + 1)
-    const base = /^url\.(.+)\.(insteadof|pushinsteadof)$/i.exec(named)?.[1]
+    const base = /^url\.(.*)\.(insteadof|pushinsteadof)$/i.exec(named)?.[1]
     const ext = base?.startsWith(EXT)
       ? base
       : URL_KEY.test(key) && value.startsWith(EXT)
         ? value
         : null
+    // Git runs an `ext::` address only when the config allows the `ext`
+    // transport. An allow in the repository lets an `ext::` address of any
+    // key run (`branch.<name>.remote`, an `insteadOf` that adds `ext::`).
+    // Git stops on a value that it does not know, and on no value.
+    if (
+      (key === "protocol.allow" || key === "protocol.ext.allow") &&
+      value !== "never"
+    ) {
+      unsafe = true
+      continue
+    }
     // A base that is the start of `ext::` (`ext`, `e`, an empty one) makes
     // an `ext::` address from the rest of the address of a remote, which may
     // be in another file, so the rule does not know its words.

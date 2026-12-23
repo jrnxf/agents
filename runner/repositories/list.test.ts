@@ -1589,6 +1589,47 @@ describe("the trust mark", () => {
     }
   })
 
+  // Bug: with `protocol.ext.allow` in the config of the repository, git
+  // 2.54 ran each of these `ext::` addresses, which the rule did not see:
+  // an empty base, a base of `ext::` or `ext::sh`, a path split between
+  // the base and the address, and the remote of a branch.
+  const extForms: [string, (work: string) => string][] = [
+    [
+      "an empty base",
+      () => '[url ""]\n\tinsteadOf = QQ\n[remote "o"]\n\turl = QQext::sh x\n',
+    ],
+    [
+      "a base of ext::",
+      () => '[url "ext::"]\n\tinsteadOf = QQ\n[remote "o"]\n\turl = QQsh x\n',
+    ],
+    [
+      "a base of ext::sh",
+      () => '[url "ext::sh"]\n\tinsteadOf = QQ\n[remote "o"]\n\turl = QQ x\n',
+    ],
+    [
+      "a path split",
+      (work) =>
+        `[url "ext::sh ${work}/t"]\n\tinsteadOf = QQ\n[remote "o"]\n\turl = QQmp/pay.sh\n`,
+    ],
+    ["the remote of a branch", () => '[branch "main"]\n\tremote = ext::sh x\n'],
+  ]
+  test.each(extForms)(
+    "an ext address from %s, with the ext transport allowed, holds no mark",
+    (_, form) => {
+      const folder = tempFolder("runner-trust-ext-")
+      run(folder, "init", "-q")
+      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      const config = join(folder, ".git", "config")
+      writeFileSync(
+        config,
+        readFileSync(config, "utf8") +
+          '[protocol "ext"]\n\tallow = always\n' +
+          form(folder),
+      )
+      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+    },
+  )
+
   // Bug: the check of the mark ran the first git on the PATH, so a git that
   // an agent put in a folder that it can write ran as the runner, outside
   // the sandbox (runner/system/tools.ts).

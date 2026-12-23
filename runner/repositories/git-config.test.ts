@@ -238,6 +238,14 @@ test("a command with a path that the shell makes is unsafe", () => {
   // A base that is the start of `ext::` makes an address from two parts.
   expect(commands("url.ext.insteadOf", "QQ")).toBe(true)
   expect(unsafe("url.e.pushInsteadOf", "QQ")).toBe(true)
+  expect(unsafe("url..insteadOf", "QQ")).toBe(true)
+  // An allow of the `ext` transport lets an `ext::` address of any key run.
+  expect(unsafe("protocol.ext.allow", "always")).toBe(true)
+  expect(unsafe("protocol.ext.allow", "user")).toBe(true)
+  expect(unsafe("protocol.ext.allow", "")).toBe(true)
+  expect(unsafe("protocol.allow", "always")).toBe(true)
+  expect(unsafe("protocol.ext.allow", "never")).toBe(false)
+  expect(unsafe("protocol.allow", "never")).toBe(false)
   expect(commands("core.worktree", "../../../sub")).toBe(false)
 })
 
