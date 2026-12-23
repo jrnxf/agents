@@ -263,6 +263,24 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
   const timeoutMs = options.timeoutMs ?? 10_000
   const read = () => readHubFile(file, log)
 
+  // A refusal that `hub.json` could not record, by the credential that it
+  // refused. While the file still holds that credential, the runner acts as
+  // refused: `line()` gives null and `GET /v1/hub` says `refused`, so no
+  // caller sends the credential to that URL again. A restart reads the file
+  // and checks the hub again.
+  let unrecorded: { credential: string; next: RefusedFile } | null = null
+  async function current(): Promise<HubFile | null> {
+    const found = await read()
+    if (
+      unrecorded !== null &&
+      isPaired(found) &&
+      found.credential === unrecorded.credential
+    ) {
+      return unrecorded.next
+    }
+    return found
+  }
+
   // One change of the pairing at a time: two `PUT`s at once would each
   // redeem, and the second rename would keep a credential that the hub
   // replaced.
@@ -384,7 +402,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
       )
     }
 
-    const old = await read()
+    const old = await current()
     const next: PairedFile = {
       url,
       hub,
@@ -402,6 +420,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
         `The runner could not keep the pairing: ${textOf(error)}`,
       )
     }
+    unrecorded = null
     log(`The runner paired with the hub ${hub.name} at ${url}.`)
     // The same hub replaced the old credential with the redeem (sign-in
     // spec 5.8). Another hub still holds one: remove it there. The old
@@ -415,11 +434,12 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
   }
 
   async function leave(): Promise<RunnerHub> {
-    const old = await read()
+    const old = await current()
     // The file goes first, so a hub that hangs or is gone keeps no pairing.
     await unlink(file).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     })
+    unrecorded = null
     if (old !== null) {
       log(`The runner left the hub ${old.hub.name} at ${old.url}.`)
     }
@@ -431,7 +451,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     code: RefusedCode,
     credential: string,
   ): Promise<RunnerHub> {
-    const old = await read()
+    const old = await current()
     if (!isPaired(old) || old.credential !== credential) {
       return answerOf(old)
     }
@@ -440,6 +460,8 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
       hub: old.hub,
       refused: { code, at: Date.now() },
     }
+    // Before the write, so a write that fails still refuses the line.
+    unrecorded = { credential, next }
     await writeHubFile(file, next)
     log(
       code === "hub_mismatch"
@@ -450,12 +472,12 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
   }
 
   return {
-    state: async () => answerOf(await read()),
+    state: async () => answerOf(await current()),
     pair: (body) => serial(() => pair(body)),
     leave: () => serial(leave),
     line: async () => {
-      const current = await read()
-      return isPaired(current) ? current : null
+      const found = await current()
+      return isPaired(found) ? found : null
     },
     refuse: (code, credential) => serial(() => refuse(code, credential)),
   }

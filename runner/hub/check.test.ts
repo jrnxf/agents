@@ -7,8 +7,9 @@
 // The hub is a small fake on loopback, as in `pairing.test.ts`. The tests
 // read the state through `GET /v1/hub` on the real socket of a runner.
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, mock, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import * as fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -178,30 +179,57 @@ test("a runner tries again after a 401", async () => {
 test("a check throws when hub.json cannot be written", async () => {
   const runner = await pairedRunner()
   const logs: string[] = []
-  const broken = {
-    ...runner.pairing,
-    refuse: () => Promise.reject(new Error("ENOSPC: no space left on device")),
+  const push = (message: string) => logs.push(message)
+  // A real write failure. A read-only folder does not give one: the
+  // pairing sets 0700 on its folder again, and root writes past the mode.
+  // So the rename of the temp file onto `hub.json` fails, as on a full
+  // disk, and the rest of `node:fs/promises` stays real.
+  const real = { ...fs }
+  mock.module("node:fs/promises", () => ({
+    ...real,
+    rename: () =>
+      Promise.reject(
+        Object.assign(new Error("ENOSPC: no space left on device"), {
+          code: "ENOSPC",
+        }),
+      ),
+  }))
+  try {
+    // Each check decides first. A failed write is logged, and the line
+    // stops.
+    expect(
+      await checkWelcome(runner.pairing, runner.paired, welcome("hub-2"), push),
+    ).toBe(false)
+    expect(await checkUpgrade(runner.pairing, runner.paired, 401, push)).toBe(
+      "stop",
+    )
+    expect(await checkClose(runner.pairing, runner.paired, 4401, push)).toBe(
+      "stop",
+    )
+  } finally {
+    mock.module("node:fs/promises", () => real)
   }
-
-  // Each check decides first. A failed write is logged, and the line stops.
-  expect(
-    await checkWelcome(broken, runner.paired, welcome("hub-2"), (message) =>
-      logs.push(message),
-    ),
-  ).toBe(false)
-  expect(
-    await checkUpgrade(broken, runner.paired, 401, (message) =>
-      logs.push(message),
-    ),
-  ).toBe("stop")
-  expect(
-    await checkClose(broken, runner.paired, 4401, (message) =>
-      logs.push(message),
-    ),
-  ).toBe("stop")
-  expect(logs).toEqual([
+  expect(logs[0]).toBe(
     "The runner stopped the line (hub_mismatch), but could not record it in hub.json: ENOSPC: no space left on device",
-    "The runner stopped the line (signin_required), but could not record it in hub.json: ENOSPC: no space left on device",
-    "The runner stopped the line (signin_required), but could not record it in hub.json: ENOSPC: no space left on device",
-  ])
+  )
+  expect(logs[1]).toStartWith("Pair this runner with the hub agents-hub again")
+
+  // The file still holds the credential, but the runner acts as refused:
+  // no caller gets the pairing to open a line with.
+  expect(readFileSync(runner.file, "utf8")).toContain("agr_")
+  expect(await runner.pairing.line()).toBeNull()
+  const answer = await runner.call("GET")
+  expect(JSON.parse(answer)).toEqual({
+    state: "refused",
+    url: "https://hub.example.com",
+    code: "hub_mismatch",
+  })
+  expect(answer).not.toContain("agr_")
+
+  // A new pairing clears the refusal.
+  await runner.pair()
+  expect(await runner.pairing.line()).not.toBeNull()
+  expect(JSON.parse(await runner.call("GET"))).toMatchObject({
+    state: "paired",
+  })
 })
