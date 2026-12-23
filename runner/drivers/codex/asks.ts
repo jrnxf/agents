@@ -534,10 +534,17 @@ export type QuestionPlan = {
   secret: boolean
 }
 
+// The label that Codex offered for each label that the card shows, by
+// card item. The card shows a label escaped and cut, and the owner's pick
+// goes back to Codex as the label that Codex offered.
+const offeredLabels = new WeakMap<object, ReadonlyMap<string, string>>()
+
 /**
  * The plan of a question request. A question that is secret never goes
- * into `shown` (rule 6). Null when the request does not fit the card: the
- * driver then answers it with empty lists.
+ * into `shown` (rule 6). Each text from the model is in its text form and
+ * cut, as on an approval card: a question has no pieces for a chip. Null
+ * when the request does not fit the card: the driver then answers it with
+ * empty lists. Two labels that are the same after the cut do not fit.
  */
 export function questionPlan(params: unknown): {
   plan: QuestionPlan | null
@@ -557,16 +564,28 @@ export function questionPlan(params: unknown): {
   const ids = questions.map((question) => question.id)
   const shown = questions
     .filter((question) => question.isSecret === false)
-    .map(({ id, header, question, options }) => ({
-      id,
-      question,
-      header,
-      options: (options ?? []).map(({ label, description }) => ({
-        label,
-        description,
-      })),
-      multiSelect: false,
-    }))
+    .map(({ id, header, question, options }) => {
+      const choices = (options ?? []).map(({ label, description }) => ({
+        offered: label,
+        label: textOf(short(label)),
+        description: textOf(line(description)),
+      }))
+      const item = {
+        id,
+        question: textOf(line(question)),
+        header: textOf(short(header)),
+        options: choices.map(({ label, description }) => ({
+          label,
+          description,
+        })),
+        multiSelect: false,
+      }
+      offeredLabels.set(
+        item,
+        new Map(choices.map(({ label, offered }) => [label, offered])),
+      )
+      return item
+    })
   const unique = new Set(ids).size === ids.length
   const fits =
     unique &&
@@ -580,17 +599,23 @@ export function questionPlan(params: unknown): {
   }
 }
 
-function valuesOf(reply: QuestionReply | undefined): string[] {
+function valuesOf(
+  reply: QuestionReply | undefined,
+  offered: ReadonlyMap<string, string> | undefined,
+): string[] {
   if (reply === undefined) return []
-  if ("labels" in reply) return [...reply.labels]
+  if ("labels" in reply) {
+    return reply.labels.map((label) => offered?.get(label) ?? label)
+  }
   if ("text" in reply) return [reply.text]
   return []
 }
 
 /**
  * The Codex answer of the owner's answer. Each reply belongs to the card
- * item at its place, and goes back under that item's Codex id. A secret
- * question, a skip and a missing reply get an empty list.
+ * item at its place, and goes back under that item's Codex id, with each
+ * picked label as Codex offered it. A secret question, a skip and a
+ * missing reply get an empty list.
  */
 export function questionResult(
   ids: readonly string[],
@@ -601,7 +626,9 @@ export function questionResult(
   for (const id of ids) answers[id] = { answers: [] }
   if (answer !== null && answer !== "skip") {
     for (const [index, item] of shown.entries()) {
-      answers[item.id] = { answers: valuesOf(answer.answers[index]) }
+      answers[item.id] = {
+        answers: valuesOf(answer.answers[index], offeredLabels.get(item)),
+      }
     }
   }
   return { answers }
