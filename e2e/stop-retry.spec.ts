@@ -591,7 +591,9 @@ for (const viewport of [
       })
       .toBe(true)
     // On a phone the pill is in the column of Deny, and it covered the
-    // button. The buttons land above the pill.
+    // button. The buttons land above the pill. The step compares the boxes
+    // on purpose: the pill covered only the top 12px of Deny, so a check at
+    // the center of the button passed.
     const pill = await latest.boundingBox()
     const deny = await cards
       .nth(0)

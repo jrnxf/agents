@@ -1,3 +1,4 @@
+import { ACCESS_REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import {
@@ -108,6 +109,39 @@ describe("the ticket API token", () => {
     expect(
       await answer({ authorization: `Bearer ${deviceSecret}` }),
     ).toBeUndefined()
+  })
+})
+
+// Bug: a runner credential sent as the session cookie reaches a runner path,
+// so a copied runner secret works from a browser too.
+describe("a runner credential", () => {
+  const runnerSecret = `agr_${"r".repeat(43)}`
+  const check: CredentialCheck = async (secret) =>
+    secret === runnerSecret
+      ? {
+          id: "00000000-0000-4000-8000-00000000000e",
+          kind: "runner",
+          runnerId: "00000000-0000-4000-8000-00000000000f",
+        }
+      : null
+  const answer = async (headers: Record<string, string>) => {
+    const result = await checkRequest(
+      new Request("https://agents.example.com/v1/runner/line", {
+        headers: { host: "agents.example.com", ...headers },
+      }),
+      policyFor("127.0.0.1"),
+      { runnerPath: true },
+      "127.0.0.1",
+      check,
+    )
+    return result.ok ? "ok" : `${result.error.status} ${result.error.code}`
+  }
+
+  test("reaches a runner path as a bearer, and never as the session cookie", async () => {
+    expect(await answer({ authorization: `Bearer ${runnerSecret}` })).toBe("ok")
+    expect(await answer({ cookie: `${SESSION_COOKIE}=${runnerSecret}` })).toBe(
+      `403 ${ACCESS_REFUSAL.credentialKind}`,
+    )
   })
 })
 
