@@ -17,11 +17,12 @@ import {
 } from "../drivers/fake"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
+import { markableTempdir } from "../repositories/markable-temp"
 import { openStore, STORE_FILE } from "../store/store"
 import { threadTools } from "./index"
 import { MAX_CHAIN, MAX_RUNNING_CHILDREN, MAX_SENDS_PER_TURN } from "./limits"
 
-import type { Command, Entry } from "@jrnxf/agents/chat/protocol"
+import type { Command, Entry, ThreadPlace } from "@jrnxf/agents/chat/protocol"
 
 import type { ProcessTable } from "../thread/process"
 
@@ -175,6 +176,7 @@ async function ownerThread(
   permissionMode: string,
   text = "Go.",
   provider = "fake",
+  place: ThreadPlace = {},
 ) {
   const thread = crypto.randomUUID()
   const command: Command = {
@@ -182,7 +184,7 @@ async function ownerThread(
     thread,
     type: "thread.create",
     runner: s.runner.id,
-    place: {},
+    place,
     provider,
     model: "claude-haiku-5-5",
     permissionMode,
@@ -326,6 +328,28 @@ describe("the child thread tools", () => {
     })
     expect(grandchild.error).not.toBeNull()
     expect(s.runner.threads()).toHaveLength(2)
+  })
+
+  // Bug: a tool starts a child in a folder whose mark the owner took back,
+  // so its hooks run with no trust (runner spec 5.11).
+  test("a child starts in a folder that is no longer trusted", async () => {
+    const s = setup()
+    const work = mkdtempSync(join(markableTempdir(), "thread-tools-work-"))
+    cleanups.push(() => rmSync(work, { recursive: true, force: true }))
+    const mark = await s.runner.repositories.add(work, true)
+    const parent = await ownerThread(s, "default", "Go.", "fake", {
+      folder: work,
+    })
+    s.runner.repositories.trust(mark.id, false)
+
+    const started = await call(s, parent, "start", {
+      title: "Fix the login bug",
+      prompt: "Go.",
+    })
+    expect(started.error).toBe(
+      "The runner refused it: Trust this folder on the Mac first.",
+    )
+    expect(s.runner.threads()).toHaveLength(1)
   })
 
   // Bug: rule 5 says a child gets the mode of its parent or a narrower one.

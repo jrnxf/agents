@@ -34,6 +34,8 @@ import {
   type FakeTurn,
 } from "../drivers/fake"
 import { installCodex } from "../providers/codex"
+import { makeRepositories } from "../repositories/list"
+import { markableTempdir } from "../repositories/markable-temp"
 import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
 import { HOST_REFUSAL, makeThreadHost, PAUSED_REASON } from "../thread/host"
@@ -424,6 +426,7 @@ describe("the thread host", () => {
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
+        projectSettings: () => true,
       })
     const runner = await h.start()
     const { permissionMode: _, ...noMode } = {
@@ -460,6 +463,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -1064,6 +1068,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -1301,6 +1306,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -1475,6 +1481,7 @@ describe("the thread host", () => {
     const drivers: FakeDriver[] = []
     const host = makeThreadHost({
       store: failing,
+      repositories: makeRepositories(store),
       thread,
       processes: fakeProcesses().table,
       makeDriver({ sink }) {
@@ -1571,7 +1578,7 @@ describe("the runner core", () => {
   // edit: no frame carried the changes of its place.
   test("the stream of a thread in a git folder carries its changes, and the log does not", async () => {
     const h = harness()
-    const place = mkdtempSync(join(tmpdir(), "runner-core-place-"))
+    const place = mkdtempSync(join(markableTempdir(), "runner-core-place-"))
     folders.push(place)
     const git = (...args: string[]) =>
       Bun.spawnSync(
@@ -1583,6 +1590,7 @@ describe("the runner core", () => {
     git("add", "-A")
     git("commit", "-q", "-m", "start")
     const runner = await h.start()
+    await runner.repositories.add(place, true)
     await runner.command({ ...create(h, "edit"), place: { folder: place } })
     await driver(h).held()
 
@@ -1867,6 +1875,7 @@ describe("the runner core", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => ({}),
         query: sdk.query,
@@ -2905,6 +2914,7 @@ describe("the clean stop", () => {
     let stopAsked = false
     const host = makeThreadHost({
       store,
+      repositories: makeRepositories(store),
       thread,
       processes: fakeProcesses().table,
       makeDriver({ sink }) {
@@ -3159,6 +3169,7 @@ describe("the task turn", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -3204,6 +3215,7 @@ describe("the task turn", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -3410,6 +3422,7 @@ describe("the summary facts", () => {
     ]) {
       side.exec(`DROP TABLE ${table}`)
     }
+    side.exec("DROP TABLE repositories")
     side.exec("DROP TABLE repository_settings")
     side.exec("ALTER TABLE settings DROP COLUMN keep_awake")
     side.exec("ALTER TABLE settings DROP COLUMN resume_cut_turn")

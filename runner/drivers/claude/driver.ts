@@ -142,6 +142,14 @@ export type ClaudeDriverOptions = {
   /** The folder of the thread. */
   cwd: string
   /**
+   * Loads the project and local settings of the folder: its hooks, its MCP
+   * servers and its permission rules. False for a thread with no folder,
+   * which runs in the home folder with no trust mark (runner spec 5.11), so
+   * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads, and for
+   * a folder whose mark the owner took back. Read at each query start.
+   */
+  projectSettings: () => boolean
+  /**
    * The folder the thread belongs to. A thread with no folder runs in the
    * home folder, and its commands are not commands of a repository.
    */
@@ -272,6 +280,8 @@ type Live = {
   mode: string | null
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
+  /** The process loaded the project and local settings of the folder. */
+  project: boolean
   input: Input<SDKUserMessage>
   abort: AbortController
   query: Query | null
@@ -906,18 +916,29 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   /**
    * Whether a task turn can run in the live query. It applies the options
    * that a live process can take. Only an unsafe run gives false: a mode
-   * that Claude Code refused or did not take in time, or a link in place of
-   * the folder of the copies. The folder check runs after the changes, as
+   * that Claude Code refused or did not take in time, a link in place of
+   * the folder of the copies, or a mark that the owner took back from a
+   * process that loaded the settings of the folder. The folder check runs after the changes, as
    * in `joins`, so a swap during them counts. A change that needs a new
    * process waits for the next message of the owner (see `liveOptions`).
    */
   async function fits(q: Live): Promise<boolean> {
+    // A process that loaded the hooks of the folder runs no turn of its own
+    // after the owner took the mark back (runner spec 5.11): before the
+    // changes, which wait on the process, and after them.
+    if (!keepsMark(q)) return false
     const mode = () => ({ ...q.options, mode: live(q).mode })
     if (!(await settles(change(q, mode)))) return false
     // A model or an effort that Claude Code refused is no risk: the turn
     // runs with the value before.
     await settles(change(q, () => live(q)))
+    if (!keepsMark(q)) return false
     return filesFolder() === q.files
+  }
+
+  /** False when the process loaded the settings of a folder whose mark the owner took back. */
+  function keepsMark(q: Live): boolean {
+    return !q.project || config.projectSettings()
   }
 
   // Whether a change settled within the grace time.
@@ -1211,6 +1232,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     deny: string[],
   ): Options {
     const thread = q.options
+    q.project = config.projectSettings()
     // The tool server (tools for threads spec, section 5.4). `initialize`
     // sends the servers with their header over stdin: the default `argv`
     // puts the token on the command line, where each user of the Mac reads
@@ -1229,8 +1251,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // flag settings join the settings of the owner, so their rules stay.
       settings: { permissions: { deny } },
       // The settings of the owner, as Claude Code in the same folder loads
-      // them. The default of the SDK, said out loud (runner spec 5.3).
-      settingSources: ["user", "project", "local"],
+      // them. The default of the SDK, said out loud (runner spec 5.3). A
+      // thread with no folder loads the user settings only (spec 5.11).
+      settingSources: q.project ? ["user", "project", "local"] : ["user"],
       includePartialMessages: true,
       // Claude Code reads back each user message as it takes it into a turn.
       extraArgs: { "replay-user-messages": null },
@@ -1608,6 +1631,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       bypass: options.mode === "bypassPermissions",
       mode: null,
       files: null,
+      project: false,
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),
       query: null,

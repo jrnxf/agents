@@ -302,6 +302,7 @@ describe("the store", () => {
     // The tables and the column that came after version 1.
     side.exec("DROP TABLE runner")
     side.exec("DROP TABLE pull_requests")
+    side.exec("DROP TABLE repositories")
     side.exec("ALTER TABLE threads DROP COLUMN seen_seq")
     side.exec("ALTER TABLE threads DROP COLUMN state_name")
     side.exec("ALTER TABLE threads DROP COLUMN state_since")
@@ -753,8 +754,9 @@ describe("the store", () => {
       lane.commit()
       open.pop()?.close()
       // The store as a runner of version 9 left it: no search tables, and
-      // none of the later steps.
+      // no table of a later step.
       const side = new Database(join(at, STORE_FILE))
+      side.exec("DROP TABLE repositories")
       side.exec("ALTER TABLE settings DROP COLUMN paused")
       side.exec("DROP TABLE search_index")
       side.exec("DROP TABLE search_rows")
