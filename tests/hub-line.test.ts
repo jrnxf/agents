@@ -103,12 +103,17 @@ const done: ResultEvent = {
  * Each turn: `pairs` text steps of `size` characters, then the result. Large
  * turns make a copy of several batches, so a drop can fall in the middle.
  */
-function startCore(turn: { pairs: number; size: number }): Runner {
+function startCore(turn: {
+  pairs: number
+  size: number
+  models?: Parameters<typeof makeFakeDriver>[0]["models"]
+}): Runner {
   const folder = mkdtempSync(join(tmpdir(), "hub-line-"))
   const core = startRunner({
     folder,
     makeDriver: ({ sink }) =>
       makeFakeDriver({
+        ...(turn.models === undefined ? {} : { models: turn.models }),
         sink,
         script: ({ kind, text }) => {
           const steps: FakeStep[] = []
@@ -520,4 +525,50 @@ test("a held line lets a turn end", async () => {
   // The line saw the turn: it sent the index of the new thread, and the hub
   // still owes the answer.
   await waitFor(() => indexed.has(thread), "the index of the thread")
+}, 30_000)
+
+/** The model choices of the state that the hub keeps for a thread. */
+async function storedModelChoices(thread: string): Promise<unknown[] | null> {
+  const rows = await db.query<{
+    state: { options?: { id: string; choices: unknown[] }[] } | null
+  }>("SELECT state FROM thread_copies WHERE thread_id = $1", [thread])
+  const model = rows[0]?.state?.options?.find((one) => one.id === "model")
+  return model?.choices ?? null
+}
+
+// Bug: an agent with a 5 MB model name (a repository `opencode.json`) made a
+// state frame over the 4 MB limit of the hub. The hub closed the line with
+// 1009, and the line opened and closed again without end.
+test("a huge model list does not close the hub line again and again", async () => {
+  const core = startCore({
+    pairs: 1,
+    size: 10,
+    models: [{ value: "huge", label: "x".repeat(5_000_000) }],
+  })
+  await core.ready
+  const thread = crypto.randomUUID()
+  await runTurn(core, thread, "Start", true)
+  const hub = startHub()
+  cleanups.push(() => hub.server.stop())
+  let welcomes = 0
+  hub.line.onReady((runner) => {
+    if (runner === core.id) welcomes += 1
+  })
+  startLine(core, await pairingFor(core, hub.server.url))
+
+  // A check of order, not of time: the hub keeps the state only from a
+  // frame under its limit, and the line that sent it is still the first.
+  await waitFor(
+    async () => (await storedModelChoices(thread)) !== null,
+    "the hub keeps the state of the thread",
+  ).catch((error: unknown) => {
+    throw new Error(`${String(error)}, after ${welcomes} welcomes`, {
+      cause: error,
+    })
+  })
+  const choices = (await storedModelChoices(thread)) ?? []
+  expect(Buffer.byteLength(JSON.stringify(choices))).toBeLessThanOrEqual(
+    128 * 1024,
+  )
+  expect(welcomes).toBe(1)
 }, 30_000)
