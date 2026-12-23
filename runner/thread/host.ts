@@ -41,6 +41,7 @@ import {
   type ThreadPlace,
   type ThreadStartEvent,
   type ThreadState,
+  type ThreadTask,
   type ThreadUpdateEvent,
   type UserMessageEvent,
   emptySummaryFold,
@@ -198,6 +199,11 @@ export type ThreadHost = {
    * that joins later ends the wait, as it would start the queue then.
    */
   waitsForOwner(): boolean
+  /**
+   * The live tasks of the agent in the background, from the last list of
+   * the driver (runner spec 5.13). Empty after the host stopped.
+   */
+  tasks(): readonly ThreadTask[]
   /**
    * The mode that the agent of `turn` reported last (`DriverSink.mode`), or
    * null when it reported none in that turn.
@@ -695,6 +701,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let halting: Promise<void> | null = null
   /** The restart check runs. */
   let recovering = false
+  /** The last list of tasks of the driver. Not in the store. */
+  let tasks: readonly ThreadTask[] = []
   /** The mode that the agent reported last, and the turn it ran in. */
   let agentMode: { turn: string; mode: string } | null = null
 
@@ -764,6 +772,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // exit still bounds the end of the group.
       if (closed) return exitedWhileHalting(pid, end)
       void serial(async () => processExited(pid, end)).catch(() => undefined)
+    },
+    begin(turn, model) {
+      if (closed) return Promise.resolve(false)
+      return serial(() => beginTask(turn, model)).catch(() => false)
+    },
+    tasks(list) {
+      if (closed) return
+      tasks = [...list]
+      options.onChange?.()
     },
     mode(turn, mode) {
       // At once, not in the lane: the tool server reads it for the next
@@ -1026,6 +1043,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    */
   function halt(): Promise<void> {
     closed = true
+    tasks = []
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
     changes.stop()
@@ -1308,6 +1326,24 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     )
     changes.turnEnded()
     options.onTurnEnded?.(turn, ended)
+  }
+
+  /**
+   * A turn that the agent started by itself (runner spec 5.13). It takes
+   * the place of the turn that runs, through the lane of the queue, so a
+   * message of the owner that comes during it waits in the queue.
+   */
+  async function beginTask(turn: string, model?: string): Promise<boolean> {
+    const last = facts.lastRunStart
+    const from: ResumeFrom = {
+      model: model ?? last?.model ?? facts.settings.model,
+      tools: last?.tools ?? [],
+      sessionId: last?.sessionId ?? "",
+    }
+    const step = await queue.task(turn, from)
+    if (!step.taken) return false
+    commit({ queue: step.state }, step.entries)
+    return true
   }
 
   async function ask(
@@ -1709,7 +1745,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           const effort = effortFor(command.value)?.value
           if (effort) event.effort = effort
         }
-        return writeUpdate(command, event, {})
+        const receipt = writeUpdate(command, event, {})
+        // The live agent takes the option now, in the lane, so two changes
+        // reach it in their order (runner spec 5.13).
+        await driver?.optionsChanged?.().catch(() => undefined)
+        return receipt
       }
       case "thread.update": {
         const event: ThreadUpdateEvent = {
@@ -1724,6 +1764,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           event,
           command.archived === undefined ? {} : { archived: command.archived },
         )
+      }
+      case "task.stop": {
+        // A task that the list no longer holds ended already: the receipt
+        // has no effect (runner spec 5.13).
+        // The stop changes no state of the thread, so it runs outside the
+        // lane: a slow stop holds no other command.
+        if (tasks.some((task) => task.id === command.task)) {
+          void driver?.stopTask?.(command.task).catch(() => undefined)
+        }
+        const receipt: Receipt = { command: command.id, state: "accepted" }
+        keepReceipt(command, receipt)
+        return receipt
       }
       case "pr.ready":
       case "pr.merge":
@@ -2031,6 +2083,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (since === null) return false
       return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
     },
+    tasks: () => tasks,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({

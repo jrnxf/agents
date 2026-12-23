@@ -5,6 +5,7 @@
 // the frames of each segment of a session.
 
 import {
+  cutsOf,
   fromSdkName,
   type ApiClock,
   type ApiCommandDelta,
@@ -20,6 +21,7 @@ import {
   type AttachmentRef,
   type ChangeSummary,
   type CheckStepRecord,
+  type Cut,
   type JsonObject,
   type RunState,
   type StepKind,
@@ -136,6 +138,12 @@ export type StreamStep = {
    * failed run (spec 5.8). The model did not do it again.
    */
   reused: boolean
+  /**
+   * The cut strings of the step (protocol issue 08): of its output
+   * (`["output"]`), its input (`["input", ...]`) and its text (`["text"]`).
+   * Unset when no event of the step was cut.
+   */
+  cuts?: Cut[]
 }
 
 /** The approval of a tool call, as the card shows it. */
@@ -512,6 +520,26 @@ function newStep(
 }
 
 /**
+ * The `cuts` of a step after an event that holds one part of it: the cuts
+ * of the event replace the cuts of that part. A step and an event with no
+ * cut get no field, so the steps of a log with no cut stay as they were.
+ */
+function cutPatch(
+  step: StreamStep | undefined,
+  event: object,
+  part: "output" | "input" | "text",
+): { cuts?: Cut[] } {
+  const now = cutsOf(event).filter((cut) => cut.path[0] === part)
+  const before = step?.cuts ?? []
+  if (now.length === 0 && !before.some((cut) => cut.path[0] === part)) {
+    return {}
+  }
+  return {
+    cuts: [...before.filter((cut) => cut.path[0] !== part), ...now],
+  }
+}
+
+/**
  * The one state of a call row (spec rule 4): the model writes its input, the
  * call runs, or it finished. A row draws a live timer only while it runs,
  * and its final facts only once it finished, so it never shows both.
@@ -676,6 +704,7 @@ function applyStored(
         durationMs: event.durationMs,
         // The stored text is the whole text. It replaces what the deltas built.
         ...(event.text === undefined ? {} : { text: event.text }),
+        ...cutPatch(view.steps[index], event, "text"),
       })
       return {
         ...patched,
@@ -694,6 +723,7 @@ function applyStored(
           inputAt: at,
           limitSec,
           callStartedAt: at,
+          ...cutPatch(undefined, event, "input"),
         }
         return { ...view, steps: [...view.steps, step] }
       }
@@ -704,6 +734,7 @@ function applyStored(
         toolUseId: event.toolUseId,
         limitSec,
         callStartedAt: at,
+        ...cutPatch(view.steps[index], event, "input"),
       })
     }
     case "tool.result": {
@@ -716,6 +747,7 @@ function applyStored(
         liveOutput: null,
         resultAt: at,
         approvalRequested: false,
+        ...cutPatch(view.steps[index], event, "output"),
         // A result ends the call. Its step.end comes as the next event, and
         // the page can draw a frame between the two: the row then showed
         // its exit code beside a live timer (spec rule 4). The status
