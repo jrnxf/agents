@@ -67,7 +67,7 @@ export async function startHiddenApp(
     await options.beforeWindow?.(app)
   } catch (error) {
     // The caller gets no handle to close, so the app must not outlive it.
-    await app.close()
+    await closeApp(app)
     await rm(dataDir, { recursive: true, force: true })
     throw error
   }
@@ -78,38 +78,45 @@ export async function startHiddenApp(
     page,
     logs,
     async close() {
-      // Playwright's close ends when the stdout and stderr of the app close.
-      // Each helper process (GPU, network, renderer) holds them too, so the
-      // close waits for every one of them, not only for the main process. On
-      // a starved CPU the native teardown can take longer than the 30s hook
-      // limit, after every quit event has fired. Bound the close from its
-      // start: the page close event comes over the debug connection, so it
-      // can come late too.
-      const child = app.process()
-      let closed = false
-      child.once("close", () => {
-        closed = true
-      })
-      const timer = setTimeout(() => {
-        if (closed) return
-        console.warn("Stopping hidden Electron that did not close in 10s.")
-        stopGroup(child)
-      }, 10_000)
-      try {
-        await app.close()
-      } finally {
-        clearTimeout(timer)
-      }
+      await closeApp(app)
       await rm(dataDir, { recursive: true, force: true })
     },
   }
 }
 
 /**
+ * Quits the app, in at most about 10s. Playwright's close ends when the
+ * stdout and stderr of the app close. Each helper process (GPU, network,
+ * renderer) holds them too, so the close waits for every one of them, not
+ * only for the main process. On a starved CPU the native teardown can take
+ * longer than the 30s hook limit, after every quit event has fired. The
+ * limit runs from the start of the close: the page close event comes over
+ * the debug connection, so it can come late too.
+ */
+async function closeApp(app: ElectronApplication): Promise<void> {
+  const child = app.process()
+  let closed = false
+  child.once("close", () => {
+    closed = true
+  })
+  const timer = setTimeout(() => {
+    if (closed) return
+    console.warn("Stopping hidden Electron that did not close in 10s.")
+    stopGroup(child)
+  }, 10_000)
+  try {
+    await app.close()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
  * Stops the app and its helpers. Playwright starts the app as the leader of
- * its own process group, as its own kill reads it. A kill of the main process
- * alone leaves a helper that is still in its teardown: it holds the stdio of
- * the app, so Playwright's close does not end.
+ * its own process group. This stops that group the same way Playwright's own
+ * kill stops it. A kill of the main process alone leaves a helper that is
+ * still in its teardown: it holds the stdio of the app, so Playwright's
+ * close does not end.
  */
 function stopGroup(child: ChildProcess): void {
   const pid = child.pid
