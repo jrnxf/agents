@@ -360,3 +360,20 @@ test("a token after a break with token characters glued to its end is marked", (
     .join("")
   expect(shown).toBe(`Bearer ${token.slice(0, 2)}[redacted]x`)
 })
+
+// Bug: a background task named the token of its thread in its command, and
+// the task list of the summary sent it to each client (review of PR 600).
+test("a task description that holds the token reaches no client", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const description = `curl -H 'Bearer ${token}' x`
+  sink.tasks([{ id: "t1", kind: "shell", description, startedAt: 0 }])
+  expect(record.calls.map((c) => c.kind)).toEqual(["tasks"])
+  expect(JSON.stringify(record.calls)).not.toContain(token)
+})
