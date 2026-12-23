@@ -511,6 +511,22 @@ export type PlaceChanges = {
 /** The most files of one view of `PlaceChanges`. */
 export const PLACE_FILES_CAP = 200
 
+/**
+ * One row of the slash menu: a command or a skill that the agent of the
+ * thread takes as `/name` at the start of a message. The agent expands it
+ * itself, so a pick only puts `/name ` in the field.
+ * - source: where the command comes from. "agent" is a command of the agent
+ *   itself, "repository" a file in the folder of the thread, "user" a file
+ *   of the owner, "plugin" a plugin, "skill" a skill.
+ * - hint: the words that the command takes, such as "[file]".
+ */
+export type SlashCommand = {
+  name: string
+  description: string
+  hint?: string
+  source: "agent" | "repository" | "user" | "plugin" | "skill"
+}
+
 /** The state of the session, as the `session` frame gives it. */
 export type SessionInfo = {
   state: SessionState
@@ -530,6 +546,11 @@ export type SessionInfo = {
    * source that does not read changes.
    */
   changes?: PlaceChanges | "reading"
+  /**
+   * The commands and skills of the agent, from the driver, for the slash
+   * menu. Not in the log. Left out when the driver gave none yet.
+   */
+  commands?: SlashCommand[]
 }
 
 /** The block of text or thinking that is open now. */
