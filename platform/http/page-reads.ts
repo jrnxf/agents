@@ -128,22 +128,34 @@ async function readsOf(
   // The new thread page, at / and at /threads/new (the phone): the schedule
   // and the newest runs of each agent of a chip (chipAgents of
   // web/src/api/new-thread-view.ts), an agent that can start by hand with no
-  // text. "new" is no run id: as one, it got a preload that returns 404.
+  // text. An agent that picks its repository at each start adds its newest
+  // runs, which name the repository of its last start, and the repository
+  // list (newThreadLoader of web/src/router.tsx). "new" is no run id: as
+  // one, it got a preload that returns 404.
   if (first === undefined || (first === "threads" && second === "new")) {
+    const starts = deps.registry.list().flatMap((entry) => {
+      if (entry.kind !== "agent") return []
+      if ((deps.registry.missingEnv?.(entry.id) ?? []).length > 0) return []
+      const manual = entry.triggers.find(
+        (trigger): trigger is Extract<typeof trigger, { kind: "manual" }> =>
+          trigger.kind === "manual",
+      )
+      if (manual === undefined) return []
+      return [{ entry, manual }]
+    })
+    const pick = starts.filter(
+      ({ entry }) =>
+        entry.workspace !== undefined &&
+        entry.workspace.repository === undefined,
+    )
+    const chips = starts.filter(({ manual }) => manual.input?.required !== true)
+    const recent = [
+      ...new Set([...chips, ...pick].map(({ entry }) => entry.id)),
+    ]
     return [
       "/api/schedule",
-      ...deps.registry
-        .list()
-        .filter(
-          (entry) =>
-            entry.kind === "agent" &&
-            (deps.registry.missingEnv?.(entry.id) ?? []).length === 0 &&
-            entry.triggers.some(
-              (trigger) =>
-                trigger.kind === "manual" && trigger.input?.required !== true,
-            ),
-        )
-        .map((entry) => `${agentPath(entry.id)}/runs?limit=${recentLimit}`),
+      ...recent.map((id) => `${agentPath(id)}/runs?limit=${recentLimit}`),
+      ...(pick.length > 0 ? ["/api/repositories"] : []),
     ]
   }
   // The Agents screen (desktop shell spec 5.13): the schedule and the newest
