@@ -18,6 +18,7 @@ import {
   type DeltaEvent,
   type Draft,
   type StoredEventBody,
+  type ThreadTask,
 } from "@jrnxf/agents/chat/protocol"
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -116,12 +117,15 @@ export type SinkCall =
   | { kind: "question"; turn: string; request: QuestionAsk }
   | { kind: "saved"; data: DriverData }
   | { kind: "process"; turn: string; pid: number }
+  | { kind: "mode"; turn: string; mode: string }
   | {
       kind: "exited"
       turn: string
       pid: number
       end: { at: number; gone: boolean }
     }
+  | { kind: "begin"; turn: string }
+  | { kind: "tasks"; list: readonly ThreadTask[] }
 
 /**
  * A sink that keeps each call. It approves each approval, or with `answer`
@@ -134,6 +138,7 @@ export function recordingSink(
     Promise.resolve({ answer: "approve" }),
   reply: (request: QuestionAsk) => Promise<QuestionAnswer> = () =>
     Promise.resolve("skip"),
+  begin: (turn: string) => Promise<boolean> = () => Promise.resolve(true),
 ) {
   const calls: SinkCall[] = []
   const waiters = new Map<string, ((outcome: TurnOutcome) => void)[]>()
@@ -161,6 +166,12 @@ export function recordingSink(
     saved: (data) => calls.push({ kind: "saved", data }),
     process: (turn, pid) => calls.push({ kind: "process", turn, pid }),
     exited: (turn, pid, end) => calls.push({ kind: "exited", turn, pid, end }),
+    begin(turn) {
+      calls.push({ kind: "begin", turn })
+      return begin(turn)
+    },
+    tasks: (list) => calls.push({ kind: "tasks", list }),
+    mode: (turn, mode) => calls.push({ kind: "mode", turn, mode }),
   }
   return {
     sink,

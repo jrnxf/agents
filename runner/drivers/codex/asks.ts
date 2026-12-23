@@ -3,6 +3,7 @@
 // `codex app-server generate-ts`, Codex CLI 0.167.1. Each answer that the
 // owner did not give is a decline or a cancel, never an accept.
 import { questionItemsSchema } from "@jrnxf/agents/chat/protocol"
+import { MARK_STACK } from "@jrnxf/agents/chat/server"
 import { z } from "zod"
 
 import { innerCommand } from "./map"
@@ -177,10 +178,12 @@ const fileChanges = z.looseObject({
 // Hangul fillers, the combining grapheme joiner, and the unassigned code
 // points that a font draws as nothing). A non-spacing mark after three
 // others in a row is hidden as well, so a stack of marks cannot draw over
-// the text next to it. Pointed Hebrew, Hindi and vowelled Arabic use up to
-// three.
-const hidden =
-  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]|(?<=[\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]/gu
+// the text next to it (`MARK_STACK`). Pointed Hebrew, Hindi and vowelled
+// Arabic use up to three.
+const hidden = new RegExp(
+  `[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}]|${MARK_STACK.source}`,
+  "gu",
+)
 
 // The mark that opens a text escape, and the brackets that look like it.
 // The text form escapes each one, so in an older app model text cannot

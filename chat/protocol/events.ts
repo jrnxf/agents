@@ -61,6 +61,12 @@ export type RunStartEvent = {
   sessionId: string
   /** True when the stream continues a run from a saved mapper state. */
   resumed: boolean
+  /**
+   * Who started the turn, when it was not a message (runner spec 5.13).
+   * `task`: Claude Code started it by itself at the end of a task in the
+   * background. A reader treats a value that it does not know as no origin.
+   */
+  origin?: string
 }
 
 /**
