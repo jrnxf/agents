@@ -130,6 +130,7 @@ beforeAll(async () => {
     ],
   })
   process.env.AGENTS_DESKTOP_RUNNER_SOCKET = runner.path
+  electron.reset()
   await start({ webRoot: root, preload: "/p.cjs", dataDir: root, hidden: true })
 })
 
