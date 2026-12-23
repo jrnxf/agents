@@ -90,11 +90,7 @@ export function attachmentRoutes(deps: {
         // The runner refuses a name with a path separator, so a file of
         // the hub could not go to the runner with its name.
         if (nameHasSeparator(name)) {
-          throw new HttpError(
-            400,
-            "bad_request",
-            "The name holds a / or a \\.",
-          )
+          throw new HttpError(400, "bad_request", "The name holds a / or a \\.")
         }
         // The UI shows the name as text, and a line break in it would
         // look like a second line. The runner takes the same names.

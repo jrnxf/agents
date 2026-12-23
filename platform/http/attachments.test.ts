@@ -429,7 +429,9 @@ describe("POST /api/attachments", () => {
       "notes\u061Ctxt.exe",
     ]) {
       expect(
-        await errorOf(await post(uploadPath(name), new TextEncoder().encode("The notes."))),
+        await errorOf(
+          await post(uploadPath(name), new TextEncoder().encode("The notes.")),
+        ),
         name,
       ).toEqual([400, "bad_request"])
     }
