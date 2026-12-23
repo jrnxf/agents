@@ -67,7 +67,8 @@ export type Children = {
    * before this start of the runner, with no receipt of its notice in the
    * parent, and no stored result of a wait of the parent that gave its end.
    * `startSeqs` holds the last seq of each log at the start, so the log
-   * order, not the clock, says what ended before it.
+   * order, not the clock, says which turn ended before it. The check of a
+   * stored wait still compares times (`waitGave`).
    */
   recover(startSeqs: ReadonlyMap<string, number>): Promise<void>
 }
