@@ -9,7 +9,7 @@
 import * as acp from "@agentclientprotocol/sdk"
 import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync } from "node:fs"
-import { isAbsolute, join } from "node:path"
+import { isAbsolute } from "node:path"
 import { Readable, Writable } from "node:stream"
 
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
@@ -53,7 +53,8 @@ const authRequired = -32_000
  * in a trusted folder, whether the owner gives a bare name (found on the
  * `PATH` by `findOwnerTool`) or an absolute path. A relative path is
  * refused: it would resolve against the thread folder, which the agent
- * writes. A script runs through its interpreter (`scriptCommand`).
+ * writes. A script runs through its interpreter (`scriptCommand`). When none
+ * is found, it throws, with the reason.
  */
 export function agentCommand(
   command: string,
@@ -80,7 +81,12 @@ export function agentCommand(
     )
   }
   const found = findOwnerTool(name, path)
-  return found === null ? [join("/usr/bin", name)] : scriptCommand(found, path)
+  if (found === null) {
+    throw new Error(
+      `The command \`${name}\` was not found outside your home folder and the temp folders, or other users can write it. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, as a file that other users cannot write, or give the full path of its command there.`,
+    )
+  }
+  return scriptCommand(found, path)
 }
 
 /** The command of one ACP agent, as the owner names it (spec section 7.2). */
