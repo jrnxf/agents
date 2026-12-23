@@ -24,9 +24,10 @@ import { ownerTool, trustedPath } from "../system/tools"
  * `insteadOf` is the start of `ext::`, which makes an `ext::` address from
  * the rest of a remote address, and when the config sets `protocol.allow`
  * or `protocol.ext.allow` to a value other than `never`, which lets git
- * run an `ext::` address from any key that names a remote. `commands` is
- * true when the config holds a command: a key whose value git runs, or an
- * `ext::` address, whose words git runs.
+ * run an `ext::` address from any key that names a remote, and when a
+ * `remote.<name>.vcs` holds a `/`, which makes git run `git-remote-<vcs>`
+ * as a path. `commands` is true when the config holds a command: a key
+ * whose value git runs, or an `ext::` address, whose words git runs.
  */
 export type ConfigPaths = {
   files: string[]
@@ -294,6 +295,13 @@ export function configPaths(text: string, home: string): ConfigPaths {
       continue
     }
     if (value === "") continue
+    // Git runs `git-remote-<vcs>` for a remote with a `vcs`, and a name with
+    // a `/` runs as a path from the work tree, which the rule does not read.
+    if (/^remote\..+\.vcs$/.test(key) && value.includes("/")) {
+      unsafe = true
+      commands = true
+      continue
+    }
     // Git takes an `includeIf` file only when its condition holds, and it
     // lists the keys of the file only then. The branch (`onbranch:`), the
     // remotes (`hasconfig:`) and the path of the agent's folder (`gitdir:`

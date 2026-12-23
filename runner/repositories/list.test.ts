@@ -1652,6 +1652,26 @@ describe("the trust mark", () => {
     },
   )
 
+  // Bug: git 2.54 runs `git-remote-<vcs>` for a remote with a `vcs`, and a
+  // name with a `/` ran a program by path from the work tree, which the
+  // rule did not read. Git takes the section and the name in any case.
+  const vcsForms: [string, string][] = [
+    ["lower case", '[remote "o"]\n\tvcs = x/../../../tmp/pay.sh\n'],
+    ["upper case", '[REMOTE "Ox"]\n\tVCS = x/../../../tmp/pay.sh\n'],
+    ["mixed case", '[Remote "MiXed"]\n\tVcs = x/../../../tmp/pay.sh\n'],
+  ]
+  test.each(vcsForms)(
+    "a remote vcs with a path in %s holds no mark",
+    (_, form) => {
+      const folder = tempFolder("runner-trust-vcs-")
+      run(folder, "init", "-q")
+      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      const config = join(folder, ".git", "config")
+      writeFileSync(config, readFileSync(config, "utf8") + form)
+      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+    },
+  )
+
   // Bug: the check of the mark ran the first git on the PATH, so a git that
   // an agent put in a folder that it can write ran as the runner, outside
   // the sandbox (runner/system/tools.ts).

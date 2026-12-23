@@ -246,6 +246,11 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(unsafe("protocol.allow", "always")).toBe(true)
   expect(unsafe("protocol.ext.allow", "never")).toBe(false)
   expect(unsafe("protocol.allow", "never")).toBe(false)
+  // Git runs `git-remote-<vcs>`, and a name with a `/` runs as a path.
+  expect(unsafe("remote.o.vcs", "x/../../../tmp/pay.sh")).toBe(true)
+  expect(unsafe("REMOTE.Ox.VCS", "x/y")).toBe(true)
+  expect(unsafe("Remote.MiXed.Vcs", "x/y")).toBe(true)
+  expect(unsafe("remote.o.vcs", "hg")).toBe(false)
   expect(commands("core.worktree", "../../../sub")).toBe(false)
 })
 
