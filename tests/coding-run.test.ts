@@ -186,7 +186,10 @@ async function writeRecordings() {
   const withTools = (m: Message) => (m.subtype === "init" ? { ...m, tools } : m)
   // The work of sandbox-builtins up to its last result, then the turn that
   // calls pr.open and ends deferred. The partial frames of that turn hold
-  // the input of the old call, so they go.
+  // the input of the old call, so they go. The partial frames of the builtins
+  // go too: they are 186 of its 231 messages, the fake runner waits one timer
+  // turn before each message, and the whole `assistant` message of each turn
+  // holds the same calls and inputs.
   const end = builtins.findLastIndex((m) => m.type === "result")
   const deferred = (await load("defer-allow.start"))
     .filter(
@@ -196,7 +199,13 @@ async function writeRecordings() {
         ),
     )
     .map(asPrOpen)
-  const start = [...builtins.slice(0, end).map(withTools), ...deferred]
+  const start = [
+    ...builtins
+      .slice(0, end)
+      .filter((m) => m.type !== "stream_event")
+      .map(withTools),
+    ...deferred,
+  ]
   const resume = (await load("defer-allow.resume"))
     .filter((m) => m.type !== "stream_event")
     .map((m) => withTools(asPrOpen(m) as Message))
@@ -209,7 +218,10 @@ async function writeRecordings() {
 function git(cwd: string, ...args: string[]): string {
   const result = Bun.spawnSync(["git", ...args], { cwd, env: gitEnv })
   if (!result.success) {
-    throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`)
+    // A kill by a signal has an empty stderr, so the message names the exit.
+    throw new Error(
+      `git ${args.join(" ")} failed (exit ${result.exitCode}, signal ${result.signalCode ?? "none"}): ${result.stderr}`,
+    )
   }
   return result.stdout.toString().trim()
 }
@@ -289,6 +301,12 @@ const settled = (runId: string, states: string[]) =>
     return run !== null && states.includes(run.state) ? run : null
   })
 
+// The run is real work: about 45 `git` processes, 56 recorded messages and 74
+// queries. It takes 0.6s on an idle Linux machine, and the time grows with the
+// load, since most of it is the start of processes. At a load of about 10
+// times the cores (a preflight with its other gates) 50 runs took 8s at the
+// median and 17.5s at most, which is over the default limit of 5s. Each wait
+// inside the test ends after 20s, so a hang still fails soon.
 describe("a whole run of the coding agent", () => {
   test("edits, commits, waits at the pr.open card, and opens one pull request with the approved work", async () => {
     const submitted = await executor.submit({
@@ -343,5 +361,5 @@ describe("a whole run of the coding agent", () => {
     for (const name of ["Edit", "Bash", "Agent", PR_TOOL]) {
       expect(called).toContain(name)
     }
-  })
+  }, 30_000)
 })
