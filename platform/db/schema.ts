@@ -953,6 +953,19 @@ export const threadSeen = pgTable("thread_seen", {
   seq: integer("seq").notNull(),
 })
 
+/**
+ * A file that an entry of a copied thread names (hub copy issue 10). The
+ * sweep of `hub_files` keeps each file that a row names.
+ */
+export const threadFiles = pgTable(
+  "thread_files",
+  {
+    threadId: uuid("thread_id").notNull(),
+    sha256: text("sha256").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.threadId, table.sha256] })],
+)
+
 /** One file that an entry of a copy names. */
 export const hubFiles = pgTable("hub_files", {
   sha256: text("sha256").primaryKey(),
@@ -960,6 +973,9 @@ export const hubFiles = pgTable("hub_files", {
   mediaType: text("media_type").notNull(),
   name: text("name"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  lastPutAt: timestamp("last_put_at", { withTimezone: true, mode: "date" })
     .defaultNow()
     .notNull(),
 })
