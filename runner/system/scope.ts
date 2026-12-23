@@ -111,7 +111,7 @@ async function controlGroup(
   unit: string,
   log: (line: string) => void,
 ): Promise<string | "gone" | null> {
-  const started = Date.now()
+  const started = performance.now()
   try {
     const show = Bun.spawn(
       [
@@ -136,7 +136,8 @@ async function controlGroup(
       // Bun gives an async process no `exitedDueToTimeout`, and `killed` is
       // true for a signal from anyone, so the time tells the limit apart.
       const pastLimit =
-        show.signalCode === "SIGKILL" && Date.now() - started >= systemdCapMs
+        show.signalCode === "SIGKILL" &&
+        performance.now() - started >= systemdCapMs
       log(
         pastLimit
           ? `runner: systemctl show of the scope ${unit} ran past its limit of ${systemdCapMs / 1_000}s, so the runner killed it`

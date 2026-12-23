@@ -42,8 +42,10 @@ function canStartWith(parts: string[][]): boolean {
   }
 }
 
+// Bug: a host with no dbus-user-session had no `bus`, so the scope was
+// silently off.
 test.skipIf(!runsHere)(
-  "a host with no session bus starts Claude Code with no scope",
+  "a host with no session bus starts Claude Code in a scope",
   () => {
     expect(canStartWith([["systemd", "private"]])).toBe(true)
     expect(canStartWith([["bus"]])).toBe(false)
