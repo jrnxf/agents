@@ -4,19 +4,13 @@
 // their meta, and the foot line gives the state of the hub.
 import { useQuery } from "@tanstack/react-query"
 import { Link, useRouterState } from "@tanstack/react-router"
-import {
-  ChevronLeftIcon,
-  PanelLeftIcon,
-  SearchIcon,
-  SquarePenIcon,
-} from "lucide-react"
+import { ChevronLeftIcon, SearchIcon, SquarePenIcon } from "lucide-react"
 import * as React from "react"
 
 import { agentsQuery, repositoryMarksQuery } from "@/api/queries"
 import { repositoryRows } from "@/api/workspace-view"
 import { useLive } from "@/app/live-runs"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
-import { Lockup } from "@/components/brand"
 import {
   newThreadPage,
   newThreadTo,
@@ -28,16 +22,13 @@ import {
 import { useRunnerView } from "@/components/runner-state"
 import { navRow } from "@/components/thin-sidebar"
 import { Kbd } from "@/components/ui/kbd"
+import { SidebarTop } from "@/components/window-bar"
 import { QuotaMeta } from "@/components/workspace/parts"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { shell, readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 import { appVersion } from "@/lib/version"
-
-/** A sidebar icon button of the top row, as in the thread list. */
-const topButton =
-  "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4"
 
 const metaText = "ml-auto meta-size text-muted-foreground num"
 
@@ -174,7 +165,6 @@ export function SectionSidebar({
   threadsTo,
   agent,
   onSearch,
-  onHide,
   onNavigate,
   className,
 }: {
@@ -183,8 +173,6 @@ export function SectionSidebar({
   /** The agent of the open page, for the new thread form. */
   agent: string | undefined
   onSearch: () => void
-  /** Hides the sidebar. The narrow sheet has none. */
-  onHide?: () => void
   /** Runs after a click on a link: the sheet closes. */
   onNavigate?: () => void
   className?: string
@@ -195,7 +183,6 @@ export function SectionSidebar({
   const open = workspaceOf(pathname)
   const snapshot = useThreadListSnapshot()
   const palette = keyRow("palette").chord
-  const hide = keyRow("sidebar").chord
   const newThread = keyRow("new-thread").chord
   return (
     <div
@@ -208,31 +195,14 @@ export function SectionSidebar({
     >
       {/* The same top row and search row as the thread list, so nothing
           moves when the section opens. */}
-      <div
-        data-slot="sidebar-top"
-        className="flex h-11 shrink-0 items-center pr-3 pl-4"
-      >
-        <Lockup />
-        {onHide !== undefined && (
-          <button
-            type="button"
-            onClick={onHide}
-            aria-label="Hide the sidebar"
-            aria-keyshortcuts={keyAria(hide)}
-            title={`Hide the sidebar (${keyLabel(hide)})`}
-            className={cn(topButton, "ml-auto")}
-          >
-            <PanelLeftIcon aria-hidden />
-          </button>
-        )}
-      </div>
+      <SidebarTop />
       <div className="flex h-8 shrink-0 items-center gap-1 px-2">
         <button
           type="button"
           data-slot="search-row"
           aria-keyshortcuts={keyAria(palette)}
           onClick={onSearch}
-          className="flex h-8 w-45 shrink-0 items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex h-8 w-36 shrink-0 items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           <SearchIcon aria-hidden className="size-3.5 shrink-0" />
           Search

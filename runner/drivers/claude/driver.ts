@@ -1326,6 +1326,25 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         // a hook at once. The hook before each thread tool widens it again.
         const mode = permissionModeOf(message)
         if (mode !== null) reportMode(q, narrowest(q.mode, mode))
+        // A status message holds a mode that the main agent took by itself.
+        // The setting of the thread follows it, in the order of the stream.
+        if (
+          mode !== null &&
+          message.type === "system" &&
+          message.subtype === "status" &&
+          isClaudeMode(mode) &&
+          mode !== q.options.mode
+        ) {
+          // A process that started with no mode and leaves the plan mode
+          // that it took goes back to no mode, as the setting does. So the
+          // next message of the owner joins it, and its tasks live on.
+          const { mode: plan, ...rest } = q.options
+          q.options =
+            plan === "plan" && options.mode === undefined
+              ? rest
+              : { ...q.options, mode }
+          sink.modeChanged(mode)
+        }
         if (
           message.type === "system" &&
           message.subtype === "background_tasks_changed"

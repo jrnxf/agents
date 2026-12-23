@@ -132,6 +132,13 @@ const [app] = await packager({
   ],
   protocols: [{ name: APP_NAME, schemes: [LINK_SCHEME] }],
   darwinDarkModeSupport: true,
+  // The icon of the bundle, for Finder, Launchpad and the Dock of a closed
+  // app: the default tile of the app icon setting. Make it again with:
+  //   mkdir icon.iconset; for s in 16 32 128 256 512; do
+  //     rsvg-convert -w $s -h $s desktop/assets/dock/dark-on-green.svg -o icon.iconset/icon_${s}x${s}.png
+  //     rsvg-convert -w $((s*2)) -h $((s*2)) desktop/assets/dock/dark-on-green.svg -o icon.iconset/icon_${s}x${s}@2x.png
+  //   done; iconutil -c icns icon.iconset -o desktop/assets/icon.icns
+  icon: join(desktop, "assets", "icon.icns"),
 })
 if (app === undefined) throw new Error("The packager made no app.")
 await rm(stage, { recursive: true, force: true })
