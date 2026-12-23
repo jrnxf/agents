@@ -309,7 +309,14 @@ export function ThreadEditor(props: Props) {
 
   return (
     <div
-      className="relative w-full min-w-0 aria-disabled:opacity-50"
+      // The editor mounts in an effect, after the first layout. The wrapper
+      // holds the height of the empty field until then, so the composer has
+      // its full height when the conversation first scrolls to its end.
+      // Without it, the scroll lands short and jumps once the editor mounts.
+      className={cn(
+        "relative w-full min-w-0 aria-disabled:opacity-50",
+        phone ? "min-h-10.5" : "min-h-15.25",
+      )}
       aria-disabled={disabled}
     >
       {!value && (
