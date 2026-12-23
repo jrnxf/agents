@@ -1,6 +1,7 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query"
 import { expect, test } from "bun:test"
 
-import { codexSignInLine, limitLine } from "./limits-view"
+import { codexSignInLine, limitLine, planLimitsReadOf } from "./limits-view"
 
 import type { PlanLimits, ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
@@ -74,4 +75,32 @@ test("Usage asks to sign in only to a signed-out Codex", () => {
   expect(codexSignInLine(codex("not_installed"), [])).toBe(false)
   // A runner before `notReady` does not say why, so the app asks nothing.
   expect(codexSignInLine(codex(undefined), [])).toBe(false)
+})
+
+// The bug: "the limits error line turns into a skeleton every 30s" (PR 609).
+// In TanStack Query 5.108 a new read of a query with no data sets its status
+// back to pending, so a read that went by `isError` showed the skeleton for
+// each read of the interval and of the loader.
+test("a failed limits read stays failed while the app reads again", async () => {
+  const client = new QueryClient()
+  const observer = new QueryObserver<readonly PlanLimits[]>(client, {
+    queryKey: ["protocol", "limits"],
+    queryFn: () => Promise.reject(new Error("The source answered 503.")),
+    retry: false,
+  })
+  const failed = new Promise<void>((resolve) => {
+    observer.subscribe((result) => {
+      if (result.isError) resolve()
+    })
+  })
+  await failed
+  expect(planLimitsReadOf(observer.getCurrentResult()).failed).toBe(true)
+
+  const again = observer.refetch()
+  const during = observer.getCurrentResult()
+  expect(during.fetchStatus).toBe("fetching")
+  expect(planLimitsReadOf(during)).toEqual({ limits: [], failed: true })
+
+  await again
+  client.clear()
 })

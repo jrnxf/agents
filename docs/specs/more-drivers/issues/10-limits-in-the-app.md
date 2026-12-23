@@ -28,6 +28,7 @@ The quota bar and Usage have no data on a Mac with no hub (desktop shell spec se
 1. "the composer warns about the limit of another provider": `web/src/api/limits-view.test.ts`, named "the composer warns only about the limit of the provider of the thread", with the bug in a comment.
 2. "the app tells a user with no Codex to sign in to Codex": `web/src/api/limits-view.test.ts` ("Usage asks to sign in only to a signed-out Codex") and `runner/drivers/codex/rpc.test.ts` ("a signed-out Codex is named as signed out").
 3. "an older app reads no provider list when a newer runner adds a reason why a provider is not ready": `chat/client/providers.test.ts` ("a reason that the app does not know still gives the provider list").
+4. "the limits error line turns into a skeleton every 30s": `web/src/api/limits-view.test.ts` ("a failed limits read stays failed while the app reads again"), with a real `QueryClient`.
 
 ## Dependencies
 
@@ -44,4 +45,4 @@ Issue 08.
 - The loader of Usage starts the limits read and the provider list, and does not wait. Waiting kept the window blank on a cold start until the runner answered (950ms for an 800ms answer, against 240ms). A move to Usage in the app finds the limits in the cache, because the Workspace row reads them, so the meters show with no skeleton.
 - Each provider of `GET /v1/providers` that is not ready has a new optional field `notReady`: `not_installed`, `signed_out`, `outdated` or `unresponsive`. "Sign in to Codex to see its limits." shows only for a signed-out Codex with no window. A Codex that is not installed gets no line.
 - A limits read does not start or wait for a Codex probe when the last probe answered not ready, so a signed-out Codex does not hold each read for up to 5s.
-- A failed limits read shows "The runner did not give its limits." and keeps it until a read answers. The read does not retry: the runner is on this Mac, and the read of the interval, 30s later, is the retry.
+- A failed limits read shows "The runner did not give its limits." and keeps it until a read answers. The read does not retry: the runner is on this Mac, and the read of the interval is the retry. Usage reads the limits and the provider list again when the runner comes back, so the line does not wait for the interval after a runner start.

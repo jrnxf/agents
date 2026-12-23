@@ -6,10 +6,17 @@
 // so it shows "This Mac" alone. "This Mac" is the last part of the screen:
 // the read can give more or fewer windows than its skeleton has, and then
 // nothing on the screen moves.
+import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
+import * as React from "react"
 
-import { useMacProviders, usePlanLimitsRead } from "@/api/limits"
+import {
+  planLimitsQuery,
+  useMacProviders,
+  usePlanLimitsRead,
+} from "@/api/limits"
 import { codexSignInLine, limitMeters, skeletonMeters } from "@/api/limits-view"
+import { protocolProvidersQuery } from "@/api/protocol-source"
 import { useSuspenseUsage } from "@/api/queries"
 import { readsMacRunner } from "@/api/runner-settings"
 import { planWindow, resetWords, wholePercent } from "@/api/usage-view"
@@ -17,6 +24,7 @@ import { AT_BUDGET, formatCost } from "@/api/view"
 import { usageDays } from "@/api/workspace-view"
 import { Meter } from "@/components/chat/meter"
 import { PageHeader, SectionLabel } from "@/components/page"
+import { useRunnerView } from "@/components/runner-state"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkspaceColumn } from "@/components/workspace/parts"
 import { useMinute } from "@/hooks/use-minute"
@@ -28,7 +36,6 @@ import type {
   ApiPlanWindow,
   UsageResponse,
 } from "@platform/http/api-types"
-import type * as React from "react"
 
 /** The parts of a meter card. The skeleton uses them too. */
 export const meterBox = {
@@ -322,6 +329,25 @@ const macInset = "px-3.75"
 const macLine = cn(macInset, "text-ui leading-5 text-muted-foreground")
 
 /**
+ * Reads the limits and the provider list again when the runner of this Mac
+ * comes back. A read that failed while the runner started does not retry,
+ * so without this the error line would stay until the next read of the
+ * interval, up to 30s later.
+ */
+function useReadAgainWhenRunnerReturns() {
+  const client = useQueryClient()
+  const state = useRunnerView().state
+  const last = React.useRef(state)
+  React.useEffect(() => {
+    const was = last.current
+    last.current = state
+    if (state !== "ok" || was === "ok") return
+    void client.invalidateQueries({ queryKey: planLimitsQuery.queryKey })
+    void client.invalidateQueries({ queryKey: protocolProvidersQuery.queryKey })
+  }, [client, state])
+}
+
+/**
  * "This Mac": each current plan window of each provider of the runner, with
  * its use and its reset time. Claude gives its windows only after its first
  * turn since the runner started, so the section may be empty.
@@ -329,6 +355,7 @@ const macLine = cn(macInset, "text-ui leading-5 text-muted-foreground")
 function MacLimits({ className }: { className?: string }) {
   const { limits, failed } = usePlanLimitsRead()
   const providers = useMacProviders()
+  useReadAgainWhenRunnerReturns()
   const now = useMinute()
   const meters = limits === undefined ? null : limitMeters(limits, now)
   const signIn =
@@ -346,7 +373,7 @@ function MacLimits({ className }: { className?: string }) {
         <MacMetersSkeleton className="mt-1" />
       ) : failed ? (
         <p data-slot="limits-error" className={cn(macLine, "mt-1")}>
-          The runner did not give its limits. The app asks again in 30s.
+          The runner did not give its limits. The app asks again soon.
         </p>
       ) : meters.length === 0 ? (
         <p className={cn(macLine, "mt-1")}>

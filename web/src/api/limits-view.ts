@@ -13,6 +13,31 @@ import type {
 
 import type { Quota } from "@/api/workspace-view"
 
+const NO_LIMITS: readonly PlanLimits[] = []
+
+export type PlanLimitsRead = {
+  /** Undefined while the first read runs. */
+  limits: readonly PlanLimits[] | undefined
+  /** The first read failed, so the app has no limits to show. */
+  failed: boolean
+}
+
+/**
+ * The limits read of the query. A new read of a query with no data sets its
+ * status back to pending (TanStack Query 5.108), so `isError` is false while
+ * the interval or the loader reads again. The time of the last error stays,
+ * so the error line does not turn into the skeleton every 30s.
+ */
+export function planLimitsReadOf(query: {
+  data: readonly PlanLimits[] | undefined
+  errorUpdatedAt: number
+}): PlanLimitsRead {
+  if (query.data !== undefined) return { limits: query.data, failed: false }
+  return query.errorUpdatedAt > 0
+    ? { limits: NO_LIMITS, failed: true }
+    : { limits: undefined, failed: false }
+}
+
 /**
  * The windows that still count: a window past its reset time is a new
  * window, with no reading yet. The runner drops such a window too, but the

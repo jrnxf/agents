@@ -4,6 +4,7 @@
 // app has no runner, so it reads nothing, and each place stays empty.
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
 
+import { planLimitsReadOf, type PlanLimitsRead } from "./limits-view"
 import { protocolClient, protocolProvidersQuery } from "./protocol-source"
 import { readsMacRunner } from "./runner-settings"
 
@@ -24,7 +25,8 @@ export const planLimitsQuery = queryOptions({
   refetchInterval: 30_000,
   // The runner is on this Mac, so a failed read does not pass with a second
   // try a second later. The app default (two retries, 1s and 2s apart) held
-  // the error line back about 3s more. The read of the interval is the retry.
+  // the error line back about 3s more. The read of the interval is the
+  // retry, and Usage reads again when the runner comes back.
   retry: false,
 })
 
@@ -42,32 +44,15 @@ export function startPlanLimits(client: QueryClient): void {
   void client.prefetchQuery(planLimitsQuery)
 }
 
-export type PlanLimitsRead = {
-  /** Undefined while the first read runs. */
-  limits: readonly PlanLimits[] | undefined
-  /** The first read failed, so the app has no limits to show. */
-  failed: boolean
-}
-
 /**
  * The plan limits of this Mac, and whether the first read failed. A later
  * failed read keeps the limits of the last read that answered, as the query
  * does. With no runner, or a runner with no such path, the list is empty.
  */
 export function usePlanLimitsRead(): PlanLimitsRead {
-  const { data, isError, errorUpdatedAt } = useQuery({
-    ...planLimitsQuery,
-    enabled: readsMacRunner,
-  })
+  const query = useQuery({ ...planLimitsQuery, enabled: readsMacRunner })
   if (!readsMacRunner) return { limits: NO_LIMITS, failed: false }
-  if (data !== undefined) return { limits: data, failed: false }
-  // A new read of a query with no data sets its status back to pending, so
-  // `isError` is false while the interval or the loader reads again. The
-  // time of the last error stays, so the error line does not turn into the
-  // skeleton every 30s.
-  return isError || errorUpdatedAt > 0
-    ? { limits: NO_LIMITS, failed: true }
-    : { limits: undefined, failed: false }
+  return planLimitsReadOf(query)
 }
 
 /**
