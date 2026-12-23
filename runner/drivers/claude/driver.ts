@@ -283,6 +283,11 @@ type Live = {
    * and an approved ExitPlanMode.
    */
   mode: string | null
+  /**
+   * The mode of `options` when the agent took plan by itself in this
+   * process. It goes back to `options` when the agent leaves plan.
+   */
+  prePlan?: ClaudeThreadOptions["mode"]
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
   /** The process loaded the project and local settings of the folder. */
@@ -1414,14 +1419,20 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           isClaudeMode(mode) &&
           mode !== q.options.mode
         ) {
-          // A process that started with no mode and leaves the plan mode
-          // that it took goes back to no mode, as the setting does. So the
-          // next message of the owner joins it, and its tasks live on.
-          const { mode: plan, ...rest } = q.options
-          q.options =
-            plan === "plan" && options.mode === undefined
-              ? rest
-              : { ...q.options, mode }
+          // The agent leaves plan for the mode before plan, as Claude Code
+          // does with `prePlanMode`. So a later change of the owner compares
+          // with the true mode. A process that started with no mode and
+          // leaves the plan mode that it took goes back to no mode, as the
+          // setting does. So the next message of the owner joins it, and
+          // its tasks live on.
+          const { mode: was, ...noMode } = q.options
+          let next: ClaudeThreadOptions["mode"] = mode
+          if (mode === "plan") q.prePlan = was
+          else if (was === "plan") {
+            next = q.prePlan ?? (options.mode === undefined ? undefined : mode)
+            q.prePlan = undefined
+          }
+          q.options = next === undefined ? noMode : { ...noMode, mode: next }
           sink.modeChanged(mode)
         }
         if (
