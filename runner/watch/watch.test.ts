@@ -12,7 +12,7 @@ import { join } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
-import { makeGithubClient } from "../github/client"
+import { makeGithubClient, type GithubSignInCheck } from "../github/client"
 import { makeFakeGh, type FakeGh, type FakeGhState } from "../github/fake-gh"
 import { markableTempdir } from "../repositories/markable-temp"
 import { openStore, type Store, type StoredPullRequest } from "../store/store"
@@ -109,8 +109,21 @@ function headOf(number: number) {
 
 const PACE = { fast: 40, slow: 40, tick: 10, signIn: 60_000 }
 
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Polls until the check passes. It fails at 4s, under Bun's 5s test limit,
+ * so a failure names what it waited for, and no poll outlives the test.
+ */
 async function waitFor(check: () => boolean, what: string) {
-  const deadline = Date.now() + 5_000
+  const deadline = Date.now() + 4_000
   while (!check()) {
     if (Date.now() > deadline) throw new Error(`Timed out: ${what}`)
     await Bun.sleep(5)
@@ -348,7 +361,7 @@ test("a delete of a thread leaves its pull request rows", async () => {
   expect(store.pullRequests(thread)).toEqual([])
 })
 
-test("a gh call that hangs stops the watch for every thread", async () => {
+test("a gh call that hangs does not stop the watch of other threads", async () => {
   // The read of #1 never answers. The read of #2, of another thread, goes
   // on, and the hung `gh` dies at the time limit.
   const state: FakeGhState = {
@@ -405,16 +418,93 @@ test("a gh call that hangs stops the watch for every thread", async () => {
       .map((call) => call.pid)
   await waitFor(() => hungCalls().length > 0, "the read of #1 starts")
   const hung = hungCalls()
-  const alive = (pid: number) => {
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch {
-      return false
-    }
-  }
   await waitFor(() => !hung.some(alive), "the hung gh ends at the time limit")
   expect(watch.pullRequests(a)?.[0]?.head).toBeUndefined()
+})
+
+// Bug: a stop left the `gh` of a running read alive until its time limit,
+// and Bun reported a dangling process.
+test("a stop ends the gh calls that run", async () => {
+  const state: FakeGhState = {
+    auth: "signed_in",
+    pulls: { [`${REPOSITORY}#1`]: openPull(1, "aaa") },
+    hang: [`${REPOSITORY}#1`],
+  }
+  const gh = makeFakeGh(tempFolder(), state)
+  const thread = crypto.randomUUID()
+  const watch = startWatch({
+    github: {
+      ...makeGithubClient({ gh: gh.path, env: gh.env, limitMs: 60_000 }),
+      signIn: async () => "signed_in",
+    },
+    store: storeWith([{ id: thread, number: 1 }]),
+    threads: () => [
+      {
+        id: thread,
+        place: {},
+        archived: false,
+        live: false,
+        turns: 0,
+        shown: true,
+      },
+    ],
+    link: async () => false,
+    async mergeCancelled() {},
+    send: noFix,
+    changed() {},
+    pace: PACE,
+  })
+  watches.push(watch)
+
+  const reads = () =>
+    gh
+      .calls()
+      .filter((call) => call.args.includes("number=1"))
+      .map((call) => call.pid)
+  await waitFor(() => reads().length > 0, "the read of #1 starts")
+  watch.stop()
+  await waitFor(() => !reads().some(alive), "the stop ends the read of #1")
+})
+
+// Bug: a `gh auth status` that took too long read as signed out, and the
+// watch stopped all reads until the next sign-in check, 10m later.
+test("a slow sign-in check does not pause the watch until the next check", async () => {
+  const gh = makeFakeGh(tempFolder(), {
+    auth: "signed_in",
+    pulls: { [`${REPOSITORY}#1`]: openPull(1, "aaa") },
+  })
+  const thread = crypto.randomUUID()
+  const store = storeWith([{ id: thread, number: 1 }])
+  const answers: GithubSignInCheck[] = ["timeout", "signed_in"]
+  const watch = startWatch({
+    github: {
+      ...makeGithubClient({ gh: gh.path, env: gh.env }),
+      signIn: async () => answers.shift() ?? "signed_in",
+    },
+    store,
+    threads: () => [
+      {
+        id: thread,
+        place: {},
+        archived: false,
+        live: false,
+        turns: 0,
+        shown: true,
+      },
+    ],
+    link: async () => false,
+    async mergeCancelled() {},
+    send: noFix,
+    changed() {},
+    pace: { ...PACE, signInRetry: 20 },
+  })
+  watches.push(watch)
+
+  await waitFor(
+    () => watch.pullRequests(thread)?.[0]?.head === "aaa",
+    "the pull request is read after the second sign-in check",
+  )
+  expect(watch.github()).toBe("signed_in")
 })
 
 test("two threads in one folder do not both get the pull request of its branch", async () => {

@@ -35,7 +35,14 @@ import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
 import { FolderTooWide } from "../repositories/list"
 import { markableHomeDir, markableTempdir } from "../repositories/markable-temp"
-import { isGuarded, NO_FOLDER, NOT_A_FILE, OUTSIDE } from "./chat"
+import {
+  isGuarded,
+  NO_FOLDER,
+  NO_GUARD,
+  NO_TEMP,
+  NOT_A_FILE,
+  OUTSIDE,
+} from "./chat"
 import { threadTools, toolInstructions } from "./index"
 
 import type { ProcessTable } from "../thread/process"
@@ -161,10 +168,15 @@ async function threadIn(s: Setup, folder: string): Promise<string> {
 
 /**
  * True when no show of `path` reaches the owner from a thread in `folder`:
- * the guard of the show refuses it, or no mark may cover the folder, so the
- * trust check refuses the thread before it starts.
+ * the guard of the show refuses it with `error`, or no mark may cover the
+ * folder, so the trust check refuses the thread before it starts.
  */
-async function noShowIn(s: Setup, folder: string, path: string) {
+async function noShowIn(
+  s: Setup,
+  folder: string,
+  path: string,
+  error = NO_FOLDER,
+) {
   if (!(await trust(s, folder))) {
     const receipt = await s.runner.command(
       create(s, folder, crypto.randomUUID()),
@@ -176,10 +188,7 @@ async function noShowIn(s: Setup, folder: string, path: string) {
     return
   }
   const thread = await threadIn(s, folder)
-  expect(await show(s, thread, { path })).toEqual({
-    error: NO_FOLDER,
-    value: null,
-  })
+  expect(await show(s, thread, { path })).toEqual({ error, value: null })
 }
 
 function post(s: Setup, thread: string, body: unknown) {
@@ -544,7 +553,8 @@ test("a place that holds the home, temp or data folder shows a file of the owner
     },
   }))
   try {
-    const refused = (folder: string, path: string) => noShowIn(s, folder, path)
+    const refused = (folder: string, path: string, error = NO_FOLDER) =>
+      noShowIn(s, folder, path, error)
     await refused(parent, "hosts")
     await refused(vars, "secret")
     await refused(join(user, "T"), "draft")
@@ -562,14 +572,14 @@ test("a place that holds the home, temp or data folder shows a file of the owner
         error: null,
         value: "Shown to the owner: notes.txt",
       })
-      // With no temp folder of the user, no folder counts.
+      // With no temp folder of the user, no file is shown.
       owner.getconf = false
-      await refused(place, "notes.txt")
+      await refused(place, "notes.txt", NO_TEMP)
       owner.getconf = true
     }
-    // A home folder with no real path: no folder counts.
+    // A home folder with no real path: no file is shown.
     owner.home = join(parent, "gone")
-    await refused(place, "notes.txt")
+    await refused(place, "notes.txt", NO_GUARD)
   } finally {
     mock.module("node:child_process", () => realChild)
     mock.module("node:os", () => realOs)
@@ -596,13 +606,12 @@ test.if(process.platform === "darwin")(
       tmpdir: () => "/tmp",
     }))
     try {
-      const user = dirname(
-        await fsPromises.realpath(
-          Bun.spawnSync(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"])
-            .stdout.toString()
-            .trim(),
-        ),
+      const temp = await fsPromises.realpath(
+        Bun.spawnSync(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"])
+          .stdout.toString()
+          .trim(),
       )
+      const user = dirname(temp)
       const others = readdirSync("/private/var/folders")
         .map((name) => join("/private/var/folders", name))
         .filter((folder) => folder !== dirname(user))
@@ -617,6 +626,15 @@ test.if(process.platform === "darwin")(
       for (const folder of folders) {
         await noShowIn(s, folder, "any")
       }
+      // A folder inside the temp folder of this user is a folder of its own.
+      const app = mkdtempSync(join(temp, "chat-show-app-"))
+      cleanups.push(() => rmSync(app, { recursive: true, force: true }))
+      writeFileSync(join(app, "page.html"), "<p>The page.</p>")
+      const thread = await threadIn(s, app)
+      expect(await show(s, thread, { path: "page.html" })).toEqual({
+        error: null,
+        value: "Shown to the owner: page.html",
+      })
     } finally {
       mock.module("node:os", () => realOs)
     }
