@@ -426,7 +426,12 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     if (!response.ok) {
       const code = await hubCodeOf(response)
-      log(`The hub ${url} refused the pairing: ${response.status} ${code}.`)
+      // The server chose the code: log 64 characters at most, with no
+      // control character (C0, DEL and C1), and quoted.
+      const shown = JSON.stringify(
+        code?.slice(0, 64).replaceAll(/\p{Cc}/gu, "") ?? null,
+      )
+      log(`The hub ${url} refused the pairing: ${response.status} ${shown}.`)
       // The codes of a code that the owner can fix: pass them on.
       if (code === "pairing_invalid" || code === "pairing_limit") {
         throw new HubPairingError(
