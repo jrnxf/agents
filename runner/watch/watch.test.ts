@@ -359,7 +359,7 @@ test("a delete of a thread leaves its pull request rows", async () => {
   expect(store.pullRequests(thread)).toEqual([])
 })
 
-test("a gh call that hangs stops the watch for every thread", async () => {
+test("a gh call that hangs does not stop the watch of other threads", async () => {
   // The read of #1 never answers. The read of #2, of another thread, goes
   // on, and the hung `gh` dies at the time limit.
   const state: FakeGhState = {
