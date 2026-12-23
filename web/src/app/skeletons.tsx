@@ -111,14 +111,86 @@ function Line({ bar, className }: { bar: string; className?: string }) {
   )
 }
 
-/**
- * The left group of the composer foot as bars, near the real widths: the
- * add button, the agent picker and the repository label.
- */
-const SKELETON_TOOLS = ["w-7 rounded-md", "w-29 rounded-md", "w-28 rounded-md"]
+/** One bar of the composer foot, 28px high in a 32px row. */
+function FootBar({ bar }: { bar: string }) {
+  return (
+    <div className={cn("h-7 overflow-hidden", bar)}>
+      <Skeleton className="size-full" />
+    </div>
+  )
+}
 
-/** The right group: the model and effort pickers. Send follows them. */
-const SKELETON_OPTIONS = ["w-22 rounded-md", "w-20 rounded-md"]
+/**
+ * The box of the composer while its page loads, in the shape of
+ * ComposerShell (components/chat/composer.tsx) at each width, so the page
+ * does not move when the composer comes. The field holds the placeholder of
+ * the page as clear text, so it wraps to as many lines as the real one. The
+ * foot bars have the widths of the real controls, and the groups wrap as the
+ * real ones do: the tools beside the plus, then the options and Send.
+ */
+function ComposerSkeleton({
+  placeholder,
+  tools,
+  options,
+}: {
+  placeholder: string
+  /** The bars of the tools after the plus. */
+  tools: readonly string[]
+  /** The bars of the options before Send. */
+  options: readonly string[]
+}) {
+  const plus = <FootBar bar="w-7 rounded-md" />
+  return (
+    <div
+      data-slot="composer-skeleton"
+      className="flex flex-col rounded-3xl border bg-card"
+    >
+      <div
+        aria-hidden
+        className="relative min-h-12 px-4 pt-3.5 pb-1 text-base leading-6 break-words whitespace-pre-wrap text-transparent select-none pointer-fine:md:text-sm"
+      >
+        {placeholder}
+        <Skeleton className="absolute top-5 left-4 h-3 w-48 max-w-[calc(100%-2rem)]" />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 pt-1.5 pb-2.5">
+        <div className="relative flex min-h-8 min-w-0 items-center gap-1">
+          {tools.length === 0 ? (
+            plus
+          ) : (
+            <>
+              <span className="absolute top-0 left-0 flex h-8 items-center">
+                {plus}
+              </span>
+              <div className="flex min-h-8 min-w-7 flex-wrap items-center gap-1 [&>:first-child]:ml-8">
+                {tools.map((bar) => (
+                  <FootBar key={bar} bar={bar} />
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+        <div className="ml-auto flex min-h-8 min-w-0 flex-wrap items-center justify-end-safe gap-1">
+          {options.map((bar) => (
+            <FootBar key={bar} bar={bar} />
+          ))}
+          <FootBar bar="ml-1 w-7 rounded-full" />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The tools of the new thread composer: the agent picker, which shrinks
+ * as the real one does, and the repository label, which never shrinks.
+ */
+const NEW_THREAD_TOOLS = [
+  "w-29 min-w-0 shrink rounded-md",
+  "w-28 shrink-0 rounded-md",
+]
+
+/** Its options: the model and effort pickers. */
+const NEW_THREAD_OPTIONS = ["w-22 rounded-md", "w-20 rounded-md"]
 
 /**
  * The new thread page while the agents load: the hero, the box of the
@@ -135,35 +207,12 @@ export function NewThreadSkeleton() {
       <div className="flex min-h-0 flex-1 flex-col items-center overflow-hidden px-6 pt-6 pb-16">
         <div className={newThreadColumn}>
           <NewThreadHero />
-          {/* The box of the composer at its size: the 48px text field, then
-              the foot. As in the composer, the right group wraps to a second
-              row when the two groups do not fit (a phone), and each group
-              wraps its own bars when they do not fit in one row (a phone at
-              200% zoom), so the page does not move when the composer comes. */}
-          <div className="flex flex-col rounded-xl border bg-card">
-            <div className="h-12 px-4 pt-4">
-              <Line bar="h-3 w-48" />
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 pt-1.5 pb-2.5">
-              <div className="flex min-h-8 flex-wrap items-center gap-1">
-                {SKELETON_TOOLS.map((bar) => (
-                  <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
-                    <Skeleton className="size-full" />
-                  </div>
-                ))}
-              </div>
-              <div className="ml-auto flex min-h-8 flex-wrap items-center justify-end-safe gap-1">
-                {SKELETON_OPTIONS.map((bar) => (
-                  <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
-                    <Skeleton className="size-full" />
-                  </div>
-                ))}
-                <div className="ml-1 size-7 overflow-hidden rounded-full">
-                  <Skeleton className="size-full" />
-                </div>
-              </div>
-            </div>
-          </div>
+          {/* The placeholder with no repository picked yet. */}
+          <ComposerSkeleton
+            placeholder="Ask an agent to do something"
+            tools={NEW_THREAD_TOOLS}
+            options={NEW_THREAD_OPTIONS}
+          />
           <div className="flex justify-center gap-2">
             {["w-28", "w-32", "w-24"].map((width) => (
               <div
@@ -320,6 +369,9 @@ export function RunTranscriptSkeleton() {
   )
 }
 
+/** The model and effort menu of a run, 147px wide and 32px high. */
+const RUN_OPTIONS = ["h-8 w-[9.1875rem] rounded-md"]
+
 /** The run view while the run row and the first frames of its stream load. */
 export function RunSkeleton() {
   // The shape of the run screen: the slim header, the chat and the composer.
@@ -347,7 +399,15 @@ export function RunSkeleton() {
         </div>
       </div>
       <div className="shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">
-        <Skeleton className="mx-auto h-[6.125rem] w-full max-w-3xl rounded-2xl" />
+        {/* The composer of a run that runs: the steer field, the plus, and
+            the model and effort menu. */}
+        <div className="mx-auto w-full max-w-3xl">
+          <ComposerSkeleton
+            placeholder="Steer the agent."
+            tools={[]}
+            options={RUN_OPTIONS}
+          />
+        </div>
       </div>
     </div>
   )
