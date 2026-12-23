@@ -18,6 +18,14 @@
 // process in a group of that record, and each process under one of them in
 // the process tree. The start time tells the shell apart from a later
 // process that took its id after it exited.
+//
+// A job that calls setsid() leaves the group of its shell, and when its
+// parent exits it is under no process of the shell either (runner issue 22).
+// So the script also opens a mark file of the record folder on descriptor 9
+// before it runs the real shell. Each process of the shell gets the
+// descriptor, and it stays open across setsid() and exec. The end of a group
+// also ends each process of the runner user that holds that file on that
+// descriptor, matched by the device and inode of the open file.
 
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
@@ -34,6 +42,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
+import { readdir, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 
@@ -122,6 +131,22 @@ export function trustRecords(records: string, { make = false } = {}): boolean {
   }
 }
 
+/**
+ * The descriptor on which the shell script opens the mark file of its
+ * record folder. The script runs as `/bin/sh`, and dash reads a single digit
+ * only. A command that opens its own file on 9 drops the mark.
+ */
+const markFd = 9
+
+/** The name of the mark file in the record folder of a Claude Code process. */
+const markName = "mark"
+
+/**
+ * The longest time that one search for the holders of a mark can take, in
+ * ms. Past it, the end of a group goes on without the mark.
+ */
+const markCapMs = 2_000
+
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
 
 /** Whether the path is a file that the current user can run. */
@@ -172,6 +197,9 @@ export function shellWrapper(real: string, records: string): string {
     "# leaves running at the end of the turn. A failed write prints nothing",
     "# into the output of the command.",
     `{ LC_ALL=C TZ=UTC ps -o lstart= -p "$$" > ${quote(records)}/"$PPID"/"$$"; } 2>/dev/null`,
+    "# Each process of the shell holds the mark, also after setsid(). A",
+    "# failed open leaves the shell running, with no mark.",
+    `{ command exec ${markFd}< ${quote(records)}/"$PPID"/${markName}; } 2>/dev/null`,
     `exec ${quote(real)} "$@"`,
     "",
   ].join("\n")
@@ -243,8 +271,20 @@ export function spawnInGroup(
       // process with no folder is not recorded.
       if (shell !== null) {
         const folder = join(records, String(pid))
-        rmSync(folder, { recursive: true, force: true })
-        mkdirSync(folder, { mode: 0o700 })
+        try {
+          rmSync(folder, { recursive: true, force: true })
+          mkdirSync(folder, { mode: 0o700 })
+          // A new file, so a process that holds the mark of an older
+          // process with the same id holds another inode.
+          writeFileSync(join(folder, markName), "", {
+            mode: 0o600,
+            flag: "wx",
+          })
+        } catch (error) {
+          log(
+            `runner: the shell record of process ${pid} could not be made (${String(error)}), so its background shells may not be recorded`,
+          )
+        }
       }
       const exited = new Promise<void>((resolve) => {
         if (child.exitCode !== null || child.signalCode !== null) resolve()
@@ -355,29 +395,47 @@ export function parseStart(text: string): number | null {
   return Number.isNaN(at) ? null : at
 }
 
-type Row = { pid: number; ppid: number; pgid: number; startedAt: number }
+type Row = {
+  pid: number
+  ppid: number
+  pgid: number
+  uid: number
+  startedAt: number
+}
 
 async function processTable(): Promise<Row[]> {
-  const ps = Bun.spawn(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,lstart="], {
-    stdout: "pipe",
-    stderr: "ignore",
-    env: psEnv(),
-  })
+  const ps = Bun.spawn(
+    ["ps", "-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="],
+    {
+      stdout: "pipe",
+      stderr: "ignore",
+      env: psEnv(),
+    },
+  )
   const text = await new Response(ps.stdout).text()
   await ps.exited
   const rows: Row[] = []
   for (const line of text.split("\n")) {
-    const [pidText, ppidText, pgidText, stat, ...start] = line
+    const [pidText, ppidText, pgidText, uidText, stat, ...start] = line
       .trim()
       .split(/\s+/)
-    const [pid, ppid, pgid] = [pidText, ppidText, pgidText].map(Number)
-    if (pid === undefined || ppid === undefined || pgid === undefined) continue
-    if (Number.isNaN(pid) || Number.isNaN(ppid) || Number.isNaN(pgid)) continue
+    const [pid, ppid, pgid, uid] = [pidText, ppidText, pgidText, uidText].map(
+      Number,
+    )
+    if (
+      pid === undefined ||
+      ppid === undefined ||
+      pgid === undefined ||
+      uid === undefined
+    ) {
+      continue
+    }
+    if ([pid, ppid, pgid, uid].some((n) => Number.isNaN(n))) continue
     // A zombie has ended: only its parent has still to read its status.
     if (stat?.startsWith("Z")) continue
     const startedAt = parseStart(start.join(" "))
     if (startedAt === null) continue
-    rows.push({ pid, ppid, pgid, startedAt })
+    rows.push({ pid, ppid, pgid, uid, startedAt })
   }
   return rows
 }
@@ -449,6 +507,133 @@ function recordMadeAt(records: string, pgid: number): number {
   }
 }
 
+/** A process that holds a file open on a descriptor. */
+type Holder = { pid: number; fd: string; dev: number; ino: number }
+
+/**
+ * The processes that hold the mark of a Claude Code process on `markFd`,
+ * matched by the device and inode of the open file, so a process that has
+ * another file on that descriptor never counts. Null when the search took
+ * longer than `markCapMs`. An empty list when the record has no mark.
+ */
+async function markHolders(
+  records: string,
+  pgid: number,
+): Promise<number[] | null> {
+  if (!trustRecords(records)) return []
+  const path = join(records, String(pgid), markName)
+  const mark = lstatSync(path, { throwIfNoEntry: false })
+  const uid = process.getuid?.()
+  if (mark === undefined || !mark.isFile()) return []
+  if (uid !== undefined && mark.uid !== uid) return []
+  // The cap is hard: the search loses to the timer whatever it waits on (a
+  // child of lsof that keeps its stdout open, a stat of a file on a dead
+  // network mount). A stopped search ends what it can.
+  const stop = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const cap = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), markCapMs)
+  })
+  try {
+    const found = await Promise.race([
+      process.platform === "linux"
+        ? procHolders(stop.signal)
+        : lsofHolders(path, stop.signal),
+      cap,
+    ])
+    if (found === null) return null
+    return found
+      .filter(
+        (holder) =>
+          holder.fd === String(markFd) &&
+          holder.dev === mark.dev &&
+          holder.ino === mark.ino,
+      )
+      .map((holder) => holder.pid)
+  } finally {
+    clearTimeout(timer)
+    stop.abort()
+  }
+}
+
+/**
+ * The holders of `markFd` from /proc on Linux. A stat of
+ * `/proc/<pid>/fd/<n>` gives the open file, also when it was removed. The
+ * fd folder of a process of another user cannot be read, so it is skipped.
+ */
+async function procHolders(signal: AbortSignal): Promise<Holder[]> {
+  const uid = process.getuid?.()
+  const holders: Holder[] = []
+  for (const name of await readdir("/proc")) {
+    if (signal.aborted) break
+    if (!/^\d+$/.test(name)) continue
+    try {
+      if (uid !== undefined && (await stat(`/proc/${name}`)).uid !== uid) {
+        continue
+      }
+      const file = await stat(`/proc/${name}/fd/${markFd}`)
+      holders.push({
+        pid: Number(name),
+        fd: String(markFd),
+        dev: file.dev,
+        ino: file.ino,
+      })
+    } catch {
+      // The process ended, or it has no such descriptor.
+    }
+  }
+  return holders
+}
+
+/**
+ * The holders of the file at `path` from `lsof` on macOS, each with its
+ * descriptor and the device and inode of the open file. `lsof` lists only
+ * the processes that the runner user may read. The path of `lsof` is fixed,
+ * so an `lsof` that the agent put on the PATH of the runner never runs.
+ */
+async function lsofHolders(
+  path: string,
+  signal: AbortSignal,
+): Promise<Holder[]> {
+  const lsof = Bun.spawn(
+    ["/usr/sbin/lsof", "-n", "-P", "-w", "-F", "pfDi", "--", path],
+    { stdout: "pipe", stderr: "ignore" },
+  )
+  const reader = lsof.stdout.getReader()
+  // A child of lsof can keep the pipe open after the kill, so the reader
+  // lets go of it too.
+  const stop = () => {
+    lsof.kill("SIGKILL")
+    void reader.cancel().catch(() => {})
+  }
+  signal.addEventListener("abort", stop, { once: true })
+  try {
+    const decoder = new TextDecoder()
+    let text = ""
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += decoder.decode(value, { stream: true })
+    }
+    await lsof.exited
+    const holders: Holder[] = []
+    let pid = 0
+    let holder: Holder | null = null
+    for (const line of text.split("\n")) {
+      const [tag, value] = [line.slice(0, 1), line.slice(1)]
+      if (tag === "p") pid = Number(value)
+      else if (tag === "f") {
+        holder = { pid, fd: value, dev: -1, ino: -1 }
+        holders.push(holder)
+      } else if (tag === "D" && holder !== null) holder.dev = Number(value)
+      else if (tag === "i" && holder !== null) holder.ino = Number(value)
+    }
+    return holders
+  } finally {
+    signal.removeEventListener("abort", stop)
+  }
+}
+
 /** A group, and the time span in which a root of it started. */
 type Span = { group: number; from: number; to: number }
 
@@ -500,14 +685,16 @@ function spans(
  * The processes that the agent left. A root is a process in a group of
  * `spans` that started inside the span of that group. Each process under a
  * root in the process tree also counts, also in another group and with no
- * upper bound, so a later child of a job ends too. A process that started
- * before `since` is not the agent's.
+ * upper bound, so a later child of a job ends too. Each process in `marked`
+ * (the holders of the mark) is a root too, when the runner user runs it. A
+ * process that started before `since` is not the agent's.
  */
 function members(
   pgid: number,
   shells: Shell[],
   bounds: { since: number; until: number; known: boolean; life: number },
   rows: Row[],
+  marked: number[] = [],
 ): number[] {
   const young = rows.filter(
     (row) => row.startedAt >= bounds.since - startSlackMs,
@@ -525,6 +712,15 @@ function members(
       )
       .map((row) => row.pid),
   )
+  // A holder of the mark is a root too, when it is a process of the runner
+  // user that started after the agent.
+  const uid = process.getuid?.()
+  const holders = new Set(marked)
+  for (const row of young) {
+    if (holders.has(row.pid) && (uid === undefined || row.uid === uid)) {
+      found.add(row.pid)
+    }
+  }
   let grew = true
   while (grew) {
     grew = false
@@ -541,11 +737,12 @@ function members(
 
 /**
  * Ends the process group of a Claude Code process, the group of each shell
- * in its record, and each process under them, and waits until each one is
- * gone. The leader may have exited already. It reads the tree before the
- * kill, because a child whose parent died moves to the init process. It
- * resolves with the ids that still ran at the deadline: an empty list when
- * all ended. Then it removes the record.
+ * in its record, each holder of its mark, and each process under them, and
+ * waits until each one is gone. The leader may have exited already. It
+ * reads the tree before the kill, because a child whose parent died moves
+ * to the init process. It resolves with the ids that still ran at the
+ * deadline: an empty list when all ended. Then it removes the record. One
+ * search for the mark can run past `timeoutMs`, by at most `markCapMs`.
  *
  * It ends only the processes that `members` names (runner spec 5.5).
  * `until` is the latest start of a process in the group of Claude Code: its
@@ -561,9 +758,11 @@ export async function endProcessGroup(
     until?: number
     timeoutMs?: number
     records?: string
+    log?: (line: string) => void
   } = {},
 ): Promise<number[]> {
   const deadline = Date.now() + (options.timeoutMs ?? 5_000)
+  const log = options.log ?? ((line: string) => console.warn(line))
   const since = options.since ?? 0
   const records = options.records ?? shellRecords()
   const shells = recordedShells(records, pgid)
@@ -581,7 +780,32 @@ export async function endProcessGroup(
     known: options.until !== undefined,
     life: shellLifeMs(),
   }
-  let left = members(pgid, shells, bounds, await processTable())
+  // A search past its time cap stops the use of the mark for this end, so a
+  // slow `lsof` never holds up the end of the turn.
+  let marking = true
+  const marked = async () => {
+    if (!marking) return []
+    let found: number[] | null
+    try {
+      found = await markHolders(records, pgid)
+    } catch (error) {
+      marking = false
+      log(
+        `runner: the search for the mark of process group ${pgid} failed (${String(error)}), so the group ends without it`,
+      )
+      return []
+    }
+    if (found !== null) return found
+    marking = false
+    log(
+      `runner: the search for the mark of process group ${pgid} took over ${markCapMs}ms, so the group ends without it`,
+    )
+    return []
+  }
+  // The search for the mark comes before the read of the process table, so
+  // each holder that it finds is in that read.
+  const first = await marked()
+  let left = members(pgid, shells, bounds, await processTable(), first)
   while (true) {
     for (const pid of left) {
       try {
@@ -591,9 +815,10 @@ export async function endProcessGroup(
       }
     }
     // A process can start a child between the read and the kill.
+    const holders = await marked()
     const rows = await processTable()
     const running = new Set(rows.map((row) => row.pid))
-    const now = members(pgid, shells, bounds, rows)
+    const now = members(pgid, shells, bounds, rows, holders)
     left = [...new Set([...left, ...now])].filter((pid) => running.has(pid))
     if (left.length === 0) {
       if (trustRecords(records)) {
