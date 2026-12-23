@@ -258,7 +258,18 @@ async function proofOf(
   // database read.
   if (route?.public === true) return { kind: "public" }
   if (session === null) return signinRequired("Sign in to use this hub.")
-  return credentialProof(await credentials(session), route, "cookie")
+  const checked = await credentials(session)
+  // A runner sends its credential as a bearer, never as the cookie of a
+  // browser. A runner credential in the cookie is a copied secret, so no route
+  // takes it, a runner path neither.
+  if (checked?.kind === "runner") {
+    return new HttpError(
+      403,
+      ACCESS_REFUSAL.credentialKind,
+      "A runner credential is sent only as a bearer, never in the session cookie.",
+    )
+  }
+  return credentialProof(checked, route, "cookie")
 }
 
 const fail = (error: HttpError): GuardResult => ({ ok: false, error })
