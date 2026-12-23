@@ -91,9 +91,15 @@ export function useWholeText(
       focused.current = event.currentTarget
     },
     onBlur: (event) => {
-      // No next control: the button left the page, or the window lost the
-      // focus. The record stays for the layout effect.
-      if (event.relatedTarget !== null) focused.current = null
+      // The record stays only when the window lost the focus. A move to
+      // another control, or a click on an empty part of the page, clears
+      // it. A button that leaves the page calls no onBlur: React DOM turns
+      // its events off during a commit, so the record stays for the effect.
+      if (
+        event.relatedTarget !== null ||
+        (event.currentTarget.isConnected && document.hasFocus())
+      )
+        focused.current = null
     },
   }
   // Each state keeps a row of the same height, so nothing under the part
@@ -142,13 +148,15 @@ export function useWholeText(
           className="flex h-6 items-center gap-2 text-xs text-destructive"
         >
           <span className="min-w-0 truncate">
-            The whole text did not load. {query.error.message}
+            The whole {part} did not load. {query.error.message}
           </span>
           <span className="text-foreground">
             <Button
               ref={target}
               size="xs"
               variant="ghost"
+              // Two rows can fail at once: the name tells their buttons apart.
+              aria-label={`Retry the whole ${part}`}
               onFocus={keep.onFocus}
               onBlur={keep.onBlur}
               onClick={() => void query.refetch()}
@@ -209,7 +217,7 @@ function ActionRow({
         // Not aria-disabled: its style would dim the skeleton. A busy
         // button shows no hover color and does not move on a press.
         // oxlint-disable-next-line shadcn/no-restyle -- the ghost hover color is the color of the skeleton, so it would hide the skeleton under the pointer
-        className="aria-busy:cursor-default aria-busy:hover:bg-transparent aria-busy:active:translate-y-0 dark:aria-busy:hover:bg-transparent"
+        className="aria-busy:hover:bg-transparent aria-busy:active:translate-y-0 dark:aria-busy:hover:bg-transparent"
         onFocus={keep.onFocus}
         onBlur={keep.onBlur}
         onClick={onClick}
