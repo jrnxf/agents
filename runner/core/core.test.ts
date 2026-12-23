@@ -2659,6 +2659,50 @@ describe("pause new runs", () => {
     await settle({ ...h, ...cut, runner: again })
     expect(calls).toEqual(["a", "c1", "b"])
     expect(queued(again, cut.thread)).toEqual(["c2"])
+
+    // The cut turn has its result now, and the owner still did nothing.
+    await again.stop()
+    const third = await h.start()
+    await third.ready
+    await settle({ ...h, ...cut, runner: third })
+    expect(calls).toEqual(["a", "c1", "b"])
+    expect(queued(third, cut.thread)).toEqual(["c2"])
+  })
+
+  // Bug: Take new runs after a restart started the queue of a thread whose
+  // cut turn waits for the owner.
+  test("Take new runs starts nothing in a thread whose cut turn waits, until a new message joins its queue", async () => {
+    const h = harness()
+    h.resumeCutTurn = false
+    const calls: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        calls.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "c1"))
+    await driver(h).held()
+    await runner.command(send(h, "c2"))
+    runner.changeSettings({ paused: true })
+    await runner.stop()
+
+    const again = await h.start()
+    await again.ready
+    await settle({ ...h, runner: again })
+    again.changeSettings({ paused: false })
+    await settle({ ...h, runner: again })
+    expect(calls).toEqual(["c1"])
+    expect(queued(again, h.thread)).toEqual(["c2"])
+
+    // A message that the owner sends while paused ends the wait.
+    again.changeSettings({ paused: true })
+    await again.command(send(h, "c3"))
+    again.changeSettings({ paused: false })
+    await waitFor(() => calls.length === 2, "the start of c2")
+    expect(calls).toEqual(["c1", "c2"])
   })
 
   // Bug: Take new runs started the threads in the order of the map, not
@@ -2666,6 +2710,8 @@ describe("pause new runs", () => {
   // message joined the queue.
   test("Take new runs starts the oldest waiting message first, across threads and after a restart", async () => {
     const h = harness()
+    // The store lists the threads by id, so this thread loads first.
+    h.thread = "00000000-0000-4000-8000-000000000000"
     let clock = 1_000
     h.now = () => clock
     const order: string[] = []
@@ -2683,14 +2729,14 @@ describe("pause new runs", () => {
     await stateIs(h, "idle")
 
     runner.changeSettings({ paused: true })
-    const other = { thread: crypto.randomUUID() }
+    const other = { thread: "ffffffff-ffff-4fff-bfff-ffffffffffff" }
     expect((await runner.command(create(other, "b1"))).state).toBe("accepted")
     clock += 1_000
     await runner.command(send(h, "a2"))
     expect(order).toEqual(["a1"])
     expect(queued(runner, other.thread)).toEqual(["b1"])
 
-    // The thread of a2 loads first, at the same time as the other.
+    // The thread of a2 loads first, so the map order is a2 before b1.
     clock += 1_000
     const again = await h.start()
     await again.ready

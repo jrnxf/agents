@@ -162,23 +162,15 @@ export const HOST_REFUSAL = {
  */
 export const PAUSED_REASON = "New runs are paused on this Mac."
 
-/**
- * How a thread came out of the restart rule: `idle` with no cut turn,
- * `resumed` with its cut turn running again, or `waits` with its cut turn
- * waiting for the owner.
- */
-export type RecoverOutcome = "idle" | "resumed" | "waits"
-
 export type ThreadHost = {
   readonly thread: string
   /** Does one command. A command with a known id gets its first receipt. */
   command(command: Command): Promise<Receipt>
   /**
    * Runs the restart rule (rule 6), as the first job of the lane. A command
-   * that comes during it waits. It resolves when the rule has decided, with
-   * how the thread came out of it.
+   * that comes during it waits. It resolves when the rule has decided.
    */
-  recover(options: { resumeCutTurn: boolean }): Promise<RecoverOutcome>
+  recover(options: { resumeCutTurn: boolean }): Promise<void>
   /**
    * The step of `thread.create` for a new host. A refused create writes
    * nothing, and the host stops.
@@ -199,6 +191,13 @@ export type ThreadHost = {
    * null. "Take new runs" starts the threads by it, the oldest first.
    */
   waitingSince(): number | null
+  /**
+   * The cut turn waits for the owner after a restart, and each queued
+   * message joined the queue before that wait. "Take new runs" then starts
+   * nothing in the thread, as no start does without the pause. A message
+   * that joins later ends the wait, as it would start the queue then.
+   */
+  waitsForOwner(): boolean
   /**
    * The mode that the agent of `turn` reported last (`DriverSink.mode`), or
    * null when it reported none in that turn.
@@ -383,6 +382,14 @@ type Question = {
   reply?: { resolve(answer: QuestionAnswer): void; reject(error: Error): void }
 }
 
+/** The `result` subtypes of a cut turn that waits for the owner. */
+const OWNER_WAITS: ReadonlySet<string> = new Set([
+  RESTART_SUBTYPE.approval,
+  RESTART_SUBTYPE.noSession,
+  RESTART_SUBTYPE.limit,
+  RESTART_SUBTYPE.setting,
+])
+
 /** The facts of the log that the host needs, kept up to date at each commit. */
 type Facts = {
   provider: string
@@ -411,6 +418,12 @@ type Facts = {
   approvals: Map<string, Approval>
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
+  /**
+   * The time of the last `result` of a cut turn that waits for the owner
+   * after a restart (an approval, no session, the limit or the setting),
+   * while no turn ran after it. Null otherwise.
+   */
+  ownerWaitAt: number | null
   lastMessage?: Draft
   /**
    * Who sent the last message, when it was not the owner. A retry sends it
@@ -432,6 +445,7 @@ function emptyFacts(): Facts {
     summary: emptySummaryFold(),
     approvals: new Map(),
     questions: new Map(),
+    ownerWaitAt: null,
   }
 }
 
@@ -477,6 +491,10 @@ function observe(facts: Facts, entry: Entry) {
       return
     case "run.start":
       facts.lastRunStart = event
+      facts.ownerWaitAt = null
+      return
+    case "result":
+      if (OWNER_WAITS.has(event.subtype)) facts.ownerWaitAt = entry.at
       return
     case "user.message":
       facts.firstLine ??= firstLine(event.text)
@@ -1893,11 +1911,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return (end?.events ?? []).map((event) => append(end?.turn, event))
   }
 
-  async function recover({
-    resumeCutTurn,
-  }: {
-    resumeCutTurn: boolean
-  }): Promise<RecoverOutcome> {
+  async function recover({ resumeCutTurn }: { resumeCutTurn: boolean }) {
     // The agent process left from before ends first, so a resume never runs
     // a second agent on the session of the first one.
     const leftover = store.driver(thread)
@@ -1926,14 +1940,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const ran = plan.ran
     if (ran.kind === "none") {
       commit({ queue: queueState, driver: { process: null } }, [])
-      return "idle"
+      return
     }
     if (ran.kind === "wait") {
       commit(
         { queue: queueState, driver: { process: null } },
         stage(ends.get(ran.turn)),
       )
-      return "waits"
+      return
     }
     // A resume counts in a write of its own, before the driver call, so a
     // crash inside the resume still counts toward the limit.
@@ -1954,7 +1968,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
     // A stop came during the check, and the guard refused the resume. The
     // cut turn stays cut, so the next start resumes it (issue 07, item 1).
-    if (step.error !== undefined && closed) return "waits"
+    if (step.error !== undefined && closed) return
     if (step.error !== undefined) {
       // The driver refused the resume, so no turn runs: the cut turn waits
       // for the owner, as with no session to resume.
@@ -1967,14 +1981,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         { queue: step.state, driver: { process: null } },
         stage(end && { turn: end.turn, events }),
       )
-      return "waits"
+      return
     }
     commit({ queue: step.state, driver: { process: null } }, [
       ...before,
       ...step.entries,
     ])
-    return "resumed"
   }
+
   return {
     thread,
     command: (command) => serial(() => run(command)),
@@ -1982,7 +1996,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       serial(async () => {
         recovering = true
         try {
-          return await recover(input)
+          await recover(input)
         } catch (error) {
           // A failed check leaves the host stopped (rule 6). A resume that
           // started before the throw stops too.
@@ -2012,6 +2026,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         options.onChange?.()
       }),
     waitingSince: () => queue.waitingSince(),
+    waitsForOwner: () => {
+      const since = facts.ownerWaitAt
+      if (since === null) return false
+      return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
+    },
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({

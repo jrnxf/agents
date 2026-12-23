@@ -548,7 +548,7 @@ The Machines screen of the desktop shell has the toggle "Pause new runs" ("Take 
 - While paused, the thread host starts no new turn. Each command that would start one is accepted, and its message waits in the queue: `message.send` to an idle thread, `thread.create`, `turn.retry`, a message from another thread (`thread.send`), and a fix of auto-fix.
 - A turn that runs ends as usual. A steer, an approval answer and a cancel work as before (rule 11).
 - A resume of the restart rule runs: it is the turn that ran before the stop. A task turn (section 5.13) runs too: it belongs to a session that was already live.
-- At "Take new runs", each thread with a queue starts its first message, the oldest queued message first. Each queued message keeps the time it joined the queue, so the order holds after a restart. A start with the pause off does the same once for each thread with no cut turn (issue 17).
+- At "Take new runs", each thread with a queue starts its first message, the oldest queued message first. Each queued message keeps the time it joined the queue, so the order holds after a restart. A start with the pause off does the same once. Both skip a thread whose cut turn waits for the owner, until a turn starts or a new message joins its queue (issue 17).
 - The state of a thread with a queued message and no turn gets the reason "New runs are paused on this Mac.", so the banner can say why nothing runs.
 - The Machines card and the banner of a thread read `paused` from the settings path.
 
