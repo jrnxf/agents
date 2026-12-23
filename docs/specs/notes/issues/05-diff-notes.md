@@ -1,6 +1,6 @@
 # Diff notes with old line numbers
 
-Status: built. The diff of an Edit or a Write step opens under its row in the thread view. Its gutter takes notes in the unified and the split view, and its expand control opens the diffs of the turn in a dialog.
+Status: built in PR 661. The diff of an Edit or a Write step opens under its row in the thread view. Its gutter takes notes in the unified and the split view, and its expand control opens the diffs of the turn in a dialog.
 
 Wave 2. Spec: [notes on any output](../spec.md), sections 5.4 and 5.6 (step 2), decision 6 item 11, the owner's pick 7.5, and spec section 1, item 1.
 
