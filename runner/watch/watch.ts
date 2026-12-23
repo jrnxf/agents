@@ -69,6 +69,8 @@ export type WatchPace = {
   slow: number
   /** The sign-in check. */
   signIn: number
+  /** The next sign-in check after one that `gh` did not answer in time. */
+  signInRetry: number
   /** How often the loop looks for work that is due. */
   tick: number
   /** The most `gh` calls at one time. */
@@ -79,6 +81,7 @@ export const WATCH_PACE: WatchPace = {
   fast: 30_000,
   slow: 5 * 60_000,
   signIn: 10 * 60_000,
+  signInRetry: 30_000,
   tick: 5_000,
   calls: 4,
 }
@@ -367,7 +370,8 @@ export function startWatch(options: WatchOptions): Watch {
   }
 
   let signIn: GithubSignIn | undefined
-  let signInAt = Number.NEGATIVE_INFINITY
+  /** When the next sign-in check is due. */
+  let signInDue = Number.NEGATIVE_INFINITY
   let checking = false
   let stopped = false
   /** No read until then: the rate limit is used up. */
@@ -401,11 +405,20 @@ export function startWatch(options: WatchOptions): Watch {
   function checkSignIn() {
     if (checking || stopped) return
     checking = true
-    signInAt = now()
+    signInDue = now() + pace.signIn
     void github
       .signIn()
       .then((found) => {
         if (stopped) return
+        if (found === "timeout") {
+          // A slow machine is not a sign-out: the watch keeps what it knew,
+          // and checks again soon, not at the next sign-in pace.
+          signInDue = now() + pace.signInRetry
+          console.log(
+            `The watch could not check the gh sign-in: it took too long. It tries again in ${pace.signInRetry / 1000}s.`,
+          )
+          return
+        }
         const before = signIn
         signIn = found
         if (found !== before) {
@@ -691,7 +704,7 @@ export function startWatch(options: WatchOptions): Watch {
     for (const [key, shared] of finds) {
       if (shared.round < round) finds.delete(key)
     }
-    if (at - signInAt >= pace.signIn) checkSignIn()
+    if (at >= signInDue) checkSignIn()
     if (signIn !== "signed_in" || at < pausedUntil) return
     const threads = new Map(options.threads().map((t) => [t.id, t]))
     const toRead = new Set(readSoon)

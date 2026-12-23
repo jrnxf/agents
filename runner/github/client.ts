@@ -137,12 +137,20 @@ export type NewPullRequest = {
 /** The number and the link of a pull request. */
 export type PullRequestRef = { number: number; url: string }
 
+/**
+ * The answer of a sign-in check: a sign-in, or `timeout` when `gh auth
+ * status` gave no answer in its time limit. A slow machine is not signed
+ * out, so the caller keeps what it knew and checks again soon.
+ */
+export type GithubSignInCheck = GithubSignIn | "timeout"
+
 export type GithubClient = {
   /**
    * The sign-in of `gh` for github.com. `missing`: no `gh` in the `PATH`.
-   * It never throws: a time-out or another failure reads as signed out.
+   * `timeout`: no answer in the time limit. It never throws: another
+   * failure reads as signed out.
    */
-  signIn(): Promise<GithubSignIn>
+  signIn(): Promise<GithubSignInCheck>
   /** One read of a pull request. It throws a `GithubError`. */
   read(repository: Repository, number: number): Promise<PullRequestRead>
   /**
@@ -566,6 +574,9 @@ export function makeGithubClient(
       } catch (error) {
         if (error instanceof GithubError && error.kind === "missing") {
           return "missing"
+        }
+        if (error instanceof GithubError && error.kind === "timeout") {
+          return "timeout"
         }
         return "signed_out"
       }

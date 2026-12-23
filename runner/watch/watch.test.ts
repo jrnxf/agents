@@ -13,7 +13,7 @@ import { join } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
-import { makeGithubClient } from "../github/client"
+import { makeGithubClient, type GithubSignInCheck } from "../github/client"
 import { makeFakeGh, type FakeGh, type FakeGhState } from "../github/fake-gh"
 import { openStore, type Store, type StoredPullRequest } from "../store/store"
 import { prWatch } from "../tools/pr"
@@ -413,6 +413,47 @@ test("a gh call that hangs stops the watch for every thread", async () => {
   }
   await waitFor(() => !hung.some(alive), "the hung gh ends at the time limit")
   expect(watch.pullRequests(a)?.[0]?.head).toBeUndefined()
+})
+
+// Bug: a `gh auth status` that took too long read as signed out, and the
+// watch stopped all reads until the next sign-in check, 10m later.
+test("a slow sign-in check does not pause the watch until the next check", async () => {
+  const gh = makeFakeGh(tempFolder(), {
+    auth: "signed_in",
+    pulls: { [`${REPOSITORY}#1`]: openPull(1, "aaa") },
+  })
+  const thread = crypto.randomUUID()
+  const store = storeWith([{ id: thread, number: 1 }])
+  const answers: GithubSignInCheck[] = ["timeout", "signed_in"]
+  const watch = startWatch({
+    github: {
+      ...makeGithubClient({ gh: gh.path, env: gh.env }),
+      signIn: async () => answers.shift() ?? "signed_in",
+    },
+    store,
+    threads: () => [
+      {
+        id: thread,
+        place: {},
+        archived: false,
+        live: false,
+        turns: 0,
+        shown: true,
+      },
+    ],
+    link: async () => false,
+    async mergeCancelled() {},
+    send: noFix,
+    changed() {},
+    pace: { ...PACE, signInRetry: 20 },
+  })
+  watches.push(watch)
+
+  await waitFor(
+    () => watch.pullRequests(thread)?.[0]?.head === "aaa",
+    "the pull request is read after the second sign-in check",
+  )
+  expect(watch.github()).toBe("signed_in")
 })
 
 test("two threads in one folder do not both get the pull request of its branch", async () => {

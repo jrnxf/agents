@@ -86,3 +86,21 @@ wait`,
   }
   expect(pids.map(stateOf)).toEqual(["", ""])
 }, 10_000)
+
+// Bug: a `gh auth status` that passed its time limit read as signed out, so
+// the watch logged "gh is signed_out" and stopped all reads for 10m.
+test("a gh auth status that takes too long is a time-out, not a sign-out", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "runner-github-"))
+  folders.push(folder)
+  const slow = join(folder, "slow-gh")
+  writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n")
+  const out = join(folder, "signed-out-gh")
+  writeFileSync(out, "#!/bin/sh\nexit 1\n")
+  chmodSync(slow, 0o755)
+  chmodSync(out, 0o755)
+
+  const late = makeGithubClient({ gh: slow, limitMs: 300 })
+  expect(await late.signIn()).toBe("timeout")
+  // A real answer of signed out stays signed out.
+  expect(await makeGithubClient({ gh: out }).signIn()).toBe("signed_out")
+})
