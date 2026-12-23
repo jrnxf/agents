@@ -102,7 +102,7 @@ const PAIRED: PairedFile = {
  * was when the read began, and a refusal of a credential that the file no
  * longer holds changes nothing.
  */
-function fakePairing() {
+function fakePairing(input: { refuseFails?: boolean } = {}) {
   let paired: PairedFile | null = PAIRED
   let refusedCode: string | null = null
   const refused: string[] = []
@@ -142,6 +142,9 @@ function fakePairing() {
       if (paired === null || paired.credential !== credential) {
         return pairing.state()
       }
+      // The write and the delete of `hub.json` both failed, and the pairing
+      // kept no record of the refusal: the file still holds the credential.
+      if (input.refuseFails === true) throw new Error("EPERM: hub.json")
       refused.push(code)
       refusedCode = code
       paired = null
@@ -170,6 +173,7 @@ function startLine(
   input: {
     probe?: () => Promise<number | null>
     gates?: Promise<void>[]
+    refuseFails?: boolean
   } = {},
 ) {
   const clock = fakeClock()
@@ -190,7 +194,7 @@ function startLine(
       terminate: () => {},
     }
   }
-  const fake = fakePairing()
+  const fake = fakePairing({ refuseFails: input.refuseFails })
   fake.gates.push(...(input.gates ?? []))
   const line = openHubLine({
     core,
@@ -364,5 +368,36 @@ test("a foreign server with a bad version keeps the credential", async () => {
     url: PAIRED.url,
     code: "hub_mismatch",
   })
+  await line.stop()
+})
+
+test("a foreign hub id whose refusal hub.json could not keep leaves the line paired", async () => {
+  const { line, clock, sockets, pairing } = startLine({ refuseFails: true })
+  await settle()
+  await answer(last(sockets), {
+    type: "welcome",
+    version: PROTOCOL_VERSION,
+    hub: "hub-2",
+  })
+  expect(last(sockets).closed).toBe(1000)
+  // The file still holds the credential, but the line stops all the same.
+  expect(await pairing.line()).toEqual(PAIRED)
+  expect(await line.state()).toEqual({
+    state: "refused",
+    url: PAIRED.url,
+    code: "hub_mismatch",
+  })
+  expect(clock.pending()).toBe(0)
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  await clock.advance(120_000)
+  expect(sockets).toHaveLength(1)
+  // A new pairing clears the halt.
+  await line.pair({ url: PAIRED.url, code: "123456" })
+  await settle()
+  expect(sockets.map((socket) => socket.authorization)).toEqual([
+    "Bearer agr_test",
+    "Bearer agr_new",
+  ])
   await line.stop()
 })
