@@ -4,7 +4,16 @@
 // A lookup never replaces an upload: the write of a lookup skips an upload
 // row in the same statement.
 
-import { and, eq, isNull, lt, or, sql, type SQLWrapper } from "drizzle-orm"
+import {
+  and,
+  eq,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  sql,
+  type SQLWrapper,
+} from "drizzle-orm"
 import { createHash } from "node:crypto"
 
 import { run, type Db } from "./pool"
@@ -104,6 +113,29 @@ export async function listRepositoryMarks(db: Db): Promise<MarkSummary[]> {
     .toSorted((a, b) =>
       repositoryKey(a.repository).localeCompare(repositoryKey(b.repository)),
     )
+}
+
+/**
+ * True when a thread names a repository: the sidebar then shows a mark of
+ * it, and the page reads the list of the marks at its first render. With
+ * none, the list has no mark that a page of threads shows. One index probe
+ * of each column (migration 0077), and the read stops at the first name.
+ */
+export async function namesARepository(db: Db): Promise<boolean> {
+  const named = (table: typeof runs | typeof workspaces, column: SQLWrapper) =>
+    db.orm
+      .select({ one: sql<number>`1` })
+      .from(table)
+      .where(isNotNull(column))
+      .limit(1)
+  const rows = await run(
+    named(workspaces, workspaces.repository)
+      .unionAll(named(runs, runs.repository))
+      .unionAll(named(runs, runs.subjectRepository))
+      .unionAll(named(runs, runs.handoffRepository))
+      .limit(1),
+  )
+  return rows.length > 0
 }
 
 /**

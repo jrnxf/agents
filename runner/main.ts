@@ -30,6 +30,7 @@ import {
 import { makeAcpAgentDriver } from "./drivers/acp/agents"
 import {
   claudeThreadOptions,
+  denyWrite,
   isClaudeData,
   makeClaudeDriver,
 } from "./drivers/claude/driver"
@@ -248,6 +249,7 @@ async function makeDriver(
       cwd: place.folder ?? homedir(),
       records,
       files,
+      dataFolder: dataFolder(),
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),
@@ -330,6 +332,9 @@ async function main() {
   // that exists, so the guard sets 0700 on one that is wider.
   mkdirSync(folder, { recursive: true, mode: 0o700 })
   guardFolder(folder)
+  // A data folder that the deny rule of a Claude thread cannot pin stops
+  // the start with a clear line, before any thread runs (runner spec 5.9).
+  denyWrite(folder)
   // The tool server listens before the core starts: the restart rule can
   // resume a cut turn at once, and its driver needs the URL. Until `bind`,
   // each token gets 401.
