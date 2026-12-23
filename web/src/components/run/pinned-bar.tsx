@@ -389,21 +389,28 @@ export function PinnedBar({
   /** The bar holds its room hidden, so it is not the pinned bar yet. */
   hidden?: boolean
 }) {
-  const slot = hidden ? undefined : "pinned-bar"
+  // A hidden bar has no data-slot, so the Latest pill and the tests do not
+  // count it as the pinned bar. data-pinned-hidden names it, so a frame
+  // check can see a hidden bar that paints.
+  const marks: BarMarks = hidden
+    ? { "data-pinned-hidden": "" }
+    : { "data-slot": "pinned-bar" }
   if (target.kind === "approval") {
-    return <ApprovalChip target={target} onJump={onJump} slot={slot} />
+    return <ApprovalChip target={target} onJump={onJump} marks={marks} />
   }
-  return <FailedBar target={target} onJump={onJump} slot={slot} />
+  return <FailedBar target={target} onJump={onJump} marks={marks} />
 }
+
+type BarMarks = { "data-slot": "pinned-bar" } | { "data-pinned-hidden": "" }
 
 function ApprovalChip({
   target,
   onJump,
-  slot,
+  marks,
 }: {
   target: PinnedTarget & { kind: "approval" }
   onJump: () => void
-  slot: string | undefined
+  marks: BarMarks
 }) {
   const controls = useRunControls()
   const error =
@@ -420,7 +427,7 @@ function ApprovalChip({
     <>
       <button
         type="button"
-        data-slot={slot}
+        {...marks}
         onClick={onJump}
         className="bar-in mb-2 flex h-10 w-full items-center gap-2 rounded-full border bg-card pr-3 pl-2 text-left shadow-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
       >
@@ -454,11 +461,11 @@ function ApprovalChip({
 function FailedBar({
   target,
   onJump,
-  slot,
+  marks,
 }: {
   target: PinnedTarget & { kind: "failed" }
   onJump: () => void
-  slot: string | undefined
+  marks: BarMarks
 }) {
   const controls = useRunControls()
   const { stepNumber } = target
@@ -467,7 +474,7 @@ function FailedBar({
     stepNumber === null ? "Jump to the end" : `Jump to step ${stepNumber}`
   return (
     <div
-      data-slot={slot}
+      {...marks}
       className="bar-in mb-2 flex items-center gap-2.5 rounded-xl border bg-card py-2 pr-2 pl-3 shadow-sm"
     >
       <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-destructive/10 text-destructive [&_svg]:size-4">
