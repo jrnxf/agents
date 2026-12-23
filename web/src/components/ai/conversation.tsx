@@ -128,6 +128,57 @@ export function useConversationFollow(): React.RefObject<ConversationFollow> | n
 }
 
 /**
+ * Keeps a view that is at the end at the end in the frame that the messages
+ * grow. The scroller follows a message that grows only in the frame after
+ * (its resize handler waits for an animation frame), so the new text drew
+ * one frame under the fold and then the view moved: the end of a run moved
+ * the view in three steps. A message that comes as a new child already
+ * scrolls in its frame. The scroller then finds the view at the end and
+ * moves nothing. It moves the view only while the scroller follows the end
+ * (`useConversationFollow`). A view that the owner scrolled with a wheel, a
+ * touch or a key, that jumped to a message, or that the scroller anchors to
+ * a message (its spacer has a height) stays where it is.
+ */
+export function useEndInFrame(
+  content: React.RefObject<HTMLDivElement | null>,
+  viewport: React.RefObject<HTMLDivElement | null>,
+): void {
+  const followRef = React.use(FollowContext)
+  React.useLayoutEffect(() => {
+    const node = content.current
+    const view = viewport.current
+    if (node === null || view === null) return
+    let height = view.scrollHeight
+    const atEnd = () =>
+      height - view.scrollTop - view.clientHeight <= END_SLACK_PX
+    let end = atEnd()
+    const onScroll = () => {
+      height = view.scrollHeight
+      end = atEnd()
+    }
+    // Runs after layout and before paint.
+    const observer = new ResizeObserver(() => {
+      const was = end
+      height = view.scrollHeight
+      const spacer = node.querySelector<HTMLElement>(
+        ":scope > [data-message-scroller-spacer]",
+      )
+      const follows = followRef === null || followRef.current === "end"
+      if (was && follows && (spacer === null || spacer.hidden)) {
+        view.scrollTop = height - view.clientHeight
+      }
+      end = atEnd()
+    })
+    observer.observe(node)
+    view.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      observer.disconnect()
+      view.removeEventListener("scroll", onScroll)
+    }
+  }, [content, viewport, followRef])
+}
+
+/**
  * The scroll view of a chat. It follows the newest message while the view
  * is at the end, and stops when the owner scrolls up. It needs a
  * MessageScrollerProvider above it.
