@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test"
 
-import { approvalAsk, approvalOptions, decisionOf } from "./asks"
+import {
+  approvalAsk,
+  approvalOptions,
+  decisionOf,
+  EFFECT_MAX,
+  questionPlan,
+  questionResult,
+} from "./asks"
 
 const method = "item/commandExecution/requestApproval"
 const lookup = () => ({ step: null, item: null })
@@ -78,4 +85,52 @@ test("a Codex answer that the card did not offer declines", () => {
   expect(decisionOf({ answer: { option: "allowAll" } }, offered)).toBe(
     "decline",
   )
+})
+
+// Bug: a Codex question with a right-to-left override shows the owner
+// another question or choice than the one that Codex asked, and a long
+// one pushes the card away. The owner's pick still goes back to Codex as
+// the label that Codex offered.
+test("a Codex question escapes hidden characters and is capped", () => {
+  const label = `Keep ${"x".repeat(300)}`
+  const { plan } = questionPlan({
+    turnId: "t1",
+    itemId: "q1",
+    questions: [
+      {
+        id: "pick",
+        header: "Delete‮",
+        question: `Delete the ‮gol.krow folder?${" Why?".repeat(500)}`,
+        isSecret: false,
+        options: [
+          { label: "Yes‮on", description: "Removes it.​" },
+          { label, description: "Leaves it." },
+        ],
+      },
+    ],
+  })
+  if (plan === null) throw new Error("No plan.")
+  const [item] = plan.shown
+  if (item === undefined) throw new Error("No item.")
+  const texts = [
+    item.question,
+    item.header,
+    ...item.options.flatMap((option) => [option.label, option.description]),
+  ]
+
+  expect(texts.join("")).not.toMatch(/[‮​]/)
+  expect(item.question).toStartWith("Delete the ⟨U+202E⟩gol.krow folder?")
+  expect(item.question.length).toBeLessThanOrEqual(EFFECT_MAX)
+  expect(item.header).toBe("Delete⟨U+202E⟩")
+  expect(item.options.map((option) => option.label)).toEqual([
+    "Yes⟨U+202E⟩on",
+    `Keep ${"x".repeat(189)} (cut)`,
+  ])
+  expect(item.options[0]?.description).toBe("Removes it.⟨U+200B⟩")
+  const picked = item.options.map((option) => option.label)
+  expect(
+    questionResult(plan.ids, plan.shown, {
+      answers: [{ labels: picked }],
+    }),
+  ).toEqual({ answers: { pick: { answers: ["Yes‮on", label] } } })
 })
