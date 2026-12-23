@@ -48,32 +48,42 @@ function checkLog() {
   }
 }
 
+// A command is a name, or a program with its args before `--acp`.
 function add(
   name: string,
-  command: string,
+  command: string | string[],
   env: Record<string, string> = {},
 ): RunnerCommand {
+  const [program = "", ...args] =
+    typeof command === "string" ? [command] : command
   return {
     id: crypto.randomUUID(),
     type: "acp_agent.add",
     name,
-    command,
-    args: ["--acp"],
+    command: program,
+    args: [...args, "--acp"],
     env,
   }
 }
 
 test("an added agent with a wrong command shows as ready", async () => {
   const key = "sk-test-0123456789abcdef"
-  const good = makeFakeAcp(folder(), [
-    {
-      method: "initialize",
-      result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
-    },
-  ])
-  const crashes = makeFakeAcp(folder(), [
-    { method: "initialize", stderr: `bad key ${key}`, exit: true },
-  ])
+  // A fake in the temp folder runs through a trusted /bin/sh.
+  const good = [
+    "/bin/sh",
+    makeFakeAcp(folder(), [
+      {
+        method: "initialize",
+        result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] },
+      },
+    ]),
+  ]
+  const crashes = [
+    "/bin/sh",
+    makeFakeAcp(folder(), [
+      { method: "initialize", stderr: `bad key ${key}`, exit: true },
+    ]),
+  ]
   const checks = checkLog()
   const agents = makeAcpAgents({
     rows: store(folder()).acpAgents,

@@ -190,7 +190,11 @@ function make(
   const clock = fakeClock()
   const driver = makeAcpDriver({
     sink,
-    agent: { name: "Fake agent", command: makeFakeAcp(dir, steps) },
+    agent: {
+      name: "Fake agent",
+      command: "/bin/sh",
+      args: [makeFakeAcp(dir, steps)],
+    },
     cwd: dir,
     options: () => ({ model: "", mode: "" }),
     records: join(dir, "shells"),
@@ -668,7 +672,12 @@ test("an ACP agent that exits during a turn leaves no key in the failure line", 
     },
   ])
   const { driver } = make([], record.sink, {
-    agent: { name: "Fake agent", command, env: { FAKE_AGENT_KEY: key } },
+    agent: {
+      name: "Fake agent",
+      command: "/bin/sh",
+      args: [command],
+      env: { FAKE_AGENT_KEY: key },
+    },
   })
   await driver.start("turn-1", draft("d1", "Hi."))
   const outcome = await record.ended("turn-1")
@@ -693,7 +702,12 @@ test("an ACP error reply with a key leaves no key in the failure line", async ()
     },
   ])
   const { driver } = make([], record.sink, {
-    agent: { name: "Fake agent", command, env: { FAKE_AGENT_KEY: key } },
+    agent: {
+      name: "Fake agent",
+      command: "/bin/sh",
+      args: [command],
+      env: { FAKE_AGENT_KEY: key },
+    },
   })
   await driver.start("turn-1", draft("d1", "Hi."))
   const line = JSON.stringify((await record.ended("turn-1")).result)
@@ -719,7 +733,12 @@ test("an ACP stderr tail cut inside a key shows no part of it", async () => {
     },
   ])
   const { driver } = make([], record.sink, {
-    agent: { name: "Fake agent", command, env: { FAKE_AGENT_KEY: key } },
+    agent: {
+      name: "Fake agent",
+      command: "/bin/sh",
+      args: [command],
+      env: { FAKE_AGENT_KEY: key },
+    },
   })
   await driver.start("turn-1", draft("d1", "Hi."))
   const line = JSON.stringify((await record.ended("turn-1")).result)
