@@ -951,6 +951,7 @@ export const messageFromSchema = z.union([
 export const queuedDraftSchema = z.looseObject({
   id: z.string(),
   text: z.string(),
+  at: z.number().optional(),
   from: messageFromSchema.optional(),
   draftId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),

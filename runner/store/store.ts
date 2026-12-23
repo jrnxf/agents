@@ -135,6 +135,8 @@ export type StoredSettings = {
   resumeCutTurn: boolean
   /** The overrides of each repository, by its `owner/name`. */
   repositories: Record<string, { resumeCutTurn: boolean }>
+  /** "Pause new runs" (runner spec 5.14). */
+  paused: boolean
 }
 
 /** The state name of a thread, and the time in ms that it got it. */
@@ -729,6 +731,7 @@ export function openStore(options: StoreOptions): Store {
           autoFix: settings.autoFix,
           keepAwake: settings.keepAwake,
           resumeCutTurn: settings.resumeCutTurn,
+          paused: settings.paused,
         })
         .from(settings)
         .where(eq(settings.key, 1))
@@ -745,6 +748,7 @@ export function openStore(options: StoreOptions): Store {
       autoFix: row?.autoFix ?? false,
       keepAwake: row?.keepAwake ?? "power",
       resumeCutTurn: row?.resumeCutTurn ?? true,
+      paused: row?.paused ?? false,
       repositories: Object.fromEntries(
         overrides.map((o) => [
           o.repository,
@@ -1320,11 +1324,12 @@ export function openStore(options: StoreOptions): Store {
     settings: readSettings,
 
     changeSettings(patch) {
-      const { autoFix, keepAwake, resumeCutTurn } = patch
+      const { autoFix, keepAwake, resumeCutTurn, paused } = patch
       const row = {
         ...(autoFix === undefined ? {} : { autoFix }),
         ...(keepAwake === undefined ? {} : { keepAwake }),
         ...(resumeCutTurn === undefined ? {} : { resumeCutTurn }),
+        ...(paused === undefined ? {} : { paused }),
       }
       orm.transaction(
         (tx) => {

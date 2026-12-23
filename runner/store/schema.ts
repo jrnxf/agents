@@ -48,7 +48,7 @@ export const entries = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.thread, t.seq] }),
-    // The turn starts of a log (schema version 12).
+    // The turn starts of a log (schema version 13).
     index("entries_turn").on(t.thread, t.turn, t.seq),
   ],
 )
@@ -211,6 +211,8 @@ export const settings = sqliteTable("settings", {
   resumeCutTurn: integer("resume_cut_turn", { mode: "boolean" })
     .notNull()
     .default(true),
+  /** "Pause new runs": no new turn starts (runner spec 5.14). */
+  paused: integer("paused", { mode: "boolean" }).notNull().default(false),
 })
 
 /**

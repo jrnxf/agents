@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -301,14 +301,24 @@ CREATE TABLE IF NOT EXISTS runner_receipts (
 ) STRICT;
 `
 
-// Version 12: an index of the turn starts of each log (thread protocol 5.13
+// Version 12: "Pause new runs" (runner issue 17). A pause survives a
+// restart. To go back to version 11: `ALTER TABLE settings DROP COLUMN
+// paused; PRAGMA user_version = 11;`. A step runs by its place in STEPS. A
+// dev store from an earlier build of this branch that has `paused` at version
+// 10 or 11 fails at open with "duplicate column name: paused": delete it. A
+// store that an earlier build left at version 12 is correct.
+const VERSION_12 = `
+ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+`
+
+// Version 13: an index of the turn starts of each log (thread protocol 5.13
 // and 5.14). The tail read and the history pages find the first entry of
-// each turn from it, and read no body. To go back to version 11: `DROP
-// INDEX entries_turn; PRAGMA user_version = 11;`. IF NOT EXISTS lets the
+// each turn from it, and read no body. To go back to version 12: `DROP
+// INDEX entries_turn; PRAGMA user_version = 12;`. IF NOT EXISTS lets the
 // step run on a store that holds the index already. A dev store from an
 // earlier build of this branch, when this step had a lower number, skipped
 // the steps of main that took that number: delete such a store.
-const VERSION_12 = `
+const VERSION_13 = `
 CREATE INDEX IF NOT EXISTS entries_turn ON entries (thread, turn, seq);
 `
 
@@ -326,6 +336,7 @@ const STEPS = [
   VERSION_10,
   VERSION_11,
   VERSION_12,
+  VERSION_13,
 ]
 
 /**
