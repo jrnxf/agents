@@ -501,11 +501,14 @@ export const textPartSchema = z.union([
 
 const textPartsSchema = z.array(textPartSchema)
 
+// A list with a piece that a reader does not know (a newer kind, a bad
+// value) reads as absent, so the card shows that text as it is and the
+// rest of the event still counts.
 export const approvalPartsSchema = z.looseObject({
-  question: textPartsSchema.optional(),
-  effect: textPartsSchema.optional(),
-  fields: z.array(textPartsSchema).optional(),
-  options: z.array(textPartsSchema).optional(),
+  question: textPartsSchema.optional().catch(undefined),
+  effect: textPartsSchema.optional().catch(undefined),
+  fields: z.array(textPartsSchema).optional().catch(undefined),
+  options: z.array(textPartsSchema).optional().catch(undefined),
 })
 
 export const approvalEventSchema = z.looseObject({
@@ -525,7 +528,8 @@ export const approvalEventSchema = z.looseObject({
   calls: z.number(),
   state: z.literal("pending"),
   options: z.array(approvalOptionSchema).optional(),
-  parts: approvalPartsSchema.optional(),
+  // Parts that are not an object read as absent: the card shows its texts.
+  parts: approvalPartsSchema.optional().catch(undefined),
 })
 
 export const approvalUpdateEventSchema = z.looseObject({

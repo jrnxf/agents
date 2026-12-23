@@ -2,7 +2,7 @@
 // an approval with no answer yet, or a question. The owner label, the cards
 // in the thread and the rows that answer a card in place all read this one
 // view model. Pure: no React, no DOM, no clock.
-import { replayQuestions } from "../protocol"
+import { approvalPartsSchema, replayQuestions } from "../protocol"
 
 import type {
   ApprovalEvent,
@@ -79,6 +79,26 @@ export function isApprovalUpdateEvent(event: {
 }
 
 /**
+ * The pieces of the texts of an approval, as the card can draw them. The
+ * log does not check them, so each list is checked here: a list with a
+ * piece that is not text or a hidden character reads as absent, and the
+ * card shows that text as it is. A card never fails to show for its
+ * pieces.
+ */
+function partsOf(raw: unknown): { parts?: ApprovalParts } {
+  const checked = approvalPartsSchema.safeParse(raw)
+  if (!checked.success) return {}
+  const { question, effect, fields, options } = checked.data
+  const parts: ApprovalParts = {
+    ...(question === undefined ? {} : { question }),
+    ...(effect === undefined ? {} : { effect }),
+    ...(fields === undefined ? {} : { fields }),
+    ...(options === undefined ? {} : { options }),
+  }
+  return Object.keys(parts).length === 0 ? {} : { parts }
+}
+
+/**
  * The parts of an entry that the open card reads. A log `Entry` fits, and
  * so does an entry of the thread view (`ThreadEntry`), whose turn is null
  * between two turns.
@@ -120,7 +140,7 @@ export function openCardOf(entries: readonly OpenCardEntry[]): OpenCard | null {
         fields: Array.isArray(event.fields) ? event.fields : [],
         pullRequest: event.pullRequest ?? null,
         changes: event.changes ?? null,
-        ...(event.parts === undefined ? {} : { parts: event.parts }),
+        ...partsOf(event.parts),
       })
     } else if (isApprovalUpdateEvent(event)) {
       open.delete(event.id)

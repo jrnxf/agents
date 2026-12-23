@@ -189,7 +189,7 @@ const hidden =
 // The list cannot hold every lookalike (an ASCII "<" is one): the chip is
 // the fix, and the list only narrows what an older app can be shown.
 const opener =
-  /[\u27E8\u2329\u3008\u276C\u27EA\uFE64\u2039\u29FC\u276E\u2989\u2991\uFF1C\u1438]/u
+  /[\u27E8\u2329\u3008\u276C\u27EA\uFE64\u2039\u29FC\u276E\u2989\u2991\uFF1C\u1438\u02C2\u16B2]/u
 
 /**
  * Model text in pieces: each hidden character apart, as a chip of its
