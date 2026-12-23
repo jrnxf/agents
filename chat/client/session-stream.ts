@@ -687,7 +687,10 @@ const maxRetryMs = 5_000
  * again from the last cursor when the frames end. It stops after a
  * `SessionGoneError`, or when the frames end after a complete replay with
  * the state `ended`. After a `reset`, it subscribes again from the start at
- * once.
+ * once. A body that ends with no error after `live` is a rotation: a hub
+ * ends a quiet stream at its age (thread protocol 5.4). The next try waits
+ * as usual, but the connection stays `open`, so the page shows no
+ * "Reconnecting" for it. A try that then fails shows it.
  */
 export async function follow<E extends { type: string }>(
   source: SessionSource<E>,
@@ -705,6 +708,8 @@ export async function follow<E extends { type: string }>(
     let state: SessionInfo["state"] | null = null
     let live = false
     let reset = false
+    // The body ended with no error after `live`.
+    let rotated = false
     const from: Cursor | null = cursor
     try {
       let first = true
@@ -738,6 +743,7 @@ export async function follow<E extends { type: string }>(
         on.connection("closed")
         return
       }
+      rotated = live
     } catch (error) {
       if (signal.aborted) return
       if (error instanceof SessionGoneError) {
@@ -746,7 +752,7 @@ export async function follow<E extends { type: string }>(
       }
     }
     if (signal.aborted) return
-    on.connection("connecting")
+    if (!rotated) on.connection("connecting")
     // A reset of a cursor subscribes again from the start with no wait. A
     // reset from the start itself waits, so a host that resets each time
     // does not get a tight loop.

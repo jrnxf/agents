@@ -454,4 +454,28 @@ describe("follow", () => {
     expect(calls).toEqual([null, "1"])
     expect(connections.at(-1)).toBe("closed")
   })
+
+  // Bug: the thread view shows "Reconnecting" each 10 to 12 minutes, when
+  // the hub ends a quiet stream at its age.
+  test("a stream that ends after live subscribes again with no reconnect notice", async () => {
+    const calls: (Cursor | null)[] = []
+    const source: SessionSource = {
+      async *subscribe(from) {
+        calls.push(from)
+        if (calls.length === 1) {
+          yield { type: "event", cursor: "1", event: runStart }
+          yield { type: "live" }
+          return
+        }
+        throw new SessionGoneError()
+      },
+    }
+    const connections: string[] = []
+    await follow(source, new AbortController().signal, {
+      frame: () => undefined,
+      connection: (state) => connections.push(state),
+    })
+    expect(calls).toEqual([null, "1"])
+    expect(connections).toEqual(["open", "not_found"])
+  })
 })

@@ -276,6 +276,8 @@ export function threadRoutes(deps: {
   profiles?: Pick<ProfileHeads, "waiting">
   /** The line of the runners. With none, the hub serves no copy route. */
   line?: LineServer
+  /** The timing of the copy streams. Tests make it short. */
+  copyStreams?: CopyStreamTiming
 }): Route[] {
   /** The API threads of the rows, with their newest runs and pull requests. */
   async function toApiThreads(
@@ -369,7 +371,9 @@ export function threadRoutes(deps: {
   }
 
   const copy =
-    deps.line === undefined ? [] : copyRoutes({ db: deps.db, line: deps.line })
+    deps.line === undefined
+      ? []
+      : copyRoutes({ db: deps.db, line: deps.line, ...deps.copyStreams })
   return [
     ...copy,
     {
@@ -682,6 +686,38 @@ const HISTORY_TURNS_MAX = 20
 /** A quiet stream sends a comment this often, so a proxy keeps it open. */
 const COPY_KEEPALIVE_MS = 15_000
 
+/**
+ * A stream ends at its first quiet tick after this age, plus a random part
+ * of up to `COPY_MAX_AGE_SPREAD_MS`, so the streams of one restart do not
+ * all end at once. The reader reads again from its cursor. A quiet tick
+ * comes only after `COPY_KEEPALIVE_MS` with no frame, so the end never cuts
+ * live text. Mercure ends a stream at 10 minutes, Kubernetes ends a watch
+ * at a random time.
+ */
+const COPY_MAX_AGE_MS = 10 * 60_000
+const COPY_MAX_AGE_SPREAD_MS = 2 * 60_000
+
+/**
+ * The most copy streams of one credential at once. Past it, a new one gets
+ * 429 with `Retry-After` of 5 to 10 seconds, as Mercure answers. A page
+ * opens about 7.
+ */
+export const COPY_STREAMS_MAX = 16
+const COPY_RETRY_AFTER_MIN_SECONDS = 5
+const COPY_RETRY_AFTER_SPREAD_SECONDS = 5
+
+/** The timing of the copy streams. Each value has a default. */
+export type CopyStreamTiming = {
+  /** The milliseconds between two quiet ticks. */
+  keepaliveMs?: number
+  /** The age of one new stream, in milliseconds. */
+  maxAgeMs?: () => number
+}
+
+function defaultMaxAgeMs(): number {
+  return COPY_MAX_AGE_MS + Math.random() * COPY_MAX_AGE_SPREAD_MS
+}
+
 /** The most bytes of a seen body. `{ "seq": n }` takes about 30. */
 const SEEN_BODY_MAX_BYTES = 1024
 
@@ -823,24 +859,50 @@ function entryText(log: string, entry: Entry): string {
 
 /**
  * A stream of the copy. It joins the map of open connections, so a
- * removal of its credential ends it at once (sign-in spec 5.10).
+ * removal of its credential ends it at once (sign-in spec 5.10). It takes
+ * a place in `held`, the count of the copy streams of each credential, and
+ * gives it back when it closes, for any cause. A credential that holds
+ * `COPY_STREAMS_MAX` gets 429 and no stream.
  */
 function open(
   context: RouteContext,
+  held: Map<string, number>,
   what: string,
   frames: (
     signal: AbortSignal,
     close: () => void,
   ) => AsyncGenerator<string, void>,
 ): Response {
+  const { credentialId } = context
+  const count = credentialId === null ? 0 : (held.get(credentialId) ?? 0)
+  if (credentialId !== null && count >= COPY_STREAMS_MAX) {
+    const seconds =
+      COPY_RETRY_AFTER_MIN_SECONDS +
+      Math.floor(Math.random() * (COPY_RETRY_AFTER_SPREAD_SECONDS + 1))
+    return Response.json(
+      {
+        code: "stream_limit",
+        message: `This device holds ${COPY_STREAMS_MAX} streams of the hub already.`,
+      },
+      {
+        status: 429,
+        headers: { ...noStoreHeaders, "Retry-After": String(seconds) },
+      },
+    )
+  }
   const stream = pullStream(
     context.request,
     context.server,
     frames,
     logError(what),
   )
-  const { credentialId } = context
   if (credentialId !== null) {
+    held.set(credentialId, count + 1)
+    stream.onClose(() => {
+      const left = (held.get(credentialId) ?? 1) - 1
+      if (left > 0) held.set(credentialId, left)
+      else held.delete(credentialId)
+    })
     stream.onClose(connections.join(credentialId, () => stream.close()))
   }
   return stream.response
@@ -855,14 +917,18 @@ function logError(what: string) {
 const resetText = () => sseText("reset", { type: "reset" })
 const liveText = () => sseText("live", { type: "live" })
 
-function copyRoutes(deps: {
-  db: Db
-  line: LineServer
-  keepaliveMs?: number
-}): Route[] {
+function copyRoutes(
+  deps: {
+    db: Db
+    line: LineServer
+  } & CopyStreamTiming,
+): Route[] {
   const { db, line } = deps
   const { bus } = line
   const keepaliveMs = deps.keepaliveMs ?? COPY_KEEPALIVE_MS
+  const maxAgeMs = deps.maxAgeMs ?? defaultMaxAgeMs
+  /** The open copy streams of each credential of this server. */
+  const held = new Map<string, number>()
 
   async function summariesOf(
     rows: readonly CopyListRow[],
@@ -889,12 +955,14 @@ function copyRoutes(deps: {
    * The frames of `GET /v1/threads/events`. With no cursor: each copy that
    * is not gone and matches `archived`, then `live`. After a cursor: each
    * change after it, gone copies as `thread.gone`, then `live`. Then each
-   * change as a write wakes the stream.
+   * change as a write wakes the stream. It ends at a quiet tick past its
+   * age.
    */
   async function* listFrames(
     signal: AbortSignal,
     start: { cursor: number | null; archived: ArchivedFilter },
   ): AsyncGenerator<string, void> {
+    const endsAt = Date.now() + maxAgeMs()
     const wake = createWake()
     // Before the first read, so no write falls between the read and the wait.
     const off = bus.onList(() => wake.wake())
@@ -948,6 +1016,7 @@ function copyRoutes(deps: {
         }
         while (!(await wake.wait(keepaliveMs, signal))) {
           if (signal.aborted) return
+          if (Date.now() >= endsAt) return
           yield KEEPALIVE_TEXT
         }
       }
@@ -1018,13 +1087,14 @@ function copyRoutes(deps: {
    * The frames of `GET /v1/threads/:thread/events`: `clock`, the state, the
    * entries after the cursor (or the tail, or the whole log), `live`, then
    * each new entry, state, delta and snapshot. The stream ends when the
-   * copy goes.
+   * copy goes, and at a quiet tick past its age.
    */
   async function* threadFrames(
     signal: AbortSignal,
     close: () => void,
     start: { thread: string; cursor: LogCursor | null; tail: number | null },
   ): AsyncGenerator<string, void> {
+    const endsAt = Date.now() + maxAgeMs()
     const { thread, tail } = start
     const wake = createWake()
     let written = true
@@ -1122,7 +1192,10 @@ function copyRoutes(deps: {
         if (written) continue
         if (!(await wake.wait(keepaliveMs, signal))) {
           if (signal.aborted) return
-          if (!written && queue.size === 0) yield KEEPALIVE_TEXT
+          if (!written && queue.size === 0) {
+            if (Date.now() >= endsAt) return
+            yield KEEPALIVE_TEXT
+          }
         }
       }
     } finally {
@@ -1286,7 +1359,7 @@ function copyRoutes(deps: {
             "The cursor is not one of this list.",
           )
         }
-        return open(context, "copy list stream", (signal) =>
+        return open(context, held, "copy list stream", (signal) =>
           listFrames(signal, { cursor, archived }),
         )
       },
@@ -1323,7 +1396,7 @@ function copyRoutes(deps: {
         }
         const row = await readCopyRow(db, thread)
         if (row === null || row.copy.goneAt !== null) return threadUnknown()
-        return open(context, "copy thread stream", (signal, close) =>
+        return open(context, held, "copy thread stream", (signal, close) =>
           threadFrames(signal, close, {
             thread,
             cursor,

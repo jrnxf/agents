@@ -175,6 +175,14 @@ export function sseText(name: string, data: unknown, id?: string): string {
 
 export const KEEPALIVE_TEXT = ": keepalive\n\n"
 
+/**
+ * The idle timeout of the socket of a live stream, in seconds: a write
+ * deadline. A write starts the timer again, so the keepalive of each 15s
+ * keeps a good stream open. A reader whose socket takes no bytes for this
+ * long loses its stream, as nginx `send_timeout` does.
+ */
+export const LIVE_IDLE_SECONDS = 60
+
 export type PullStream = {
   readonly response: Response
   /** Aborts when the stream closes, for any cause. */
@@ -201,8 +209,10 @@ export function pullStream(
   ) => AsyncGenerator<string, void>,
   onError: (error: unknown) => void,
 ): PullStream {
-  // A stream is quiet between frames: the idle timeout must not end it.
-  server?.timeout(request, 0)
+  // A stream is quiet between frames, so the 10s default of a request is too
+  // short. The timeout stays on: with it off, a reader that never takes a
+  // byte again would hold its socket for good.
+  server?.timeout(request, LIVE_IDLE_SECONDS)
   const abort = new AbortController()
   const closers: (() => void)[] = []
   const encoder = new TextEncoder()
@@ -215,9 +225,9 @@ export function pullStream(
     closed = true
     abort.abort()
     request.signal.removeEventListener("abort", close)
-    // The idle timeout comes back. A reader that never reads again holds
-    // the end of the body in its socket, and the socket would stay open
-    // for good with the timeout off.
+    // The short idle timeout comes back. A reader that never reads again
+    // holds the end of the body in its socket, and the socket then closes
+    // sooner than at the deadline of a live stream.
     server?.timeout(request, CLOSED_IDLE_SECONDS)
     // A generator that waits ends at the abort, and its `finally` runs
     // then. One that has not started never runs.

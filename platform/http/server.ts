@@ -135,6 +135,9 @@ export type ServerDeps = {
   // shares the store, and so its lock of each id. With none, the server
   // makes its own in the data folder.
   hubFiles?: HubFileStore
+  // The timing of the copy streams of the hub: their quiet tick and their
+  // age. With none, the defaults of the routes. Tests make it short.
+  copyStreams?: { keepaliveMs?: number; maxAgeMs?: () => number }
 }
 
 export type ServerOptions = {
