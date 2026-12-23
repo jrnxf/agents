@@ -149,34 +149,36 @@ test("the runner keeps no bytes from the hub that do not fit their id", async ()
   expect(await files.open(id)).not.toBeNull()
 })
 
-test("a refusal of a proxy in front of the hub keeps the file", async () => {
+test("a file that a proxy refuses waits behind the others, for a few tries", async () => {
   const files = openFiles()
   const big = await files.put(bytesOf("the large file"), "a.txt")
   const small = await files.put(bytesOf("the small file"), "b.txt")
-  let smallSent = false
-  // The next try of the large file, after the small file went.
-  const triedAgain = Promise.withResolvers<void>()
+  const tries: string[] = []
+  const logs: string[] = []
   const sender = createFileSender({
     store: files,
     hub: () => hub,
-    log: () => {},
+    log: (line) => logs.push(line),
     retry: { firstMs: 1, maxMs: 1 },
+    proxyRefusals: 3,
     fetch: async (url) => {
-      if (url.endsWith(small.id)) {
-        smallSent = true
-        return new Response("{}", { status: 201 })
-      }
-      if (smallSent) triedAgain.resolve()
+      const id = url.split("/").at(-1) ?? ""
+      tries.push(id === big.id ? "big" : "small")
       // The empty 413 of a proxy cap, with no code of the hub.
-      return new Response("", { status: 413 })
+      return id === small.id
+        ? new Response("{}", { status: 201 })
+        : new Response("", { status: 413 })
     },
   })
+  cleanups.push(() => sender.stop())
   sender.acked([
     entryNaming(1, big.id, big.bytes),
     entryNaming(2, small.id, small.bytes),
   ])
-  // The refused file holds back no other file, and it stays for a new try.
-  await triedAgain.promise
-  await sender.stop()
-  expect(files.held(HUB_OWNER)).toEqual([big.id])
+  await sender.idle()
+  // The refused file holds back no other file. After its last try it lets
+  // go of its hold, with one line in the log.
+  expect(tries).toEqual(["big", "small", "big", "big"])
+  expect(files.held(HUB_OWNER)).toEqual([])
+  expect(logs.filter((line) => line.includes(big.id))).toHaveLength(1)
 })

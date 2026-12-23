@@ -302,8 +302,8 @@ test("the hub keeps only bytes that have the hash and the size of their path", a
   expect(await readdir(join(folder, "tmp"))).toEqual([])
 
   // The right bytes, then the same bytes again: no second write. A held
-  // file still takes only its own bytes, so a runner cannot learn that the
-  // hub holds a file without them.
+  // file still takes only its own bytes, so the answer to other bytes does
+  // not say that the hub holds the file.
   expect((await put(macA, sha256, bytes)).status).toBe(201)
   expect((await put(macA, sha256, bytes)).status).toBe(200)
   const held = await put(macA, sha256, "other bytes")
@@ -391,4 +391,95 @@ test("the sweep deletes only an old file that nothing names", async () => {
   ).toBe(true)
   trickle.resolve()
   await expect(slow).rejects.toThrow("gone")
+
+  // A put of a held file reads its body with no lock, so the sweep can take
+  // the file meanwhile. The put then answers 503, never "held", and a new
+  // put writes the file again.
+  const reading = Promise.withResolvers<void>()
+  const feed = Promise.withResolvers<void>()
+  const racing = store.put({
+    sha256: gone.sha256,
+    length: gone.bytes.length,
+    body: new ReadableStream(
+      {
+        async pull(controller) {
+          reading.resolve()
+          await feed.promise
+          controller.enqueue(bytesOf(gone.bytes))
+          controller.close()
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+  })
+  await reading.promise
+  expect(await store.sweep(later)).toEqual({ files: 1, strays: 0 })
+  feed.resolve()
+  await expect(racing).rejects.toMatchObject({
+    status: 503,
+    code: "unavailable",
+  })
+  expect(
+    (
+      await store.put({
+        sha256: gone.sha256,
+        length: gone.bytes.length,
+        body: streamOf(gone.bytes),
+      })
+    ).written,
+  ).toBe(true)
+})
+
+test("a put keeps the free disk, with the puts in flight counted", async () => {
+  const floor = 1024 ** 3
+  let free = 100 * floor
+  const tight = createHubFileStore({
+    db,
+    dataDir: await mkdtemp(join(dataDir, "tight-")),
+    minFreeDiskGb: 1,
+    readDisk: async () => ({ freeBytes: free, totalBytes: 0 }),
+  })
+  const [first, second, kept] = ["first", "second", "kept"].map((label) => {
+    const bytes = `the ${label} file of a full disk`
+    return { bytes, sha256: hashOf(bytes) }
+  })
+  if (!first || !second || !kept) throw new Error("files")
+  const putOf = (file: { bytes: string; sha256: string }) =>
+    tight.put({
+      sha256: file.sha256,
+      length: file.bytes.length,
+      body: streamOf(file.bytes),
+    })
+  expect((await putOf(kept)).written).toBe(true)
+
+  // Room for one of the two files, not both. The first put waits on its
+  // body, so the disk does not show it yet.
+  free = floor + first.bytes.length + 1
+  const reading = Promise.withResolvers<void>()
+  const feed = Promise.withResolvers<void>()
+  const waiting = tight.put({
+    sha256: first.sha256,
+    length: first.bytes.length,
+    body: new ReadableStream(
+      {
+        async pull(controller) {
+          reading.resolve()
+          await feed.promise
+          controller.enqueue(bytesOf(first.bytes))
+          controller.close()
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+  })
+  await reading.promise
+  await expect(putOf(second)).rejects.toMatchObject({ status: 507 })
+  // A held file gets the same answer as an unknown one: the answer does not
+  // say what the hub holds.
+  await expect(putOf(kept)).rejects.toMatchObject({ status: 507 })
+  feed.resolve()
+  expect((await waiting).written).toBe(true)
+  // The first put ended, so its length no longer counts.
+  free = floor + second.bytes.length + 1
+  expect((await putOf(second)).written).toBe(true)
 })

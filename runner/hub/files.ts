@@ -38,6 +38,13 @@ export type HubTarget = { url: string; credential: string }
 /** The waits between two tries of one file: doubled from the first, capped. */
 export const FILE_RETRY = { firstMs: 1000, maxMs: 60_000 } as const
 
+/**
+ * The refusals of a proxy that one file gets before the sender lets it go:
+ * the 10 tries of one request of rclone (`--low-level-retries`). The count
+ * starts again with the runner, so a restart gives a file 10 more tries.
+ */
+export const PROXY_REFUSALS = 10
+
 export type FileSender = {
   /**
    * The hub acked a batch: the sender holds and queues each file that its
@@ -64,6 +71,8 @@ export type FileSenderOptions = {
   fetch?: Fetch
   log?: (line: string) => void
   retry?: { firstMs: number; maxMs: number }
+  /** For tests. The default is `PROXY_REFUSALS`. */
+  proxyRefusals?: number
 }
 
 type Outcome = "sent" | "dropped" | "retry" | "later" | "pause"
@@ -73,6 +82,9 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   const send = options.fetch ?? fetch
   const log = options.log ?? ((line: string) => console.warn(line))
   const retry = options.retry ?? FILE_RETRY
+  const proxyRefusals = options.proxyRefusals ?? PROXY_REFUSALS
+  // The refusals of a proxy of each file in the queue.
+  const refusals = new Map<string, number>()
   // The files that a batch before a restart named, then each new one.
   const queue: string[] = store.held(HUB_OWNER)
   const queued = new Set(queue)
@@ -102,9 +114,20 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       const before = generation
       const outcome = await sendOne(id)
       if (stopped || generation !== before) continue
-      if (outcome === "sent" || outcome === "dropped") {
+      const refused = outcome === "later" ? (refusals.get(id) ?? 0) + 1 : 0
+      if (refused >= proxyRefusals) {
+        log(
+          `A proxy refused the file ${id} ${refused} times, so it does not go to the hub.`,
+        )
+      }
+      if (
+        outcome === "sent" ||
+        outcome === "dropped" ||
+        refused >= proxyRefusals
+      ) {
         queue.shift()
         queued.delete(id)
+        refusals.delete(id)
         store.release(HUB_OWNER, id)
         failures = 0
       } else if (outcome === "pause") {
@@ -112,7 +135,10 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       } else {
         // A file that a proxy refuses goes to the end, so it holds back no
         // other file. It keeps its hold.
-        if (outcome === "later") queue.push(queue.shift() ?? id)
+        if (outcome === "later") {
+          refusals.set(id, refused)
+          queue.push(queue.shift() ?? id)
+        }
         failures += 1
         await wait(Math.min(retry.maxMs, retry.firstMs * 2 ** (failures - 1)))
       }
@@ -171,11 +197,9 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       return "dropped"
     }
     // The same status with no code of the hub: a proxy in front of it, whose
-    // cap may change. The file stays, and goes after the others.
-    if ([400, 409, 413].includes(response.status)) {
-      log(`A proxy refused the file ${id}: ${response.status}.`)
-      return "later"
-    }
+    // cap may change. The file stays, and goes after the others, up to
+    // `PROXY_REFUSALS` times.
+    if ([400, 409, 413].includes(response.status)) return "later"
     return "retry"
   }
 
@@ -200,6 +224,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       for (const id of queue) store.release(HUB_OWNER, id)
       queue.length = 0
       queued.clear()
+      refusals.clear()
       // The put in flight ends. Its file goes back to no hold: the loop
       // finds the queue empty.
       abort.abort()

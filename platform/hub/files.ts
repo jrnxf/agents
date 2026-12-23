@@ -7,8 +7,11 @@
 // with a random name, then to its id once its hash and its size are checked.
 //
 // A put reads and hashes the whole body before it answers, a held file too,
-// so a runner never learns that the hub holds a file without its bytes. The
-// body streams with no lock. Then the put takes a lock of its id for the
+// and both paths check the free disk first, so the answers do not say that
+// the hub holds a file. The time of a put can still say it: only a new file
+// writes and syncs a temp file. A runner learns that only of a hash that it
+// names, and each runner of a hub belongs to its one owner. The body streams
+// with no lock. Then the put takes a lock of its id for the
 // check, the rename and the row, so the sweep never deletes a file that a put
 // just kept, and a put never says "held" for a file that the sweep deletes.
 // The sweep skips an id that a put holds. The hub is one process, so the lock
@@ -84,8 +87,9 @@ export type HubFilePut = {
 export type HubFileStore = {
   /**
    * Stores the bytes of `sha256`. It hashes the whole body as it reads, and
-   * refuses an empty file, bytes over a limit, a body that does not fit its
-   * length and bytes of another hash with `HubFileRefused`: no file and no
+   * refuses an empty file, bytes over a limit, a put that would leave less
+   * than the free disk of the config, a body that does not fit its length
+   * and bytes of another hash with `HubFileRefused`: no file and no
    * row of them stays. When the hub holds the file already, it writes no
    * file and moves the time of the last put: `written` false. Else it
    * streams the body to a temp file, then renames it, then writes the row.
@@ -122,6 +126,8 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
   const diskOf = deps.readDisk ?? readDisk
   const minFreeBytes = deps.minFreeDiskGb * GIB
   const locks = new Map<string, Promise<unknown>>()
+  // The lengths of the puts in flight, which the disk does not show yet.
+  let reserved = 0
   // The temp files of the puts in flight. The sweep leaves them alone.
   const inFlight = new Set<string>()
   let made: Promise<void> | null = null
@@ -186,33 +192,50 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
         `A file can be at most ${fileLimits.fileBytes / MIB} MiB.`,
       )
     }
-    // A hint with no lock: a held file needs no temp file. The lock below
-    // checks again.
-    if ((await held(sha256)) !== null) {
-      checkHash(await writeBody(input.body, null, length), sha256)
-      return locked(sha256, async () => {
-        const known = await held(sha256)
-        if (known !== null && (await touchHubFile(db, sha256))) {
-          return { row: known, written: false }
-        }
-        // The sweep took the file between the hint and the lock. The bytes
-        // are gone, so a new put sends them again.
+    // The free disk first, on each path, with the puts in flight counted.
+    // The length counts until the put ends, however it ends.
+    reserved += length
+    try {
+      await folders()
+      const disk = await diskOf(dir)
+      if (disk !== null && disk.freeBytes - reserved < minFreeBytes) {
         throw new HubFileRefused(
-          503,
-          "unavailable",
-          "The hub let go of this file meanwhile. Put it again.",
+          507,
+          "insufficient_storage",
+          `The disk of the hub would fall under ${deps.minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`,
         )
-      })
+      }
+      // A hint with no lock: a held file needs no temp file. The lock below
+      // checks again.
+      if ((await held(sha256)) !== null) return await putHeld(input)
+      return await putNew(input)
+    } finally {
+      reserved -= length
     }
-    await folders()
-    const disk = await diskOf(dir)
-    if (disk !== null && disk.freeBytes - length < minFreeBytes) {
+  }
+
+  /** Checks the bytes of a file that the hub holds, and writes nothing. */
+  async function putHeld(input: HubFilePut) {
+    const { sha256, length } = input
+    checkHash(await writeBody(input.body, null, length), sha256)
+    return locked(sha256, async () => {
+      const known = await held(sha256)
+      if (known !== null && (await touchHubFile(db, sha256))) {
+        return { row: known, written: false }
+      }
+      // The sweep took the file between the hint and the lock. The bytes
+      // are gone, so a new put sends them again.
       throw new HubFileRefused(
-        507,
-        "insufficient_storage",
-        `The disk of the hub would fall under ${deps.minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`,
+        503,
+        "unavailable",
+        "The hub let go of this file meanwhile. Put it again.",
       )
-    }
+    })
+  }
+
+  /** Streams the body to a temp file, then gives it its id. */
+  async function putNew(input: HubFilePut) {
+    const { sha256, length } = input
     const temp = randomUUID()
     const tempPath = join(tempDir, temp)
     inFlight.add(temp)
