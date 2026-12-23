@@ -11,7 +11,7 @@
 
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, sep } from "node:path"
+import { join, resolve, sep } from "node:path"
 
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
@@ -252,7 +252,7 @@ type Temp = {
  * the runner leaves it behind.
  */
 async function makeTemp(): Promise<Temp> {
-  const prefix = join(tmpdir(), "tiller-codex-")
+  const prefix = join(resolve(tmpdir()), "tiller-codex-")
   return { prefix, path: await mkdtemp(prefix) }
 }
 
@@ -870,12 +870,20 @@ export function makeCodexDriver(
     if (proc !== null && !proc.gone) return proc
     let p: Proc | null = null
     const temp = await makeTemp()
-    const rpc = startCodex(config.path, {
-      cwd: config.cwd,
-      env: { ...process.env, TMPDIR: temp.path },
-      handle: (message) => (p === null ? false : handle(p, message)),
-      log,
-    })
+    let rpc: Rpc
+    try {
+      rpc = startCodex(config.path, {
+        cwd: config.cwd,
+        env: { ...process.env, TMPDIR: temp.path },
+        handle: (message) => (p === null ? false : handle(p, message)),
+        log,
+      })
+    } catch (error) {
+      // Each throw before the spawn, such as an interpreter that the runner
+      // does not trust, would leave the folder.
+      await removeTemp(temp)
+      throw error
+    }
     if (rpc.pid === undefined) {
       await rpc.exited
       await removeTemp(temp)

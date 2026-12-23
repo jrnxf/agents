@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -792,6 +799,8 @@ test("a Codex thread can write the shared temp folder", async () => {
       ...boot(),
       startTurn("t1", answer("t1", "Hi.")),
       startTurn("t2", answer("t2", "Hi again.")),
+      ...boot("resume"),
+      startTurn("t3", answer("t3", "Back.")),
     ],
     record.sink,
     { options: () => ({ model: "", mode }) },
@@ -830,6 +839,35 @@ test("a Codex thread can write the shared temp folder", async () => {
     await Bun.sleep(10)
   }
   expect(existsSync(own)).toBe(false)
+  // Each thread resumes after its idle exit, in a new process, so the
+  // `thread/resume` of the next turn sends the same keys.
+  await driver.start("turn-3", draft("d3", "Back?"))
+  await record.ended("turn-3")
+  expect(params("thread/resume")[0]?.config).toMatchObject({
+    "sandbox_workspace_write.exclude_slash_tmp": true,
+    "sandbox_workspace_write.exclude_tmpdir_env_var": false,
+  })
+})
+
+// Bug: a start of Codex that throws before the spawn, as a missing
+// interpreter does, leaves its temp folder, one more at each turn.
+test("a Codex start that throws leaves no temp folder", async () => {
+  const record = recordingSink()
+  const path = join(folder(), "codex")
+  writeFileSync(path, "#!/does/not/exist/interp\n", { mode: 0o755 })
+  // The driver makes its temp folders in `tmpdir()`, which reads `TMPDIR`.
+  const { driver } = make([], record.sink, { path })
+  const temps = folder()
+  const before = process.env.TMPDIR
+  process.env.TMPDIR = temps
+  try {
+    await driver.start("turn-1", draft("d1", "Hi."))
+    expect((await record.ended("turn-1")).result.status).toBe("error")
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = before
+  }
+  expect(readdirSync(temps)).toEqual([])
 })
 
 // Bug: the driver gives Codex the token of another thread, or a token that
