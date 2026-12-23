@@ -274,14 +274,15 @@ const MAX_POINTER_BYTES = 4096
  *   each hook name only (`HOOK_NAMES`), with a warning.
  * Each `.git` entry from `cwd` up to `/` gets its rules from its own bytes
  * too (`walkGitEntries`), so a checkout that git cannot read still gets
- * them. A relative value also resolves against the folder of the nearest
- * `.git` entry: git skips a broken one (its `HEAD`, `refs` or `objects`)
- * and goes on to the next `.git` above it. With no `.git` above `cwd`, a
- * relative value resolves against `cwd`, where a later `git init` puts
- * the top. It rejects only when a config that the read must open is there
- * but the runner cannot read it, as after `chmod 000 .git` or on the
- * folder above an include, or when git fails on it: git fails there too,
- * and the files that run code are unknown.
+ * them. A relative value also resolves against the folder of each `.git`
+ * entry: git skips a broken one (its `HEAD` or `refs`) and goes on to the
+ * next `.git` above it, and the hooks of an outer checkout run at its own
+ * top. With no `.git` above `cwd`, a relative value resolves against
+ * `cwd`, where a later `git init` puts the top. It rejects only when a
+ * config that the read must open is there but the runner cannot read it,
+ * as after `chmod 000` on the file or on a folder above it, or when git
+ * fails on it: git fails there too, and the files that run code are
+ * unknown.
  */
 export async function readCheckoutDeny(
   cwd: string,
@@ -420,19 +421,22 @@ export async function readCheckoutDeny(
   // Each `core.hooksPath`: the one that git reads at a commit in the
   // checkout, expanded by git, and each one of the global and system
   // configs and their includes, as written. A relative path resolves
-  // against the top of the work tree, and against the top of each submodule,
-  // where a global value applies too. git-config(1), core.hooksPath: "A
-  // relative path is taken as relative to the directory where the hooks are
-  // run". githooks(5): "Before Git invokes a hook, it changes its working
-  // directory to either $GIT_DIR in a bare repository or the root of the
-  // working tree in a non-bare repository."
+  // against the top of the work tree, of each checkout above it and of
+  // each submodule, where a global value applies too. git-config(1),
+  // core.hooksPath: "A relative path is taken as relative to the directory
+  // where the hooks are run". githooks(5): "Before Git invokes a hook, it
+  // changes its working directory to either $GIT_DIR in a bare repository
+  // or the root of the working tree in a non-bare repository."
   const ownPath = ownHooks.read ? ownHooks.path : null
   const values = [...(ownPath === null ? [] : [ownPath]), ...includeHooks]
   // With no `.git` above `cwd`, a later `git init` puts the top at `cwd`.
-  const bases = [
+  // A value of an outer checkout's config resolves against its own top,
+  // even while the inner checkout is sound.
+  const bases = unique([
     ...(tops.length > 0 ? tops : [resolvePath(cwd)]),
+    ...walked.folders,
     ...submodules,
-  ]
+  ])
   const noRule: string[] = []
   const namesOnly: string[] = []
   const noWide: string[] = []
@@ -548,9 +552,10 @@ function gitConfigFiles(home: string, env: Env): string[] {
  * and a larger output is cut. Each condition of `includeIf` counts as met.
  * It also gives each `core.hooksPath` of the files it reads, as written
  * (`hooks`), so a value under `includeIf "onbranch:..."` counts on every
- * branch. A file in the home folder or under a top that is there but that
- * the runner cannot read comes back in `hidden`, and so does a file that
- * git fails on: git fails on each of them too.
+ * branch. A file that is there but that the runner cannot read comes back
+ * in `hidden`: one that it opens, or one in the home folder or under a top
+ * in a folder that it cannot open. So does a file that git fails on: git
+ * fails on each of them too.
  */
 async function readIncludes(
   roots: readonly string[],
@@ -575,6 +580,12 @@ async function readIncludes(
       if (depth > 0 && !inOpen) continue
       if (!isSmallFile(real, MAX_CONFIG_BYTES)) {
         if (inOpen && unreadable(real)) hidden.push(real)
+        continue
+      }
+      // `git config --file` gives exit 1 with only a warning for a file
+      // that it cannot open, as for no match, as at mode 000.
+      if (unreadable(real)) {
+        hidden.push(real)
         continue
       }
       const left = deadline - Date.now()
@@ -639,15 +650,18 @@ function ownUser(): { username: string; homedir: string } | null {
  * a `.git` folder. The shared folder that a `commondir` names gets its
  * `config`, `commondir` and `hooks`. It walks from the real path of `cwd`
  * too. `top` is the folder of the nearest entry: the top of the work tree
- * that git reads once that entry is sound again.
+ * that git reads once that entry is sound again. `folders` holds the
+ * folder of each entry.
  */
 function walkGitEntries(cwd: string): {
   files: string[]
   hooks: string[]
   top: string | undefined
+  folders: string[]
 } {
   const files: string[] = []
   const hooks: string[] = []
+  const folders: string[] = []
   let top: string | undefined
   const start = resolvePath(cwd)
   for (const from of unique([start, realOf(start)])) {
@@ -655,10 +669,12 @@ function walkGitEntries(cwd: string): {
       const dotGit = join(folder, ".git")
       if (isFolder(dotGit)) {
         top ??= folder
+        folders.push(folder)
         // No rule on the folder itself: git writes inside it at each commit.
         pinGitFolder(dotGit, files, hooks)
       } else if (isSmallFile(dotGit, MAX_POINTER_BYTES)) {
         top ??= folder
+        folders.push(folder)
         files.push(dotGit)
         const line = readSmall(dotGit)
           ?.split("\n")
@@ -669,7 +685,12 @@ function walkGitEntries(cwd: string): {
       if (dirname(folder) === folder) break
     }
   }
-  return { files: unique(files), hooks: unique(hooks), top }
+  return {
+    files: unique(files),
+    hooks: unique(hooks),
+    top,
+    folders: unique(folders),
+  }
 }
 
 /** Adds the rules of one git folder and of the shared folder it names. */

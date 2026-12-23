@@ -546,10 +546,7 @@ export async function includePaths(
   const hooks: string[] = []
   if (done !== null && done.code > 1) return { includes, hooks, read: false }
   // Exit 1: no key matches. git 2.54.0 also exits 1, with only a warning,
-  // for a config file with mode 000, so this read cannot tell the two apart.
-  // A thread cannot make that mode: each file read here has an exact rule,
-  // and the sandbox refuses `chmod` on such a file (live run of Claude Code
-  // 2.1.332).
+  // for a file that it cannot open, so the caller checks that first.
   if (done === null || done.code !== 0) return { includes, hooks, read: true }
   // `--null` ends each entry with NUL, and puts a newline between the key
   // and its value. A key with no value has no newline. Git prints each key

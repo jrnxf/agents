@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -276,6 +277,46 @@ describe("the deny rules that the driver reads as it starts", () => {
     }
   })
 
+  test("a superproject's relative core.hooksPath gets a rule when the thread starts in a submodule", async () => {
+    // Bug: a superproject sets `core.hooksPath = githooks`, and `githooks`
+    // is a submodule. A thread in that submodule got no rule for
+    // `githooks/pre-commit`, because the value resolved only against the
+    // top of the submodule. The sandbox let it write the hook, and the
+    // owner's next commit in the superproject ran it (live run of Claude
+    // Code 2.1.332).
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-super-")))
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const source = join(root, "source")
+      const outer = join(root, "super")
+      git(root, "init", "-q", source)
+      git(source, "commit", "-q", "--allow-empty", "-m", "first")
+      git(root, "init", "-q", outer)
+      git(
+        outer,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        source,
+        "githooks",
+      )
+      git(outer, "config", "core.hooksPath", "githooks")
+
+      const rules = await readCheckoutDeny(
+        join(outer, "githooks"),
+        join(root, "home"),
+        {},
+      )
+
+      expect(covers(rules, join(outer, "githooks", "pre-commit"))).toBe(true)
+    } finally {
+      warn.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test.skipIf(process.getuid?.() === 0)(
     "a checkout whose git folder the runner cannot read gets no turn",
     async () => {
@@ -344,6 +385,51 @@ describe("the deny rules that the driver reads as it starts", () => {
         }
         warn.mockRestore()
         chmodSync(locked, 0o755)
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a git config file that the runner cannot open, or that git fails on, gives no turn",
+    async () => {
+      // Bug: with the sandbox off, one session runs `chmod 000` on a file
+      // that `~/.gitconfig` includes, or on `.git/config`. `git config
+      // --file` gives exit 1 with only a warning there, as for no match, so
+      // the turn ran with no rule for its core.hooksPath (live run of Claude
+      // Code 2.1.332). The next session runs `chmod 644` and writes the hook.
+      // A bad line, which git fails on, did the same before the read flag.
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-open-")))
+      const home = join(root, "home")
+      const include = join(home, "inc.gitconfig")
+      const repo = join(root, "repo")
+      const warn = spyOn(console, "warn").mockImplementation(() => {})
+      try {
+        mkdirSync(home)
+        writeFileSync(join(root, "global"), `[include]\n\tpath = ${include}\n`)
+        git(root, "init", "-q", repo)
+        const env = { GIT_CONFIG_GLOBAL: join(root, "global") }
+        writeFileSync(include, "[core]\n\thooksPath = ~/myhooks\n")
+        chmodSync(include, 0o000)
+
+        await expect(readCheckoutDeny(root, home, env)).rejects.toThrow(include)
+
+        chmodSync(include, 0o644)
+        writeFileSync(include, "[core]\n\thooksPath = ~/myhooks\n[core\n")
+
+        await expect(readCheckoutDeny(root, home, env)).rejects.toThrow(include)
+
+        writeFileSync(include, "")
+        chmodSync(join(repo, ".git", "config"), 0o000)
+
+        await expect(readCheckoutDeny(repo, home, env)).rejects.toThrow(
+          join(repo, ".git", "config"),
+        )
+      } finally {
+        warn.mockRestore()
+        for (const file of [include, join(repo, ".git", "config")]) {
+          if (existsSync(file)) chmodSync(file, 0o644)
+        }
         rmSync(root, { recursive: true, force: true })
       }
     },
@@ -587,6 +673,7 @@ describe("the deny rules that the driver reads as it starts", () => {
 
       const nested = [
         join(repo, "sub", ".git"),
+        join(repo, "a", "b", ".git"),
         join(repo, "a", "b", ".git", "config"),
         join(repo, ".git", "worktrees", "w", "modules", "sub", "config"),
       ]
