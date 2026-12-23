@@ -278,7 +278,10 @@ export function redactedSink(
   }
 
   // The start of an escape, up to the token characters of its end.
-  const escapeStart = /(?:\\(?:u[0-9A-Fa-f]{0,3})?|\x1b\[[0-9;?]{0,64})$/u
+  const escapeStart = new RegExp(
+    String.raw`(?:\\(?:u[0-9A-Fa-f]{0,3})?|\x1b\[[0-9;?]{0,64})$`,
+    "u",
+  )
 
   // The end of a live text that waits for the next delta: its run of token
   // characters, up to one less than a token. When the text ends with a cut
