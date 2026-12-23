@@ -3,7 +3,11 @@
 // of the event, so the app draws the chip and model text cannot fake one.
 // The approval card, the rows of the list and the phone cards share it, so
 // a chip looks the same in each place.
-import { textPartSchema, type TextPart } from "@jrnxf/agents/chat/protocol"
+import {
+  holdsHidden,
+  textPartSchema,
+  type TextPart,
+} from "@jrnxf/agents/chat/protocol"
 import * as React from "react"
 
 import {
@@ -100,10 +104,16 @@ function HiddenChip({
   )
 }
 
-/** A piece that the card can draw: text, or a hidden character. */
+/**
+ * A piece that the card can draw: text with no hidden character in it, or a
+ * hidden character. A text piece that holds one would draw it raw, so the
+ * list shows the text form, with its escapes, instead.
+ */
 function drawable(part: unknown): part is TextPart {
-  // The one rule of the protocol, so the card and the schema cannot drift.
-  return textPartSchema.safeParse(part).success
+  // The rules of the protocol, so the card, the schema and the runner's
+  // splitter cannot drift.
+  if (!textPartSchema.safeParse(part).success) return false
+  return typeof part !== "string" || !holdsHidden(part)
 }
 
 /**

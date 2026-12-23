@@ -45,3 +45,6 @@ export * from "./search"
 
 // Hub copy issue 10: the files of a thread.
 export * from "./files"
+
+// Chips follow-up: the rule of the hidden characters.
+export * from "./hidden"
