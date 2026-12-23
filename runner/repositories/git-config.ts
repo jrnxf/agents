@@ -1,7 +1,7 @@
 // The repository that git finds from a folder, and the paths that its config
 // names (runner spec 5.11): each config file that git reads, each file that
-// an `include.path` or an `includeIf.*.path` names, `core.hooksPath`, and
-// each program that a command of the config names by its path. The trust
+// an `include.path` names, `core.hooksPath`, and each program that a
+// command of the config names by its path. An `includeIf` is unsafe. The trust
 // rule of `path.ts` checks each one, because another user who can write one
 // of them can make git run a command. The global and system config are not
 // read: they are the owner's own setup, not the repository's. The parse of
@@ -13,8 +13,9 @@ import { spawnSync } from "node:child_process"
  * absolute, or relative to the folder where git runs. A relative path keeps
  * its `..` parts, because a `..` after a link goes to the folder above the
  * target of the link. `unsafe` is true when a command holds a word whose
- * path the rule cannot know before the shell runs it: a `$`, a backtick, a
- * `~name`, a `${IFS}` or a backslash at the end of a line.
+ * path the rule cannot know before the shell runs it: a `$`, a `$(`, a
+ * backtick, a `~name`, a `${IFS}` or a backslash at the end of a line,
+ * and when the config holds an `includeIf`, whose file git may take later.
  */
 export type ConfigPaths = {
   files: string[]
