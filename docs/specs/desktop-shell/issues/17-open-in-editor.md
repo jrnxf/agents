@@ -48,6 +48,7 @@ The window cannot start an app: `openExternal` takes only `https:` and `mailto:`
 5. "a thread in the home folder opens a file above the home folder"
 6. "a link opens a folder or a workspace file as a workspace"
 7. "a stray .git in a shared folder widens the top"
+8. "a folder that another user owns keeps the top at the thread folder"
 
 ## Dependencies
 
