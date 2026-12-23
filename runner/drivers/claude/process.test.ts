@@ -93,6 +93,12 @@ test("a tool process lives on after its process group is killed", async () => {
     expect((await ps(pgid.pid)).split(/\s+/)[0]).toBe(String(pgid.pid))
     expect((await ps(tools.same)).split(/\s+/)[0]).toBe(String(pgid.pid))
 
+    // A thread with no sandbox can write a scope file, and macOS has no
+    // systemctl to ask, so the end must go on without it (issue 25).
+    if (process.platform !== "linux") {
+      const unit = "agents-runner-00000000-0000-0000-0000-000000000000.scope"
+      writeFileSync(join(dir, String(pgid.pid), "scope"), unit)
+    }
     expect(await endProcessGroup(pgid.pid, { records: dir })).toEqual([])
     for (const pid of pids) expect(await running(pid)).toBe(false)
   } finally {

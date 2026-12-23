@@ -53,7 +53,12 @@ import { readdir, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 
-import { canStartScope, killScope, scopeCommand } from "../../system/scope"
+import {
+  canStartScope,
+  killScope,
+  scopeCommand,
+  scopeForm,
+} from "../../system/scope"
 import { systemTool } from "../../system/tools"
 
 import type {
@@ -154,9 +159,6 @@ const markName = "mark"
  * Claude Code process on Linux.
  */
 const scopeName = "scope"
-
-/** The form of a scope name that the driver gives out. */
-const scopeForm = /^agents-runner-[0-9a-f-]{36}\.scope$/
 
 /**
  * The longest time that one search for the holders of a mark can take, in
@@ -843,7 +845,7 @@ export async function endProcessGroup(
   const unit = recordedScope(records, pgid)
   if (unit !== null && !(await killScope(unit, deadline, log))) {
     log(
-      `runner: the scope ${unit} of process group ${pgid} still has processes, so the group ends without it`,
+      `runner: the runner could not end the scope ${unit} of process group ${pgid}, so the group ends without it`,
     )
   }
   // A search past its time cap stops the use of the mark for this end, so a
