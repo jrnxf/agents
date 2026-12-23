@@ -407,13 +407,23 @@ test("a wake takes 45s to connect, and a command runs twice", async () => {
   expect(sent).toEqual(["Start", "Again", "Fence"])
 }, 30_000)
 
-// Bug: a hub that stops reading the line holds up the turns of the Mac
-// (hub copy rule 3).
+// Bug: a hub that reads the line but never answers `want` or `ack` holds
+// up the turns of the Mac (hub copy rule 3).
 test("a held line makes a turn wait", async () => {
   const core = startCore({ pairs: 50, size: 100 })
   await core.ready
+  // The store syncs to the disk at each step, so the time of a turn is the
+  // time of the disk: 0.1s on tmpfs, 2.3s on a CI runner. The same turn
+  // with no line is the measure of this disk. The faster of two turns
+  // keeps one slow turn out of the measure.
+  const turn = async (text: string) => {
+    const started = Date.now()
+    await runTurn(core, crypto.randomUUID(), text, true)
+    return Date.now() - started
+  }
+  const alone = Math.min(await turn("Alone"), await turn("Again"))
   let welcomed = false
-  // A hub that answers `hello` and then never reads a frame of the copy.
+  // A hub that answers `hello` and then never answers a frame of the copy.
   const held = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -452,8 +462,5 @@ test("a held line makes a turn wait", async () => {
     return state.state === "paired" && state.line
   }, "the line opens")
 
-  const started = Date.now()
-  const thread = crypto.randomUUID()
-  await runTurn(core, thread, "Go", true)
-  expect(Date.now() - started).toBeLessThan(2_000)
+  expect(await turn("Go")).toBeLessThan(2 * alone + 500)
 }, 30_000)
