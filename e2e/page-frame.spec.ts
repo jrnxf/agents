@@ -62,7 +62,7 @@ test("a script of an agent page runs in the page frame", async ({ page }) => {
     },
     [
       AGENT_FRAME_SANDBOX,
-      pageDocument(agentPage, new URL(PAGE_LAYER_PATH, origin).href),
+      pageDocument(agentPage, new URL(PAGE_LAYER_PATH, origin).href).srcdoc,
     ] as const,
   )
   await expect.poll(() => page.frame({ url: "about:srcdoc" })).not.toBeNull()
@@ -150,7 +150,7 @@ test("a script of an agent page runs in the page frame", async ({ page }) => {
       pageDocument(
         `<meta http-equiv="refresh" content="0;url=${OUTSIDE}">`,
         new URL(PAGE_LAYER_PATH, origin).href,
-      ),
+      ).srcdoc,
     ] as const,
   )
   expect(await Promise.race([refused, loaded])).toBe("refused frame-src")

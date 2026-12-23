@@ -1743,6 +1743,46 @@ describe("the Claude driver with the thread tools", () => {
   })
 })
 
+// Bug: a deny rule named only the real path, and the Write tool may match a
+// rule only by the path that it gets. A rule read again at a thread start
+// names the folder that a moved link points at, not the runner's.
+describe("the deny rules of a data folder behind a link", () => {
+  test("name the given path and the real path of the start, after the link moves", async () => {
+    const root = mkdtempSync(join(tmpdir(), "claude-deny-"))
+    try {
+      mkdirSync(join(root, "first"))
+      mkdirSync(join(root, "second"))
+      const dataFolder = join(root, "data")
+      symlinkSync(join(root, "first"), dataFolder)
+      const real = realpathSync(dataFolder)
+      // The agent points the link elsewhere before the next thread starts.
+      rmSync(dataFolder)
+      symlinkSync(join(root, "second"), dataFolder)
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: load("text") }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: root,
+        options: () => ({ mode: "bypassPermissions" }),
+        query: fake.query,
+        now: () => 0,
+        files: join(real, "threads", "t1", "files"),
+        dataFolder,
+        realDataFolder: real,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Say hi." })
+      await record.ended("turn-1")
+      expect(fake.calls[0]?.options?.settings).toEqual({
+        permissions: {
+          deny: [`Edit(/${dataFolder}/**)`, `Edit(/${real}/**)`],
+        },
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
 function readIfAny(file: string): string {
   return existsSync(file) ? readFileSync(file, "utf8") : ""
 }

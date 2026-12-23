@@ -98,6 +98,8 @@ export type AttachmentStore = {
   /** Holds a file for an owner: a thread, or `hub` (spec 5.9, the sweep). */
   hold(owner: string, id: string): void
   release(owner: string, id: string): void
+  /** The ids that `owner` holds, in the order of their ids. */
+  held(owner: string): string[]
   /**
    * Removes the file and the row that `put` gave as `stored`, for a show
    * that did not commit (spec 5.10). It removes nothing when the row came
@@ -435,6 +437,7 @@ export function makeAttachmentStore(
 
     hold: (owner, id) => rows.hold(owner, id),
     release: (owner, id) => rows.release(owner, id),
+    held: (owner) => rows.heldBy(owner),
 
     discard(stored) {
       return exclusive(async () => {

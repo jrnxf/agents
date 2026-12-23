@@ -10,6 +10,7 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), sections 5.5 (`hub_fil
 2. `GET /v1/attachments/:id` on the hub serves the bytes to a device. A file that has not come from the Mac yet answers 404 with `file_pending` (issue 01).
 3. The screen shows "On the Mac. Not copied yet." in place of a file that answers `file_pending`. It shows the name of the file from the entry.
 4. The `upload` function of the client sends the bytes to the source that it talks to (protocol section 5.9). On the hub source of issue 06, that is this path.
+5. A device puts each file again before each command that names it, even a file that the hub holds. The put moves `last_put_at` of `hub_files`, and the sweep of issue 10 keeps a file 24h after its last put. So the sweep cannot delete a file between its put and its command. The delete of the sweep also checks the waiting and sent commands, as a second guard. The hub reads and hashes a repeat put, so it answers the same id only for the same bytes.
 
 ## Why
 
