@@ -131,14 +131,11 @@ export function versionUpdate(info: SourceInfo): "app" | "source" | null {
  * banner: "update the app" or "update the runner".
  */
 export function versionProblem(info: SourceInfo): string | null {
+  const update = versionUpdate(info)
+  if (update === null) return null
   const { min, max } = info.versions
-  if (PROTOCOL_VERSION < min) {
-    return `${info.name} speaks protocol ${min} to ${max}, and this app speaks ${PROTOCOL_VERSION}: update the app.`
-  }
-  if (PROTOCOL_VERSION > max) {
-    return `${info.name} speaks protocol ${min} to ${max}, and this app speaks ${PROTOCOL_VERSION}: update the ${info.kind}.`
-  }
-  return null
+  const side = update === "app" ? "app" : info.kind
+  return `${info.name} speaks protocol ${min} to ${max}, and this app speaks ${PROTOCOL_VERSION}: update the ${side}.`
 }
 
 /** Each summary that passes the schema. A summary that does not is left out. */

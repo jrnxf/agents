@@ -59,6 +59,18 @@ export const protocolThreadsQuery = queryOptions({
   },
 })
 
+/**
+ * The providers of the protocol source (`GET /v1/providers`): if each one is
+ * ready, and why not. The new thread screen and "This Mac" of Usage read it.
+ */
+export const protocolProvidersQuery = queryOptions({
+  queryKey: ["protocol", "providers"],
+  queryFn: async () => {
+    const client = await protocolClient()
+    return client === null ? [] : client.providers()
+  },
+})
+
 /** The archived threads of the protocol source (`archived=only`). */
 export const protocolArchivedThreadsQuery = queryOptions({
   queryKey: ["protocol", "threads", "archived"],

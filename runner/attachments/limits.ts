@@ -2,16 +2,17 @@
 // owner's picks of 2026-12-21, item 2). The host has limits of its own
 // (platform/attachments/limits.ts). These follow T3 Code.
 
+import { fileLimits } from "@jrnxf/agents/chat/protocol"
 import { nameBreaksLine, nameHasSeparator } from "@jrnxf/agents/chat/server"
 
 /** One mebibyte, the unit of each limit. */
 export const MIB = 1024 * 1024
 
 export const attachmentLimits = {
-  /** One image. */
-  imageBytes: 10 * MIB,
+  /** One image. The hub copy keeps the same limits (`fileLimits`). */
+  imageBytes: fileLimits.imageBytes,
   /** One other file. */
-  fileBytes: 50 * MIB,
+  fileBytes: fileLimits.fileBytes,
   /** The references of one message. */
   messageFiles: 100,
   /** The bytes of one message, from the sizes of the rows. */

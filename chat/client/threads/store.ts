@@ -33,6 +33,7 @@ import {
   seenSeqOf,
   type ThreadCounts,
 } from "./needs-you"
+import { runnerSourceOf } from "./runner-state"
 import {
   initialSourceState,
   type SourceConfig,
@@ -308,8 +309,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   function build(): ThreadListSnapshot {
     const at = now()
     const sources = [...states.values()]
-    const ownRunner =
-      sources.find((state) => state.config.kind === "runner")?.info?.id ?? null
+    const ownRunner = runnerSourceOf({ sources })?.info?.id ?? null
     const all = joinLists(
       sources.map((state) => ({
         source: state.config.key,
