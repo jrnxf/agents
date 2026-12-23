@@ -429,52 +429,57 @@ test("a thread opens at the older turn the owner left it at", async () => {
     return off
   })
 
-  // Another screen, then back, in the window.
-  await page.getByRole("link", { name: "Workspace" }).click()
-  await page.waitForURL("app://app/agents")
-  await page.getByRole("link", { name: /^Threads/ }).click()
-  await page.waitForURL(`app://app/threads/${ID}`)
-  await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
-  // The next page lands after the jump: the view stays at turn 8.
-  await expect(view.locator('[data-message-id="t7"]')).toBeAttached()
-  await expect.poll(topMessage).toBe("t8")
+  try {
+    // Another screen, then back, in the window.
+    await page.getByRole("link", { name: "Workspace" }).click()
+    await page.waitForURL("app://app/agents")
+    await page.getByRole("link", { name: /^Threads/ }).click()
+    await page.waitForURL(`app://app/threads/${ID}`)
+    await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
+    // The next page lands after the jump: the view stays at turn 8.
+    await expect(view.locator('[data-message-id="t7"]')).toBeAttached()
+    await expect.poll(topMessage).toBe("t8")
 
-  // The owner leaves while the view loads the pages up to turn 8, after the
-  // first page has landed: the place to keep is still turn 8, not the turn
-  // that the landed page left at the top (a guard of round 4 of the
-  // review). Hold the second page and each page after it.
-  holdPages(2)
-  await page.getByRole("link", { name: "Workspace" }).click()
-  await page.waitForURL("app://app/agents")
-  await page.getByRole("link", { name: /^Threads/ }).click()
-  await page.waitForURL(`app://app/threads/${ID}`)
-  // The first page (turns 13 to 17) lands, and the second waits.
-  await expect(view.locator('[data-message-id="t13"]')).toBeAttached()
-  await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(2)
-  // The view moves during the restore, as the scroller moves it in a dev
-  // build (React StrictMode). A view at the top does not move by itself
-  // when a page lands above it, so move it by script: that is not a
-  // scroll of the owner, and the restore goes on.
-  await view.evaluate(async (element) => {
-    const scrolled = new Promise((resolve) => {
-      element.addEventListener("scroll", resolve, { once: true })
+    // The owner leaves while the view loads the pages up to turn 8, after the
+    // first page has landed: the place to keep is still turn 8, not the turn
+    // that the landed page left at the top (a guard of round 4 of the
+    // review). Hold the second page and each page after it.
+    holdPages(2)
+    await page.getByRole("link", { name: "Workspace" }).click()
+    await page.waitForURL("app://app/agents")
+    await page.getByRole("link", { name: /^Threads/ }).click()
+    await page.waitForURL(`app://app/threads/${ID}`)
+    // The first page (turns 13 to 17) lands, and the second waits.
+    await expect(view.locator('[data-message-id="t13"]')).toBeAttached()
+    await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(2)
+    // The view moves during the restore, as the scroller moves it in a dev
+    // build (React StrictMode). A view at the top does not move by itself
+    // when a page lands above it, so move it by script: that is not a
+    // scroll of the owner, and the restore goes on.
+    await view.evaluate(async (element) => {
+      const scrolled = new Promise((resolve) => {
+        element.addEventListener("scroll", resolve, { once: true })
+      })
+      element.scrollTop += 200
+      await scrolled
     })
-    element.scrollTop += 200
-    await scrolled
-  })
-  await page.getByRole("link", { name: "Workspace" }).click()
-  await page.waitForURL("app://app/agents")
-  await page.getByRole("link", { name: /^Threads/ }).click()
-  await page.waitForURL(`app://app/threads/${ID}`)
-  openHold()
-  await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
-  await expect.poll(topMessage).toBe("t8")
-  hold = null
-  // The next check needs each scroll event on time.
-  await slow.evaluate((off) => off.abort())
+    await page.getByRole("link", { name: "Workspace" }).click()
+    await page.waitForURL("app://app/agents")
+    await page.getByRole("link", { name: /^Threads/ }).click()
+    await page.waitForURL(`app://app/threads/${ID}`)
+    openHold()
+    await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
+    await expect.poll(topMessage).toBe("t8")
+    hold = null
+  } finally {
+    // The next checks need each scroll event on time.
+    await slow.evaluate((off) => off.abort())
+  }
 })
 
 test("a margin press while the first page lands keeps the restore", async () => {
+  answerAll = true
+  await page.goto(`app://app/threads/${ID}`)
   const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
   const messages = view.locator("[data-message-id]")
   // The owner reads turn 3, three pages before the tail.
@@ -544,4 +549,92 @@ test("a margin press while the first page lands keeps the restore", async () => 
     await page.mouse.up()
     hold = null
   }
+})
+
+test("a thumb drag while the first page waits cancels the restore", async () => {
+  answerAll = true
+  await page.goto(`app://app/threads/${ID}`)
+  const selector = '[data-slot="thread-view"] [aria-label="Thread"]'
+  const view = page.locator(selector)
+  // A classic scrollbar with a thumb to drag: the hidden window draws
+  // overlay scrollbars, and the thin scrollbar of the view hides the thumb.
+  await page.addStyleTag({
+    content: `${selector}{scrollbar-width:auto!important;scrollbar-color:auto!important}${selector}::-webkit-scrollbar{width:14px}${selector}::-webkit-scrollbar-thumb{background:#888}`,
+  })
+  // The owner reads turn 15, in the first page before the tail.
+  await expect(async () => {
+    await view.evaluate((element) => {
+      element.scrollTop = 0
+    })
+    await expect(view.locator("[data-message-id]")).toHaveCount(TURNS, {
+      timeout: 500,
+    })
+  }).toPass()
+  await view.evaluate(async (element) => {
+    const item = element.querySelector<HTMLElement>('[data-message-id="t15"]')
+    if (item === null) return
+    const scrolled = new Promise((resolve) => {
+      element.addEventListener("scroll", resolve, { once: true })
+    })
+    element.scrollTop +=
+      item.getBoundingClientRect().top - element.getBoundingClientRect().top
+    await scrolled
+  })
+  await expect.poll(topMessage).toBe("t15")
+
+  // The view opens again at turn 15, and the first page waits.
+  holdPages(1)
+  await page.getByRole("link", { name: "Workspace" }).click()
+  await page.waitForURL("app://app/agents")
+  await page.getByRole("link", { name: /^Threads/ }).click()
+  await page.waitForURL(`app://app/threads/${ID}`)
+  await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)
+  await expect(view.locator("[data-message-id]")).toHaveCount(2)
+
+  // The owner drags the thumb of the scrollbar down: a scroll of the owner,
+  // as in Chromium, so the jump does not come.
+  const thumb = await view.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    const height =
+      (element.clientHeight * element.clientHeight) / element.scrollHeight
+    const top =
+      box.top +
+      (element.scrollTop / element.scrollHeight) * element.clientHeight
+    return { x: box.right - 7, y: top + height / 2 }
+  })
+  const hit = view.evaluate(
+    (element) =>
+      new Promise<boolean>((resolve) => {
+        window.addEventListener(
+          "pointerdown",
+          (event) => resolve(event.target === element),
+          { capture: true, once: true },
+        )
+      }),
+  )
+  await page.mouse.move(thumb.x, thumb.y)
+  await page.mouse.down()
+  try {
+    expect(await hit, "the press hit the view").toBe(true)
+    const before = await view.evaluate((element) => element.scrollTop)
+    await page.mouse.move(thumb.x, thumb.y + 80, { steps: 5 })
+    await expect
+      .poll(() => view.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(before)
+  } finally {
+    await page.mouse.up()
+  }
+
+  // The first page lands with turn 15 in it. With no cancel, the jump to
+  // turn 15 comes in the frame of that page.
+  openHold()
+  await expect(view.locator('[data-message-id="t15"]')).toBeAttached()
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  )
+  expect(await topMessage()).not.toBe("t15")
+  hold = null
 })
