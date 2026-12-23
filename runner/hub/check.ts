@@ -30,6 +30,11 @@ import type { HubPairing, PairedFile, RefusedCode } from "./pairing"
 export type LineNext =
   /** Stop all tries: `GET /v1/hub` now reports `refused`. */
   | "stop"
+  /**
+   * Stop all tries: the URL names another hub. The line halts with
+   * `hub_mismatch` whatever `hub.json` could record.
+   */
+  | "mismatch"
   /** Connect again with the backoff. */
   | "retry"
   /** Not a sign-in answer: the rules of the line client decide. */
@@ -98,6 +103,43 @@ export async function checkWelcome(
   return "other"
 }
 
+/** What the line client does after `GET /v1/info`, before it connects. */
+export type InfoNext =
+  /** The URL names the hub of `hub.json`: connect. */
+  | "go"
+  /** Another hub: stop all tries. `GET /v1/hub` now reports `refused`. */
+  | "stop"
+  /** No hub id: try again with the backoff, and send no credential. */
+  | "retry"
+
+/**
+ * Checks the id that `GET /v1/info` of the paired URL named, before the line
+ * sends the credential with its upgrade. OpenSSH checks the host key of a
+ * server in the same way before it signs in.
+ * - the id of `hub.json`: "go". The `welcome` check still runs after the
+ *   upgrade, as DNS can change between the two requests.
+ * - another id: "stop". The refusal is recorded, and no credential left the
+ *   Mac. This also holds after a restart that finds a credential on disk.
+ * - no id (no answer, a redirect, or not a hub): "retry" with the backoff,
+ *   and the credential stays on the Mac.
+ *
+ * A server that names the public id of the hub still gets the credential,
+ * as it does with the `welcome` check.
+ */
+export async function checkInfo(
+  pairing: HubPairing,
+  paired: PairedFile,
+  id: string | null,
+  log: (message: string) => void = console.log,
+): Promise<InfoNext> {
+  if (id === paired.hub.id) return "go"
+  // No log: a hub that cannot be reached would log at each try, and a
+  // refused upgrade tries again with no log line too.
+  if (id === null) return "retry"
+  await record(pairing, paired, "hub_mismatch", log)
+  return "stop"
+}
+
 /**
  * What the line client does after the hub refused the upgrade of the line
  * with this HTTP status.
@@ -118,7 +160,7 @@ export async function checkUpgrade(
     const code =
       id !== null && id !== paired.hub.id ? "hub_mismatch" : "signin_required"
     await record(pairing, paired, code, log)
-    return "stop"
+    return code === "hub_mismatch" ? "mismatch" : "stop"
   }
   if (status === 403) {
     // The peer rule and the Host check of the guard both answer 403

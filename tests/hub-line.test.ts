@@ -230,7 +230,8 @@ async function pairingFor(
     refuse: async () => {
       throw new Error("The hub refused the line in this test.")
     },
-    hubIdAt: async () => null,
+    // `GET /v1/info` names the hub of the pairing, so the line connects.
+    hubIdAt: async () => paired.hub.id,
   }
 }
 
