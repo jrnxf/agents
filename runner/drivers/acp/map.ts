@@ -45,6 +45,8 @@ type ToolStep = {
   output: string
   /** The text of the content that went out live. */
   live: string
+  /** True once a change that does not only grow froze the live view. */
+  frozen: boolean
 }
 
 /** The name and the input of a tool step. */
@@ -271,6 +273,7 @@ export function makeAcpMap(options: {
       inputSent: false,
       output: "",
       live: "",
+      frozen: false,
     })
     out.push({
       kind: "event",
@@ -309,6 +312,13 @@ export function makeAcpMap(options: {
         },
       })
       tool.live = content
+    } else if (content !== "" && content !== tool.live && !tool.frozen) {
+      // One line for each call, with no content, so a real run shows how
+      // often a live view waits for the result.
+      tool.frozen = true
+      log(
+        "runner: an ACP tool output changed, so its live view waits for the result",
+      )
     }
     const status = tool.call.status
     if (status !== "completed" && status !== "failed") return out
