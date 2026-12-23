@@ -203,11 +203,21 @@ export function redactedSink(
   // character (`⟨U+202E⟩`), a terminal colour code (`\e[01;31m`), or a JSON
   // escape that a tool printed as text (`\n`, `\u00e9`). A colour code and
   // a JSON escape end with a token character, so the scan of a text takes
-  // each gap whole before it takes a run of token characters.
-  const gap = String.raw`\x1b\[[0-9;?]*[@-~]|⟨U\+[0-9A-F]{4,6}⟩|\\(?:u[0-9A-Fa-f]{4}|[nrtfbu])|[\s\p{Cc}\p{Cf}]`
+  // each gap whole before it takes a run of token characters. A colour code
+  // with no final byte is a gap too, up to the end of the text or the first
+  // character that is not a parameter byte, so its digits do not join a run.
+  const gap = String.raw`\x1b\[[0-9;?]*[@-~]?|⟨U\+[0-9A-F]{4,6}⟩|\\(?:u[0-9A-Fa-f]{4}|[nrtfbu])|[\s\p{Cc}\p{Cf}]`
   const scan = new RegExp(`(${gap})|[A-Za-z0-9_-]+`, "gu")
   const gapAt = new RegExp(gap, "uy")
   const endsWithGap = new RegExp(`(?:${gap})$`, "u")
+  // A JSON escape or a colour code that the end of a live text cuts: a lone
+  // backslash, `\u` with fewer than 4 hex digits, or an escape character with
+  // the start of its code. A code of more than 32 parameter bytes does not
+  // wait, so a long one cannot hold the stream back.
+  const cutEscape = new RegExp(
+    String.raw`(?:\\(?:u[0-9A-Fa-f]{0,3})?|\x1b(?:\[[0-9;?]{0,32})?)$`,
+    "u",
+  )
 
   // The text with each piece of the token marked that touches a cut or a
   // gap in it, as the live path marks a piece at a break. `start` and `end`
@@ -260,17 +270,54 @@ export function redactedSink(
     return eachString(json, (text) => markRuns(redact(text), "", true, true))
   }
 
-  // A held tail that goes out before the rest of its text: dropped whole
-  // after a mark, or with its end that is a piece of the token marked.
+  // The escape at the end of a held tail that a delta break cut, or "".
+  function cutEscapeOf(text: string): string {
+    return cutEscape.exec(text.slice(-40))?.[0] ?? ""
+  }
+
+  // The end of a live text that waits for the next delta: its run of token
+  // characters, up to one less than a token. When the text ends with a cut
+  // escape, the escape waits too, with the run of token characters before
+  // it, so the next delta sees the escape whole as a gap.
+  function heldOf(text: string): string {
+    const escape = cutEscapeOf(text)
+    if (escape === "") return tailOf(text, hold)
+    return tailOf(text.slice(0, text.length - escape.length), hold) + escape
+  }
+
+  // The characters of the token itself.
+  const alphabet = new Set(token)
+
+  // A text that follows a mark of the sink, with the token characters at its
+  // start that can be the rest of the token dropped. The rest of a token has
+  // only characters of the token, so the drop ends at the first character
+  // that the token does not hold, and the glue after it stays: the `s` of
+  // `<token>s`. Glue that holds a piece of the token goes too.
+  function afterMark(text: string): string {
+    const lead = leadOf(text)
+    let end = 0
+    while (end < lead.length && alphabet.has(lead.charAt(end))) end += 1
+    const glue = lead.slice(end)
+    if (pieces.some((piece) => glue.includes(piece))) {
+      return text.slice(lead.length)
+    }
+    return text.slice(end)
+  }
+
+  // A held tail that goes out before the rest of its text: what can be the
+  // rest of the token dropped after a mark, or with its end that is a piece
+  // of the token marked. A cut escape at its end goes out as it is.
   function tailAlone(stream: Stream): string {
-    if (stream.marking) return ""
+    const escape = cutEscapeOf(stream.held)
+    const run = stream.held.slice(0, stream.held.length - escape.length)
+    if (stream.marking) return afterMark(run) + escape
     // After a break or a gap, the tail can start with the rest of a token
     // and end with other token characters glued to it.
     if (stream.broken || stream.gap) {
-      const start = markStart(stream.edge, stream.held, token)
-      if (start !== stream.held) return start
+      const start = markStart(stream.edge, run, token)
+      if (start !== run) return start + escape
     }
-    return markEnd(stream.edge, stream.held, token)
+    return markEnd(stream.edge, run, token) + escape
   }
 
   // Sends a text of the stream. `marked` is true when the text ends with a
@@ -314,8 +361,8 @@ export function redactedSink(
     // and the tail before it goes out alone.
     if (delta.type === "command.delta" && delta.at !== stream.taken) {
       const text = stream.held === "" ? "" : tailAlone(stream)
-      // A held tail has token characters only, so a mark at its end is the
-      // sink's.
+      // A held tail has token characters only, up to a cut escape, so a mark
+      // at its end is the sink's.
       if (text !== "") out(turn, stream, text, text.endsWith(mark))
       stream.held = ""
       stream.broken = true
@@ -331,11 +378,11 @@ export function redactedSink(
     // whole in the tail, so the check waits for more of it.
     if (stream.broken && tailOf(text, hold) !== text) {
       text = stream.marking
-        ? text.slice(leadOf(text).length)
+        ? afterMark(text)
         : markStart(stream.edge, text, token)
       stream.broken = false
     }
-    const tail = tailOf(text, hold)
+    const tail = heldOf(text)
     stream.held = tail
     // Each run of token characters that went out whole and touches a gap or
     // a cut is marked, so a token that a line break splits does not go out.
@@ -353,8 +400,8 @@ export function redactedSink(
     const marked = now.endsWith(mark) && !raw.endsWith(mark + tail)
     if (now !== "" || cut) out(turn, stream, now, marked)
     // A run longer than the tail can go out with a mark at its end, and its
-    // end waits in the tail. The next text drops the token characters that
-    // follow the mark, as after a break.
+    // end waits in the tail. The next text drops the token characters after
+    // the mark that can be the rest of the token, as after a break.
     if (marked && tail !== "") stream.broken = true
     // No driver sends a cut today, but the protocol allows it.
     // Only the first part of a cut replaces the output. The held tail of it

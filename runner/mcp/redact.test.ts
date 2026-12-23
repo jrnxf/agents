@@ -564,3 +564,107 @@ test("a token split by a colour code or a JSON escape leaves no raw piece", () =
     expect(sent).not.toContain(token.slice(at, at + 6))
   }
 })
+
+// Bug: a colour code with no final byte, such as `\e[1` before a `-`, was
+// not one gap. Its digits joined the next run, so the rest of a token after
+// it showed raw in a stored event (review of PR 696).
+test("a token split by a colour code with no final byte leaves no raw piece", () => {
+  const token = `${"Q7x".repeat(7)}-${"Zp9".repeat(7)}`
+  const record = recordingSink()
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+  })
+  const [head, rest] = [token.slice(0, 21), token.slice(21)]
+  const outputs = [`T='${head}\u001b[1${rest}'`, `T='${head}\u001b[${rest}'`]
+  for (const [at, output] of outputs.entries()) {
+    sink.event("turn-1", {
+      type: "tool.result",
+      step: 1,
+      toolUseId: `u${at}`,
+      isError: false,
+      output,
+    })
+  }
+  const sent = JSON.stringify(record.calls)
+  for (let at = 0; at + 6 <= token.length; at++) {
+    expect(sent).not.toContain(token.slice(at, at + 6))
+  }
+})
+
+// Bug: a delta break cut a JSON escape or a colour code in two. Neither
+// delta held the whole escape, so the sink saw no gap, and the token around
+// it showed raw in a live text (review of PR 696).
+test("a token split by an escape that a delta break cuts leaves no raw piece", () => {
+  const registry = makeTokenRegistry()
+  const token = registry.issue("thread-a")
+  const [head, rest] = [token.slice(0, 20), token.slice(20)]
+  const splits = [
+    [`{"t":"${head}\\`, `n${rest}"}`],
+    [`{"t":"${head}\\u00`, `0a${rest}"}`],
+    [`T='${head}\u001b`, `[0m${rest}'`],
+    [`T='${head}\u001b[0`, `1;31m${rest}'`],
+  ]
+  for (const parts of splits) {
+    const record = recordingSink()
+    const sink = redactedSink(record.sink, {
+      urls: { thread: "", pr: "", chat: "" },
+      token,
+      redact: registry.redact,
+    })
+    for (const text of parts) {
+      sink.live("turn-1", { type: "text.delta", step: 1, text, stored: false })
+    }
+    sink.ended("turn-1", { result: stoppedResult(success) })
+    const shown = record.calls
+      .flatMap((call) =>
+        call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
+      )
+      .join("")
+    // The text and the escape stay, and only the token goes.
+    expect(shown).toBe(
+      parts.join("").replace(head, "[redacted]").replace(rest, "[redacted]"),
+    )
+  }
+})
+
+// Bug: after the sink marked a whole token, the next delta dropped the token
+// characters glued to it, such as the `s` of `<token>s`, though they cannot
+// be the rest of the token (review of PR 696).
+test("glue after a whole token that the token does not hold stays", () => {
+  const token = `${"Q7x".repeat(7)}-${"Zp9".repeat(7)}`
+  const cases = [
+    [[`see ${token}s`, ", ok"], `see [redacted]s, ok`],
+    [[`see ${token}s`, "stored", " ok"], `see [redacted]s ok`],
+    // Glue that holds a piece of the token still goes.
+    [[`see ${token}s${token.slice(0, 20)}`, ", ok"], `see [redacted], ok`],
+  ] as const
+  for (const [parts, expected] of cases) {
+    const record = recordingSink()
+    const sink = redactedSink(record.sink, {
+      urls: { thread: "", pr: "", chat: "" },
+      token,
+    })
+    for (const text of parts) {
+      if (text === "stored") {
+        // A stored event of the step sends the tail that waits.
+        sink.event("turn-1", {
+          type: "tool.input",
+          step: 1,
+          toolUseId: "u1",
+          toolName: "Bash",
+          input: {},
+        })
+        continue
+      }
+      sink.live("turn-1", { type: "text.delta", step: 1, text, stored: false })
+    }
+    sink.ended("turn-1", { result: stoppedResult(success) })
+    const shown = record.calls
+      .flatMap((call) =>
+        call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
+      )
+      .join("")
+    expect(shown).toBe(expected)
+  }
+})

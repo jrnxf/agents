@@ -448,14 +448,19 @@ test("a deep event is dropped, a deep ask is refused, and the turn ends", async 
     throw new Error("No approval entry.")
   }
   const deepAsk = { ...approval, toolUseId: "toolu_3", input: edge }
-  await expect(sink.approval(asked.turn, deepAsk)).rejects.toThrow(AskRefused)
+  // Each refusal names the depth, so a refusal for another cause fails.
+  const denied = sink.approval(asked.turn, deepAsk)
+  await expect(denied).rejects.toThrow(AskRefused)
+  await expect(denied).rejects.toThrow(/its input nests more than \d+ levels/)
   const question = {
     step: null,
     toolUseId: "toolu_q",
     questions: [],
     extra: edge,
   } as QuestionAsk
-  await expect(sink.question(asked.turn, question)).rejects.toThrow(AskRefused)
+  const refused = sink.question(asked.turn, question)
+  await expect(refused).rejects.toThrow(AskRefused)
+  await expect(refused).rejects.toThrow(/it nests more than \d+ levels/)
   await runner.command({
     id: crypto.randomUUID(),
     thread,
