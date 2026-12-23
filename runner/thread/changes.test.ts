@@ -300,27 +300,69 @@ describe("the watch", () => {
     }
   }
 
+  /**
+   * Under load, macOS can hold the file events of a process for about 5s or
+   * drop them, and it can send the events of the setup of the repository
+   * late, after newer ones. A wait for one event writes again until it
+   * comes, for at most 10s.
+   */
+  const EVENTS_MS = 10_000
+
+  /** Writes `file` again each 500ms until `done`. */
+  async function writeUntil(file: string, done: () => boolean, what: string) {
+    const deadline = Date.now() + EVENTS_MS
+    for (let write = 1; !done(); write++) {
+      if (Date.now() > deadline) throw new Error(`Timed out: ${what}`)
+      writeFileSync(file, `write ${write}\n`)
+      const next = Date.now() + 500
+      while (!done() && Date.now() < next) await Bun.sleep(5)
+    }
+  }
+
   test("an edit outside a turn shows, and an ignored file reads nothing", async () => {
     const folder = repository()
     const w = watchOf(folder)
-    w.watch.open()
-    await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
-    await w.watch.idle()
-    expect(w.paths()).toEqual([])
+    // A second watcher of the place: each event comes to it in the same
+    // batch as to the watch.
+    const seen = new Set<string>()
+    const { watch } = await import("node:fs")
+    const events = watch(folder, { recursive: true }, (_event, name) => {
+      if (name !== null) seen.add(String(name))
+    })
+    try {
+      w.watch.open()
+      await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
+      await w.watch.idle()
+      expect(w.paths()).toEqual([])
 
-    writeFileSync(join(folder, "a.txt"), "edited by the owner\n")
-    await waitFor(() => w.paths().includes("a.txt"), "the edit in the list")
+      await writeUntil(
+        join(folder, "a.txt"),
+        () => w.paths().includes("a.txt"),
+        "the edit in the list",
+      )
 
-    // macOS can send a second event of the edit while it reads: idle waits
-    // out its debounce and its read too.
-    await w.watch.idle()
-    const reads = w.reads()
-    mkdirSync(join(folder, "ignored"))
-    writeFileSync(join(folder, "ignored", "out.js"), "x\n")
-    // Longer than the debounce and the ignore check.
-    await Bun.sleep(400)
-    expect(w.reads()).toBe(reads)
-  })
+      // A late event of the setup can read in one window. An ignored file
+      // that reads adds a read to each window.
+      mkdirSync(join(folder, "ignored"))
+      const extra: number[] = []
+      for (let window = 1; window <= 5 && !extra.includes(0); window++) {
+        await w.watch.idle()
+        const reads = w.reads()
+        const file = join("ignored", `out-${window}.js`)
+        await writeUntil(
+          join(folder, file),
+          () => seen.has(file),
+          "the ignored file",
+        )
+        // The watch has the event too: idle waits out the ignore check.
+        await w.watch.idle()
+        extra.push(w.reads() - reads)
+      }
+      expect(extra).toContain(0)
+    } finally {
+      events.close()
+    }
+  }, 30_000)
 
   test("a commit reads again through the index", async () => {
     const folder = repository()
