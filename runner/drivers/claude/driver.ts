@@ -16,9 +16,11 @@
 // runner. A new query waits for the end of the one before, so two Claude
 // Code processes never write one session.
 //
-// Claude Code starts a turn of its own when a task ends. No turn of the
-// thread owns that turn, so the driver stops it at its init, before its
-// model call, with an interrupt that leaves the other tasks. A background
+// Claude Code starts a turn of its own when a task ends. At its first model
+// call, the driver gives it a turn of the thread, a task turn, through
+// `begin` of the sink: its steps, approvals and result belong to that turn
+// (runner spec 5.13, runner issue 16). A message of the owner that starts a
+// turn before the queue took the task turn takes its steps. A background
 // subagent keeps the turn open: its steps belong to the turn, and the turn
 // ends at the first final result after the last one ended. A user message
 // that Claude Code has not taken into a turn yet keeps the turn open too:
@@ -63,6 +65,7 @@ import {
   type ResultEvent,
   type StoredEvent,
   type StoredEventBody,
+  type ThreadTask,
 } from "@jrnxf/agents/chat/protocol"
 import {
   createEventMapper,
@@ -201,15 +204,27 @@ export type ClaudeDriverOptions = {
 
 type Mapper = ReturnType<typeof createEventMapper>
 
-/** A turn of the thread, in the query that runs it. */
 /** A user message of a turn: the prompt, a resume note or a steer. */
 type Message = { id: string; content: string | UserContent }
 
+/** A turn of the thread, in the query that runs it. */
 type Turn = {
   id: string
   live: Live
-  /** The uuid of the message that started the turn. */
+  /**
+   * The uuid of the message that started the turn. A task turn has no
+   * message: its uuid is one that no read-back holds.
+   */
   prompt: UUID
+  /**
+   * The messages of a task turn until the queue took it (`begin` of the
+   * sink), or null. A message of the owner that starts a turn first takes
+   * them, and the task turn is gone.
+   */
+  waiting: SDKMessage[] | null
+  /** Resolves when the queue took the task turn or not. */
+  taken: Promise<void>
+  take: () => void
   stopped: boolean
   finished: boolean
   /** SDK uuid to draft id for each message Claude Code has yet to read. */
@@ -260,24 +275,35 @@ type Live = {
   query: Query | null
   /** The processes that the SDK started for the query. */
   groups: SpawnedGroup[]
-  /** The ids of the live background tasks, from background_tasks_changed. */
-  tasks: readonly string[]
+  /** The live background tasks, from background_tasks_changed. */
+  tasks: readonly ThreadTask[]
   /** The total cost of the last result of the query. */
   costBase: number
   /** The turn of the thread that runs in the query, or null. */
   turn: Turn | null
-  /** An own turn of Claude Code got an interrupt, and its result has not come. */
-  ownTurn: boolean
   /**
-   * A task ended with no turn of the thread, so Claude Code starts a turn of
-   * its own next, and its init has not come.
+   * A task ended with no turn of the thread, so Claude Code may start a
+   * turn of its own next. The input stays open for it.
    */
   notice: boolean
   ownTimer: ReturnType<typeof setTimeout> | undefined
-  /** The messages that wait for the end of that own turn. */
-  held: SDKUserMessage[]
+  /**
+   * The messages of a turn of Claude Code with no turn of the thread,
+   * before its model call, or null. A turn with no model call shows
+   * nothing.
+   */
+  early: SDKMessage[] | null
+  /**
+   * The queue did not take a task turn: the host stopped. Its messages go
+   * nowhere until its result.
+   */
+  orphan: boolean
+  /** Why the stream ended, for a task turn that the queue takes later. */
+  failure: unknown
   /** endTasks() or a new process ends the query and its tasks. */
   ending: boolean
+  /** The last change of the options of the query, in the chain of `change`. */
+  changes: Promise<void>
   /** The stream ended. */
   over: boolean
   /** The abort of a process that does not exit after its input closed. */
@@ -370,7 +396,8 @@ function endResult(subtype: string, error: string): ResultEvent {
  * A message that Claude Code gives when it starts a turn of its own, after
  * the result of the turn of the thread: the notice of a background task
  * that ended, then the init of the turn, come before the model call
- * (measured on claude 2.1.332), and a model call or a result is past it.
+ * (measured on claude 2.1.332, recording task-turn), and a model call or a
+ * result is past it.
  * The progress of a shell that still runs starts no turn, and
  * neither does a message of a background subagent.
  */
@@ -568,11 +595,16 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const canUseTool =
     (q: Live): CanUseTool =>
     async (toolName, input, options) => {
-      const turn = q.turn
-      // A turn that Claude Code starts by itself stops before its model
-      // call, so no call of it should ask. One that does gets a deny: no
-      // owner sees a card of it.
-      if (turn === null || turn.finished || q.ownTurn || q.notice) {
+      let turn = q.turn
+      // A task turn asks once the queue took it, in its own turn or in the
+      // turn of a message of the owner that took its steps.
+      if (turn !== null && turn.waiting !== null) {
+        await turn.taken
+        turn = q.turn
+      }
+      // A call with no turn of the thread gets a deny: no owner sees a card
+      // of it.
+      if (turn === null || turn.finished || q.orphan) {
         return {
           behavior: "deny",
           message: "No turn of the thread runs.",
@@ -714,11 +746,48 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     const q = turn.live
     if (q.turn === turn) {
       q.turn = null
-      // A message of the turn that waits for an own turn to end never
-      // reaches Claude Code.
-      q.held = []
       rest(q)
     }
+  }
+
+  /**
+   * The list of tasks of a query, with the time that the driver first saw
+   * each one: the SDK gives none. The thread host shows the list of the
+   * last query.
+   */
+  function setTasks(q: Live, list: readonly ThreadTask[]) {
+    const changed = JSON.stringify(list) !== JSON.stringify(q.tasks)
+    q.tasks = list
+    if (changed && q === current) sink.tasks(list)
+  }
+
+  // Each message holds the whole list, which replaces the last one. An
+  // ambient task is not activity (the SDK types), so it does not keep
+  // Claude Code open. A subagent and a workflow are agents, and the rest
+  // run a command.
+  function tasksOf(
+    q: Live,
+    tasks: readonly {
+      task_id: string
+      task_type: string
+      description: string
+      ambient?: boolean
+    }[],
+  ): ThreadTask[] {
+    return tasks
+      .filter((task) => task.ambient !== true)
+      .map((task) => ({
+        id: task.task_id,
+        kind:
+          task.task_type === "local_agent" ||
+          task.task_type === "local_workflow"
+            ? "agent"
+            : "shell",
+        description: task.description,
+        startedAt:
+          q.tasks.find((known) => known.id === task.task_id)?.startedAt ??
+          now(),
+      }))
   }
 
   // The input stays open after a turn while a task lives, so the next
@@ -727,7 +796,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   function rest(q: Live) {
     if (q.turn !== null || q.over) return
     if (q.input.open) {
-      if (q.tasks.length > 0 && !q.ending) return
+      // A turn of Claude Code may follow the end of a task.
+      const busy = q.tasks.length > 0 || q.notice || q.early !== null
+      if (busy && !q.ending) return
       q.input.close()
     }
     // A Claude Code that does not exit ends after the exit grace, so a next
@@ -739,7 +810,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // and run() ends what the group left (runner spec 5.5).
   function end(q: Live) {
     q.ending = true
-    if (q.tasks.length > 0 || q.turn !== null || q.ownTurn || q.notice) {
+    const own = q.notice || q.early !== null || q.orphan
+    if (q.tasks.length > 0 || q.turn !== null || own) {
       q.input.close()
       q.abort.abort()
       return
@@ -747,52 +819,219 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     rest(q)
   }
 
-  function release(q: Live) {
-    q.ownTurn = false
-    q.notice = false
-    clearTimeout(q.ownTimer)
-    for (const message of q.held.splice(0)) q.input.push(message)
-  }
-
   /**
    * A message with no turn of the thread: Claude Code starts a turn by
-   * itself when a task in the background ends. In the mode acceptEdits or
-   * bypassPermissions that turn can run tools with no approval, which no
-   * turn of the thread shows. Until runner issue 16 gives it a turn, it
-   * stops before its model call (runner spec 5.3).
+   * itself when a task in the background ends. At its first model call it
+   * gets a task turn (runner spec 5.13). A turn with no model call, as at
+   * a resume of a session whose shell the last query stopped, shows
+   * nothing.
    */
   function onOwnTurn(q: Live, message: SDKMessage) {
+    if (q.orphan) {
+      if (message.type === "result") {
+        q.orphan = false
+        rest(q)
+      }
+      return
+    }
     if (message.type === "result") {
-      if (q.ownTurn || q.notice) release(q)
+      q.early = null
+      q.notice = false
+      clearTimeout(q.ownTimer)
       rest(q)
       return
     }
-    if (!startsOwnTurn(message)) return
+    // A task that was stopped starts no turn (the measure of runner issue
+    // 15). A notice with no turn after it lets the input close after the
+    // stop grace. A notice in a turn that started is a message of it.
+    if (
+      message.type === "system" &&
+      message.subtype === "task_notification" &&
+      q.early === null
+    ) {
+      if (message.status !== "stopped") {
+        q.notice = true
+        clearTimeout(q.ownTimer)
+        q.ownTimer = setTimeout(() => {
+          q.notice = false
+          rest(q)
+        }, graceMs)
+      }
+      return
+    }
+    if (q.early === null && !startsOwnTurn(message)) return
     if (!q.input.open) {
       // No task lives and no turn comes: the process ends now.
       q.abort.abort()
       return
     }
-    // An interrupt at the notice does nothing. At the init of the turn it
-    // stops the turn before its model call, and the other tasks live on
-    // (the measure of runner issue 15). A message of the owner that comes
-    // in between waits, so the turn of Claude Code never takes it as its
-    // own. A task that was stopped starts no turn (the same measure).
-    if (message.type === "system" && message.subtype === "task_notification") {
-      if (message.status !== "stopped" && !q.ownTurn && !q.notice) {
-        q.notice = true
-        q.ownTimer = setTimeout(() => release(q), graceMs)
+    clearTimeout(q.ownTimer)
+    q.early ??= []
+    q.early.push(message)
+    if (isModelCall(message)) taskTurn(q)
+  }
+
+  // The task turn takes the messages of the turn so far, and waits for the
+  // queue. A message of the owner that the queue started first takes them.
+  // Before the queue, the query takes the options of the thread that a
+  // live process can take: a task turn never runs in a mode that the owner
+  // left.
+  function taskTurn(q: Live) {
+    const id: string = randomUUID()
+    const turn = makeTurn(id, q, null)
+    turn.mapper = mapperOf(q)
+    turn.waiting = q.early ?? []
+    q.early = null
+    q.notice = false
+    const took = (taken: boolean) => tookTask(turn, taken)
+    void fits(q)
+      .then(async (fit) => {
+        if (!fit) {
+          unfit(turn)
+          return
+        }
+        // A message of the owner took the messages of the turn first.
+        if (turn.waiting === null || turn.finished) return
+        // The run.start of the turn names the model of the live query.
+        took(await sink.begin(id, q.options.model))
+      })
+      .catch(() => took(false))
+  }
+
+  /**
+   * Whether a task turn can run in the live query. It applies the options
+   * that a live process can take. Only an unsafe run gives false: a mode
+   * that Claude Code refused or did not take in time, or a link in place of
+   * the folder of the copies. The folder check runs after the changes, as
+   * in `joins`, so a swap during them counts. A change that needs a new
+   * process waits for the next message of the owner (see `liveOptions`).
+   */
+  async function fits(q: Live): Promise<boolean> {
+    const mode = () => ({ ...q.options, mode: live(q).mode })
+    if (!(await settles(change(q, mode)))) return false
+    // A model or an effort that Claude Code refused is no risk: the turn
+    // runs with the value before.
+    await settles(change(q, () => live(q)))
+    return filesFolder() === q.files
+  }
+
+  // Whether a change settled within the grace time.
+  async function settles(change: Promise<void>): Promise<boolean> {
+    let ok = false
+    const settled = await within(
+      change.then(
+        () => {
+          ok = true
+        },
+        () => undefined,
+      ),
+      graceMs,
+    )
+    return settled && ok
+  }
+
+  /** The options of the thread now that the live query can take. */
+  function live(q: Live): ClaudeThreadOptions {
+    return liveOptions(q, { ...config.options() })
+  }
+
+  /**
+   * The options that the live query can take now. A change that needs a
+   * new process waits for the next message of the owner, and the live
+   * query keeps what it has: a switch to bypassPermissions keeps the
+   * stricter mode, and a model or an effort that goes back to none keeps
+   * the value. A mode that goes back to none runs as `default`, the
+   * strictest mode of a turn that can act, until the new process.
+   */
+  function liveOptions(
+    q: Live,
+    options: ClaudeThreadOptions,
+  ): ClaudeThreadOptions {
+    const was = q.options
+    const mode =
+      options.mode === "bypassPermissions" && !q.bypass
+        ? was.mode
+        : options.mode === undefined && was.mode !== undefined
+          ? "default"
+          : options.mode
+    return {
+      ...options,
+      model: options.model ?? was.model,
+      mode,
+      effort: options.effort ?? was.effort,
+    }
+  }
+
+  // A task turn that cannot run safely in the live query ends it, with its
+  // tasks, as a message of the owner would. The turn never shows.
+  function unfit(turn: Turn) {
+    if (turn.waiting === null || turn.finished) return
+    turn.waiting = null
+    turn.take()
+    drop(turn)
+    const q = turn.live
+    q.orphan = true
+    end(q)
+  }
+
+  function tookTask(turn: Turn, taken: boolean) {
+    const waiting = turn.waiting
+    turn.waiting = null
+    turn.take()
+    // A message of the owner took its messages, and the turn is gone.
+    if (waiting === null || turn.finished) return
+    const q = turn.live
+    if (!taken) {
+      drop(turn)
+      // The host stopped. An interrupt ends the turn, so no tool of it runs
+      // with no owner to see it.
+      if (!q.over && !waiting.some((message) => message.type === "result")) {
+        q.orphan = true
+        void q.query?.interrupt().catch(() => undefined)
       }
+      rest(q)
       return
     }
-    if (q.ownTurn) return
-    q.ownTurn = true
-    // A message of the owner waits for the end of that turn, so the
-    // interrupt never reaches the turn of the message. An interrupt that
-    // gives no result lets it go after the stop grace.
+    for (const message of waiting) {
+      if (turn.finished) break
+      onMessage(turn, message)
+    }
+    // The stream ended before the queue took the turn.
+    if (q.over && !turn.finished) {
+      settle(turn)
+      endAtStreamEnd(turn, q.failure)
+    }
+  }
+
+  // A task turn that no turn of the thread runs leaves the driver.
+  function drop(turn: Turn) {
+    turn.finished = true
+    turns.delete(turn.id)
+    if (steerable === turn) steerable = null
+    if (turn.live.turn === turn) turn.live.turn = null
+    turn.end()
+  }
+
+  /**
+   * A message of the owner that starts a turn while a task turn waits for
+   * the queue: the queue started it first, so the task turn is gone, and
+   * its messages belong to the turn of the message (the read-back rule of
+   * runner spec 5.3).
+   */
+  function adopt(q: Live): { mapper: Mapper | null; messages: SDKMessage[] } {
+    const own = q.turn
+    if (own !== null && own.waiting !== null) {
+      const messages = own.waiting
+      own.waiting = null
+      drop(own)
+      own.take()
+      return { mapper: own.mapper, messages }
+    }
+    const messages = q.early ?? []
+    q.early = null
+    q.notice = false
     clearTimeout(q.ownTimer)
-    q.ownTimer = setTimeout(() => release(q), graceMs)
-    void q.query?.interrupt().catch(() => undefined)
+    return { mapper: null, messages }
   }
 
   function onMessage(turn: Turn, message: SDKMessage) {
@@ -982,7 +1221,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // No perTaskStopAffordance: with it, an interrupt spares background
       // agents and workflows, which then run on with no turn of the
       // thread. A shell lives on without it (the measure of runner issue
-      // 15). Runner issue 16 may turn it on with a stop of each subagent.
+      // 15). Runner issue 16 left it off, so a cancel ends a subagent.
       abortController: q.abort,
       canUseTool: canUseTool(q),
       hooks: { PreToolUse: [{ matcher: TOOL_MATCHER, hooks: [modeHook(q)] }] },
@@ -1076,6 +1315,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
+      // The query starts with the options of now. An option change between
+      // `begin` and here found no query to take it, and a live change that
+      // Claude Code refuses would leave the turn in the mode that the owner
+      // left. No await between this read and `q.query`, so no change falls
+      // in a gap.
+      const options = { ...config.options() }
+      q.options = options
+      q.bypass = options.mode === "bypassPermissions"
       quietExpectedShadow()
       const running = query({
         prompt: q.input.iterable,
@@ -1092,17 +1339,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           message.type === "system" &&
           message.subtype === "background_tasks_changed"
         ) {
-          // Each message holds the whole list, which replaces the last one.
-          // An ambient task is not activity (the SDK types), so it does
-          // not keep Claude Code open.
-          q.tasks = message.tasks
-            .filter((task) => task.ambient !== true)
-            .map((task) => task.task_id)
+          setTasks(q, tasksOf(q, message.tasks))
           rest(q)
           continue
         }
         const turn = q.turn
-        if (turn === null || q.ownTurn || q.notice) onOwnTurn(q, message)
+        if (turn === null) onOwnTurn(q, message)
+        else if (turn.waiting !== null) turn.waiting.push(message)
         else onMessage(turn, message)
         if (message.type === "result") q.costBase = message.total_cost_usd
       }
@@ -1111,25 +1354,33 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
     // The stream ended: the next query has no process to wait for.
     q.over = true
+    q.failure = failure
     clearTimeout(q.hang)
     clearTimeout(q.ownTimer)
     q.input.close()
-    const turn = q.turn
+    setTasks(q, [])
+    // A task turn that waits for the queue ends when the queue took it.
+    const turn = q.turn?.waiting === null ? q.turn : null
     if (turn !== null && !turn.finished) settle(turn)
     await Promise.all(q.groups.map((group) => exitOf(q, group)))
     if (turn !== null && !turn.finished) endAtStreamEnd(turn, failure)
   }
 
-  function makeTurn(id: string, q: Live, message: Message): Turn {
+  // A task turn has no message.
+  function makeTurn(id: string, q: Live, message: Message | null): Turn {
     const { promise: ended, resolve: end } = Promise.withResolvers<void>()
+    const { promise: taken, resolve: take } = Promise.withResolvers<void>()
     const prompt: UUID = randomUUID()
     const turn: Turn = {
       id,
       live: q,
       prompt,
+      waiting: null,
+      taken,
+      take,
       stopped: false,
       finished: false,
-      unread: new Map([[prompt, message.id]]),
+      unread: new Map(message === null ? [] : [[prompt, message.id]]),
       grace: undefined,
       readTimer: undefined,
       steps: new Map(),
@@ -1147,31 +1398,38 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // A turn in the live query runs in the mode that Claude Code is in, also
     // one that it entered by itself in an earlier turn.
     if (q.mode !== null) sink.mode(id, q.mode)
-    send(q, userMessage(message.content, { uuid: prompt }))
+    if (message !== null) {
+      q.input.push(userMessage(message.content, { uuid: prompt }))
+    }
     return turn
   }
 
-  // A message waits while an own turn of Claude Code starts or stops.
-  function send(q: Live, message: SDKUserMessage) {
-    if (q.ownTurn || q.notice) q.held.push(message)
-    else q.input.push(message)
-  }
-
-  // A live query takes the next message while its input is open.
+  // A live query takes the next message while its input is open, also
+  // while a task turn waits for the queue.
   function joinable(q: Live | null): q is Live {
     return (
       q !== null &&
       q.query !== null &&
-      q.turn === null &&
+      (q.turn === null || q.turn.waiting !== null) &&
       q.input.open &&
       !q.ending &&
       !q.over
     )
   }
 
+  // Every change of the options of a query runs in one chain, in order. A
+  // link reads the options when it runs, not when it joins the chain, so an
+  // older choice never lands after a newer one. A link that outlives the
+  // grace time of its caller still ends before the next link starts.
+  function change(q: Live, pick: () => ClaudeThreadOptions): Promise<void> {
+    const link = q.changes.then(() => apply(q, pick()))
+    q.changes = link.catch(() => undefined)
+    return link
+  }
+
   // Claude Code takes a new model, mode or effort while it runs. Only the
   // mode bypassPermissions needs a flag at the start: a query without it
-  // refuses that mode (measured on claude 2.1.332).
+  // refuses that mode (measured on claude 2.1.332). Only `change` calls it.
   async function apply(q: Live, options: ClaudeThreadOptions) {
     const running = q.query
     if (running === null) return
@@ -1219,19 +1477,17 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // Whether the next turn can go into the live query. A change that
-  // Claude Code refuses ends it, so the thread is never stuck on it.
+  // Claude Code refuses ends it, so the thread is never stuck on it. The
+  // agent can swap the folder of the copies for a link during the changes,
+  // so the check of the folder runs again after them: the gap is then no
+  // wider than at the start of a new process.
   async function joins(
     q: Live,
     options: ClaudeThreadOptions,
-    files: string | null,
   ): Promise<boolean> {
-    if (needsNewProcess(q, options, files)) return false
-    try {
-      await apply(q, options)
-    } catch {
-      return false
-    }
-    return joinable(q)
+    if (needsNewProcess(q, options, filesFolder())) return false
+    if (!(await settles(change(q, () => live(q))))) return false
+    return filesFolder() === q.files && joinable(q)
   }
 
   function takesInput(id: string): { turn: Turn; q: Live } {
@@ -1255,18 +1511,26 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     resumed: ClaudeData | null,
   ) {
     if (turns.has(id)) throw new Error(`The turn ${id} exists already.`)
-    if (steerable !== null) {
+    // A task turn that waits for the queue gives way: the queue started
+    // this turn first.
+    if (steerable !== null && steerable.waiting === null) {
       throw new Error(`The turn ${steerable.id} still runs.`)
     }
-    // Capture the same settings as the core even when a previous process
-    // delays this query until after an option change.
+    // The options of now decide whether the turn joins the live query. A
+    // new query reads them again when it starts (see `run`).
     const options = { ...config.options() }
     const open = current
     if (resumed === null && joinable(open)) {
-      if (await joins(open, options, filesFolder())) {
-        // The next message goes into the live query: no new process.
+      if (await joins(open, options)) {
+        // The next message goes into the live query: no new process. It
+        // takes the steps of a turn of Claude Code that ran first.
+        const own = adopt(open)
         const turn = makeTurn(id, open, message)
-        turn.mapper = mapperOf(open)
+        turn.mapper = own.mapper ?? mapperOf(open)
+        for (const early of own.messages) {
+          if (turn.finished) break
+          onMessage(turn, early)
+        }
         return
       }
       // A new process: the tasks of the live query end.
@@ -1288,11 +1552,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       tasks: [],
       costBase: 0,
       turn: null,
-      ownTurn: false,
       notice: false,
       ownTimer: undefined,
-      held: [],
+      early: null,
+      orphan: false,
+      failure: null,
       ending: false,
+      changes: Promise.resolve(),
       over: false,
       hang: undefined,
       before: open,
@@ -1300,6 +1566,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
     makeTurn(id, q, message)
     current = q
+    // The tasks of the query before end with it.
+    if (open !== null && open.tasks.length > 0) sink.tasks([])
     // The process of the query before still runs: it is about to exit. The
     // query of this turn waits for that end, so two Claude Code processes
     // never write one session.
@@ -1335,7 +1603,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // A fresh uuid for each user message: its read-back names it.
       const uuid: UUID = randomUUID()
       turn.unread.set(uuid, message.id)
-      send(q, userMessage(content, { uuid, priority: "next" }))
+      q.input.push(userMessage(content, { uuid, priority: "next" }))
     },
     // It resolves when the turn has ended, also for a second stop of a turn
     // that still ends.
@@ -1347,10 +1615,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         if (steerable === turn) steerable = null
         const q = turn.live
         const running = q.query
-        const held = q.held.some((message) => message.uuid === turn.prompt)
-        if (running === null || held) {
-          // No query yet, or the message waits for an own turn to stop:
-          // Claude Code never got it.
+        if (running === null) {
+          // No query yet: Claude Code never got the message.
           finish(turn, endResult("driver_stopped", "The turn was stopped."))
           // The query before has no task, or this one would have joined
           // it, so it ends now, not after the exit grace.
@@ -1404,6 +1670,30 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     async endTasks() {
       if (current !== null && !current.over) end(current)
       await last
+    },
+    // The owner changed a model, a mode or an effort. The live query takes
+    // what a live process can take at once, as Claude Code applies /model
+    // and a mode change in its process. So a task turn never runs in a mode
+    // that the owner left. It never ends the query: the background tasks
+    // of the owner live on, and a change that needs a new process waits for
+    // the next message of the owner. A change that Claude Code refuses gets
+    // one more try there.
+    async optionsChanged() {
+      const q = current
+      if (q === null || q.query === null || q.over || q.ending) return
+      await settles(change(q, () => live(q)))
+    },
+    // The process and the other tasks live on. Claude Code gives a notice
+    // with the status `stopped`, which starts no turn.
+    async stopTask(task) {
+      const q = current
+      const running = q?.query
+      if (q === null || running == null || q.over) return
+      if (!q.tasks.some((known) => known.id === task)) return
+      await within(
+        running.stopTask(task).catch(() => undefined),
+        graceMs,
+      )
     },
   }
 }

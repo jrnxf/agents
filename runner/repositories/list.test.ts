@@ -51,7 +51,11 @@ const cleanups: (() => void | Promise<void>)[] = []
  * A turn that stands still until the test ends. A start saves a session, so
  * a kill leaves a cut turn that can resume.
  */
-const holdTurn = ({ kind }: { kind: "start" | "resume" }): FakeTurn => ({
+const holdTurn = ({
+  kind,
+}: {
+  kind: "start" | "task" | "resume"
+}): FakeTurn => ({
   steps: [
     ...(kind === "start"
       ? [
