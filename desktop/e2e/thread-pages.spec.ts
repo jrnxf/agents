@@ -13,6 +13,11 @@
 // that lands just after the jump must not take the view back (a race that
 // the Linux CI found), so the check forces that order.
 //
+// The third check: a press in the side margin of the view while the first
+// page lands keeps the restore. Value score: 62. A click on the view while
+// it opens dropped the jump, and the view opened at the wrong turn (10 of 10
+// runs before the fix). Only a real pointer, layout and scroll prove it.
+//
 // The fake runner serves the tail and the pages of a log of its own, cut by
 // the same functions as the runner, and holds the first page until the
 // check lets it go.
@@ -403,7 +408,8 @@ test("a thread opens at the older turn the owner left it at", async () => {
   // A slow frame (as on the Linux CI) sends the scroll event of the jump
   // late, and a page can land before it. Force that order: hold each scroll
   // event of the view for 300ms.
-  await page.evaluate(() => {
+  const slow = await page.evaluateHandle(() => {
+    const off = new AbortController()
     window.addEventListener(
       "scroll",
       (event) => {
@@ -418,8 +424,9 @@ test("a thread opens at the older turn the owner left it at", async () => {
         event.stopImmediatePropagation()
         setTimeout(() => target.dispatchEvent(new Event("scroll")), 300)
       },
-      { capture: true },
+      { capture: true, signal: off.signal },
     )
+    return off
   })
 
   // Another screen, then back, in the window.
@@ -463,4 +470,78 @@ test("a thread opens at the older turn the owner left it at", async () => {
   await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
   await expect.poll(topMessage).toBe("t8")
   hold = null
+  // The next check needs each scroll event on time.
+  await slow.evaluate((off) => off.abort())
+})
+
+test("a margin press while the first page lands keeps the restore", async () => {
+  const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
+  const messages = view.locator("[data-message-id]")
+  // The owner reads turn 3, three pages before the tail.
+  await expect(async () => {
+    await view.evaluate((element) => {
+      element.scrollTop = 0
+    })
+    await expect(messages).toHaveCount(TURNS, { timeout: 500 })
+  }).toPass()
+  await view.evaluate(async (element) => {
+    const item = element.querySelector<HTMLElement>('[data-message-id="t3"]')
+    if (item === null) return
+    const scrolled = new Promise((resolve) => {
+      element.addEventListener("scroll", resolve, { once: true })
+    })
+    element.scrollTop +=
+      item.getBoundingClientRect().top - element.getBoundingClientRect().top
+    await scrolled
+  })
+  await expect.poll(topMessage).toBe("t3")
+
+  // The view opens again at turn 3, and the first page waits: the skeleton
+  // of the earlier turns shows at the top, above the 2 turns of the tail.
+  holdPages(1)
+  await page.getByRole("link", { name: "Workspace" }).click()
+  await page.waitForURL("app://app/agents")
+  await page.getByRole("link", { name: /^Threads/ }).click()
+  await page.waitForURL(`app://app/threads/${ID}`)
+  await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)
+  await expect(messages).toHaveCount(2)
+
+  // The owner presses the side margin of the view, on the view itself, and
+  // holds the press while the pages land. The pages move the turns of the
+  // tail with no scroll of the owner, so the jump to turn 3 still comes.
+  const at = await view.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    for (let x = box.left + 2; x < box.left + 16; x += 2) {
+      for (let y = box.top + box.height / 2; y < box.bottom - 10; y += 20) {
+        if (document.elementFromPoint(x, y) === element) return { x, y }
+      }
+    }
+    return null
+  })
+  expect(at, "a point of the margin").not.toBeNull()
+  await page.mouse.move(at?.x ?? 0, at?.y ?? 0)
+  await page.mouse.down()
+  try {
+    // The first page lands with no scroll, and the second page moves the
+    // view to keep its place. Hold the third page until the scroll event
+    // of that move has come: a slow frame (as on Linux) can bring the
+    // third page and the jump before it, and the check then proves nothing.
+    const first = openHold
+    holdPages(2)
+    first()
+    await expect(view.locator('[data-message-id="t8"]')).toBeAttached()
+    await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(2)
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    )
+    openHold()
+    await expect(view.locator('[data-message-id="t3"]')).toBeVisible()
+    await expect.poll(topMessage).toBe("t3")
+  } finally {
+    await page.mouse.up()
+    hold = null
+  }
 })
