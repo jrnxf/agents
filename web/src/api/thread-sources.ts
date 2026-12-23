@@ -120,8 +120,14 @@ export const windowStorage: StoragePort = {
 }
 
 let list: ThreadList | null = null
-/** The count of `syncHubSource` calls, so a late answer cannot win. */
+/** The count of `syncHubSource` calls. */
 let hubAsks = 0
+/** The `syncHubSource` calls that wait on `getHub`. */
+let hubOut = 0
+/** The newest answer that came back, and the count of its call. */
+let hubLatest: { ask: number; hub: HubState | undefined } | null = null
+/** The count of the call whose answer set the sources last. */
+let hubApplied = 0
 
 /**
  * The page came over HTTP/2 or later, from its navigation entry. An empty
@@ -172,17 +178,27 @@ export function appThreadList(): ThreadList {
 export async function syncHubSource(): Promise<void> {
   if (shell === undefined || list === null) return
   const threads = list
-  // `getHub` can answer late. Only the newest call may set the sources, so
-  // an older "unpaired" answer cannot remove the hub after a pairing.
+  // `getHub` can answer late. Each answer waits until no call is out, then
+  // the newest answer that came back sets the sources. So an older
+  // "unpaired" answer cannot remove the hub after a pairing, and the hub row
+  // does not go and come back. A call that fails does not count, so it does
+  // not drop the answer of an older call.
   const ask = ++hubAsks
-  let hub: HubState | undefined
+  hubOut += 1
   try {
     // An old or a stub shell can answer with nothing.
-    hub = await shell.getHub()
+    const answer = await shell.getHub()
+    if (hubLatest === null || ask > hubLatest.ask) {
+      hubLatest = { ask, hub: answer }
+    }
   } catch {
-    return
+    // A failed call does not count.
+  } finally {
+    hubOut -= 1
   }
-  if (ask !== hubAsks) return
+  if (hubOut > 0 || hubLatest === null || hubLatest.ask <= hubApplied) return
+  hubApplied = hubLatest.ask
+  const hub = hubLatest.hub
   const paired = hub?.state === "paired"
   const sources = threadSources(window.location.origin, {
     dev: import.meta.env.DEV,
