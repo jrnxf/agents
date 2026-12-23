@@ -104,6 +104,11 @@ test("a tap on a diff row of a phone picks it and takes a note", async ({
   const field = sheet.getByRole("textbox", { name: "Comment" })
   await expect(field).toBeFocused()
   await page.keyboard.type("Name the handlers")
+  // Escape in the field steps back to the buttons and keeps the text.
+  await page.keyboard.press("Escape")
+  await expect(title).toHaveText("Lines 10-11")
+  await sheet.getByRole("button", { name: "Add a note" }).tap()
+  await expect(field).toHaveValue("Name the handlers")
   await sheet.getByRole("button", { name: "Add note" }).tap()
   await expect(sheet).toBeHidden()
   expect(await harness(page)).toEqual({

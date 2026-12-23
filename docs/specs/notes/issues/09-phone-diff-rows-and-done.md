@@ -8,7 +8,7 @@ Follow-up of issue 05. Spec: [notes on any output](../spec.md), section 5.4, and
 
 1. At 390px, the rows of a diff are 19.5px apart, so the button of a line number is 19.5px tall. A finger covers more than one row, so the owner can miss the line they want.
 2. The Done button of the diff dialog is 53×28px on the phone.
-3. Give each line number on the phone a tap target of at least 44px, and give Done the same height.
+3. On the phone, let a tap anywhere on a row pick its line, give each action on the pick a target of at least 44px, and give Done the same height.
 
 ## Why
 

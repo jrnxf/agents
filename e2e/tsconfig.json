@@ -6,7 +6,7 @@
   },
   "files": [],
   "include": ["./**/*", "../playwright.config.ts"],
-  // The page of the page notes test is web code: the web typecheck reads it.
+  // The pages of the page notes and the diff notes tests are web code: the web typecheck reads them.
   "exclude": [
     "./support/page-notes-harness.tsx",
     "./support/diff-notes-harness.tsx"

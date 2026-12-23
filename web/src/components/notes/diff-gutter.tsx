@@ -22,7 +22,7 @@ import {
   type CodeLine,
   type DiffPlace,
 } from "./diff-anchor"
-import { DiffSheet, keepAboveSheet } from "./diff-sheet"
+import { DiffSheet, keepAboveSheet, roomForSheet } from "./diff-sheet"
 import { NotePopover } from "./note-popover"
 import { useDraftNotes } from "./note-tray"
 import { appDrafts } from "@/api/thread-drafts"
@@ -336,6 +336,22 @@ function NotedRows({
   // On a phone the pick shows in a sheet, and a press in the sheet keeps it.
   const sheet = React.useRef<HTMLDivElement | null>(null)
   const sheetOpen = phone && pick !== null && !dragging
+  // While the sheet is open, the last rows can rise above it. The room stays
+  // as the pick steps, so the rows do not jump.
+  React.useEffect(() => {
+    if (!sheetOpen) return
+    let undo = () => {}
+    const frame = requestAnimationFrame(() => {
+      const row = cells.current.values().next()
+      if (row.done !== true && sheet.current !== null) {
+        undo = roomForSheet(row.value, sheet.current)
+      }
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      undo()
+    }
+  }, [sheetOpen])
   // The picked rows stay above the sheet, also after a step of the pick or
   // a change of the height of the sheet.
   React.useEffect(() => {
@@ -564,6 +580,23 @@ function NotedRows({
     () => (pick === null ? null : diffAnchorOf(lines, pick.a, pick.b, place)),
     [pick, lines, place],
   )
+  const sheetPick = React.useMemo(
+    () =>
+      pick === null || anchor === null || hi === -1
+        ? null
+        : {
+            id: `${anchor.file}:${lo}-${hi}`,
+            name: rangeName(lines, lo, hi, anchor),
+            file: anchor.file,
+            quote: quoteOf(lines, lo, hi),
+            can: {
+              up: movePick(lines, pick, -1) !== null,
+              down: movePick(lines, pick, 1) !== null,
+              next: nextCodeLine(lines, hi, 1) !== hi,
+            },
+          },
+    [pick, anchor, lines, lo, hi],
+  )
   // The popover opens under the last picked row, 4px in from the block.
   // The anchor reads the cell when the popover places itself, after the
   // cells of the pick exist.
@@ -598,20 +631,21 @@ function NotedRows({
   return (
     <>
       <RowsView lines={lines} layout={layout} gutter={gutter} />
-      {sheetOpen && pick !== null && anchor !== null && hi !== -1 && (
+      {/* It stays mounted, so it slides out as it closes. */}
+      {phone && (
         <DiffSheet
-          name={rangeName(lines, lo, hi, anchor)}
-          file={anchor.file}
-          quote={quoteOf(lines, lo, hi)}
+          open={sheetOpen && sheetPick !== null}
+          pick={sheetPick}
           composing={open}
-          can={{
-            up: movePick(lines, pick, -1) !== null,
-            down: movePick(lines, pick, 1) !== null,
-            next: nextCodeLine(lines, hi, 1) !== hi,
+          onUp={() => {
+            if (pick !== null) choose(movePick(lines, pick, -1) ?? pick)
           }}
-          onUp={() => choose(movePick(lines, pick, -1) ?? pick)}
-          onDown={() => choose(movePick(lines, pick, 1) ?? pick)}
-          onNext={() => choose({ a: lo, b: nextCodeLine(lines, hi, 1) })}
+          onDown={() => {
+            if (pick !== null) choose(movePick(lines, pick, 1) ?? pick)
+          }}
+          onNext={() => {
+            if (pick !== null) choose({ a: lo, b: nextCodeLine(lines, hi, 1) })
+          }}
           onCompose={setOpen}
           onClear={() => {
             choose(null)
