@@ -47,6 +47,7 @@ import {
   query as sdkQuery,
   type CanUseTool,
   type EffortLevel,
+  type HookCallback,
   type Options,
   type PermissionMode,
   type PermissionResult,
@@ -69,11 +70,13 @@ import {
   type UserContent,
 } from "@jrnxf/agents/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
-import { lstatSync, mkdirSync } from "node:fs"
+import { lstatSync, mkdirSync, realpathSync } from "node:fs"
+import { resolve as resolvePath } from "node:path"
 
 import { claudeWindow, planLimits } from "../../limits"
 import { redactedSink } from "../../mcp/redact"
 import { AskRefused, stoppedResult } from "../../queue/types"
+import { callerRank } from "../../tools/modes"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
@@ -139,6 +142,13 @@ export type ClaudeDriverOptions = {
   /** The query of the SDK. The tests pass a fake that plays recordings. */
   query?: typeof sdkQuery
   pathToClaudeCodeExecutable?: string
+  /**
+   * The data folder of the runner. Each query denies the agent a write in
+   * it (runner spec 5.9), so a thread in home, or in a place folder above
+   * the data folder, cannot change its store, its copies or the runner binary.
+   * Required, so a driver without the rule does not type-check.
+   */
+  dataFolder: string
   /**
    * Runs before each query. The runner puts back a CLI copy that another
    * runner of this user removed (`runner/drivers/claude/extract.ts`).
@@ -228,6 +238,13 @@ type Live = {
   options: ClaudeThreadOptions
   /** The query started in the mode bypassPermissions, with its flag. */
   bypass: boolean
+  /**
+   * The permission mode that Claude Code reported last, in the init of a
+   * turn or in a status message, or null before the first. It can differ
+   * from `options.mode`: Claude Code changes its own mode with EnterPlanMode
+   * and an approved ExitPlanMode.
+   */
+  mode: string | null
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
   input: Input<SDKUserMessage>
@@ -364,6 +381,30 @@ function startsOwnTurn(message: SDKMessage): boolean {
   )
 }
 
+/**
+ * The permission mode that a message of Claude Code reports, or null. The
+ * init of each turn holds it, and a status message holds it when the mode
+ * changed (`SDKStatusMessage` of sdk.d.ts in 0.3.332): Claude Code sends one
+ * when the agent enters plan mode, and one when the owner approves its exit.
+ */
+function permissionModeOf(message: SDKMessage): string | null {
+  if (message.type !== "system") return null
+  if (message.subtype !== "init" && message.subtype !== "status") return null
+  const mode: unknown = message.permissionMode
+  return typeof mode === "string" ? mode : null
+}
+
+/** The hook matcher of the runner tools: `mcp__thread__send` and the rest. */
+const TOOL_MATCHER = `^mcp__(${TOOL_SERVERS.join("|")})__`
+
+/** The narrower of two modes. A mode with no rank counts as the narrowest. */
+function narrowest(known: string | null, mode: string): string {
+  if (known === null) return mode
+  return callerRank(claudeModes, mode) < callerRank(claudeModes, known)
+    ? mode
+    : known
+}
+
 /** A message of a model call of the main agent. */
 function isModelCall(message: SDKMessage): boolean {
   return (
@@ -483,6 +524,38 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // The end of the last query. A new query waits for it, so two Claude Code
   // processes never write one session.
   let last: Promise<void> = Promise.resolve()
+
+  /** Keeps the mode of the query, and gives it to the turn that runs. */
+  function reportMode(q: Live, mode: string) {
+    q.mode = mode
+    if (q.turn !== null) sink.mode(q.turn.id, mode)
+  }
+
+  /**
+   * Gives the mode of each call of a runner tool before the call. Claude
+   * Code calls the tool server itself, while the status message of a new
+   * mode waits in the queue of the SDK, so a tool in the same assistant
+   * message as EnterPlanMode could run on the old mode. A hook goes over
+   * the control channel, and the call waits for its answer.
+   *
+   * A subagent can run in its own mode (AgentDefinition.permissionMode), and
+   * its hook carries that mode with agent_id set. The tool server cannot tell
+   * the agents apart, so a subagent hook only narrows: a wider subagent must
+   * not open the call of a main agent in plan.
+   */
+  const modeHook =
+    (q: Live): HookCallback =>
+    async (input) => {
+      // A hook with no mode keeps the last one. The bundled Claude Code
+      // always sends the field, and the spec asks for one at least as new.
+      const mode: unknown = input.permission_mode
+      if (typeof mode !== "string") return {}
+      reportMode(
+        q,
+        input.agent_id === undefined ? mode : narrowest(q.mode, mode),
+      )
+      return {}
+    }
 
   const canUseTool =
     (q: Live): CanUseTool =>
@@ -862,6 +935,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
   }
 
+  // Once for the driver: the data folder of the runner does not move while
+  // it runs.
+  const deny = denyWrite(config.dataFolder)
+
   function queryOptions(
     q: Live,
     resume: string | null,
@@ -880,6 +957,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     return {
       cwd: config.cwd,
       ...(files === null ? {} : { additionalDirectories: [files] }),
+      // The data folder stays outside every folder the agent can write
+      // (runner spec 5.9). A deny rule holds in every mode, bypass too, and
+      // Claude Code adds it to the write rules of the Bash sandbox. The
+      // flag settings join the settings of the owner, so their rules stay.
+      settings: { permissions: { deny } },
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3).
       settingSources: ["user", "project", "local"],
@@ -892,6 +974,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // 15). Runner issue 16 may turn it on with a stop of each subagent.
       abortController: q.abort,
       canUseTool: canUseTool(q),
+      hooks: { PreToolUse: [{ matcher: TOOL_MATCHER, hooks: [modeHook(q)] }] },
       spawnClaudeCodeProcess: spawnInGroup(
         (group) => {
           q.groups.push(group)
@@ -989,6 +1072,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       })
       q.query = running
       for await (const message of running) {
+        // A message only narrows the mode. It can come after a newer mode
+        // that a hook gave: the SDK queues each message, while it answers
+        // a hook at once. The hook before each thread tool widens it again.
+        const mode = permissionModeOf(message)
+        if (mode !== null) reportMode(q, narrowest(q.mode, mode))
         if (
           message.type === "system" &&
           message.subtype === "background_tasks_changed"
@@ -1045,6 +1133,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     turns.set(id, turn)
     steerable = turn
     q.turn = turn
+    // A turn in the live query runs in the mode that Claude Code is in, also
+    // one that it entered by itself in an earlier turn.
+    if (q.mode !== null) sink.mode(id, q.mode)
     send(q, userMessage(message.content, { uuid: prompt }))
     return turn
   }
@@ -1080,8 +1171,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       q.options = { ...q.options, model: options.model }
     }
     if (options.mode !== q.options.mode) {
-      await running.setPermissionMode(options.mode ?? "default")
+      const asked = options.mode ?? "default"
+      // Claude Code answers with the mode now in effect, which is not
+      // always the one asked for (sdk.d.ts of 0.3.332).
+      const answer = await running.setPermissionMode(asked)
       q.options = { ...q.options, mode: options.mode }
+      const resolved: unknown = answer?.mode
+      reportMode(q, typeof resolved === "string" ? resolved : asked)
     }
     if (options.effort !== q.options.effort) {
       await running.applyFlagSettings({ effortLevel: options.effort ?? null })
@@ -1172,6 +1268,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       first: id,
       options,
       bypass: options.mode === "bypassPermissions",
+      mode: null,
       files: null,
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),
@@ -1298,4 +1395,65 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       await last
     },
   }
+}
+
+/** The characters that a rule of Claude Code reads as a glob. */
+const GLOB = /[*?[\]\\]/
+
+/**
+ * A data folder that the deny rule cannot pin. A glob character in a folder
+ * above the last one leaves that folder free to move: in a live run of
+ * Claude Code 2.1.332, sandboxed Bash moved `d[x]` past the rule
+ * `d?x?/runner/**`. The agent could then put a link there, and the runner
+ * would open a store that the agent owns.
+ */
+export class DataFolderRefused extends Error {
+  constructor(path: string) {
+    super(
+      `The data folder ${path} has one of * ? [ ] \\ in a folder above its last one, so the deny rule of a Claude thread cannot hold it. Set AGENTS_RUNNER_DATA to a folder with no such character above its last one.`,
+    )
+    this.name = "DataFolderRefused"
+  }
+}
+
+/**
+ * The `Edit` deny rules for a folder: its path and, when a link sits on the
+ * way, its real path. `//` starts an absolute path in a rule of Claude Code.
+ * Each path goes through `rulePath`. It throws `DataFolderRefused` for a
+ * path that the rule cannot pin.
+ */
+export function denyWrite(folder: string): string[] {
+  const paths = [resolvePath(folder)]
+  try {
+    const real = realpathSync(folder)
+    if (real !== paths[0]) paths.push(real)
+  } catch {
+    // The runner makes the data folder before a thread starts.
+  }
+  for (const path of paths) {
+    if (
+      path
+        .split("/")
+        .slice(0, -1)
+        .some((segment) => GLOB.test(segment))
+    ) {
+      throw new DataFolderRefused(path)
+    }
+  }
+  return paths.map((path) => `Edit(/${rulePath(path)}/**)`)
+}
+
+/**
+ * A path as the pattern of a rule. Claude Code reads an `Edit` rule as a
+ * gitignore pattern, and gives it to the Bash sandbox as a glob, so a glob
+ * character in the last folder would change what the rule names: a folder
+ * `d[x]` would stay writable. A backslash escape holds for the Write tool
+ * but not for the sandbox, so each such character becomes `?`, which both
+ * read as one character (live runs of Claude Code 2.1.332: the Write tool,
+ * a `touch` and a `mv` of the folder were all refused). The rule then also
+ * covers a path that differs only in that character. `denyWrite` refuses a
+ * glob character above the last folder.
+ */
+export function rulePath(path: string): string {
+  return path.replace(new RegExp(GLOB.source, "g"), "?")
 }

@@ -86,6 +86,10 @@ export const WATCH_PACE: WatchPace = {
   calls: 4,
 }
 
+/** The refusal of a command that a stop of the runner cut short. */
+export const STOPPED =
+  "The runner stopped during this command, and the command may or may not have run. Refresh the pull request before you try again."
+
 export type WatchOptions = {
   github: GithubClient
   store: Pick<
@@ -361,6 +365,9 @@ export function startWatch(options: WatchOptions): Watch {
       return null
     } catch (error) {
       if (!(error instanceof GithubError)) throw error
+      // The stop ended the `gh` call: no turn of the agent ended, and the
+      // call can have reached github.com before it died.
+      if (stopped) return { code: "pr_failed", message: STOPPED }
       return { code: "pr_failed", message: error.message }
     } finally {
       reading.delete(key)
@@ -373,6 +380,8 @@ export function startWatch(options: WatchOptions): Watch {
   /** When the next sign-in check is due. */
   let signInDue = Number.NEGATIVE_INFINITY
   let checking = false
+  /** The last sign-in check got no answer in time. */
+  let slowSignIn = false
   let stopped = false
   /** Ends the `gh` calls that run when the watch stops. */
   const calls = new AbortController()
@@ -416,10 +425,18 @@ export function startWatch(options: WatchOptions): Watch {
           // A slow machine is not a sign-out: the watch keeps what it knew,
           // and checks again soon, not at the next sign-in pace.
           signInDue = now() + pace.signInRetry
-          console.log(
-            `The watch could not check the gh sign-in: it took too long. It tries again in ${pace.signInRetry / 1000}s.`,
-          )
+          // One line for each slow spell, not one for each try.
+          if (!slowSignIn) {
+            console.log(
+              `The watch could not check the gh sign-in: it took too long. It tries again every ${pace.signInRetry / 1000}s.`,
+            )
+          }
+          slowSignIn = true
           return
+        }
+        if (slowSignIn) {
+          slowSignIn = false
+          console.log("The watch checked the gh sign-in again.")
         }
         const before = signIn
         signIn = found
