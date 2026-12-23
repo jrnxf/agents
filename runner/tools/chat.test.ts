@@ -29,7 +29,7 @@ import { startRunner, type Runner } from "../core/core"
 import { makeFakeDriver, stoppedResult, type FakeDriver } from "../drivers/fake"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
-import { NO_FOLDER, NOT_A_FILE, OUTSIDE } from "./chat"
+import { NO_FOLDER, NO_GUARD, NO_TEMP, NOT_A_FILE, OUTSIDE } from "./chat"
 import { threadTools, toolInstructions } from "./index"
 
 import type { ChatShowEvent, Command } from "@jrnxf/agents/chat/protocol"
@@ -495,12 +495,9 @@ test("a place that holds the home, temp or data folder shows a file of the owner
     },
   }))
   try {
-    const refused = async (folder: string, path: string) => {
+    const refused = async (folder: string, path: string, error = NO_FOLDER) => {
       const thread = await threadIn(s, folder)
-      expect(await show(s, thread, { path })).toEqual({
-        error: NO_FOLDER,
-        value: null,
-      })
+      expect(await show(s, thread, { path })).toEqual({ error, value: null })
     }
     await refused(parent, "hosts")
     await refused(vars, "secret")
@@ -519,14 +516,14 @@ test("a place that holds the home, temp or data folder shows a file of the owner
         error: null,
         value: "Shown to the owner: notes.txt",
       })
-      // With no temp folder of the user, no folder counts.
+      // With no temp folder of the user, no file is shown.
       owner.getconf = false
-      await refused(place, "notes.txt")
+      await refused(place, "notes.txt", NO_TEMP)
       owner.getconf = true
     }
-    // A home folder with no real path: no folder counts.
+    // A home folder with no real path: no file is shown.
     owner.home = join(parent, "gone")
-    await refused(place, "notes.txt")
+    await refused(place, "notes.txt", NO_GUARD)
   } finally {
     mock.module("node:child_process", () => realChild)
     mock.module("node:os", () => realOs)
@@ -553,13 +550,12 @@ test.if(process.platform === "darwin")(
       tmpdir: () => "/tmp",
     }))
     try {
-      const user = dirname(
-        await fsPromises.realpath(
-          Bun.spawnSync(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"])
-            .stdout.toString()
-            .trim(),
-        ),
+      const temp = await fsPromises.realpath(
+        Bun.spawnSync(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"])
+          .stdout.toString()
+          .trim(),
       )
+      const user = dirname(temp)
       const others = readdirSync("/private/var/folders")
         .map((name) => join("/private/var/folders", name))
         .filter((folder) => folder !== dirname(user))
@@ -578,6 +574,15 @@ test.if(process.platform === "darwin")(
           value: null,
         })
       }
+      // A folder inside the temp folder of this user is a folder of its own.
+      const app = mkdtempSync(join(temp, "chat-show-app-"))
+      cleanups.push(() => rmSync(app, { recursive: true, force: true }))
+      writeFileSync(join(app, "page.html"), "<p>The page.</p>")
+      const thread = await threadIn(s, app)
+      expect(await show(s, thread, { path: "page.html" })).toEqual({
+        error: null,
+        value: "Shown to the owner: page.html",
+      })
     } finally {
       mock.module("node:os", () => realOs)
     }
