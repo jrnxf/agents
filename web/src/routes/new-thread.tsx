@@ -3,7 +3,6 @@
 // agents that take no text.
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate, useRouterState } from "@tanstack/react-router"
-import { BotIcon } from "lucide-react"
 import * as React from "react"
 
 import {
@@ -20,6 +19,7 @@ import {
   useStartRun,
   useSuspenseAgents,
 } from "@/api/queries"
+import { Leaf } from "@/components/brand"
 import {
   NewThreadComposer,
   type ComposerHandle,
@@ -31,8 +31,8 @@ import { PageHeader } from "@/components/page"
 export function NewThreadHero() {
   return (
     <div className="flex flex-col items-center gap-3 text-center">
-      <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-        <BotIcon aria-hidden className="size-5" />
+      <span className="flex size-10 items-center justify-center rounded-xl bg-muted">
+        <Leaf className="size-6" />
       </span>
       <h2 className="text-2xl font-semibold tracking-tight text-balance">
         What should we work on?

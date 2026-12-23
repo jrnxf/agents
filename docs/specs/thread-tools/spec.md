@@ -178,6 +178,7 @@ One HTTP MCP server in the runner process, as T3 Code has one in its server proc
 - **Revoke.** A delete of the thread removes the token. A stop of the runner removes each token, because none is on disk.
 - **A restart.** A new runner process has a new port and no token. A turn that the restart rule resumes is a new `query()`, so it gets a new token and the new URL in its config. No old token works.
 - **What the token guards.** The ACP bridge gets its token in its `env`. The agent runs as the same macOS user, so it can read the environment of its child, and it can reach the socket of the runner (mode 0600, same user) anyway. So the token is a caller identity, not a secret from the agent. The guards against the agent are the live-turn gate and the scope of each thread. The token does protect against another local user, against a web page (the `Origin` and `Host` checks), and against a call from a thread with no live turn.
+- **The limit of rule 3 for an ACP agent.** Rule 3 holds for each hop that the runner makes: the config of Claude Code over stdin, the `config` of Codex over stdin, `session/new` of ACP over stdin, and the `env` of the bridge. The ACP agent decides how it starts its own MCP servers, and the driver cannot control that. An ACP adapter on the Claude Agent SDK that passes `mcpServers` to the SDK with the default `mcpServersDelivery` of `argv` puts the `headers` and the `env` of each server on the command line of Claude Code, so another local user can read the token in `ps` while the turn runs (section 2.2). The live-turn gate still limits it to the turn.
 
 ### 5.4 The MCP config of each driver
 
@@ -200,7 +201,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 
 **Codex and ACP (the drivers spec).** The same URL and token, in the form of each provider:
 
-- Codex: `mcp_servers.thread` and `mcp_servers.pr` with `url`, `http_headers = { Authorization = "Bearer …" }` and `tool_timeout_sec = 3900`, in the `config` map of each `thread/start` and each `thread/resume`. Never on the command line of `codex` (no `-c` flags), so rule 3 holds. T3 Code does this (section 2.4).
+- Codex: `mcp_servers.agents_thread`, `mcp_servers.agents_pr` and `mcp_servers.agents_chat` with `url`, `http_headers = { Authorization = "Bearer …" }` and `tool_timeout_sec = 3900`, in the `config` map of each `thread/start` and each `thread/resume`. Never on the command line of `codex` (no `-c` flags), so rule 3 holds. T3 Code does this (section 2.4). The prefix keeps each name apart from a server of the owner's own Codex config, which Codex would merge it into, as T3 Code names its server `t3-code`. The map of the driver takes the prefix off, so a call reads as `mcp__thread__start` in the events.
 - ACP: an `http` entry of `mcpServers` in `session/new` when the agent says it takes HTTP. Else a stdio entry that starts the bridge: the runner binary with the argument `mcp-bridge`. The URL and the token go in the `env` of that entry, as `AGENTS_MCP_URL` and `AGENTS_MCP_TOKEN`. That environment belongs to the bridge process only. The bridge relays each JSON-RPC line from stdin to the tool server and each answer back to stdout, as `acp-mcp-bridge` of T3 Code does.
 
 ### 5.5 The tool set

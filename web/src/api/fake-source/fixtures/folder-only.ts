@@ -50,7 +50,6 @@ export const folderOnly: FakeFixture = {
   // A folder with no git: no pull request, nothing to commit or push.
   gaps: (now) => ({
     stateSince: now - ago(129, 30),
-    latestEvent: "The index lists the notes newest first now.",
     pullRequests: [],
     uncommitted: null,
     toPush: null,

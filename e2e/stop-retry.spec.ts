@@ -584,6 +584,22 @@ for (const viewport of [
         message: "the queue covers the Latest pill",
       })
       .toBe(true)
+    // On a phone the pill is in the column of Deny, and it covered the
+    // button. The buttons land above the pill.
+    const pill = await latest.boundingBox()
+    const deny = await cards
+      .nth(0)
+      .getByRole("button", { name: "Deny" })
+      .boundingBox()
+    expect(
+      pill !== null &&
+        deny !== null &&
+        (pill.y >= deny.y + deny.height ||
+          deny.y >= pill.y + pill.height ||
+          pill.x >= deny.x + deny.width ||
+          deny.x >= pill.x + pill.width),
+      "the Latest pill covers Deny",
+    ).toBe(true)
     // The owner scrolls up until the buttons sit under the queue: in the
     // frame of the transcript, but hidden. The bar comes back.
     await approve.evaluate((button) => {
