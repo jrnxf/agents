@@ -10,7 +10,12 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
-import { connect as tcpConnect, createServer, type Server } from "node:net"
+import {
+  connect as tcpConnect,
+  createServer,
+  type Server,
+  type Socket,
+} from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -291,15 +296,20 @@ async function startProxy(hubPort: number, cutAfter: number) {
   let connections = 0
   let cut = false
   let own = ""
+  const sockets = new Set<Socket>()
   const server: Server = createServer((client) => {
     connections++
     const first = connections === 1
     let sent = 0
     let head = true
     const hub = tcpConnect(hubPort, "127.0.0.1")
+    sockets.add(client)
+    sockets.add(hub)
     const drop = () => {
       client.destroy()
       hub.destroy()
+      sockets.delete(client)
+      sockets.delete(hub)
     }
     hub.on("error", drop)
     client.on("error", drop)
@@ -328,7 +338,16 @@ async function startProxy(hubPort: number, cutAfter: number) {
   if (address === null || typeof address === "string")
     throw new Error("No port.")
   own = `127.0.0.1:${address.port}`
-  cleanups.push(() => new Promise<void>((done) => server.close(() => done())))
+  // `close` waits for each open connection. A try of the line that does
+  // not open probes the hub with `fetch`, which keeps its socket open, so
+  // the close waited past the 5s of the hook. The cleanup ends them first.
+  cleanups.push(
+    () =>
+      new Promise<void>((done) => {
+        for (const socket of sockets) socket.destroy()
+        server.close(() => done())
+      }),
+  )
   return {
     url: `http://127.0.0.1:${address.port}`,
     cut: () => cut,
@@ -349,7 +368,12 @@ test("a drop and a hub restart leave the copy short of the log", async () => {
   const port = hub.server.port
   cleanups.push(() => hub.server.stop())
   const proxy = await startProxy(port, 1_500_000)
-  const line = startLine(core, await pairingFor(core, proxy.url))
+  // The backoff grows while the hub is down, and a line that was open for
+  // less than 60s keeps it. With full jitter, the try after the restart
+  // can come up to 60s later, past the 20s wait. A fixed jitter of 0.01
+  // keeps each wait under 0.6s.
+  const timers = { ...systemTimers, random: () => 0.01 }
+  const line = startLine(core, await pairingFor(core, proxy.url), timers)
 
   await waitFor(() => proxy.cut(), "the proxy cuts the first line")
   await waitFor(() => copyEquals(core, thread), "the copy after the drop")

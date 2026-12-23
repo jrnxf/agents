@@ -7,7 +7,11 @@ import { useNavigate } from "@tanstack/react-router"
 import * as React from "react"
 
 import { sizeLabel } from "@/api/attachments"
-import { repositoryMode, type StartAgent } from "@/api/new-thread-view"
+import {
+  openingAgent,
+  repositoryMode,
+  type StartAgent,
+} from "@/api/new-thread-view"
 import { runQuery, useModelPick, useStartRun } from "@/api/queries"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
 import { ComposerShell } from "@/components/chat/composer"
@@ -25,6 +29,7 @@ import {
 import { depart } from "@/components/new-thread/send-motion"
 import { useRepositoryPick } from "@/components/repository-field"
 import { useUploads } from "@/hooks/use-uploads"
+import { recall, remember } from "@/lib/remember"
 import {
   AUTO,
   openingEffort,
@@ -40,6 +45,63 @@ export type ComposerHandle = {
   /** Picks the agent and opens the repository menu, which then starts it. */
   askRepository: (agent: StartAgent) => void
   focus: () => void
+}
+
+/**
+ * Where the browser keeps the box of the composer at rest from the last
+ * visit: its width and height. The skeleton of the page takes that height,
+ * so the page does not move when the composer replaces it. A long
+ * repository name wraps the foot of the composer to a second row.
+ */
+export const COMPOSER_BOX = "new-thread-composer-box"
+export type ComposerBox = { width: number; height: number }
+
+/**
+ * Remembers the box of the composer while it is at rest: the shape that the
+ * next visit opens with, before the owner types or adds a file.
+ */
+function useRestingBox(
+  field: React.RefObject<HTMLTextAreaElement | null>,
+  resting: boolean,
+) {
+  React.useEffect(() => {
+    const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
+    if (!resting || !root) return
+    // A hidden composer has no width, and its box must not replace the last
+    // good one.
+    const observer = new ResizeObserver(() => {
+      if (root.clientWidth === 0) return
+      remember(COMPOSER_BOX, {
+        width: root.clientWidth,
+        height: root.offsetHeight,
+      } satisfies ComposerBox)
+    })
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [field, resting])
+}
+
+/**
+ * Holds the composer at the height of the last visit while `held`: the
+ * repository list is late, so the foot does not yet show the repository
+ * that sets the shape. The skeleton had that height, so the swap and the
+ * late list do not move the page. A new width holds nothing.
+ */
+function useHeldBox(
+  field: React.RefObject<HTMLTextAreaElement | null>,
+  held: boolean,
+) {
+  React.useLayoutEffect(() => {
+    const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
+    const box = recall<ComposerBox>(COMPOSER_BOX)
+    if (!held || !root || box === null || box.width !== root.clientWidth) {
+      return
+    }
+    root.style.minHeight = `${box.height}px`
+    return () => {
+      root.style.minHeight = ""
+    }
+  }, [field, held])
 }
 
 /** The value, once it has not changed for `ms`. */
@@ -74,11 +136,7 @@ export function NewThreadComposer({
   // The agent of the box: the one of the URL, else the default of Settings,
   // else the first. A chip can put an agent here that takes no text.
   const [picked, setPicked] = React.useState<StartAgent | null>(null)
-  const agent =
-    picked ??
-    agents.find((a) => a.id === wantedAgent) ??
-    agents.find((a) => a.id === wanted.agent) ??
-    agents[0]
+  const agent = picked ?? openingAgent(agents, wantedAgent, wanted.agent)
 
   const [text, setText] = React.useState("")
   // The model and the effort that the owner picked in this box, for the
@@ -90,6 +148,7 @@ export function NewThreadComposer({
   } | null>(null)
   const [refusal, setRefusal] = React.useState<string | null>(null)
   const [repoOpen, setRepoOpen] = React.useState(false)
+  const [repoPicked, setRepoPicked] = React.useState(false)
   // The header of the repository menu when a start opened it.
   const [asked, setAsked] = React.useState<string | null>(null)
   const [mention, setMention] = React.useState<{ query: string } | null>(null)
@@ -145,6 +204,30 @@ export function NewThreadComposer({
   const manual = agent?.triggers.find((t) => t.kind === "manual")
   const required = manual?.kind === "manual" && manual.input?.required === true
   const takesText = manual?.kind === "manual" && manual.input !== null
+
+  // The agent, model and repository of the next visit are not the ones
+  // picked here by hand, and an error line or a file adds rows. In pick mode
+  // the repository sets the shape, so the box waits for it, and a failed
+  // list saves nothing. The hold ends at the first failure, so a list that
+  // fails shows the short composer at once. (A query that is off stays
+  // pending, so only pick mode counts.)
+  const pickMode = mode.kind === "pick"
+  const listLate =
+    pickMode && repositoryPick.pending && repositoryPick.list.failureCount === 0
+  const listShort =
+    pickMode && (repositoryPick.pending || repositoryPick.list.isError)
+  useRestingBox(
+    field,
+    picked === null &&
+      choice === null &&
+      !repoPicked &&
+      !listShort &&
+      text === "" &&
+      files.uploads.length === 0 &&
+      refusal === null &&
+      !start.isError,
+  )
+  useHeldBox(field, listLate)
 
   React.useImperativeHandle(
     ref,
@@ -316,6 +399,7 @@ export function NewThreadComposer({
             asked={asked}
             onPick={(name) => {
               repositoryPick.pick(name)
+              setRepoPicked(true)
               setRepoOpen(false)
               if (start.isError) start.reset()
               if (asked !== null) {
