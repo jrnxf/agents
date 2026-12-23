@@ -615,6 +615,47 @@ test("an entry at that is not a whole number closes the line", async () => {
   runner.close()
 })
 
+// Bug: one entry with U+0000 in its turn or its type closes the line with
+// 1011 on each connect: Postgres refuses the byte in a text column, and the
+// runner loses the line for every thread.
+test("an entry with U+0000 in its turn closes the line", async () => {
+  const credential = await signIn(db, { runner: "mac-nul" })
+  const turnNul = threadOf("mac-nul", 1, 1)
+  const typeNul = threadOf("mac-nul", 1, 1)
+  const good = threadOf("mac-nul", 1, 4)
+  const withSecond = (thread: FakeThread, change: object): FakeThread => ({
+    ...thread,
+    log: {
+      ...thread.log,
+      entries: thread.log.entries.map((entry) =>
+        entry.seq === 2 ? { ...entry, ...change } : entry,
+      ),
+    },
+  })
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-nul"),
+    threads: [
+      withSecond(turnNul, { turn: "turn\u0000-1" }),
+      withSecond(typeNul, { event: { type: "note\u0000" } }),
+      good,
+    ],
+  })
+  await runner.next(
+    "ack",
+    (ack) => ack.thread === good.summary.id && ack.seq === good.summary.seq,
+  )
+  expect(await readCopy(db, good.summary.id)).toEqual(good.log)
+  for (const bad of [turnNul, typeNul]) {
+    expect(await readCopy(db, bad.summary.id)).toEqual({
+      id: bad.log.id,
+      entries: [],
+    })
+  }
+  expect(line.isOpen("mac-nul")).toBe(true)
+  runner.close()
+})
+
 // Bug: two runners index the same new thread at once. The line of the one
 // whose insert lost takes the thread, so the hub sends it `watch` and drops
 // the text deltas of the real owner.

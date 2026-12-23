@@ -97,6 +97,11 @@ const badTime: Refusal = {
   message: `A time (the at of an entry or the since of a state) is not a whole number from ${Number.MIN_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}.`,
 }
 
+const badText: Refusal = {
+  code: COPY_REFUSAL.badText,
+  message: "The turn or the type of an entry holds U+0000.",
+}
+
 const nextChange = sql`nextval('thread_copy_changes')`
 
 // Two writes can take their `change` in one order and commit in the other.
@@ -563,11 +568,15 @@ async function dropLog(tx: Orm, thread: string): Promise<void> {
 // the line stays open. `thread_entries.at` is a bigint column, which takes
 // a whole number only. The hub keeps an `at` as it came, so it refuses one
 // that it would have to round: the next batch that repeats the entry would
-// then differ from the copy and drop it (`followEntries`).
+// then differ from the copy and drop it (`followEntries`). A text column
+// refuses U+0000, and the throw would close the line for each thread. The
+// event itself is a json column, which keeps it as the escape `\u0000`.
 function refuseStore(frame: LineEntries): Refusal | null {
   for (const entry of frame.entries) {
     if (entry.seq > PG_INTEGER_MAX) return seqTooLarge
     if (!Number.isSafeInteger(entry.at)) return badTime
+    if (entry.turn?.includes("\u0000") || entry.event.type.includes("\u0000"))
+      return badText
   }
   return null
 }
