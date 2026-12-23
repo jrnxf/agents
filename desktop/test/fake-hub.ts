@@ -149,6 +149,16 @@ export async function startFakeHub(
         } else if (route === "DELETE /v1/devices/current") {
           live.delete(bearer)
           send(204)
+        } else if (
+          request.method === "POST" &&
+          path.startsWith("/api/attachments?")
+        ) {
+          // As the upload of the hub (platform/http/routes/attachments.ts).
+          if (request.headers["content-length"] === undefined) {
+            send(411, { error: { code: "length_required", message: "No." } })
+            return
+          }
+          send(201, { bytes: Buffer.concat(chunks).length })
         } else if (route === "GET /v1/redirect") {
           send(302, undefined, { location: "https://example.com/" })
         } else if (threads !== null && list === "GET /v1/threads") {
