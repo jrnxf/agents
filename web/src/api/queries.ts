@@ -460,6 +460,20 @@ export function useSuspenseAgent(id: string) {
   return useSuspenseQuery(agentQuery(id))
 }
 
+/**
+ * One agent from the list, or null when the list has no such agent. The
+ * run and thread loaders load the list, and every page preloads it. It
+ * holds the same entry as the read of the one agent. So a part of a page
+ * that needs the agent shows with the page: the model menu of a run waited
+ * for its own read, and its skeleton gave way to a wider menu.
+ */
+export function useSuspenseListedAgent(id: string) {
+  return useSuspenseQuery({
+    ...agentsQuery,
+    select: (data) => data.agents.find((agent) => agent.id === id) ?? null,
+  })
+}
+
 /** The skills of a repository, for the skill menu. */
 export function useSuspenseSkills(source: SkillSource) {
   return useSuspenseQuery(skillsQuery(source))

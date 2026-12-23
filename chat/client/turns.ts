@@ -3,9 +3,9 @@
 // the next call. The times are wall times, so the turns add up to the run:
 // tool calls that ran at the same time count once, and a wait for the owner
 // counts in none. No React and no DOM, so `bun test` covers it.
+import { stepArgument } from "../protocol"
 import { firstLine } from "../protocol/title"
-import { agentCall, builtinArgument } from "./builtin-steps"
-import { commandLine, commandOf, toolArgument } from "./steps"
+import { commandLine, toolArgument } from "./steps"
 
 import type { RunView, StreamStep } from "./run-stream"
 
@@ -222,18 +222,22 @@ function startsTurn(step: StreamStep, current: StreamStep[]): boolean {
    Time
 ------------------------------------------------------------------ */
 
-/** Milliseconds from `from` to `to`, less the time that the run waited. */
+/**
+ * Milliseconds from `from` to `to`, less the time that the run waited.
+ *
+ * An open wait holds all of the span after its start. The result of an
+ * approved call comes before the resume that closes the wait, so it falls
+ * in the wait, and the time does not change when the resume comes.
+ */
 export function activeMs(
   from: number,
   to: number,
   waits: readonly Wait[],
-  now: number,
 ): number {
   if (to <= from) return 0
   let ms = to - from
   for (const wait of waits) {
-    const end = wait.to ?? now
-    const overlap = Math.min(to, end) - Math.max(from, wait.from)
+    const overlap = Math.min(to, wait.to ?? to) - Math.max(from, wait.from)
     if (overlap > 0) ms -= overlap
   }
   return Math.max(0, ms)
@@ -326,7 +330,7 @@ function callGroup(
         ? maxOf(results)
         : null
   let durationMs: number | null = null
-  if (from !== null && to !== null) durationMs = activeMs(from, to, waits, now)
+  if (from !== null && to !== null) durationMs = activeMs(from, to, waits)
   else if (steps.length === 1) durationMs = steps[0]?.durationMs ?? null
   const sorted = steps
     .filter((s) => s.inputAt !== null)
@@ -366,12 +370,9 @@ export { toolArgument }
  * first plain input value.
  */
 export function callArgument(step: StreamStep): string {
-  if (step.toolName === "Agent") {
-    const { name, task } = agentCall(step.input)
-    return [name, task].filter((part) => part !== null).join(" ")
-  }
-  if (step.toolName === "Bash") return commandLine(commandOf(step.input))
-  return builtinArgument(step.toolName, step.input) ?? toolArgument(step.input)
+  // The argument of `stepArgument`, as `latestEvent` names it too.
+  const arg = stepArgument(step.toolName, step.input)
+  return step.toolName === "Bash" ? commandLine(arg) : arg
 }
 
 /* ------------------------------------------------------------------
@@ -472,7 +473,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
     let durationMs: number | null = null
     let modelMs: number | null = null
     if (start !== null && end !== null && !reused) {
-      durationMs = activeMs(start, end, waits, now)
+      durationMs = activeMs(start, end, waits)
       const callEnd = modelEnd(steps)
       const modelTo =
         callEnd === null
@@ -480,7 +481,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
             ? start
             : end
           : Math.min(callEnd, end)
-      modelMs = Math.min(durationMs, activeMs(start, modelTo, waits, now))
+      modelMs = Math.min(durationMs, activeMs(start, modelTo, waits))
     }
 
     const text = steps

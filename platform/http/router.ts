@@ -1,3 +1,4 @@
+import type { CheckedCredential } from "../access/credential"
 import type { ApiError, ApiErrorCode } from "./api-types"
 
 export type RouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
@@ -7,8 +8,9 @@ export type RouteContext = {
   url: URL
   // Decoded values of the `:name` segments of the path.
   params: Record<string, string>
-  // For a route that must outlive the idle timeout of the server (SSE).
-  server: Bun.Server<undefined>
+  // For a route that must outlive the idle timeout of the server (SSE), and
+  // for the upgrade of the line (platform/hub/line.ts).
+  server: Bun.Server<unknown>
   // True when the request proved itself with the ticket API token in place of
   // the Origin check (ticket loop spec 8).
   byTicketToken: boolean
@@ -19,6 +21,9 @@ export type RouteContext = {
   // spec 5.2), or null for a public path and a token of today. The id is
   // public. The secret never reaches a handler.
   credentialId: string | null
+  // The checked credential itself: its id, kind and runner id. The line of a
+  // runner checks the runner id of its `hello` against it (sign-in spec 5.8).
+  credential: CheckedCredential | null
 }
 
 export type Route = {

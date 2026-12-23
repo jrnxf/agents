@@ -210,6 +210,8 @@ A note on a whole file needs no field today. GitHub has `subject_type: file`, an
 
 `DiffLine` needs the old line number. The diff issue adds `oldLine` to each `same` and `removed` line in `chat/client/steps.ts`. A line after a cut keeps `null`. A selection whose end has no number on its side takes the nearest known number of that side, and the copy shows the lines.
 
+The old line numbers come from the `diff` of the `tool.result` (thread protocol spec 5.2): unified diff text with the start lines of both files in each hunk head, as the Codex app-server sends a diff for each file and GitHub keeps `diff_hunk`. The Claude driver fills it from the hunks of an Edit or Write result. A result with no `diff` (an older runner, a recording, a result whose tool gives no hunks, or a diff over 32,000 bytes of JSON) shows the diff of the input with no old numbers, as today.
+
 ### 5.5 A part of a page or a diagram
 
 A page is a rendered agent page (an `.html` attachment) or a diagram. The page layer runs inside its frame (question 7.4). The layer reports a pick to the app. The app makes the anchor.
@@ -406,7 +408,7 @@ Wave 3 waits for the runner to serve attachments (runner issue 08), so a page ca
 1. Each item of section 1 passes in a test against the fake driver.
 2. A test sends a message with one note of each kind, kills the runner, and reads the same notes back from the log after the restart.
 3. A test reads a log with an anchor kind of `"shape"`, and the bubble shows the note text and its copy.
-4. A browser test in Chromium and in WebKit shows that the page layer runs, and that an inline script of an agent page, a script file of the app origin with no nonce, and a read of `parent.document` all fail.
+4. A browser test in Chromium (in CI, with a one-time WebKit proof, notes issue 06) shows that the page layer runs, and that an inline script of an agent page, a script file of the app origin with no nonce, and a read of `parent.document` all fail.
 5. A test posts a send request from a page frame. The note goes to the tray, and no message is sent.
 6. A test sends a note whose comment holds `</note>`, and the agent text holds it escaped.
 7. `bun preflight` passes.

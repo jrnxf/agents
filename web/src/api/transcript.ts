@@ -288,7 +288,7 @@ export function workedMs(
   const { startedAt } = fromRowStart(run, view)
   if (startedAt === null) return null
   const ended = run.endedAt === null ? null : Date.parse(run.endedAt)
-  return activeMs(startedAt, view.endedAt ?? ended ?? now, view.waits, now)
+  return activeMs(startedAt, view.endedAt ?? ended ?? now, view.waits)
 }
 
 const TRIGGER_NAMES: Record<ApiRun["trigger"]["kind"], string> = {

@@ -4,6 +4,7 @@ import { resolve, sep } from "node:path"
 import { checkCredential } from "../access/credential"
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
 import { createCanceller } from "../controls/cancel"
+import { createLineServer, type Line, type LineServer } from "../hub/line"
 import { createRunMemory } from "../profile/run"
 import { remember } from "../remember"
 import { createLiveBuffer, type LiveBuffer } from "../runs/live-buffer"
@@ -25,6 +26,7 @@ import {
   type Route,
   type RouteContext,
 } from "./router"
+import { accessRoutes } from "./routes/access"
 import { agentRoutes } from "./routes/agents"
 import { attachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
@@ -120,6 +122,9 @@ export type ServerDeps = {
   // the profile routes answer 503.
   profiles?: ProfileHeads
   profileImages?: Pick<ProfileImages, "states">
+  // The line server of the hub (hub copy spec 5.2). With none, the server
+  // makes its own.
+  line?: LineServer
 }
 
 export type ServerOptions = {
@@ -263,6 +268,8 @@ export function defaultRoutes(
       },
     }),
     ...infoRoutes(deps, config.publicOrigin),
+    ...(deps.line?.routes ?? []),
+    ...accessRoutes(deps, config.publicOrigin),
   ]
 }
 
@@ -428,8 +435,9 @@ export function startServer(options: ServerOptions): HttpServer {
   const { config, deps } = options
   const staticRoot = resolve(options.staticDir ?? defaultStaticDir)
   const liveBuffer = createLiveBuffer(deps.executor)
+  const line = deps.line ?? createLineServer({ db: deps.db })
   const router = new Router([
-    ...defaultRoutes(deps, config, {
+    ...defaultRoutes({ ...deps, line }, config, {
       liveBuffer,
       keepaliveMs: options.sse?.keepaliveMs ?? defaultKeepaliveMs,
     }),
@@ -469,7 +477,7 @@ export function startServer(options: ServerOptions): HttpServer {
 
   async function handle(
     request: Request,
-    server: Bun.Server<undefined>,
+    server: Bun.Server<Line>,
   ): Promise<Response> {
     const url = new URL(request.url)
     const match = router.match(request.method, url.pathname)
@@ -503,6 +511,7 @@ export function startServer(options: ServerOptions): HttpServer {
         byTicketToken: proof.kind === "ticket-token",
         byRunsToken: proof.kind === "runs-token",
         credentialId: proof.kind === "credential" ? proof.credential.id : null,
+        credential: proof.kind === "credential" ? proof.credential : null,
       }
       const response = await match.route.handler(context)
       // A route may set its own value, for example for an SSE stream.
@@ -537,7 +546,7 @@ export function startServer(options: ServerOptions): HttpServer {
     )
   }
 
-  const server = Bun.serve<undefined>({
+  const server = Bun.serve<Line>({
     port: options.port ?? config.listenPort,
     hostname: options.hostname ?? config.listenHost,
     // A hard cap for every route, before a handler reads the body: the upload
@@ -565,6 +574,8 @@ export function startServer(options: ServerOptions): HttpServer {
         )
       }
     },
+    // The line of each runner (hub copy spec 5.2).
+    websocket: line.websocket,
   })
 
   const port = server.port
@@ -577,6 +588,9 @@ export function startServer(options: ServerOptions): HttpServer {
     router,
     stop: async () => {
       liveBuffer.close()
+      // A stop closes each line with 1001 first: Bun would end them with
+      // 1006, which tells the runner nothing.
+      await line.close()
       await server.stop(true)
     },
   }

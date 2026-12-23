@@ -33,7 +33,7 @@ export function workedMs(
     const ticks = live && index === turns.length - 1
     sum +=
       ticks && turn.startedAt !== null
-        ? activeMs(turn.startedAt, now, turn.waits, now)
+        ? activeMs(turn.startedAt, now, turn.waits)
         : (turn.durationMs ?? 0)
   }
   return sum

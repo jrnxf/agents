@@ -57,10 +57,10 @@ export function makeFakeGh(folder: string, state: FakeGhState): FakeGh {
       writeFileSync(stateFile, JSON.stringify(next))
     },
     calls() {
-      return readFileSync(callsFile, "utf8")
-        .split("\n")
-        .filter((line) => line !== "")
-        .map((line) => JSON.parse(line) as FakeGhCall)
+      // A fake that runs now can be in the middle of its append. Only a
+      // line with its line break is whole, so the last piece is left out.
+      const lines = readFileSync(callsFile, "utf8").split("\n").slice(0, -1)
+      return lines.map((line) => JSON.parse(line) as FakeGhCall)
     },
   }
   fake.set(state)

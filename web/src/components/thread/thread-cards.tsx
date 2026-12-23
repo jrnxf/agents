@@ -218,7 +218,7 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
       {fields.map((field, index) => (
         <React.Fragment key={`${index}:${field.label}`}>
           <dt className="text-muted-foreground">{field.label}</dt>
-          <dd className="min-w-0 wrap-break-word whitespace-pre-wrap text-foreground">
+          <dd className="max-h-40 min-w-0 overflow-y-auto wrap-break-word whitespace-pre-wrap text-foreground">
             {field.value}
           </dd>
         </React.Fragment>
@@ -329,7 +329,9 @@ export function ApprovalCardView({
       </CardHead>
       {question !== "" && <CardText>{question}</CardText>}
       {effect !== "" && (
-        <CardText className="text-ui text-muted-foreground">{effect}</CardText>
+        <CardText className="max-h-40 overflow-y-auto text-ui text-muted-foreground">
+          {effect}
+        </CardText>
       )}
       <ApprovalFacts card={card} />
       {noteOpen && (

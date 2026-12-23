@@ -102,6 +102,14 @@ export const lineStateSchema = z.looseObject({
   seq,
   /** The state as the runner keeps it: without the fields of the hub. */
   state: sessionInfoSchema,
+  /**
+   * The time in ms that the state got its name, by the runner clock
+   * (`stateSince` of the summary, spec 5.17). The hub copies it, so it never
+   * uses the time that the frame came. A plain number, as the `at` of an
+   * entry: a frame that fails the schema closes the line, so the hub refuses
+   * a time that its column cannot hold in place of the whole line.
+   */
+  since: z.number().optional(),
 })
 export type LineState = z.infer<typeof lineStateSchema>
 
@@ -213,8 +221,10 @@ export type LinePong = z.infer<typeof linePongSchema>
 // --- The seen mark (spec 5.16) ----------------------------------------------
 
 /**
- * The seen mark of a thread grew on the side that sends it. Each side keeps
- * the larger mark (`raiseSeen`), so a drop or a repeat loses nothing.
+ * The seen mark of a thread grew on the side that sends it. The side that
+ * gets it keeps the larger mark as it is (`takeSeen`), so a drop or a repeat
+ * loses nothing. A side limits only a write of its own devices, by its own
+ * last entry (`raiseSeen`): the sender limited this mark already.
  */
 export const lineSeenSchema = z.looseObject({
   type: z.literal("seen"),

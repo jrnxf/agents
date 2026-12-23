@@ -109,6 +109,12 @@ export type StreamStep = {
    * approval holds the call.
    */
   callStartedAt: number | null
+  /**
+   * How long the call ran before an approval held it. The clock of the row
+   * counts on from here after the resume, as Codex CLI keeps its count
+   * across an approval view.
+   */
+  ranMs: number
   /** When the tool returned. */
   resultAt: number | null
   /** When the usage of the step came: about the end of its model call. */
@@ -500,6 +506,7 @@ function newStep(
     costUsd: null,
     approval: null,
     approvalRequested: false,
+    ranMs: 0,
     reused,
   }
 }
@@ -510,6 +517,22 @@ function newStep(
  * and its final facts only once it finished, so it never shows both.
  */
 export type CallPhase = "writing" | "running" | "finished"
+
+/**
+ * Where the clock of a running call counts from: the resume, less the time
+ * that the call ran before an approval held it. Null while the approval
+ * holds the call.
+ */
+export function callClockStart(step: StreamStep): number | null {
+  return step.callStartedAt === null ? null : step.callStartedAt - step.ranMs
+}
+
+/** The time that a call ran, up to `at`, when an approval holds it there. */
+function ranUntil(step: StreamStep | undefined, at: number | null): number {
+  if (step === undefined) return 0
+  if (step.callStartedAt === null || at === null) return step.ranMs
+  return step.ranMs + Math.max(0, at - step.callStartedAt)
+}
 
 export function callPhase(step: StreamStep): CallPhase {
   if (step.status !== "running" || step.resultAt !== null) return "finished"
@@ -709,6 +732,7 @@ function applyStored(
       // The approval holds the call, so its time bar waits for the resume.
       const patched = patchStep(view, index, {
         callStartedAt: null,
+        ranMs: ranUntil(view.steps[index], at),
         approvalRequested: true,
       })
       return { ...patched, state: "waiting", resumeAsked: false }
@@ -717,6 +741,8 @@ function applyStored(
       const index = indexOfStep(view.steps, event.step, event.toolUseId)
       const patched = patchStep(view, index, {
         callStartedAt: null,
+        // After a reload, the stored approval can come before the request.
+        ranMs: ranUntil(view.steps[index], at),
         approvalRequested: false,
         approval: {
           id: event.id,

@@ -2,9 +2,11 @@
 
 Wave 4. Spec: [more drivers](../spec.md), section 5.5.
 
+Status: built in PR 589.
+
 ## What
 
-1. A command approval and a file change approval each become one `approval` event with four options: Allow (`allow_once`, `accept`), Allow for this session (`allow_always`, `acceptForSession`), Deny (`reject_once`, `decline`), Deny and stop (`reject_once`, `cancel`). The question is the reason of Codex, or "Codex wants to run `<command>`." The effect is the folder and the command, or the files with their change kinds.
+1. A command approval and a file change approval each become one `approval` event with four options: Allow (`allow_once`, `accept`), a session answer (`allow_always`, `acceptForSession`) that names its grant, Deny (`reject_once`, `decline`), Deny and stop (`reject_once`, `cancel`). The question is "Codex wants to run `<command>`." (or the file or stdin title), and the reason of Codex is the "Why" field. The effect is the folder and the command, or the files with their change kinds.
 2. `item/permissions/requestApproval` and `mcpServer/elicitation/request` get a decline, and a line in the log of the thread that says so.
 3. `item/tool/requestUserInput` becomes one `question` event of version 2 (issue 03). The Codex question id goes in the `id` of the item. A question with no options is an item with an empty `options`. The driver maps each reply back by `id`: a label or a text is `answers: [value]`, a skip is an empty list.
 4. A secret question (`isSecret`) never reaches the event or the store. The driver answers it with an empty list and writes "Codex asked for a secret. Type it in Codex CLI, not here."
@@ -29,7 +31,34 @@ An approval and a question must reach the owner, or the turn waits forever. The 
 1. "an answer to a Codex question reaches the wrong question"
 2. "a secret that Codex asks for is stored in the thread log"
 3. "a stop leaves Codex waiting on an approval"
+4. "a Codex command that the owner denies still runs"
+5. "a Codex command with bidi controls reads as another command"
+6. "a Codex approval of an unknown kind shows as a command"
+7. "a Codex answer that the card did not offer declines"
 
 ## Dependencies
 
 Issues 03 and 06.
+
+## What the build changed
+
+- The line for the owner (a decline, a secret) is a tool step named "Codex" that failed, with the line as its output. No event type fits a plain line, and rule 5 adds none. The runner log gets the same line.
+- A question counts as secret unless its `isSecret` is `false`. A missing or odd value never shows the question.
+- A question that does not fit the card (more than four questions or options, the same text or id twice) gets an empty list for each question, and a line.
+- A card that closes with no answer (the end of the turn, a stop of the host) answers `cancel`. "Deny and stop" also stops the turn as a stop does: the interrupt goes out, and the process ends if Codex does not end the turn in 5s.
+- The old v1 methods `execCommandApproval` and `applyPatchApproval` get the v1 deny, `{ "denied": { "rejection": … } }`, and a line.
+- The real check (Codex CLI 0.167.1, `auto` mode): Codex asked before `curl`, "Allow" ran it in place, and "Deny and stop" ended the next turn. Codex starts the command item before it asks, so the card has the step of the call. A real file change approval was not seen: the model answered in text and did not call `apply_patch`.
+- The session answer names its grant, as Codex CLI 0.167.1 does: "Allow this command for the rest of the session", "Allow network access to `<host>` for the rest of the session", "Allow changes to these files for the rest of the session", or "Allow writes under `<grantRoot>` for the rest of the session". A "Session" fact says that the grant lasts until the Codex process ends (2m after the last turn, or a runner restart), across turns. It is a fact and not an effect line, because the effect box scrolls at `max-h-40` and a long command hid the line below its fold. A stdin write offers no session answer, and an option that the card did not offer declines.
+- A command approval of the kind `writeStdin` says "Codex wants to send input to a running command" and shows the input. Its 0.167.1 request has no stdin field, so the card reads `stdin` if it comes, else `command`. Any other kind but `command` and `humanCommand` is declined, with a line.
+- A network approval comes with no command and no folder in Codex CLI 0.167.1, so its title is "Codex wants network access to `<host>`."
+- Control, format, line separator and surrogate characters, and each Default_Ignorable_Code_Point (bidi and zero-width characters, tag characters, variation selectors, the Hangul fillers) in model text show as escapes such as `⟨U+202E⟩`. A literal `⟨` shows as an escape too, so model text cannot pass off its own words as one. A newline in a title, a path, a folder or a host shows as `⟨U+000A⟩`; only the command and the reason keep their lines. A bracket that looks like `⟨` shows as an escape too. A non-spacing mark after three others in a row shows as an escape, so a stack of marks cannot draw over the text next to it. Each effect line stops at 2000 characters, and a value in a title or a label at 200, with a "(cut)" mark. The cut never splits an escape or a surrogate pair. A card fact (such as "Why") scrolls past 10rem, so the facts below it stay in view.
+- The Codex answer has no note field, so the owner's note goes to the Codex turn as a steer after the answer. With "Deny and stop", or when the turn already stopped, the thread gets the line "Codex takes no note with an answer."
+- A second request with the id of one that waits gets its cancel and a log line. Each runner line has a step id with the turn id and a count.
+- The runner starts Codex with `capabilities: null`, so `additionalPermissions` never arrives. If the `exec_permission_approvals` feature is ever on, the card must show those permissions and the session label must name them.
+
+## Later
+
+- A stdin request with no `stdin` field shows its whole `command` line, not only the input.
+- An answer to an approval whose Codex process is gone writes no log line.
+- The check for a reused request id looks only at the open requests of the current turn.
+- The command step in the transcript (`runner/drivers/codex/map.ts`) shows the raw command, so a bidi override still reorders it there, above a card that shows the true command. It gets the same escapes as the card.

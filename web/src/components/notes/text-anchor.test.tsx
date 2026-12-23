@@ -133,4 +133,24 @@ describe("text anchor", () => {
     expect(cut?.at(-1)).toEqual({ text: "…", start: null })
     expect(cut?.[0]?.start).toBe(2)
   })
+
+  // The bug: the shown line starts with a character that the line mark also
+  // has, so the note points at the mark, not at the words.
+  test("a shown line that starts like its line mark maps past the mark", () => {
+    const cases: [string, { text: string; start: number | null }[]][] = [
+      ["- -5 degrees", [{ text: "-5 degrees", start: 2 }]],
+      ["* *em* rest", [{ text: "*em* rest", start: 2 }]],
+      ["1. 1 apple", [{ text: "1 apple", start: 3 }]],
+      [
+        "***x***",
+        [
+          { text: "*x", start: 2 },
+          { text: "*", start: 6 },
+        ],
+      ],
+    ]
+    for (const [thought, pieces] of cases) {
+      expect(shownPieces(thought, firstLine(thought))).toEqual(pieces)
+    }
+  })
 })

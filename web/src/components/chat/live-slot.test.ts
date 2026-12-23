@@ -62,6 +62,7 @@ function callAt(call: Call, t: number): StreamStep {
     costUsd: null,
     approval: null,
     approvalRequested: false,
+    ranMs: 0,
     reused: false,
   }
 }

@@ -57,7 +57,9 @@ cd /srv/agents/app
 sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents pair
 ```
 
-A signed-in device can then pair the next one. If you removed or lost each device, run `agents pair` on the host again.
+Pair each device this way. A signed-in device cannot yet pair the next one. That comes with a later release. If you removed or lost each device, run `agents pair` on the host again.
+
+The link uses `PUBLIC_ORIGIN`, and it must start with `https://`. The session cookie is `Secure` and has the `__Host-` prefix, so a browser does not keep it from a plain `http://` page. A code works one time. It ends after 10 minutes. If it ends first, run `agents pair` again.
 
 The command line of the host (`agents runs`, `agents reminders` and `agents tickets`) does not pair. It sends the runs token. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers).
 

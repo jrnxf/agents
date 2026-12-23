@@ -6,16 +6,19 @@
 // stopped turn writes its end after the message of the next turn. No React
 // and no DOM, so `bun test` covers it.
 import {
+  causeOf,
   foldTurn,
   fromSdkName,
   prLinkEventSchema,
   prMergeCancelledEventSchema,
   replayQuestions,
+  runCancelEventSchema,
   turnEndFacts,
   threadStartEventSchema,
   type ApprovalEvent,
   type QuestionCard,
   type SessionEvent,
+  type SessionState,
   type ThreadPlace,
   type PrLinkEvent,
   type ThreadStartEvent,
@@ -24,7 +27,12 @@ import {
 } from "../protocol"
 import { cutLineOf, type CutLine } from "./cut-turn"
 import { failedLineOf, type FailedLine } from "./failed-line"
-import { isApprovalEvent, isApprovalUpdateEvent, openCardOf } from "./open-card"
+import {
+  isApprovalEvent,
+  isApprovalUpdateEvent,
+  openCardOf,
+  type OpenCard,
+} from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
 import { limitWindowName, resetClockTime } from "./owner-label"
 import { closedQuestionOf, type AnsweredQuestion } from "./question-card"
@@ -78,8 +86,17 @@ export type ThreadStep = {
   child: ChildStep | null
 }
 
-/** The live row: "Run `bun test`", or "Thinking", with the time of the turn. */
-export type LiveRow = { verb: string; argument: string; ms: number }
+/**
+ * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
+ * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
+ * call whose input comes after it opens stays the same row.
+ */
+export type LiveRow = {
+  key: string
+  verb: string
+  argument: string
+  ms: number
+}
 
 /**
  * Who sent a message that is not the owner's words (spec 5.8): a thread of
@@ -390,7 +407,6 @@ function threadStep(
   step: StreamStep,
   folder: string | null,
   waits: readonly Wait[],
-  now: number,
   /** Where an open step ends: now while the turn runs, else its end. */
   end: number,
 ): ThreadStep {
@@ -400,7 +416,7 @@ function threadStep(
     step,
     verb: verbOf(step, folder),
     argument: argumentOf(step, folder),
-    ms: from === null || to === null ? 0 : activeMs(from, to, waits, now),
+    ms: from === null || to === null ? 0 : activeMs(from, to, waits),
     child: childStepOf(step),
   }
 }
@@ -427,8 +443,8 @@ function liveStepOf(
     steps.findLast((s) => s.kind === "tool" && s.status === "running") ??
     steps.findLast((s) => s.status === "running")
   if (open?.kind === "tool") {
-    const { verb, argument } = threadStep(open, folder, waits, now, now)
-    return { verb, argument, ms: workMs }
+    const { verb, argument } = threadStep(open, folder, waits, now)
+    return { key: `step:${open.step}`, verb, argument, ms: workMs }
   }
   if (open?.kind === "text" && open.text.trim() !== "") return null
   const last = steps.at(-1)
@@ -441,7 +457,7 @@ function liveStepOf(
   ) {
     return null
   }
-  return { verb: "Thinking", argument: "", ms: workMs }
+  return { key: "thinking", verb: "Thinking", argument: "", ms: workMs }
 }
 
 /** The first paragraph of a text, and the rest. */
@@ -477,9 +493,13 @@ function limitLine(
 }
 
 /**
- * "You stopped this turn." after a `run.cancel`, unless the entry right
- * after it is a `user.message` with no `queuedId`: on a runner thread, that
- * pair is "Send now", which cuts the turn and sends the message (spec 5.3).
+ * "You stopped this turn." after a `run.cancel`. Its `cause` decides
+ * (protocol spec 5.19): `stop` shows the line, and `send_now` shows none,
+ * because the next turn shows, even when the runner refused its message.
+ * With no `cause` (the log of an older runner) or one that this reader does
+ * not know, the next entry decides: a `user.message` with no `queuedId`
+ * right after it is "Send now", which cuts the turn and sends the message
+ * (thread screens spec 5.3).
  */
 function stoppedLine(
   turn: readonly ThreadEntry[],
@@ -488,9 +508,13 @@ function stoppedLine(
 ): ThreadLine | null {
   const cancel = turn.find((e) => e.event.type === "run.cancel")
   if (cancel === undefined) return null
+  const parsed = runCancelEventSchema.safeParse(cancel.event)
+  const cause = parsed.success ? causeOf(parsed.data) : null
+  if (cause === "send_now") return null
   const at = all.findIndex((e) => e.seq === cancel.seq)
   const next = all[at + 1]?.event
   if (
+    cause !== "stop" &&
     next !== undefined &&
     isUserMessage(next) &&
     (next.queuedId === undefined || next.queuedId === "")
@@ -883,7 +907,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     const end = running
       ? now
       : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
-    const steps = shown.map((s) => threadStep(s, folder, waits, now, end))
+    const steps = shown.map((s) => threadStep(s, folder, waits, end))
     // The end of the turn, by the fold that the runner sets `failed` with.
     const turnEnd = foldTurn(entries.map((e) => e.event))
     const refusals = refusalLines(entries)
@@ -1056,6 +1080,38 @@ export type ThreadStatus =
 /** The tool of a question to the owner. */
 const QUESTION_TOOL = "AskUserQuestion"
 
+/** The state pill while a card waits. */
+function cardStatus(card: OpenCard): ThreadStatus {
+  return card.kind === "question" || card.toolName === QUESTION_TOOL
+    ? { kind: "question" }
+    : { kind: "approval" }
+}
+
+/**
+ * The state pill of a thread from its summary in the list, for the top bar
+ * before the log of the thread loads: the word of `threadStatus`, with no
+ * time, because the summary names no turn. `openCard` is the card that the
+ * list knows for the thread. Null for a thread that waits on a card that the
+ * list does not know: the word is "Approval" or "Question", but not which.
+ */
+export function summaryStatus(
+  state: SessionState,
+  openCard: OpenCard | null,
+): ThreadStatus | null {
+  if (openCard !== null) return cardStatus(openCard)
+  switch (state) {
+    case "running":
+      return { kind: "working", ms: null }
+    case "waiting":
+      return null
+    case "failed":
+      return { kind: "failed" }
+    case "idle":
+    case "ended":
+      return { kind: "done" }
+  }
+}
+
 /**
  * The state pill: "Approval" or "Question" while a card waits, "Working"
  * while the session state is `running` or `waiting`, else "Done" or
@@ -1069,11 +1125,7 @@ export function threadStatus(
 ): ThreadStatus {
   // The same open card as the owner label and the cards (spec 5.4).
   const card = openCardOf(log.entries)
-  if (card !== null) {
-    return card.kind === "question" || card.toolName === QUESTION_TOOL
-      ? { kind: "question" }
-      : { kind: "approval" }
-  }
+  if (card !== null) return cardStatus(card)
   const state = log.state?.state
   const running = turns.findLast((t) => t.running)
   // With no state yet, the entries are all the view has.

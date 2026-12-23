@@ -54,7 +54,6 @@ export const failed: FakeFixture = {
   ],
   gaps: (now) => ({
     stateSince: now - ago(61, 40),
-    latestEvent: "The test “resumes after a drop” times out on a slow network.",
     pullRequests: [],
     uncommitted: { files: 2, added: 31, removed: 4 },
     toPush: null,

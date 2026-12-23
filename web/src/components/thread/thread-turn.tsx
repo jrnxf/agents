@@ -50,6 +50,7 @@ import {
 import * as React from "react"
 
 import { ChildMark } from "./child-mark"
+import { holdLive, type LiveHold, type LiveWant } from "./live-hold"
 import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
@@ -308,6 +309,61 @@ function SystemLine({ line }: { line: ThreadLine }) {
       </span>
     </p>
   )
+}
+
+/**
+ * What the live row of the turn wants to show now: the call that runs or
+ * "Thinking", no row while a text streams in its place, or the end once the
+ * turn ended or a card waits.
+ */
+function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
+  if (!turn.running || turn.waiting) {
+    return { key: "end", value: null, kind: "end" }
+  }
+  const row = turn.liveStep
+  return row === null
+    ? { key: "blank", value: null, kind: "blank" }
+    : { key: row.key, value: row, kind: "label" }
+}
+
+/** Whether two rows say the same words: the clock of the turn aside. */
+function sameWords(a: LiveRow | null, b: LiveRow | null): boolean {
+  return a === null || b === null
+    ? a === b
+    : a.verb === b.verb && a.argument === b.argument
+}
+
+/**
+ * The live row by the hold rule of `holdLive`, or null for no row. A timer
+ * draws the row again when the state that waits can show. The state changes
+ * only when the row changes or a new state waits, so a tick of the clock of
+ * the turn draws once.
+ */
+function useLiveRow(turn: ThreadTurn): LiveRow | null {
+  // The browser clock of the edge that the last timer woke for, so a timer
+  // that fires early still draws past its edge.
+  const [clock, setClock] = React.useState(0)
+  const [prev, setPrev] = React.useState<LiveHold<LiveRow | null> | null>(null)
+  // oxlint-disable-next-line react/purity -- a label stamps the time it first draws, and its hold counts from it
+  const now = Math.max(clock, Date.now())
+  const want = liveWant(turn)
+  const { state, wakeAt } = holdLive(prev, want, now, sameWords)
+  if (state !== prev) setPrev(state)
+  React.useEffect(() => {
+    if (wakeAt === null) return
+    // One millisecond late, so the clock is past the edge when it draws.
+    const timer = setTimeout(
+      () => setClock(Math.max(Date.now(), wakeAt + 1)),
+      Math.max(0, wakeAt - Date.now() + 1),
+    )
+    return () => clearTimeout(timer)
+  }, [wakeAt])
+  const { key, value } = state.shown
+  if (key === want.key) return want.value
+  // A label that holds keeps the clock of the turn going while the next
+  // label waits.
+  if (value === null || want.value === null) return value
+  return { ...value, ms: want.value.ms }
 }
 
 /** The step that runs now, under the text, where new text comes. */
@@ -674,6 +730,10 @@ function ReplyText({
 
 export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   const summaries = useSummaries()
+  const live = useLiveRow(turn)
+  // A label that holds past the end of the turn keeps the turn live: the
+  // fold says "Worked for" and the end lines show once it goes.
+  const holding = live !== null && (!turn.running || turn.waiting)
   return (
     // 8px between the blocks of the agent, as T3 Code spaces its rows.
     <div data-slot="thread-turn" className="flex flex-col gap-2">
@@ -702,7 +762,11 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
       {turn.fold !== null && (
-        <Fold turn={turn.id} fold={turn.fold} steps={turn.steps} />
+        <Fold
+          turn={turn.id}
+          fold={holding ? { ...turn.fold, live: true } : turn.fold}
+          steps={turn.steps}
+        />
       )}
       <ChildSteps steps={turn.steps} summaries={summaries} />
       {turn.pullRequests.map((line) => (
@@ -738,12 +802,15 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
         />
       )}
       {/* Under the text, where new text comes, as Codex and Claude Code place their live line. */}
-      {turn.liveStep !== null && <LiveStep step={turn.liveStep} />}
-      {turn.cut !== null && <CutTurnLine turn={turn.id} line={turn.cut} />}
-      {turn.lines.map((line, index) => (
-        <SystemLine key={index} line={line} />
-      ))}
-      {turn.failed !== null && <FailedTurnLine line={turn.failed} />}
+      {live !== null && <LiveStep step={live} />}
+      {!holding && turn.cut !== null && (
+        <CutTurnLine turn={turn.id} line={turn.cut} />
+      )}
+      {!holding &&
+        turn.lines.map((line, index) => <SystemLine key={index} line={line} />)}
+      {!holding && turn.failed !== null && (
+        <FailedTurnLine line={turn.failed} />
+      )}
     </div>
   )
 }

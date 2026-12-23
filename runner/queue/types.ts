@@ -31,10 +31,15 @@ import type {
 export type DriverFile = AttachmentRef & {
   /**
    * The copy, in `threads/<thread>/files/` of the data folder. Null when
-   * the agent put a file or a link where the folder of the copy goes: the
-   * runner makes no copy through it.
+   * the runner made no copy: see `noCopy`.
    */
   path: string | null
+  /**
+   * Why `path` is null. "blocked": the agent put a file or a link where the
+   * folder of the copy goes, and the runner makes no copy through it.
+   * "failed": the system refused the copy, or has no safe call for it.
+   */
+  noCopy?: "blocked" | "failed"
   /** The media type of an image, from its bytes. */
   mediaType?: string
   width?: number
@@ -152,6 +157,19 @@ export type QuestionAsk = Omit<QuestionEvent, "type" | "id" | "state">
 export type QuestionAnswer = "skip" | { answers: QuestionReply[] }
 
 /**
+ * The rejection of an approval or a question that the store cannot write
+ * (thread protocol 5.15). The owner never saw it, and nothing stopped the
+ * turn: the driver gives the agent a deny, or an empty answer, with this
+ * message, tells the owner why, and lets the turn go on.
+ */
+export class AskRefused extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "AskRefused"
+  }
+}
+
+/**
  * What a driver gives back (runner spec 5.3). The thread host gives the sink
  * to the driver when it makes the driver. A driver writes nothing itself
  * (runner rule 4): each call goes into the serial lane of the thread.
@@ -169,13 +187,15 @@ export type DriverSink = {
   /**
    * A question about a tool call. It resolves with the answer to the
    * approval that the thread host made for it. It rejects when the approval
-   * closed with no answer, as at the end of the turn.
+   * closed with no answer, as at the end of the turn, and with `AskRefused`
+   * when the store cannot write it.
    */
   approval(turn: string, request: ApprovalAsk): Promise<ApprovalReply>
   /**
    * A question of the agent. It resolves with the answer of the owner to the
    * question that the thread host made for it. It rejects when the question
-   * closed with no answer, as at the end of the turn.
+   * closed with no answer, as at the end of the turn, and with `AskRefused`
+   * when the store cannot write it.
    */
   question(turn: string, request: QuestionAsk): Promise<QuestionAnswer>
   /** The data that the driver needs to resume the thread later. */
@@ -221,7 +241,7 @@ export type DriverModes = {
  * of its provider, never on a command line, in a file or in a log.
  */
 export type ToolServerAccess = {
-  urls: { readonly thread: string; readonly pr: string }
+  urls: { readonly thread: string; readonly pr: string; readonly chat: string }
   token: string
   /** Removes the tokens of the other live threads too. */
   redact?: (text: string) => string

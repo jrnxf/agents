@@ -44,6 +44,7 @@ function tool(over: Partial<StreamStep> = {}): StreamStep {
     costUsd: null,
     approval: null,
     approvalRequested: false,
+    ranMs: 0,
     reused: false,
     ...over,
   }

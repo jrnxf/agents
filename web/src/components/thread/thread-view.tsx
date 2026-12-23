@@ -6,6 +6,7 @@
 import {
   formatDuration,
   repositoryLabel,
+  summaryStatus,
   threadStartOf,
   threadStatus,
   threadTitle,
@@ -15,6 +16,7 @@ import {
   type ThreadStatus,
   type ThreadTurn,
 } from "@jrnxf/agents/chat/client"
+import { useQuery } from "@tanstack/react-query"
 import {
   CircleHelpIcon,
   LaptopIcon,
@@ -30,6 +32,7 @@ import {
   usePanelOpen,
 } from "./thread-context"
 import { ThreadLogContext } from "./thread-log-context"
+import { ThreadPanelSkeleton } from "./thread-panel"
 import {
   MoreButton,
   PhoneHeader,
@@ -38,6 +41,12 @@ import {
   PlaceLine,
 } from "./thread-phone"
 import { ThreadTurnView } from "./thread-turn"
+import {
+  protocolArchivedThreadsQuery,
+  protocolInfoQuery,
+  protocolThreadsQuery,
+} from "@/api/protocol-source"
+import { useThreadListSnapshot } from "@/app/thread-list"
 import {
   Conversation,
   ConversationContent,
@@ -126,24 +135,85 @@ function Pill({ className, children, ...props }: React.ComponentProps<"span">) {
   )
 }
 
+/**
+ * A pill in a skeleton, as wide as the pill of `children`. The children
+ * hold the place and do not show.
+ */
+function PillShape({ children }: { children: React.ReactNode }) {
+  return (
+    <Pill
+      aria-hidden
+      className="relative overflow-hidden border-transparent text-transparent [&_svg]:text-transparent"
+    >
+      {children}
+      <Skeleton className="absolute inset-0" />
+    </Pill>
+  )
+}
+
 /** The largest unit of a duration: "4m", "12s", "2h". */
 function shortAge(ms: number): string {
   return formatDuration(Math.floor(ms / 1000)).split(" ")[0] ?? "0s"
 }
 
-function StatePill({ status }: { status: ThreadStatus }) {
+/**
+ * The dashed ring of "Working". Its turn starts at the start of the
+ * document clock, so it keeps its angle, with no jump, when the top bar of
+ * the skeleton gives way to the loaded one.
+ */
+function WorkingRing() {
+  const ref = React.useRef<HTMLSpanElement>(null)
+  React.useLayoutEffect(() => {
+    const ring = ref.current
+    // A test DOM can have no Web Animations.
+    if (ring === null || !("getAnimations" in ring)) return
+    for (const animation of ring.getAnimations()) animation.startTime = 0
+  }, [])
+  return (
+    <span
+      ref={ref}
+      aria-hidden
+      className="size-2.5 animate-spin-slow rounded-full border border-dashed border-current motion-reduce:animate-none"
+    />
+  )
+}
+
+/**
+ * The time of "Working", in a slot as wide as its widest value: "00m"
+ * (23.2px), wider than "23h" and "99d". The time "5s" is 12.6px and "12m"
+ * 23.2px, so with no slot the pill moves at each change of width. Null
+ * holds the slot with a skeleton while the time comes with the log.
+ */
+function TimeSlot({ ms }: { ms: number | null }) {
+  return (
+    <span className="inline-grid meta-size num">
+      <span aria-hidden className="invisible col-start-1 row-start-1">
+        00m
+      </span>
+      {ms === null ? (
+        <Skeleton aria-hidden className="col-start-1 row-start-1" />
+      ) : (
+        <span className="col-start-1 row-start-1">{shortAge(ms)}</span>
+      )}
+    </span>
+  )
+}
+
+function StatePill({
+  status,
+  timePending = false,
+}: {
+  status: ThreadStatus
+  /** The time of "Working" comes with the log: a skeleton holds its place. */
+  timePending?: boolean
+}) {
   switch (status.kind) {
     case "working":
       return (
         <Pill data-slot="thread-state" className="text-live">
-          <span
-            aria-hidden
-            className="size-2.5 animate-spin-slow rounded-full border border-dashed border-current motion-reduce:animate-none"
-          />
+          <WorkingRing />
           Working
-          {status.ms !== null && (
-            <span className="meta-size num">{shortAge(status.ms)}</span>
-          )}
+          {(status.ms !== null || timePending) && <TimeSlot ms={status.ms} />}
         </Pill>
       )
     case "approval":
@@ -252,12 +322,20 @@ function TopBar({
   status,
   reconnecting,
   panel,
+  pending = false,
 }: {
   title: string
   repository: string | undefined
   label: string | null
-  place: string
-  status: ThreadStatus | null
+  /** The place pill, or null until the info of the source loads. */
+  place: string | null
+  /**
+   * The state pill. "unknown" holds its place with a skeleton: the thread
+   * waits on a card that the view does not know yet.
+   */
+  status: ThreadStatus | "unknown" | null
+  /** The skeleton of the view: the log has not loaded. */
+  pending?: boolean
   /** The stream dropped, and the view shows the turns it had. */
   reconnecting: boolean
   panel: { open: boolean; toggle: () => void } | null
@@ -272,10 +350,17 @@ function TopBar({
       <h1 className="min-w-0 truncate text-sm font-semibold">{title}</h1>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {/* The agent pill waits on the gap of the agent (spec 5.14). */}
-        <Pill data-slot="thread-place">
-          <LaptopIcon />
-          {place}
-        </Pill>
+        {place === null ? (
+          <PillShape>
+            <LaptopIcon />
+            This Mac
+          </PillShape>
+        ) : (
+          <Pill data-slot="thread-place">
+            <LaptopIcon />
+            {place}
+          </Pill>
+        )}
         {/* While the stream is down, the state of the thread is old. */}
         {reconnecting ? (
           <Pill
@@ -286,8 +371,14 @@ function TopBar({
             <WifiOffIcon />
             Reconnecting
           </Pill>
+        ) : status === "unknown" ? (
+          // "Approval" and "Question" are as wide.
+          <PillShape>
+            <CircleHelpIcon />
+            Question
+          </PillShape>
         ) : (
-          status !== null && <StatePill status={status} />
+          status !== null && <StatePill status={status} timePending={pending} />
         )}
         {panel !== null && (
           <Tooltip>
@@ -332,32 +423,100 @@ function Shape({ className }: { className: string }) {
   )
 }
 
-/** The shape of three turns while the replay of the log loads. */
+/**
+ * The shape of three turns while the replay of the log loads. The gutter
+ * and the column are those of `ConversationContent`, so each turn comes in
+ * at the edges of its shape.
+ */
 export function ThreadTurnsSkeleton() {
   return (
-    <div
-      data-slot="thread-skeleton"
-      aria-hidden
-      className={cn("mx-auto flex w-full flex-col justify-end px-7", COLUMN)}
-    >
-      {[0, 1, 2].map((turn) => (
-        <div key={turn} className="flex flex-col gap-3">
-          <Shape className="h-9 w-3/5 self-end rounded-xl" />
-          <Shape className="h-[30px] w-44 rounded-lg" />
-          <Skeleton className="h-4 w-4/5" />
-          <Skeleton className="h-4 w-2/3" />
-        </div>
-      ))}
+    <div data-slot="thread-skeleton" aria-hidden className="px-4 md:px-5">
+      <div className={cn("mx-auto flex w-full flex-col justify-end", COLUMN)}>
+        {[0, 1, 2].map((turn) => (
+          <div key={turn} className="flex flex-col gap-3">
+            <Shape className="h-9 w-3/5 self-end rounded-xl" />
+            <Shape className="h-[30px] w-44 rounded-lg" />
+            <Skeleton className="h-4 w-4/5" />
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
 
+/** What the top bar shows of a thread: its title, place and state. */
+type TopBarHead = {
+  title: string
+  repository: string | undefined
+  label: string | null
+  place: string | null
+  status: ThreadStatus | "unknown" | null
+}
+
+/**
+ * "This Mac" for a thread of the own runner, else "Mac" (spec 5.2). Null
+ * until the info of the source loads, so the pill does not change its word.
+ */
+function placeOf(
+  runner: string | undefined,
+  info: SourceInfo | null,
+): string | null {
+  if (info === null) return null
+  return runner === info.id ? "This Mac" : "Mac"
+}
+
+/**
+ * The top bar of a thread from its summary in the thread list, before its
+ * log loads, or null when the list does not hold it. The skeleton shows the
+ * same title and pills that the view will show, so no pill moves when the
+ * log comes. Only the time of "Working" comes with the log.
+ */
+function useSummaryHead(threadId: string | undefined): TopBarHead | null {
+  const snapshot = useThreadListSnapshot()
+  // On a cold load the list of the window has not loaded yet, but the loader
+  // of the route has read the threads of the source. This reads the cache.
+  const { data: loaded } = useQuery({ ...protocolThreadsQuery, enabled: false })
+  const { data: archived } = useQuery({
+    ...protocolArchivedThreadsQuery,
+    enabled: false,
+  })
+  const { data: loadedInfo } = useQuery({
+    ...protocolInfoQuery,
+    enabled: false,
+  })
+  if (threadId === undefined) return null
+  const summary =
+    [...snapshot.all, ...snapshot.archived].find(
+      (one) => one.sourceKind === "runner" && one.summary.id === threadId,
+    )?.summary ??
+    [...(loaded ?? []), ...(archived ?? [])].find((one) => one.id === threadId)
+  if (summary === undefined) return null
+  const info =
+    snapshot.sources.find((source) => source.config.kind === "runner")?.info ??
+    loadedInfo ??
+    null
+  return {
+    title: summary.title ?? "New thread",
+    repository: summary.place.repository,
+    label: repositoryLabel(summary.place),
+    place: placeOf(summary.runner, info),
+    status:
+      summaryStatus(summary.state, snapshot.openCards.get(threadId) ?? null) ??
+      "unknown",
+  }
+}
+
 /**
  * The view of a thread before its stream says anything. The thread route
- * shows it while it loads too, so the owner sees one skeleton.
+ * shows it while it loads too, so the owner sees one skeleton. The top bar
+ * shows what the thread list knows of the thread, with the toggle of the
+ * panel, in the places of the top bar of the view.
  */
-export function ThreadViewSkeleton() {
+export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
   const phone = useIsPhone()
+  const head = useSummaryHead(threadId)
+  const [panelOpen, togglePanel] = usePanelOpen(threadId)
   if (phone) {
     return (
       <div
@@ -378,17 +537,33 @@ export function ThreadViewSkeleton() {
       aria-busy
       className="flex h-full min-h-0 flex-col"
     >
-      <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5">
-        <SidebarButton />
-        <Shape className="size-4 rounded" />
-        <Skeleton className="h-4 w-64" />
-        <div className="ml-auto flex items-center gap-1.5">
-          <Shape className="h-6 w-20 rounded-full" />
-          <Shape className="h-6 w-24 rounded-full" />
+      {head === null ? (
+        <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5">
+          <SidebarButton />
+          <Shape className="size-4 rounded" />
+          <Skeleton className="h-4 w-64" />
+          <div className="ml-auto flex items-center gap-1.5">
+            <PillShape>
+              <LaptopIcon />
+              This Mac
+            </PillShape>
+            <Shape className="h-6 w-21 rounded-full" />
+            <Shape className="size-7 rounded-md" />
+          </div>
+        </header>
+      ) : (
+        <TopBar
+          {...head}
+          pending
+          reconnecting={false}
+          panel={{ open: panelOpen, toggle: togglePanel }}
+        />
+      )}
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col justify-end overflow-hidden">
+          <ThreadTurnsSkeleton />
         </div>
-      </header>
-      <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
-        <ThreadTurnsSkeleton />
+        {panelOpen && <ThreadPanelSkeleton />}
       </div>
     </div>
   )
@@ -551,15 +726,12 @@ export function ThreadView({
   const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")
   // "This Mac" for a thread of the own runner. Else "Mac": each thread of
   // the protocol runs on a Mac until the host runner moves to it (5.2).
-  const place =
-    start !== null && info !== null && start.runner === info.id
-      ? "This Mac"
-      : "Mac"
+  const place = placeOf(start?.runner, info)
 
   if (connection === "not_found") return <ThreadGone />
   if (!log.live && log.entries.length === 0) {
     return slots.down === undefined ? (
-      <ThreadViewSkeleton />
+      <ThreadViewSkeleton threadId={threadId} />
     ) : (
       <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
         <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b pr-4 pl-5">
@@ -590,7 +762,7 @@ export function ThreadView({
                     repository={start?.place.repository}
                     rest={
                       <>
-                        <span className="shrink-0">{place}</span>
+                        <span className="shrink-0">{place ?? "Mac"}</span>
                         <PhoneState
                           status={status}
                           reconnecting={reconnecting}

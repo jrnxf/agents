@@ -56,6 +56,30 @@ export async function toError(response: Response): Promise<ApiRequestError> {
   )
 }
 
+// The device holds no valid credential: no cookie, or one that the hub
+// removed or that ended (sign-in spec 5.5). The first 401 `signin_required`
+// turns the gate on, and the app then shows the sign-in page in place of the
+// screen. A sign-in loads the page again, which turns it off.
+let signinRequired = false
+const signinListeners = new Set<() => void>()
+
+export const signinGate = {
+  /** True after an answer said that this device must sign in. */
+  get: (): boolean => signinRequired,
+  subscribe: (listener: () => void): (() => void) => {
+    signinListeners.add(listener)
+    return () => {
+      signinListeners.delete(listener)
+    }
+  },
+}
+
+function requireSignin(): void {
+  if (signinRequired) return
+  signinRequired = true
+  for (const listener of signinListeners) listener()
+}
+
 export type ApiClient = {
   get<T>(path: string, signal?: AbortSignal): Promise<T>
   post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T>
@@ -96,7 +120,15 @@ export function createClient(fetcher: Fetcher = fetch): ApiClient {
         0,
       )
     }
-    if (!response.ok) throw await toError(response)
+    if (!response.ok) {
+      const error = await toError(response)
+      if (error.status === 401 && error.code === "signin_required") {
+        requireSignin()
+      }
+      throw error
+    }
+    // A delete of the access paths answers 204 with no body.
+    if (response.status === 204) return undefined as T
     const parsed = await readJson(response)
     if (parsed === undefined) {
       throw new ApiRequestError(

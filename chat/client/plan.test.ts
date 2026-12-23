@@ -37,6 +37,7 @@ function call(n: number, toolName: string, input: StreamStep["input"]) {
     costUsd: null,
     approval: null,
     approvalRequested: false,
+    ranMs: 0,
     reused: false,
   } satisfies StreamStep
 }

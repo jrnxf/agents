@@ -81,3 +81,20 @@ export async function checkCredential(
   }
   return { id: row.id, kind: row.kind, runnerId: row.runnerId }
 }
+
+/**
+ * Writes the last use of a credential that stays in use with no new check:
+ * the line of a runner, open for days. Without it, a line that stays up for
+ * the idle limit leaves a credential that the next connect refuses. Writes
+ * at most once a minute, as `checkCredential` does, and keeps the address.
+ */
+export async function refreshCredentialUse(
+  db: Db,
+  id: string,
+  now: Date,
+): Promise<void> {
+  await recordCredentialUse(db, id, {
+    at: now,
+    notAfter: new Date(now.getTime() - LAST_USE_WRITE_INTERVAL_MS),
+  })
+}

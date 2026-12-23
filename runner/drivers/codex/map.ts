@@ -1,6 +1,8 @@
 // The map of Codex app-server notifications to the events of a turn (more
 // drivers spec, section 5.4). It reads with loose schemas, and it skips a
 // kind that it does not know, with one log line per kind (rule 4).
+
+import { TOOL_SERVERS, type ToolServerName } from "../../tools/tool"
 import {
   agentMessageItem,
   commandItem,
@@ -33,6 +35,23 @@ type Step = {
   toolUseId: string
   startedAt: number
 }
+
+/**
+ * The Codex name of a server of the tools for threads. Codex merges a
+ * `config` entry into the owner's own `[mcp_servers.<name>]` of the same
+ * name, so a plain `pr` met an owner's stdio `pr` and Codex 0.167.1 refused
+ * `thread/start` ("url is not supported for stdio"). T3 Code names its one
+ * server after the product too (`t3-code`). The prefix stays
+ * out of the stored events: a tool call reads as `mcp__thread__start`, as
+ * it does for Claude.
+ */
+export function codexServerName(name: ToolServerName): string {
+  return `agents_${name}`
+}
+
+const runnerServers = new Map<string, string>(
+  TOOL_SERVERS.map((name) => [codexServerName(name), name]),
+)
 
 /** The notifications of a turn, each with the turn id it names. */
 export const turnMethods = new Set([
@@ -185,7 +204,7 @@ function toolOf(
       if (!one.success) return null
       const { server, tool, result, error, status } = one.data
       return {
-        name: `mcp__${server}__${tool}`,
+        name: `mcp__${runnerServers.get(server) ?? server}__${tool}`,
         input: asObject(one.data.arguments),
         output:
           error?.message ??
@@ -239,6 +258,8 @@ export function makeCodexMap(options: {
   const { now, log } = options
   let nextStep = options.nextStep
   const open = new Map<string, Step>()
+  // The last payload of each open item, for the approval that names it.
+  const items = new Map<string, unknown>()
   let lastModelStep: number | null = null
   let text: string | null = null
   let usage = noTokens()
@@ -251,6 +272,7 @@ export function makeCodexMap(options: {
   }
 
   function begin(id: string, type: string, item: unknown): MapOut[] {
+    items.set(id, item)
     if (open.has(id)) return []
     if (type === "agentMessage" || type === "reasoning") {
       const kind = type === "agentMessage" ? "text" : "thinking"
@@ -293,6 +315,7 @@ export function makeCodexMap(options: {
   function end(id: string, type: string, item: unknown): MapOut[] {
     const out = begin(id, type, item)
     const step = open.get(id)
+    items.delete(id)
     if (step === undefined) return out
     open.delete(id)
     const durationMs = Math.max(0, now() - step.startedAt)
@@ -477,11 +500,40 @@ export function makeCodexMap(options: {
         })
       }
       open.clear()
+      items.clear()
       return out
+    },
+    /** The step and the last payload of an open item. */
+    lookup(itemId: string): { step: number | null; item: unknown } {
+      return {
+        step: open.get(itemId)?.step ?? null,
+        item: items.get(itemId) ?? null,
+      }
+    },
+    /**
+     * A line for the owner, as a tool step that failed: the runner
+     * answered a request of Codex by itself.
+     */
+    notice(toolName: string, toolUseId: string, text: string): MapOut[] {
+      const step = nextStep++
+      const events: StoredEventBody[] = [
+        { type: "step.start", step, kind: "tool", toolName, toolUseId },
+        { type: "tool.input", step, toolName, toolUseId, input: {} },
+        { type: "tool.result", step, toolUseId, isError: true, output: text },
+        {
+          type: "step.end",
+          step,
+          kind: "tool",
+          status: "error",
+          durationMs: 0,
+        },
+      ]
+      return events.map((event) => ({ kind: "event", event }))
     },
     /** Starts the count of a new turn. */
     reset() {
       open.clear()
+      items.clear()
       lastModelStep = null
       text = null
       usage = noTokens()

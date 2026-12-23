@@ -1,15 +1,14 @@
-<!-- The source of the PNG app icons in web/public. It has square corners,
-     because iOS and Android round the icon themselves. Make the PNGs with:
+<!-- The source of the PNG app icons in web/public: the tiller leaf on the
+     green tile. It has square corners, because iOS and Android round the
+     icon themselves. The leaf takes 56% of the tile. Make the PNGs with:
      rsvg-convert -w 180 -h 180 web/icons/app-icon.svg -o web/public/apple-touch-icon.png
      (and 192 and 512 for web/public/icon-192.png and icon-512.png) -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" fill="#171717" />
-  <g transform="translate(6.4 6.4) scale(0.8)" fill="none" stroke="#fafafa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M12 8V4H8" />
-    <rect width="16" height="12" x="4" y="8" rx="2" />
-    <path d="M2 14h2" />
-    <path d="M20 14h2" />
-    <path d="M15 13v2" />
-    <path d="M9 13v2" />
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#c2de67" />
+  <svg x="112.64" y="112.64" width="286.72" height="286.72" viewBox="32 32 192 192">
+    <g fill="#171717">
+      <path d="M32 224V128A96 96 0 0 1 128 32H224A116.063291139 116.063291139 0 0 1 144.08 114.56A114 114 0 0 0 62 224Z" />
+      <path d="M90 224A86 86 0 0 1 151.92 141.44A144.063291139 144.063291139 0 0 0 224 93.23079251V128A96 96 0 0 1 128 224Z" />
+    </g>
+  </svg>
 </svg>

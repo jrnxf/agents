@@ -1,6 +1,8 @@
 # Attachment copy races
 
-Status: not built.
+Status: built in PR 582. The live check found that the sandbox refuses the swap of `files`, so item 1 ships no code. The pull request holds the three answers and two follow-ups.
+
+The review of PR 582 changed item 2. The check reads the real path of the open folder from its descriptor, in place of an inode compare. A volume with no clones (HFS+) gets a plain copy that keeps the same guards, and a copy that the system refuses logs its errno and goes with no path. The follow-ups are issues 21, 22 and 23.
 
 A follow-up of issue 10. The re-review of the Claude attachments pull request (PR 560) found two races that the pull request left open, and two small faults. Spec: [the runner](../spec.md), section 5.9. Code: `runner/drivers/claude/driver.ts`, `runner/attachments/copies.ts`.
 

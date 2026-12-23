@@ -4,7 +4,7 @@
 // Images go as base64 blocks. Other files go into the sandbox, and the text
 // of the message gets one `Attached:` line for each.
 
-import { imageBlock } from "@jrnxf/agents/chat/server"
+import { imageBlock, nameBreaksLine } from "@jrnxf/agents/chat/server"
 
 import {
   chatTotalsIn,
@@ -403,9 +403,14 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 }
 
 // The last part of the path, as the upload route takes a name: at most 255
-// characters, with no control character.
+// characters, and `_` for each character that would break its line of text
+// (`nameBreaksLine`: a control character, a line or paragraph separator, a
+// bidi control). The upload route refuses such a name. The agent picks this
+// one, so it gets a name that shows as what it is.
 function shownName(raw: string): string {
   const last = raw.split("/").findLast((part) => part !== "") ?? ""
-  const clean = Array.from(last.replace(/\p{Cc}/gu, "_")).slice(0, 255)
+  const clean = Array.from(last, (char) =>
+    nameBreaksLine(char) ? "_" : char,
+  ).slice(0, 255)
   return clean.length === 0 ? "file" : clean.join("")
 }

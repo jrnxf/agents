@@ -11,7 +11,7 @@ Wave 4. Spec: [the hub copy and the mailbox](../spec.md), section 5.9, rule 6, d
 3. A new command to a thread of the runner gets 409 with `runner_removed`.
 4. The copy stays readable, with a mark "Removed" on its rows.
 5. The Machines card of the runner has "Delete its threads from the hub", which calls `DELETE /v1/runners/:id/copy`. The confirm says how many threads it deletes.
-6. A new line of the same runner, after a new pairing, clears `removed_at`, and the copy goes on from its `seq`.
+6. A new line of the same runner, after a new pairing, clears `removed_at`, and the copy goes on from its `seq`. Today `openRunner` of `platform/db/hub-line.ts` keeps `removed_at`: this issue changes it.
 
 ## Why
 

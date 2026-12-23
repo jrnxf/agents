@@ -1,0 +1,4 @@
+{"type":"run.cancel","from":"running","step":3,"cause":"stop"}
+{"type":"run.cancel","from":"running","step":null,"cause":"send_now"}
+{"type":"run.cancel","from":"running","step":2,"cause":"timeout"}
+{"type":"run.cancel","from":"queued","step":null}

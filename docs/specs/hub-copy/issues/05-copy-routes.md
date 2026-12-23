@@ -11,7 +11,7 @@ The hub serves the paths of protocol section 5.11 from the copy, behind a device
 1. `GET /v1/threads`: the summaries of `thread_copies` with no `gone_at`, newest `lastAt` first, 200 on a page. Each summary gets `owner` (with `owner.name` of issue 01), `mailboxWaiting` and the gap fields.
 2. `GET /v1/threads/events`: the changes after a `change` cursor, then `live`. A write wakes the streams through an in-process bus. A cursor older than the oldest tombstone gets `reset`.
 3. `GET /v1/threads/:thread/events`: the entries after the cursor from `thread_entries`, then each new entry, `state` and delta as it comes. `tail=<n>` and `GET …/history` read the index of the turn starts.
-4. `PUT /v1/threads/:thread/seen`: the larger value wins. A write that raises the mark sends a `seen` frame on the line (issue 03).
+4. `PUT /v1/threads/:thread/seen`: the larger value wins, with `raiseSeen` of `platform/db/copy.ts`. A write that raises the mark sends a `seen` frame on the line (issue 03). A runner mark is never limited by the hub copy. Only a phone mark is.
 5. Each stream joins the map from credential id to connections of the sign-in spec, so a removal closes it.
 6. When the first app stream of a thread opens, this issue calls the `watch` function of issue 03 with `watched: true`. When the last one closes, it calls it with `false`. Issue 03 builds the function.
 

@@ -114,16 +114,20 @@ test("a script of an agent page runs in the page frame", async ({ page }) => {
   // The sandbox lets a page navigate its own frame, and an outside page has
   // no nonce policy. Only the `frame-src` of the app (here `default-src
   // 'self'`) keeps the frame in its `srcdoc`. The outside page would post a
-  // message, but the app must refuse it before any request.
+  // message, but the app must refuse it before any request. The route is in
+  // place before the frame, so a broken policy fails fast here, and no
+  // request leaves the machine.
   let outsideRequests = 0
+  let markLoaded: ((result: string) => void) | undefined
   const loaded = new Promise<string>((done) => {
-    void page.route(`${OUTSIDE}**`, (route) => {
-      outsideRequests += 1
-      done("loaded")
-      return route.fulfill({
-        contentType: "text/html",
-        body: `<script>parent.postMessage({ source: "outside", type: "loaded" }, "*")</script>`,
-      })
+    markLoaded = done
+  })
+  await page.route(`${OUTSIDE}**`, (route) => {
+    outsideRequests += 1
+    markLoaded?.("loaded")
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<script>parent.postMessage({ source: "outside", type: "loaded" }, "*")</script>`,
     })
   })
   const refused = page.evaluate(

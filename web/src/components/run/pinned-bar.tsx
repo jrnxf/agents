@@ -59,10 +59,22 @@ export function useAnchors(): {
 const IN_VIEW_RATIO = 0.6
 
 /**
+ * The height of the queue of the composer over the end of the transcript,
+ * or 0 with no queue. The queue sets it as --conversation-overlay on a box
+ * above the transcript, so an element in the transcript inherits it.
+ */
+export function overlayHeight(element: Element): number {
+  const value = getComputedStyle(element).getPropertyValue(
+    "--conversation-overlay",
+  )
+  return Number.parseFloat(value) || 0
+}
+
+/**
  * Watches the buttons at the steps. True when all of them left the frame of
  * the transcript, so the pinned bar must stand in. With several approval
  * cards, buttons of one card in view are enough: the owner has an answer at
- * hand.
+ * hand. Buttons under the queue of the composer count as out of view.
  */
 export function useLeftView(anchors: Anchors): boolean {
   const [inView, setInView] = React.useState<ReadonlyMap<Element, boolean>>(
@@ -74,30 +86,179 @@ export function useLeftView(anchors: Anchors): boolean {
     const root = first.closest<HTMLElement>(
       "[data-slot=message-scroller-viewport]",
     )
-    const observer = new IntersectionObserver(
-      (entries) =>
-        setInView((current) => {
-          // The buttons of an answered card are gone from the page.
-          const next = new Map(
-            [...current].filter(([element]) => element.isConnected),
+    // The observer reports at each threshold, many times for one change of
+    // in view, so the state keeps its map when no answer changed.
+    const report = (entries: IntersectionObserverEntry[]) =>
+      setInView((current) => {
+        // The buttons of an answered card are gone from the page.
+        const next = new Map(
+          [...current].filter(([element]) => element.isConnected),
+        )
+        for (const entry of entries) {
+          next.set(
+            entry.target,
+            entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO,
           )
-          for (const entry of entries) {
-            next.set(
-              entry.target,
-              entry.isIntersecting && entry.intersectionRatio >= IN_VIEW_RATIO,
-            )
-          }
-          return next
-        }),
-      { root, threshold: [0, IN_VIEW_RATIO, 1] },
-    )
-    for (const element of anchors.values()) observer.observe(element)
-    return () => observer.disconnect()
+        }
+        const same =
+          next.size === current.size &&
+          [...next].every(([element, seen]) => current.get(element) === seen)
+        return same ? current : next
+      })
+    // The queue lies over the end of the transcript, so the frame stops at
+    // its top. The queue grows and shrinks, and an observer keeps the margin
+    // it got, so a new height makes a new observer.
+    let observer: IntersectionObserver | null = null
+    let overlay = -1
+    const observe = () => {
+      const height = overlayHeight(root ?? first)
+      if (height === overlay) return
+      overlay = height
+      observer?.disconnect()
+      observer = new IntersectionObserver(report, {
+        root,
+        rootMargin: `0px 0px ${-height}px 0px`,
+        threshold: [0, IN_VIEW_RATIO, 1],
+      })
+      for (const element of anchors.values()) observer.observe(element)
+    }
+    observe()
+    // The queue sets its height on the style of a box above the transcript.
+    const styles = new MutationObserver(observe)
+    for (let box = first.parentElement; box !== null; box = box.parentElement) {
+      styles.observe(box, { attributes: true, attributeFilter: ["style"] })
+    }
+    return () => {
+      styles.disconnect()
+      observer?.disconnect()
+    }
   }, [anchors])
   // Buttons with no report yet count as in view, so the bar never flashes.
   return (
     anchors.size > 0 &&
     [...anchors.values()].every((element) => inView.get(element) === false)
+  )
+}
+
+/**
+ * Hides the "Latest" pill of the transcript while it lies over the buttons
+ * at the steps, so they stay in reach. The pill keeps its place above the
+ * composer, as the scroll button of T3 Code does, and the buttons win the
+ * spot: it sets data-pill-over-buttons on the run view, and the pill hides
+ * on it (ConversationScrollButton). A queue of notes or a short view can
+ * put the buttons in the strip of the pill. The check runs in a layout
+ * effect and in the scroll and observer callbacks, before the frame paints,
+ * so the pill never shows over the buttons for a frame.
+ */
+export function usePillClear(anchors: Anchors): void {
+  React.useLayoutEffect(() => {
+    const [first] = anchors.values()
+    if (first === undefined) return
+    const host = first.closest<HTMLElement>("[data-slot=run-view]")
+    const viewport = first.closest<HTMLElement>(
+      "[data-slot=message-scroller-viewport]",
+    )
+    const pill = viewport === null ? null : latestPill(viewport)
+    if (host === null || viewport === null || pill === null) return
+    const check = () => {
+      const box = restingBox(pill)
+      const over =
+        box !== null &&
+        [...anchors.values()].some((anchor) =>
+          controlsOf(anchor).some((control) =>
+            overlaps(box, control.getBoundingClientRect()),
+          ),
+        )
+      host.toggleAttribute("data-pill-over-buttons", over)
+    }
+    check()
+    viewport.addEventListener("scroll", check, { passive: true })
+    // A new size of the view, of the buttons or of the pill moves one of
+    // them.
+    const sizes = new ResizeObserver(check)
+    sizes.observe(viewport)
+    sizes.observe(pill)
+    for (const anchor of anchors.values()) sizes.observe(anchor)
+    // The pill sits above the queue, which sets its height on the style of a
+    // box above the transcript.
+    const styles = new MutationObserver(check)
+    for (let box = pill.parentElement; box !== null; box = box.parentElement) {
+      styles.observe(box, { attributes: true, attributeFilter: ["style"] })
+    }
+    return () => {
+      viewport.removeEventListener("scroll", check)
+      sizes.disconnect()
+      styles.disconnect()
+      host.removeAttribute("data-pill-over-buttons")
+    }
+  }, [anchors])
+}
+
+/**
+ * How far the jump to the buttons of an anchor lifts them above where it
+ * puts them (`bottom`, the end of the buttons in the page), so they land
+ * above the "Latest" pill with the gap that the pill keeps to the queue.
+ * Zero when the pill is not over their columns, as on a wide view.
+ */
+export function pillLift(
+  viewport: HTMLElement,
+  anchor: HTMLElement,
+  bottom: number,
+): number {
+  const pill = latestPill(viewport)
+  const box = pill === null ? null : restingBox(pill)
+  if (pill === null || box === null) return 0
+  const across = controlsOf(anchor).some((control) => {
+    const { left, right } = control.getBoundingClientRect()
+    return left < box.right && box.left < right
+  })
+  if (!across) return 0
+  const view = viewport.getBoundingClientRect()
+  const queueTop =
+    view.top + viewport.clientTop + viewport.clientHeight - overlayHeight(pill)
+  const gap = Math.max(0, queueTop - box.bottom)
+  return Math.max(0, bottom - (box.top - gap))
+}
+
+/** The "Latest" pill of the transcript, next to its view. */
+function latestPill(viewport: HTMLElement): HTMLElement | null {
+  return (
+    viewport.parentElement?.querySelector<HTMLElement>(
+      "[data-slot=message-scroller-button][data-direction=end]",
+    ) ?? null
+  )
+}
+
+/**
+ * The box of the pill where it rests, or null while it is not in the page.
+ * It slides and scales in with translate and scale, so its layout box tells
+ * its place, and the horizontal center comes from its painted box. It counts
+ * while it is out too: the pill is hidden before it slides in over buttons.
+ */
+function restingBox(pill: HTMLElement): DOMRect | null {
+  const parent = pill.offsetParent
+  if (parent === null) return null
+  const painted = pill.getBoundingClientRect()
+  const center = (painted.left + painted.right) / 2
+  const top =
+    parent.getBoundingClientRect().top + parent.clientTop + pill.offsetTop
+  return new DOMRect(
+    center - pill.offsetWidth / 2,
+    top,
+    pill.offsetWidth,
+    pill.offsetHeight,
+  )
+}
+
+/** The controls in an anchor, or the anchor itself with none. */
+function controlsOf(anchor: HTMLElement): Element[] {
+  const controls = [...anchor.querySelectorAll("button, a[href]")]
+  return controls.length > 0 ? controls : [anchor]
+}
+
+function overlaps(a: DOMRect, b: DOMRect): boolean {
+  return (
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
   )
 }
 

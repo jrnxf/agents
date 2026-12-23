@@ -6,6 +6,7 @@
 // no DOM, so `bun test` covers it.
 import { createTwoFilesPatch } from "diff"
 
+import { STEP_ARGUMENT_KEYS, type Json } from "../protocol"
 import {
   diffView,
   terminalView,
@@ -14,7 +15,6 @@ import {
   type TerminalView,
 } from "./steps"
 
-import type { Json } from "../protocol"
 import type { ApiJsonObject, StreamStep } from "./run-stream"
 
 /**
@@ -27,17 +27,9 @@ export function isBuiltinStep(step: StreamStep): boolean {
   )
 }
 
-// The field of the input that the tool line shows, by tool.
-const builtinArgumentKeys: Record<string, readonly string[]> = {
-  Bash: ["command"],
-  Edit: ["file_path"],
-  Write: ["file_path"],
-  Read: ["file_path"],
-  Grep: ["pattern"],
-  Glob: ["pattern"],
-  Skill: ["skill"],
-  Agent: ["description", "subagent_type"],
-}
+// The field of the input that the tool line shows, by tool: the keys of the
+// protocol, so `latestEvent` names the same argument.
+const builtinArgumentKeys = STEP_ARGUMENT_KEYS
 
 const text = (value: Json | undefined): string | null =>
   typeof value === "string" ? value : null

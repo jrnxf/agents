@@ -105,11 +105,10 @@ function callTime(
   step: StreamStep,
   group: CallGroup,
   waits: readonly Wait[],
-  now: number,
 ): number {
   const from = stepStart(step)
   if (from === null || step.resultAt === null) return group.durationMs ?? 0
-  return activeMs(from, step.resultAt, waits, now)
+  return activeMs(from, step.resultAt, waits)
 }
 
 /**
@@ -122,12 +121,11 @@ function runTime(
   step: StreamStep,
   group: CallGroup,
   waits: readonly Wait[],
-  now: number,
 ): number {
   if (callPhase(step) !== "finished") return 0
   const from = step.callStartedAt ?? step.inputAt
   if (from === null || step.resultAt === null) return group.durationMs ?? 0
-  return activeMs(from, step.resultAt, waits, now)
+  return activeMs(from, step.resultAt, waits)
 }
 
 /** The paths that a command names, without options and URLs. */
@@ -717,7 +715,8 @@ function waitedIn(
   const end = to ?? now
   let ms = 0
   for (const wait of waits) {
-    const overlap = Math.min(end, wait.to ?? now) - Math.max(from, wait.from)
+    // An open wait holds all of the span after its start, as in `activeMs`.
+    const overlap = Math.min(end, wait.to ?? end) - Math.max(from, wait.from)
     if (overlap > 0) ms += overlap
   }
   return ms
@@ -737,11 +736,9 @@ export function buildOutline(input: OutlineInput): Outline {
   const runStart = starts.length === 0 ? null : Math.min(...starts)
   const runEnd = live ? now : maxOf(allSteps.map(stepEnd))
   const offset = (at: number | null) =>
-    at === null || runStart === null ? 0 : activeMs(runStart, at, waits, now)
+    at === null || runStart === null ? 0 : activeMs(runStart, at, waits)
   const totalMs =
-    runStart === null || runEnd === null
-      ? 0
-      : activeMs(runStart, runEnd, waits, now)
+    runStart === null || runEnd === null ? 0 : activeMs(runStart, runEnd, waits)
 
   const toCall = (item: Extract<Flat, { kind: "call" }>): OutlineCall => {
     const { step, group, turn } = item
@@ -763,8 +760,8 @@ export function buildOutline(input: OutlineInput): Outline {
         step.approval === null
           ? 0
           : waitedIn(stepStart(step), step.resultAt, waits, now),
-      ms: callTime(step, group, waits, now),
-      runMs: runTime(step, group, waits, now),
+      ms: callTime(step, group, waits),
+      runMs: runTime(step, group, waits),
     }
   }
 
@@ -899,7 +896,7 @@ export function buildOutline(input: OutlineInput): Outline {
     const end = next !== undefined ? stepStart(next.first) : runEnd
     const atMs = offset(start)
     const durationMs =
-      start === null || end === null ? 0 : activeMs(start, end, waits, now)
+      start === null || end === null ? 0 : activeMs(start, end, waits)
     const calls = draft.sections.flatMap((s) => [...s.calls, ...s.running])
     // The counts of the chapter cover the calls that ended, as its call
     // count does. The tasks below also read the calls that run.

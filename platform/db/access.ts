@@ -3,8 +3,20 @@
 // 5.10). Each row holds a digest, never a secret. platform/access/ makes the
 // secrets and their digests.
 
-import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm"
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm"
 
+import { listenChannel, type ChannelListener } from "./listen"
 import { run, type Db } from "./pool"
 import { inTransaction, ormOf } from "./runs"
 import {
@@ -13,6 +25,8 @@ import {
   hubIdentity,
   pushSubscriptions,
 } from "./schema"
+
+import type { PoolClient } from "pg"
 
 export type AccessKind = "device" | "runner"
 export type AccessClient = "browser" | "mac-app" | "phone-app" | "runner"
@@ -48,17 +62,20 @@ export async function findCredentialByDigest(
 /**
  * Writes the last use of a credential, unless another request wrote one at
  * `notAfter` or later. So two services or two requests at one time write it
- * once.
+ * once. A use with no `address` (an open line) keeps the last address.
  */
 export async function recordCredentialUse(
   db: Db,
   id: string,
-  use: { at: Date; address: string | null; notAfter: Date },
+  use: { at: Date; address?: string | null; notAfter: Date },
 ): Promise<void> {
   await run(
     db.orm
       .update(accessCredentials)
-      .set({ lastUsedAt: use.at, lastAddress: use.address })
+      .set({
+        lastUsedAt: use.at,
+        ...(use.address === undefined ? {} : { lastAddress: use.address }),
+      })
       .where(
         and(
           eq(accessCredentials.id, id),
@@ -146,11 +163,14 @@ export async function redeemPairingRow(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${"access_runner:" + runnerId}, 0))`,
         ),
       )
-      await run(
+      const replaced = await run(
         tx
           .delete(accessCredentials)
-          .where(eq(accessCredentials.runnerId, runnerId)),
+          .where(eq(accessCredentials.runnerId, runnerId))
+          .returning({ id: accessCredentials.id }),
       )
+      // The line of the old credential closes, as on a removal.
+      for (const { id } of replaced) await notifyRemovalIn(client, id)
     }
     const [credential] = await run(
       tx
@@ -201,49 +221,241 @@ export type AccessListRow = {
   lastAddress: string | null
 }
 
+// The columns of a row of the access list. No digest.
+const listColumns = {
+  id: accessCredentials.id,
+  kind: accessCredentials.kind,
+  name: accessCredentials.name,
+  client: accessCredentials.client,
+  runnerId: accessCredentials.runnerId,
+  createdAt: accessCredentials.createdAt,
+  lastUsedAt: accessCredentials.lastUsedAt,
+  lastAddress: accessCredentials.lastAddress,
+}
+
 /** The access list: each credential, newest first. No digest. */
 export async function listCredentials(db: Db): Promise<AccessListRow[]> {
   return run(
     db.orm
-      .select({
-        id: accessCredentials.id,
-        kind: accessCredentials.kind,
-        name: accessCredentials.name,
-        client: accessCredentials.client,
-        runnerId: accessCredentials.runnerId,
-        createdAt: accessCredentials.createdAt,
-        lastUsedAt: accessCredentials.lastUsedAt,
-        lastAddress: accessCredentials.lastAddress,
-      })
+      .select(listColumns)
       .from(accessCredentials)
       .orderBy(desc(accessCredentials.createdAt)),
   )
 }
 
+// The removals of credentials across processes (sign-in spec 5.10). A
+// removal sends one NOTIFY with the credential id in its transaction. The
+// command line removes in its own process, so the service hears it here and
+// closes the open streams of that credential.
+const REMOVAL_CHANNEL = "agents_access_removals"
+
+async function notifyRemovalIn(client: PoolClient, id: string): Promise<void> {
+  await run(
+    ormOf(client).execute(sql`SELECT pg_notify(${REMOVAL_CHANNEL}, ${id})`),
+  )
+}
+
+/**
+ * Listens to the removals of every process. Each connect calls `onConnect`:
+ * the removals before the first one and in a gap reach no note.
+ */
+export function listenCredentialRemovals(
+  databaseUrl: string,
+  options: {
+    onRemove: (id: string) => void
+    onConnect: () => void
+    retryMs?: number
+    log?: (message: string) => void
+  },
+): ChannelListener {
+  return listenChannel(databaseUrl, {
+    channel: REMOVAL_CHANNEL,
+    applicationName: "agents-access-removals",
+    label: "credential removal",
+    onNote: options.onRemove,
+    onConnect: () => options.onConnect(),
+    ...(options.retryMs === undefined ? {} : { retryMs: options.retryMs }),
+    ...(options.log === undefined ? {} : { log: options.log }),
+  })
+}
+
+export type RemovedCredential = { id: string; name: string; kind: AccessKind }
+
+// Removes the one credential that `where` names, the push subscriptions of
+// its device and sends the note, in one transaction.
+async function removeWhere(
+  db: Db,
+  where: SQL | undefined,
+): Promise<RemovedCredential | null> {
+  return inTransaction(db, async (client) => {
+    const tx = ormOf(client)
+    const [removed] = await run(
+      tx.delete(accessCredentials).where(where).returning({
+        id: accessCredentials.id,
+        name: accessCredentials.name,
+        kind: accessCredentials.kind,
+      }),
+    )
+    if (!removed) return null
+    await run(
+      tx
+        .delete(pushSubscriptions)
+        .where(eq(pushSubscriptions.deviceId, removed.id)),
+    )
+    await notifyRemovalIn(client, removed.id)
+    return removed
+  })
+}
+
 /**
  * Removes a credential and the push subscriptions of its device, in one
- * transaction. Returns the name and kind of the removed credential, or null
- * when no credential has the id.
+ * transaction. With `kind`, only a credential of that kind goes. Returns the
+ * removed credential, or null when no credential matches.
  */
 export async function removeCredential(
   db: Db,
   id: string,
-): Promise<{ name: string; kind: AccessKind } | null> {
+  kind?: AccessKind,
+): Promise<RemovedCredential | null> {
+  return removeWhere(
+    db,
+    and(
+      eq(accessCredentials.id, id),
+      kind === undefined ? undefined : eq(accessCredentials.kind, kind),
+    ),
+  )
+}
+
+/** Removes the credential of a runner by the runner id. */
+export async function removeRunnerCredential(
+  db: Db,
+  runnerId: string,
+): Promise<RemovedCredential | null> {
+  return removeWhere(
+    db,
+    and(
+      eq(accessCredentials.runnerId, runnerId),
+      eq(accessCredentials.kind, "runner"),
+    ),
+  )
+}
+
+/** The ids of `ids` that still name a credential. */
+export async function existingCredentialIds(
+  db: Db,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const rows = await run(
+    db.orm
+      .select({ id: accessCredentials.id })
+      .from(accessCredentials)
+      .where(inArray(accessCredentials.id, [...ids])),
+  )
+  return new Set(rows.map((row) => row.id))
+}
+
+/** Renames a device. Returns its row, or null when no device has the id. */
+export async function renameDevice(
+  db: Db,
+  id: string,
+  name: string,
+): Promise<AccessListRow | null> {
+  const [row] = await run(
+    db.orm
+      .update(accessCredentials)
+      .set({ name })
+      .where(
+        and(eq(accessCredentials.id, id), eq(accessCredentials.kind, "device")),
+      )
+      .returning(listColumns),
+  )
+  return row ?? null
+}
+
+export type PairingRow = {
+  id: string
+  kind: AccessKind
+  expiresAt: Date
+  usedAt: Date | null
+  /** The credential that the redeem made, while it exists. */
+  usedBy: { id: string; kind: AccessKind; name: string; client: string } | null
+}
+
+/** Reads one pairing, with the credential that its redeem made. */
+export async function readPairing(
+  db: Db,
+  id: string,
+): Promise<PairingRow | null> {
+  const [row] = await run(
+    db.orm
+      .select({
+        id: accessPairings.id,
+        kind: accessPairings.kind,
+        expiresAt: accessPairings.expiresAt,
+        usedAt: accessPairings.usedAt,
+        usedById: accessCredentials.id,
+        usedByKind: accessCredentials.kind,
+        usedByName: accessCredentials.name,
+        usedByClient: accessCredentials.client,
+      })
+      .from(accessPairings)
+      .leftJoin(
+        accessCredentials,
+        eq(accessCredentials.id, accessPairings.usedBy),
+      )
+      .where(eq(accessPairings.id, id)),
+  )
+  if (!row) return null
+  return {
+    id: row.id,
+    kind: row.kind,
+    expiresAt: row.expiresAt,
+    usedAt: row.usedAt,
+    usedBy:
+      row.usedById === null ||
+      row.usedByKind === null ||
+      row.usedByName === null ||
+      row.usedByClient === null
+        ? null
+        : {
+            id: row.usedById,
+            kind: row.usedByKind,
+            name: row.usedByName,
+            client: row.usedByClient,
+          },
+  }
+}
+
+/**
+ * Ends a pairing that is still open: its end moves to `at`. Returns false
+ * when no pairing has the id. A used or ended pairing stays as it is.
+ */
+export async function endPairing(
+  db: Db,
+  id: string,
+  at: Date,
+): Promise<boolean> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
-    const [removed] = await run(
-      tx
-        .delete(accessCredentials)
-        .where(eq(accessCredentials.id, id))
-        .returning({
-          name: accessCredentials.name,
-          kind: accessCredentials.kind,
-        }),
-    )
-    if (!removed) return null
     await run(
-      tx.delete(pushSubscriptions).where(eq(pushSubscriptions.deviceId, id)),
+      tx
+        .update(accessPairings)
+        .set({ expiresAt: at })
+        .where(
+          and(
+            eq(accessPairings.id, id),
+            isNull(accessPairings.usedAt),
+            gt(accessPairings.expiresAt, at),
+          ),
+        ),
     )
-    return removed
+    const [found] = await run(
+      tx
+        .select({ id: accessPairings.id })
+        .from(accessPairings)
+        .where(eq(accessPairings.id, id)),
+    )
+    return found !== undefined
   })
 }

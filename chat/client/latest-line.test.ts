@@ -1,0 +1,275 @@
+// The latest event of a summary (thread protocol issue 10): the runner folds
+// it from the log, and the app words it with the words of the step lines.
+import { expect, test } from "bun:test"
+
+import {
+  summaryFactsOf,
+  threadSummarySchema,
+  toolArgument,
+  type Entry,
+  type JsonObject,
+} from "../protocol"
+import { latestLineOf } from "./latest-line"
+import { latestEventOf } from "./threads/band"
+import { gapSummary } from "./threads/summaries.fixtures"
+import { callArgument } from "./turns"
+
+import type { StreamStep } from "./run-stream"
+
+function call(toolName: string, input: JsonObject): Entry[] {
+  return [
+    {
+      seq: 1,
+      at: 1_000,
+      turn: "turn-1",
+      event: { type: "tool.input", step: 1, toolName, toolUseId: "t1", input },
+    },
+  ]
+}
+
+// Bug: the row named the first plain value of the input, and the step line
+// of the same call names its command, its path or its subagent.
+test("the latest event of a tool call names another argument than its step line", () => {
+  const calls: [string, JsonObject][] = [
+    ["Bash", { description: "Run the tests", command: "cd app && bun test" }],
+    ["Read", { limit: 40, file_path: "src/login.ts" }],
+    ["Grep", { path: "src", pattern: "login" }],
+    ["Agent", { description: "Find the form", subagent_type: "Explore" }],
+    ["pr.open", { title: "Fix the login test", draft: true }],
+  ]
+  for (const [toolName, input] of calls) {
+    const { latestEvent } = summaryFactsOf(call(toolName, input))
+    // The step line of the thread view, for the same call.
+    const step = { toolName, input } as StreamStep
+    expect({ toolName, line: latestLineOf(latestEvent) }).toEqual({
+      toolName,
+      line: `${toolName} ${callArgument(step)}`,
+    })
+  }
+
+  // The acceptance check of the issue: a Bash call as `claude` writes it.
+  const input = { command: "bun test login", description: "Run the tests" }
+  const { latestEvent } = summaryFactsOf(call("Bash", input))
+  expect(latestEvent).toEqual({
+    kind: "tool",
+    tool: "Bash",
+    arg: toolArgument(input),
+  })
+})
+
+// Bug: the runner put the whole first line on the summary, so one message
+// made each summary of the list larger than its batch.
+test("a long first line makes the summary larger than its batch", () => {
+  // A pair of surrogates sits on the cut.
+  const text = `${"a".repeat(158)}😀${"b".repeat(100_000)}\nsecond line`
+  const { latestEvent } = summaryFactsOf([
+    { seq: 1, at: 1_000, event: { type: "user.message", text } },
+  ])
+  expect(latestEvent).toEqual({ kind: "message", text: `${"a".repeat(158)}…` })
+  expect(
+    threadSummarySchema.safeParse(gapSummary({ latestEvent })).success,
+  ).toBe(true)
+})
+
+// Bug: a newer runner sent a kind that this app does not know, and the row
+// showed nothing in place of its title.
+test("an unknown kind of latest event blanks the row", () => {
+  const summary = threadSummarySchema.parse(
+    gapSummary({
+      title: "Fix the login test",
+      latestEvent: { kind: "poll", options: ["a", "b"] },
+    }),
+  )
+  // A hub that stores the summary keeps the kind (rule 7).
+  expect(summary.latestEvent).toEqual({ kind: "poll", options: ["a", "b"] })
+  expect(latestEventOf(summary)).toEqual({
+    text: "Fix the login test",
+    isTitle: true,
+  })
+})
+
+// Bug: the latest event of a done turn was its result, so the row read
+// "Done 1h · Done" and lost the last reply of the agent.
+test("a done turn shows the start of the last reply of the agent", () => {
+  const turn = "turn-1"
+  const end = (status: "success" | "error", subtype: string): Entry[] => [
+    { seq: 1, at: 1_000, event: { type: "user.message", text: "Fix it" } },
+    {
+      seq: 2,
+      at: 2_000,
+      turn,
+      event: { type: "step.end", step: 1, kind: "text", text: "Fixed.\nMore" },
+    },
+    {
+      seq: 3,
+      at: 3_000,
+      turn,
+      event: {
+        type: "tool.input",
+        step: 2,
+        toolName: "Bash",
+        toolUseId: "t1",
+        input: { command: "bun test" },
+      },
+    },
+    { seq: 4, at: 4_000, turn, event: { type: "result", status, subtype } },
+  ]
+  const line = (entries: Entry[]) =>
+    latestLineOf(summaryFactsOf(entries).latestEvent)
+  expect(line(end("success", "success"))).toBe("Fixed.")
+  // A turn that did not end well keeps the line of its end.
+  expect(line(end("error", "error_during_execution"))).toBe("Failed")
+})
+
+// Bug: a turn cut with no result left its text, so the next turn that
+// ended well with no text showed the reply of the turn before.
+test("a done turn shows the reply of another turn", () => {
+  const text = (seq: number, turn: string, said: string): Entry => ({
+    seq,
+    at: seq * 1_000,
+    turn,
+    event: { type: "step.end", step: 1, kind: "text", text: said },
+  })
+  const { latestEvent } = summaryFactsOf([
+    { seq: 1, at: 1_000, event: { type: "user.message", text: "a" } },
+    text(2, "turn-a", "Half done."),
+    {
+      seq: 3,
+      at: 3_000,
+      turn: "turn-a",
+      event: { type: "run.cancel", from: "running", step: 1 },
+    },
+    { seq: 4, at: 4_000, event: { type: "user.message", text: "b" } },
+    {
+      seq: 5,
+      at: 5_000,
+      turn: "turn-b",
+      event: { type: "result", status: "success", subtype: "success" },
+    },
+  ])
+  expect(latestLineOf(latestEvent)).toBe("Done")
+})
+
+/** The latest line of a thread whose last entry is one text step. */
+function replyLine(text: string): string {
+  const { latestEvent } = summaryFactsOf([
+    {
+      seq: 1,
+      at: 1_000,
+      turn: "turn-1",
+      event: { type: "step.end", step: 1, kind: "text", text },
+    },
+  ])
+  return latestLineOf(latestEvent)
+}
+
+// Bug: a done row showed the raw markdown of the first line of the reply.
+test("the latest line shows the markdown marks of a reply", () => {
+  expect(replyLine("Fixed `login.ts` in **two** places")).toBe(
+    "Fixed login.ts in two places",
+  )
+  expect(replyLine("## See [the PR](https://example.com/pr/1) ~~now~~")).toBe(
+    "See the PR now",
+  )
+  expect(replyLine("***Both*** marks")).toBe("Both marks")
+  // Brackets in the text of a link, and parentheses in its url.
+  expect(replyLine("Read [a [b] c](https://example.com/(y)) first")).toBe(
+    "Read a [b] c first",
+  )
+})
+
+// Bug: every pair of underscores went, so "__init__.py changed" read
+// "init.py changed" and "2 ** 3 = 8" lost its stars.
+test("the latest line drops the marks of a name and of math", () => {
+  expect(replyLine("__init__.py changed")).toBe("__init__.py changed")
+  expect(replyLine("Updated __init__ and the tests")).toBe(
+    "Updated __init__ and the tests",
+  )
+  expect(replyLine("Renamed `__main__` to `**kwargs`")).toBe(
+    "Renamed __main__ to **kwargs",
+  )
+  expect(replyLine("2 ** 3 = 8")).toBe("2 ** 3 = 8")
+  expect(replyLine("Ran snake_case_name")).toBe("Ran snake_case_name")
+})
+
+// Bug: the runner cut the first line before the app dropped its marks, so a
+// cut link stayed as raw markdown.
+test("a long link stays raw after the cut", () => {
+  const url = `https://example.com/${"x".repeat(200)}`
+  expect(replyLine(`See [the PR](${url}) now`)).toBe("See the PR now")
+})
+
+// Bug: a reply that opened with a code fence showed "ts", or nothing.
+test("a done turn whose reply opens with code shows the language", () => {
+  const { latestEvent } = summaryFactsOf([
+    { seq: 1, at: 1_000, event: { type: "user.message", text: "Fix it" } },
+    {
+      seq: 2,
+      at: 2_000,
+      turn: "turn-1",
+      event: {
+        type: "step.end",
+        step: 1,
+        kind: "text",
+        text: "```ts\nconst a = 1\n```",
+      },
+    },
+    {
+      seq: 3,
+      at: 3_000,
+      turn: "turn-1",
+      event: { type: "result", status: "success", subtype: "success" },
+    },
+  ])
+  expect(latestLineOf(latestEvent)).toBe("Done")
+})
+
+// Bug: a message, a question or a reply that opened with a code fence showed
+// "```ts" or "ts", not its words.
+test("a text that opens with code shows the fence", () => {
+  const code = "```ts\nconst a = 1\n```\n"
+  expect(replyLine(`${code}That fixed it.`)).toBe("That fixed it.")
+  expect(replyLine("~~~\n```\nstill code\n~~~\n\nAfter")).toBe("After")
+  expect(replyLine("```npm i``` fails")).toBe("npm i fails")
+  const { latestEvent: message } = summaryFactsOf([
+    {
+      seq: 1,
+      at: 1_000,
+      event: { type: "user.message", text: `${code}Why does this fail?` },
+    },
+  ])
+  expect(latestLineOf(message)).toBe("Why does this fail?")
+  const { latestEvent: question } = summaryFactsOf([
+    {
+      seq: 1,
+      at: 1_000,
+      turn: "turn-1",
+      event: {
+        type: "question",
+        id: "question-1",
+        step: 1,
+        toolUseId: "tool-1",
+        questions: [
+          {
+            question: `${code}Keep this line?`,
+            header: "Line",
+            options: [],
+            multiSelect: false,
+          },
+        ],
+        state: "pending",
+      },
+    },
+  ])
+  expect(latestLineOf(question)).toBe("Keep this line?")
+})
+
+// Bug: the marks of one long line took seconds to drop, on each entry and at
+// each load of the runner (64 KB of "~~a " took 1.8s).
+test("a long line of marks folds at once", () => {
+  const start = performance.now()
+  for (const mark of [" __a", "**a ", "***a ", "~~a "]) {
+    replyLine(mark.repeat(16_000))
+  }
+  expect(performance.now() - start).toBeLessThan(250)
+})

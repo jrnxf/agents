@@ -20,6 +20,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { attachmentLimits } from "../attachments/limits"
+import { keepAwakeOnPower } from "../awake/fake"
 import {
   claudeThreadOptions,
   isClaudeData,
@@ -143,7 +144,10 @@ type Harness = {
   wrap: (fake: FakeDriver) => Driver
   /** Makes each driver in place of the fake, when set. */
   make: RunnerOptions["makeDriver"] | null
+  /** False turns "resume a cut turn" off through the settings path. */
   resumeCutTurn: boolean
+  /** The keep-awake of the core in place of the fake, when set. */
+  keepAwake: RunnerOptions["keepAwake"] | null
   runner: Runner
   /** Starts a core on the folder, after a stop of the one before. */
   start(): Promise<Runner>
@@ -167,6 +171,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
     wrap: (fake) => fake,
     make: null,
     resumeCutTurn: true,
+    keepAwake: null,
     runner: undefined as unknown as Runner,
     async start() {
       await h.runner.stop()
@@ -189,11 +194,15 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
       folder: h.folder,
       makeDriver,
       processes: h.processes,
-      keepAwake: { setTurns: (n) => h.turns.push(n), stop() {} },
-      resumeCutTurn: () => h.resumeCutTurn,
+      keepAwake: h.keepAwake ?? {
+        setTurns: (n) => h.turns.push(n),
+        stop() {},
+      },
     })
     runners.push(runner)
     h.runner = runner
+    // The owner's switch lives in the store, so a restart reads it back.
+    if (!h.resumeCutTurn) runner.changeSettings({ resumeCutTurn: false })
     return runner
   }
   h.runner = { stop: async () => {} } as unknown as Runner
@@ -398,6 +407,42 @@ describe("the thread host", () => {
       runner.state(h.thread)?.options.find((o) => o.id === "effort")?.value,
     ).toBe("low")
     driver(h).release()
+  })
+
+  test("a thread with no mode takes the default mode of its provider", async () => {
+    const h = harness()
+    const sdk = fakeQuery([{ messages: load("text") }])
+    h.make = ({ sink, settings }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+      })
+    const runner = await h.start()
+    const { permissionMode: _, ...noMode } = {
+      ...create(h, "from the phone"),
+      provider: "claude",
+      model: "claude-opus-5-5",
+    }
+    const receipt = await runner.command(noMode)
+    expect(receipt.state).toBe("accepted")
+    await waitFor(
+      () => h.runner.state(h.thread)?.state === "idle",
+      "Claude finishes",
+    )
+    // The thread takes the default mode of Claude, the agent runs in it, and
+    // `thread.start` holds it, so each reader sees the real mode.
+    expect(sdk.calls[0]?.options.permissionMode).toBe("auto")
+    expect(
+      h.runner
+        .state(h.thread)
+        ?.options.find((option) => option.id === "permissionMode")?.value,
+    ).toBe("auto")
+    expect((await storedLog(h))[0]?.event).toMatchObject({
+      type: "thread.start",
+      permissionMode: "auto",
+    })
   })
 
   // Claude forgets the effort on resume. Check each query, including the
@@ -1120,7 +1165,11 @@ describe("the thread host", () => {
       }),
     ).toMatchObject({
       state: "refused",
-      reason: { code: NOTE_REFUSAL.overLimit },
+      // The text names the places only: an id has no length cap.
+      reason: {
+        code: NOTE_REFUSAL.overLimit,
+        message: "Note 2 has the id of note 1.",
+      },
     })
     const first = create({ thread: crypto.randomUUID() }, "x")
     const long = { ...note(0), text: "x".repeat(8_001) }
@@ -1430,6 +1479,8 @@ describe("the thread host", () => {
       const first = drivers[0]
       if (first === undefined) throw new Error("No driver.")
       await first.held()
+      const running = host.facts().stateSince
+      await new Promise((resolve) => setTimeout(resolve, 5))
       await host.command(send({ thread }, "b"))
       armed = true
       first.release()
@@ -1456,6 +1507,8 @@ describe("the thread host", () => {
       )
       expect(ends).toEqual([])
       expect(host.closed).toBe(true)
+      // Bug: the stopped host showed failed with the age of the running state.
+      expect(host.facts().stateSince).toBeGreaterThan(running)
     } finally {
       await host.close()
       store.close()
@@ -2385,6 +2438,80 @@ describe("the failed state", () => {
   })
 })
 
+// The owner's switches on the settings path (desktop shell spec 5.14,
+// runner spec 5.5 and 5.6). The core keeps each one in the store and acts on
+// it. The server test of the path shows that a change ends a hold.
+describe("the runner switches", () => {
+  // Bug: a restart forgot keep-awake "off" and held on power again.
+  test("keep-awake off stays off after a restart", async () => {
+    const h = harness()
+    await h.start()
+    h.runner.changeSettings({ keepAwake: "off" })
+    const power = keepAwakeOnPower()
+    h.keepAwake = power.awake
+
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+
+    expect(runner.settings().keepAwake).toBe("off")
+    expect(power.held()).toBe(false)
+  })
+
+  // Bug: the switch of a repository did nothing, so a cut turn followed the
+  // default in every repository.
+  // The host list sends a lowercase name, and the place of a thread keeps
+  // the case of its remote: GitHub names do not depend on case.
+  test.each([
+    {
+      general: true,
+      own: false,
+      set: "example/app",
+      place: "example/app",
+      resumes: false,
+    },
+    {
+      general: false,
+      own: true,
+      set: "example/app",
+      place: "example/app",
+      resumes: true,
+    },
+    {
+      general: true,
+      own: false,
+      set: "example/app",
+      place: "Example/App",
+      resumes: false,
+    },
+  ])(
+    "the switch of the repository wins over the default ($general, $own, $place)",
+    async ({ general, own, set, place, resumes }) => {
+      const h = harness()
+      h.resumeCutTurn = general
+      const runner = await h.start()
+      runner.changeSettings({
+        repositories: { [set]: { resumeCutTurn: own } },
+      })
+      await runner.command({
+        ...create(h, "a"),
+        place: { repository: place },
+      })
+      await driver(h).held()
+      await settle(h)
+
+      const next = await h.start()
+      await next.ready
+      if (resumes) {
+        expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
+      } else {
+        const result = await entryOf(h, (e) => e.event.type === "result")
+        expect(result.event).toMatchObject({ subtype: RESTART_SUBTYPE.setting })
+      }
+    },
+  )
+})
+
 /** A gate that a test opens. */
 function gate() {
   let open = () => {}
@@ -2643,4 +2770,92 @@ test("a create with an effort at the start of the runner is refused", async () =
     effort: "high",
   })
   expect(receipt.state).toBe("accepted")
+})
+
+describe("the summary facts", () => {
+  const row = (h: Harness) => h.runner.threads().find((t) => t.id === h.thread)
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+  // Bug: the age of a state was the time that the runner started, so each
+  // restart made each row "Done 0s".
+  test("a restart of the runner resets the age of a state", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    let runner = await h.start()
+    await runner.command(create(h, "a"))
+    await stateIs(h, "failed")
+    const since = row(h)?.stateSince ?? 0
+    expect(since).toBeGreaterThan(0)
+
+    await tick()
+    runner = await h.start()
+    await runner.ready
+    await stateIs(h, "failed")
+    expect(row(h)?.stateSince).toBe(since)
+
+    // A new state name starts a new age.
+    await tick()
+    h.script = holdTurn
+    await runner.command(send(h, "b"))
+    await driver(h).held()
+    await stateIs(h, "running")
+    expect(row(h)?.stateSince ?? 0).toBeGreaterThan(since)
+  })
+
+  // Bug: the host read the state before the restart rule resumed the cut
+  // turn, so a running row read "Running 0s" after each restart.
+  test("a restart during a turn resets the age of a running state", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await stateIs(h, "running")
+    const since = row(h)?.stateSince ?? 0
+    expect(since).toBeGreaterThan(0)
+
+    await tick()
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    await stateIs(h, "running")
+    expect(row(h)?.stateSince).toBe(since)
+  })
+
+  // Bug: a thread of an older runner had none of the facts of its log, so
+  // its row could not show a failed turn or a limit with no stream.
+  test("a thread from before the migration has no facts", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    await (await h.start()).command(create(h, "a"))
+    await stateIs(h, "failed")
+    await h.runner.stop()
+    // The store as the runner before the summary facts left it: version 7.
+    // Each step after version 8 is undone first.
+    const side = new Database(join(h.folder, STORE_FILE))
+    side.exec("DROP TABLE repository_settings")
+    side.exec("ALTER TABLE settings DROP COLUMN keep_awake")
+    side.exec("ALTER TABLE settings DROP COLUMN resume_cut_turn")
+    side.exec("ALTER TABLE threads DROP COLUMN state_name")
+    side.exec("ALTER TABLE threads DROP COLUMN state_since")
+    side.exec("PRAGMA user_version = 7")
+    side.close()
+
+    const runner = await h.start()
+    await runner.ready
+    await stateIs(h, "failed")
+    expect(row(h)).toMatchObject({
+      latestEvent: {
+        kind: "result",
+        status: "error",
+        subtype: "error_during_execution",
+      },
+      lastResult: {
+        turn: expect.any(String),
+        status: "error",
+        subtype: "error_during_execution",
+        at: expect.any(Number),
+      },
+      lastCardAnswer: null,
+      limit: null,
+      stateSince: expect.any(Number),
+    })
+  })
 })

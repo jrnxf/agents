@@ -53,3 +53,7 @@ Across specs: none. The composer of the Mac app sends files through the bridge o
 
 - A PDF as a `document` block. T3 Code sends a small PDF that way (spec section 2). A later change can add it.
 - The Codex and ACP drivers: the drivers spec.
+
+## Follow-up
+
+- A copy makes its folder with `mkdir`, and a link that the agent put at `threads/<thread>` makes that folder in the target of the link. The copy itself stops at the check of the real path, so it writes no file there. If the runner ever runs the agent in a sandbox that keeps it from other folders, open the folder chain with `O_NOFOLLOW_ANY` and copy through the handle. (Found in the review of issue 11, PR 573.)

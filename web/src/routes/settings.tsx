@@ -6,6 +6,7 @@ import { runsOnChoices } from "@jrnxf/agents/chat/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
+import { api } from "@/api/client"
 import {
   HOST_SPEAKS,
   RUNS_ON_LABELS,
@@ -27,6 +28,8 @@ import {
 } from "@/components/settings-row"
 import { ShortcutSetting } from "@/components/shortcut-setting"
 import { ThreadDefaultsSetting } from "@/components/thread-defaults-setting"
+import { Button } from "@/components/ui/button"
+import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
 import { PairHubLine, WorkspaceColumn } from "@/components/workspace/parts"
@@ -38,6 +41,7 @@ import {
   useWindowSettings,
   type TurnEndAlert,
 } from "@/lib/window-settings"
+import { PAIR_PATH } from "@/routes/sign-in"
 
 import type { ShellApi, ShowIn } from "../../../desktop/contract"
 
@@ -270,6 +274,45 @@ function ApprovalsSetting() {
   )
 }
 
+/**
+ * Sign out (sign-in spec 5.5): the hub removes the credential of this
+ * browser and clears its cookie. The page then shows the sign-in page.
+ */
+function SignOutSetting() {
+  const [sending, setSending] = React.useState(false)
+  return (
+    <SettingRow
+      data-slot="sign-out"
+      title="Sign out"
+      description="This device then needs a new pairing code to sign in."
+    >
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={sending}
+        onClick={() => {
+          setSending(true)
+          api
+            .delete("/v1/devices/current")
+            .then(() => window.location.replace(PAIR_PATH))
+            .catch((error: unknown) => {
+              console.warn(`[sign-out] the hub refused: ${String(error)}`)
+              toast.add({
+                title: "This device could not sign out.",
+                description: "Try again.",
+                timeout: 8_000,
+              })
+              setSending(false)
+            })
+        }}
+      >
+        {sending && <Spinner />}
+        Sign out
+      </Button>
+    </SettingRow>
+  )
+}
+
 /** The Settings screen. */
 export function SettingsScreen() {
   return (
@@ -303,6 +346,9 @@ export function SettingsScreen() {
             </SettingsGroup>
             <SettingsGroup label="Repositories" data-slot="repositories">
               <RepositoryMarksSetting />
+            </SettingsGroup>
+            <SettingsGroup label="This device" data-slot="this-device">
+              <SignOutSetting />
             </SettingsGroup>
           </>
         )}

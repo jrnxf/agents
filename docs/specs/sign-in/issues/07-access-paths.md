@@ -1,6 +1,6 @@
 # The access paths, the close on a removal, and the push of a new pairing
 
-Status: not built.
+Status: built in PR 601.
 
 Wave 3. Spec: [sign-in and pairing](../spec.md), section 5.10, decision 6.2 item 9, and "done when" item 5 (its device half).
 
@@ -13,6 +13,8 @@ Wave 3. Spec: [sign-in and pairing](../spec.md), section 5.10, decision 6.2 item
 5. A removal deletes the row and the push rows of that device in one transaction. It then closes each open connection of that credential.
    A removal by `agents devices remove` (issue 02) runs in another process on the host, so it closes nothing. This issue must make the running service close the open streams of a credential that the command removed, too.
 6. On each new pairing, a push to each other device that has push: "A new device paired: Safari on iPhone." It uses the push of today (`platform/notify/web-push.ts`).
+7. A browser that is already signed in and opens `/pair#<code>` redeems the code again (issue 05). Its old credential stays in the access list with no device to use it. Remove the old credential of that browser on such a redeem, or show it as stale in the list.
+8. Optional hardening: the redeem refuses a `client` other than `browser` when the request has a `Sec-Fetch-Site` header. Only a browser sends that header, so a page cannot ask for the credential in the body.
 
 ## Why
 

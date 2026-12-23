@@ -126,6 +126,12 @@ export type ToolResultEvent = {
   isError: boolean
   /** The text of the result. Other blocks show as a type name. */
   output: string
+  /**
+   * The diff of an edit, as unified diff text from its first `@@`, with the
+   * line numbers of both files. Left out when the tool gives no hunks, and
+   * for a diff over 32,000 bytes of JSON. It is never cut.
+   */
+  diff?: string
 }
 
 export type ApprovalRequestEvent = {
@@ -321,6 +327,27 @@ export type RunCancelEvent = {
   from: "queued" | "running" | "waiting"
   /** The last step the run had, or null when it had none. */
   step: number | null
+  /**
+   * Why the run stopped (thread protocol spec 5.19): `stop` or `send_now`.
+   * A free string, so a newer cause still passes; `causeOf` reads it. A
+   * runner of today leaves it out.
+   */
+  cause?: string
+}
+
+/** The causes of a `run.cancel` that this reader knows (spec 5.19). */
+export type RunCancelCause = "stop" | "send_now"
+
+/**
+ * The cause of a `run.cancel`: a known one, `unknown` for a value that this
+ * reader does not know, or null when the runner wrote none.
+ */
+export function causeOf(
+  event: RunCancelEvent,
+): RunCancelCause | "unknown" | null {
+  const { cause } = event
+  if (cause === undefined) return null
+  return cause === "stop" || cause === "send_now" ? cause : "unknown"
 }
 
 /** The states of an approval (spec 5.7). */
@@ -786,4 +813,30 @@ export type PlatformEvent = StoredEvent | DeltaEvent
 
 export function isStored(event: PlatformEvent): event is StoredEvent {
   return "seq" in event
+}
+
+// Protocol issue 08: the size limit of an entry (spec 5.15).
+
+/**
+ * The size of the JSON of one event, in UTF-8: the measure of the size
+ * limit of an entry (`ENTRY_MAX_BYTES`, spec 5.15).
+ */
+export function eventBytes(event: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(event)).byteLength
+}
+
+/**
+ * One cut string of an event. A runner that cut an event over the limit
+ * lists each cut string in the `cut` field of the event.
+ */
+export type Cut = {
+  /** The place of the string, as keys and indexes: `["output"]`. */
+  path: (string | number)[]
+  /** The size of the whole string, in UTF-8 bytes. */
+  bytes: number
+  /**
+   * The id of the whole string in the file store of the runner
+   * (`GET /v1/attachments/:id`), or null when the store refused it.
+   */
+  file: string | null
 }

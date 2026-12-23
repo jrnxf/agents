@@ -6,7 +6,7 @@ import { expect, test } from "bun:test"
 import { NO_MARKS, type LocalMarks } from "./marks"
 import { needsYouSet } from "./needs-you"
 import { phoneGroupsOf } from "./phone"
-import { gapSummary, NOW } from "./summaries.fixtures"
+import { gapSummary, lastResult, NOW } from "./summaries.fixtures"
 
 import type { OpenCard } from "../open-card"
 import type { ThreadRow } from "./gaps"
@@ -55,7 +55,7 @@ function groupsOf(
 
 const failedRun = {
   state: "idle",
-  lastResult: { status: "error", subtype: "error_during_execution" },
+  lastResult: lastResult("error", "error_during_execution"),
 } as const
 
 test("a failed run that the owner saw, with no pull request, has no card in Needs you", () => {

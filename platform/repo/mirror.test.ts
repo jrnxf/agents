@@ -3,7 +3,14 @@
 // each command on this machine, in a temp folder in place of /work. The
 // Podman sandbox tests run the same clone in a real container.
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -20,6 +27,14 @@ import {
 } from "./mirror"
 
 import type { CommandStatus } from "../sandbox"
+
+// Each test here runs a chain of real git processes, about 50 for one that
+// clones three times, one after another. On a free machine a clone test takes
+// 1 s or less. On a machine with 6 times more runnable processes than cores
+// (a full preflight next to other work) the same chain takes 5 to 9 s. No step
+// hangs: every git call is slower by the same factor. So the limit leaves room
+// for the load and stays far under the time limit of git in the service.
+setDefaultTimeout(30_000)
 
 const repository = "example/repo"
 

@@ -4,6 +4,7 @@
 // driver code: the tool server of `runner/mcp/` serves these.
 
 import type {
+  ChatShowEvent,
   Command,
   Entry,
   GithubSignIn,
@@ -14,6 +15,7 @@ import type {
 } from "@jrnxf/agents/chat/protocol"
 import type { z } from "zod"
 
+import type { StoredAttachment } from "../attachments/store"
 import type { Children } from "../core/children"
 import type { GithubClient, PullRequestRead } from "../github/client"
 import type {
@@ -25,7 +27,7 @@ import type {
 import type { StoredPullRequest } from "../store/store"
 
 /** The MCP paths of the tool server. Each one is one MCP server. */
-export const TOOL_SERVERS = ["thread", "pr"] as const
+export const TOOL_SERVERS = ["thread", "pr", "chat"] as const
 export type ToolServerName = (typeof TOOL_SERVERS)[number]
 
 /** What the tool server knows of the calling thread, from its token. */
@@ -76,6 +78,32 @@ export type PullRequestAccess = {
   poke(thread: string): void
 }
 
+/** What `chat.show` needs of the runner (runner spec 5.10). */
+export type ShowAccess = {
+  /**
+   * Where the thread may show a file from. `cwd` is where its agent works,
+   * which a relative path starts at. `roots` are the folders whose files it
+   * may show: the folder of its place, and the folder of its copies when
+   * that is a real folder at its own path (spec 5.9). `data` is the data
+   * folder of the runner: a folder that holds it is no root.
+   */
+  folders(
+    thread: string,
+  ): Promise<{ cwd: string; roots: string[]; data: string }>
+  /** Stores bytes with the limits of an upload (`AttachmentStore.put`). */
+  put(
+    body: ReadableStream<Uint8Array> | Uint8Array,
+    name: string,
+  ): Promise<StoredAttachment>
+  /** Removes the bytes of a put whose show did not commit (`discard`). */
+  discard(stored: StoredAttachment): Promise<boolean>
+  /**
+   * Writes the `chat.show` entry in the turn and holds its file for the
+   * thread, in one step. False when the turn ended or the thread is gone.
+   */
+  record(thread: string, turn: string, event: ChatShowEvent): Promise<boolean>
+}
+
 /** The part of the runner core that the tools read and drive. */
 export type ToolRunner = {
   /** The id of the runner. */
@@ -112,6 +140,8 @@ export type ToolRunner = {
   children: Children
   /** The pull requests, or null for a runner with no GitHub client. */
   pulls: PullRequestAccess | null
+  /** The files that a thread shows to the owner. */
+  shows: ShowAccess
 }
 
 export type ToolContext = {

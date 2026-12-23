@@ -9,6 +9,7 @@ import {
   commandAnswerSchema,
   PROTOCOL_VERSION_HEADER,
   runnerReasonOf,
+  seenBodySchema,
   sourceInfoSchema,
   threadSummarySchema,
   type ArchivedFilter,
@@ -247,14 +248,15 @@ export async function* listFrames(
 
 /**
  * `PUT /v1/threads/:thread/seen` with the seen mark. Only a source whose
- * config says it serves the seen path gets it (protocol 5.16).
+ * config says it serves the seen path gets it (protocol 5.16). Gives the
+ * mark that the source holds after, or null when its answer has none.
  */
 export async function writeSeen(
   fetch: Fetch,
   base: string,
   thread: string,
   seq: number,
-): Promise<void> {
+): Promise<number | null> {
   const response = await fetch(
     sourceUrl(base, `/v1/threads/${encodeURIComponent(thread)}/seen`),
     {
@@ -264,6 +266,10 @@ export async function writeSeen(
     },
   )
   if (!response.ok) throw await refusal(response)
+  // The source answers the mark that it holds after the write (spec 5.16).
+  const body: unknown = await response.json().catch(() => null)
+  const parsed = seenBodySchema.safeParse(body)
+  return parsed.success ? parsed.data.seq : null
 }
 
 /** A thread command of the row menu, with no `id` and no `thread` yet. */

@@ -47,11 +47,6 @@ export type NoteTrayProps = {
   notes: readonly Note[]
   /** Where a note points: `main.ts:12-18`, "Answer, turn 3", `#pricing h2`. */
   placeOf: (note: Note) => string
-  /**
-   * A click on a chip: opens the popover of the note to edit. `chip` is the
-   * element of the chip, for the popover to anchor to.
-   */
-  onEdit: (note: Note, chip: HTMLElement) => void
   /** The × of a chip: removes the note from the draft. */
   onRemove: (note: Note) => void
   className?: string
@@ -90,7 +85,6 @@ function copyOf(note: Note): string {
 export function NoteTray({
   notes,
   placeOf,
-  onEdit,
   onRemove,
   className,
 }: NoteTrayProps) {
@@ -111,7 +105,6 @@ export function NoteTray({
           note={note}
           number={index + 1}
           place={placeOf(note)}
-          onEdit={onEdit}
           onRemove={onRemove}
         />
       ))}
@@ -123,13 +116,11 @@ function NoteChip({
   note,
   number,
   place,
-  onEdit,
   onRemove,
 }: {
   note: Note
   number: number
   place: string
-  onEdit: NoteTrayProps["onEdit"]
   onRemove: NoteTrayProps["onRemove"]
 }) {
   const kind = noteKind(note)
@@ -150,10 +141,7 @@ function NoteChip({
         aria-label={`${KIND_NAME[kind]} ${number}: ${place}. Edit the note`}
         aria-haspopup="dialog"
         aria-expanded={editing !== null}
-        onClick={(event) => {
-          setEditing(event.currentTarget)
-          onEdit(note, event.currentTarget)
-        }}
+        onClick={(event) => setEditing(event.currentTarget)}
         className="flex h-full min-w-0 items-center gap-1.5 rounded-l-md pr-1 pl-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <span className="font-medium text-muted-foreground num">{number}</span>

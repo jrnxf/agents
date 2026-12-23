@@ -40,8 +40,12 @@ export const threadCreateSchema = z.looseObject({
   provider: z.string(),
   model: z.string(),
   effort: z.string().optional(),
-  // A free string: the permission mode is an open question of the runner spec.
-  permissionMode: z.string(),
+  /**
+   * A free string: the permission mode is an open question of the runner
+   * spec. With none, the runner takes the `defaultMode` of the provider and
+   * writes it on `thread.start` (spec 5.20).
+   */
+  permissionMode: z.string().optional(),
   message: draftSchema,
   /**
    * The title. The runner copies it to `thread.start`. With none, the
@@ -291,6 +295,12 @@ export const REFUSAL = {
    * code and rule as `POST /v1/attachments` (runner spec 5.9).
    */
   nameInvalid: "name_invalid",
+  // Protocol issue 08: the size limit of an entry.
+  /**
+   * The `user.message` of the draft would be over the size limit of an
+   * entry (spec 5.15). The runner never cuts the words of the owner.
+   */
+  messageTooLarge: "message_too_large",
 } as const
 
 /**

@@ -157,7 +157,9 @@ The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 | 4403 | `runner_mismatch` (sign-in spec) | Stops. Reports `refused` |
 | 4409 | `replaced`: a newer line of the same runner opened | Does not connect again from this line |
 | 4426 | `version_runner`: the hub does not speak the version of the runner | Stops. Reports "Update the runner" |
+| 4408 | `hello_timeout`: no `welcome` 10s after the open, so one credential cannot hold many sockets with no `hello` | Connects again with the backoff |
 | 1001 | The hub stops for a restart | Connects again with the backoff |
+| 1013 | `busy`: more than 32 frames wait to be read ("Try Again Later" of the IANA close code registry) | Connects again with the backoff |
 
 ### 5.3 Liveness and reconnect
 

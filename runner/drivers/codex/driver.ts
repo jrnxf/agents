@@ -4,15 +4,45 @@
 // last turn ended, or when it exits by itself; the next turn then starts a
 // new process that resumes the Codex thread.
 //
-// Approvals and questions get a decline here, with a log line. Issue 07 of
-// the spec asks the owner.
+// A command or a file change approval and a question of Codex go to the
+// owner (section 5.5). Each answer that the owner did not give is a decline
+// or a cancel: a stop, a closed card and a lost answer never let a command
+// run.
+
+import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
   codexModes,
   checkCodex,
   recordCodexLimits,
 } from "../../providers/codex"
+import {
+  AskRefused,
+  type Driver,
+  type DriverData,
+  type DriverSink,
+  type ToolServerAccess,
+} from "../../queue/types"
+import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup } from "../claude/process"
-import { makeCodexMap, noTokens, turnMethods, type MapOut } from "./map"
+import {
+  approvalAsk,
+  decisionOf,
+  declineLines,
+  declines,
+  NO_NOTE_LINE,
+  noteSteer,
+  questionPlan,
+  questionResult,
+  SECRET_LINE,
+  UNFIT_QUESTION_LINE,
+} from "./asks"
+import {
+  codexServerName,
+  makeCodexMap,
+  noTokens,
+  turnMethods,
+  type MapOut,
+} from "./map"
 import { startCodex } from "./rpc"
 import {
   rateLimitSnapshot,
@@ -27,7 +57,6 @@ import type {
   TokenCounts,
 } from "@jrnxf/agents/chat/protocol"
 
-import type { Driver, DriverData, DriverSink } from "../../queue/types"
 import type { ThreadSettings } from "../../thread/host"
 
 const defaultIdleMs = 120_000
@@ -92,6 +121,12 @@ export type CodexDriverOptions = {
   data?: CodexData
   /** The folder of the shell records (`runner/drivers/claude/process.ts`). */
   records?: string
+  /**
+   * The tool server of the runner, with the token of this thread (tools for
+   * threads spec, section 5.4). Each `thread/start` and `thread/resume`
+   * gives it to Codex in its `config`, never on the command line.
+   */
+  threadTools?: ToolServerAccess
   now?: () => number
   timers?: Timers
   idleMs?: number
@@ -118,6 +153,17 @@ type Proc = {
   handled: Promise<void>
 }
 
+/** A request of Codex that waits for the answer of the owner. */
+type Ask = {
+  proc: Proc
+  id: string | number
+  /** The answer that a stop gives. */
+  cancel: unknown
+  answered: boolean
+  /** The answer that went to Codex, once one did. */
+  sent?: unknown
+}
+
 type Turn = {
   id: string
   options: CodexOptions
@@ -133,6 +179,8 @@ type Turn = {
   /** The last error that Codex sent for the turn. */
   error: string | null
   stopTimer: unknown
+  /** The requests of Codex in the turn that wait for the owner. */
+  asks: Map<string | number, Ask>
   adopted: Deferred<string>
   done: Deferred<void>
 }
@@ -187,6 +235,36 @@ function presetOf(mode: string) {
   return presets[mode] ?? autoPreset
 }
 
+/** The time limit of a tool call, above the longest `thread.wait` of 60m. */
+const toolTimeoutSec = 3900
+
+/**
+ * The servers of the tools for threads, as `config` entries of `thread/start`
+ * and `thread/resume` (tools for threads spec, section 5.4). Each key is a
+ * dotted path, as a `-c` override of the Codex CLI, so it sets one server
+ * and names no other. The name of each has a prefix, so it does not merge
+ * with a server of the owner's Codex config (`codexServerName`). `approve`
+ * pre-approves the tools, as `allowedTools` does for Claude: the tool server
+ * refuses a change in the narrowest mode itself.
+ */
+function mcpConfig(tools: ToolServerAccess | undefined) {
+  if (tools === undefined) return {}
+  const server = (url: string) => ({
+    url,
+    http_headers: { Authorization: `Bearer ${tools.token}` },
+    tool_timeout_sec: toolTimeoutSec,
+    default_tools_approval_mode: "approve",
+  })
+  return {
+    config: Object.fromEntries(
+      TOOL_SERVERS.map((name) => [
+        `mcp_servers.${codexServerName(name)}`,
+        server(tools.urls[name]),
+      ]),
+    ),
+  }
+}
+
 function input(text: string) {
   return [{ type: "text", text, text_elements: [] }]
 }
@@ -232,33 +310,46 @@ function noAttachments(message: Draft) {
   }
 }
 
-// The server requests that issue 07 answers. Until then each one gets a
-// decline, in the shape that its method takes.
-const declines: Record<string, unknown> = {
-  "item/commandExecution/requestApproval": { decision: "decline" },
-  "item/fileChange/requestApproval": { decision: "decline" },
-  "item/permissions/requestApproval": { permissions: {}, scope: "turn" },
-  "item/tool/requestUserInput": { answers: {} },
-  "mcpServer/elicitation/request": {
-    action: "decline",
-    content: null,
-    _meta: null,
-  },
+// Notifications that need no event.
+const quiet = new Set([
+  "thread/started",
+  "thread/status/changed",
+  "serverRequest/resolved",
+])
+
+/** The answer that refuses a request: a cancel, or the decline of it. */
+function refusalOf(method: string, params: unknown): unknown {
+  if (approvalMethods.has(method)) return { decision: "cancel" }
+  if (method === "item/tool/requestUserInput") {
+    return questionResult(questionPlan(params).ids, [], null)
+  }
+  return declines[method]
 }
 
-// Notifications that need no event.
-const quiet = new Set(["thread/started", "thread/status/changed"])
+function turnIdOf(params: unknown) {
+  const turnId = (params as { turnId?: unknown } | undefined)?.turnId
+  return typeof turnId === "string" ? turnId : null
+}
+
+const approvalMethods = new Set([
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+])
 
 export function makeCodexDriver(
   config: CodexDriverOptions,
 ): Driver & { dispose(): Promise<void> } {
-  const { sink } = config
+  // Codex can echo its config, and the config holds the token, so each
+  // value and each log line of the driver drops it first.
+  const redact = tokenRedactor(config.threadTools)
+  const sink = redactedSink(config.sink, config.threadTools)
   const now = config.now ?? Date.now
   const timers = config.timers ?? realTimers
   const idleMs = config.idleMs ?? defaultIdleMs
   const stopGraceMs = config.stopGraceMs ?? defaultStopGraceMs
   const startupMs = config.startupMs ?? defaultStartupMs
-  const log = config.log ?? ((line: string) => console.warn(line))
+  const write = config.log ?? ((line: string) => console.warn(line))
+  const log = (line: string) => write(redact(line))
 
   let threadId: string | null = config.data?.threadId ?? null
   const map = makeCodexMap({
@@ -274,6 +365,9 @@ export function makeCodexDriver(
   let last: Promise<void> = Promise.resolve()
   let idle: unknown = null
   let disposed = false
+  // The count of the runner lines, for an id of each that is unique in the
+  // thread.
+  let notices = 0
 
   function save() {
     if (threadId !== null) {
@@ -306,6 +400,8 @@ export function makeCodexDriver(
   function finish(turn: Turn, result: ResultEvent) {
     if (turn.finished) return
     turn.finished = true
+    // Codex gets an answer to each request of the turn before it ends.
+    cancelAsks(turn)
     timers.clear(turn.stopTimer)
     turns.delete(turn.id)
     if (live === turn) live = null
@@ -327,6 +423,19 @@ export function makeCodexDriver(
     p.rpc
       .request("turn/interrupt", { threadId: p.threadId, turnId: codexTurn })
       .catch(() => undefined)
+  }
+
+  // Stops a turn: each open request of Codex gets its cancel, then the
+  // interrupt goes out. A process that does not end the turn in time ends.
+  function halt(turn: Turn) {
+    if (turn.stopped) return
+    turn.stopped = true
+    cancelAsks(turn)
+    interrupt(turn)
+    turn.stopTimer = timers.set(() => {
+      const p = turn.proc ?? proc
+      if (!turn.finished && p !== null) void p.rpc.close()
+    }, stopGraceMs)
   }
 
   // The id comes only from the answer of `turn/start` or a `turn/started`
@@ -414,17 +523,202 @@ export function makeCodexDriver(
     )
   }
 
-  function answer(p: Proc, method: string, id: string | number) {
-    const decline = declines[method]
-    if (decline === undefined) return false
-    log(`runner: declined Codex ${method}, which this runner does not ask yet`)
-    if (!p.gone) {
-      try {
-        p.rpc.reply(id, { result: decline })
-      } catch {
-        // The process exited.
+  /** Sends the one answer of a request. A later answer does nothing. */
+  function respond(turn: Turn | null, ask: Ask, result: unknown) {
+    if (ask.answered) return
+    ask.answered = true
+    ask.sent = result
+    if (turn?.asks.get(ask.id) === ask) turn.asks.delete(ask.id)
+    if (ask.proc.gone) return
+    try {
+      ask.proc.rpc.reply(ask.id, { result })
+    } catch {
+      // The process exited.
+    }
+  }
+
+  function cancelAsks(turn: Turn) {
+    // A delete of the entry that the loop is on is safe in a Map.
+    for (const ask of turn.asks.values()) respond(turn, ask, ask.cancel)
+  }
+
+  // The turn that a request of Codex belongs to, or null for a request of
+  // no turn that runs.
+  function turnFor(p: Proc, turnId: string | null): Turn | null {
+    const turn = turnOn(p)
+    if (turn === null || !turn.requested || turnId === null) return null
+    if (endedTurns.has(turnId)) return null
+    if (turn.codexTurn !== null && turn.codexTurn !== turnId) return null
+    return turn
+  }
+
+  // A line for the owner in the turn, and in the log of the runner.
+  function notice(turn: Turn | null, toolUseId: string, line: string) {
+    log(`runner: ${line}`)
+    if (turn !== null && !turn.finished) {
+      notices += 1
+      emit(
+        turn,
+        map.notice("Codex", `${turn.id}:${toolUseId}:runner:${notices}`, line),
+      )
+    }
+  }
+
+  /**
+   * Asks the owner a command or a file change approval. A request of no
+   * live turn gets a decline, and one of a stopped turn a cancel.
+   */
+  async function approve(
+    p: Proc,
+    method: string,
+    id: string | number,
+    params: unknown,
+  ) {
+    const asked = approvalAsk(method, params, map.lookup)
+    const turn = turnFor(p, asked?.turnId ?? turnIdOf(params))
+    const ask: Ask = {
+      proc: p,
+      id,
+      cancel: { decision: "cancel" },
+      answered: false,
+    }
+    if (turn === null || asked === null) {
+      log(`runner: declined Codex ${method}, which names no turn that runs`)
+      return respond(null, ask, { decision: "decline" })
+    }
+    if (turn.stopped) return respond(null, ask, ask.cancel)
+    if ("declined" in asked) {
+      notice(turn, String(id), asked.declined)
+      return respond(null, ask, { decision: "decline" })
+    }
+    turn.asks.set(id, ask)
+    let decision: string = "cancel"
+    let note = ""
+    try {
+      const reply = await sink.approval(turn.id, asked.ask)
+      decision = decisionOf(reply, asked.ask.options ?? [])
+      note = reply.note?.trim() ?? ""
+    } catch (error) {
+      // The card closed with no answer, as at the end of the turn. A refused
+      // ask never reached the owner: a decline lets the turn go on, where a
+      // cancel would stop it, and the line tells the owner why.
+      if (error instanceof AskRefused) {
+        decision = "decline"
+        notice(turn, String(id), error.message)
       }
     }
+    respond(turn, ask, { decision })
+    // A stop sent its cancel before the owner answered: the log says what
+    // Codex got, not what the owner tapped.
+    const sent = (ask.sent as { decision?: unknown } | undefined)?.decision
+    if (sent === decision) {
+      log(`runner: answered Codex approval ${id} with ${decision}`)
+    } else {
+      log(
+        `runner: Codex approval ${id} got ${String(sent)}, not the owner's ${decision}`,
+      )
+    }
+    // A note with "Deny and stop" would reach a turn that stops.
+    if (note !== "") {
+      const ok = sent === decision && decision !== "cancel"
+      sendNote(turn, asked.ask.toolUseId, note, ok)
+    }
+    // "Deny and stop" ends the turn, as a stop does.
+    if (decision === "cancel" && !turn.finished) halt(turn)
+  }
+
+  /**
+   * Sends the owner's note after the answer, as a steer of the Codex turn:
+   * the Codex answer has no field for it. A note that cannot go gets a line.
+   */
+  function sendNote(turn: Turn, toolUseId: string, note: string, ok: boolean) {
+    const p = turn.proc
+    const codexTurn = turn.codexTurn
+    const goes =
+      ok &&
+      !turn.stopped &&
+      !turn.finished &&
+      p !== null &&
+      !p.gone &&
+      codexTurn !== null
+    if (!goes) return notice(turn, toolUseId, NO_NOTE_LINE)
+    p.rpc
+      .request("turn/steer", {
+        threadId: p.threadId,
+        input: input(noteSteer(note)),
+        expectedTurnId: codexTurn,
+      })
+      .catch(() => notice(turn, toolUseId, NO_NOTE_LINE))
+  }
+
+  /**
+   * Asks the owner a question of Codex. A secret question never reaches
+   * the card: it gets an empty list and a line (spec rule 6).
+   */
+  async function askUser(p: Proc, id: string | number, params: unknown) {
+    const { plan, ids, turnId } = questionPlan(params)
+    const turn = turnFor(p, turnId)
+    const empty = questionResult(ids, [], null)
+    const ask: Ask = { proc: p, id, cancel: empty, answered: false }
+    if (turn === null) {
+      log("runner: skipped a Codex question, which names no turn that runs")
+      return respond(null, ask, empty)
+    }
+    if (turn.stopped) return respond(null, ask, empty)
+    if (plan === null) {
+      notice(turn, String(id), UNFIT_QUESTION_LINE)
+      return respond(null, ask, empty)
+    }
+    if (plan.secret) notice(turn, plan.itemId, SECRET_LINE)
+    if (plan.shown.length === 0) return respond(null, ask, empty)
+    turn.asks.set(id, ask)
+    let answer: Awaited<ReturnType<typeof sink.question>> | null = null
+    try {
+      answer = await sink.question(turn.id, {
+        step: map.lookup(plan.itemId).step,
+        toolUseId: plan.itemId,
+        questions: plan.shown,
+      })
+    } catch (error) {
+      // The card closed with no answer, as at the end of the turn. A refused
+      // question gets the empty answer too, and a line for the owner.
+      if (error instanceof AskRefused) notice(turn, plan.itemId, error.message)
+    }
+    respond(turn, ask, questionResult(plan.ids, plan.shown, answer))
+  }
+
+  /** Answers a request of Codex. False for a method it does not know. */
+  function request(
+    p: Proc,
+    method: string,
+    id: string | number,
+    params: unknown,
+  ): boolean {
+    // A request with the id of one that still waits gets its refusal, and
+    // the first keeps its place.
+    const open = turnOn(p)?.asks.get(id)
+    if (open !== undefined && !open.answered) {
+      const refusal = refusalOf(method, params)
+      if (refusal === undefined) return false
+      log(
+        `runner: refused Codex ${method}, which reuses the id ${id} of a request that waits`,
+      )
+      respond(null, { proc: p, id, cancel: refusal, answered: false }, refusal)
+      return true
+    }
+    if (approvalMethods.has(method)) {
+      void approve(p, method, id, params)
+      return true
+    }
+    if (method === "item/tool/requestUserInput") {
+      void askUser(p, id, params)
+      return true
+    }
+    const decline = declines[method]
+    if (decline === undefined) return false
+    const line = declineLines[method] ?? `The runner declined Codex ${method}.`
+    notice(turnFor(p, turnIdOf(params)), String(id), line)
+    respond(null, { proc: p, id, cancel: decline, answered: false }, decline)
     return true
   }
 
@@ -433,7 +727,7 @@ export function makeCodexDriver(
     message: { method: string; id?: string | number; params?: unknown },
   ): boolean {
     const { method, id, params } = message
-    if (id !== undefined) return answer(p, method, id)
+    if (id !== undefined) return request(p, method, id, params)
     if (quiet.has(method)) return true
     const turn = turnOn(p)
     const isTurn = method === "turn/started" || method === "turn/completed"
@@ -561,6 +855,7 @@ export function makeCodexDriver(
         ...(model === "" ? {} : { model }),
         sandbox: preset.sandbox,
         approvalPolicy: preset.approvalPolicy,
+        ...mcpConfig(config.threadTools),
       }
       const opened =
         threadId === null
@@ -657,6 +952,7 @@ export function makeCodexDriver(
       early: [],
       error: null,
       stopTimer: null,
+      asks: new Map(),
       adopted: deferred(),
       done: deferred(),
     }
@@ -708,14 +1004,7 @@ export function makeCodexDriver(
     async stop(id) {
       const turn = turns.get(id)
       if (turn === undefined) return
-      if (!turn.stopped) {
-        turn.stopped = true
-        interrupt(turn)
-        turn.stopTimer = timers.set(() => {
-          const p = turn.proc ?? proc
-          if (!turn.finished && p !== null) void p.rpc.close()
-        }, stopGraceMs)
-      }
+      halt(turn)
       await turn.done.promise
     },
     // The runner tracks no task of Codex in the background. The thread host

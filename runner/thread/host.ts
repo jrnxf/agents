@@ -19,7 +19,9 @@ import {
   type AttachmentRef,
   type ApprovalEvent,
   type ApprovalUpdateEvent,
+  type ChatShowEvent,
   type Command,
+  type Cut,
   type DeltaEvent,
   type Draft,
   type Entry,
@@ -41,20 +43,22 @@ import {
   type ThreadState,
   type ThreadUpdateEvent,
   type UserMessageEvent,
-  emptyTurnEnds,
+  emptySummaryFold,
   firstLine,
   isDeviceFrom,
   lastTurnFailed,
-  noteTurnEntry,
   notesProblem,
   raiseSeen,
-  type ThreadTurnEnds,
+  summaryFacts,
+  type SummaryFacts,
+  type SummaryFold,
 } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"
+import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
-import { stoppedResult } from "../queue/types"
+import { AskRefused, stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
@@ -65,10 +69,21 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
+import {
+  cutEvent,
+  cutFileName,
+  MAX_DEPTH,
+  standInResult,
+  tooDeep,
+  writable,
+  type CutOutcome,
+  type CutPart,
+} from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
 import { trackOpen } from "./snapshot"
 
 import type { AttachmentCopies } from "../attachments/copies"
+import type { AttachmentStore } from "../attachments/store"
 import type {
   ApprovalAsk,
   ApprovalReply,
@@ -84,7 +99,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
-import type { AgentProcess, StepWrite, Store } from "../store/store"
+import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
 
@@ -183,6 +198,12 @@ export type ThreadHost = {
    * entry, and the call gives false.
    */
   link(event: PrLinkEvent, read: unknown): Promise<boolean>
+  /**
+   * Writes the `chat.show` entry of a tool call in its turn, and holds the
+   * file for the thread, in one step (runner spec 5.10). False when that
+   * turn no longer runs: the host then writes nothing.
+   */
+  show(turn: string, event: ChatShowEvent): Promise<boolean>
   mergeCancelled(number: number): Promise<void>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
@@ -238,6 +259,12 @@ export type HostOptions = {
    * draft with files.
    */
   copies?: AttachmentCopies
+  // Protocol issue 08.
+  /**
+   * The file store that keeps the whole string of each cut of an event over
+   * the size limit (spec 5.15). With none, each cut gets `file: null`.
+   */
+  files?: Pick<AttachmentStore, "put">
 }
 
 /**
@@ -259,7 +286,12 @@ export type ThreadFacts = {
   seq: number
   /** The seen mark (protocol 5.16): the last `seq` that the owner saw. */
   seenSeq: number
-}
+  /**
+   * The time in ms that the state got its name, by the runner clock
+   * (protocol 5.17). A restart that keeps the name keeps the time.
+   */
+  stateSince: number
+} & SummaryFacts
 
 /**
  * The `seq` of the last message of the owner in a step: no `from`, or the
@@ -333,11 +365,12 @@ type Facts = {
   seenSeq: number
   settings: ThreadSettings
   /**
-   * The fold of each turn with an entry in the log: its `result`, its stop,
-   * its deny and its limit, by the shared fold of the thread view and the
-   * owner label.
+   * The fold of the log for the summary (protocol 5.17). Its `ends` hold
+   * the fold of each turn with an entry: its `result`, its stop, its deny
+   * and its limit, by the shared fold of the thread view and the owner
+   * label.
    */
-  ends: ThreadTurnEnds
+  summary: SummaryFold
   approvals: Map<string, Approval>
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
@@ -359,7 +392,7 @@ function emptyFacts(): Facts {
     seq: 0,
     seenSeq: 0,
     settings: { model: "", permissionMode: "" },
-    ends: emptyTurnEnds(),
+    summary: emptySummaryFold(),
     approvals: new Map(),
     questions: new Map(),
   }
@@ -373,7 +406,7 @@ function observe(facts: Facts, entry: Entry) {
     | ThreadUpdateEvent
     | UserMessageEvent
   const { turn } = entry
-  noteTurnEntry(facts.ends, entry)
+  summaryFacts(facts.summary, entry)
   facts.firstAt ??= entry.at
   // A link by branch is the runner's own find, not work of the thread, so
   // an idle thread keeps its place in the sidebar and its age.
@@ -458,17 +491,17 @@ function titleOf(facts: Facts): { title?: string } {
 
 /** The turn has an entry in the log. */
 function hasTurn(facts: Facts, turn: string): boolean {
-  return facts.ends.turns.has(turn)
+  return facts.summary.ends.turns.has(turn)
 }
 
 /** The turn has a `result`. */
 function hasEnded(facts: Facts, turn: string): boolean {
-  return facts.ends.turns.get(turn)?.result != null
+  return facts.summary.ends.turns.get(turn)?.result != null
 }
 
 /** The turn has a `run.cancel`. */
 function wasCancelled(facts: Facts, turn: string): boolean {
-  return facts.ends.turns.get(turn)?.cancelled === true
+  return facts.summary.ends.turns.get(turn)?.cancelled === true
 }
 
 function refused(command: Command, reason: Refusal): Receipt {
@@ -536,7 +569,7 @@ function checkFiles(
       return {
         refusal: {
           code: REFUSAL.nameInvalid,
-          message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character.`,
+          message: `An attachment name has 1 to ${attachmentLimits.nameLength} characters, with no "/" and no control character, line separator or bidi control.`,
         },
       }
     }
@@ -611,6 +644,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry)
   facts.seenSeq = store.seenSeq(thread) ?? 0
+  /** The state name and the time it began (protocol 5.17). */
+  let stateMark: StateMark | null = store.stateMark(thread)
+  /** The store holds `stateMark`: a new thread has no row until its create. */
+  let markStored = stateMark !== null
+  /**
+   * The restart rule ran. Until then the queue has no turn, so the name is
+   * not yet known: a turn cut by a restart reads idle before its resume.
+   */
+  let settled = log === null
   for (const one of store.receipts(thread)) kept.set(one.command.id, one)
   const saved = store.driver(thread)
 
@@ -813,23 +855,47 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     for (const reader of readers) reader(frame)
   }
 
-  function state(): ThreadState {
-    const effort = effortFor(facts.settings.model)
+  function stateName(): ThreadState["state"] {
+    // A stopped host shows as failed until a new host takes the thread.
+    if (closed) return "failed"
     const turn = queueState.turn
     const waiting = [
       ...facts.approvals.values(),
       ...facts.questions.values(),
     ].some((wait) => wait.state === "open" && wait.turn === turn)
+    if (turn !== null) return waiting ? "waiting" : "running"
+    return unavailable !== undefined || lastTurnFailed(facts.summary.ends)
+      ? "failed"
+      : "idle"
+  }
+
+  /**
+   * The time that the state got its name now, by the runner clock. A new
+   * name starts a new time, and the store keeps it beside the name, so a
+   * restart that keeps the name keeps the time (protocol 5.17). Not an
+   * entry: it writes outside the lane, as the seen mark does.
+   */
+  function stateSince(): number {
+    if (!settled && stateMark !== null) return stateMark.since
+    const name = stateName()
+    if (stateMark?.name !== name) {
+      stateMark = { name, since: store.now() }
+      markStored = false
+    }
+    if (!markStored && !closed && !deleting) {
+      markStored = store.setStateMark(thread, stateMark)
+    }
+    return stateMark.since
+  }
+
+  function state(): ThreadState {
+    const effort = effortFor(facts.settings.model)
+    const turn = queueState.turn
+    const name = stateName()
+    stateSince()
     return {
       ...(unavailable !== undefined && { reason: unavailable }),
-      state:
-        turn !== null
-          ? waiting
-            ? "waiting"
-            : "running"
-          : unavailable !== undefined || lastTurnFailed(facts.ends)
-            ? "failed"
-            : "idle",
+      state: name,
       can: {
         send: { whileBusy: "queue", interrupt: true },
         cancel: turn !== null,
@@ -980,6 +1046,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (batch === items) batch = null
     const staged: Entry[] = []
     const after: HostFrame[] = []
+    const holds: string[] = []
     let data: DriverData | undefined
     for (const item of items) {
       if (item.kind === "saved") {
@@ -993,7 +1060,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }
       // The result comes through `ended` only.
       if (item.event.type === "result") continue
-      staged.push(append(item.turn, item.event))
+      const fitted = await fitEvent(item.event)
+      if (fitted === null) continue
+      holds.push(...fitted.holds)
+      staged.push(append(item.turn, fitted.event))
     }
     if (staged.length === 0 && data === undefined && after.length === 0) {
       return
@@ -1003,7 +1073,93 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return
     }
     // A delta goes only to the readers, after the entries before it.
-    commit(data === undefined ? {} : { driver: { data } }, staged, after)
+    commit(
+      {
+        ...(data === undefined ? {} : { driver: { data } }),
+        ...(holds.length > 0 ? { holds } : {}),
+      },
+      staged,
+      after,
+    )
+  }
+
+  /**
+   * The event cut to the size limit of an entry (protocol issue 08, spec
+   * 5.15), with the whole string of each cut in the file store. The file is
+   * written before its entry, and the commit of the entry holds it for the
+   * thread. A crash between the two leaves a file that no row holds, and
+   * the sweep removes it after 24h. A string over the file limit, a host
+   * with no file store, or a write that fails gets `file: null`. Null for
+   * an event that the store cannot write: the caller drops it.
+   */
+  async function fitEvent<T extends { type: string }>(
+    event: T,
+  ): Promise<{ event: T; holds: string[] } | null> {
+    // An event nested deeper than the store takes would halt the host and
+    // lose the batch: it is dropped, and the rest of the batch goes on.
+    if (tooDeep(event)) {
+      console.error(
+        `The ${event.type} in the thread ${thread} cannot be stored: it nests more than ${MAX_DEPTH} levels.`,
+      )
+      return null
+    }
+    let outcome: CutOutcome<T>
+    try {
+      outcome = cutEvent(event)
+    } catch (error) {
+      // A cut that fails keeps the event whole, as an event that does not
+      // fit (spec 5.15), when the store can write it. An event that the
+      // store cannot write either (a BigInt, a cycle) is dropped.
+      if (writable(event)) {
+        console.error(
+          `The cut of ${event.type} in the thread ${thread} failed.`,
+          error,
+        )
+        return { event, holds: [] }
+      }
+      console.error(
+        `The ${event.type} in the thread ${thread} cannot be stored.`,
+        error,
+      )
+      return null
+    }
+    const { event: fitted, parts } = outcome
+    if (parts.length === 0) return { event, holds: [] }
+    const holds: string[] = []
+    const cuts: Cut[] = []
+    for (const part of parts) {
+      const file = await storeWhole(event.type, part)
+      if (file !== null) holds.push(file)
+      cuts.push({ path: part.path, bytes: part.bytes, file })
+    }
+    return { event: { ...fitted, cut: cuts }, holds }
+  }
+
+  async function storeWhole(
+    type: string,
+    part: CutPart,
+  ): Promise<string | null> {
+    if (
+      options.files === undefined ||
+      part.bytes > attachmentLimits.fileBytes
+    ) {
+      return null
+    }
+    try {
+      const stored = await options.files.put(
+        new TextEncoder().encode(part.whole),
+        cutFileName(type, part.path),
+      )
+      return stored.id
+    } catch (error) {
+      // A full disk or a failed write loses the whole string, but never
+      // the event: the entry keeps its cut with no file.
+      console.error(
+        `The file of a cut of ${type} in the thread ${thread} was not stored.`,
+        error,
+      )
+      return null
+    }
   }
 
   /** The approval updates that close each open approval of a turn. */
@@ -1054,7 +1210,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const result = wasCancelled(facts, turn)
       ? stoppedResult(outcome.result)
       : outcome.result
-    staged.push(append(turn, result))
+    // A result that the store cannot write gets a stand-in: the turn must
+    // end with a result.
+    const kept = await fitEvent(result)
+    const ended = kept === null ? standInResult(result) : result
+    const fitted = kept ??
+      (await fitEvent(ended)) ?? { event: ended, holds: [] }
+    staged.push(append(turn, fitted.event))
     // The agent process stays kept after its turn: a shell that it started
     // in the background belongs to the session, as in Claude Code (runner
     // spec 5.5), and the next turn runs in the same process (spec 5.13).
@@ -1064,9 +1226,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
     staged.push(...step.entries)
-    commit({ queue: step.state, recoveries: 0 }, staged)
+    commit(
+      {
+        queue: step.state,
+        recoveries: 0,
+        ...(fitted.holds.length > 0 ? { holds: fitted.holds } : {}),
+      },
+      staged,
+    )
     changes.turnEnded()
-    options.onTurnEnded?.(turn, result)
+    options.onTurnEnded?.(turn, ended)
   }
 
   async function ask(
@@ -1084,8 +1253,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       id: crypto.randomUUID(),
       state: "pending",
     }
-    const entry = append(turn, event)
-    commit({}, [entry])
+    // The input of an approval can be long: it is cut too.
+    const fitted = await fitEvent(event)
+    if (fitted === null) {
+      reply.reject(
+        new AskRefused(
+          `The runner denied this ${request.toolName} call, and the owner did not see it: its input nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
+      return
+    }
+    const entry = append(turn, fitted.event)
+    commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const approval = facts.approvals.get(event.id)
     if (approval) approval.reply = reply
   }
@@ -1105,8 +1284,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       id: crypto.randomUUID(),
       state: "pending",
     }
-    const entry = append(turn, event)
-    commit({}, [entry])
+    // The text of a question can be long: it is cut too.
+    const fitted = await fitEvent(event)
+    if (fitted === null) {
+      reply.reject(
+        new AskRefused(
+          `The owner did not see this question: it nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
+      return
+    }
+    const entry = append(turn, fitted.event)
+    commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const question = facts.questions.get(event.id)
     if (question) question.reply = reply
   }
@@ -1539,22 +1728,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       closed = true
       return refused(command, overLimit)
     }
-    const start: ThreadStartEvent = {
-      type: "thread.start",
-      ...(command.title === undefined ? {} : { title: command.title }),
-      runner: command.runner,
-      place: command.place,
-      provider: command.provider,
-      model: command.model,
-      permissionMode: command.permissionMode,
-      ...(command.parent === undefined ? {} : { parent: command.parent }),
-    }
     facts.provider = command.provider
     facts.place = command.place
-    facts.settings = {
-      model: command.model,
-      permissionMode: command.permissionMode,
-    }
     driver = options.makeDriver({
       thread,
       provider: command.provider,
@@ -1563,6 +1738,22 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       data: null,
       settings: () => ({ ...facts.settings }),
     })
+    // A create with no mode takes the default mode of the provider, and
+    // `thread.start` holds the mode that the thread took (protocol 5.20).
+    const permissionMode =
+      command.permissionMode ??
+      providerModes(command.provider, driver.modes).default
+    facts.settings = { model: command.model, permissionMode }
+    const start: ThreadStartEvent = {
+      type: "thread.start",
+      ...(command.title === undefined ? {} : { title: command.title }),
+      runner: command.runner,
+      place: command.place,
+      provider: command.provider,
+      model: command.model,
+      permissionMode,
+      ...(command.parent === undefined ? {} : { parent: command.parent }),
+    }
     if (files.length > 0 && driver.attachments !== true) {
       closed = true
       return refused(command, attachmentsRefusal)
@@ -1734,6 +1925,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           throw error
         } finally {
           recovering = false
+          settled = true
         }
       }),
     create: (command) => serial(() => create(command)),
@@ -1752,6 +1944,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       lastAt: facts.lastAt,
       seq: facts.seq,
       seenSeq: facts.seenSeq,
+      stateSince: stateSince(),
+      ...facts.summary.facts,
     }),
     // Not a job of the lane: the mark is not an entry, and a write needs
     // no turn (protocol 5.16). The store calls are sync, so no commit runs
@@ -1773,6 +1967,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           number,
         }
         commit({}, [append(queueState.turn ?? undefined, event)])
+      }),
+    show: (turn, event) =>
+      serial(async () => {
+        if (queueState.turn !== turn || !turnIsLive(turn)) return false
+        commit({ holds: [event.file.id] }, [append(turn, event)])
+        return true
       }),
     link: (event, read) =>
       serial(async () => {

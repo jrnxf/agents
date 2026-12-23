@@ -50,7 +50,7 @@ The spec is a success when all of these are true:
 | The panel lists child threads from the joined list of summaries, by `parent`. A row of the sidebar shows a child count with a fork icon, from `childCounts` | `chat/client/thread-panel.ts` (`childThreadsOf`), `chat/client/threads/join.ts` line 99, `web/src/components/thin-sidebar.tsx` lines 326 to 329 |
 | The fold of a turn says "· 1 child thread" from "the tool call of the turn that started the child". That is a gap of this spec | [Thread screens](../thread-screens/spec.md) section 5.14 |
 | A link into a thread has the form `<scheme>://threads/<thread id>`. The scheme is `LINK_SCHEME`, a placeholder until the task of the final name | `desktop/contract.ts`, `desktop/identity.ts`, [desktop shell](../desktop-shell/spec.md) section 5.19 |
-| The settings of the runner live on the runner, behind a settings path that the protocol does not have yet. The screens read "Needs a newer runner" until it exists | `chat/client/runner-settings.ts`, [desktop shell](../desktop-shell/spec.md) section 5.24 |
+| The settings of the runner live on the runner, behind its settings path (section 5.11). A row whose field the runner leaves out reads "Needs a newer runner" | `chat/client/runner-settings.ts`, [desktop shell](../desktop-shell/spec.md) section 5.24 |
 
 ### 2.2 The Agent SDK
 
@@ -178,6 +178,7 @@ One HTTP MCP server in the runner process, as T3 Code has one in its server proc
 - **Revoke.** A delete of the thread removes the token. A stop of the runner removes each token, because none is on disk.
 - **A restart.** A new runner process has a new port and no token. A turn that the restart rule resumes is a new `query()`, so it gets a new token and the new URL in its config. No old token works.
 - **What the token guards.** The ACP bridge gets its token in its `env`. The agent runs as the same macOS user, so it can read the environment of its child, and it can reach the socket of the runner (mode 0600, same user) anyway. So the token is a caller identity, not a secret from the agent. The guards against the agent are the live-turn gate and the scope of each thread. The token does protect against another local user, against a web page (the `Origin` and `Host` checks), and against a call from a thread with no live turn.
+- **The limit of rule 3 for an ACP agent.** Rule 3 holds for each hop that the runner makes: the config of Claude Code over stdin, the `config` of Codex over stdin, `session/new` of ACP over stdin, and the `env` of the bridge. The ACP agent decides how it starts its own MCP servers, and the driver cannot control that. An ACP adapter on the Claude Agent SDK that passes `mcpServers` to the SDK with the default `mcpServersDelivery` of `argv` puts the `headers` and the `env` of each server on the command line of Claude Code, so another local user can read the token in `ps` while the turn runs (section 2.2). The live-turn gate still limits it to the turn.
 
 ### 5.4 The MCP config of each driver
 
@@ -200,7 +201,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 
 **Codex and ACP (the drivers spec).** The same URL and token, in the form of each provider:
 
-- Codex: `mcp_servers.thread` and `mcp_servers.pr` with `url`, `http_headers = { Authorization = "Bearer …" }` and `tool_timeout_sec = 3900`, in the `config` map of each `thread/start` and each `thread/resume`. Never on the command line of `codex` (no `-c` flags), so rule 3 holds. T3 Code does this (section 2.4).
+- Codex: `mcp_servers.agents_thread`, `mcp_servers.agents_pr` and `mcp_servers.agents_chat` with `url`, `http_headers = { Authorization = "Bearer …" }` and `tool_timeout_sec = 3900`, in the `config` map of each `thread/start` and each `thread/resume`. Never on the command line of `codex` (no `-c` flags), so rule 3 holds. T3 Code does this (section 2.4). The prefix keeps each name apart from a server of the owner's own Codex config, which Codex would merge it into, as T3 Code names its server `t3-code`. The map of the driver takes the prefix off, so a call reads as `mcp__thread__start` in the events.
 - ACP: an `http` entry of `mcpServers` in `session/new` when the agent says it takes HTTP. Else a stdio entry that starts the bridge: the runner binary with the argument `mcp-bridge`. The URL and the token go in the `env` of that entry, as `AGENTS_MCP_URL` and `AGENTS_MCP_TOKEN`. That environment belongs to the bridge process only. The bridge relays each JSON-RPC line from stdin to the tool server and each answer back to stdout, as `acp-mcp-bridge` of T3 Code does.
 
 ### 5.5 The tool set
@@ -373,7 +374,7 @@ All changes are additive under protocol rule 7.
 | New commands `pr.merge`, `pr.ready`, `pr.fix` | `chat/protocol/commands.ts` |
 | The summary gets optional `pullRequests`, in the shape of `PullRequestView`, plus `url`, `draft`, `repository` and `autoFix` | `chat/protocol/thread.ts`. `PullRequestView` moves from `chat/client/owner-label.ts` to the protocol |
 | `GET /v1/info` gets optional `github`: `signed_in`, `signed_out` or `missing` (no `gh` on the Mac, owner pick 7 of the build plan). A reader treats a value that it does not know as not known | `chat/protocol/`, `runner/server/server.ts` |
-| A new settings path of the runner: `GET /v1/settings` and `PATCH /v1/settings`, with one field now, `autoFix` (a boolean, default false) | `chat/protocol/`, `runner/server/server.ts`. It closes the settings path gap of desktop shell 5.24 for this field. The other fields of `chat/client/runner-settings.ts` keep their gap |
+| A new settings path of the runner: `GET /v1/settings` and `PATCH /v1/settings`. Its fields: `autoFix` (a boolean, default false), `keepAwake` (`off`, `power` or `battery`, default `power`, runner spec 5.6), `resumeCutTurn` (a boolean, default true, runner spec 5.5) and `repositories` (the override of `resumeCutTurn` for each repository, by its `owner/name` in lowercase, and a 400 for a name that is not an `owner/name`). Each field after `autoFix` is optional (rule 7). The `PATCH` of `repositories` merges by repository, and a null `resumeCutTurn` removes the override (RFC 7396) | `chat/protocol/`, `runner/server/server.ts`. It closes the settings path gap of desktop shell 5.24 |
 
 The gaps of thread screens 5.14 that this spec closes:
 
@@ -390,12 +391,13 @@ The changes of the worktree and the commits to push stay a gap (section 10).
 
 ### 5.12 The store
 
-Two new tables, with Drizzle, in `runner/store/` (AGENTS.md):
+Three new tables, with Drizzle, in `runner/store/` (AGENTS.md):
 
 | Table | What it holds | Key |
 |---|---|---|
 | `pull_requests` | The thread, the repository, the number, how it was linked, the last read as JSON, the time of that read, auto-fix on or off, the tries, the runner's own merge-when-green mark with its approved head | The thread, the repository and the number |
-| `settings` | One row, as the `runner` table: `auto_fix` (0 or 1, default 0). Later fields of the runner settings join it | `key`, always 1 |
+| `settings` | One row, as the `runner` table: `auto_fix` (0 or 1, default 0), `keep_awake` (default `power`) and `resume_cut_turn` (0 or 1, default 1). Later fields of the runner settings join it | `key`, always 1 |
+| `repository_settings` | The override of `resume_cut_turn` (0 or 1) for one repository. A null in a `PATCH` removes the row | `repository`, the `owner/name` in lowercase |
 
 - The children of a thread need no table: the `parent` of each `thread.start` gives them.
 - A `thread.wait` lives in memory. A restart ends it with the turn, so it needs no table.
@@ -510,4 +512,4 @@ The other build of the Mac app works on the thread panel, the sidebar, the quest
 - Code hosts other than GitHub (decision 0013, decision 2).
 - The full-screen review of changes: a spec of its own.
 - A new thread from a thread that the owner starts from the panel. `thread.create` takes `parent` from the app (section 5.8), and the screens can add the button later.
-- The other fields of the runner settings (keep-awake, resume a cut turn). They join the settings path of section 5.11 in their own issue.
+- The other fields of the runner settings (keep-awake, resume a cut turn). They joined the settings path of section 5.11 in PR 603.
