@@ -36,14 +36,77 @@ function tailOf(text: string, max: number): string {
   return text.slice(start)
 }
 
+// The fewest characters of a piece of the token that the sink marks at
+// the edge of a text. A plain word matches a piece of 6 by chance about
+// once in 10^9 checks, so a real word is almost never marked. After a
+// mark, the sink drops each token character that follows it, up to the
+// next other character, so a client sees at most the 5 raw characters
+// before the first mark: 30 of the 256 bits of a token. A command gap or
+// an output cut starts a new run, so each part between them can show 5
+// more on the wire. No driver sends a gap or a cut today.
+const minPiece = 6
+
+// The leading run of token characters of a text.
+function leadOf(text: string): string {
+  let end = 0
+  while (end < text.length && tokenChar.test(text.charAt(end))) end += 1
+  return text.slice(0, end)
+}
+
+// The text with its longest end that is a piece of the token marked: the
+// start of a token that the end of a live text cut. `edge` is the run of
+// token characters that went out just before the text: when the piece
+// reaches into it, the whole text is marked, as the edge is already out.
+function markEnd(edge: string, text: string, token: string): string {
+  const all = edge + text
+  for (let n = Math.min(all.length, token.length - 1); n >= minPiece; n--) {
+    if (token.includes(all.slice(all.length - n))) {
+      return text.slice(0, Math.max(0, text.length - n)) + mark
+    }
+  }
+  return text
+}
+
+// The text with its longest start that is a piece of the token marked: the
+// rest of a token whose start went out before a break of the live text.
+// The piece can start inside `edge`, the run of token characters that
+// went out just before.
+function markStart(edge: string, text: string, token: string): string {
+  let longest = 0
+  for (let from = 0; from <= edge.length; from++) {
+    const before = edge.slice(from)
+    const most = Math.min(text.length, token.length - 1 - before.length)
+    for (let n = most; n > longest; n--) {
+      if (before.length + n < minPiece) break
+      if (token.includes(before + text.slice(0, n))) {
+        longest = n
+        break
+      }
+    }
+  }
+  return longest === 0 ? text : mark + text.slice(longest)
+}
+
 /** The live text of one step that went out, and the tail that waits. */
 type Stream = {
   delta: DeltaEvent
   held: string
+  /**
+   * True when the next text may start inside a token: a tail went out
+   * before its end was known, an offset jumped, or a cut dropped a start.
+   */
+  broken: boolean
   /** The characters that came from the driver. */
   taken: number
   /** The characters that went out, after the redact. */
   sent: number
+  /** The run of token characters at the end of what went out. */
+  edge: string
+  /**
+   * True when what went out ends with a mark: the token characters that
+   * follow it can be the rest of the token, so they are dropped.
+   */
+  marking: boolean
 }
 
 function streamKey(delta: DeltaEvent): string {
@@ -68,6 +131,15 @@ function streamKey(delta: DeltaEvent): string {
  * puts it in front of the next delta of the same text. A stored event of
  * the step, an approval, a question and the end of the turn send each tail
  * that waits first, so no text is lost.
+ *
+ * A tail that goes out before the rest of its text comes can be the start
+ * of a token whose rest never comes live: an ACP tool output that changed
+ * goes out only in its result. So a tail that goes out alone has its
+ * longest end that is a piece of the token marked, and the start of the
+ * next text of that stream has its piece marked. The text stays, and only
+ * the piece goes. A piece of the token of another thread stays: the
+ * registry keeps only the hash of each token (`access.redact`), so the sink
+ * can find only a whole one.
  */
 export function redactedSink(
   sink: DriverSink,
@@ -75,7 +147,8 @@ export function redactedSink(
 ): DriverSink {
   if (access === undefined || access.token === "") return sink
   const redact = tokenRedactor(access)
-  const hold = access.token.length - 1
+  const { token } = access
+  const hold = token.length - 1
   // The live texts of each turn, by stream key.
   const turns = new Map<string, Map<string, Stream>>()
 
@@ -86,10 +159,25 @@ export function redactedSink(
     return safe === json ? value : (JSON.parse(safe) as T)
   }
 
+  // A held tail that goes out before the rest of its text: dropped whole
+  // after a mark, or with its end that is a piece of the token marked.
+  function tailAlone(stream: Stream): string {
+    if (stream.marking) return ""
+    // After a break, the tail can start with the rest of a token and end
+    // with other token characters glued to it.
+    if (stream.broken) {
+      const start = markStart(stream.edge, stream.held, token)
+      if (start !== stream.held) return start
+    }
+    return markEnd(stream.edge, stream.held, token)
+  }
+
   function out(turn: string, stream: Stream, text: string) {
     const { delta } = stream
     const at = delta.type === "command.delta" ? { at: stream.sent } : {}
     stream.sent += text.length
+    stream.edge = tailOf(stream.edge + text, token.length - 1)
+    if (text !== "") stream.marking = text.endsWith(mark)
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
 
@@ -103,25 +191,46 @@ export function redactedSink(
     const cut = delta.type === "tool.output" && delta.cut === true
     let stream = streams.get(key)
     if (stream === undefined || cut) {
-      stream = { delta, held: "", taken: 0, sent: 0 }
+      // The text of a cut starts where the output was cut.
+      stream = {
+        delta,
+        held: "",
+        broken: cut,
+        taken: 0,
+        sent: 0,
+        edge: "",
+        marking: false,
+      }
       streams.set(key, stream)
     }
     // A command delta that does not follow the last one keeps its offset,
     // and the tail before it goes out alone.
     if (delta.type === "command.delta" && delta.at !== stream.taken) {
-      if (stream.held !== "") out(turn, stream, stream.held)
+      const text = stream.held === "" ? "" : tailAlone(stream)
+      if (text !== "") out(turn, stream, text)
       stream.held = ""
+      stream.broken = true
       stream.sent += delta.at - stream.taken
       stream.taken = delta.at
     }
     stream.taken += delta.text.length
     stream.delta = delta
-    const text = redact(stream.held + delta.text)
+    let text = redact(stream.held + delta.text)
+    // After a break, the start of the text can be the rest of a token. A
+    // text of token characters only, shorter than a token, waits
+    // whole in the tail, so the check waits for more of it.
+    if (stream.broken && tailOf(text, hold) !== text) {
+      text = stream.marking
+        ? text.slice(leadOf(text).length)
+        : markStart(stream.edge, text, token)
+      stream.broken = false
+    }
     const tail = tailOf(text, hold)
     stream.held = tail
     const now = text.slice(0, text.length - tail.length)
     // A delta with no text to send yet sends nothing, unless it cuts.
     if (now !== "" || cut) out(turn, stream, now)
+    // No driver sends a cut today, but the protocol allows it.
     // Only the first part of a cut replaces the output. The held tail of it
     // goes out later, and it must add to that part, not replace it.
     if (delta.type === "tool.output" && cut) {
@@ -135,8 +244,11 @@ export function redactedSink(
   function flush(turn: string, step?: number) {
     for (const stream of turns.get(turn)?.values() ?? []) {
       if (step !== undefined && stream.delta.step !== step) continue
-      if (stream.held !== "") out(turn, stream, stream.held)
+      if (stream.held === "") continue
+      const text = tailAlone(stream)
+      if (text !== "") out(turn, stream, text)
       stream.held = ""
+      stream.broken = true
     }
   }
 
@@ -162,7 +274,10 @@ export function redactedSink(
       return sink.question(turn, clean(request))
     },
     saved: (data) => sink.saved(clean(data)),
+    begin: (turn, model) => sink.begin(turn, model),
+    tasks: (list) => sink.tasks(clean(list)),
     process: (turn, pid) => sink.process(turn, pid),
     exited: (turn, pid, end) => sink.exited(turn, pid, end),
+    mode: (turn, mode) => sink.mode(turn, mode),
   }
 }

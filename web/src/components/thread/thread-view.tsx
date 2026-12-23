@@ -618,23 +618,92 @@ function topMessage(view: HTMLElement): string | null {
  * does not take the focus (spec 5.9). It runs before the first paint, after
  * the items are in place.
  */
-function RestoreScroll({ anchor }: { anchor: string }) {
+function RestoreScroll({
+  anchor,
+  scrollRef,
+}: {
+  anchor: string
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
   React.useLayoutEffect(() => {
+    if (scrollToMessage(anchor, { align: "start" })) return
     // A message that is gone (a log that the runner cut) opens at the end.
-    if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
-  }, [anchor, scrollToMessage, scrollToEnd])
+    // At the mount of the turns, `AfterComposer` scrolls to the end again
+    // after the editor mounts.
+    scrollToEnd()
+    scrollRef.current = () => scrollToEnd()
+    return () => {
+      scrollRef.current = null
+    }
+  }, [anchor, scrollRef, scrollToMessage, scrollToEnd])
+  return null
+}
+
+/**
+ * The turn of the entry of a `seq`, for a hit of the log search (thread
+ * protocol 5.22). An entry of no turn (a title) takes the turn of the next
+ * entry that has one. Undefined when the log has no such turn.
+ */
+function turnOfSeq(
+  entries: readonly { seq: number; turn?: string | null }[],
+  seq: number,
+): string | undefined {
+  return (
+    entries.find((entry) => entry.seq >= seq && typeof entry.turn === "string")
+      ?.turn ?? undefined
+  )
+}
+
+/** Gives `AfterComposer` the scroll to the end of the conversation. */
+function EndScroll({
+  scrollRef,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
+  const { scrollToEnd } = useConversationScroller()
+  React.useLayoutEffect(() => {
+    scrollRef.current = () => scrollToEnd()
+    return () => {
+      scrollRef.current = null
+    }
+  }, [scrollRef, scrollToEnd])
+  return null
+}
+
+/**
+ * The composer comes after the turns in the tree, so its editor mounts in a
+ * layout effect after the first scroll of the conversation to its end. That
+ * scroll lands short by the height of the editor and its draft, and a resize
+ * scroll moves the view one frame later. This part comes after the composer,
+ * so its layout effect scrolls to the end again after the editor mounts, and
+ * before the first paint.
+ */
+function AfterComposer({
+  scrollRef,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
+  React.useLayoutEffect(() => {
+    scrollRef.current?.()
+  }, [scrollRef])
   return null
 }
 
 function Turns({
   turns,
   threadId,
+  jump,
+  endScrollRef,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
+  /** The turn that a hit of the log search opens at, and its history key. */
+  jump: { turn: string; key: string } | undefined
+  endScrollRef: React.RefObject<(() => void) | null>
 }) {
-  // Read once: the view opens where the owner left it.
+  // Read once: the view opens where the owner left it, or at the turn of a
+  // hit of the log search.
   const [restore] = React.useState(() =>
     threadId === undefined ? undefined : scrollAnchors.get(threadId),
   )
@@ -681,7 +750,9 @@ function Turns({
   return (
     <ConversationProvider
       autoScroll
-      defaultScrollPosition={restore === undefined ? "end" : "start"}
+      defaultScrollPosition={
+        restore === undefined && jump === undefined ? "end" : "start"
+      }
     >
       <Conversation>
         <ConversationContent
@@ -696,7 +767,17 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
-      {restore !== undefined && <RestoreScroll anchor={restore} />}
+      {jump !== undefined ? (
+        <RestoreScroll
+          key={jump.key}
+          anchor={jump.turn}
+          scrollRef={endScrollRef}
+        />
+      ) : restore !== undefined ? (
+        <RestoreScroll anchor={restore} scrollRef={endScrollRef} />
+      ) : (
+        <EndScroll scrollRef={endScrollRef} />
+      )}
     </ConversationProvider>
   )
 }
@@ -706,6 +787,7 @@ export function ThreadView({
   info,
   threadId,
   slots = {},
+  openAt,
 }: {
   source: SessionSource
   /** The id of the thread, for the open state of its panel. */
@@ -713,6 +795,8 @@ export function ThreadView({
   /** The source that serves the view, for the place pill. */
   info: SourceInfo | null
   slots?: ThreadSlots
+  /** The entry to open at, from a hit of the log search, with its history key. */
+  openAt?: { seq: number; key: string }
 }) {
   const { log, connection } = useThreadLog(source)
   const working =
@@ -729,6 +813,16 @@ export function ThreadView({
     [log, info, now, turns],
   )
   const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
+  const endScrollRef = React.useRef<(() => void) | null>(null)
+  const jumpTurn =
+    openAt === undefined ? undefined : turnOfSeq(log.entries, openAt.seq)
+  const jump = React.useMemo(
+    () =>
+      openAt === undefined || jumpTurn === undefined
+        ? undefined
+        : { turn: jumpTurn, key: openAt.key },
+    [openAt, jumpTurn],
+  )
 
   const start = threadStartOf(log.entries)
   const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")
@@ -806,7 +900,13 @@ export function ThreadView({
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">
                 {log.live ? (
-                  <Turns key={threadId} turns={turns} threadId={threadId} />
+                  <Turns
+                    key={threadId}
+                    turns={turns}
+                    threadId={threadId}
+                    endScrollRef={endScrollRef}
+                    jump={jump}
+                  />
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
                     <ThreadTurnsSkeleton />
@@ -815,6 +915,7 @@ export function ThreadView({
                 {slots.cards}
                 {slots.planLine}
                 {slots.composer}
+                {log.live && <AfterComposer scrollRef={endScrollRef} />}
               </div>
               {!phone && panelOpen && slots.panel}
             </div>

@@ -4,12 +4,18 @@
 // the stream, not the click (protocol rule 6): a pick shows the value of
 // the latest `session` frame, and a sent message shows as pending until the
 // stream returns it. Pure, so `bun test` covers it.
-import { knownAnchor, notesProblem } from "../protocol"
+import {
+  ENTRY_MAX_BYTES,
+  knownAnchor,
+  messageFits,
+  notesProblem,
+} from "../protocol"
 import { CLAUDE_PROVIDER, modeName, modelLabelOf } from "./providers"
 import { isSentDraft } from "./session-stream"
 
 import type {
   Anchor,
+  AttachmentCapability,
   AttachmentRef,
   Command,
   Draft,
@@ -292,6 +298,86 @@ export function draftProblem(draft: Draft): string | null {
   return notesProblem(draft)?.message ?? null
 }
 
+/** The name of the file that holds the words of a message over the entry limit. */
+export const MESSAGE_FILE = "message.txt"
+
+/** The words that stand in for a message whose words went up as a file. */
+export const MESSAGE_FILE_TEXT = `The message is in the attached file ${MESSAGE_FILE}.`
+
+/**
+ * The draft that sends its words as the file `ref` (protocol issue 15): the
+ * text says where the words are, and the file goes after the other files.
+ */
+export function fileDraft(draft: Draft, ref: AttachmentRef): Draft {
+  return {
+    ...draft,
+    text: MESSAGE_FILE_TEXT,
+    attachments: [...(draft.attachments ?? []), ref],
+  }
+}
+
+/**
+ * Why a draft is over the entry limit, and whether its words can go as a
+ * file: the thread takes a file of that size, and the draft fits with the
+ * file in place of its words. Null when the draft fits. The runner refuses
+ * the same drafts (`messageFits`), so a draft that goes is never refused for
+ * its size.
+ */
+export function largeDraft(
+  draft: Draft,
+  files:
+    | (Pick<
+        AttachmentCapability,
+        "maxBytes" | "maxFiles" | "maxMessageBytes"
+      > & {
+        kinds: readonly AttachmentCapability["kinds"][number][]
+      })
+    | false,
+): { message: string; asFile: boolean } | null {
+  if (messageFits(draft)) return null
+  // As the refusal of the runner: "the size limit of an entry, 64 KiB".
+  const limit = `${ENTRY_MAX_BYTES / 1024} KiB`
+  const bytes = new TextEncoder().encode(draft.text).length
+  const held = draft.attachments ?? []
+  if (files === false || !files.kinds.includes("file")) {
+    return {
+      message: `The message is over ${limit}, and this thread takes no files.`,
+      asFile: false,
+    }
+  }
+  if (files.maxFiles !== undefined && held.length >= files.maxFiles) {
+    return {
+      message: `The message is over ${limit}, and it holds the most files a message takes, ${files.maxFiles}.`,
+      asFile: false,
+    }
+  }
+  const heldBytes = held.reduce((sum, ref) => sum + ref.bytes, 0)
+  if (
+    bytes > files.maxBytes ||
+    (files.maxMessageBytes !== undefined &&
+      heldBytes + bytes > files.maxMessageBytes)
+  ) {
+    return {
+      message: `The message is over ${limit}, and too large to send as a file.`,
+      asFile: false,
+    }
+  }
+  // A reference as long as one of the runner: the id is a hash of 64 characters.
+  const probe: AttachmentRef = {
+    id: "0".repeat(64),
+    name: MESSAGE_FILE,
+    kind: "file",
+    bytes,
+  }
+  if (!messageFits(fileDraft(draft, probe))) {
+    return {
+      message: `The message with its notes is over ${limit}.`,
+      asFile: false,
+    }
+  }
+  return { message: `The message is over ${limit}.`, asFile: true }
+}
+
 /** The kind of a note as its chip shows it. */
 export type NoteKind = "text" | "diff" | "page" | "other"
 
@@ -351,8 +437,12 @@ export function notePlace(
   }
 }
 
-/** The copy of the target of a note, as plain text. */
-function noteCopy(anchor: Anchor): string {
+/**
+ * The copy of the target of a note, as plain text. An anchor of a kind that
+ * this reader does not know shows the copy field of a kind it knows, when it
+ * has one (notes spec rule 3): `quote`, `label` or `lines`.
+ */
+export function noteCopy(anchor: Anchor): string {
   const on = knownAnchor(anchor)
   switch (on?.kind) {
     case "text":
@@ -363,8 +453,17 @@ function noteCopy(anchor: Anchor): string {
     case "page":
       // The place shows the selector already.
       return on.quote ?? on.label ?? ""
-    case undefined:
-      return ""
+    case undefined: {
+      const fields: Record<string, unknown> = anchor
+      const lines =
+        typeof fields.lines === "string"
+          ? fields.lines.replaceAll(/^[+ -]/gm, "")
+          : undefined
+      const copy = [fields.quote, fields.label, lines].find(
+        (value) => typeof value === "string" && value.trim() !== "",
+      )
+      return typeof copy === "string" ? copy : ""
+    }
   }
 }
 

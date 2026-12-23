@@ -181,7 +181,7 @@ The window cannot open a Unix socket. So the main process serves the paths of th
 7. Each answer outside `/runner/` (the pages and files of the web build) gets a Content Security Policy from the protocol handler, so no `<meta>` tag is needed:
    `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'`.
    - `script-src 'self'` runs only scripts of the app origin. The runner path is on that origin too, so item 4 refuses a runner path as a script. Thus only the script files of the build run. No inline script, no `eval` and no script of another origin runs. So a script that a rendered message or a bad dependency injects does not run, and it cannot send a runner command through the origin check of item 3. The theme script of today (`web/index.html`) is a file, `/theme.js`, so it runs.
-   - `connect-src 'self'` covers the runner path and nothing else. The sign-in spec adds the hub origin to `connect-src` and to `img-src` when it pairs a hub (section 5.4).
+   - `connect-src 'self'` covers the runner path and the hub path (`app://app/hub/`), and nothing else. No hub origin joins `connect-src` or `img-src` (section 5.4).
    - `img-src` adds `blob:` for the image previews of an upload (`URL.createObjectURL` in `web/src/hooks/use-uploads.ts`). The attachments of the runner come from the app origin, through the bridge. The repository marks come from the host API (needs-you sidebar spec, issue 06): `web/src/components/repo-mark.tsx` reads `GET /api/repository-marks` and loads each image from `/api/repositories/:owner/:name/mark`. With no hub, those paths resolve to `app://app/api/…`, which names no file of the build, so the mark shows its two letters (section 5.24).
    - `frame-src 'none'` loads no frame by URL. The agent HTML component uses `srcdoc`. Not verified: that `frame-src 'none'` lets a `srcdoc` frame load. Issue 01 checks it, and uses `frame-src 'self'` if Chromium blocks the frame. A `srcdoc` document takes the policy of its parent, so a script in agent HTML does not run either.
    - The fonts, the icons and the manifest of the build come from the app origin, through `default-src 'self'`.
@@ -208,8 +208,8 @@ A port on `127.0.0.1` is not an option. The owner picked the socket (section 6, 
 
 ### 5.4 The line to the hub, and the browser build
 
-- When a hub is paired, the window reads it over HTTPS at its URL, with the same client code.
-- The hub is another origin than `app://app`, so it must allow that origin in its CORS answer. The pairing, the sign-in and the request headers of the hub are the sign-in spec. The shell keeps a place for the hub URL in the source list and sends nothing to it before that spec exists.
+- When a hub is paired, the window reads it at the base URL `app://app/hub`, with the same client code. The main process sends each request to the hub over HTTPS and adds the device credential. The window never holds the credential ([sign-in spec](../sign-in/spec.md) section 5.7).
+- So the hub sees no `app://app` origin and needs no CORS answer for it. The bridge of the hub keeps each check of the runner bridge (section 5.3).
 - The app joins the two lists by thread id. For a thread of its own runner, it shows the runner, not the copy (protocol section 5.8).
 - In the shell, until the sign-in spec lands, each screen that reads the host API shows one line: "Pair a hub to see this." That covers the screens Agents and Usage, and the routes `/runs`, `/known-issues`, `/tickets` and `/schedule`. It also covers three parts: the Host card of Machines, the image column of Repositories and the host rows of Settings. The quota bar does not show (section 5.12).
 
@@ -391,6 +391,7 @@ The owner answered on 2026-12-20 that the runner settings live on the runner, be
 |---|---|---|---|
 | General | Theme | Light, Dark, System (the default) | Local: the key `theme` of today, with a copy in the main process (section 5.20) |
 | General | Show the app in | Dock (the default), Menu bar, Both | The main process (`app.setActivationPolicy` and a `Tray`, section 5.17). ChatGPT offers the same setting (section 2) |
+| General | App icon | Dark on green (the default), Green on dark, White on dark | Local: the key `app-icon`, with a copy in the main process. The Mac app sets the Dock tile, the browser sets the favicon (section 5.25) |
 | General | Where a new thread runs | This Mac (the default), Host | The shared core settings, stored by the app. "Host" shows only when a host runner speaks the protocol (decision 0014, item 4), as on the new thread page of the thread screens (its issue 06, item 4). Until then, the setting offers This Mac only |
 | General | Open the app at login | Off (the default) | The main process (`setLoginItemSettings` of the app, not of the runner) |
 | This Mac | The runner | Its state (Running, Starting, Stopping, Updating, Not running, Removed, as in section 5.5), with "Stop the runner" or "Start the runner" | The main process: `stop()` and `start()` of runner issue 07 (section 5.6) |
@@ -648,6 +649,29 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | The mark image of a repository on a runner | The group headers, the top bar of the thread view | The two letters | The spec of the hub copy |
 | How an app sends its version | The Version banner from a request that answers "update the app" | The app reads only the range of `GET /v1/info`, and sends no version | Runner issue 08, open question 3: a header `Protocol-Version`, through the protocol spec. The client sends the header once it is settled |
 | The name of the link scheme | Links | A placeholder constant | The task of the final name (decision 0014, item 7) |
+
+### 5.25 The app icon
+
+The owner decided this setting on 2026-12-22, from a mock of three places and three texts.
+
+- **The icons.** Three tiles, with the leaf paths of the brand files (`assets/icon.svg`, `web/icons/app-icon.svg`, `web/src/components/brand.tsx`): the dark leaf (`#171717`) on the green tile (`#c2de67`), the default; the green leaf on the dark tile; the white leaf (`#fafafa`) on the dark tile. The measured contrast of leaf to tile is 11.9:1, 11.9:1 and 17.2:1.
+- **The row.** One "App icon" row in General, under "Show the app in". It holds three 18px tiles in the segmented control of Theme. Each tile has a name: "Dark on green", "Green on dark", "White on dark". Sketch puts "App Icon" in its General settings ([Sketch docs](https://www.sketch.com/docs/interface-and-settings/mac-app-settings/general/)).
+- **The line under it.** The Mac app: "The Dock shows it while tiller runs. Finder keeps the default." The browser: "The browser tab shows it. A Home Screen app keeps the icon it had when you added it."
+- **Where it lives.** The key `app-icon` in `localStorage` (no key for the default). The Mac app and the browser each keep their own. `public/theme.js` sets the favicon link before the first paint, so a saved choice never shows the default icon first. `manifest.webmanifest` and `apple-touch-icon.png` stay as they are.
+- **The Mac app.** The window sends the choice through `setAppIcon` of the preload. The main process takes only one of the three names, sets `app.dock.setIcon` from a PNG of `desktop/assets/dock`, and keeps a copy in `app-icon.json` of its data folder. At each start it reads the copy and sets the Dock before the window shows. A new Dock tile, after Menu bar, gets the icon again. The PNGs are 512px (the largest Dock tile, 256pt at 2x), on the grid of the macOS app icon template.
+
+| Place | What happens | How it was checked | Source |
+|---|---|---|---|
+| Mac Dock, while tiller runs | The icon changes at once | Hidden Electron 45.7.0 check (no window, no Dock icon): `app.dock.setIcon` returned with no error for each icon. The Dock tile pixels were not read, because no check may capture the screen | Electron calls `setApplicationIconImage` ([browser_mac.mm](https://github.com/electron/electron/blob/v45.7.0/shell/browser/browser_mac.mm), [Electron dock docs](https://www.electronjs.org/docs/latest/api/dock)) |
+| Mac Dock, after a quit | The Dock goes back to the icon of the bundle | A Swift check with no window read `applicationIconImage`. After the set, its hash changed. At the next two starts, it was the bundle hash again | Apple: "temporarily change the app icon in the dock" ([applicationIconImage](https://developer.apple.com/documentation/appkit/nsapplication/applicationiconimage)). Granola saw the same ([Granola blog](https://www.granola.ai/blog/so-you-think-its-easy-to-change-an-app-icon)) |
+| Mac Dock, at the next start | tiller sets the saved icon again | Hidden Electron check, second run: the start read the saved choice and called `setIcon` with no error | As above |
+| Finder and Launchpad | They keep the bundle icon | Hidden Electron check: the hashes of `Info.plist`, the `.icns` file and the Finder icon were the same before the set, after the set and after a restart | [Granola blog](https://www.granola.ai/blog/so-you-think-its-easy-to-change-an-app-icon) |
+| iPhone Home Screen web app | It keeps the icon it had when the owner added it | Not run on a device | WebKit bug 216197, closed as "moved" on 2022-02-13 to Apple's own tracker, because the fix is outside WebKit ([bug 216197](https://bugs.webkit.org/show_bug.cgi?id=216197)) |
+| Browser tab | The page can change its icon at any time. Chromium loads the new icon at once | Headless Chromium: a saved choice fetched only the chosen icon at load, never the default. A click on a tile fetched the new icon at once. Safari and Firefox were not checked | The HTML spec does not require it: browsers "are not required to update icons when the list of icons changes, but are encouraged to do so" ([HTML spec](https://html.spec.whatwg.org/multipage/links.html#rel-icon)) |
+
+Out of scope: an icon that stays while tiller is closed. It needs a Dock tile plug-in and `NSWorkspace.setIcon` for Finder and Launchpad. Apple: "Customizing an application's Dock tile when the application itself is not running requires that you write a plug-in" ([NSDockTilePlugIn](https://developer.apple.com/documentation/appkit/nsdocktileplugin), [setIcon](https://developer.apple.com/documentation/appkit/nsworkspace/seticon(_:forfile:options:))). Granola does this in its Electron app. The ChatGPT and Codex Mac app uses a Dock tile plug-in ([OpenAI forum](https://community.openai.com/t/tint-compatible-macos-app-icon/1387598)). [electron-mac-dock-icon-switcher](https://github.com/davidcann/electron-mac-dock-icon-switcher) packs it for Electron, in a packaged build only, and not in the Mac App Store. Warp keeps its limit in its help docs, not in the setting ([Warp docs](https://docs.warp.dev/terminal/appearance/app-icons)).
+
+Not verified: the pixels of the Dock tile; a flash of the bundle icon at start, before tiller sets the saved icon; the icon of a web app installed from a desktop browser; the browser tab in Safari and Firefox.
 
 ## 6. Decisions
 
