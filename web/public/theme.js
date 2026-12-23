@@ -28,6 +28,9 @@
   try {
     var icon = localStorage.getItem("app-icon")
     var link = document.querySelector('link[rel="icon"]')
+    // The icons but the default, from APP_ICONS of desktop/contract.ts. A
+    // script with no build step cannot import it: src/theme.test.ts fails
+    // when the two lists differ.
     if (link && (icon === "green-on-dark" || icon === "white-on-dark")) {
       link.href = "/favicon-" + icon + ".svg"
     }
