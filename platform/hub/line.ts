@@ -370,7 +370,11 @@ export function createLineServer(options: LineServerOptions): LineServer {
       const result = await copyIndex(db, runner, item)
       if (line.closed) return
       if (result.kind === "refused") {
-        logOnce(line, `index:${item.thread}`, result.reason.message)
+        logOnce(
+          line,
+          `index:${item.thread}:${result.reason.code}`,
+          result.reason.message,
+        )
         continue
       }
       owners.set(item.thread, runner)
@@ -442,7 +446,11 @@ export function createLineServer(options: LineServerOptions): LineServer {
       case "entries": {
         const result = await copyEntries(db, runner, each)
         if (result.kind === "refused") {
-          logOnce(line, `entries:${each.thread}`, result.reason.message)
+          logOnce(
+            line,
+            `entries:${each.thread}:${result.reason.code}`,
+            result.reason.message,
+          )
           return
         }
         for (const reply of result.reply) send(line, reply)
@@ -451,14 +459,22 @@ export function createLineServer(options: LineServerOptions): LineServer {
       case "state": {
         const result = await copyState(db, runner, each)
         if (result.kind === "refused") {
-          logOnce(line, `state:${each.thread}`, result.reason.message)
+          logOnce(
+            line,
+            `state:${each.thread}:${result.reason.code}`,
+            result.reason.message,
+          )
         }
         return
       }
       case "gone": {
         const result = await copyGone(db, runner, each.thread, now())
         if (result.kind === "refused") {
-          logOnce(line, `gone:${each.thread}`, result.reason.message)
+          logOnce(
+            line,
+            `gone:${each.thread}:${result.reason.code}`,
+            result.reason.message,
+          )
           return
         }
         // A later frame of the thread is of a thread that the runner no
