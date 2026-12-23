@@ -61,8 +61,14 @@ function HiddenChip({
   const className = cn(chipClass, filled ? chipTone.filled : chipTone.page)
   // A screen reader reads the label of the chip and the text after it as
   // one word ("U+202Etxt.exe") unless a space comes between them. The space
-  // is for the reader only, so the line keeps its look.
-  const gap = <span className="sr-only"> </span>
+  // is for the reader only, so the line keeps its look. The relative box
+  // keeps the hidden space inside a line that cuts its end, so it cannot
+  // widen the scroll area of the list.
+  const gap = (
+    <span className="relative">
+      <span className="sr-only"> </span>
+    </span>
+  )
   if (!interactive) {
     return (
       <>
