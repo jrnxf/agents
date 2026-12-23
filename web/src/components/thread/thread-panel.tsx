@@ -909,11 +909,16 @@ function Details({
           </Detail>
         )}
         {model !== null && <Detail label="Model">{modelLabelOf(model)}</Detail>}
-        <Detail label="Spent" className="num">
-          {[formatUsd(spent.usd), stepsText(spent.steps)]
-            .filter((part) => part !== null)
-            .join(" · ")}
-        </Detail>
+        {/* A tail (thread protocol 5.13) holds only the last turns, so its
+            sum is not the spend of the thread: the row waits for the page
+            that reaches `seq` 1. */}
+        {log.before === null && (
+          <Detail label="Spent" className="num">
+            {[formatUsd(spent.usd), stepsText(spent.steps)]
+              .filter((part) => part !== null)
+              .join(" · ")}
+          </Detail>
+        )}
         {context !== null && (
           <Detail
             label="Context"
@@ -1122,14 +1127,18 @@ export function ThreadPanel({
   )
   if (view === null) return null
   const { log, info, now, turns } = view
-  const repository = start?.place.repository
+  // A tail (thread protocol 5.13) holds no `thread.start` until its first
+  // page loads: the summary gives the place, the model and the runner.
+  const summary = summaries.find((thread) => thread.id === threadId)
+  const repository = start?.place.repository ?? summary?.place.repository
   const optionModel = log.state?.options.find((option) => option.id === "model")
   const model =
     typeof optionModel?.value === "string"
       ? optionModel.value
-      : (start?.model ?? null)
+      : (start?.model ?? summary?.model ?? null)
+  const runner = start?.runner ?? summary?.runner
   const place =
-    start !== null && info !== null && start.runner === info.id
+    runner !== undefined && info !== null && runner === info.id
       ? "This Mac"
       : "Mac"
   // "Open PR" names the pull request of the open card, the one in view.
@@ -1182,7 +1191,7 @@ export function ThreadPanel({
         log={log}
         turns={turns}
         place={place}
-        branch={start?.place.branch}
+        branch={start?.place.branch ?? summary?.place.branch}
         model={model}
       />
     </aside>

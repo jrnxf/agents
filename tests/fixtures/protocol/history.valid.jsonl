@@ -1,0 +1,3 @@
+{"entries":[{"seq":42,"at":1420,"turn":"t24","event":{"type":"user.message","text":"Go on with the column."}},{"seq":43,"at":1430,"turn":"t24","event":{"type":"run.start","model":"claude-sonnet-5-5","tools":[],"sessionId":"s-24","resumed":false}},{"seq":44,"at":1440,"turn":"t23","event":{"type":"result","status":"error"}}],"before":"log-1:41","turns":23}
+{"entries":[{"seq":1,"at":1000,"event":{"type":"thread.start","runner":"mac-1","place":{},"provider":"claude","model":"claude-sonnet-5-5","permissionMode":"default"}},{"seq":2,"at":1010,"turn":"t1","event":{"type":"user.message","text":"Run the tests."}}],"before":null,"turns":0}
+{"entries":[],"before":null,"turns":0,"fromNewerRunner":true}

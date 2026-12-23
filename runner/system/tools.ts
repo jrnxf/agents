@@ -90,8 +90,22 @@ function inside(path: string, folder: string): boolean {
  * `writable()`. Neither the folder nor any folder above its real path may be
  * writable by others, with or without the sticky bit. In a shared folder
  * such as `/Library/Caches` or `/dev/shm`, an agent can make a folder of its
- * own, and a link from the home folder can point there. It does not check
- * group write. So an agent in the group of a folder can still swap it.
+ * own, and a link from the home folder can point there.
+ *
+ * It does not check group write, on purpose, nor the owner of a tool file
+ * (`trustedTool`): a file that another local user owns is trusted, the same
+ * kind of gap. Homebrew makes the `bin`, `Cellar`, `Caskroom` and `opt`
+ * folders of `/opt/homebrew` mode 775 (`/opt/homebrew` itself is 755), owned
+ * by the runner user and the admin group. Measured on one Mac on 2026-12-23: a
+ * group check refused 7 of the 9 owner tools found there (gh, codex, claude,
+ * bun, git-lfs, opencode, docker), and git fell back to the one of the
+ * system. On a Mac with no Homebrew, it refuses each link in `/usr/local/bin`
+ * that points into `/Applications` (root:admin 775), such as docker. `/cores`
+ * (root:admin 1775) is the same case. Such a check guards only against the
+ * other members of the group, not against an agent: an agent runs as the
+ * runner user, which can already write a folder that it owns. On Linux, a
+ * folder such as `/nix/store` (root:nixbld 1775) is writable by a group that
+ * the runner user is not in. Issue 26 of the runner spec names these folders.
  */
 function trustedFolder(folder: string, out: string[]): string | null {
   if (!isAbsolute(folder)) return null
@@ -109,6 +123,21 @@ function trustedFolder(folder: string, out: string[]): string | null {
       : null
   } catch {
     return null
+  }
+}
+
+/**
+ * Whether `file`, a real path, is a program that no agent can write: its
+ * folder is trusted (`trustedFolder`), and others cannot write the file
+ * itself. A file that others can write in a trusted folder could be changed
+ * by any user, the agent among them.
+ */
+function trustedTool(file: string, out: string[]): boolean {
+  if (trustedFolder(dirname(file), out) === null) return false
+  try {
+    return (statSync(file).mode & 0o002) === 0
+  } catch {
+    return false
   }
 }
 
@@ -132,7 +161,8 @@ const told = new Set<string>()
 
 /**
  * The real path of a program that the owner installs, such as git, gh or an
- * agent, in a trusted folder of `path`, else null. The file is checked by
+ * agent, in a trusted folder of `path`, else null. Others must not be able to
+ * write the file itself (`trustedTool`). The file is checked by
  * its real path, and that path is the one to run, so a link that an agent
  * points elsewhere later does not change what runs. It looks again at each
  * call, as the owner can install a program while the runner runs. When the
@@ -148,15 +178,13 @@ export function findOwnerTool(
     if (folder === "") continue
     const hit = Bun.which(name, { PATH: folder })
     const file = hit === null ? null : real(hit)
-    if (file !== null && trustedFolder(dirname(file), out) !== null) {
-      return file
-    }
+    if (file !== null && trustedTool(file, out)) return file
   }
   const skipped = Bun.which(name, { PATH: path ?? "" })
   if (skipped !== null && !told.has(skipped)) {
     told.add(skipped)
     console.warn(
-      `runner: ${name} was not found outside your home folder and the temp folders. The one at ${skipped} is in a folder that an agent can write, so the runner does not run it.`,
+      `runner: ${name} was not found outside your home folder and the temp folders. The one at ${skipped} is in a folder that an agent can write, or others can write the file, so the runner does not run it.`,
     )
   }
   return null
@@ -171,15 +199,15 @@ export function ownerTool(name: string): string {
 }
 
 /**
- * The real path of `path` when its real folder is trusted, else null. The
- * caller runs that real path, so a link that an agent points elsewhere later
- * does not change what runs.
+ * The real path of `path` when its real folder is trusted and others cannot
+ * write the file (`trustedTool`), else null. The caller runs that real path,
+ * so a link that an agent points elsewhere later does not change what runs.
  */
 export function trustedFile(path: string): string | null {
   if (!isAbsolute(path)) return null
   const file = real(path)
   if (file === null) return null
-  return trustedFolder(dirname(file), writable()) === null ? null : file
+  return trustedTool(file, writable()) ? file : null
 }
 
 /** The most interpreters in a row, as in Linux. */
@@ -243,9 +271,9 @@ function resolveScript(
       `The interpreter ${file} was not found, so the runner does not run it.`,
     )
   }
-  if (depth > 0 && trustedFolder(dirname(found), out) === null) {
+  if (depth > 0 && !trustedTool(found, out)) {
     throw new Error(
-      `${file} is in a folder that an agent can write, so the runner does not run it.`,
+      `${file} is in a folder that an agent can write, or others can write the file, so the runner does not run it.`,
     )
   }
   const line = shebang(found)
