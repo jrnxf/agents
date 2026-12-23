@@ -154,10 +154,18 @@ export function ConversationContent({
   label = "Conversation",
   ref,
   viewportRef,
+  before,
 }: {
   className?: string
   children: React.ReactNode
   label?: string
+  /**
+   * What scrolls above the messages and is not one of them, such as the
+   * skeleton of the earlier turns of a thread. The first message stays the
+   * first child of the messages, so the scroller keeps the place when
+   * messages land above it.
+   */
+  before?: React.ReactNode
   /** The element that holds the messages, as tall as all of them. */
   ref?: React.Ref<HTMLDivElement>
   /** The element that scrolls. */
@@ -169,6 +177,11 @@ export function ConversationContent({
       followRef.current = nextFollow(followRef.current, event)
     }
   }
+  // With something above the messages, the two sit together at the end of
+  // the view, as the messages alone do: the free space of a short thread
+  // goes above that part, not between it and the messages. An auto margin,
+  // not justify-end, so the start of a tall thread stays in reach.
+  const above = before !== undefined && before !== null && before !== false
   return (
     <MessageScrollerViewport
       ref={viewportRef}
@@ -183,12 +196,17 @@ export function ConversationContent({
         const gap = view.scrollHeight - view.scrollTop - view.clientHeight
         if (gap <= END_SLACK_PX) note("at-end")
       }}
-      className="px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5"
+      className={cn(
+        "px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5",
+        above && "flex flex-col [&>:first-child]:mt-auto",
+      )}
     >
+      {before}
       <MessageScrollerContent
         ref={ref}
         className={cn(
           "mx-auto w-full max-w-3xl gap-5 pt-4 pb-8 md:pt-6",
+          above && "min-h-0 shrink-0",
           className,
         )}
       >
