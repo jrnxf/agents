@@ -372,6 +372,8 @@ export function startRunner(options: RunnerOptions): Runner {
    * the next start of the runner.
    */
   const hosts = new Map<string, ThreadHost>()
+  /** The threads whose queue starts now after a failed step opened them. */
+  const reopenStarts = new Set<string>()
   /** The modes of the driver of each thread, with their rank. */
   const modes = new Map<string, DriverModes>()
   /** The models of the driver of each thread. */
@@ -543,11 +545,26 @@ export function startRunner(options: RunnerOptions): Runner {
         // crash, once the agent of the failed host stopped. A failed create
         // left no thread to start. A failure inside the restart check
         // leaves the thread stopped until the next start of the runner.
+        // The new host starts its queue, as at a start of the runner. A
+        // failure inside that start opens the thread with no start, so a
+        // step that keeps failing cannot loop.
         if (recovering) return
-        void agentStopped.then(() => {
+        const start = !reopenStarts.has(thread)
+        void agentStopped.then(async () => {
           if (stopped) return
           if (!store.threads().some((row) => row.id === thread)) return
-          void open(thread, { resume })
+          await open(thread, { resume })
+          const again = hosts.get(thread)
+          if (!start || stopped || store.settings().paused) return
+          if (again === undefined || again.closed || again.deleting) return
+          reopenStarts.add(thread)
+          try {
+            await again.pauseChanged()
+          } catch {
+            // The failed start opened the thread again, with no start.
+          } finally {
+            reopenStarts.delete(thread)
+          }
         })
       },
     })
