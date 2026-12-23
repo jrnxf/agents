@@ -2,6 +2,8 @@
 
 Status: built in PR 642. A follow-up of issue 20 (PR 582).
 
+The fix changes a promise of spec section 5.9. Before, the agent could change or remove its copies in `files`. Now it can read them but not change or remove them. To change one, it copies it to a folder it can write. The reason: one deny rule closes the whole data folder, `files` included, in every permission mode. A rule that left `files` writable would keep the link swap that this issue closes.
+
 The copy checks of issue 20 rest on one rule: the data folder stays outside every folder the agent can write (spec section 5.9, "The data folder stays outside every folder the agent can write"). The review of PR 582 found cases that break it today, and one that a later change could open. Spec: [the runner](../spec.md), section 5.9. Code: `runner/main.ts` (the `cwd` of a thread), `runner/launchd/paths.ts` (the data folder), `runner/drivers/claude/driver.ts` (`additionalDirectories`).
 
 Severity: high. A prompt-injected agent could then write outside the folders that the owner gave it, with no approval.
