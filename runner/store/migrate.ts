@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -136,6 +136,20 @@ ALTER TABLE threads ADD COLUMN state_name TEXT;
 ALTER TABLE threads ADD COLUMN state_since INTEGER;
 `
 
+// Version 9: the runner switches of Settings (desktop shell spec 5.14): the
+// keep-awake and "resume a cut turn" on the settings row, and the override of
+// "resume a cut turn" for each repository. A repository with no row takes the
+// default of the settings row.
+const VERSION_9 = `
+ALTER TABLE settings ADD COLUMN keep_awake TEXT NOT NULL DEFAULT 'power'
+  CHECK (keep_awake IN ('off', 'power', 'battery'));
+ALTER TABLE settings ADD COLUMN resume_cut_turn INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE repository_settings (
+  repository TEXT PRIMARY KEY NOT NULL,
+  resume_cut_turn INTEGER NOT NULL
+) STRICT;
+`
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
 const STEPS = [
   VERSION_1,
@@ -146,6 +160,7 @@ const STEPS = [
   VERSION_6,
   VERSION_7,
   VERSION_8,
+  VERSION_9,
 ]
 
 /**
