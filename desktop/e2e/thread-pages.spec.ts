@@ -349,25 +349,14 @@ test("a thread opens at the older turn the owner left it at", async () => {
   const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
   const messages = view.locator("[data-message-id]")
   await expect(messages.first()).toBeVisible()
-  // Scroll to the top until each page has landed. Wait for the scroll of
-  // each wheel: with slow frames (about 1s on the Linux CI) the browser moves
-  // the view a frame after the wheel, so a wheel that is still in flight
-  // would move the view again after the scroll to turn 8 below.
-  await view.hover()
+  // Scroll to the top until each page has landed. A set of scrollTop, not
+  // a wheel: the browser moves the view for a wheel a frame later (about 1s
+  // on the Linux CI), so a wheel still in flight would move the view again
+  // after the scroll to turn 8 below. The first check scrolls with the wheel.
   await expect(async () => {
-    await using scroll = await view.evaluateHandle((element) => ({
-      // At the top, a wheel up does not move the view.
-      ended:
-        element.scrollTop === 0
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-              element.addEventListener("scrollend", () => resolve(), {
-                once: true,
-              })
-            }),
-    }))
-    await page.mouse.wheel(0, -50_000)
-    await scroll.evaluate(({ ended }) => ended)
+    await view.evaluate((element) => {
+      element.scrollTop = 0
+    })
     await expect(messages).toHaveCount(TURNS, { timeout: 500 })
   }).toPass()
   await expect(view.locator('[data-slot="earlier-turns"]')).toHaveCount(0)
