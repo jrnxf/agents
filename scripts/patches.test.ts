@@ -25,8 +25,10 @@ test("each patch is for the installed version and stays in the lock", () => {
     const { version } = manifest(
       `node_modules/${key.slice(0, at)}/package.json`,
     )
-    expect(version, `the installed version of ${key}`).toBe(key.slice(at + 1))
+    const fix = `re-make the patch with \`bun patch\` for the new version, or delete it if upstream fixed it`
+    expect(version, `${key} is not installed: ${fix}`).toBe(key.slice(at + 1))
     expect(existsSync(resolve(root, file)), `${file} exists`).toBe(true)
-    expect(lock, `bun.lock lists ${key}`).toContain(`"${key}": "${file}"`)
+    const locked = lock.includes(`"${key}": "${file}"`)
+    expect(locked, `bun.lock drops ${key}: ${fix}`).toBe(true)
   }
 })
