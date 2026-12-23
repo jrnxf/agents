@@ -745,7 +745,18 @@ export function openStore(options: StoreOptions): Store {
     attachments: files,
     acpAgents: acpAgentRows(orm, {
       receiptKey: receiptKey(options.folder),
-      checkpoint: () => client.exec("PRAGMA wal_checkpoint(TRUNCATE)"),
+      checkpoint: () => {
+        const [row] = run(() =>
+          orm.all<{ busy: number }>(sql`PRAGMA wal_checkpoint(TRUNCATE)`),
+        )
+        // A reader held the WAL, so it can keep a copy until the next
+        // checkpoint. The line names no value.
+        if (row?.busy !== 0) {
+          console.warn(
+            "The checkpoint after an agent remove did not end: a reader held the store.",
+          )
+        }
+      },
     }),
     now,
 
