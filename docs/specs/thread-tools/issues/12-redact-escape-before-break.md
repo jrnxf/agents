@@ -1,6 +1,6 @@
 # A whole escape just before a delta break lets the rest of the token through
 
-Status: not built. Found in the third security review of PR 710. Main has the same leak.
+Status: built in PR 764. Found in the third security review of PR 710. Main has the same leak.
 
 Follow-up of PR 696 and PR 710. Spec: [tools for threads](../spec.md), rule 3 (the token stays out of what the agent and the screens see) and the redact of the live text in `runner/mcp/redact.ts`.
 

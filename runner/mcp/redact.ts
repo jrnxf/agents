@@ -3,6 +3,8 @@
 // MCP config of its agent, and an agent can echo its config, so each value
 // that a driver gives the runner goes through one of these first.
 
+import { type Scan, tokenScan } from "./token-scan"
+
 import type { DeltaEvent } from "@jrnxf/agents/chat/protocol"
 
 import type { DriverSink, ToolServerAccess } from "../queue/types"
@@ -36,84 +38,28 @@ function tailOf(text: string, max: number): string {
   return text.slice(start)
 }
 
-// The fewest characters of a piece of the token that the sink marks at
-// the edge of a text. A plain word matches a piece of 6 by chance about
-// once in 10^9 checks, so a real word is almost never marked. After a
-// mark, the sink drops each token character that follows it, up to the
-// next other character, so a client sees at most the 5 raw characters
-// before the first mark: 30 of the 256 bits of a token. A command gap or
-// an output cut starts a new run, so each part between them can show 5
-// more on the wire. No driver sends a gap or a cut today.
-const minPiece = 6
-
-// The leading run of token characters of a text.
-function leadOf(text: string): string {
-  let end = 0
-  while (end < text.length && tokenChar.test(text.charAt(end))) end += 1
-  return text.slice(0, end)
-}
-
-// The text with its longest end that is a piece of the token marked: the
-// start of a token that the end of a live text cut. `edge` is the run of
-// token characters that went out just before the text: when the piece
-// reaches into it, the whole text is marked, as the edge is already out.
-function markEnd(edge: string, text: string, token: string): string {
-  const all = edge + text
-  for (let n = Math.min(all.length, token.length - 1); n >= minPiece; n--) {
-    if (token.includes(all.slice(all.length - n))) {
-      return text.slice(0, Math.max(0, text.length - n)) + mark
-    }
-  }
-  return text
-}
-
-// The text with its longest start that is a piece of the token marked: the
-// rest of a token whose start went out before a break of the live text.
-// The piece can start inside `edge`, the run of token characters that
-// went out just before.
-function markStart(edge: string, text: string, token: string): string {
-  let longest = 0
-  for (let from = 0; from <= edge.length; from++) {
-    const before = edge.slice(from)
-    const most = Math.min(text.length, token.length - 1 - before.length)
-    for (let n = most; n > longest; n--) {
-      if (before.length + n < minPiece) break
-      if (token.includes(before + text.slice(0, n))) {
-        longest = n
-        break
-      }
-    }
-  }
-  return longest === 0 ? text : mark + text.slice(longest)
-}
+// The own token is marked by its windows: each run of `minPiece` (6)
+// characters of a text that is also a run of the token, where it stands
+// (`token-scan.ts`). The invariant: no text that the sink sends holds 6
+// characters in a row that stand in a row in the token of its thread. "A
+// text" is each string and key of a stored value, and the joined live text
+// of one stream of one turn. So a client sees at most 5 raw characters of
+// the token in a row: 30 of the 256 bits of a token.
 
 /** The live text of one step that went out, and the tail that waits. */
 type Stream = {
   delta: DeltaEvent
-  held: string
   /**
-   * True when the next text may start inside a token: a tail went out
-   * before its end was known, an offset jumped, or a cut dropped a start.
+   * The trailing run of token characters of the text, up to one less than
+   * a token: a token of another thread can still end in the next delta.
    */
-  broken: boolean
+  held: string
   /** The characters that came from the driver. */
   taken: number
   /** The characters that went out, after the redact. */
   sent: number
-  /** The run of token characters at the end of what went out. */
-  edge: string
-  /**
-   * True when what went out ends with a mark that the sink put there: the
-   * token characters that follow it can be the rest of the token, so they
-   * are dropped. A mark that the agent wrote itself does not count.
-   */
-  marking: boolean
-  /**
-   * True when what went out ends with a gap, such as a line break: the run
-   * of token characters that follows it can be the rest of a token that
-   * the gap split.
-   */
-  gap: boolean
+  /** The window scan of the text, after the tokens of other threads. */
+  scan: Scan
 }
 
 function streamKey(delta: DeltaEvent): string {
@@ -148,25 +94,31 @@ function eachString<T>(json: string, fix: (text: string) => string): T {
  * it. The redact runs on each string of a value, so the JSON stays valid.
  * With no access, it is the sink itself.
  *
- * A live delta is a part of a text, so a token can come in two deltas, and
- * neither one holds all of it. The sink holds back the trailing run of
- * token characters of each live text (up to one less than a token), and
- * puts it in front of the next delta of the same text. A stored event of
- * the step, an approval, a question and the end of the turn send each tail
- * that waits first, so no text is lost.
+ * The own token goes by one rule, in a live text as in a stored one: each
+ * run of 6 or more characters of the token is marked where it stands, with
+ * no look at the text around it. A token that a line break, an escape, a
+ * colour code or a cut splits is marked in each part of 6 or more, and the
+ * text around it stays. The rule needs only the 5 characters on each side
+ * of a character, so a live text that comes in deltas waits for 5
+ * characters at most, and a delta break changes nothing that a client
+ * sees. A stored value (an event, an approval, a question, the result of a
+ * turn, a task list and the text of a command) has the rule run on each
+ * string and key.
  *
- * A tail that goes out before the rest of its text comes can be the start
- * of a token whose rest never comes live: an ACP tool output that changed
- * goes out only in its result. So a tail that goes out alone has its
- * longest end that is a piece of the token marked, and the start of the
- * next text of that stream has its piece marked. The text stays, and only
- * the piece goes. A gap in a text, such as a line break, a tab or a space,
- * can split a token too, so a piece of the token next to a gap is marked,
- * in a live text as in a stored one. A plain word next to a gap matches a
- * piece by chance about once in 2 billion checks, so a real word is almost
- * never marked. A piece of the token of another thread stays: the registry
- * keeps only the hash of each token (`access.redact`), so the sink can find
- * only a whole one.
+ * A token of another thread stays as on main: the registry keeps only the
+ * hash of each token (`access.redact`), so the sink can find only a whole
+ * one. The sink holds back the trailing run of token characters of each
+ * live text (up to one less than a token) for it, and puts it in front of
+ * the next delta of the same text. A stored event of the step, an
+ * approval, a question, a command gap and the end of the turn send what
+ * waits first, so no text is lost.
+ *
+ * The limits: a token split into parts of 5 or fewer characters shows, as
+ * another form of it does (base64, hex). A run of 6 token characters of a
+ * plain text matches the token by chance about once in 1.8 billion checks,
+ * and then it is marked too. The saved state of a driver and the name of a
+ * command keep the whole-token rule, so a resume or a command never gets a
+ * wrong mark.
  */
 export function redactedSink(
   sink: DriverSink,
@@ -176,6 +128,9 @@ export function redactedSink(
   const redact = tokenRedactor(access)
   const { token } = access
   const hold = token.length - 1
+  const scan = tokenScan(token, mark)
+  // The tokens of other threads.
+  const others = (text: string) => access.redact?.(text) ?? text
   // The live texts of each turn, by stream key.
   const turns = new Map<string, Map<string, Stream>>()
 
@@ -187,103 +142,36 @@ export function redactedSink(
     return eachString(json, redact)
   }
 
-  // Each run of minPiece characters of the token: a string with none of
-  // them holds no piece that the sink marks.
-  const pieces = Array.from({ length: token.length - minPiece + 1 }, (_, at) =>
-    token.slice(at, at + minPiece),
-  )
-
-  // A cut line next to a run of token characters: an ellipsis, maybe with
-  // space and a bracket between, as the cut of a size limit writes it, or
-  // the " (cut)" that a Codex approval or question puts after a cut text.
-  const cutAfter = /^\s*[[(]?\s*(?:…|\.\.\.|cut\))/
-  const cutBefore = /(?:…|\.\.\.)\s*[\])]?\s*$/
-  // A gap that can split a token in a text: a space, a line break, a tab or
-  // another control or format character, the text escape of a hidden
-  // character (`⟨U+202E⟩`), a terminal colour code (`\e[01;31m`), or a JSON
-  // escape that a tool printed as text (`\n`, `\u00e9`). A colour code and
-  // a JSON escape end with a token character, so the scan of a text takes
-  // each gap whole before it takes a run of token characters.
-  const gap = String.raw`\x1b\[[0-9;?]*[@-~]|⟨U\+[0-9A-F]{4,6}⟩|\\(?:u[0-9A-Fa-f]{4}|[nrtfbu])|[\s\p{Cc}\p{Cf}]`
-  const scan = new RegExp(`(${gap})|[A-Za-z0-9_-]+`, "gu")
-  const gapAt = new RegExp(gap, "uy")
-  const endsWithGap = new RegExp(`(?:${gap})$`, "u")
-
-  // The text with each piece of the token marked that touches a cut or a
-  // gap in it, as the live path marks a piece at a break. `start` and `end`
-  // are true when an edge of the text is a break too. `edge` is the run of
-  // token characters that went out just before the text. A run of token
-  // characters that other text touches on both sides, such as `id=<run>.`,
-  // stays.
-  function markRuns(text: string, edge: string, start: boolean, end: boolean) {
-    if (!pieces.some((piece) => (edge + text).includes(piece))) return text
-    // The end of the last gap of the scan.
-    let gapTo = -1
-    return text.replaceAll(
-      scan,
-      (found: string, isGap: string | undefined, at: number) => {
-        const to = at + found.length
-        if (isGap !== undefined) {
-          gapTo = to
-          return found
-        }
-        gapAt.lastIndex = to
-        let marked = found
-        if (
-          (at === 0 && start) ||
-          gapTo === at ||
-          cutBefore.test(text.slice(Math.max(0, at - 10), at))
-        ) {
-          marked = markStart("", marked, token)
-        }
-        if (
-          (to === text.length && end) ||
-          gapAt.test(text) ||
-          cutAfter.test(text.slice(to, to + 10))
-        ) {
-          marked = markEnd(at === 0 ? edge : "", marked, token)
-        }
-        return marked
-      },
-    )
-  }
-
-  // A stored event, an approval or a question with the tokens removed, and
-  // each piece of the token at an edge or a cut of its strings marked. The
-  // redact finds only a whole token, and a stored text can hold a piece: a
-  // tool result that a size limit cut through the token, the end of an
-  // output whose start went out live, or a title that a card cut.
+  // A stored value with the tokens of other threads removed, and each
+  // window of the own token marked, on each string and key. JSON escapes no
+  // token character, so a window in a string is in the JSON as it is, and a
+  // JSON with no window and no other token holds none.
   function cleanStored<T>(value: T): T {
     const json = JSON.stringify(value)
     if (json === undefined) return value
-    if (!pieces.some((piece) => json.includes(piece))) return clean(value)
-    return eachString(json, (text) => markRuns(redact(text), "", true, true))
+    const other = others(json) !== json
+    if (!other && !scan.holds(json)) return value
+    return eachString(
+      json,
+      other ? (text) => scan.whole(others(text)) : scan.whole,
+    )
   }
 
-  // A held tail that goes out before the rest of its text: dropped whole
-  // after a mark, or with its end that is a piece of the token marked.
-  function tailAlone(stream: Stream): string {
-    if (stream.marking) return ""
-    // After a break or a gap, the tail can start with the rest of a token
-    // and end with other token characters glued to it.
-    if (stream.broken || stream.gap) {
-      const start = markStart(stream.edge, stream.held, token)
-      if (start !== stream.held) return start
-    }
-    return markEnd(stream.edge, stream.held, token)
+  // Sends what waits in a stream: the held tail goes through the scan, and
+  // the scan lets go of what waits in it, raw. The scan keeps the
+  // characters that it saw, so the next character still completes a
+  // window, and the rest of a piece is marked.
+  function release(turn: string, stream: Stream) {
+    const text = scan.feed(stream.scan, stream.held) + scan.flush(stream.scan)
+    stream.held = ""
+    if (text !== "") out(turn, stream, text)
   }
 
-  // Sends a text of the stream. `marked` is true when the text ends with a
-  // mark that the sink put there.
-  function out(turn: string, stream: Stream, text: string, marked: boolean) {
+  // Sends a text of the stream.
+  function out(turn: string, stream: Stream, text: string) {
     const { delta } = stream
     const at = delta.type === "command.delta" ? { at: stream.sent } : {}
     stream.sent += text.length
-    stream.edge = tailOf(stream.edge + text, token.length - 1)
-    if (text !== "") {
-      stream.marking = marked
-      stream.gap = endsWithGap.test(text.slice(-64))
-    }
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
 
@@ -296,66 +184,34 @@ export function redactedSink(
     const key = streamKey(delta)
     const cut = delta.type === "tool.output" && delta.cut === true
     let stream = streams.get(key)
-    if (stream === undefined || cut) {
-      // The text of a cut starts where the output was cut.
-      stream = {
-        delta,
-        held: "",
-        broken: cut,
-        taken: 0,
-        sent: 0,
-        edge: "",
-        marking: false,
-        gap: false,
-      }
+    if (stream === undefined) {
+      stream = { delta, held: "", taken: 0, sent: 0, scan: scan.start() }
       streams.set(key, stream)
+    } else if (cut) {
+      // The text of a cut starts where the output was cut, and replaces it.
+      // What waits goes away. The scan keeps the characters before it that
+      // a client got, so the text of the cut still completes their window.
+      stream.held = ""
+      stream.taken = 0
+      stream.sent = 0
+      scan.drop(stream.scan)
     }
     // A command delta that does not follow the last one keeps its offset,
-    // and the tail before it goes out alone.
+    // and what waits before it goes out first. The scan reads the text on
+    // both sides of the gap as one text.
     if (delta.type === "command.delta" && delta.at !== stream.taken) {
-      const text = stream.held === "" ? "" : tailAlone(stream)
-      // A held tail has token characters only, so a mark at its end is the
-      // sink's.
-      if (text !== "") out(turn, stream, text, text.endsWith(mark))
-      stream.held = ""
-      stream.broken = true
+      release(turn, stream)
       stream.sent += delta.at - stream.taken
       stream.taken = delta.at
     }
     stream.taken += delta.text.length
     stream.delta = delta
-    const raw = stream.held + delta.text
-    let text = redact(raw)
-    // After a break, the start of the text can be the rest of a token. A
-    // text of token characters only, shorter than a token, waits
-    // whole in the tail, so the check waits for more of it.
-    if (stream.broken && tailOf(text, hold) !== text) {
-      text = stream.marking
-        ? text.slice(leadOf(text).length)
-        : markStart(stream.edge, text, token)
-      stream.broken = false
-    }
+    const text = others(stream.held + delta.text)
     const tail = tailOf(text, hold)
     stream.held = tail
-    // Each run of token characters that went out whole and touches a gap or
-    // a cut is marked, so a token that a line break splits does not go out.
-    // The held tail waits for its end.
-    const now = markRuns(
-      text.slice(0, text.length - tail.length),
-      stream.edge,
-      stream.gap,
-      false,
-    )
-    // A delta with no text to send yet sends nothing, unless it cuts. A mark
-    // at the end of what goes out is the sink's, unless the agent wrote it:
-    // each step above changes only runs of token characters, so the mark
-    // that the agent wrote stays just before the tail, as in the raw text.
-    const marked = now.endsWith(mark) && !raw.endsWith(mark + tail)
-    if (now !== "" || cut) out(turn, stream, now, marked)
-    // A run longer than the tail can go out with a mark at its end, and its
-    // end waits in the tail. The next text drops the token characters that
-    // follow the mark, as after a break.
-    if (marked && tail !== "") stream.broken = true
+    const now = scan.feed(stream.scan, text.slice(0, text.length - tail.length))
+    // A delta with no text to send yet sends nothing, unless it cuts.
+    if (now !== "" || cut) out(turn, stream, now)
     // No driver sends a cut today, but the protocol allows it.
     // Only the first part of a cut replaces the output. The held tail of it
     // goes out later, and it must add to that part, not replace it.
@@ -365,18 +221,13 @@ export function redactedSink(
     }
   }
 
-  // Sends each tail that waits, of one step or of the whole turn. A stream
-  // stays until the turn ends, so a later delta of it keeps its offset.
+  // Sends what waits, of one step or of the whole turn. A stream stays
+  // until the turn ends, so a later delta of it keeps its offset and its
+  // scan.
   function flush(turn: string, step?: number) {
     for (const stream of turns.get(turn)?.values() ?? []) {
       if (step !== undefined && stream.delta.step !== step) continue
-      if (stream.held === "") continue
-      const text = tailAlone(stream)
-      // A held tail has token characters only, so a mark at its end is the
-      // sink's.
-      if (text !== "") out(turn, stream, text, text.endsWith(mark))
-      stream.held = ""
-      stream.broken = true
+      release(turn, stream)
     }
   }
 
@@ -391,7 +242,7 @@ export function redactedSink(
     ended(turn, outcome) {
       flush(turn)
       turns.delete(turn)
-      sink.ended(turn, clean(outcome))
+      sink.ended(turn, cleanStored(outcome))
     },
     approval(turn, request) {
       flush(turn)
@@ -403,11 +254,17 @@ export function redactedSink(
     },
     saved: (data) => sink.saved(clean(data)),
     begin: (turn, model) => sink.begin(turn, model),
-    tasks: (list) => sink.tasks(clean(list)),
+    tasks: (list) => sink.tasks(cleanStored(list)),
     process: (turn, pid) => sink.process(turn, pid),
     exited: (turn, pid, end) => sink.exited(turn, pid, end),
     mode: (turn, mode) => sink.mode(turn, mode),
     modeChanged: (mode) => sink.modeChanged(mode),
-    commands: (list) => sink.commands(list),
+    commands: (list) =>
+      sink.commands(
+        list.map((command) => ({
+          ...cleanStored(command),
+          name: clean(command.name),
+        })),
+      ),
   }
 }
