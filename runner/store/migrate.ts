@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -274,14 +274,41 @@ CREATE TRIGGER search_rows_update AFTER UPDATE ON search_rows BEGIN
 END;
 `
 
-// Version 11: an index of the turn starts of each log (thread protocol 5.13
+// Version 11: the ACP agents of the owner (more drivers spec 5.10), and
+// the receipts of the commands of the runner itself (`acp_agent.add` and
+// `acp_agent.remove`). A receipt keeps an HMAC of its command
+// (`./receipt-key.ts`), not the command: an add holds the environment of
+// the agent, and a remove must leave no copy of it. `modes` and `models`
+// hold the lists of the last session of the agent, as JSON text, or null
+// before one. A step runs by its place in STEPS, so a dev store from an
+// earlier build of this branch skipped each step of main that took the
+// number of this one. Delete such a store: it opens, but it is broken.
+const VERSION_11 = `
+CREATE TABLE IF NOT EXISTS acp_agents (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  command TEXT NOT NULL,
+  args TEXT NOT NULL,
+  env TEXT NOT NULL,
+  added_at INTEGER NOT NULL,
+  modes TEXT,
+  models TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS runner_receipts (
+  command TEXT PRIMARY KEY NOT NULL,
+  digest TEXT NOT NULL,
+  receipt TEXT NOT NULL
+) STRICT;
+`
+
+// Version 12: an index of the turn starts of each log (thread protocol 5.13
 // and 5.14). The tail read and the history pages find the first entry of
-// each turn from it, and read no body. To go back to version 10: `DROP
-// INDEX entries_turn; PRAGMA user_version = 10;`. IF NOT EXISTS lets the
+// each turn from it, and read no body. To go back to version 11: `DROP
+// INDEX entries_turn; PRAGMA user_version = 11;`. IF NOT EXISTS lets the
 // step run on a store that holds the index already. A dev store from an
 // earlier build of this branch, when this step had a lower number, skipped
 // the steps of main that took that number: delete such a store.
-const VERSION_11 = `
+const VERSION_12 = `
 CREATE INDEX IF NOT EXISTS entries_turn ON entries (thread, turn, seq);
 `
 
@@ -298,6 +325,7 @@ const STEPS = [
   VERSION_9,
   VERSION_10,
   VERSION_11,
+  VERSION_12,
 ]
 
 /**

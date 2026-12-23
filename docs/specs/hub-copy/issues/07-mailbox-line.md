@@ -15,6 +15,7 @@ Wave 4. Spec: [the hub copy and the mailbox](../spec.md), section 5.8, rules 4 a
 7. `DELETE /v1/threads/:thread/mailbox/:command` takes back a waiting command, from any signed-in device. A command that the hub sent gets `mailbox_sent`.
 8. The runner keeps the `from` of a command on the `user.message` that the command writes. The runner takes a `from` of kind device only from the line, never from its socket. A command on the socket has no `from`: it came from the Mac.
 9. No expiry (the owner's pick 6.1.3).
+10. Each mailbox write calls `bus.publish(thread)`.
 
 ## Why
 

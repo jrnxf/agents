@@ -12,6 +12,7 @@ Wave 3. Spec: [the hub copy and the mailbox](../spec.md), sections 5.1 (the hub 
 4. The list joins the threads of the runner and the copies of the hub. A thread of the Mac shows once: the runner source wins for a thread that its own runner owns.
 5. A 401 marks the source `refused` (sign-in issue 08).
 6. `web/src/api/thread-sources.ts` adds the hub source when a hub is paired.
+7. Each read of the hub source on a cold page load gets its entry in `platform/http/page-reads.ts`. Issue 05 added no entry, because no page read `GET /v1/threads` before this issue.
 
 ## Why
 
@@ -21,6 +22,7 @@ Each app reads the hub with the same client code as the runner (sign-in spec sec
 
 - The phone list reads the hub and shows the gap fields of a Mac thread. ("Done when" item 5.)
 - A thread of this Mac shows once in the Mac app, not twice.
+- A new read on a cold page load is listed in `platform/http/page-reads.ts` (moved here from issue 05).
 - `bun preflight` passes, and `bun run test:desktop` passes.
 
 ## Tests
@@ -30,7 +32,7 @@ Each app reads the hub with the same client code as the runner (sign-in spec sec
 
 ## Files
 
-Changed: `chat/client/threads/sources.ts`, `chat/client/threads/wire.ts`, `chat/client/threads/store.ts`, `web/src/api/thread-sources.ts`. New: a browser test in `e2e/`.
+Changed: `chat/client/threads/sources.ts`, `chat/client/threads/wire.ts`, `chat/client/threads/store.ts`, `web/src/api/thread-sources.ts`, `platform/http/page-reads.ts`. New: a browser test in `e2e/`.
 
 ## Dependencies
 
