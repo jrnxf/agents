@@ -396,6 +396,8 @@ export function makeAcpDriver(
   let proc: Proc | null = null
   let live: Turn | null = null
   const turns = new Map<string, Turn>()
+  // Makes the id of each line for the owner unique, as the Codex driver does.
+  let notices = 0
   let last: Promise<void> = Promise.resolve()
   let idle: unknown = null
   let disposed = false
@@ -589,9 +591,14 @@ export function makeAcpDriver(
       if (error instanceof AskRefused) {
         log(`runner: ${error.message}`)
         if (!turn.finished) {
+          notices += 1
           emit(
             turn,
-            map.notice(agent.name, `${call.toolCallId}:runner`, error.message),
+            map.notice(
+              agent.name,
+              `${turn.id}:${call.toolCallId}:runner:${notices}`,
+              error.message,
+            ),
           )
         }
         const once = params.options.find((one) => one.kind === "reject_once")
