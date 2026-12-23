@@ -37,17 +37,21 @@ function tailOf(text: string, max: number): string {
 }
 
 // The fewest characters of a piece of the token that the sink marks at
-// the edge of a text. 6 characters give away 36 of the 256 bits of a
-// token, and a plain word matches a piece of 6 by chance about once in
-// 10^9 checks, so a real word is almost never marked.
+// the edge of a text. A stream never shows more than 5 raw characters of
+// the token in a row, so a client learns at most 30 of its 256 bits. A
+// plain word matches a piece of 6 by chance about once in 10^9 checks, so
+// a real word is almost never marked.
 const minPiece = 6
 
 // The text with its longest end that is a piece of the token marked: the
-// start of a token that the end of a live text cut.
-function markEnd(text: string, token: string): string {
-  for (let n = Math.min(text.length, token.length - 1); n >= minPiece; n--) {
-    if (token.includes(text.slice(text.length - n))) {
-      return text.slice(0, text.length - n) + mark
+// start of a token that the end of a live text cut. `edge` is the run of
+// token characters that went out just before the text: when the piece
+// reaches into it, the whole text is marked, as the edge is already out.
+function markEnd(edge: string, text: string, token: string): string {
+  const all = edge + text
+  for (let n = Math.min(all.length, token.length - 1); n >= minPiece; n--) {
+    if (token.includes(all.slice(all.length - n))) {
+      return text.slice(0, Math.max(0, text.length - n)) + mark
     }
   }
   return text
@@ -55,11 +59,22 @@ function markEnd(text: string, token: string): string {
 
 // The text with its longest start that is a piece of the token marked: the
 // rest of a token whose start went out before a break of the live text.
-function markStart(text: string, token: string): string {
-  for (let n = Math.min(text.length, token.length - 1); n >= minPiece; n--) {
-    if (token.includes(text.slice(0, n))) return mark + text.slice(n)
+// The piece can start inside `edge`, the run of token characters that
+// went out just before.
+function markStart(edge: string, text: string, token: string): string {
+  let longest = 0
+  for (let from = 0; from <= edge.length; from++) {
+    const before = edge.slice(from)
+    const most = Math.min(text.length, token.length - 1 - before.length)
+    for (let n = most; n > longest; n--) {
+      if (before.length + n < minPiece) break
+      if (token.includes(before + text.slice(0, n))) {
+        longest = n
+        break
+      }
+    }
   }
-  return text
+  return longest === 0 ? text : mark + text.slice(longest)
 }
 
 /** The live text of one step that went out, and the tail that waits. */
@@ -75,6 +90,8 @@ type Stream = {
   taken: number
   /** The characters that went out, after the redact. */
   sent: number
+  /** The run of token characters at the end of what went out. */
+  edge: string
 }
 
 function streamKey(delta: DeltaEvent): string {
@@ -131,6 +148,7 @@ export function redactedSink(
     const { delta } = stream
     const at = delta.type === "command.delta" ? { at: stream.sent } : {}
     stream.sent += text.length
+    stream.edge = tailOf(stream.edge + text, token.length - 1)
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
 
@@ -145,13 +163,15 @@ export function redactedSink(
     let stream = streams.get(key)
     if (stream === undefined || cut) {
       // The text of a cut starts where the output was cut.
-      stream = { delta, held: "", broken: cut, taken: 0, sent: 0 }
+      stream = { delta, held: "", broken: cut, taken: 0, sent: 0, edge: "" }
       streams.set(key, stream)
     }
     // A command delta that does not follow the last one keeps its offset,
     // and the tail before it goes out alone.
     if (delta.type === "command.delta" && delta.at !== stream.taken) {
-      if (stream.held !== "") out(turn, stream, markEnd(stream.held, token))
+      if (stream.held !== "") {
+        out(turn, stream, markEnd(stream.edge, stream.held, token))
+      }
       stream.held = ""
       stream.broken = true
       stream.sent += delta.at - stream.taken
@@ -164,7 +184,7 @@ export function redactedSink(
     // text of token characters only, shorter than a token, waits
     // whole in the tail, so the check waits for more of it.
     if (stream.broken && tailOf(text, hold) !== text) {
-      text = markStart(text, token)
+      text = markStart(stream.edge, text, token)
       stream.broken = false
     }
     const tail = tailOf(text, hold)
@@ -172,6 +192,7 @@ export function redactedSink(
     const now = text.slice(0, text.length - tail.length)
     // A delta with no text to send yet sends nothing, unless it cuts.
     if (now !== "" || cut) out(turn, stream, now)
+    // No driver sends a cut today, but the protocol allows it.
     // Only the first part of a cut replaces the output. The held tail of it
     // goes out later, and it must add to that part, not replace it.
     if (delta.type === "tool.output" && cut) {
@@ -186,7 +207,7 @@ export function redactedSink(
     for (const stream of turns.get(turn)?.values() ?? []) {
       if (step !== undefined && stream.delta.step !== step) continue
       if (stream.held === "") continue
-      out(turn, stream, markEnd(stream.held, token))
+      out(turn, stream, markEnd(stream.edge, stream.held, token))
       stream.held = ""
       stream.broken = true
     }

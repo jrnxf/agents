@@ -140,3 +140,49 @@ test("a token cut by a gap in a command reaches no client in either part", () =>
   )
   expect(texts.join("")).toBe("curl -H 'Bearer [redacted][redacted]' x")
 })
+
+// Bug: a short piece of a token after each break waited whole in the tail,
+// and the check at the next break saw only that piece. A break every few
+// characters sent the whole token raw, 5 characters at a time.
+test("a token split by a break every few characters shows no 6 in a row", () => {
+  for (const size of [1, 2, 3, 4, 5]) {
+    const registry = makeTokenRegistry()
+    const token = registry.issue("thread-a")
+    const record = recordingSink()
+    const sink = redactedSink(record.sink, {
+      urls: { thread: "", pr: "", chat: "" },
+      token,
+      redact: registry.redact,
+    })
+    const text = (part: string): DeltaEvent => ({
+      type: "text.delta",
+      step: 1,
+      text: part,
+      stored: false,
+    })
+    sink.live("turn-1", text("Bearer "))
+    for (let at = 0; at < token.length; at += size) {
+      sink.live("turn-1", text(token.slice(at, at + size)))
+      // A stored event of the step sends the tail that waits.
+      sink.event("turn-1", {
+        type: "tool.input",
+        step: 1,
+        toolUseId: `u${at}`,
+        toolName: "Bash",
+        input: {},
+      })
+    }
+    sink.live("turn-1", text(" x"))
+    sink.ended("turn-1", { result: stoppedResult(success) })
+    const shown = record.calls
+      .flatMap((call) =>
+        call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
+      )
+      .join("")
+    expect(shown.startsWith("Bearer ")).toBe(true)
+    expect(shown.endsWith(" x")).toBe(true)
+    for (let at = 0; at + 6 <= token.length; at++) {
+      expect(shown).not.toContain(token.slice(at, at + 6))
+    }
+  }
+})
