@@ -86,3 +86,44 @@ test("a clock that steps back before a start keeps the lost notice", async () =>
   const sent = await recovered([], log, 1)
   expect(sent.map((one) => one.id)).toEqual([causeId(`notice:${child}:c1`)])
 })
+
+// Bug: the start compared the time of a stored wait of the parent with the
+// time of the child result, so after a clock step back an older wait, which
+// gave an earlier turn, hid the lost notice of the last turn.
+test("an older wait hides the lost notice after a clock step back", async () => {
+  const hour = 3_600_000
+  const t = 1_767_225_600_000
+  // c1 ended, then the clock stepped back 1h, and c2 ended before the crash.
+  const log = [result(1, t, "c1"), result(2, t - hour, "c2")]
+  // A wait result names the last turn that ended, or no turn (an older
+  // runner stored it).
+  const wait = (at: number, turn?: string) => {
+    const one = { thread: child, state: "idle", answer: "Done." }
+    const threads = [turn === undefined ? one : { ...one, turn }]
+    const output = JSON.stringify({ timedOut: false, threads })
+    const toolUseId = "toolu_wait"
+    const toolName = "mcp__thread__wait"
+    return [
+      {
+        seq: 1,
+        at,
+        turn: "p1",
+        event: { type: "step.start", toolName, toolUseId },
+      },
+      {
+        seq: 2,
+        at,
+        turn: "p1",
+        event: { type: "tool.result", toolUseId, output },
+      },
+    ] as Entry[]
+  }
+  const notices = async (parentLog: Entry[]) =>
+    (await recovered(parentLog, log, 2)).map((one) => one.id)
+  const c2 = causeId(`notice:${child}:c2`)
+  expect(await notices(wait(t + 10, "c1"))).toEqual([c2])
+  expect(await notices(wait(t - hour + 10, "c2"))).toEqual([])
+  // A wait with no turn falls back to the time of its result.
+  expect(await notices(wait(t - hour - 10))).toEqual([c2])
+  expect(await notices(wait(t - hour + 10))).toEqual([])
+})
