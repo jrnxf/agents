@@ -30,7 +30,9 @@ import {
   type VersionRange,
 } from "@jrnxf/agents/chat/protocol"
 
+import { connections } from "../access/connections"
 import { refreshCredentialUse } from "../access/credential"
+import { joinLine, lineCheck } from "../access/line"
 import {
   copyEntries,
   copyGone,
@@ -141,8 +143,7 @@ export type LineVerdict =
  *   hub closes the line with that code and sends no `welcome`.
  * - It may read the database. A throw closes the line with 1011.
  *
- * Sign-in issue 12 replaces `defaultLineCheck` with the full check of
- * platform/access/line.ts, and changes no caller.
+ * The default is `lineCheck` of platform/access/line.ts (sign-in issue 12).
  */
 export type LineCheck = (
   credential: CheckedCredential,
@@ -150,15 +151,10 @@ export type LineCheck = (
 ) => LineVerdict | Promise<LineVerdict>
 
 /**
- * The check that sign-in issues 01 and 04 make possible now: the credential
- * is a runner credential, and the runner id of `hello` is the id bound to it.
+ * The check of the sign-in spec: the credential is a runner credential, and
+ * the runner id of `hello` is the id bound to it.
  */
-export const defaultLineCheck: LineCheck = (credential, hello) =>
-  credential.kind === "runner" &&
-  credential.runnerId !== null &&
-  credential.runnerId === hello.runner
-    ? { ok: true }
-    : { ok: false, close: LINE_CLOSE.runnerMismatch }
+export const defaultLineCheck: LineCheck = lineCheck
 
 /**
  * Joins an open line to the map of the sign-in spec from credential id to
@@ -166,16 +162,16 @@ export const defaultLineCheck: LineCheck = (credential, hello) =>
  * `LINE_CLOSE.signinRequired`: a removal of the credential calls it. The
  * answer leaves the map, and the hub calls it when the line closes.
  *
- * Sign-in issue 07 makes platform/access/connections.ts and sets it as
- * `defaultConnections`, with no caller change. Until then no code removes a
- * credential in the hub process, so the default holds nothing.
+ * The default is the map of platform/access/connections.ts, which a removal
+ * of the credential closes, also from another process (sign-in issues 07
+ * and 12).
  */
 export type JoinConnections = (
   credentialId: string,
   close: () => void,
 ) => () => void
 
-export const defaultConnections: JoinConnections = () => () => {}
+export const defaultConnections: JoinConnections = joinLine(connections)
 
 /** What the hub sends to the app streams of a watched thread. */
 export type LiveFrame = LineDelta | LineSnapshot

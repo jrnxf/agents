@@ -10,7 +10,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -138,9 +138,23 @@ ALTER TABLE threads ADD COLUMN state_name TEXT;
 ALTER TABLE threads ADD COLUMN state_since INTEGER;
 `
 
-// Version 9: the `repositories` table of the trust mark (runner spec 5.11
+// Version 9: the runner switches of Settings (desktop shell spec 5.14): the
+// keep-awake and "resume a cut turn" on the settings row, and the override of
+// "resume a cut turn" for each repository. A repository with no row takes the
+// default of the settings row.
+const VERSION_9 = `
+ALTER TABLE settings ADD COLUMN keep_awake TEXT NOT NULL DEFAULT 'power'
+  CHECK (keep_awake IN ('off', 'power', 'battery'));
+ALTER TABLE settings ADD COLUMN resume_cut_turn INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE repository_settings (
+  repository TEXT PRIMARY KEY NOT NULL,
+  resume_cut_turn INTEGER NOT NULL
+) STRICT;
+`
+
+// Version 10: the `repositories` table of the trust mark (runner spec 5.11
 // and 5.16), and the marks of the first start of this round.
-const VERSION_9_TABLE = `
+const VERSION_10_TABLE = `
 CREATE TABLE IF NOT EXISTS repositories (
   id TEXT PRIMARY KEY NOT NULL,
   folder TEXT NOT NULL UNIQUE,
@@ -159,7 +173,7 @@ CREATE TABLE IF NOT EXISTS repositories (
  * that does not hold the temp folder (`canHoldMark`): a mark covers each
  * folder below it, so a mark on a shared folder such as `/tmp` would trust
  * a folder that another user makes there. A folder that is gone gets no
- * row. The step runs once, when the store reaches version 9, so it never
+ * row. The step runs once, when the store reaches version 10, so it never
  * marks a folder again.
  */
 function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
@@ -210,7 +224,8 @@ const STEPS: Step[][] = [
   [VERSION_6],
   [VERSION_7],
   [VERSION_8],
-  [VERSION_9_TABLE, markFirstFolders],
+  [VERSION_9],
+  [VERSION_10_TABLE, markFirstFolders],
 ]
 
 /**

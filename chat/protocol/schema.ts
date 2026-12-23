@@ -376,6 +376,7 @@ export const toolResultEventSchema = z.looseObject({
   toolUseId: z.string(),
   isError: z.boolean(),
   output: z.string(),
+  diff: z.string().optional(),
 })
 
 export const approvalRequestEventSchema = z.looseObject({

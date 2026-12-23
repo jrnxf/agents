@@ -17,7 +17,7 @@ import {
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
 import { markableTempdir } from "../repositories/markable-temp"
-import { STORE_FILE } from "../store/store"
+import { openStore, STORE_FILE } from "../store/store"
 import { threadTools } from "./index"
 import { MAX_CHAIN, MAX_RUNNING_CHILDREN, MAX_SENDS_PER_TURN } from "./limits"
 
@@ -108,12 +108,17 @@ function setup(
     // A message of an agent reaches the driver after a heading line.
     script: (text: string) => (/(^|\n)Ask/.test(text) ? askTurn() : holdTurn()),
   } as Setup
+  if (options.resume === false) {
+    // The owner's switch, as the settings path writes it to the store.
+    const store = openStore({ folder })
+    store.changeSettings({ resumeCutTurn: false })
+    store.close()
+  }
   s.runner = startRunner({
     folder,
     processes,
     now: () => (clock.t += 1),
     keepAwake: { setTurns() {}, stop() {} },
-    resumeCutTurn: () => options.resume ?? true,
     onDeleted: (thread) => registry.revoke(thread),
     makeDriver({ thread, sink }) {
       s.tokens.set(thread, server.access(thread).token)
