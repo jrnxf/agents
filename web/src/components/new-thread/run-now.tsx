@@ -21,6 +21,7 @@ import {
 import { Kbd } from "@/components/ui/kbd"
 import { Spinner } from "@/components/ui/spinner"
 import { useMinute } from "@/hooks/use-minute"
+import { cn } from "@/lib/utils"
 
 import type { StartAgent } from "@/api/new-thread-view"
 
@@ -124,7 +125,7 @@ export function RunNow({
         variant="outline"
         size="chip"
         data-slot="run-now-chip"
-        className="max-w-full min-w-0"
+        className="max-w-full min-w-0 shrink"
         aria-label={`Run ${agent.id} now`}
         title={cut.has(agent.id) ? agent.id : undefined}
         disabled={pending !== null}
@@ -153,7 +154,13 @@ export function RunNow({
       ref={row}
       data-slot="run-now"
       inert={inert}
-      className="mx-auto flex w-full max-w-144 flex-wrap items-center justify-center gap-2"
+      // One chip or none: the row does not wrap, so a long first name
+      // truncates beside the more chip. With wrap, the more chip goes to a
+      // second row when the first chip fills the row, and no chip fits.
+      className={cn(
+        "mx-auto flex w-full max-w-144 items-center justify-center gap-2",
+        shown <= 1 ? "flex-nowrap" : "flex-wrap",
+      )}
     >
       {agents.slice(0, shown).map(chip)}
       {rest.length > 0 && (

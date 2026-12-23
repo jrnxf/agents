@@ -2,12 +2,20 @@
 // the runner, through the protocol source of the page. The shell reads its
 // runner, and a dev build in the browser reads the fake source. The browser
 // app has no runner, so it reads nothing, and each place stays empty.
-import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
+import {
+  focusManager,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query"
+import * as React from "react"
 
 import { planLimitsReadOf, type PlanLimitsRead } from "./limits-view"
 import { protocolClient, protocolProvidersQuery } from "./protocol-source"
 import { readsMacRunner } from "./runner-settings"
 
+import type { RunnerView } from "@jrnxf/agents/chat/client"
 import type { PlanLimits, ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
 const NO_LIMITS: readonly PlanLimits[] = []
@@ -26,7 +34,7 @@ export const planLimitsQuery = queryOptions({
   // The runner is on this Mac, so a failed read does not pass with a second
   // try a second later. The app default (two retries, 1s and 2s apart) held
   // the error line back about 3s more. The read of the interval is the
-  // retry, and Usage reads again when the runner comes back.
+  // retry, and the shell reads again when the runner comes back.
   retry: false,
 })
 
@@ -42,6 +50,47 @@ export function startPlanLimits(client: QueryClient): void {
   if (!readsMacRunner) return
   void client.prefetchQuery(protocolProvidersQuery)
   void client.prefetchQuery(planLimitsQuery)
+}
+
+/**
+ * Reads the limits and the provider list again. While the window is hidden
+ * it only marks them stale: TanStack Query reads a stale query again when
+ * the window shows (`refetchOnWindowFocus`, on `visibilitychange`).
+ */
+export async function readPlanLimitsAgain(client: QueryClient): Promise<void> {
+  const refetchType = focusManager.isFocused() ? "active" : "none"
+  await Promise.all([
+    client.invalidateQueries({
+      queryKey: planLimitsQuery.queryKey,
+      refetchType,
+    }),
+    client.invalidateQueries({
+      queryKey: protocolProvidersQuery.queryKey,
+      refetchType,
+    }),
+  ])
+}
+
+/**
+ * Reads the limits again when the runner of this Mac comes back. A read
+ * that failed while the runner started does not retry, so without this the
+ * composer line, the Workspace row and "This Mac" of Usage would stay empty
+ * until the next read of the interval, up to 30s later. The shell mounts it
+ * once, for every page.
+ */
+export function useReadPlanLimitsWhenRunnerReturns(
+  state: RunnerView["state"],
+): void {
+  const client = useQueryClient()
+  // The view is "ok" before the first read. If that read fails, the view
+  // goes to "starting", and its return to "ok" reads the limits again.
+  const last = React.useRef(state)
+  React.useEffect(() => {
+    const was = last.current
+    last.current = state
+    if (state !== "ok" || was === "ok") return
+    void readPlanLimitsAgain(client)
+  }, [client, state])
 }
 
 /**

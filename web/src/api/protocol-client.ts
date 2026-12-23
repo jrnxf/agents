@@ -10,6 +10,7 @@ import {
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
+  REFUSAL,
   commandAnswerSchema,
   SessionGoneError,
   sourceInfoSchema,
@@ -69,7 +70,23 @@ export type ProtocolClient = {
    * string of a cut (protocol issue 15).
    */
   attachmentText(id: string, signal?: AbortSignal): Promise<string>
+  /**
+   * A file of a message, for the screen (`GET /v1/attachments/:id`). With
+   * `bytes` false the read stops at the answer: a file of 50 MiB is not
+   * read to show its chip. A file that the hub names and the Mac has not
+   * sent yet is `pending` (hub copy issue 11).
+   */
+  attachmentFile(
+    id: string,
+    bytes: boolean,
+    signal?: AbortSignal,
+  ): Promise<AttachmentFile>
 }
+
+/** What `attachmentFile` found. `blob` is null when no bytes were asked. */
+export type AttachmentFile =
+  | { state: "held"; blob: Blob | null }
+  | { state: "pending" }
 
 /** An error answer of the source: `{code, message}`. */
 export class ProtocolError extends Error {
@@ -206,6 +223,20 @@ export function makeProtocolClient(
       )
       if (!response.ok) throw await failure(response)
       return response.text()
+    },
+    async attachmentFile(id, bytes, signal) {
+      const response = await request(
+        `/v1/attachments/${encodeURIComponent(id)}`,
+        signal === undefined ? {} : { signal },
+      )
+      if (!response.ok) {
+        const error = await failure(response)
+        if (error.code === REFUSAL.filePending) return { state: "pending" }
+        throw error
+      }
+      if (bytes) return { state: "held", blob: await response.blob() }
+      await response.body?.cancel().catch(() => undefined)
+      return { state: "held", blob: null }
     },
     thread(id) {
       return {
