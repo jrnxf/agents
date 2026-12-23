@@ -46,13 +46,34 @@ export function whileChecking(
     : false
 }
 
+/**
+ * How long one read of the agents may take. Settings holds back the groups
+ * under Providers until the first read answers, so a runner that is down or
+ * hung must not hold them for the 10s of the bridge.
+ */
+const READ_TIMEOUT_MS = 2000
+
 /** The agents of the runner of this Mac, the oldest first. */
 export const acpAgentsQuery = queryOptions({
   queryKey: acpAgentsKey,
-  queryFn: () => appAcpAgentsPath.list(),
+  queryFn: async ({ signal }) => {
+    const timeout = AbortSignal.timeout(READ_TIMEOUT_MS)
+    try {
+      return await appAcpAgentsPath.list(AbortSignal.any([signal, timeout]))
+    } catch (error) {
+      // The abort gives "signal timed out", and a bridge with no runner
+      // behind it gives "Failed to fetch".
+      if (timeout.aborted || error instanceof TypeError) {
+        throw new Error("The runner did not answer.", { cause: error })
+      }
+      throw error
+    }
+  },
   refetchInterval: (query) => whileChecking(query.state.data),
-  // A first read that failed, with its retries, shows the error row with
-  // "Try again". A new read on mount would hide it again for its retries.
+  // One read, and no retries: a failed read shows the error row with "Try
+  // again" at once, and the groups under it show too. "Try again" reads
+  // again. A new read on mount would hide the row again while it runs.
+  retry: false,
   retryOnMount: false,
 })
 

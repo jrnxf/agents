@@ -82,16 +82,16 @@ export function parseAcpAgentDraft(draft: AcpAgentDraft): AcpAgentParse {
 
 /** The agents of a runner, over its requests. */
 export type AcpAgentsPath = {
-  /** The provider of each agent, the oldest first. */
-  list(): Promise<ProviderInfo[]>
+  /** The provider of each agent, the oldest first. The signal ends the read. */
+  list(signal?: AbortSignal): Promise<ProviderInfo[]>
   /** Sends one runner command, and gives its receipt. */
   send(command: RunnerCommand): Promise<Receipt>
 }
 
 export function acpAgentsPath(send: RunnerRequest): AcpAgentsPath {
   return {
-    async list() {
-      const all = await readProviders((path) => send(path))
+    async list(signal) {
+      const all = await readProviders((path) => send(path, { signal }))
       return all.filter((provider) => provider.kind === "acp")
     },
     async send(command) {
