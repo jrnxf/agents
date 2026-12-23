@@ -46,6 +46,7 @@ import {
 import * as React from "react"
 
 import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
+import { Lockup } from "@/components/brand"
 import {
   BandLead,
   bandsOpenMs,
@@ -53,7 +54,6 @@ import {
   CountLine,
   KeyHint,
   OwnerButtons,
-  reducedMotion,
   useFullListKeys,
   useRowBand,
   useRowCommands,
@@ -68,7 +68,7 @@ import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useIsPhone } from "@/hooks/use-media-query"
+import { reducedMotion, useIsPhone } from "@/hooks/use-media-query"
 import { useClock } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
@@ -808,7 +808,7 @@ export function ThinSidebar({
         data-slot="sidebar-top"
         className="flex h-11 shrink-0 items-center pr-3 pl-4"
       >
-        <span className="shrink-0 text-ui font-semibold">Threads</span>
+        <Lockup />
         {banded && <CountLine snapshot={snapshot} />}
         {fullList !== undefined && (
           <button

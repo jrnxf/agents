@@ -1,22 +1,14 @@
-import { callPhase, type ApiJsonObject, type StreamStep } from "./run-stream"
-
 // The terminal block and the diff block of a tool step as plain data (M4 8,
 // E1 and E2): how a command ended, where its output was cut, and the lines
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
-import type { Json } from "../protocol"
+import { toolArgument } from "../protocol"
+import { callPhase, type ApiJsonObject, type StreamStep } from "./run-stream"
 
-function isPlain(value: Json | undefined): value is string | number {
-  return typeof value === "string" || typeof value === "number"
-}
-
-/** What a tool line shows after the tool name: the first plain input value. */
-export function toolArgument(input: ApiJsonObject | null): string {
-  if (input === null) return ""
-  const value = Object.values(input).find(isPlain)
-  return value === undefined ? "" : String(value)
-}
+// The summary of a thread picks its argument with the same function
+// (protocol spec 5.17), so it lives in the protocol.
+export { toolArgument }
 
 /* ------------------------------------------------------------------
    The terminal block
