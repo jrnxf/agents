@@ -228,6 +228,13 @@ type Live = {
   options: ClaudeThreadOptions
   /** The query started in the mode bypassPermissions, with its flag. */
   bypass: boolean
+  /**
+   * The permission mode that Claude Code reported last, in the init of a
+   * turn or in a status message, or null before the first. It can differ
+   * from `options.mode`: Claude Code changes its own mode with EnterPlanMode
+   * and an approved ExitPlanMode.
+   */
+  mode: string | null
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
   input: Input<SDKUserMessage>
@@ -362,6 +369,19 @@ function startsOwnTurn(message: SDKMessage): boolean {
       message.type === "user") &&
     message.parent_tool_use_id === null
   )
+}
+
+/**
+ * The permission mode that a message of Claude Code reports, or null. The
+ * init of each turn holds it, and a status message holds it when the mode
+ * changed (`SDKStatusMessage` of sdk.d.ts in 0.3.332): Claude Code sends one
+ * when the agent enters plan mode, and one when the owner approves its exit.
+ */
+function permissionModeOf(message: SDKMessage): string | null {
+  if (message.type !== "system") return null
+  if (message.subtype === "init") return message.permissionMode
+  if (message.subtype === "status") return message.permissionMode ?? null
+  return null
 }
 
 /** A message of a model call of the main agent. */
@@ -989,6 +1009,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       })
       q.query = running
       for await (const message of running) {
+        const mode = permissionModeOf(message)
+        if (mode !== null) {
+          q.mode = mode
+          if (q.turn !== null) sink.mode(q.turn.id, mode)
+        }
         if (
           message.type === "system" &&
           message.subtype === "background_tasks_changed"
@@ -1045,6 +1070,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     turns.set(id, turn)
     steerable = turn
     q.turn = turn
+    // A turn in the live query runs in the mode that Claude Code is in, also
+    // one that it entered by itself in an earlier turn.
+    if (q.mode !== null) sink.mode(id, q.mode)
     send(q, userMessage(message.content, { uuid: prompt }))
     return turn
   }
@@ -1082,6 +1110,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     if (options.mode !== q.options.mode) {
       await running.setPermissionMode(options.mode ?? "default")
       q.options = { ...q.options, mode: options.mode }
+      q.mode = options.mode ?? "default"
     }
     if (options.effort !== q.options.effort) {
       await running.applyFlagSettings({ effortLevel: options.effort ?? null })
@@ -1172,6 +1201,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       first: id,
       options,
       bypass: options.mode === "bypassPermissions",
+      mode: null,
       files: null,
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),

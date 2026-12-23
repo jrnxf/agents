@@ -164,5 +164,6 @@ export function redactedSink(
     saved: (data) => sink.saved(clean(data)),
     process: (turn, pid) => sink.process(turn, pid),
     exited: (turn, pid, end) => sink.exited(turn, pid, end),
+    mode: (turn, mode) => sink.mode(turn, mode),
   }
 }

@@ -8,6 +8,8 @@ import { join } from "node:path"
 import { z } from "zod"
 
 import { startRunner, type Runner } from "../core/core"
+import { makeClaudeDriver } from "../drivers/claude/driver"
+import { fakeQuery, load } from "../drivers/claude/fake-query"
 import {
   makeFakeDriver,
   stoppedResult,
@@ -19,8 +21,10 @@ import { defineTool, ok } from "../tools/tool"
 import { makeTokenRegistry, type TokenRegistry } from "./registry"
 import { startToolServer, type ToolServer } from "./server"
 
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { Command } from "@jrnxf/agents/chat/protocol"
 
+import type { Driver, DriverSink, ToolServerAccess } from "../queue/types"
 import type { ProcessTable } from "../thread/process"
 
 type Setup = {
@@ -57,6 +61,8 @@ afterEach(async () => {
 function setup(
   validate = async () => true,
   onPoke?: (signal: AbortSignal) => Promise<void>,
+  /** Another driver than the fake one, for each thread. */
+  makeDriver?: (sink: DriverSink, access: ToolServerAccess) => Driver,
 ): Setup {
   const folder = mkdtempSync(join(tmpdir(), "tool-server-"))
   const logs: string[] = []
@@ -97,7 +103,9 @@ function setup(
     keepAwake: { setTurns() {}, stop() {} },
     onDeleted: (thread) => registry.revoke(thread),
     makeDriver({ thread, sink }) {
-      tokens.set(thread, server.access(thread).token)
+      const access = server.access(thread)
+      tokens.set(thread, access.token)
+      if (makeDriver !== undefined) return makeDriver(sink, access)
       const fake = makeFakeDriver({ sink, script: holdTurn })
       drivers.set(thread, fake)
       return fake
@@ -320,6 +328,58 @@ describe("the tool server", () => {
     const ran = await resultOf(await call(s, wider.token, "poke"))
     expect(ran.isError).toBeUndefined()
     expect(s.poked).toEqual([wider.thread])
+  })
+
+  // Bug: Claude Code enters plan mode by itself (EnterPlanMode) in a turn
+  // that started in the mode default. The runner keeps the mode of the
+  // start, so a tool that changes something runs in plan mode. Measured on
+  // 2026-12-23 with a real turn: Claude Code reports the new mode in a
+  // status message, before the tool result of EnterPlanMode.
+  test("a Claude turn that entered plan mode by itself can call a tool that changes something", async () => {
+    const [init, ...rest] = load("text")
+    if (init === undefined) throw new Error("The recording is empty.")
+    const entered = {
+      type: "system",
+      subtype: "status",
+      status: null,
+      permissionMode: "plan",
+      uuid: crypto.randomUUID(),
+      session_id: init.session_id,
+    } as SDKMessage
+    // The turn stands still in plan mode, as at the next tool call.
+    const sdk = fakeQuery([{ messages: [init, entered, ...rest], holdAt: 2 }])
+    const s = setup(undefined, undefined, (sink, access) =>
+      makeClaudeDriver({
+        sink,
+        threadTools: access,
+        cwd: tmpdir(),
+        options: () => ({ mode: "default" }),
+        query: sdk.query,
+      }),
+    )
+    const thread = crypto.randomUUID()
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread,
+      type: "thread.create",
+      runner: "mac-1",
+      place: {},
+      provider: "claude",
+      model: "claude-haiku-5-5",
+      permissionMode: "default",
+      message: { id: crypto.randomUUID(), text: "Go." },
+    })
+    expect(receipt.state).toBe("accepted")
+    await sdk.held()
+    const token = s.tokens.get(thread)
+    if (token === undefined) throw new Error("The core made no driver.")
+
+    const refused = await resultOf(await call(s, token, "poke"))
+    expect(refused.isError).toBe(true)
+    expect(refused.content[0]?.text).toContain('the mode "plan"')
+    expect(s.poked).toEqual([])
+    sdk.release()
+    await waitFor(() => s.runner.caller(thread) === null, "the turn ends")
   })
 
   // Bug: a delete keeps the hash in the registry, so the token of a gone
