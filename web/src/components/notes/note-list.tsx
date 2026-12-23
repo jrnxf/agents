@@ -86,7 +86,14 @@ function markFor2s(range: Range): void {
   const clear = markPending(range)
   let idle: ReturnType<typeof setTimeout> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  const onScroll = () => {
+  // Only a scroll that moves the target counts: one of a view that holds
+  // it, as the scroll view of the conversation. A scroll of a code block or
+  // of the tray does not.
+  const holder = range.commonAncestorContainer
+  const onScroll = (event: Event) => {
+    if (!(event.target instanceof Node) || !event.target.contains(holder)) {
+      return
+    }
     clearTimeout(idle)
     idle = setTimeout(stopped, SCROLL_IDLE_MS)
   }

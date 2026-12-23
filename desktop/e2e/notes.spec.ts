@@ -328,9 +328,12 @@ test("a click on a note of a sent message marks its target for 2s", async () => 
   // The thread grows in the frame after the click, as a late font or image
   // does. The view, which follows the end, must not go back to the end.
   // The window of the check never shows, so it gets no frames on Linux, and
-  // a smooth scroll there never moves. So the jump is instant. On a Mac the
-  // old code failed 1 run of 3 so.
-  await page.emulateMedia({ reducedMotion: "reduce" })
+  // a smooth scroll there never moves. So on Linux the jump is instant. On a
+  // Mac the scroll stays smooth: there the old code failed 3 runs of 3, and
+  // with an instant jump only 1 run of 3.
+  if (process.platform === "linux") {
+    await page.emulateMedia({ reducedMotion: "reduce" })
+  }
   await page.evaluate(() => {
     document.addEventListener(
       "click",
