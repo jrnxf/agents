@@ -3,6 +3,7 @@
 // `codex app-server generate-ts`, Codex CLI 0.167.1. Each answer that the
 // owner did not give is a decline or a cancel, never an accept.
 import { questionItemsSchema } from "@jrnxf/agents/chat/protocol"
+import { MARK_STACK } from "@jrnxf/agents/chat/server"
 import { z } from "zod"
 
 import { innerCommand } from "./map"
@@ -177,9 +178,11 @@ const fileChanges = z.looseObject({
 // in the set too, with the brackets that look like it, so each "⟨" in the
 // shown text starts an escape. A non-spacing mark after three others in a
 // row is escaped as well, so a stack of marks cannot draw over the text
-// next to it. Pointed Hebrew, Hindi and vowelled Arabic use up to three.
-const hidden =
-  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}\u27E8\u2329\u3008\u276C\u27EA\uFE64]|(?<=[\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]/gu
+// next to it (`MARK_STACK`).
+const hidden = new RegExp(
+  `[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}\\u27E8\\u2329\\u3008\\u276C\\u27EA\\uFE64]|${MARK_STACK.source}`,
+  "gu",
+)
 
 /** The escape of one character, such as `⟨U+202E⟩`. */
 function escapeOf(char: string): string {
