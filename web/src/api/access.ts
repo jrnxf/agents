@@ -123,11 +123,11 @@ export async function createPairing(
 }
 
 /**
- * `<origin>/pair#<code>`: the code only in the fragment. The check does not
- * read the host, so a hub answer that an attacker controls could point the
- * link at another site. It stays so on purpose: the public origin of the hub
- * need not be the origin of the page (the fake service of the tests has
- * another one).
+ * `<origin>/pair#<code>`: the code only in the fragment. The check reads
+ * neither the scheme nor the host, so a hub answer that an attacker controls
+ * could point the link at another site, over plain http too. It stays so on
+ * purpose: the public origin of the hub need not be the origin of the page
+ * (the fake service of the tests has another one).
  */
 export function isPairingLink(link: string, code: string): boolean {
   const url = new URL(link)
