@@ -15,7 +15,9 @@
   }
 }
 
-/* Fonts: Latin subsets only, inlined by the build. */
+/* Fonts: Latin subsets only, as files of the build (the CSP allows data:
+   for images only). The build preloads Geist from index.html
+   (font-preload.ts). */
 @font-face {
   font-family: "Geist Variable";
   font-style: normal;
