@@ -552,6 +552,10 @@ describe("the launch agent", () => {
     expect(existsSync(s.starts)).toBe(true)
     expect(await s.agent.start()).toBe("up")
     expect(existsSync(s.starts)).toBe(false)
+    // A folder at the path of the record does not fail the owner's start.
+    mkdirSync(s.starts)
+    s.launchd.crash()
+    expect(await s.agent.start()).toBe("up")
   })
 
   test("the plist names the binary under the real path of a linked data folder", async () => {
@@ -565,6 +569,7 @@ describe("the launch agent", () => {
     const bundled = join(root, "agents-runner")
     writeFileSync(bundled, "v1")
     const launchd = fakeLaunchd()
+    const plist = join(root, "agents", "test.runner.plist")
     const make = () =>
       makeLaunchAgent({
         bundled,
@@ -584,19 +589,18 @@ describe("the launch agent", () => {
     unlinkSync(join(root, "middle"))
     symlinkSync(join(root, "agent"), join(root, "middle"))
     await agent.install()
-    const plist = readFileSync(
-      join(root, "agents", "test.runner.plist"),
-      "utf8",
-    )
-    expect(plist).toContain(
-      `<string>${join(root, "real", "data", "bin", "agents-runner")}</string>`,
-    )
-    expect(existsSync(join(root, "agent", "data", "bin"))).toBe(false)
-    // A shell that starts after the move reads the new path: its install
-    // refuses a data folder that is a link away from the one it read.
+    const real = `<string>${join(root, "real", "data", "bin", "agents-runner")}</string>`
+    expect(readFileSync(plist, "utf8")).toContain(real)
+    // The next start of the shell reads the moved link. Neither its install
+    // nor its update may point launchd at a binary in the agent's folder.
     const late = make()
-    rmSync(join(root, "agent", "data"), { recursive: true })
-    symlinkSync(join(root, "real", "data"), join(root, "agent", "data"))
-    await expect(late.install()).rejects.toThrow("behind a link")
+    await expect(late.install()).rejects.toThrow("remove the runner in the app")
+    mkdirSync(join(root, "agent", "data", "bin"))
+    writeFileSync(
+      join(root, "agent", "data", "bin", "agents-runner"),
+      "planted",
+    )
+    await expect(late.update()).rejects.toThrow("remove the runner in the app")
+    expect(readFileSync(plist, "utf8")).toContain(real)
   })
 })

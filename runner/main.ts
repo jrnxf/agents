@@ -323,9 +323,12 @@ function stopOn(
 }
 
 async function main() {
+  // Before the log opens: its rotation would move the lines of the last
+  // failed start to the old file (runner issue 27).
+  const started = admitStart(logFolder())
+  if (started === null) process.exit(0)
   const log = openRunnerLog(logFolder())
   useLog(log)
-  if (!admitStart(logFolder())) process.exit(0)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
   console.log(`The runner ${build} starts, pid ${process.pid}.`)
   // Before any driver starts an agent: each driver passes `process.env` on.
@@ -384,6 +387,7 @@ async function main() {
   }
   stopOn(server, tools, core, log)
   console.log(`The runner serves ${server.path}.`)
+  started.stable()
 }
 
 if (process.argv[2] === "mcp-bridge") {

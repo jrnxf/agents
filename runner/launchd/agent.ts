@@ -22,7 +22,6 @@ import {
   chmod,
   copyFile,
   mkdir,
-  readFile,
   realpath,
   rename,
   rm,
@@ -46,7 +45,7 @@ import {
   OLD_LABELS,
   THROTTLE_S,
 } from "./plist"
-import { clearStarts } from "./starts"
+import { clearStarts, readSmallFile } from "./starts"
 
 /** Runs `launchctl` with these arguments, and gives its exit status. */
 export type Launchctl = (args: readonly string[]) => Promise<number>
@@ -229,13 +228,27 @@ function realFolder(path: string): string {
     try {
       return join(realpathSync(at), ...rest)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      const code = (error as NodeJS.ErrnoException).code
+      // A loop of links, a folder the shell cannot read, or a file on the
+      // way: the install checks the path again and names the fault.
+      if (code !== "ENOENT") return resolve(path)
       const up = dirname(at)
       if (up === at) return resolve(path)
       rest.unshift(basename(at))
       at = up
     }
   }
+}
+
+/** The largest plist that the shell reads. Its own plist takes about 1 KiB. */
+const PLIST_LIMIT = 64 * 1024
+
+function unescape(text: string): string {
+  return text
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
 }
 
 type Watching = {
@@ -393,8 +406,39 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     return second === 0 ? waitUp() : report("down")
   }
 
+  /**
+   * The plist on disk names the binary that launchd runs. A shell that
+   * starts after a link on the way to the data folder changed reads another
+   * real path (runner issue 27, item 7). So before a write of the plist, the
+   * binary that it names must be this binary. Else only the owner moves the
+   * runner: a remove in the app deletes the plist, and the next start
+   * installs it here.
+   */
+  function checkPlistBinary() {
+    const text = readSmallFile(plistPath, PLIST_LIMIT)
+    if (text === null) return
+    const match =
+      /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>/.exec(
+        text,
+      )
+    if (match?.[1] === undefined) return
+    const named = unescape(match[1])
+    if (named === binPath) return
+    try {
+      // A plist of an older shell names the path as given, through a link.
+      if (join(realpathSync(dirname(named)), basename(named)) === binPath)
+        return
+    } catch {
+      // Its folder is gone: it is not this binary.
+    }
+    throw new LaunchError(
+      `The launch agent runs ${named}, not ${binPath}. If you moved the data folder, remove the runner in the app and start it again.`,
+    )
+  }
+
   async function install(): Promise<AgentStatus> {
     down = false
+    checkPlistBinary()
     await mkdir(dataFolder, { recursive: true, mode: 0o700 })
     // A link put on the way since the shell read the path would take the
     // binary somewhere else.
@@ -447,7 +491,15 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     // The owner's start gets a full try, also after the runner stopped its
     // loop of failed starts (runner issue 27). Only this act clears the
     // count: an `ensure()` of the shell does not.
-    clearStarts(logFolder)
+    try {
+      clearStarts(logFolder)
+    } catch (error) {
+      // A folder at the path of the record: the runner reads it as empty.
+      console.error(
+        "The count of the runner's starts could not be removed.",
+        error,
+      )
+    }
     watching?.wake?.()
     const loaded = (await print()) === 0
     const result = await ensure()
@@ -647,8 +699,9 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     if (removed.get()) return "removed"
     if (!existsSync(plistPath) || !existsSync(binPath)) return "current"
     const pending = existsSync(markerPath)
+    checkPlistBinary()
     const fresh = (await sha256(options.bundled)) !== (await sha256(binPath))
-    const changed = (await readFile(plistPath, "utf8")) !== plist()
+    const changed = readSmallFile(plistPath, PLIST_LIMIT) !== plist()
     if (!pending && !fresh && !changed) return "current"
     await noTurn(asked, () => onPhase?.("waiting"))
     // The wait can last hours, and an uninstall in it finds no act to wait
