@@ -167,20 +167,28 @@ test("a runner tries again for ever after a welcome with no hub id", async () =>
     state: "paired",
   })
   expect(await runner.pairing.line()).not.toBeNull()
-  // A frame that is not a welcome is for the line client, and so is a
-  // welcome with a hub id of another type: it is a bad frame, not an old hub.
+  // A frame that is not a welcome is for the line client.
   expect(
     await checkWelcome(runner.pairing, runner.paired, { type: "want" }, push),
   ).toBe("other")
-  expect(
-    await checkWelcome(
-      runner.pairing,
-      runner.paired,
-      { type: "welcome", version: PROTOCOL_VERSION, hub: 123 },
-      push,
-    ),
-  ).toBe("other")
   expect(logs).toHaveLength(2)
+  // A hub id of another type is another id, not an old hub, whatever the
+  // version: the server got the credential with the upgrade, so it goes.
+  for (const version of [0, PROTOCOL_VERSION]) {
+    expect(
+      await checkWelcome(
+        runner.pairing,
+        runner.paired,
+        { type: "welcome", version, hub: 123 },
+        push,
+      ),
+    ).toBe("stop")
+  }
+  expect(JSON.parse(await runner.call("GET"))).toMatchObject({
+    state: "refused",
+    code: "hub_mismatch",
+  })
+  expect(await runner.pairing.line()).toBeNull()
 })
 
 test("a welcome with a version that the runner does not speak lets the line go on", async () => {

@@ -41,6 +41,7 @@ export {
   type Sniffed,
 } from "./sniff"
 export {
+  CLOSED_IDLE_SECONDS,
   formatFrame,
   sseResponse,
   type IdleTimeoutServer,

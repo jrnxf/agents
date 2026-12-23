@@ -51,11 +51,12 @@ export type SseOptions = {
 }
 
 /**
- * The idle timeout of the socket of a closed stream, in seconds. The same
- * value and reason as `CLOSED_IDLE_SECONDS` in platform/hub/bus.ts: the body
- * has ended, so a client that stopped reading loses only its socket, and
- * reads again from its Last-Event-ID. The chat package does not import the
- * platform, so it keeps its own copy.
+ * The idle timeout of the socket of a closed stream, in seconds. It is
+ * shorter than the 60s of the hub server, because the body has ended: a
+ * client that stopped reading loses only its socket, and reads again from
+ * its last cursor or Last-Event-ID. The next request on a kept-alive socket
+ * gets the 60s of the server again (measured on Bun 1.4.5). The pull
+ * streams of the hub (platform/hub/bus.ts) use it too.
  */
 export const CLOSED_IDLE_SECONDS = 10
 
