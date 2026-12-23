@@ -1,6 +1,6 @@
 # Reconnect soon after a hub restart
 
-Status: built in this PR.
+Status: built in PR 779.
 
 Spec: [the hub copy and the mailbox](../spec.md), sections 2.5 and 5.3. Issue 04 built the backoff.
 
