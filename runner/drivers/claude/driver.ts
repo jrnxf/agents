@@ -912,15 +912,22 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
    * process waits for the next message of the owner (see `liveOptions`).
    */
   async function fits(q: Live): Promise<boolean> {
+    // A process that loaded the hooks of the folder runs no turn of its own
+    // after the owner took the mark back (runner spec 5.11): before the
+    // changes, which wait on the process, and after them.
+    if (!keepsMark(q)) return false
     const mode = () => ({ ...q.options, mode: live(q).mode })
     if (!(await settles(change(q, mode)))) return false
     // A model or an effort that Claude Code refused is no risk: the turn
     // runs with the value before.
     await settles(change(q, () => live(q)))
-    // A process that loaded the hooks of the folder runs no turn of its own
-    // after the owner took the mark back (runner spec 5.11).
-    if (q.project && !config.projectSettings()) return false
+    if (!keepsMark(q)) return false
     return filesFolder() === q.files
+  }
+
+  /** False when the process loaded the settings of a folder whose mark the owner took back. */
+  function keepsMark(q: Live): boolean {
+    return !q.project || config.projectSettings()
   }
 
   // Whether a change settled within the grace time.

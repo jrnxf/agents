@@ -24,7 +24,7 @@ test("each config file, included file, hooks folder and program of a config coun
     "file:.git/../../inc/b.cfg",
     "z.w\n2",
     "file:.git/config",
-    "includeIf.gitdir:/work/.path\n~/more.cfg",
+    "include.path\n~/more.cfg",
     "file:.git/config",
     "include.path\n/etc/shared.cfg",
     "file:.git/config",
@@ -173,6 +173,13 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["core.fsmonitor", "/srv/w/mon\\\nitor.sh"],
     ["alias.st", "!$PWD/../st.sh"],
     ["remote.origin.url", "ext::/srv/w/my% remote.sh"],
+    // The output of a command, with no `/` in sight.
+    ["core.editor", "$(printf x)"],
+    ["core.pager", "sh -c 'exec `printf x`'"],
+    // A file that git includes only when a condition holds.
+    ["includeIf.onbranch:main.path", "/srv/w/branch.cfg"],
+    ["includeIf.hasconfig:remote.*.url:https://example.com/**.path", "r.cfg"],
+    ["includeIf.gitdir:~/work/.path", "/srv/w/work.cfg"],
   ]
   for (const [key, value] of cases) {
     expect({ key, value, unsafe: unsafe(key ?? "", value ?? "") }).toEqual({
@@ -185,4 +192,33 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(unsafe("core.pager", "less $LESSOPTS")).toBe(false)
   expect(unsafe("core.editor", "~/bin/edit")).toBe(false)
   expect(unsafe("alias.st", "status $1")).toBe(false)
+})
+
+// Bug: the rule did not read `hook.<name>.command` (git runs it as a hook)
+// or the hook of `git gc`, nor the path after an option letter
+// (`env -S/srv/x`), so git ran a script that another user could write.
+// Then it refused a common alias, `!sh -c './bin/x "$@"' --`.
+test("a hook of the config, a path after an option letter, and a quoted script count", () => {
+  const programs = (key: string, value: string) =>
+    configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+  expect(programs("hook.lint.command", "/srv/w/lint.sh").programs).toEqual([
+    "/srv/w/lint.sh",
+  ])
+  expect(programs("gc.recentObjectsHook", "/srv/w/recent.sh").programs).toEqual(
+    ["/srv/w/recent.sh"],
+  )
+  expect(programs("core.sshcommand", "ssh -F/srv/w/conf").programs).toContain(
+    "/srv/w/conf",
+  )
+  expect(programs("core.editor", "env -vS/srv/w/edit").programs).toContain(
+    "/srv/w/edit",
+  )
+  expect(programs("core.editor", "env -S~/bin/edit").programs).toContain(
+    "/h/bin/edit",
+  )
+  expect(programs("core.editor", "env -S~bob/edit").unsafe).toBe(true)
+  const alias = programs("alias.x", "!sh -c './bin/x \"$@\"' --")
+  expect(alias.unsafe).toBe(false)
+  expect(alias.programs).toContain("./bin/x")
+  expect(programs("alias.x", "!sh -c './bin/$X \"$@\"' --").unsafe).toBe(true)
 })

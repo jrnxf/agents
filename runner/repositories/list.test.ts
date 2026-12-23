@@ -1109,6 +1109,96 @@ describe("the trust mark", () => {
     expect(performance.now() - started).toBeLessThan(10_000)
   })
 
+  // Bug: the rule checked the git folder at the real path that git named,
+  // while git reads the text of a `.git` file and of `commondir` again at
+  // each call: a link in a folder that each user can write let them swap the
+  // repository after the check. Then the search stopped at a FIFO `.git`,
+  // while git goes past it to a `.git` folder above that each user could
+  // fill.
+  test("a link in a .git file or a commondir, or a .git folder past a FIFO, lets another user in", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    const kind = (folder: string) => h.core.repositories.trusted(folder).kind
+    /** Opens `path` to each user for one check of `folder`, which must refuse. */
+    const opened = (
+      folder: string,
+      name: string,
+      path: string,
+      mode: number,
+    ) => {
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, before)
+    }
+
+    // A worktree whose `.git` file, and then whose `commondir`, names the
+    // git folder through a link.
+    const main = join(tempFolder("runner-trust-main-"), "main")
+    mkdirSync(main)
+    git(main, "init", "-q")
+    git(
+      main,
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "first",
+    )
+    const tree = join(tempFolder("runner-trust-tree-"), "tree")
+    git(main, "worktree", "add", "-q", tree)
+    await trust(h, tree)
+    const links = tempFolder("runner-trust-links-")
+    symlinkSync(join(main, ".git"), join(links, "hop"))
+    const gitFile = join(tree, ".git")
+    const kept = readFileSync(gitFile, "utf8")
+    writeFileSync(
+      gitFile,
+      `gitdir: ${join(links, "hop", "worktrees", "tree")}\n`,
+    )
+    opened(tree, "the folder of a link in the .git file", links, 0o777)
+    writeFileSync(gitFile, kept)
+    const commondir = join(main, ".git", "worktrees", "tree", "commondir")
+    writeFileSync(commondir, `${join(links, "hop")}\n`)
+    opened(tree, "the folder of a link in commondir", links, 0o777)
+
+    // A FIFO `.git` below a `.git` folder that is not a repository yet.
+    // Git 2.54 refuses a FIFO `.git`, and git 2.47 goes past it and finds
+    // no repository: a git of the older kind on the PATH does the same here.
+    const outer = tempFolder("runner-trust-past-fifo-")
+    mkdirSync(join(outer, ".git"))
+    const sub = join(outer, "sub")
+    mkdirSync(sub)
+    expect(spawnSync("mkfifo", [join(sub, ".git")]).status).toBe(0)
+    const bin = tempFolder("runner-trust-old-git-")
+    const notFound =
+      "fatal: not a git repository (or any of the parent directories): .git"
+    writeFileSync(
+      join(bin, "git"),
+      [
+        "#!/bin/sh",
+        `case "$(pwd -P)" in "${sub}"*) echo "${notFound}" >&2; exit 128;; esac`,
+        `exec "${Bun.which("git") ?? "git"}" "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    )
+    const path = process.env.PATH
+    process.env.PATH = `${bin}:${path ?? ""}`
+    try {
+      await trust(h, sub)
+      opened(sub, "a .git folder past a FIFO .git", join(outer, ".git"), 0o777)
+    } finally {
+      process.env.PATH = path
+    }
+  })
+
   // Bug guard: the ACL read lists the paths in batches of 1,000, and a grant
   // in a later batch must still count.
   test("an ACL grant after the first batch of paths counts", () => {

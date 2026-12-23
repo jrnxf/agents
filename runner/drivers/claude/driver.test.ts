@@ -1347,6 +1347,47 @@ describe("the Claude driver", () => {
     expect(record.calls.some((c) => c.kind === "begin")).toBe(false)
   })
 
+  // Bug: the check of the mark ran only after the changes of the options,
+  // which wait up to 10s each on a process whose mark the owner took back.
+  // A mark that came back in that time let the task turn run.
+  test("a mark taken back before the option changes ends the live query", async () => {
+    const record = recordingSink()
+    let trusted = true
+    let options: ClaudeThreadOptions = { mode: "acceptEdits" }
+    const fake = fakeQuery([
+      {
+        messages: taskTurn,
+        holdAt: taskTurnCall,
+        onChange: () => {
+          trusted = true
+          return undefined
+        },
+      },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => trusted,
+      dataFolder: "/home/user/data",
+      options: () => options,
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    trusted = false
+    options = { mode: "default" }
+    fake.release()
+    const aborted = () =>
+      fake.calls[0]?.options.abortController?.signal.aborted === true
+    for (let i = 0; i < 200 && !aborted(); i += 1) await tick()
+    expect(aborted()).toBe(true)
+    expect(fake.calls[0]?.changes).toEqual([])
+    expect(record.calls.some((c) => c.kind === "begin")).toBe(false)
+  })
+
   // Bug: an option change that needs a new process ended the live query
   // at once, while the thread was idle, with the background tasks of the
   // owner and no trace (review of PR 600). The change waits for the next

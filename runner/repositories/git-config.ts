@@ -26,8 +26,9 @@ export type ConfigPaths = {
 /**
  * The keys whose value is a command that git runs (git-config(1)): a
  * monitor, an editor, a pager, a proxy, a helper, a filter, a driver, a
- * tool, a key command, a remote program, a mail program, a tunnel or a web
- * server.
+ * tool, a key command, a remote program, a mail program, a tunnel, a web
+ * server or a hook of the config (`hook.<name>.command`, which git runs as
+ * a hook, and the hook of `git gc`).
  */
 const COMMAND_KEY = new RegExp(
   "^(" +
@@ -47,6 +48,8 @@ const COMMAND_KEY = new RegExp(
       "tar\\..+\\.command",
       "sendemail\\.(.+\\.)?(smtpserver|sendmailcmd|tocmd|cccmd|headercmd)",
       "uploadpack\\.packobjectshook",
+      "hook\\..+\\.command",
+      "gc\\.(recenthook|recentobjectshook)",
       "imap\\.tunnel",
       "instaweb\\.httpd",
       "svn(-remote\\..+)?\\.authorsprog",
@@ -124,9 +127,12 @@ function extWordsOf(command: string): string[] | null {
  * a program runs (`sh /srv/x.sh`, `env /srv/x`, `true;/srv/x`), and the part
  * of a word after each `=` (`-oProxyCommand=/srv/x`). A word with a space
  * came from quotes, and a shell can run it again (`sh -c 'exec /srv/x'`), so
- * its words count too. A word with no `/` is a program that the shell finds
- * on the PATH, or a plain argument. False when a word holds a path that the
- * rule cannot know: a `$` or a backtick in a word with a `/`, or a `~name`.
+ * its words count too, and the check of a `$` is on those words. A word
+ * that starts with `-` also names the path after its option letters
+ * (`env -S/srv/x`, `ssh -F/srv/x`). A word with no `/` is a program that
+ * the shell finds on the PATH, or a plain argument. False when a word holds
+ * a path that the rule cannot know: a `$` or a backtick in a word with a
+ * `/`, or a `~name`.
  */
 function addPrograms(
   words: string[],
@@ -135,16 +141,16 @@ function addPrograms(
   depth = 0,
 ): boolean {
   for (const word of words) {
-    if (/^~[^/]/.test(word)) return false
-    if (/\s/.test(word)) {
+    // A word with a space is split again, and its own words get the check
+    // of a `$`: `sh -c './bin/x "$@"' --` runs `./bin/x`. As one word it
+    // is a path with a space that no shell expands.
+    const split = /\s/.test(word)
+    if (split) {
       if (depth >= MAX_DEPTH) return false
       if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
-    }
-    const parts = word.split("=")
-    const paths = parts.map((_, at) => parts.slice(at).join("="))
-    for (const path of paths) {
-      if (!path.includes("/")) continue
-      if (/[$`]/.test(path) || /^~[^/]/.test(path)) return false
+    } else if (/^~[^/]/.test(word)) return false
+    for (const path of pathsOf(word)) {
+      if (!split && (/[$`]/.test(path) || /^~[^/]/.test(path))) return false
       programs.add(expandHome(path, home))
     }
   }
@@ -152,10 +158,27 @@ function addPrograms(
 }
 
 /**
+ * The paths that one word can name: the word, the part after each `=`
+ * (`-oProxyCommand=/srv/x`), and in a word that starts with `-`, the part
+ * after each letter before the first `/` (`-S/srv/x`, `-vF/srv/x`), when
+ * no `=` comes first. Only a part with a `/` names a path.
+ */
+function pathsOf(word: string): string[] {
+  const parts = word.split("=")
+  const paths = new Set(parts.map((_, at) => parts.slice(at).join("=")))
+  const stop = word.search(/[/=]/)
+  if (word.startsWith("-") && word[stop] === "/") {
+    for (let at = 1; at <= stop; at += 1) paths.add(word.slice(at))
+  }
+  return [...paths].filter((path) => path.includes("/"))
+}
+
+/**
  * Adds the paths that the command `command` names to `programs` (`addPrograms`).
  * False when the rule cannot know them: a backslash at the end of a line
- * joins two lines into one word, and `$IFS` splits a word where the rule
- * does not.
+ * joins two lines into one word, `$IFS` splits a word where the rule does
+ * not, and the output of a command (`$(...)` or a backtick) can be any
+ * path.
  */
 function addCommand(
   command: string,
@@ -163,6 +186,7 @@ function addCommand(
   programs: Set<string>,
 ): boolean {
   if (/\\\r?\n/.test(command) || /\$\{?IFS\b/.test(command)) return false
+  if (/\$\(|`/.test(command)) return false
   return addPrograms(wordsOf(command), home, programs)
 }
 
@@ -215,8 +239,17 @@ export function configPaths(text: string, home: string): ConfigPaths {
       continue
     }
     if (value === "") continue
+    // Git takes an `includeIf` file only when its condition holds, and it
+    // lists the keys of the file only then. The branch (`onbranch:`), the
+    // remotes (`hasconfig:`) and the path of the agent's folder (`gitdir:`
+    // through a link) can differ at the agent's git call, so the rule cannot
+    // know that the file stays out.
+    if (/^includeif\..+\.path$/.test(key)) {
+      unsafe = true
+      continue
+    }
     const path = expandHome(value, home)
-    if (key === "include.path" || /^includeif\..+\.path$/.test(key)) {
+    if (key === "include.path") {
       files.add(path.startsWith("/") ? path : `${folderOf(file)}/${path}`)
     } else if (key === "core.hookspath") {
       hooks.add(path)

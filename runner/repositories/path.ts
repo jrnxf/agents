@@ -3,6 +3,7 @@
 import {
   lstatSync,
   opendirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   statSync,
@@ -305,38 +306,83 @@ function ownProgram(from: string, program: string, check: Check): boolean {
   return ownFound(run, check)
 }
 
+/** A `.git` file that git took, and the real folder that holds it. */
+type GitFile = { folder: string; file: Seen }
+
 /**
- * True when each `.git` on the search of git from the real folder `real` is
+ * The search of git from the real folder `real`, when each `.git` on it is
  * the owner's alone. Git looks for a `.git` in the folder and in each folder
  * above it, and in a bare repository it takes the folder itself after its
  * `.git`. It takes a `.git` file (a work tree whose git folder is
  * elsewhere), or the `.git` folder that is the git folder `own` that git
  * named. It goes past a `.git` folder that is not a repository, so that
  * folder must be the owner's alone with each entry below it: another user
- * who could write it could make it the repository that git finds first.
- * The search ends at the `.git` that git takes, at `own` in a bare
- * repository, or at `/` when git found no repository (`own` null).
+ * who could write it could make it the repository that git finds first. It
+ * also goes past a `.git` that is not a file or a folder (a FIFO), and past
+ * each `.git` when it found no repository (`own` null). The search ends at
+ * the `.git` that git takes, at `own` in a bare repository, or at `/`.
+ * The `.git` file that git took, or null when git took none. False when a
+ * `.git` is not the owner's alone.
  */
 function ownSearch(
   real: string,
   own: string | null,
   bare: boolean,
   check: Check,
-): boolean {
+): GitFile | null | false {
   for (let folder = real; ;) {
     const found = target(join(folder, ".git"), check)
     if (found === null) return false
     if (found !== "missing") {
-      if (!found.stat.isDirectory() || found.path === own) {
-        return ownFound(found, check)
+      if (found.path === own) return ownFound(found, check) ? null : false
+      if (found.stat.isDirectory()) {
+        if (!ownFoundTree(found, check)) return false
+      } else {
+        if (!ownFound(found, check)) return false
+        if (own !== null && found.stat.isFile()) return { folder, file: found }
       }
-      if (!ownFoundTree(found, check)) return false
     }
-    if (bare && folder === own) return true
+    if (bare && folder === own) return null
     const up = dirname(folder)
-    if (up === folder) return true
+    if (up === folder) return null
     folder = up
   }
+}
+
+/** The longest pointer file (`.git`, `commondir`) that the rule reads. */
+const POINTER_LIMIT = 4096
+
+/**
+ * True when the pointer file `file` leads to the real folder `to` by a way
+ * that no other user can change: git reads its text (after `prefix`, with
+ * no line end), a path absolute or relative to the real folder `from`, and
+ * follows each link in it (`walk`). Another user who can write a folder
+ * that holds a link on the way could swap the link after the check. Git
+ * takes the real path of the text, so the check of the folder that git
+ * named does not see such a link.
+ */
+function ownPointer(
+  from: string,
+  file: Seen,
+  prefix: string,
+  to: string,
+  check: Check,
+): boolean {
+  if (!file.stat.isFile() || file.stat.size > POINTER_LIMIT) return false
+  let text: string
+  try {
+    text = readFileSync(file.path, "utf8")
+  } catch {
+    return false
+  }
+  if (!text.startsWith(prefix)) return false
+  const named = text.slice(prefix.length).replace(/[\r\n]+$/, "")
+  if (named === "") return false
+  const found = targetOf(from, named, check)
+  if (found === null || found === "missing" || !found.stat.isDirectory()) {
+    return false
+  }
+  return found.path === to && ownFound(found, check)
 }
 
 /**
@@ -346,8 +392,9 @@ function ownSearch(
  * repository, so the rule asks git which repository it takes and checks
  * that one: a repository above a mark on `R/sub`, and a bare repository. It
  * checks the root of the work tree and its `.git`, the git folder and the
- * common one, each file that points git to them (`commondir`, `gitdir`),
- * the config, the worktree config and each hook, and each file and folder
+ * common one, each file that points git to them (the `.git` file and
+ * `commondir`, with each link that their text passes, and `gitdir`), the
+ * config, the worktree config and each hook, and each file and folder
  * that the config names: each config file that git reads, each included
  * file, each entry below `core.hooksPath`, and each program that a command
  * of the config names by its path. A `git status` runs `core.fsmonitor` of
@@ -357,15 +404,26 @@ function ownSearch(
 function ownGit(real: string, check: Check): boolean {
   const repository = findRepository(real)
   if (repository === null) return false
-  if (repository === "none") return ownSearch(real, null, false, check)
+  if (repository === "none") return ownSearch(real, null, false, check) === null
   const own = ownGitFolder(repository.gitDir, check)
   const common = ownGitFolder(repository.common, check)
   if (own === null || common === null) return false
   const top =
     repository.top === null ? null : ownGitFolder(repository.top, check)
   if (repository.top !== null && top === null) return false
-  if (!ownSearch(real, own, top === null, check)) return false
-  for (const name of ["commondir", "gitdir", "config.worktree"]) {
+  const taken = ownSearch(real, own, top === null, check)
+  if (taken === false) return false
+  if (taken !== null) {
+    if (!ownPointer(taken.folder, taken.file, "gitdir: ", own, check)) {
+      return false
+    }
+  }
+  const pointer = target(join(own, "commondir"), check)
+  if (!ownFound(pointer, check)) return false
+  if (pointer !== "missing" && pointer !== null) {
+    if (!ownPointer(own, pointer, "", common, check)) return false
+  }
+  for (const name of ["gitdir", "config.worktree"]) {
     if (!ownIfThere(join(own, name), check)) return false
   }
   if (!ownIfThere(join(common, "config"), check)) return false
