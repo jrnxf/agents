@@ -509,9 +509,14 @@ export function openHubLine(options: HubLineOptions): HubLine {
         typeof value === "object" && value !== null && "type" in value
           ? value.type
           : undefined
-      // A hub with no id in `welcome` is older than this runner (thread
-      // protocol spec 5.10).
-      if (type === "welcome") {
+      // A `welcome` with no hub id, or an empty one, comes from a hub older
+      // than this runner (thread protocol spec 5.7). Any other `welcome`
+      // that fails its schema is a bad frame, and it is skipped.
+      const hub =
+        typeof value === "object" && value !== null && "hub" in value
+          ? value.hub
+          : undefined
+      if (type === "welcome" && (hub === undefined || hub === "")) {
         close(line, 1000, "version_hub")
         stopTries(
           "version_hub",

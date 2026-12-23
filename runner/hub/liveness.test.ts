@@ -438,6 +438,32 @@ test("a foreign server with another version is refused as another hub", async ()
   await line.stop()
 })
 
+test("a welcome with no hub id stops the tries, and a hub id of another type is skipped", async () => {
+  // Thread protocol spec 5.7: only a missing or empty id means an old hub.
+  const old = startLine()
+  await settle()
+  last(old.sockets).on.open()
+  last(old.sockets).on.message(
+    JSON.stringify({ type: "welcome", version: PROTOCOL_VERSION }),
+  )
+  await settle()
+  expect(last(old.sockets).closed).toBe(1000)
+  await old.clock.advance(120_000)
+  expect(old.sockets).toHaveLength(1)
+  await old.line.stop()
+
+  const bad = startLine()
+  await settle()
+  last(bad.sockets).on.open()
+  last(bad.sockets).on.message(
+    JSON.stringify({ type: "welcome", version: PROTOCOL_VERSION, hub: 123 }),
+  )
+  await settle()
+  expect(last(bad.sockets).closed).toBeNull()
+  expect(bad.refused).toEqual([])
+  await bad.line.stop()
+})
+
 test("the probe of a refused upgrade follows no redirect", async () => {
   // A 401 of the server behind a redirect would refuse the pairing.
   const other = Bun.serve({

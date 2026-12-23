@@ -38,7 +38,11 @@ export type PageDocument = {
 export function pageDocument(html: string, layerUrl: string): PageDocument {
   const nonce = newNonce()
   // The doctype keeps the page out of quirks mode: the doctype of the page
-  // comes after the head has started, and the parser drops it.
+  // comes after the head has started, and the parser drops it. The layer
+  // removes the policy meta before the parser reaches the page, so no style
+  // of the page can read the nonce from its content. The policy stays in
+  // force: a meta policy applies as the parser inserts the element, and its
+  // removal does not lift it.
   const srcdoc = [
     "<!doctype html>",
     `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'">`,

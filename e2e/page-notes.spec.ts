@@ -79,6 +79,20 @@ const sends = (page: Page) =>
 
 test("a send request from a page frame sends a message", async ({ page }) => {
   const frame = await openHarness(page, await buildHarness())
+  // The layer removed the policy meta, so no style of the page can read the
+  // nonce from it. The policy stays in force: a script with no nonce does
+  // not run.
+  expect(
+    await frame.evaluate(() => {
+      const script = document.createElement("script")
+      script.textContent = "document.documentElement.dataset.ran = 'yes'"
+      document.documentElement.append(script)
+      return [
+        document.querySelector("meta[http-equiv]") === null,
+        document.documentElement.dataset.ran ?? "no",
+      ]
+    }),
+  ).toEqual([true, "no"])
   const addNote = page.locator('[data-slot="add-note"]')
   const chips = page.locator('[data-slot="note-chip"]')
   const field = page.locator('[data-slot="composer-field"]')

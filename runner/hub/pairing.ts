@@ -151,6 +151,41 @@ function textOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** The most bytes that the runner reads from one answer of a hub URL. */
+const ANSWER_LIMIT = 64 * 1024
+
+/**
+ * The JSON body of an answer, or null when it is not JSON, cannot be read,
+ * or holds more than `ANSWER_LIMIT` bytes. The owner types the URL, so it
+ * can name any server: the runner never reads an answer of any size.
+ */
+async function jsonOf(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader()
+  if (reader === undefined) return null
+  // The header can say the size first, but only the read counts the bytes.
+  if (Number(response.headers.get("content-length")) > ANSWER_LIMIT) {
+    await reader.cancel().catch(() => {})
+    return null
+  }
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > ANSWER_LIMIT) {
+        await reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+    return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)))
+  } catch {
+    return null
+  }
+}
+
 /** The answer of a hub path: the schema keeps only what it names. */
 function answerOf(file: HubFile | null): RunnerHub {
   if (file === null) return NONE
@@ -213,7 +248,10 @@ export async function readHubFile(
     }
     const parsed = hubFileSchema.safeParse(body)
     if (!parsed.success) {
-      log(`${file} holds no pairing. The runner reads no hub from it.`)
+      // The fixed rule only: the input can hold the credential.
+      log(
+        `${file} holds no pairing. The runner reads no hub from it. Its hub URL must be https, or http on 127.0.0.0/8 or [::1].`,
+      )
       return null
     }
     // A group or other bit let another user read the credential until now.
@@ -350,7 +388,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     try {
       const response = await toHub(`${url}/v1/info`)
       info = response.ok
-        ? sourceInfoSchema.safeParse(await response.json().catch(() => null))
+        ? sourceInfoSchema.safeParse(await jsonOf(response))
         : null
     } catch (error) {
       log(`The hub ${url} could not be reached: ${textOf(error)}`)
@@ -403,9 +441,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
         `${url} answered ${response.status}.`,
       )
     }
-    const answer = redeemAnswerSchema.safeParse(
-      await response.json().catch(() => null),
-    )
+    const answer = redeemAnswerSchema.safeParse(await jsonOf(response))
     const credential = answer.success ? answer.data.credential : undefined
     if (
       !answer.success ||
@@ -455,9 +491,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     try {
       const response = await toHub(`${url}/v1/info`)
       if (!response.ok) return null
-      const info = sourceInfoSchema.safeParse(
-        await response.json().catch(() => null),
-      )
+      const info = sourceInfoSchema.safeParse(await jsonOf(response))
       return info.success && info.data.kind === "hub" ? info.data.id : null
     } catch {
       return null
