@@ -49,8 +49,16 @@ const CLOSE_SIGNIN_REQUIRED = 4401
 
 /**
  * Checks the first frame of the hub, as it came, against the pairing that
- * the line opened with. On "stop" for another id, `GET /v1/hub` reports
- * `hub_mismatch`.
+ * the line opened with. It gives "stop" for three cases:
+ * - no hub id, or an empty one: an old hub. The pairing stays.
+ * - a version that fails the version rule of `lineWelcomeSchema`: a version
+ *   that this runner does not speak (thread protocol spec 5.10). The
+ *   pairing stays, and the caller says "Update the hub", as `line.ts` does
+ *   for the same frame.
+ * - another hub id: `GET /v1/hub` reports `hub_mismatch`.
+ *
+ * A `welcome` that fails its schema for another cause, such as a hub id of
+ * another type, is a bad frame: "other".
  *
  * The caller treats a rejected promise of any check here as a stop: it
  * closes the line and makes no more tries.
@@ -74,9 +82,16 @@ export async function checkWelcome(
     )
     return "stop"
   }
-  // The version and the other fields: the rules of the line client decide.
   const welcome = lineWelcomeSchema.safeParse(frame)
-  if (!welcome.success) return "other"
+  if (!welcome.success) {
+    // The version first, as in `line.ts`: the hub may be the right one,
+    // only of another age, so the pairing stays.
+    const version = "version" in frame ? frame.version : undefined
+    if (!lineWelcomeSchema.shape.version.safeParse(version).success) {
+      return "stop"
+    }
+    return "other"
+  }
   // No case fold and no trim: only the same id is the same hub.
   if (welcome.data.hub === paired.hub.id) return "go"
   await record(pairing, paired, "hub_mismatch", log)

@@ -34,7 +34,12 @@ import { statfs } from "node:fs/promises"
 import { cpus, freemem, totalmem } from "node:os"
 import { join } from "node:path"
 
-import { checkClose, checkUpgrade, checkWelcome } from "./check"
+import {
+  checkClose,
+  checkUpgrade,
+  checkWelcome,
+  type WelcomeNext,
+} from "./check"
 import {
   type LineWatch,
   MACHINE_EVERY_MS,
@@ -320,6 +325,9 @@ export function openHubLine(options: HubLineOptions): HubLine {
 
   async function open(): Promise<void> {
     if (!running || halt !== null || replaced || current !== null) return
+    // The count before the read: a pairing or a leave in the read makes the
+    // file of this read stale, and the `open()` of that change connects.
+    const count = pairings
     let paired: PairedFile | null
     try {
       paired = await pairing.line()
@@ -334,11 +342,19 @@ export function openHubLine(options: HubLineOptions): HubLine {
       endWake()
       return
     }
-    if (!running || halt !== null || replaced || current !== null) return
+    if (
+      !running ||
+      halt !== null ||
+      replaced ||
+      current !== null ||
+      count !== pairings
+    ) {
+      return
+    }
     stopWake ??= watchWake(timers, wake)
     const line: Connection = {
       socket: null,
-      pairing: pairings,
+      pairing: count,
       paired,
       authorization: `Bearer ${paired.credential}`,
       welcomed: false,
@@ -514,8 +530,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
       // than this runner (thread protocol spec 5.7). A `welcome` whose
       // version fails the version rule of `lineWelcomeSchema` names a
       // version that this runner does not speak (spec 5.10). Both stop the
-      // tries. Any other `welcome` that fails its schema is a bad frame, and
-      // it is skipped.
+      // tries. Any other `welcome` that fails its schema is a bad frame: the
+      // line closes at once and connects again with the backoff, as for the
+      // 4400 of the hub (hub copy spec 5.2). Else the line would wait for a
+      // `welcome` that does not come.
       const field = (name: string): unknown =>
         typeof value === "object" && value !== null && name in value
           ? (value as Record<string, unknown>)[name]
@@ -539,6 +557,19 @@ export function openHubLine(options: HubLineOptions): HubLine {
           "version_hub",
           "The hub sent a version that this runner does not speak. Update the hub.",
         )
+        return
+      }
+      if (type === "welcome") {
+        log(
+          "The hub sent a welcome frame that fails its schema. The runner closes the line and connects again.",
+        )
+        close(
+          line,
+          LINE_CLOSE.frameInvalid.code,
+          LINE_CLOSE.frameInvalid.reason,
+        )
+        backoff.closed(timers.now())
+        schedule()
         return
       }
       logOnce(
@@ -618,19 +649,45 @@ export function openHubLine(options: HubLineOptions): HubLine {
   ): Promise<void> {
     if (line.welcomed) return
     // The hub id first: a foreign server must not keep the credential as a
-    // hub of another version would.
-    // The frame passed the schema of `welcome`, with its hub id, so the
-    // check gives "go" or "stop" (a hub with no id stops in `frame`).
-    let ok: boolean
+    // hub of another version would. The frame passed the schema of
+    // `welcome`, so the check gives "go" or "stop" for another id. `frame`
+    // stops a hub with no id. Each answer still has its own path here.
+    let next: WelcomeNext | "threw"
     try {
-      ok = (await checkWelcome(pairing, line.paired, frame, log)) === "go"
+      next = await checkWelcome(pairing, line.paired, frame, log)
     } catch (error) {
       log(`The runner stopped the line: ${textOf(error)}`)
-      ok = false
+      next = "threw"
     }
     if (current !== line) return
-    if (!ok) {
-      // `check.ts` recorded the refusal, so `pairing.line()` gives null.
+    if (next === "threw") {
+      // `check.ts`: a check that throws stops the line, as in `closed`. It
+      // recorded no refusal, so only the wake timer could connect again.
+      close(line, 1000, "stop")
+      endWake()
+      return
+    }
+    if (next === "other") {
+      // Not a `welcome` that the check reads: a bad frame. Hub copy spec 5.2,
+      // the 4400 row: "Connects again with the backoff".
+      close(line, LINE_CLOSE.frameInvalid.code, LINE_CLOSE.frameInvalid.reason)
+      backoff.closed(timers.now())
+      schedule()
+      return
+    }
+    if (next === "stop") {
+      if (!lineWelcomeSchema.shape.version.safeParse(frame.version).success) {
+        // A version that this runner does not speak (thread protocol spec
+        // 5.10). The pairing stays.
+        close(line, 1000, "version_hub")
+        stopTries(
+          "version_hub",
+          "The hub sent a version that this runner does not speak. Update the hub.",
+        )
+        return
+      }
+      // Another hub id. `check.ts` recorded the refusal, so `pairing.line()`
+      // gives null.
       close(line, 1000, "hub_mismatch")
       endWake()
       return
