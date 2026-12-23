@@ -1326,6 +1326,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         // a hook at once. The hook before each thread tool widens it again.
         const mode = permissionModeOf(message)
         if (mode !== null) reportMode(q, narrowest(q.mode, mode))
+        // A status message holds a mode that the main agent took by itself.
+        // The setting of the thread follows it, in the order of the stream.
+        if (
+          mode !== null &&
+          message.type === "system" &&
+          message.subtype === "status" &&
+          isClaudeMode(mode) &&
+          mode !== q.options.mode
+        ) {
+          q.options = { ...q.options, mode }
+          sink.modeChanged(mode)
+        }
         if (
           message.type === "system" &&
           message.subtype === "background_tasks_changed"

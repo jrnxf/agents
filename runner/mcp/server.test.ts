@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { z } from "zod"
 
 import { startRunner, type Runner } from "../core/core"
-import { makeClaudeDriver } from "../drivers/claude/driver"
+import { claudeThreadOptions, makeClaudeDriver } from "../drivers/claude/driver"
 import { fakeQuery, load } from "../drivers/claude/fake-query"
 import {
   makeFakeDriver,
@@ -25,6 +25,7 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { Command } from "@jrnxf/agents/chat/protocol"
 
 import type { Driver, DriverSink, ToolServerAccess } from "../queue/types"
+import type { ThreadSettings } from "../thread/host"
 import type { ProcessTable } from "../thread/process"
 
 type Setup = {
@@ -66,6 +67,7 @@ function setup(
     sink: DriverSink,
     access: ToolServerAccess,
     folder: string,
+    settings: () => ThreadSettings,
   ) => Driver,
 ): Setup {
   const folder = mkdtempSync(join(tmpdir(), "tool-server-"))
@@ -106,10 +108,12 @@ function setup(
     processes,
     keepAwake: { setTurns() {}, stop() {} },
     onDeleted: (thread) => registry.revoke(thread),
-    makeDriver({ thread, sink }) {
+    makeDriver({ thread, sink, settings }) {
       const access = server.access(thread)
       tokens.set(thread, access.token)
-      if (makeDriver !== undefined) return makeDriver(sink, access, folder)
+      if (makeDriver !== undefined) {
+        return makeDriver(sink, access, folder, settings)
+      }
       const fake = makeFakeDriver({ sink, script: holdTurn })
       drivers.set(thread, fake)
       return fake
@@ -389,6 +393,149 @@ describe("the tool server", () => {
       },
     ])
   })
+
+  // Bug: Claude Code enters plan mode by itself (EnterPlanMode), but the
+  // mode setting of the thread kept the mode of the owner. The mode pick
+  // showed the old mode, and later turns stayed in plan, so the thread tools
+  // refused each change. Claude Code reports each mode it takes in a status
+  // message, and an approved ExitPlanMode takes it back to the mode before
+  // plan (`prePlanMode` of claude 2.1.332).
+  test("the mode setting stays on the mode of the owner after the agent enters plan mode", async () => {
+    // A turn with no task ends its process, so each turn is a new one.
+    const sdk = fakeQuery([
+      { messages: turn("acceptEdits", "plan") },
+      { messages: turn("plan", "default"), holdAt: 3 },
+      { messages: load("text") },
+    ])
+    const s = claudeSetup(sdk)
+    const thread = await claudeThread(s, "acceptEdits")
+    await turnsEnd(s, thread, 1)
+    expect(s.runner.modeOf(thread)?.setting).toBe("plan")
+
+    // The next turn starts in plan, as the agent left it. Claude Code that
+    // starts in plan leaves it for default, and the thread goes back to the
+    // mode before plan, with the agent.
+    await send(s, thread)
+    await sdk.held()
+    expect(sdk.calls[1]?.options.permissionMode).toBe("plan")
+    expect(s.runner.modeOf(thread)?.running).toBe("plan")
+    await waitFor(
+      () => (sdk.calls[1]?.changes.length ?? 0) > 0,
+      "the agent goes back to the mode before plan",
+    )
+    expect(sdk.calls[1]?.changes).toEqual([{ mode: "acceptEdits" }])
+    expect(s.runner.modeOf(thread)?.setting).toBe("acceptEdits")
+    sdk.release()
+    await turnsEnd(s, thread, 2)
+
+    await send(s, thread)
+    await turnsEnd(s, thread, 3)
+    expect(sdk.calls[2]?.options.permissionMode).toBe("acceptEdits")
+  })
+
+  // Bug: the setting follows a wider mode that the agent reports, so an
+  // approved ExitPlanMode widens a thread that the owner set to plan, and
+  // its thread tools change something (rule of PR 653).
+  test("an approved ExitPlanMode widens a thread that the owner set to plan", async () => {
+    const sdk = fakeQuery([{ messages: turn("plan", "default"), holdAt: 3 }])
+    const s = claudeSetup(sdk)
+    const thread = await claudeThread(s, "plan")
+    await sdk.held()
+    await waitFor(
+      () => (sdk.calls[0]?.changes.length ?? 0) > 0,
+      "the agent goes back to plan",
+    )
+    expect(sdk.calls[0]?.changes).toEqual([{ mode: "plan" }])
+    sdk.release()
+    await turnsEnd(s, thread, 1)
+    expect(s.runner.modeOf(thread)?.setting).toBe("plan")
+    const updates = (s.runner.log(thread) ?? []).filter(
+      (entry) => entry.event.type === "thread.update",
+    )
+    expect(updates).toEqual([])
+  })
+
+  /** Waits for the `result` of turn `count` of the thread. */
+  async function turnsEnd(s: Setup, thread: string, count: number) {
+    const results = () =>
+      (s.runner.log(thread) ?? []).filter(
+        (entry) => entry.event.type === "result",
+      ).length
+    await waitFor(() => results() >= count, `turn ${count} ends`)
+  }
+
+  /**
+   * One Claude turn in the mode `from`, whose agent takes the mode `to` by
+   * itself, as the status message of Claude Code reports it. The read-back
+   * of the message comes after the init, so a play can hold more turns.
+   */
+  function turn(from: string, to: string): SDKMessage[] {
+    const [init, ...rest] = load("text")
+    if (init === undefined) throw new Error("The recording is empty.")
+    const session = init.session_id
+    return [
+      { ...init, permissionMode: from } as SDKMessage,
+      {
+        type: "user",
+        message: { role: "user", content: "" },
+        parent_tool_use_id: null,
+        isReplay: true,
+        uuid: crypto.randomUUID(),
+        session_id: session,
+      } as SDKMessage,
+      {
+        type: "system",
+        subtype: "status",
+        status: null,
+        permissionMode: to,
+        uuid: crypto.randomUUID(),
+        session_id: session,
+      } as SDKMessage,
+      ...rest,
+    ]
+  }
+
+  /** A runner whose Claude driver reads the setting of each thread. */
+  function claudeSetup(sdk: ReturnType<typeof fakeQuery>) {
+    return setup(undefined, undefined, (sink, access, folder, settings) =>
+      makeClaudeDriver({
+        sink,
+        threadTools: access,
+        cwd: tmpdir(),
+        dataFolder: folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+      }),
+    )
+  }
+
+  async function claudeThread(s: Setup, permissionMode: string) {
+    const thread = crypto.randomUUID()
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread,
+      type: "thread.create",
+      runner: "mac-1",
+      place: {},
+      provider: "claude",
+      model: "claude-haiku-5-5",
+      permissionMode,
+      message: { id: crypto.randomUUID(), text: "Go." },
+    })
+    expect(receipt.state).toBe("accepted")
+    return thread
+  }
+
+  async function send(s: Setup, thread: string) {
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread,
+      type: "message.send",
+      draft: { id: crypto.randomUUID(), text: "Go on." },
+      how: "auto",
+    })
+    expect(receipt.state).toBe("accepted")
+  }
 
   /** Runs the hooks in a Claude turn that started in default, then calls a tool that changes something, which must be refused. */
   async function expectPlanRefusal(

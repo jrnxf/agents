@@ -1125,6 +1125,11 @@ export const threadUpdateEventSchema = z.looseObject({
   effort: z.string().optional(),
   permissionMode: z.string().optional(),
   archived: z.boolean().optional(),
+  /**
+   * `agent` when the agent changed its own mode (Claude Code enters and
+   * leaves plan mode by itself), and absent for a change of the owner.
+   */
+  by: z.string().optional(),
 })
 export type ThreadUpdateEvent = z.infer<typeof threadUpdateEventSchema>
 
