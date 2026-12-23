@@ -14,11 +14,17 @@ import {
 import { attachmentLimits } from "../../attachments/limits"
 import { UploadError, type AttachmentStore } from "../../attachments/store"
 import { getAttachment, type AttachmentRecord } from "../../db/attachments"
+import {
+  DeviceFileProblem,
+  openDeviceFile,
+  uploadDeviceFile,
+} from "../../hub/uploads"
 import { HttpError, json, type Route } from "../router"
 import { uuidPattern } from "./runs"
 
 import type { AttachmentError } from "../../attachments/service"
 import type { Db } from "../../db/pool"
+import type { HubFileStore } from "../../hub/files"
 import type {
   ApiAttachment,
   ApiErrorCode,
@@ -173,6 +179,82 @@ export function attachmentRoutes(deps: {
                 "Content-Disposition": disposition("attachment", record.name),
               }
         return new Response(file, { headers })
+      },
+    },
+  ]
+}
+
+// The answer of a refusal on the protocol paths (thread protocol spec 5.1):
+// `{code, message}`, as the runner answers the same paths.
+function problem(error: DeviceFileProblem): Response {
+  return Response.json(
+    { code: error.code, message: error.message },
+    { status: error.status, headers: { "Cache-Control": "no-store" } },
+  )
+}
+
+/**
+ * The file paths of a device on the hub (hub copy issue 11), beside the
+ * paths of the host. They have no runner mark, so the guard lets only a
+ * device credential in: no credential gets 401, and a runner credential
+ * gets 403 `credential_kind` (sign-in spec 5.9).
+ */
+export function hubAttachmentRoutes(deps: {
+  db: Db
+  store: HubFileStore
+}): Route[] {
+  const { db, store } = deps
+  return [
+    {
+      method: "POST",
+      path: "/v1/attachments",
+      acceptsBytes: true,
+      async handler({ request, url }) {
+        try {
+          const { attachment, written } = await uploadDeviceFile(
+            store,
+            {
+              name: url.searchParams.get("name") ?? "",
+              contentLength: request.headers.get("content-length"),
+              body: request.body,
+            },
+            () => request.signal.aborted,
+          )
+          return json({ attachment }, { status: written ? 201 : 200 })
+        } catch (error) {
+          if (error instanceof DeviceFileProblem) return problem(error)
+          throw error
+        }
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/attachments/:id",
+      async handler({ params }) {
+        try {
+          const { attachment, file } = await openDeviceFile(
+            db,
+            store,
+            params.id ?? "",
+          )
+          const image =
+            attachment.kind === "image" && attachment.mediaType !== null
+          return new Response(file, {
+            headers: {
+              ...readHeaders,
+              "Content-Type": image
+                ? (attachment.mediaType ?? "")
+                : "application/octet-stream",
+              "Content-Disposition": disposition(
+                image ? "inline" : "attachment",
+                attachment.name,
+              ),
+            },
+          })
+        } catch (error) {
+          if (error instanceof DeviceFileProblem) return problem(error)
+          throw error
+        }
       },
     },
   ]

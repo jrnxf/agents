@@ -13,7 +13,7 @@
 //
 // Each URL of a hub that a credential goes to as a bearer is `https:`, or
 // `http:` on a loopback address (127.0.0.0/8 or `[::1]`, never `localhost`).
-// The link of a pairing follows the rule of `PUBLIC_ORIGIN` instead, so it
+// The link of a pairing follows the rule of `allowsOrigin` instead, so it
 // alone may use `http://localhost`.
 //
 // A delete path of the hub answers 204 with no body.

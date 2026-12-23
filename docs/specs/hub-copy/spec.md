@@ -56,7 +56,7 @@ The spec is a success when all of these are true:
 | Fact | Where |
 |---|---|
 | A runner holds `agr_…` in `hub.json` and sends `Authorization: Bearer agr_…` "on the request that opens the line: an HTTP request, or the upgrade of a WebSocket" | Sign-in spec section 5.8 |
-| A runner credential reaches only the line path and `DELETE /v1/runners/current` | Sign-in spec section 5.10 |
+| A runner credential reaches only the line path, the two file paths (`/v1/runner/files/:sha256`) and `DELETE /v1/runners/current` | Sign-in spec section 5.10 |
 | The hub checks that the runner id of `hello` is the id of the credential (`runner_mismatch`). The runner checks the hub id in `welcome` (`hub_mismatch`) | Sign-in spec section 5.8 |
 | A 401 on the line stops the tries. The runner reports `refused` | Sign-in spec section 5.8 |
 | A removal closes each stream and the line of the credential within 1s | Sign-in spec section 5.10 |
@@ -271,7 +271,10 @@ Section 6.1.5 holds the costly choice. The pick: the runner sends each file that
 - These are the two new paths that a runner credential reaches. The sign-in spec lists the line path and `DELETE /v1/runners/current` today. This spec adds these two.
 - The runner sends a file after the batch that names it is acked, and before it sends more files of later batches. A file never blocks a batch (rule 3).
 - The limits are the limits of the runner store: an image up to 10 MiB, another file up to 50 MiB (the build 3 plan, decision 5, from T3 Code).
+- `POST /v1/attachments?name=` on the hub takes the bytes of a device, with the codes of the same path on the runner (issue 11). The SHA-256 of the bytes is the id, and the same bytes again answer the same id with no new file.
 - `GET /v1/attachments/:id` on the hub serves the bytes to a device. A file that has not come yet answers 404 with `file_pending`. The screen shows "On the Mac. Not copied yet."
+- Each put has a time limit for its whole body: 60s, then its length at 32 KiB/s, with 408 `timeout` after it (issue 11). A file of 50 MiB gets about 27.7m. So a body that trickles cannot hold its count of the free disk for as long as it stays connected.
+- A device puts a file again before a command when its last put is older than 1h (issue 11). A younger put is safe inside the 24h of the sweep.
 - A daily sweep deletes each file that no entry and no waiting or sent command names, once its last put is older than 24h. A sent command goes back to waiting after a drop, so its files stay (issue 10).
 
 ### 5.11 Push

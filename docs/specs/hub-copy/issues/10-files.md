@@ -1,6 +1,6 @@
 # Files on the hub
 
-Status: in review as a pull request (branch `feat/hub-copy-files`). The runner half is built as functions that the line client of issue 04 calls (see "What the build changed").
+Status: built in PR 663. The runner half is built as functions that the line client of issue 04 calls (see "What the build changed").
 
 Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.10, rule 3, and the owner's pick 6.1.5.
 
