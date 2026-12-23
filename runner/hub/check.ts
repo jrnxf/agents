@@ -50,7 +50,11 @@ export type WelcomeNext =
   | "go"
   /** Close the line and stop all tries. */
   | "stop"
-  /** Not a `welcome`: the rules of the line client decide. */
+  /**
+   * Not a `welcome`, or a `welcome` with the right id and a version that
+   * this runner speaks that fails its schema for another cause: the caller
+   * closes it with 4400, and it never counts as a good `welcome`.
+   */
   | "other"
 
 /** The close code of the hub for `signin_required` (hub copy spec 5.2). */
@@ -66,7 +70,10 @@ const CLOSE_SIGNIN_REQUIRED = 4401
  *   that this runner does not speak (thread protocol spec 5.10). The
  *   pairing stays, and the caller says "Update the hub".
  *
- * A frame that is not a `welcome` is for the line client: "other".
+ * A frame that is not a `welcome` is for the line client: "other". So is a
+ * `welcome` with the right id and a version that this runner speaks that
+ * fails its schema for another cause: the caller closes it with 4400, and it
+ * never counts as a good `welcome`.
  *
  * The caller treats a rejected promise of any check here as a stop: it
  * closes the line and makes no more tries.

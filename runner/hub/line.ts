@@ -267,11 +267,17 @@ export function openHubLine(options: HubLineOptions): HubLine {
   /** A newer line of the same runner took over (4409): no tries from here. */
   let replaced = false
   let current: Connection | null = null
-  /** Counts each new pairing and each leave, so a line of before knows it is stale. */
+  /**
+   * Counts each new pairing, each leave and each stop, so a line or a try
+   * of before knows it is stale.
+   */
   let pairings = 0
   let wait: unknown = null
-  /** A try of `open()` runs: it awaits the read of `hub.json` or `GET /v1/info`. */
-  let opening = false
+  /**
+   * The pairing count of the try of `open()` that runs (it awaits the read
+   * of `hub.json` or `GET /v1/info`), or null.
+   */
+  let opening: number | null = null
   /** `open()` was called while a try ran. */
   let reopen = false
   let stopWake: (() => void) | null = null
@@ -337,24 +343,26 @@ export function openHubLine(options: HubLineOptions): HubLine {
   }
 
   /**
-   * One try at a time. No socket is open while a try reads `hub.json` and
-   * asks the URL for its id, so a wake in that wait would start a second
-   * try: a second request, and a second step of the backoff. A call in a
-   * try runs again after it only when the try left nothing in motion (a
-   * pairing of now made it stale): no line and no wait for the next try.
+   * One try for each pairing at a time. No socket is open while a try reads
+   * `hub.json` and asks the URL for its id, so a wake in that wait would
+   * start a second try: a second request, and a second step of the backoff.
+   * A pairing, a leave or a stop makes the try stale, and the next call does
+   * not wait for it. A call in a try runs again after it only when the try
+   * left nothing in motion: no line and no wait for the next try.
    */
   async function open(): Promise<void> {
-    if (opening) {
+    if (opening === pairings) {
       reopen = true
       return
     }
-    opening = true
+    const mine = pairings
+    opening = mine
     try {
       await tryOpen()
     } finally {
-      opening = false
+      if (opening === mine) opening = null
     }
-    if (!reopen) return
+    if (opening !== null || !reopen) return
     reopen = false
     if (current === null && wait === null) await open()
   }
@@ -695,8 +703,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
 
   /**
    * The first frame of the hub: a `welcome` that passed its schema, or one
-   * with a hub id and a version that fails the version rule. `frame` stops
-   * a hub with no id.
+   * that fails it and names a hub id of any type. `frame` stops a hub with
+   * no id.
    */
   async function welcome(line: Connection, frame: unknown): Promise<void> {
     if (line.welcomed) return
@@ -759,6 +767,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
       )
       return
     }
+    // Each other answer returned above: a new member of `WelcomeNext` fails
+    // typecheck here, not a good `welcome` with no notice.
+    const go: "go" = next
+    void go
     line.welcomed = true
     backoff.opened(timers.now())
     log(`The line to the hub ${line.paired.hub.name} is open.`)
@@ -1030,6 +1042,9 @@ export function openHubLine(options: HubLineOptions): HubLine {
     },
     async stop() {
       running = false
+      // A try in motion is stale now: a start after a new pairing must not
+      // connect with the credential of before.
+      pairings++
       endWake()
       clearWait()
       if (current !== null) close(current, 1000, "stop")

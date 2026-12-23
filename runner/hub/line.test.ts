@@ -1,9 +1,9 @@
-// The paths of the line client of `line.ts` when the hub answers with a
-// bad or a refused `welcome`, and when a pairing or a leave comes during a
-// read or a probe. The bugs: a bad `welcome` leaves the line hanging, a
-// pairing in the read of `hub.json` opens a line with the credential of
-// before, a runner that left a hub still asks it for its id, and a stopped
-// line keeps its wake timer.
+// The paths of the line client of `line.ts` when the hub refuses a
+// `welcome` or `GET /v1/info` names no hub, and when a pairing, a leave or
+// a wake comes during a read, a probe or a try. The bugs: a pairing in the
+// read of `hub.json` opens a line with the credential of before, a runner
+// that left a hub still asks it for its id, a stopped line keeps its wake
+// timer, and a wake during `GET /v1/info` doubles the next wait.
 //
 // A fake socket, a fake hub pairing with the rules of `pairing.ts`, and a
 // fake clock whose timers fire only when a test moves it.
