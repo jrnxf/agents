@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query"
+import { QueryClientProvider, useQuery } from "@tanstack/react-query"
 import {
   Outlet,
   RouterProvider,
@@ -17,7 +17,7 @@ import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { startPlanLimits } from "@/api/limits"
 import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
-import { chipAgents } from "@/api/new-thread-view"
+import { chipAgents, repositoryMode, textAgents } from "@/api/new-thread-view"
 import {
   hasProtocolSource,
   isProtocolThread,
@@ -128,10 +128,10 @@ const shellRoute = createRoute({
 // runner that does not answer still shows the page, with an error line.
 // Else the chips under the composer show the next scheduled run, and the
 // one that ran last comes first. Both load here, so the chips do not move.
-// The repository list and the last runs of the other agents set the shape
-// of the composer, so they load here too. A cold load waits for them 3s at
-// most, so a slow GitHub read never holds the page. A visit that has them
-// cached does not wait, even when they are stale.
+// An agent that picks its repository at each start sets the shape of the
+// composer with the repository of its last run, so its runs load here too.
+// The repository list does not hold the loader: the page waits for it under
+// the skeleton, 3s at most (useListWait).
 const shapeWait = 3000
 const newThreadLoader = async () => {
   const client = await protocolClient()
@@ -143,7 +143,7 @@ const newThreadLoader = async () => {
       () => false,
       () => true,
     )
-    return { client, down }
+    return { client, down, pick: false }
   }
   const [agents] = await Promise.all([
     queryClient.ensureQueryData(agentsQuery),
@@ -151,24 +151,20 @@ const newThreadLoader = async () => {
   ])
   const chips = chipAgents(agents.agents)
   const chipIds = new Set(chips.map((agent) => agent.id))
-  const shape = Promise.all([
-    queryClient.ensureQueryData(repositoriesQuery),
-    ...agents.agents
-      .filter((agent) => !chipIds.has(agent.id))
-      .map((agent) => queryClient.ensureQueryData(recentQuery(agent.id))),
-  ]).catch(() => undefined)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const capped = Promise.race([
-    shape,
-    new Promise<void>((done) => {
-      timer = setTimeout(done, shapeWait)
-    }),
-  ]).finally(() => clearTimeout(timer))
-  await Promise.all([
-    ...chips.map((agent) => queryClient.prefetchQuery(recentQuery(agent.id))),
-    capped,
-  ])
-  return { client: null, down: false }
+  const pick = [
+    ...chips,
+    ...textAgents(agents.agents).filter((agent) => !chipIds.has(agent.id)),
+  ].filter((agent) => repositoryMode(agent).kind === "pick")
+  // Started, not awaited. A failure shows in the composer, which asks again.
+  if (pick.length > 0) {
+    void queryClient.prefetchQuery({ ...repositoriesQuery, retry: false })
+  }
+  await Promise.all(
+    [...chips, ...pick.filter((agent) => !chipIds.has(agent.id))].map((agent) =>
+      queryClient.prefetchQuery(recentQuery(agent.id)),
+    ),
+  )
+  return { client: null, down: false, pick: pick.length > 0 }
 }
 
 type NewThreadData = Awaited<ReturnType<typeof newThreadLoader>>
@@ -183,11 +179,12 @@ function NewThreadPendingBody() {
 
 function NewThreadBody({
   agent,
-  data: { client, down },
+  data: { client, down, pick },
 }: {
   agent: string | undefined
   data: NewThreadData
 }) {
+  const waiting = useListWait(pick)
   if (client !== null) {
     return (
       <ProtocolNewThreadPage
@@ -199,7 +196,24 @@ function NewThreadBody({
       />
     )
   }
+  if (waiting) return <NewThreadSkeleton />
   return <NewThreadScreen agent={agent} />
+}
+
+/**
+ * True while the page waits for the repository list under the skeleton: an
+ * agent picks its repository at each start, the list has not come, and 3s
+ * have not passed. A failed list ends the wait, and the composer shows it.
+ */
+function useListWait(pick: boolean): boolean {
+  const list = useQuery({ ...repositoriesQuery, enabled: pick, retry: false })
+  const [late, setLate] = React.useState(false)
+  React.useEffect(() => {
+    if (!pick) return
+    const timer = setTimeout(() => setLate(true), shapeWait)
+    return () => clearTimeout(timer)
+  }, [pick])
+  return pick && list.isPending && !late
 }
 
 /** `?agent=` of the new thread page: the agent that the form picks. */

@@ -25,7 +25,7 @@ import {
 import { depart } from "@/components/new-thread/send-motion"
 import { useRepositoryPick } from "@/components/repository-field"
 import { useUploads } from "@/hooks/use-uploads"
-import { remember } from "@/lib/remember"
+import { recall, remember } from "@/lib/remember"
 import {
   AUTO,
   openingEffort,
@@ -75,6 +75,29 @@ function useRestingBox(
     observer.observe(root)
     return () => observer.disconnect()
   }, [field, resting])
+}
+
+/**
+ * Holds the composer at the height of the last visit while `held`: the
+ * repository list is late, so the foot does not yet show the repository
+ * that sets the shape. The skeleton had that height, so the swap and the
+ * late list do not move the page. A new width holds nothing.
+ */
+function useHeldBox(
+  field: React.RefObject<HTMLTextAreaElement | null>,
+  held: boolean,
+) {
+  React.useLayoutEffect(() => {
+    const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
+    const box = recall<ComposerBox>(COMPOSER_BOX)
+    if (!held || !root || box === null || box.width !== root.clientWidth) {
+      return
+    }
+    root.style.minHeight = `${box.height}px`
+    return () => {
+      root.style.minHeight = ""
+    }
+  }, [field, held])
 }
 
 /** The value, once it has not changed for `ms`. */
@@ -183,17 +206,22 @@ export function NewThreadComposer({
   const takesText = manual?.kind === "manual" && manual.input !== null
 
   // The agent, model and repository of the next visit are not the ones
-  // picked here by hand, and an error line or a file adds rows.
+  // picked here by hand, and an error line or a file adds rows. In pick mode
+  // the repository sets the shape, so the box waits for it. (A query that
+  // is off stays pending, so only pick mode counts.)
+  const listLate = mode.kind === "pick" && repositoryPick.pending
   useRestingBox(
     field,
     picked === null &&
       choice === null &&
       !repoPicked &&
+      !listLate &&
       text === "" &&
       files.uploads.length === 0 &&
       refusal === null &&
       !start.isError,
   )
+  useHeldBox(field, listLate)
 
   React.useImperativeHandle(
     ref,
