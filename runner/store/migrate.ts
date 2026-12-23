@@ -182,12 +182,15 @@ CREATE TABLE repository_settings (
 // fills `search_rows` from the entries that the store holds already, with
 // the same text as `searchText` and `titleText` of chat/protocol/search.ts.
 // It needs SQLite 3.34.0 for the trigram tokenizer, and no later feature.
-// To go back to version 9: `DROP TABLE search_index; DROP TABLE
-// search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA
-// user_version = 9;`. A dev store may hold the tables from when this step
-// had an earlier number. The step drops them first, so a second run builds
-// the search from the entries, the same as a first run. A kept table would
-// keep stale title rows and the rows of deleted threads.
+// To go back to version 9: `PRAGMA user_version = 9;` is enough, because the
+// step drops its own tables and triggers when it runs. A dev store may hold
+// the tables from when this step had an earlier number. The step drops them
+// first, so a second run builds the search from the entries, the same as a
+// first run. A kept table would keep stale title rows and the rows of
+// deleted threads. Only a store from when this step was number 8 rebuilds
+// correctly. A store from when it was number 9 is at version 9 without the
+// real step 9 (no `repository_settings`), so the next open fails with "no
+// such table: repository_settings". Delete such a store.
 const VERSION_10 = `
 DROP TRIGGER IF EXISTS search_rows_insert;
 DROP TRIGGER IF EXISTS search_rows_delete;
