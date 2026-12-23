@@ -11,6 +11,7 @@ import {
   PROTOCOL_VERSION,
   readArchived,
   readRequestVersion,
+  readSearchQuery,
   refuseUnknownCommand,
   runnerHubPairSchema,
   runnerSettingsPatchSchema,
@@ -570,6 +571,18 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       const source = core.followThreads(cursorOf(request, url), archived)
       return stream(request, source, listMessage)
+    }
+    if (url.pathname === "/v1/search" && method === "GET") {
+      // The search of log text (thread protocol 5.22).
+      const query = readSearchQuery(url.searchParams)
+      if (query === null) {
+        return problem(
+          400,
+          "query_invalid",
+          "q must have 3 to 200 characters and no control character, and archived must be exclude or only.",
+        )
+      }
+      return Response.json(core.search(query))
     }
     const attachment = attachmentPath(core, request, url)
     if (attachment !== null) return attachment

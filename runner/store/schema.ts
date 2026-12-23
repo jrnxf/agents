@@ -217,3 +217,35 @@ export const repositorySettings = sqliteTable("repository_settings", {
   repository: text("repository").primaryKey(),
   resumeCutTurn: integer("resume_cut_turn", { mode: "boolean" }).notNull(),
 })
+
+/**
+ * The key of each thread in the log search (thread protocol 5.22). The key
+ * is never used again after a delete (`AUTOINCREMENT`), so a row of a
+ * deleted thread that waits in `search_rows` cannot name a new thread.
+ */
+export const searchThreads = sqliteTable("search_threads", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  thread: text("thread").notNull().unique(),
+  /** The entry of the title in `search_rows`, or null for no title. */
+  titleSeq: integer("title_seq"),
+})
+
+/**
+ * The text of the log search: one row for each entry with text to find, and
+ * one for the title. The id is `searchRowid` of `search.ts`: the key of the
+ * thread and the `seq`. The FTS5 table `search_index` of `migrate.ts` reads
+ * its text from here (external content), and triggers keep it in step.
+ * Drizzle cannot declare a virtual table.
+ */
+export const searchRows = sqliteTable("search_rows", {
+  id: integer("id").primaryKey(),
+  text: text("text").notNull(),
+})
+
+/**
+ * The keys of deleted threads whose rows `search_rows` still holds. The
+ * store removes those rows in small batches after the delete.
+ */
+export const searchTrash = sqliteTable("search_trash", {
+  key: integer("key").primaryKey(),
+})

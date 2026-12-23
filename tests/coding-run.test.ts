@@ -186,7 +186,10 @@ async function writeRecordings() {
   const withTools = (m: Message) => (m.subtype === "init" ? { ...m, tools } : m)
   // The work of sandbox-builtins up to its last result, then the turn that
   // calls pr.open and ends deferred. The partial frames of that turn hold
-  // the input of the old call, so they go.
+  // the input of the old call, so they go. The partial frames of the builtins
+  // go too: they are 186 of its 231 messages, the fake runner waits one timer
+  // turn before each message, and the whole `assistant` message of each turn
+  // holds the same calls and inputs.
   const end = builtins.findLastIndex((m) => m.type === "result")
   const deferred = (await load("defer-allow.start"))
     .filter(
@@ -196,7 +199,13 @@ async function writeRecordings() {
         ),
     )
     .map(asPrOpen)
-  const start = [...builtins.slice(0, end).map(withTools), ...deferred]
+  const start = [
+    ...builtins
+      .slice(0, end)
+      .filter((m) => m.type !== "stream_event")
+      .map(withTools),
+    ...deferred,
+  ]
   const resume = (await load("defer-allow.resume"))
     .filter((m) => m.type !== "stream_event")
     .map((m) => withTools(asPrOpen(m) as Message))
@@ -209,7 +218,10 @@ async function writeRecordings() {
 function git(cwd: string, ...args: string[]): string {
   const result = Bun.spawnSync(["git", ...args], { cwd, env: gitEnv })
   if (!result.success) {
-    throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`)
+    // A kill by a signal has an empty stderr, so the message names the exit.
+    throw new Error(
+      `git ${args.join(" ")} failed (exit ${result.exitCode}, signal ${result.signalCode ?? "none"}): ${result.stderr}`,
+    )
   }
   return result.stdout.toString().trim()
 }
@@ -289,6 +301,11 @@ const settled = (runId: string, states: string[]) =>
     return run !== null && states.includes(run.state) ? run : null
   })
 
+// The run is real work: real `git` processes, recorded messages and queries.
+// Most of its time is the start of processes, so it grows with the load of the
+// machine and can pass the default limit of 5s. The limit is over the sum of
+// the two waits inside the test (20s each), so a hang fails with the name of
+// its wait.
 describe("a whole run of the coding agent", () => {
   test("edits, commits, waits at the pr.open card, and opens one pull request with the approved work", async () => {
     const submitted = await executor.submit({
@@ -343,5 +360,5 @@ describe("a whole run of the coding agent", () => {
     for (const name of ["Edit", "Bash", "Agent", PR_TOOL]) {
       expect(called).toContain(name)
     }
-  })
+  }, 45_000)
 })
