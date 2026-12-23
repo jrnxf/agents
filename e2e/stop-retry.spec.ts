@@ -169,18 +169,24 @@ function watchPage(): void {
       cover,
     }
   }
-  const tick = (at: number) => {
-    if (changed && document.body !== null) {
-      changed = false
-      const frame = read(at)
-      const key = JSON.stringify({ ...frame, at: 0 })
-      if (key !== last) {
-        last = key
-        frames.push(frame)
-      }
+  const record = (at: number) => {
+    if (document.body === null) return
+    changed = false
+    const frame = read(at)
+    const key = JSON.stringify({ ...frame, at: 0 })
+    if (key !== last) {
+      last = key
+      frames.push(frame)
     }
+  }
+  const tick = (at: number) => {
+    if (changed) record(at)
     requestAnimationFrame(tick)
   }
+  // A frame waits for the next tick, so a read right after a change in the
+  // page misses it. The test flushes before each read: the log then holds
+  // the page as it is now.
+  Reflect.set(window, "pageFlush", () => record(performance.now()))
   new MutationObserver(() => {
     changed = true
   }).observe(document, {
@@ -235,14 +241,17 @@ async function mark(page: Page, name: string): Promise<void> {
 }
 
 /**
- * Waits until the page painted no change for `quietMs`: the scroll settled,
- * and a late bar had its time to show.
+ * Waits until the page showed no change for `quietMs`: the scroll settled,
+ * and a late bar had its time to show. Each poll flushes first, so a change
+ * that no tick recorded yet (the scroll of the step before) starts the wait.
  */
 async function settled(page: Page, quietMs = 400): Promise<void> {
   await expect
     .poll(
       () =>
         page.evaluate(() => {
+          const flush = Reflect.get(window, "pageFlush") as () => void
+          flush()
           const log = Reflect.get(window, "pageLog") as Recorded
           return performance.now() - (log.frames.at(-1)?.at ?? 0)
         }),
@@ -251,8 +260,13 @@ async function settled(page: Page, quietMs = 400): Promise<void> {
     .toBeGreaterThanOrEqual(quietMs)
 }
 
+/** The log, with the page as it is now as the last frame. */
 async function recorded(page: Page): Promise<Recorded> {
-  return page.evaluate(() => Reflect.get(window, "pageLog") as Recorded)
+  return page.evaluate(() => {
+    const flush = Reflect.get(window, "pageFlush") as () => void
+    flush()
+    return Reflect.get(window, "pageLog") as Recorded
+  })
 }
 
 async function startRun(
@@ -449,8 +463,8 @@ test("a failure shows in place, at the end of the transcript", async ({
       .evaluate((button) => button.scrollIntoView({ block: "center" }))
     await settled(page)
     await expect(page.locator("[data-pinned-hidden]")).toHaveCount(1)
-    // The settled frame: the observer of the buttons reports one frame
-    // after an instant scroll, so the shown bar can stay for that frame.
+    // The bar waits hidden in the page now, and `recorded` flushes, so the
+    // last frame is the page with the hidden bar.
     const last = (await recorded(page)).frames.at(-1)
     expect(last?.retryInView).toBe(true)
     expect(last?.bar, "the hidden bar paints over the retry").toBe(false)
