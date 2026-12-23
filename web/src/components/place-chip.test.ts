@@ -25,6 +25,7 @@ test("a remote Mac name that shows nothing says Remote, and a bidi control in it
     ["⠀ ­", null],
     ["Studio‮exe.cam", "Studioexe.cam"],
     ["Studio\tMac", "Studio Mac"],
+    ["Studio\u0085Mac\u001EOne", "Studio Mac One"],
     ["  Studio   Mac ", "Studio Mac"],
     ["Mac \u{1F468}‍\u{1F4BB}", "Mac \u{1F468}‍\u{1F4BB}"],
   ]
