@@ -17,7 +17,6 @@ import {
   findRepository,
   readConfig,
   submodulePaths,
-  type Repository,
 } from "./git-config"
 import { aclWrite, ownedAlone, stickyKeeps, type Seen } from "./owner"
 
@@ -494,13 +493,13 @@ function ownModules(folder: string, check: Check, modules: Modules): boolean {
  */
 function ownSubmodules(
   top: string,
-  repository: Repository,
+  gitDir: string,
   own: string,
   common: string,
   check: Check,
   modules: Modules,
 ): boolean {
-  const paths = submodulePaths(top, repository.gitDir)
+  const paths = submodulePaths(top, gitDir)
   if (paths === null) return false
   const inside = [join(own, "modules"), join(common, "modules")]
   for (const path of paths) {
@@ -624,7 +623,7 @@ function ownGit(
   }
   modules.configured.add(own)
   if (top !== null) {
-    if (!ownSubmodules(top, repository, own, common, check, modules)) {
+    if (!ownSubmodules(top, repository.gitDir, own, common, check, modules)) {
       return false
     }
   }
