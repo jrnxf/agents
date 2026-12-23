@@ -85,7 +85,7 @@ test.afterAll(async () => {
 test("the runner rows call the main process once, and Remove waits for the confirm", async () => {
   const row = page.locator('[data-slot="runner-row"]')
   await expect(row).toHaveAttribute("data-state", "ok")
-  // Today's runner has no settings path (spec 5.24).
+  // The fake runner has no settings path, as an older runner (spec 5.24).
   await expect(page.locator('[data-slot="keep-awake"]')).toContainText(
     "Needs a newer runner.",
   )
