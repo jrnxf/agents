@@ -56,7 +56,7 @@ The spec is a success when all of these are true:
 | Fact | Where |
 |---|---|
 | A runner holds `agr_…` in `hub.json` and sends `Authorization: Bearer agr_…` "on the request that opens the line: an HTTP request, or the upgrade of a WebSocket" | Sign-in spec section 5.8 |
-| A runner credential reaches only the line path and `DELETE /v1/runners/current` | Sign-in spec section 5.10 |
+| A runner credential reaches only the line path, the two file paths (`/v1/runner/files/:sha256`) and `DELETE /v1/runners/current` | Sign-in spec section 5.10 |
 | The hub checks that the runner id of `hello` is the id of the credential (`runner_mismatch`). The runner checks the hub id in `welcome` (`hub_mismatch`) | Sign-in spec section 5.8 |
 | A 401 on the line stops the tries. The runner reports `refused` | Sign-in spec section 5.8 |
 | A removal closes each stream and the line of the credential within 1s | Sign-in spec section 5.10 |
