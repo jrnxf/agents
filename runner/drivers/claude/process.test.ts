@@ -347,6 +347,7 @@ test.skipIf(process.platform !== "linux" || !canStartScope())(
       query: fake.query,
       records: dir,
       dataFolder: dir,
+      projectSettings: () => true,
     })
     let job = 0
     try {
