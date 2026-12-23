@@ -69,7 +69,8 @@ export function CallDetail({
   inputAction?: React.ReactNode
 }) {
   const withAction = (block: React.ReactNode) =>
-    // Each value that React renders as nothing gets no wrapper.
+    // A plain value that React renders as nothing (undefined, null, a boolean
+    // or an empty string) gets no wrapper.
     inputAction === undefined ||
     inputAction === null ||
     typeof inputAction === "boolean" ||
