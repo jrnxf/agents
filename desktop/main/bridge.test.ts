@@ -4,7 +4,11 @@
 
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { Agent } from "node:https"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { Agent, createServer } from "node:https"
+import { createServer as createTcpServer, type Socket } from "node:net"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
@@ -12,7 +16,9 @@ import {
   startFakeRunner,
   type FakeRunner,
 } from "../test/fake-runner"
-import { hubBridge, runnerBridge } from "./bridge"
+import { HUB_BODIES_MAX, HUB_BODY_MAX, hubBridge, runnerBridge } from "./bridge"
+
+import type { IncomingHttpHeaders } from "node:http"
 
 let runner: FakeRunner
 
@@ -31,10 +37,14 @@ function schemeRequest(
     initiator?: string
     dest?: string
     method?: string
-    body?: string
+    body?: BodyInit
+    headers?: Record<string, string>
   } = {},
 ): Request {
-  const headers = new Headers({ "Protocol-Version": String(PROTOCOL_VERSION) })
+  const headers = new Headers({
+    "Protocol-Version": String(PROTOCOL_VERSION),
+    ...options.headers,
+  })
   if (options.dest !== undefined) headers.set("Sec-Fetch-Dest", options.dest)
   const request = new Request(`app://app${path}`, {
     method: options.method ?? "GET",
@@ -189,6 +199,307 @@ test("a hub path with an escape that does not decode never reaches the hub", asy
       schemeRequest(`/hub${path}`, { initiator: "app://app", method: "POST" }),
     )
     expect(answer.status, path).toBe(400)
+  }
+})
+
+type TlsHub = {
+  bridge: ReturnType<typeof hubBridge>
+  /** Each request that reached the hub, in order. */
+  seen: { path: string; headers: IncomingHttpHeaders; bytes: number }[]
+  stop(): Promise<void>
+}
+
+/**
+ * A hub on loopback with a certificate of its own, and its bridge. With
+ * `readAfterMs`, the hub reads no byte of a body for that long, as a hub on a
+ * slow line does: the bytes wait in the socket.
+ */
+async function startTlsHub(
+  options: { readAfterMs?: number; answerTimeoutMs?: number } = {},
+): Promise<TlsHub> {
+  const folder = mkdtempSync(join(tmpdir(), "bridge-hub-"))
+  const key = join(folder, "key.pem")
+  const cert = join(folder, "cert.pem")
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ],
+    { stdio: "ignore" },
+  )
+  const seen: TlsHub["seen"] = []
+  const hub = createServer(
+    { key: readFileSync(key), cert: readFileSync(cert) },
+    (request, response) => {
+      let bytes = 0
+      request.on("end", () => {
+        seen.push({ path: request.url ?? "", headers: request.headers, bytes })
+        const status = request.method === "POST" ? 201 : 200
+        response.writeHead(status, { "content-type": "application/json" })
+        response.end("{}")
+      })
+      const read = () =>
+        request.on("data", (chunk: Buffer) => (bytes += chunk.length))
+      if (options.readAfterMs === undefined) read()
+      else setTimeout(read, options.readAfterMs)
+    },
+  )
+  await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve))
+  const address = hub.address()
+  if (address === null || typeof address === "string") {
+    throw new Error("The hub has no port.")
+  }
+  const agent = new Agent({ ca: readFileSync(cert) })
+  const bridge = hubBridge({
+    access: async () => ({
+      origin: `https://127.0.0.1:${address.port}`,
+      credential: "agd_test",
+      credentialId: "device-1",
+    }),
+    agent: () => agent,
+    ...(options.answerTimeoutMs === undefined
+      ? {}
+      : { answerTimeoutMs: options.answerTimeoutMs }),
+  })
+  return {
+    bridge,
+    seen,
+    async stop() {
+      agent.destroy()
+      hub.closeAllConnections()
+      await new Promise<void>((resolve) => hub.close(() => resolve()))
+      rmSync(folder, { recursive: true, force: true })
+    },
+  }
+}
+
+// A proxy in front of the hub may act on a header that the window sets, or
+// cut a path at a NUL, and then route the request as a redeem.
+test("a header or a path that a proxy may read as a redeem never reaches the hub", async () => {
+  // Bug: the bridge passed each header of the window but four, so
+  // X-Original-URL reached the hub. A path with %00 reached it as it was.
+  const hub = await startTlsHub()
+  try {
+    const read = await hub.bridge(
+      schemeRequest("/hub/v1/threads", {
+        initiator: "app://app",
+        headers: { "X-Original-URL": "/v1/pair/redeem" },
+      }),
+    )
+    expect(read.status).toBe(200)
+    const nul = await hub.bridge(
+      schemeRequest("/hub/v1/pair/redeem%00.json", {
+        initiator: "app://app",
+        method: "POST",
+      }),
+    )
+    expect(nul.status).toBe(400)
+    expect(hub.seen.map(({ path }) => path)).toEqual(["/v1/threads"])
+    expect(hub.seen[0]?.headers["x-original-url"]).toBeUndefined()
+  } finally {
+    await hub.stop()
+  }
+})
+
+// A body over the cap would fill the memory of the main process, as the
+// bridge reads the whole body to send its length (the hidden Electron check
+// proves that an upload of the window reaches the hub, hub.spec.ts).
+test("a body over the cap of the hub never reaches the hub", async () => {
+  const hub = await startTlsHub()
+  try {
+    const answer = await hub.bridge(
+      schemeRequest("/hub/api/attachments?name=big.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new Uint8Array(HUB_BODY_MAX + 1),
+      }),
+    )
+    expect(answer.status).toBe(413)
+    expect(hub.seen).toEqual([])
+  } finally {
+    await hub.stop()
+  }
+})
+
+// The answer timer must start once the body has gone out, not when the
+// bridge hands it to the request: a large upload to a slow hub takes longer
+// to send than the timer runs.
+test("a large upload to a slow hub reaches it, and the timer waits for the body", async () => {
+  // Bug: the bridge started the answer timer before the first byte went out,
+  // so a 24 MiB upload to a hub that reads it in 1s got 504 at 500ms.
+  const hub = await startTlsHub({ readAfterMs: 1_000, answerTimeoutMs: 500 })
+  try {
+    const size = 24 * 1024 * 1024
+    const answer = await hub.bridge(
+      schemeRequest("/hub/api/attachments?name=big.bin", {
+        initiator: "app://app",
+        method: "POST",
+        // Electron gives a file as one chunk.
+        body: new ReadableStream<Uint8Array>({
+          start: (stream) => {
+            stream.enqueue(new Uint8Array(size))
+            stream.close()
+          },
+        }),
+      }),
+    )
+    expect(answer.status).toBe(201)
+    expect(hub.seen.map(({ bytes }) => bytes)).toEqual([size])
+  } finally {
+    await hub.stop()
+  }
+})
+
+// Each body waits whole in the main process. Many large uploads at once must
+// not fill its memory, and an upload that the window cancels during the read
+// must end and give its bytes back.
+test("uploads over the budget of the bridge get 503, and a cancel frees the budget", async () => {
+  // Bug: the bridge held each body with no cap across requests, and a
+  // cancel during the read went unseen, so the request hung for good.
+  const hub = await startTlsHub()
+  try {
+    const part = HUB_BODIES_MAX / 2
+    let taken = 0
+    const held = [new AbortController(), new AbortController()]
+    const open = held.map((controller) =>
+      hub.bridge(
+        Object.assign(
+          new Request("app://app/hub/api/attachments?name=part.bin", {
+            method: "POST",
+            signal: controller.signal,
+            body: new ReadableStream<Uint8Array>({
+              start: (stream) => stream.enqueue(new Uint8Array(part)),
+              // The bridge took the one chunk. The body never ends.
+              pull: () => {
+                taken += 1
+                return new Promise<void>(() => {})
+              },
+            }),
+          }),
+          { initiatorOrigin: "app://app" },
+        ),
+      ),
+    )
+    await waitFor(() => taken === 2)
+    // The bridge counts a chunk in the same turn as it takes it.
+    await Bun.sleep(0)
+    const busy = await hub.bridge(
+      schemeRequest("/hub/api/attachments?name=more.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new Uint8Array(1024),
+      }),
+    )
+    expect(busy.status).toBe(503)
+    expect(await busy.json()).toMatchObject({ code: "bridge_busy" })
+    for (const controller of held) controller.abort()
+    for (const answer of await Promise.all(open)) {
+      expect(answer.status).toBe(499)
+    }
+    const after = await hub.bridge(
+      schemeRequest("/hub/api/attachments?name=small.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new Uint8Array(1024),
+      }),
+    )
+    expect(after.status).toBe(201)
+    expect(hub.seen.map(({ path }) => path)).toEqual([
+      "/api/attachments?name=small.bin",
+    ])
+  } finally {
+    await hub.stop()
+  }
+})
+
+// Node refuses some header values that fetch lets through. Such a request
+// must not keep its body in the budget, or each later upload gets 503 until
+// the app restarts.
+test("an upload with a header that Node refuses gets 400 and frees the budget", async () => {
+  // Bug: the bridge counted the body, then the request threw on the header,
+  // and nothing gave the bytes back.
+  const hub = await startTlsHub()
+  try {
+    for (let index = 0; index < 2; index += 1) {
+      const bad = await hub.bridge(
+        schemeRequest("/hub/api/attachments?name=bad.bin", {
+          initiator: "app://app",
+          method: "POST",
+          headers: { "Content-Type": "a\x01b" },
+          body: new Uint8Array(HUB_BODIES_MAX / 2),
+        }),
+      )
+      expect(bad.status).toBe(400)
+    }
+    const after = await hub.bridge(
+      schemeRequest("/hub/api/attachments?name=small.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new Uint8Array(1024),
+      }),
+    )
+    expect(after.status).toBe(201)
+    expect(hub.seen.map(({ path }) => path)).toEqual([
+      "/api/attachments?name=small.bin",
+    ])
+  } finally {
+    await hub.stop()
+  }
+})
+
+// A hub that takes the TCP connection and then hangs, before the TLS
+// handshake, takes no byte of a body. The answer timer starts only at the
+// flush of the body, so the send timer must end the request.
+test("an upload to a hub that takes the connection and never reads gets 504", async () => {
+  // Bug: a POST with a body to such a hub got no answer at all, where a
+  // bridge with no send timer waits for a flush that never comes.
+  const sockets: Socket[] = []
+  const hung = createTcpServer((socket) => sockets.push(socket))
+  await new Promise<void>((resolve) => hung.listen(0, "127.0.0.1", resolve))
+  const address = hung.address()
+  if (address === null || typeof address === "string") {
+    throw new Error("The hub has no port.")
+  }
+  const agent = new Agent()
+  const bridge = hubBridge({
+    access: async () => ({
+      origin: `https://127.0.0.1:${address.port}`,
+      credential: "agd_test",
+      credentialId: "device-1",
+    }),
+    agent: () => agent,
+    sendIdleMs: 300,
+  })
+  try {
+    const answer = await bridge(
+      schemeRequest("/hub/api/attachments?name=small.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new Uint8Array(200),
+      }),
+    )
+    expect(answer.status).toBe(504)
+    expect(await answer.json()).toMatchObject({ code: "hub_timeout" })
+  } finally {
+    agent.destroy()
+    for (const socket of sockets) socket.destroy()
+    await new Promise<void>((resolve) => hung.close(() => resolve()))
   }
 })
 
