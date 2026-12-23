@@ -884,8 +884,9 @@ describe("a wait for a thread with a queued message", () => {
   })
 
   // Bug: a queued start that failed held the wait to its time limit (600s by
-  // default), with no reason, as nothing starts it again until a turn starts
-  // or a new message joins the queue (re-reviews 1 and 2 of PR 699). Codex
+  // default), with no reason, as nothing starts it again until a turn starts,
+  // a new message joins the queue, "Take new runs" (a pause toggle) runs, or
+  // the runner starts again (re-reviews 1 and 2 of PR 699). Codex
   // ends a wait for an errored agent. Each part checks one place that sees
   // the failed start, or a change that must keep its mark. No part waits on
   // a time: each checks the state that ends the wait, then waits.

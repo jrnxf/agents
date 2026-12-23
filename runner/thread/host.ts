@@ -205,7 +205,8 @@ export type ThreadHost = {
    * holds a queue, and does not wait for the owner. The pause holds it, or
    * "Take new runs" has not reached it yet. A wait of a parent goes on.
    * A queued start that failed does not count: nothing starts it again
-   * until a turn starts or a new message joins the queue.
+   * until a turn starts, a new message joins the queue, "Take new runs"
+   * (a pause toggle) runs, or the runner starts again.
    */
   startsLater(): boolean
   /**
@@ -907,8 +908,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     queued: store.queue(thread)?.queued ?? [],
   }
   // The ids of the queue at a queued start that failed. Nothing starts it
-  // again until a turn starts or a new message joins the queue, so a wait of
-  // a parent does not hold for it, as Codex treats an errored agent as final.
+  // again until a turn starts, a new message joins the queue, "Take new
+  // runs" (a pause toggle) runs, or the runner starts again. So a wait of a
+  // parent does not hold for it, as Codex treats an errored agent as final.
   let failedIds: ReadonlySet<string> | null = null
   function markFailed(queue: QueueState) {
     failedIds = new Set(queue.queued.map((queued) => queued.id))
