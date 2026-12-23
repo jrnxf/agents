@@ -26,6 +26,7 @@ import { app, shell } from "electron"
 import { execFile } from "node:child_process"
 import { lstat, realpath, stat } from "node:fs/promises"
 import { request as httpRequest, type IncomingMessage } from "node:http"
+import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 
 import {
@@ -177,13 +178,8 @@ function runnerThreads(): Promise<unknown> {
   })
 }
 
-type Place = { folder: string; repository: boolean }
-
-/**
- * The folder of a thread of the runner of this Mac, and whether the thread
- * works in a repository, or a refusal code.
- */
-async function placeOf(thread: string): Promise<Place | Refusal> {
+/** The folder of a thread of the runner of this Mac, or a refusal code. */
+async function folderOf(thread: string): Promise<string | Refusal> {
   let body: unknown
   try {
     body = await runnerThreads()
@@ -194,31 +190,43 @@ async function placeOf(thread: string): Promise<Place | Refusal> {
   if (!Array.isArray(threads)) return refuse("runner_unreachable")
   const summary = (threads as unknown[]).find(
     (one) => (one as { id?: unknown } | null)?.id === thread,
-  ) as { place?: { folder?: unknown; repository?: unknown } } | undefined
+  ) as { place?: { folder?: unknown } } | undefined
   if (summary === undefined) return refuse("thread_not_here")
   const folder = summary.place?.folder
   if (typeof folder !== "string" || !isAbsolute(folder)) {
     return refuse("no_folder")
   }
-  return { folder, repository: typeof summary.place?.repository === "string" }
+  return folder
 }
 
 /**
- * The top of the work tree of a folder: the first folder up from it that
- * holds a `.git` entry, as git finds it. The folder itself when none does,
- * or when the thread has no repository: a thread in `~/proj` would else
- * reach all of `~` through a `.git` in the home folder. It runs no git: a
+ * The top of the work tree of a thread folder. The rule: walk up from the
+ * thread folder to the first folder with `.git`. If that folder is the home
+ * folder or above it, the top is the thread folder. It applies with or
+ * without a repository: a "Choose a folder" thread has none, and its
+ * Changes paths start at the git top too.
+ *
+ * So a thread in `~/proj` under a `~/.git` of dotfiles gets `~/proj`, not
+ * all of `~`. A thread folder that is the home folder, with a `.git` there,
+ * gets the home folder as its top: the thread works in all of `~`. A
+ * folder with no `.git` up from it is its own top. It runs no git: a
  * repository can set a program in its config.
  */
-async function topOf(folder: string, repository: boolean): Promise<string> {
-  if (!repository) return folder
+async function topOf(folder: string): Promise<string> {
+  let home = homedir()
+  try {
+    home = await realpath(home)
+  } catch {
+    // No real path: compare the path as it is.
+  }
   for (let dir = folder; ; dir = dirname(dir)) {
+    let found = true
     try {
       await lstat(join(dir, ".git"))
-      return dir
     } catch {
-      // No `.git` here: one folder up.
+      found = false
     }
+    if (found) return inside(dir, home) ? folder : dir
     if (dirname(dir) === dir) return folder
   }
 }
@@ -264,16 +272,16 @@ export async function openInEditor(raw: unknown): Promise<OpenInEditorResult> {
   if (editor === undefined && request.editor !== FINDER) {
     return refuse("editor_unknown")
   }
-  const place = await placeOf(request.thread)
-  if ("ok" in place) return place
+  const folder = await folderOf(request.thread)
+  if (typeof folder !== "string") return folder
   let realFolder: string
   try {
-    realFolder = await realpath(place.folder)
+    realFolder = await realpath(folder)
     if (!(await stat(realFolder)).isDirectory()) return refuse("folder_gone")
   } catch {
     return refuse("folder_gone")
   }
-  const top = await topOf(realFolder, place.repository)
+  const top = await topOf(realFolder)
   let target = realFolder
   if (request.path !== undefined) {
     const base = request.base === "top" ? top : realFolder
@@ -307,7 +315,8 @@ export async function openInEditor(raw: unknown): Promise<OpenInEditorResult> {
     return { ok: true }
   }
   const found = await appOf(editor.scheme)
-  if (found === null || !isAbsolute(found.path)) {
+  // An app inside the top is a file that the agent can write.
+  if (found === null || !isAbsolute(found.path) || inside(top, found.path)) {
     return refuse("editor_missing")
   }
   // VS Code reads each part between two `:` that is a number as the line

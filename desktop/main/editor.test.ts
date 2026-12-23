@@ -1,8 +1,7 @@
 // "Open in" (desktop shell issue 17) with a fake `electron` and the fake
 // runner on its socket. The main process takes the folder of a thread from
-// the runner, so these checks give the runner a thread in a temp
-// repository, and a thread in a plain folder under a home folder that holds
-// a `.git`.
+// the runner, so these checks give the runner threads in a temp repository,
+// and threads in and under a temp home folder that holds a `.git`.
 
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test"
 import * as childProcess from "node:child_process"
@@ -14,7 +13,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import * as os from "node:os"
 import { join } from "node:path"
 
 import { installElectron } from "../test/electron-mock"
@@ -52,26 +51,38 @@ void mock.module("node:child_process", () => ({
   default: { ...realChildProcess, execFile },
 }))
 
+// `homedir()` gives a temp home folder. Bun reads `HOME` once, at start.
+const realOs = { ...os }
+let home = realOs.homedir()
+const fakeOs = { ...realOs, homedir: () => home }
+void mock.module("node:os", () => ({ ...fakeOs, default: fakeOs }))
+
 const { start } = await import("./shell")
 
 const THREAD = "00000000-0000-4000-8000-0000000000e1"
 const HOME_THREAD = "00000000-0000-4000-8000-0000000000e3"
+const PICKED_THREAD = "00000000-0000-4000-8000-0000000000e4"
+const AT_HOME_THREAD = "00000000-0000-4000-8000-0000000000e5"
+const BARE_HOME_THREAD = "00000000-0000-4000-8000-0000000000e6"
 const fromApp = { senderFrame: { origin: "app://app", parent: null } }
 
 let root: string
 let repo: string
 let outside: string
-let home: string
+let dotfiles: string
+let bareHome: string
 let runner: FakeRunner
 
 beforeAll(async () => {
-  root = await realpath(await mkdtemp(join(tmpdir(), "desktop-editor-")))
+  root = await realpath(await mkdtemp(join(os.tmpdir(), "desktop-editor-")))
   repo = join(root, "repo")
   outside = join(root, "outside")
   await mkdir(join(repo, ".git"), { recursive: true })
   await mkdir(join(repo, "web"), { recursive: true })
   await mkdir(outside, { recursive: true })
+  await mkdir(join(repo, "other"), { recursive: true })
   await writeFile(join(repo, "web", "a.ts"), "a")
+  await writeFile(join(repo, "other", "b.ts"), "b")
   await writeFile(join(outside, "secret.ts"), "s")
   await symlink(join(outside, "secret.ts"), join(repo, "web", "link.ts"))
   for (const name of [
@@ -86,21 +97,36 @@ beforeAll(async () => {
     await writeFile(join(repo, "web", name), name)
   }
   // A home folder that is a dotfiles repository, with a plain folder in it.
-  home = join(root, "home")
-  await mkdir(join(home, ".git"), { recursive: true })
-  await mkdir(join(home, ".ssh"), { recursive: true })
-  await mkdir(join(home, "proj"), { recursive: true })
-  await writeFile(join(home, ".ssh", "id_ed25519"), "k")
-  await writeFile(join(home, "proj", "a.ts"), "a")
-  // One thread works in a folder under the top of the repository. The other
-  // works in the plain folder, so its summary names no repository.
+  dotfiles = join(root, "home")
+  await mkdir(join(dotfiles, ".git"), { recursive: true })
+  await mkdir(join(dotfiles, ".ssh"), { recursive: true })
+  await mkdir(join(dotfiles, "proj"), { recursive: true })
+  await writeFile(join(dotfiles, ".ssh", "id_ed25519"), "k")
+  await writeFile(join(dotfiles, "proj", "a.ts"), "a")
+  // A home folder with no `.git`, in a folder that holds one.
+  bareHome = join(root, "up", "home")
+  await mkdir(join(root, "up", ".git"), { recursive: true })
+  await mkdir(bareHome, { recursive: true })
+  await writeFile(join(root, "up", "secret.ts"), "s")
+  await writeFile(join(bareHome, "notes.md"), "n")
+  home = dotfiles
+  // A summary from "Choose a folder" names no repository.
   runner = await startFakeRunner({
     threads: [
       fakeSummary({
         id: THREAD,
         place: { repository: "acme/web", folder: join(repo, "web") },
       }),
-      fakeSummary({ id: HOME_THREAD, place: { folder: join(home, "proj") } }),
+      fakeSummary({
+        id: HOME_THREAD,
+        place: { folder: join(dotfiles, "proj") },
+      }),
+      fakeSummary({ id: PICKED_THREAD, place: { folder: join(repo, "web") } }),
+      fakeSummary({ id: AT_HOME_THREAD, place: { folder: dotfiles } }),
+      fakeSummary({
+        id: BARE_HOME_THREAD,
+        place: { repository: "acme/dots", folder: bareHome },
+      }),
     ],
   })
   process.env.AGENTS_DESKTOP_RUNNER_SOCKET = runner.path
@@ -115,6 +141,7 @@ beforeEach(() => {
 
 afterAll(async () => {
   void mock.module("node:child_process", () => realChildProcess)
+  void mock.module("node:os", () => realOs)
   delete process.env.AGENTS_DESKTOP_RUNNER_SOCKET
   await runner.stop()
   await rm(root, { recursive: true, force: true })
@@ -224,9 +251,28 @@ test("an editor URL opens another file than the one named", async () => {
   expect(electron.opened).toEqual([])
 })
 
-// A thread in `~/proj` with no repository, under a `~/.git` of dotfiles,
-// must not reach all of `~`: `../.ssh/id_ed25519` would open the owner's
-// SSH key in an editor.
+// A thread that "Choose a folder" started in a subfolder of a repository
+// names no repository. Its Changes rows name paths from the git top, so a
+// top of its own folder reads `web/a.ts` as `web/web/a.ts`.
+test("a Choose a folder thread in a subfolder cannot open a Changes row", async () => {
+  for (const path of ["web/a.ts", "other/b.ts"]) {
+    expect(
+      await open({
+        thread: PICKED_THREAD,
+        editor: "vscode",
+        path,
+        base: "top",
+      }),
+    ).toEqual({ ok: true })
+  }
+  expect(launched).toEqual([
+    ["-a", "/Applications/vscode.app", join(repo, "web", "a.ts")],
+    ["-a", "/Applications/vscode.app", join(repo, "other", "b.ts")],
+  ])
+})
+
+// A thread in `~/proj`, under a `~/.git` of dotfiles, must not reach all of
+// `~`: `../.ssh/id_ed25519` would open the owner's SSH key in an editor.
 test("a thread outside a repository opens a file of the repository above it", async () => {
   const refused = [
     { path: "../.ssh/id_ed25519", base: "top" },
@@ -249,7 +295,55 @@ test("a thread outside a repository opens a file of the repository above it", as
     }),
   ).toEqual({ ok: true })
   expect(launched).toEqual([
-    ["-a", "/Applications/vscode.app", join(home, "proj", "a.ts")],
+    ["-a", "/Applications/vscode.app", join(dotfiles, "proj", "a.ts")],
+  ])
+})
+
+// A thread folder that is the home folder is its own top, with a `.git`
+// there or not. A `.git` above the home folder would give the thread the
+// folder above `~`.
+test("a thread in the home folder opens a file above the home folder", async () => {
+  expect(
+    await open({
+      thread: AT_HOME_THREAD,
+      editor: "vscode",
+      path: "../up/secret.ts",
+      base: "top",
+    }),
+  ).toEqual({ ok: false, code: "outside_the_folder" })
+  expect(
+    await open({
+      thread: AT_HOME_THREAD,
+      editor: "vscode",
+      path: "proj/a.ts",
+      base: "top",
+    }),
+  ).toEqual({ ok: true })
+
+  home = bareHome
+  try {
+    expect(
+      await open({
+        thread: BARE_HOME_THREAD,
+        editor: "vscode",
+        path: "../secret.ts",
+        base: "folder",
+      }),
+    ).toEqual({ ok: false, code: "outside_the_folder" })
+    expect(
+      await open({
+        thread: BARE_HOME_THREAD,
+        editor: "vscode",
+        path: "notes.md",
+        base: "top",
+      }),
+    ).toEqual({ ok: true })
+  } finally {
+    home = dotfiles
+  }
+  expect(launched).toEqual([
+    ["-a", "/Applications/vscode.app", join(dotfiles, "proj", "a.ts")],
+    ["-a", "/Applications/vscode.app", join(bareHome, "notes.md")],
   ])
 })
 

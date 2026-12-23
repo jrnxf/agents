@@ -56,7 +56,7 @@ const REFUSALS: Record<string, string> = {
   folder_gone: "The folder of the thread is gone.",
   file_gone: "The file is gone.",
   outside_the_folder: "The path is outside the folder of the thread.",
-  not_a_file: "A link opens a file, not a folder.",
+  not_a_file: "Only a file opens here, not a folder.",
   workspace_file: "A workspace file opens only from the editor.",
   editor_missing: "The app is not installed now.",
 }
