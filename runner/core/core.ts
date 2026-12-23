@@ -208,6 +208,16 @@ export type Runner = {
   ): Promise<ApprovalReply>
   /** Calls the listener after each change of the list. Gives back the stop. */
   watch(listener: () => void): () => void
+  /**
+   * The id of the log of a thread and its entries after `after`, at most
+   * `limit` (hub copy spec 5.6). Null for a thread that the store lacks, or
+   * for an `after` past the end of the log.
+   */
+  logAfter(
+    thread: string,
+    after: number,
+    limit: number,
+  ): { id: string; entries: Entry[] } | null
   /** The waits, the notices and the chains of the child threads. */
   readonly children: Children
   /** The pull requests for the `pr` tools, or null with no GitHub client. */
@@ -914,6 +924,23 @@ export function startRunner(options: RunnerOptions): Runner {
       }
       return host.ask(turn, request)
     },
+    // The log id of a thread never changes after its create, so one read
+    // of the rows serves each later call.
+    logAfter: (() => {
+      const logIds = new Map<string, string>()
+      return (thread: string, after: number, limit: number) => {
+        if (stopped) return null
+        if (!logIds.has(thread)) {
+          for (const row of store.threads()) logIds.set(row.id, row.logId)
+        }
+        const log = logIds.get(thread)
+        if (log === undefined) return null
+        const read = store.readAfter(thread, { log, seq: after }, limit)
+        return read?.kind === "entries"
+          ? { id: log, entries: read.entries }
+          : null
+      }
+    })(),
     watch(listener) {
       watchers.add(listener)
       return () => {
