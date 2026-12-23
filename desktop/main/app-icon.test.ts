@@ -76,3 +76,17 @@ test("the saved icon goes on the Dock again at the next start", async () => {
   appIconFeature.start?.(shell)
   expect(electron.dock.icon?.buffer).toEqual(tile("white-on-dark"))
 })
+
+// The bug: the window sends its icon again while the first write is still
+// out. The second call skipped its write and said it went through, so the
+// owner's pick was lost after a restart when the first write failed.
+test("a second call for the icon while its write fails also fails", async () => {
+  const shell = context()
+  // A file in place of the data folder: each write fails.
+  const blocked = { ...shell, dataDir: join(shell.dataDir, "file") }
+  await Bun.write(blocked.dataDir, "")
+  const first = setAppIcon(blocked, "white-on-dark")
+  const second = setAppIcon(blocked, "white-on-dark")
+  expect(await first.then(() => "ok", () => "failed")).toBe("failed")
+  expect(await second.then(() => "ok", () => "failed")).toBe("failed")
+})
