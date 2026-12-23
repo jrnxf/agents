@@ -25,6 +25,7 @@ import {
 import { depart } from "@/components/new-thread/send-motion"
 import { useRepositoryPick } from "@/components/repository-field"
 import { useUploads } from "@/hooks/use-uploads"
+import { remember } from "@/lib/remember"
 import {
   AUTO,
   openingEffort,
@@ -40,6 +41,37 @@ export type ComposerHandle = {
   /** Picks the agent and opens the repository menu, which then starts it. */
   askRepository: (agent: StartAgent) => void
   focus: () => void
+}
+
+/**
+ * Where the browser keeps the box of the composer at rest from the last
+ * visit: its width and height. The skeleton of the page takes that height,
+ * so the page does not move when the composer replaces it. A long
+ * repository name wraps the foot of the composer to a second row.
+ */
+export const COMPOSER_BOX = "new-thread-composer-box"
+export type ComposerBox = { width: number; height: number }
+
+/**
+ * Remembers the box of the composer while it is at rest: the shape that the
+ * next visit opens with, before the owner types or adds a file.
+ */
+function useRestingBox(
+  field: React.RefObject<HTMLTextAreaElement | null>,
+  resting: boolean,
+) {
+  React.useEffect(() => {
+    const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
+    if (!resting || !root) return
+    const observer = new ResizeObserver(() =>
+      remember(COMPOSER_BOX, {
+        width: root.clientWidth,
+        height: root.offsetHeight,
+      } satisfies ComposerBox),
+    )
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [field, resting])
 }
 
 /** The value, once it has not changed for `ms`. */
@@ -145,6 +177,17 @@ export function NewThreadComposer({
   const manual = agent?.triggers.find((t) => t.kind === "manual")
   const required = manual?.kind === "manual" && manual.input?.required === true
   const takesText = manual?.kind === "manual" && manual.input !== null
+
+  // The agent of the next visit is not the one that a chip or the picker
+  // put here, and an error line or a file adds rows.
+  useRestingBox(
+    field,
+    picked === null &&
+      text === "" &&
+      files.uploads.length === 0 &&
+      refusal === null &&
+      !start.isError,
+  )
 
   React.useImperativeHandle(
     ref,
