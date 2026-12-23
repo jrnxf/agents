@@ -257,14 +257,14 @@ test("the agent shows a file from outside its folder through a link", async () =
 test("a file that the agent shows shows every character of its name", async () => {
   // Bug: the runner kept a zero-width space, a tag character and a stack of
   // marks in the name of a shown file, so the owner saw a name that hid
-  // part of itself. A bidi control in the name made the show fail.
+  // part of itself. A bidi control or a `\` in the name made the show fail.
   const s = setup()
   const place = tempFolder("chat-show-place-")
-  const name = "no\u200Btes\u{E0041}\u202Etxt.x\u0334\u0334\u0334\u0334xe"
+  const name = "no\u200Btes\u{E0041}\u202Etxt\\x.x\u0334\u0334\u0334\u0334xe"
   writeFileSync(join(place, name), "The notes.")
   const thread = await threadIn(s, place)
 
-  const plain = "no_tes__txt.x\u0334\u0334\u0334_xe"
+  const plain = "no_tes__txt_x.x\u0334\u0334\u0334_xe"
   expect(await show(s, thread, { path: name })).toEqual({
     error: null,
     value: `Shown to the owner: ${plain}`,

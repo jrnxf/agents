@@ -38,13 +38,15 @@ export const MARK_STACK = /(?<=[\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]/u
 const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u
 
 const UNPLAIN = new RegExp(
-  `${BREAKING.source}|${INVISIBLE.source}|${MARK_STACK.source}`,
+  `${BREAKING.source}|${INVISIBLE.source}|${MARK_STACK.source}|\\\\`,
   "gu",
 )
 
 /**
  * The name with `_` for each character that breaks its line of text, each
- * character that shows nothing, and each mark of a stack after the third.
+ * character that shows nothing, each mark of a stack after the third, and
+ * each `\`, which the host and the runner refuse in a name. A Linux file
+ * name may hold a `\`.
  * For a name that the agent picks: the owner sees all of it, as it is. A
  * name of the owner keeps its characters.
  */
