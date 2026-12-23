@@ -18,8 +18,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -33,7 +35,12 @@ import {
   type FakeDriver,
   type FakeTurn,
 } from "../drivers/fake"
-import { SOCKET_FILE, startServer, type RunnerServer } from "./server"
+import {
+  guardFolder,
+  SOCKET_FILE,
+  startServer,
+  type RunnerServer,
+} from "./server"
 
 const done = {
   ...stoppedResult,
@@ -269,6 +276,26 @@ async function waitFor(check: () => boolean, what: string) {
 }
 
 const entries = (read: Message[]) => read.filter((m) => m.id !== null)
+
+// Bug: a link in the middle of a chain to the data folder gets no deny rule.
+// A thread points it at a folder of its own, and a runner that still goes
+// through the links opens a store that the agent owns.
+describe("the data folder guard", () => {
+  test("gives the real path of a data folder behind a chain of links", () => {
+    const root = mkdtempSync(join(tmpdir(), "runner-guard-"))
+    try {
+      const real = join(root, "real")
+      mkdirSync(real, { mode: 0o755 })
+      symlinkSync(real, join(root, "middle"))
+      symlinkSync(join(root, "middle"), join(root, "data"))
+      const folder = guardFolder(join(root, "data"))
+      expect(folder).toBe(realpathSync(real))
+      expect(statSync(real).mode & 0o777).toBe(0o700)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
 
 describe("the server on the Unix socket", () => {
   test("the app creates a thread, sends a message, and reads the stream from a cursor with no gap", async () => {

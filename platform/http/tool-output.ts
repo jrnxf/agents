@@ -8,7 +8,7 @@ import { bashDefaultSec } from "../runtime/sandboxed"
 
 // The name of a tool as the agent defines it. A step stores the SDK name of
 // a defined tool (`mcp__...`). Undefined for a name that is not a tool name.
-function plainName(toolName: string): string | undefined {
+function definedName(toolName: string): string | undefined {
   if (!toolName.startsWith("mcp__")) return toolName
   try {
     return fromSdkName(toolName)
@@ -24,7 +24,7 @@ function toolOf(
   agent: Agent | undefined,
   toolName: string,
 ): AnyTool | undefined {
-  const name = plainName(toolName)
+  const name = definedName(toolName)
   return agent?.tools.find((each) => each.name === name)
 }
 
@@ -62,7 +62,7 @@ export function toolOutputFormat(
     ? builtinOutput[toolName]
     : undefined
   if (builtin !== undefined) return builtin
-  const name = plainName(toolName)
+  const name = definedName(toolName)
   const removed =
     name !== undefined && Object.hasOwn(removedToolFormats, name)
       ? removedToolFormats[name]
