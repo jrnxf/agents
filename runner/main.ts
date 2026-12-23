@@ -46,6 +46,7 @@ import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
 import { readShellPath } from "./launchd/shell-path"
+import { admitStart } from "./launchd/starts"
 import { makeTokenRegistry } from "./mcp/registry"
 import { startToolServer, type ToolServer } from "./mcp/server"
 import { claudeProvider } from "./providers"
@@ -321,6 +322,7 @@ function stopOn(
 async function main() {
   const log = openRunnerLog(logFolder())
   useLog(log)
+  if (!admitStart(logFolder())) process.exit(0)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
   console.log(`The runner ${build} starts, pid ${process.pid}.`)
   // Before any driver starts an agent: each driver passes `process.env` on.
