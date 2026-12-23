@@ -10,6 +10,7 @@ import {
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
+  isFileId,
   splitAnswer,
   type ChildStep,
   type LiveRow,
@@ -65,6 +66,7 @@ import { useThreadListSnapshot } from "@/app/thread-list"
 import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
+import { IoBlock } from "@/components/chat/steps"
 import { NoteTarget } from "@/components/notes/add-note-button"
 import {
   shownPieces,
@@ -722,6 +724,15 @@ function answerSource(
 }
 
 /**
+ * The longest whole text that shows as Markdown. In a dev build, the
+ * Markdown of a whole text of 64 KiB made a long task of about 210ms, and one
+ * of 300 KiB a task of about 790ms, against about 120ms for 32 KiB or less.
+ * A cut text is over the entry limit of 64 KiB, so its whole text shows as
+ * plain text, in the block of a call output.
+ */
+const WHOLE_MARKDOWN_MAX = 32 * 1024
+
+/**
  * A text of the agent in the turn. While it streams, its new words fade in
  * and no caret shows, as in Gemini and T3 Code. Once it ends, its stored
  * text takes text notes.
@@ -757,7 +768,7 @@ function ReplyText({
         : textFiles(entries, source.seq),
     [entries, source],
   )
-  const whole = useWholeText(files, "Show the whole output")
+  const whole = useWholeText(files, "Show the whole text")
   const wholeText =
     files === null || whole.texts === null
       ? undefined
@@ -780,7 +791,11 @@ function ReplyText({
     />
   )
   const body =
-    noted === null ? (
+    wholeText !== undefined && wholeText.length > WHOLE_MARKDOWN_MAX ? (
+      <div data-slot={slot}>
+        <IoBlock label="Text" value={wholeText} />
+      </div>
+    ) : noted === null ? (
       <div data-slot={slot} className={className}>
         {markdown}
       </div>
@@ -814,7 +829,7 @@ function textFiles(
   const cuts = cutsOf(entry.event).filter(
     (cut) => cut.path.length === 1 && cut.path[0] === "text",
   )
-  const files = cuts.flatMap((cut) => (cut.file === null ? [] : [cut.file]))
+  const files = cuts.flatMap((cut) => (isFileId(cut.file) ? [cut.file] : []))
   return files.length === 0 ? null : files
 }
 

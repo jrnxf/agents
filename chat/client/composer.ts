@@ -335,7 +335,8 @@ export function largeDraft(
     | false,
 ): { message: string; asFile: boolean } | null {
   if (messageFits(draft)) return null
-  const limit = `${ENTRY_MAX_BYTES / 1024} KB`
+  // As the refusal of the runner: "the size limit of an entry, 64 KiB".
+  const limit = `${ENTRY_MAX_BYTES / 1024} KiB`
   const bytes = new TextEncoder().encode(draft.text).length
   const held = draft.attachments ?? []
   if (files === false || !files.kinds.includes("file")) {
@@ -344,10 +345,15 @@ export function largeDraft(
       asFile: false,
     }
   }
+  if (files.maxFiles !== undefined && held.length >= files.maxFiles) {
+    return {
+      message: `The message is over ${limit}, and it holds the most files a message takes, ${files.maxFiles}.`,
+      asFile: false,
+    }
+  }
   const heldBytes = held.reduce((sum, ref) => sum + ref.bytes, 0)
   if (
     bytes > files.maxBytes ||
-    (files.maxFiles !== undefined && held.length >= files.maxFiles) ||
     (files.maxMessageBytes !== undefined &&
       heldBytes + bytes > files.maxMessageBytes)
   ) {

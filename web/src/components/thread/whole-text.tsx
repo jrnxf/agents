@@ -32,7 +32,9 @@ export function useWholeText(
   label: string,
 ): WholeText {
   const actions = useThreadActions()
-  const [asked, setAsked] = React.useState(false)
+  // Open: the part shows its whole text. "Show less" goes back to the cut
+  // text, and the text stays in the cache for the next open.
+  const [open, setOpen] = React.useState(false)
   const client = actions?.client ?? null
   const query = useQuery({
     queryKey: [
@@ -48,12 +50,33 @@ export function useWholeText(
       )
       return new Map(files.map((file, index) => [file, texts[index] ?? ""]))
     },
-    enabled: asked && client !== null && files !== null,
+    enabled: open && client !== null && files !== null,
     staleTime: Infinity,
     retry: false,
   })
   if (client === null || files === null) return { texts: null, action: null }
-  if (query.isSuccess) return { texts: query.data, action: null }
+  // Each state keeps a row of the same height, so nothing under the part
+  // moves when the text comes.
+  if (!open) {
+    return {
+      texts: null,
+      action: (
+        <ActionRow slot="whole-text-show" onClick={() => setOpen(true)}>
+          {label}
+        </ActionRow>
+      ),
+    }
+  }
+  if (query.isSuccess) {
+    return {
+      texts: query.data,
+      action: (
+        <ActionRow slot="whole-text-less" onClick={() => setOpen(false)}>
+          Show less
+        </ActionRow>
+      ),
+    }
+  }
   // A retry keeps the error status while it fetches: it shows the skeleton.
   if (query.isError && !query.isFetching) {
     return {
@@ -80,36 +103,36 @@ export function useWholeText(
       ),
     }
   }
-  if (asked) {
-    // A line of text in the place of the action, at its height, so nothing
-    // under it moves when the text comes.
-    return {
-      texts: null,
-      action: (
-        <div
-          data-slot="whole-text-loading"
-          className="flex h-6 items-center px-2"
-        >
-          <Skeleton className="h-3 w-48" />
-        </div>
-      ),
-    }
-  }
+  // A line of text in the place of the action, at its height.
   return {
     texts: null,
     action: (
-      <div className="flex h-6 items-center text-muted-foreground">
-        <Button
-          data-slot="whole-text-show"
-          size="xs"
-          variant="ghost"
-          onClick={() => setAsked(true)}
-        >
-          {label}
-        </Button>
+      <div
+        data-slot="whole-text-loading"
+        className="flex h-6 items-center px-2"
+      >
+        <Skeleton className="h-3 w-48" />
       </div>
     ),
   }
+}
+
+function ActionRow({
+  slot,
+  onClick,
+  children,
+}: {
+  slot: string
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <div className="flex h-6 items-center text-muted-foreground">
+      <Button data-slot={slot} size="xs" variant="ghost" onClick={onClick}>
+        {children}
+      </Button>
+    </div>
+  )
 }
 
 /**

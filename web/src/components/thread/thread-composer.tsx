@@ -152,6 +152,10 @@ export function ThreadComposer({
     how: SendHow
   } | null>(null)
   const [filing, setFiling] = React.useState(false)
+  // The upload of "Send as a file". It is the guard of a second click, and
+  // a thread switch stops it: the draft stays in the store of drafts.
+  const filingNow = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => filingNow.current?.abort(), [])
   const setText = React.useCallback(
     (next: string) => {
       setTextState(next)
@@ -334,7 +338,7 @@ export function ThreadComposer({
   const empty = text.trim() === "" && files.length === 0 && notes.length === 0
 
   function submit(how: SendHow) {
-    if (empty || uploading || filing || controls.off) return
+    if (empty || uploading || filingNow.current !== null || controls.off) return
     const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
     const draft = draftOf({ text, attachments: refs, notes })
     // The entry limit, before the send: the runner refuses the same drafts.
@@ -362,7 +366,7 @@ export function ThreadComposer({
    * edit in that time keeps the draft in the field.
    */
   async function sendAsFile(how: SendHow) {
-    if (filing || controls.off) return
+    if (filingNow.current !== null || controls.off) return
     if (uploading) {
       setError("Wait for the files to upload.")
       return
@@ -377,10 +381,15 @@ export function ThreadComposer({
       if (over === null) submit(how)
       return
     }
+    const upload = new AbortController()
+    filingNow.current = upload
     setFiling(true)
     try {
       const words = new File([draft.text], MESSAGE_FILE, { type: "text/plain" })
-      const sent = fileDraft(draft, await client.upload(words, MESSAGE_FILE))
+      const ref = await client.upload(words, MESSAGE_FILE, upload.signal)
+      // The owner left the thread: nothing goes, and the draft stays.
+      if (upload.signal.aborted) return
+      const sent = fileDraft(draft, ref)
       const now = draftNow.current
       if (
         now.text !== before.text ||
@@ -401,10 +410,12 @@ export function ThreadComposer({
       }
       send(sent, how)
     } catch (failure: unknown) {
+      if (upload.signal.aborted) return
       setLarge(null)
       setError(`${MESSAGE_FILE}: ${reasonOf(failure)}`)
     } finally {
-      setFiling(false)
+      filingNow.current = null
+      if (!upload.signal.aborted) setFiling(false)
     }
   }
 
@@ -650,7 +661,8 @@ export function ThreadComposer({
           label="Message"
           empty={empty}
           send={{
-            pending: false,
+            // The upload of "Send as a file" shows on Send.
+            pending: filing,
             ready: primary !== null && !uploading,
             ...(primary === null ? {} : { label: primary.label }),
           }}

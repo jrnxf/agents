@@ -321,14 +321,23 @@ export type CutPart = "output" | "input" | "text"
 /**
  * The files that hold the whole strings of one part of a step: one for an
  * output or a text, one for each cut string of an input. A cut with no file
- * (`file: null`) has none, and keeps its cut text. Null when no cut of the
+ * (`file: null`), or with an id that is not a hash, has none, and keeps its
+ * cut text. Null when no cut of the
  * part has a file: then the part shows no action.
  */
 export function wholeFiles(step: StreamStep, part: CutPart): string[] | null {
   const files = (step.cuts ?? []).flatMap((cut) =>
-    cut.path[0] === part && cut.file !== null ? [cut.file] : [],
+    cut.path[0] === part && isFileId(cut.file) ? [cut.file] : [],
   )
   return files.length === 0 ? null : files
+}
+
+/**
+ * Whether `file` names a file of the runner: the hash of its bytes, 64 hex
+ * characters. Another id is never fetched, as no runner holds it.
+ */
+export function isFileId(file: string | null): file is string {
+  return file !== null && /^[0-9a-f]{64}$/.test(file)
 }
 
 /** A copy of `value` with `text` at `path`. A path that leads nowhere changes nothing. */
