@@ -501,25 +501,25 @@ function emptyFacts(): Facts {
   }
 }
 
-let toldSavedValue = false
+const toldSavedValue = new Set<string>()
 
 /**
  * A saved model or mode value as the thread takes it. A value over the cap,
  * saved before the cap, reads as "" (the default of the agent), never cut.
- * The runner logs it once.
+ * The runner logs it once for each thread.
  */
-function savedValue(value: string): string {
+function savedValue(value: string, thread: string): string {
   if (valueFits(value)) return value
-  if (!toldSavedValue) {
-    toldSavedValue = true
+  if (!toldSavedValue.has(thread)) {
+    toldSavedValue.add(thread)
     console.error(
-      "A saved model or mode value is over the cap, so the thread takes the default of the agent.",
+      `Thread ${thread}: a saved model or mode value is over the cap, so the thread takes the default of the agent.`,
     )
   }
   return ""
 }
 
-function observe(facts: Facts, entry: Entry) {
+function observe(facts: Facts, entry: Entry, thread: string) {
   const event = entry.event as
     | StoredEventBody
     | PrLinkEvent
@@ -542,9 +542,9 @@ function observe(facts: Facts, entry: Entry) {
       facts.title = event.title
       facts.parent = event.parent
       facts.settings = {
-        model: savedValue(event.model),
+        model: savedValue(event.model, thread),
         ...(event.effort ? { effort: event.effort } : {}),
-        permissionMode: savedValue(event.permissionMode),
+        permissionMode: savedValue(event.permissionMode, thread),
       }
       facts.ownerMode = facts.settings.permissionMode
       return
@@ -552,13 +552,13 @@ function observe(facts: Facts, entry: Entry) {
       if (event.title !== undefined) facts.title = event.title
       if (event.archived !== undefined) facts.archived = event.archived
       if (event.model !== undefined)
-        facts.settings.model = savedValue(event.model)
+        facts.settings.model = savedValue(event.model, thread)
       if (event.model !== undefined || event.effort !== undefined) {
         if (event.effort) facts.settings.effort = event.effort
         else delete facts.settings.effort
       }
       if (event.permissionMode !== undefined) {
-        facts.settings.permissionMode = savedValue(event.permissionMode)
+        facts.settings.permissionMode = savedValue(event.permissionMode, thread)
         if (event.by !== "agent")
           facts.ownerMode = facts.settings.permissionMode
       }
@@ -777,7 +777,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let agentMode: { turn: string; mode: string } | null = null
 
   const log = store.log(thread)
-  for (const entry of log?.entries ?? []) observe(facts, entry)
+  for (const entry of log?.entries ?? []) observe(facts, entry, thread)
   facts.seenSeq = store.seenSeq(thread) ?? 0
   /** The state name and the time it began (protocol 5.17). */
   let stateMark: StateMark | null = store.stateMark(thread)
@@ -1212,7 +1212,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (error instanceof LinkHeld) throw error
       fail(error)
     }
-    for (const entry of staged) observe(facts, entry)
+    for (const entry of staged) observe(facts, entry, thread)
     if (seen !== undefined) facts.seenSeq = seen
     if (staged.some((entry) => entry.event.type === "tool.result")) {
       changes.toolResult()

@@ -3560,5 +3560,46 @@ describe("the value cap of an option", () => {
       claudeThreadOptions(settings ?? { model: "x", permissionMode: "x" }),
     ).toEqual({})
     driver(h).release()
+    await waitFor(() => restarted.state(h.thread)?.state === "idle", "b ends")
+    // Bug: a saved thread.update over the cap came back whole too. The
+    // runner writes one row for each option, and the store then gets the
+    // long values, as a runner before the cap left them.
+    const option = (id: "model" | "permissionMode", value: string) =>
+      restarted.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "option.set",
+        option: id,
+        value,
+      })
+    expect((await option("model", "m2")).state).toBe("accepted")
+    expect((await option("permissionMode", "plan")).state).toBe("accepted")
+    await h.runner.stop()
+    const again = new Database(join(h.folder, STORE_FILE))
+    const updates = again
+      .query("SELECT seq, body FROM entries WHERE thread = ?")
+      .all(h.thread) as { seq: number; body: string }[]
+    let rewrote = 0
+    for (const row of updates) {
+      const entry = JSON.parse(row.body) as Entry
+      if (entry.event.type !== "thread.update") continue
+      const event = {
+        ...entry.event,
+        ...("model" in entry.event ? { model: overCap } : {}),
+        ...("permissionMode" in entry.event ? { permissionMode: overCap } : {}),
+      }
+      again
+        .query("UPDATE entries SET body = ? WHERE thread = ? AND seq = ?")
+        .run(JSON.stringify({ ...entry, event }), h.thread, row.seq)
+      rewrote += 1
+    }
+    again.close()
+    expect(rewrote).toBe(2)
+    const third = await h.start()
+    await third.ready
+    const now = (id: string) =>
+      third.state(h.thread)?.options.find((o) => o.id === id)?.value
+    expect(now("model")).toBe("")
+    expect(now("permissionMode")).toBe("")
   })
 })
