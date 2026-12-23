@@ -15,7 +15,7 @@ Later wave. Spec: [the screens of a thread](../spec.md), sections 5.3, 5.7 and 5
 7. **A line for a pending option.** An option change that needs a new process (runner spec 5.13) waits for the next message of the owner, and the live query and its tasks run on until then. While the change waits, one quiet line shows under the composer control of that option, such as "Applies with your next message". The line goes away when the next message starts the new process.
 8. **The fake source** gets one thread with two live tasks (one `shell`, one `agent`) and one thread whose last turn has `origin: "task"`. It answers `task.stop` as the runner does: it drops the task from the summary and writes the stop entry. It also gets one thread with a pending option change.
 
-The entries of items 5 and 6 are protocol additions, in `chat/protocol/`, with fixtures and their lines in the protocol spec. A reader skips an entry that it does not know.
+The entries of items 5 and 6 and the pending option of item 7 are protocol additions, in `chat/protocol/`, with fixtures and their lines in the protocol spec. Item 7 needs a field of the summary, such as an optional `pending`: the options that wait for a new process (`model`, `mode`, `effort`), set by the thread host when an option change needs a new process and cleared when the next message starts it. A reader skips an entry or a field that it does not know.
 
 ## The pick of the stop entry
 

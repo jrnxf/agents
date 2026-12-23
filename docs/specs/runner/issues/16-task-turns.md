@@ -33,6 +33,7 @@ Each pick is reversible.
 - An option change (`option.set`) reaches the live query at once, also during a turn of the owner, as Claude Code applies `/model` and a mode change in its process. It never ends the live query, so the background tasks of the owner live on. A change that needs a new process waits for the next message of the owner. Until then the live query keeps the stricter mode, and keeps a model or an effort that went back to none (runner spec 5.13).
 - A task turn applies the options that the live process can take before it begins. It ends the live query, with its tasks, only when it cannot run safely: a mode that Claude Code refused or did not take in time, or a link in place of the folder of the copies. The turn then never shows.
 - An option change between the start of a turn and the start of its query reaches the query before its stream.
+- A new query reads the options of the thread when it starts, with no wait between the read and the start. A change between the message and the start then needs no live call, so a live call that Claude Code refuses cannot leave the turn in a looser mode.
 - Each change of the options of a live query goes through one chain, in the order of its calls. Each link reads the options of the thread when it runs, not when it was queued. So two changes that overlap cannot leave an older, looser mode, also when a link outlives the grace time.
 - The `run.start` of a task turn names the model of the live query, which `begin` passes. The model of the last `run.start` can be older than an option change.
 - `task.stop` runs outside the lane of the thread, because it changes no state of the thread. So a slow stop does not hold the commands after it.
@@ -65,10 +66,14 @@ Each name says what the test asserts. The bug that it guards follows.
 8. "a turn after an option change starts a new process when a link replaces the copies folder": the turn joined the live query with the link.
 9. "an option change keeps the live query and its tasks until the next message": a change that needs a new process ended the tasks of the owner at once.
 10. "a mode that Claude Code refuses ends the live query before a task turn": the task turn ran in the mode that the owner left.
-11. "an option change before the query starts reaches the query": the turn ran with the options that its start read.
+11. "a mode change before the query starts runs the turn in the new mode": the turn ran with the options that its start read, and in bypassPermissions after a move to plan when Claude Code refused the live change.
 12. "a task turn with a pending change runs in the live query": a pending change that needs a new process, or a model that Claude Code refused, ended the live query and its tasks at a task turn.
 13. "option changes that overlap land in the order of the owner": two changes that overlapped left the older, looser mode and model.
 14. "the run.start of a task turn names the model of the live query": the log named the model of the last run.start after an option change.
+15. "a mode change that hangs lets the next message start a new process": a change that Claude Code never answered held the next message for ever.
+16. "a task description that holds the token reaches no client" (in `runner/mcp/redact.test.ts`): the task list of the summary sent the token of the thread.
+
+Test 12 also checks that a mode change lands after a model that Claude Code refused, so a rejected link does not close the chain.
 
 ## Files
 

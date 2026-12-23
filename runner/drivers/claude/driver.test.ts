@@ -1312,6 +1312,45 @@ describe("the Claude driver", () => {
     expect((await record.ended(task)).result.text).toBe("finished")
     expect(fake.calls[0]?.options.abortController?.signal.aborted).toBe(false)
     expect(fake.calls[0]?.changes).toEqual([])
+    // The refused model leaves the chain open: a later mode change lands.
+    options = { model: "claude-haiku-5-5", mode: "default" }
+    await driver.optionsChanged?.()
+    expect(fake.calls[0]?.changes).toEqual([{ mode: "default" }])
+  })
+
+  // A guard: a mode change that Claude Code never answers holds the chain
+  // of changes. The change of the owner returns after the grace time, and
+  // the next message starts a new process in place of a wait for ever
+  // (re-review 3 of PR 600).
+  test("a mode change that hangs lets the next message start a new process", async () => {
+    const record = recordingSink()
+    let options: ClaudeThreadOptions = { mode: "acceptEdits" }
+    const hang = (change: Record<string, unknown>) =>
+      "mode" in change ? new Promise<void>(() => {}) : undefined
+    const first = turnOne()
+    const fake = fakeQuery([
+      { messages: first, holdAt: first.length, onChange: hang },
+      { messages: load("text") },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      options: () => options,
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+      stopGraceMs: 20,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    options = { mode: "default" }
+    await driver.optionsChanged?.()
+    await driver.start("turn-2", { id: "d2", text: "Say hi." })
+    const ended = record.ended("turn-2").then(() => "ended")
+    const late = new Promise((resolve) => setTimeout(resolve, 2_000, "late"))
+    expect(await Promise.race([ended, late])).toBe("ended")
+    expect(fake.calls).toHaveLength(2)
+    expect(fake.calls[1]?.options.permissionMode).toBe("default")
   })
 
   // Bug: two changes of the options that overlapped each checked the
@@ -1394,12 +1433,15 @@ describe("the Claude driver", () => {
   })
 
   // Bug: an option change after the start of a turn and before its query
-  // started found no query, and the turn ran with the options that its
-  // start read (review of PR 600).
-  test("an option change before the query starts reaches the query", async () => {
+  // started reached the query only as a live change. When Claude Code
+  // refused it, the turn of the owner ran in the mode that the owner left:
+  // bypassPermissions after a move to plan (re-review 3 of PR 600).
+  test("a mode change before the query starts runs the turn in the new mode", async () => {
     const record = recordingSink()
-    let options: ClaudeThreadOptions = { mode: "acceptEdits" }
-    const fake = fakeQuery([{ messages: load("text") }])
+    let options: ClaudeThreadOptions = { mode: "bypassPermissions" }
+    const refuse = (change: Record<string, unknown>) =>
+      "mode" in change ? Promise.reject(new Error("refused")) : undefined
+    const fake = fakeQuery([{ messages: load("text"), onChange: refuse }])
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
@@ -1407,13 +1449,15 @@ describe("the Claude driver", () => {
       query: fake.query,
       now: () => 0,
       beforeQuery: async () => {
-        options = { mode: "default" }
+        options = { mode: "plan" }
       },
     })
     await driver.start("turn-1", { id: "d1", text: "Say hi." })
     await record.ended("turn-1")
-    expect(fake.calls[0]?.options.permissionMode).toBe("acceptEdits")
-    expect(fake.calls[0]?.changes).toEqual([{ mode: "default" }])
+    expect(fake.calls[0]?.options.permissionMode).toBe("plan")
+    expect(fake.calls[0]?.options).not.toHaveProperty(
+      "allowDangerouslySkipPermissions",
+    )
   })
 
   // Bug: a stop while the runner restores its CLI still starts Claude Code,

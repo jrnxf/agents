@@ -107,3 +107,20 @@ test("the held tail of a cut tool output adds to it", () => {
   }
   expect(shown).toBe("new output abc")
 })
+
+// Bug: a background task named the token of its thread in its command, and
+// the task list of the summary sent it to each client (review of PR 600).
+test("a task description that holds the token reaches no client", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const description = `curl -H 'Bearer ${token}' x`
+  sink.tasks([{ id: "t1", kind: "shell", description, startedAt: 0 }])
+  expect(record.calls.map((c) => c.kind)).toEqual(["tasks"])
+  expect(JSON.stringify(record.calls)).not.toContain(token)
+})

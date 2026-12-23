@@ -1222,14 +1222,19 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
+      // The query starts with the options of now. An option change between
+      // `begin` and here found no query to take it, and a live change that
+      // Claude Code refuses would leave the turn in the mode that the owner
+      // left. No await between this read and `q.query`, so no change falls
+      // in a gap.
+      const options = { ...config.options() }
+      q.options = options
+      q.bypass = options.mode === "bypassPermissions"
       const running = query({
         prompt: q.input.iterable,
         options: queryOptions(q, session?.sessionId ?? null, files),
       })
       q.query = running
-      // An option change between `begin` and here found no query to take
-      // it. The query takes it now, before the stream.
-      await settles(change(q, () => live(q)))
       for await (const message of running) {
         if (
           message.type === "system" &&
@@ -1404,8 +1409,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     if (steerable !== null && steerable.waiting === null) {
       throw new Error(`The turn ${steerable.id} still runs.`)
     }
-    // Capture the same settings as the core even when a previous process
-    // delays this query until after an option change.
+    // The options of now decide whether the turn joins the live query. A
+    // new query reads them again when it starts (see `run`).
     const options = { ...config.options() }
     const open = current
     if (resumed === null && joinable(open)) {
