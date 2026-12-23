@@ -31,8 +31,9 @@ export type SourceConfig = {
  * - `retrying`: a read failed, and the app tries again.
  * - `refused`: the source refused the version of the app, or answered a
  *   4xx that a new try does not change (such as 401 or 404). The app stops
- *   and shows `problem`. A 401 also sets `signinRequired`, and the other
- *   sources go on: the shell keeps the runner threads.
+ *   and shows `problem`. A 401 with the code `signin_required` also sets
+ *   `signinRequired`, and the other sources go on: the shell keeps the
+ *   runner threads.
  */
 export type SourceConnection = "connecting" | "open" | "retrying" | "refused"
 
@@ -60,8 +61,9 @@ export type SourceState = {
   /** The side that must update so the app reads the source, or null. */
   update: "app" | "source" | null
   /**
-   * The source answered 401: this device holds no valid credential for it,
-   * as after a removal from the hub (sign-in spec 5.11). The connection is
+   * The source answered 401 with the code `signin_required`: this device
+   * holds no valid credential for it, as after a removal from the hub
+   * (sign-in spec 5.11). Another 401 does not set it. The connection is
    * `refused`, and each screen that reads the source says "This device was
    * removed from the hub. Pair again."
    */

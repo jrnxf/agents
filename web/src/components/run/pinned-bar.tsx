@@ -141,14 +141,78 @@ export function useLeftView(anchors: Anchors): boolean {
 }
 
 /**
+ * True when the buttons leave the frame at the end of the transcript, so the
+ * pinned bar shows there. The room of the bar (useBarRoom) follows this, not
+ * the bar: a room that came with the bar made the transcript taller as the
+ * view reached the end, and the scroller followed the new end in a second
+ * step. The jump of the "Latest" pill moved 48px one frame later under
+ * reduced motion, and its smooth scroll ended in a snap. The answer does not
+ * depend on the scroll, so a scroll never changes the height of the
+ * transcript. It is read again when the transcript or its view changes size.
+ */
+export function useLeftAtEnd(anchors: Anchors): boolean {
+  const [left, setLeft] = React.useState(false)
+  React.useLayoutEffect(() => {
+    const [first] = anchors.values()
+    if (first === undefined) return
+    const viewport = first.closest<HTMLElement>(
+      "[data-slot=message-scroller-viewport]",
+    )
+    if (viewport === null) return
+    const check = () =>
+      setLeft(
+        leavesFrame(
+          anchors,
+          viewport,
+          viewport.scrollHeight - viewport.clientHeight,
+        ),
+      )
+    check()
+    // The queue and the room of the bar set the height of the spacer at the
+    // end of the transcript, so they change its size too.
+    const sizes = new ResizeObserver(check)
+    sizes.observe(viewport)
+    for (const box of viewport.children) sizes.observe(box)
+    return () => sizes.disconnect()
+  }, [anchors])
+  return anchors.size > 0 && left
+}
+
+/**
+ * True when no buttons would be in view at the scroll position `top`, as
+ * useLeftView counts them.
+ */
+function leavesFrame(
+  anchors: Anchors,
+  viewport: HTMLElement,
+  top: number,
+): boolean {
+  const view = viewport.getBoundingClientRect()
+  const frameTop = view.top + viewport.clientTop
+  const frameBottom = frameTop + viewport.clientHeight - overlayHeight(viewport)
+  const by = top - viewport.scrollTop
+  return [...anchors.values()].every((anchor) => {
+    const box = anchor.getBoundingClientRect()
+    // Buttons in a closed panel have no box, and the observer does not see
+    // them either.
+    if (box.height === 0) return true
+    const shown =
+      Math.min(box.bottom - by, frameBottom) - Math.max(box.top - by, frameTop)
+    return shown / box.height < IN_VIEW_RATIO
+  })
+}
+
+/**
  * Hides the "Latest" pill of the transcript while it lies over the buttons
  * at the steps, so they stay in reach. The pill keeps its place above the
  * composer, as the scroll button of T3 Code does, and the buttons win the
  * spot: it sets data-pill-over-buttons on the run view, and the pill hides
  * on it (ConversationScrollButton). A queue of notes or a short view can
  * put the buttons in the strip of the pill. The check runs in a layout
- * effect and in the scroll and observer callbacks, before the frame paints,
- * so the pill never shows over the buttons for a frame.
+ * effect and in the scroll and observer callbacks, so the pill hides before
+ * the frame of each scroll event paints. A scroll that a script sets in an
+ * animation frame can still show the pill over the buttons for one frame,
+ * until its scroll event.
  */
 export function usePillClear(anchors: Anchors): void {
   React.useLayoutEffect(() => {
@@ -288,7 +352,9 @@ export function useFollowToTarget(key: string | null): void {
 /**
  * Gives the transcript room at its end for the pinned bar that lies over it,
  * so the last message stays in reach. It sets --conversation-bar
- * (ConversationContent) on the run view while the bar shows.
+ * (ConversationContent) on the run view while the box of the bar is in the
+ * page: while the bar shows, and while it waits hidden for the end
+ * (useLeftAtEnd).
  */
 export function useBarRoom(): React.RefCallback<HTMLDivElement> {
   return React.useCallback((box: HTMLDivElement | null) => {
@@ -316,22 +382,28 @@ export function useBarRoom(): React.RefCallback<HTMLDivElement> {
 export function PinnedBar({
   target,
   onJump,
+  hidden = false,
 }: {
   target: PinnedTarget
   onJump: () => void
+  /** The bar holds its room hidden, so it is not the pinned bar yet. */
+  hidden?: boolean
 }) {
+  const slot = hidden ? undefined : "pinned-bar"
   if (target.kind === "approval") {
-    return <ApprovalChip target={target} onJump={onJump} />
+    return <ApprovalChip target={target} onJump={onJump} slot={slot} />
   }
-  return <FailedBar target={target} onJump={onJump} />
+  return <FailedBar target={target} onJump={onJump} slot={slot} />
 }
 
 function ApprovalChip({
   target,
   onJump,
+  slot,
 }: {
   target: PinnedTarget & { kind: "approval" }
   onJump: () => void
+  slot: string | undefined
 }) {
   const controls = useRunControls()
   const error =
@@ -348,7 +420,7 @@ function ApprovalChip({
     <>
       <button
         type="button"
-        data-slot="pinned-bar"
+        data-slot={slot}
         onClick={onJump}
         className="bar-in mb-2 flex h-10 w-full items-center gap-2 rounded-full border bg-card pr-3 pl-2 text-left shadow-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
       >
@@ -382,9 +454,11 @@ function ApprovalChip({
 function FailedBar({
   target,
   onJump,
+  slot,
 }: {
   target: PinnedTarget & { kind: "failed" }
   onJump: () => void
+  slot: string | undefined
 }) {
   const controls = useRunControls()
   const { stepNumber } = target
@@ -393,7 +467,7 @@ function FailedBar({
     stepNumber === null ? "Jump to the end" : `Jump to step ${stepNumber}`
   return (
     <div
-      data-slot="pinned-bar"
+      data-slot={slot}
       className="bar-in mb-2 flex items-center gap-2.5 rounded-xl border bg-card py-2 pr-2 pl-3 shadow-sm"
     >
       <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-destructive/10 text-destructive [&_svg]:size-4">

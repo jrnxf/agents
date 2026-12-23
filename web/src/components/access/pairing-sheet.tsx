@@ -302,20 +302,23 @@ function PairingBody({ kind, active }: { kind: AccessKind; active: boolean }) {
   const read =
     open !== null && status != null && status.id === open.id ? status : null
   const state = read === null ? "open" : pairingStateOf(read.state)
-  // The hub says the pairing is no longer open.
-  const hubEnded = gone || state !== "open"
+  // The hub itself says the pairing is used or ended. A 404 does not count:
+  // a proxy can answer it while the hub restarts, and the code may still
+  // work there.
+  const hubEnded = state !== "open"
   const shown: Phase =
     open === null
       ? phase
       : state === "used" && read?.usedBy != null
         ? { kind: "used", by: read.usedBy }
-        : hubEnded || open.expiresAt <= now
+        : hubEnded || gone || open.expiresAt <= now
           ? { kind: "ended" }
           : phase
 
   // A pairing that the hub used or ended needs no end, and after a redeem
   // the list reads the new row. A pairing that ended only on the clock of
-  // the browser may still be open on the hub, so it ends there too.
+  // the browser, or on a 404, may still be open on the hub, so it ends there
+  // too. A DELETE that gets a 404 does no harm.
   React.useEffect(() => {
     if (shown.kind === "open") return
     const id = held.current

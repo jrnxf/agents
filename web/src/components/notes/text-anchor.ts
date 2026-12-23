@@ -395,6 +395,8 @@ export type Selected = {
 // pointer to come up. A key (Shift and an arrow) or a long press on a phone
 // changes the selection with no pointer down.
 const targets = new Set<TextTarget>()
+// The readers of the set of targets, for `useTextTargetShown`.
+const targetListeners = new Set<() => void>()
 const listeners = new Set<() => void>()
 let selected: Selected | null = null
 let pointerDown = false
@@ -461,8 +463,10 @@ export function addTarget(target: TextTarget): () => void {
     document.addEventListener("selectionchange", onSelectionChange)
   }
   targets.add(target)
+  for (const listener of targetListeners) listener()
   return () => {
     targets.delete(target)
+    for (const listener of targetListeners) listener()
     if (selected?.target === target) setSelected(null)
     if (targets.size > 0) return
     document.removeEventListener("pointerdown", onPointerDown, true)
@@ -470,6 +474,32 @@ export function addTarget(target: TextTarget): () => void {
     document.removeEventListener("pointercancel", onPointerUp, true)
     document.removeEventListener("selectionchange", onSelectionChange)
   }
+}
+
+/**
+ * The target on the page that shows the stored text of the entry `seq`, or
+ * undefined when none shows it (a folded step, an entry out of the range).
+ */
+export function textTargetOf(seq: number): TextTarget | undefined {
+  return [...targets].find((t) => t.seq === seq && t.root.isConnected)
+}
+
+function subscribeTargets(listener: () => void): () => void {
+  targetListeners.add(listener)
+  return () => targetListeners.delete(listener)
+}
+
+/**
+ * True while the page shows the stored text of the entry `seq`. A fold that
+ * opens or closes adds or removes the target, and the caller renders again.
+ * Null `seq`: false.
+ */
+export function useTextTargetShown(seq: number | null): boolean {
+  return React.useSyncExternalStore(
+    subscribeTargets,
+    () => seq !== null && textTargetOf(seq) !== undefined,
+    () => false,
+  )
 }
 
 export function subscribeSelection(listener: () => void): () => void {
