@@ -6,10 +6,14 @@
 // from the runner of this Mac, on its socket, so a thread of another runner
 // or a copy from the hub opens nothing. The real path of the file must stay
 // inside the work tree of that folder, so a `..` part, an absolute path
-// elsewhere or a symbolic link out of it opens nothing.
+// elsewhere or a symbolic link out of it opens nothing. A path names a file
+// only: a folder or a `.code-workspace` file would open as a workspace.
 //
-// The editor URL comes from the table here, never from the window, so the
-// rule of links.ts (only `https:` and `mailto:` from the window) stays.
+// The app comes from the table here, never from the window, so the rule of
+// links.ts (only `https:` and `mailto:` from the window) stays. An editor
+// starts with `open -a <app> <path>`, as GitHub Desktop starts it, with no
+// dialog. Only a line needs the editor URL, and VS Code asks the owner to
+// confirm each such URL until the owner allows local paths.
 // Finder only shows an item: `shell.openPath` would run the default app of
 // a file (a `.command` file runs in Terminal) or start a folder that is an
 // app bundle.
@@ -19,6 +23,7 @@ import {
   PROTOCOL_VERSION_HEADER,
 } from "@jrnxf/agents/chat/protocol"
 import { app, shell } from "electron"
+import { execFile } from "node:child_process"
 import { lstat, realpath, stat } from "node:fs/promises"
 import { request as httpRequest, type IncomingMessage } from "node:http"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
@@ -33,8 +38,10 @@ import { type Feature } from "./feature"
 
 /**
  * The apps of "Open in", in the order of the menu: the editors that Claude
- * Code desktop and Orca name, then Finder. Each editor opens a file at a
- * line with `<scheme>://file/<path>:<line>`, the form of the VS Code docs.
+ * Code desktop names, then Finder. Each editor opens a file at a line with
+ * `<scheme>://file/<path>:<line>`. The VS Code docs give that form, and Zed
+ * parses it (`crates/zed/src/zed/open_listener.rs`). No source gives the
+ * form of Cursor: it is assumed from the VS Code fork.
  */
 const EDITORS = [
   { id: "vscode", scheme: "vscode" },
@@ -44,6 +51,8 @@ const EDITORS = [
 ] as const
 
 const FINDER = "finder"
+/** `open` of macOS, by its full path, so no `PATH` entry can stand in. */
+const OPEN = "/usr/bin/open"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_PATH = 4096
@@ -168,8 +177,13 @@ function runnerThreads(): Promise<unknown> {
   })
 }
 
-/** The folder of a thread of the runner of this Mac, or a refusal code. */
-async function folderOf(thread: string): Promise<string | Refusal> {
+type Place = { folder: string; repository: boolean }
+
+/**
+ * The folder of a thread of the runner of this Mac, and whether the thread
+ * works in a repository, or a refusal code.
+ */
+async function placeOf(thread: string): Promise<Place | Refusal> {
   let body: unknown
   try {
     body = await runnerThreads()
@@ -180,21 +194,24 @@ async function folderOf(thread: string): Promise<string | Refusal> {
   if (!Array.isArray(threads)) return refuse("runner_unreachable")
   const summary = (threads as unknown[]).find(
     (one) => (one as { id?: unknown } | null)?.id === thread,
-  ) as { place?: { folder?: unknown } } | undefined
+  ) as { place?: { folder?: unknown; repository?: unknown } } | undefined
   if (summary === undefined) return refuse("thread_not_here")
   const folder = summary.place?.folder
   if (typeof folder !== "string" || !isAbsolute(folder)) {
     return refuse("no_folder")
   }
-  return folder
+  return { folder, repository: typeof summary.place?.repository === "string" }
 }
 
 /**
  * The top of the work tree of a folder: the first folder up from it that
- * holds a `.git` entry, as git finds it. The folder itself when none does.
- * It runs no git: a repository can set a program in its config.
+ * holds a `.git` entry, as git finds it. The folder itself when none does,
+ * or when the thread has no repository: a thread in `~/proj` would else
+ * reach all of `~` through a `.git` in the home folder. It runs no git: a
+ * repository can set a program in its config.
  */
-async function topOf(folder: string): Promise<string> {
+async function topOf(folder: string, repository: boolean): Promise<string> {
+  if (!repository) return folder
   for (let dir = folder; ; dir = dirname(dir)) {
     try {
       await lstat(join(dir, ".git"))
@@ -216,21 +233,28 @@ function inside(root: string, path: string): boolean {
 }
 
 /**
- * The editor URL of a real path. Each part is encoded, so a `#`, a `?` or a
- * `%` in a name stays part of the path and opens that file.
+ * The editor URL of a file at a line. Each part of the real path is
+ * encoded, so a `#`, a `?` or a `%` in a name stays part of the path and
+ * opens that file.
  */
-export function editorUrl(
-  scheme: string,
-  path: string,
-  options: { folder: boolean; line?: number },
-): string {
+function editorUrl(scheme: string, path: string, line: number): string {
   const encoded = path.split("/").map(encodeURIComponent).join("/")
-  const end = options.folder
-    ? "/"
-    : options.line === undefined
-      ? ""
-      : `:${options.line}`
-  return `${scheme}://file${encoded}${end}`
+  return `${scheme}://file${encoded}:${line}`
+}
+
+/** Starts an app on a path with `open -a`: an argument list, no shell. */
+function launch(appPath: string, target: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      OPEN,
+      ["-a", appPath, target],
+      { timeout: CALL_TIMEOUT_MS },
+      (error) => {
+        if (error === null) resolve()
+        else reject(error)
+      },
+    )
+  })
 }
 
 export async function openInEditor(raw: unknown): Promise<OpenInEditorResult> {
@@ -240,23 +264,23 @@ export async function openInEditor(raw: unknown): Promise<OpenInEditorResult> {
   if (editor === undefined && request.editor !== FINDER) {
     return refuse("editor_unknown")
   }
-  const folder = await folderOf(request.thread)
-  if (typeof folder !== "string") return folder
+  const place = await placeOf(request.thread)
+  if ("ok" in place) return place
   let realFolder: string
   try {
-    realFolder = await realpath(folder)
+    realFolder = await realpath(place.folder)
     if (!(await stat(realFolder)).isDirectory()) return refuse("folder_gone")
   } catch {
     return refuse("folder_gone")
   }
-  const top = await topOf(realFolder)
+  const top = await topOf(realFolder, place.repository)
   let target = realFolder
-  let isFolder = true
   if (request.path !== undefined) {
     const base = request.base === "top" ? top : realFolder
     const asked = isAbsolute(request.path)
       ? request.path
       : join(base, request.path)
+    let isFolder: boolean
     try {
       target = await realpath(asked)
       isFolder = (await stat(target)).isDirectory()
@@ -264,25 +288,43 @@ export async function openInEditor(raw: unknown): Promise<OpenInEditorResult> {
       return refuse("file_gone")
     }
     if (!inside(top, target)) return refuse("outside_the_folder")
+    // A link or a Changes row names a file. A folder, or a workspace file,
+    // opens in the editor as a workspace, with its tasks and settings.
+    if (isFolder) return refuse("not_a_file")
+    if (
+      editor !== undefined &&
+      target.toLowerCase().endsWith(".code-workspace")
+    ) {
+      return refuse("workspace_file")
+    }
   }
+  // The checks above read the disk, then the app opens the path. A symbolic
+  // link that the agent swaps in between can still point the app elsewhere.
+  // The window cannot do that swap: only a process that writes the work tree.
   if (editor === undefined) {
     shell.showItemInFolder(target)
     console.log("[editor] showed an item in Finder")
     return { ok: true }
   }
-  if ((await appOf(editor.scheme)) === null) return refuse("editor_missing")
-  const url = editorUrl(editor.scheme, target, {
-    folder: isFolder,
-    line: request.line,
-  })
+  const found = await appOf(editor.scheme)
+  if (found === null || !isAbsolute(found.path)) {
+    return refuse("editor_missing")
+  }
+  // VS Code reads each part between two `:` that is a number as the line
+  // (`/web/b:7:3` reads as `/web/b` at line 7, `parseLineAndColumnAware`),
+  // so a path with a `:` opens with no line.
+  const line = target.includes(":") ? undefined : request.line
   try {
-    await shell.openExternal(url)
+    if (line === undefined) await launch(found.path, target)
+    else {
+      await shell.openExternal(editorUrl(editor.scheme, target, line))
+    }
   } catch {
     return refuse("editor_failed")
   }
   // The id of the editor only: a path names the owner's projects.
   console.log(
-    `[editor] opened ${isFolder ? "a folder" : "a file"} in ${editor.id}`,
+    `[editor] opened ${request.path === undefined ? "a folder" : "a file"} in ${editor.id}`,
   )
   return { ok: true }
 }

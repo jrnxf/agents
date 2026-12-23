@@ -133,7 +133,7 @@ function MarkdownLink({
       <button
         type="button"
         data-slot="markdown-file-link"
-        className="cursor-pointer text-left underline underline-offset-2"
+        className="cursor-pointer text-left underline underline-offset-3"
         onClick={() => openPath(local)}
       >
         {children}
