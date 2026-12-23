@@ -9,7 +9,7 @@ Spec: [the screens of a thread](../spec.md), section 5.6. The list travels in th
 1. The Claude driver gives the commands of Claude Code: the rows from `initializationResult()` and each `commands_changed` message, the tags from the `init` message. The commands of the terminal stay out.
 2. The ACP driver gives the commands from `available_commands_update`.
 3. The thread host sends the last list in the `session` frame. The core keeps the last list of each provider and folder for a new thread. Nothing goes to the store.
-4. The composer opens a menu on a `/` at the start of the draft. A pick puts `/name ` in the field.
+4. The composer opens a menu on a `/` at the start of the draft. A pick puts `/name ` in the field. A row with an unknown source shows as "user".
 
 ## Why
 
@@ -34,6 +34,7 @@ Claude Code and the other agents take a command or a skill as `/name` at the sta
 3. "the commands of the driver reach the state, and a new thread in the place starts with them" (the runner core)
 4. "the slash menu opens only for a slash at the start of the draft" (the query of the menu)
 5. "the commands of an ACP agent reach the sink, and an empty list clears them" (the ACP driver)
+6. "a huge list of an ACP agent is cut before it reaches the state" (the runner core)
 
 ## Dependencies
 

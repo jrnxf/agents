@@ -55,7 +55,7 @@ export function CommandRow({ command }: { command: SlashCommand }) {
         {command.description}
       </span>
       <span className="shrink-0 text-xs text-muted-foreground">
-        {SOURCE_LABEL[command.source]}
+        {SOURCE_LABEL[command.source] ?? "user"}
       </span>
     </span>
   )
