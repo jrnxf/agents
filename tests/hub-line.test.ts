@@ -203,19 +203,24 @@ async function runTurn(
         draft: { id: crypto.randomUUID(), text },
         how: "auto",
       }
-  // The same deadline as the wait for the result, so a receipt that never
-  // comes fails with its name before the limit of the test.
+  // The receipt and the result share one 20s budget, so a slow receipt and a
+  // turn that never ends fail with a name before the 30s limit of the test.
+  const deadline = Date.now() + 20_000
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(new Error(`Timed out: the receipt of the turn "${text}"`))
-    }, 20_000)
+    }, deadline - Date.now())
   })
   const receipt = await Promise.race([core.command(command), late]).finally(
     () => clearTimeout(timer),
   )
   expect(receipt.state).not.toBe("refused")
-  await waitFor(() => results(core, thread) > before, `the turn "${text}" ends`)
+  await waitFor(
+    () => results(core, thread) > before,
+    `the turn "${text}" ends`,
+    Math.max(0, deadline - Date.now()),
+  )
 }
 
 /** A pairing with a credential that the hub made for this runner. */
