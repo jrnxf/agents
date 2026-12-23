@@ -4,6 +4,8 @@
 // color, so it stays neutral.
 import { cn } from "@/lib/utils"
 
+import type { AppIcon } from "../../../desktop/contract"
+
 /** The two paths of the leaf, in a 256 x 256 box. */
 function LeafPaths() {
   return (
@@ -53,6 +55,48 @@ export function Leaf({ className }: { className?: string }) {
       className={cn("text-brand", className)}
     >
       <LeafPaths />
+    </svg>
+  )
+}
+
+/** The colors of each app icon: the tile, then the leaf. */
+const APP_ICON_COLORS = {
+  "dark-on-green": ["#c2de67", "#171717"],
+  "green-on-dark": ["#171717", "#c2de67"],
+  "white-on-dark": ["#171717", "#fafafa"],
+} as const satisfies Record<AppIcon, readonly [string, string]>
+
+/**
+ * One app icon as a small tile, in the box of the favicon (web/public). It is
+ * decoration: the control that holds it gives the name. On a dark theme, a
+ * faint ring keeps the edge of a dark tile.
+ */
+export function AppIconTile({
+  icon,
+  className,
+}: {
+  icon: AppIcon
+  className?: string
+}) {
+  const [tile, leaf] = APP_ICON_COLORS[icon]
+  return (
+    <svg viewBox="0 0 32 32" aria-hidden className={className}>
+      <rect width="32" height="32" rx="7" fill={tile} />
+      <svg x="5" y="5" width="22" height="22" viewBox="32 32 192 192">
+        <g fill={leaf}>
+          <LeafPaths />
+        </g>
+      </svg>
+      <rect
+        x="0.75"
+        y="0.75"
+        width="30.5"
+        height="30.5"
+        rx="6.25"
+        fill="none"
+        strokeWidth="1.5"
+        className="stroke-transparent dark:stroke-white/10"
+      />
     </svg>
   )
 }
