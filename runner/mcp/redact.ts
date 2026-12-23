@@ -212,14 +212,6 @@ export function redactedSink(
   const scan = new RegExp(`(${gap})|[A-Za-z0-9_-]+`, "gu")
   const gapAt = new RegExp(gap, "uy")
   const endsWithGap = new RegExp(`(?:${gap})$`, "u")
-  // A JSON escape or a colour code that the end of a live text cuts: a lone
-  // backslash, `\u` with fewer than 4 hex digits, or an escape character with
-  // the start of its code. A code of more than 64 parameter bytes does not
-  // wait, so a long one cannot hold the stream back.
-  const cutEscape = new RegExp(
-    String.raw`(?:\\(?:u[0-9A-Fa-f]{0,3})?|\x1b(?:\[[0-9;?]{0,64})?)$`,
-    "u",
-  )
 
   // The text with each piece of the token marked that touches a cut or a
   // gap in it, as the live path marks a piece at a break. `start` and `end`
@@ -272,44 +264,6 @@ export function redactedSink(
     return eachString(json, (text) => markRuns(redact(text), "", true, true))
   }
 
-  // The escape at the end of a held tail that a delta break cut, or "".
-  function cutEscapeOf(text: string): string {
-    return cutEscape.exec(text.slice(-72))?.[0] ?? ""
-  }
-
-  // The start of an escape, up to the token characters of its end.
-  const escapeStart = new RegExp(
-    String.raw`(?:\\(?:u[0-9A-Fa-f]{0,3})?|\x1b\[[0-9;?]{0,64})$`,
-    "u",
-  )
-
-  // The end of a live text that waits for the next delta: its run of token
-  // characters, up to one less than a token. When the text ends with a cut
-  // escape, the escape waits too, with the run of token characters before
-  // it, so the next delta sees the escape whole as a gap.
-  function heldOf(text: string): string {
-    const escape = cutEscapeOf(text)
-    if (escape === "") return tailOf(text, hold)
-    const body = text.slice(0, text.length - escape.length)
-    const from = body.length - tailOf(body, hold).length
-    // A cut escape starts a gap or a character that the token does not
-    // hold. So when the run before it is longer than the hold, the run goes
-    // out now, marked as a run before a gap, and only the escape waits.
-    if (from > 0 && tokenChar.test(body.charAt(from - 1))) {
-      return escape
-    }
-    // The run before a cut escape can end a whole escape, such as the `n`
-    // of `\n\`. That escape goes out whole, so it stays one gap.
-    const inside = escapeStart.exec(body.slice(Math.max(0, from - 72), from))
-    if (inside !== null) {
-      gapAt.lastIndex = from - inside[0].length
-      if (gapAt.test(body) && gapAt.lastIndex > from) {
-        return body.slice(gapAt.lastIndex) + escape
-      }
-    }
-    return body.slice(from) + escape
-  }
-
   // The characters of the token itself.
   const alphabet = new Set(token)
 
@@ -331,23 +285,16 @@ export function redactedSink(
 
   // A held tail that goes out before the rest of its text: what can be the
   // rest of the token dropped after a mark, or with its end that is a piece
-  // of the token marked. A cut escape at its end goes out as it is.
+  // of the token marked.
   function tailAlone(stream: Stream): string {
-    const escape = cutEscapeOf(stream.held)
-    const run = stream.held.slice(0, stream.held.length - escape.length)
-    if (stream.marking) return afterMark(run) + escape
+    if (stream.marking) return afterMark(stream.held)
     // After a break or a gap, the tail can start with the rest of a token
     // and end with other token characters glued to it.
     if (stream.broken || stream.gap) {
-      const start = markStart(stream.edge, run, token)
-      // A cut escape after the run is a gap too, so the rest of the run
-      // after the mark has its end marked as well.
-      if (start !== run && escape !== "") {
-        return mark + markEnd("", start.slice(mark.length), token) + escape
-      }
-      if (start !== run) return start
+      const start = markStart(stream.edge, stream.held, token)
+      if (start !== stream.held) return start
     }
-    return markEnd(stream.edge, run, token) + escape
+    return markEnd(stream.edge, stream.held, token)
   }
 
   // Sends a text of the stream. `marked` is true when the text ends with a
@@ -359,7 +306,7 @@ export function redactedSink(
     stream.edge = tailOf(stream.edge + text, token.length - 1)
     if (text !== "") {
       stream.marking = marked
-      stream.gap = endsWithGap.test(text.slice(-128))
+      stream.gap = endsWithGap.test(text.slice(-64))
     }
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
@@ -391,8 +338,8 @@ export function redactedSink(
     // and the tail before it goes out alone.
     if (delta.type === "command.delta" && delta.at !== stream.taken) {
       const text = stream.held === "" ? "" : tailAlone(stream)
-      // A held tail has token characters only, up to a cut escape, so a mark
-      // at its end is the sink's.
+      // A held tail has token characters only, so a mark at its end is the
+      // sink's.
       if (text !== "") out(turn, stream, text, text.endsWith(mark))
       stream.held = ""
       stream.broken = true
@@ -412,7 +359,7 @@ export function redactedSink(
         : markStart(stream.edge, text, token)
       stream.broken = false
     }
-    const tail = heldOf(text)
+    const tail = tailOf(text, hold)
     stream.held = tail
     // Each run of token characters that went out whole and touches a gap or
     // a cut is marked, so a token that a line break splits does not go out.
@@ -421,7 +368,7 @@ export function redactedSink(
       text.slice(0, text.length - tail.length),
       stream.edge,
       stream.gap,
-      tail !== "" && !tokenChar.test(tail.charAt(0)),
+      false,
     )
     // A delta with no text to send yet sends nothing, unless it cuts. A mark
     // at the end of what goes out is the sink's, unless the agent wrote it:
