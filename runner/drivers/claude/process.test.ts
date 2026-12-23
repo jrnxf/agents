@@ -234,6 +234,7 @@ test("a background process that calls setsid ends with its turn", async () => {
   const driver = makeClaudeDriver({
     sink: record.sink,
     cwd: dir,
+    projectSettings: () => true,
     options: () => ({}),
     query: fake.query,
     records: dir,
