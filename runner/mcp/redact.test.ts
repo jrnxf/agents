@@ -766,6 +766,11 @@ const namedRows: readonly {
     token: gridToken,
     steps: [` pY1UpY${"q".repeat(42)}`, { end: "cut" }, "Yr!"],
   },
+  {
+    name: "PR 764 re-check: a cut after 10 characters that the scan keeps",
+    token: gridToken,
+    steps: [` pY1UYQFBtg${"q".repeat(42)}`, { end: "cut" }, "r!"],
+  },
 ]
 
 // The stored texts by name. Each one goes whole into a tool result, an
@@ -963,6 +968,9 @@ test("the text of a cut completes a window that a client got, and only that one"
   const cuts = [
     { output: ` pY1UpY${"q".repeat(42)}`, cut: "Yr!", shown: "[redacted]!" },
     { output: ` pY1UY${"q".repeat(42)}`, cut: "rztFn!", shown: "rztFn!" },
+    // The scan keeps 10 characters, because 9 lose this one: the client got
+    // " pY1UY" and joins it with "r".
+    { output: ` pY1UYQFBtg${"q".repeat(42)}`, cut: "r!", shown: "[redacted]!" },
   ]
   for (const { output, cut, shown } of cuts) {
     const steps: GridStep[] = [output, { end: "cut" }, cut]
