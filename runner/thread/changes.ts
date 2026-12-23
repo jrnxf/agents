@@ -10,7 +10,10 @@
 // (at most once in 500ms), at each turn end, at a change in the work tree,
 // `HEAD`, the index or a ref that matters (a file watcher, about 200ms
 // after the last change), and 5s after a read ends as a safety net. With
-// no reader open, no watcher or timer runs, and the list is cleared.
+// no reader open, no watcher or timer runs, and the list is cleared. A
+// folder in no repo gets one watcher of the folder itself, without
+// recursion: a `git init` in it starts the watchers of the new repo and a
+// read, with no reopen.
 //
 // The watcher is `fs.watch` of Node, as Bun gives it, in recursive mode: on
 // macOS one FSEvents stream covers the whole tree, with no handle per
@@ -703,6 +706,9 @@ export function makeChangesWatch(options: {
     }
     if (!active() || own !== generation) return
     safetyMs = timing.safetyMs
+    // A repo where the look found none (a `git init` in a folder above, or
+    // one that the folder watcher missed): start its watchers.
+    if (next !== null && !repoWatched) lookForRepo()
     const text = JSON.stringify(next)
     if (landed && text === shown) return
     landed = true
@@ -831,12 +837,57 @@ export function makeChangesWatch(options: {
     )
   }
 
-  async function startWatchers() {
-    const own = ++generation
+  /** The watchers of a repo run, not only the watcher of a plain folder. */
+  let repoWatched = false
+  /** A look for the repo of the place runs, and one more may wait. */
+  let looking: Promise<void> | null = null
+  let lookAgain = false
+
+  /** The first reader opened the stream: a new watch session. */
+  function startWatchers() {
+    generation++
+    repoWatched = false
+    lookForRepo(true)
+  }
+
+  /**
+   * Looks for the repo of the place and starts its watchers. Never two
+   * looks at once: a look asked for while one runs runs after it, in the
+   * watch session of that time. `opening`: the look of `open`, which reads
+   * by itself.
+   */
+  function lookForRepo(opening = false) {
+    if (looking !== null) {
+      lookAgain = true
+      return
+    }
+    looking = (async () => {
+      let first = opening
+      do {
+        lookAgain = false
+        await watchPlace(generation, first)
+        first = false
+      } while (lookAgain && active() && !repoWatched)
+    })().finally(() => {
+      looking = null
+    })
+  }
+
+  async function watchPlace(own: number, opening: boolean) {
     const folder = options.folder()
     if (folder === undefined) return
     const place = await locate(folder).catch(() => undefined)
-    if (own !== generation || !active() || !place) return
+    if (own !== generation || !active() || repoWatched) return
+    // A folder in no repo: watch the folder itself, so a `git init` in it
+    // shows at once, as in the source control panel of an editor.
+    if (place === null) {
+      if (watchers.length === 0) watchFolder(folder, own)
+      return
+    }
+    if (place === undefined) return
+    for (const watcher of watchers) watcher.close()
+    watchers = []
+    repoWatched = true
     const { top, gitDir, commonDir } = place
     let refsWatched = false
     try {
@@ -887,6 +938,33 @@ export function makeChangesWatch(options: {
     memo.keepRefs = refsWatched
     memo.epoch++
     memo.refs = null
+    // A new watch restarts the one FSEvents stream of the process "since
+    // now", so a change made just before it can be lost: a read after the
+    // watchers start sees it.
+    if (!opening) request()
+  }
+
+  /**
+   * Watches a folder in no repo, without recursion: a change in it (a new
+   * `.git`) looks for the repo again, after the quiet time. A `git init` in
+   * a folder above it comes through the first read that finds a repo.
+   */
+  function watchFolder(folder: string, own: number) {
+    try {
+      const plain = watch(folder, () => {
+        if (own !== generation || !active() || repoWatched) return
+        if (quiet !== null) clearTimeout(quiet)
+        quiet = setTimeout(() => {
+          quiet = null
+          if (own === generation) lookForRepo()
+        }, timing.debounceMs)
+      })
+      plain.on("error", ignoreError)
+      watchers.push(plain)
+    } catch {
+      // A folder that cannot be watched still gets the reads at each
+      // tool result and turn end.
+    }
   }
 
   return {
