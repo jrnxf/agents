@@ -412,15 +412,20 @@ function sideMark(side: DiffAnchor["side"]): string {
 }
 
 /**
- * The lines of a diff anchor: `12`, `12-18`, or `−4 to +3` for a range
- * from a line of the old file to a line of the new file. A plain number
- * pair would read as a range back, as `4-3`.
+ * The lines of a diff anchor: `12` or `12-18` on the new side, `−12` or
+ * `−12-18` on the old side, or `−4 to +3` for a range from a line of the
+ * old file to a line of the new file. Removed line 2 and added line 2 are
+ * two lines, so they get two names, as GitHub shows L2 and R2. A plain
+ * number pair would read as a range back, as `4-3`.
  */
 export function diffLineRange(on: DiffAnchor): string {
   if (on.startSide !== undefined && on.startSide !== on.side) {
     return `${sideMark(on.startSide)}${on.start} to ${sideMark(on.side)}${on.end}`
   }
-  return on.start === on.end ? `${on.start}` : `${on.start}-${on.end}`
+  const mark = on.side === "old" ? sideMark("old") : ""
+  return on.start === on.end
+    ? `${mark}${on.start}`
+    : `${mark}${on.start}-${on.end}`
 }
 
 /**

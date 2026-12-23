@@ -724,7 +724,6 @@ function RowsView({
           on
             ? "font-medium text-note-foreground"
             : "text-muted-foreground hover:text-foreground",
-          gutter.phone && "-my-1 py-1",
           gutter.dragging && "cursor-row-resize",
         )}
       >
