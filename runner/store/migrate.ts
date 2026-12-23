@@ -262,17 +262,31 @@ CREATE TRIGGER IF NOT EXISTS search_rows_update AFTER UPDATE ON search_rows BEGI
 END;
 `
 
+/**
+ * A step runs as SQL text, or as a function when it must read the schema
+ * first.
+ */
+type Step = string | ((client: Database, orm: BunSQLiteDatabase) => void)
+
 // Version 11: "Pause new runs" (runner issue 17). A pause survives a
 // restart. To go back to version 10: `ALTER TABLE settings DROP COLUMN
 // paused; PRAGMA user_version = 10;`. SQLite has no ADD COLUMN IF NOT
-// EXISTS, so a dev store that ran this step as version 10 needs that drop
-// with `PRAGMA user_version = 9` first.
-const VERSION_11 = `
-ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
-`
+// EXISTS, so the step reads the columns first and adds none that is there.
+// A dev store that ran this step as version 10 then opens, but it skipped
+// the search step of version 10: set `PRAGMA user_version = 9` on it, and
+// both steps run again.
+const VERSION_11: Step = (client, orm) => {
+  const columns = run(() =>
+    orm.all<{ name: string }>(sql`PRAGMA table_info(settings)`),
+  )
+  if (columns.some((column) => column.name === "paused")) return
+  client.exec(
+    "ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+  )
+}
 
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
-const STEPS = [
+const STEPS: Step[] = [
   VERSION_1,
   VERSION_2,
   VERSION_3,
@@ -316,7 +330,10 @@ export function migrate(client: Database, orm: BunSQLiteDatabase): void {
     .transaction(() => {
       // Read again under the write lock: another process can open the same
       // file and migrate it first.
-      for (const step of STEPS.slice(version())) client.exec(step)
+      for (const step of STEPS.slice(version())) {
+        if (typeof step === "string") client.exec(step)
+        else step(client, orm)
+      }
       client.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
     .immediate()
