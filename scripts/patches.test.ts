@@ -1,0 +1,32 @@
+// Bun applies a patch in patches/ (the chat scroller) only to the version in
+// its key. A bump drops it with a warning, and install exits 0, so the thread
+// view snaps back to the end again when the owner scrolls up during a reply.
+import { expect, test } from "bun:test"
+import { existsSync, readFileSync } from "node:fs"
+import { resolve } from "node:path"
+
+const root = resolve(import.meta.dirname, "..")
+const read = (path: string) => readFileSync(resolve(root, path), "utf8")
+type Manifest = {
+  version: string
+  patchedDependencies?: Record<string, string>
+}
+const manifest = (path: string) => JSON.parse(read(path)) as Manifest
+const patches = Object.entries(
+  manifest("package.json").patchedDependencies ?? {},
+)
+const lock = read("bun.lock")
+
+test("each patch is for the installed version and stays in the lock", () => {
+  // Delete this test with the last patch.
+  expect(patches.length).toBeGreaterThan(0)
+  for (const [key, file] of patches) {
+    const at = key.lastIndexOf("@")
+    const { version } = manifest(
+      `node_modules/${key.slice(0, at)}/package.json`,
+    )
+    expect(version, `the installed version of ${key}`).toBe(key.slice(at + 1))
+    expect(existsSync(resolve(root, file)), `${file} exists`).toBe(true)
+    expect(lock, `bun.lock lists ${key}`).toContain(`"${key}": "${file}"`)
+  }
+})
