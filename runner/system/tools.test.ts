@@ -13,7 +13,7 @@ import { join } from "node:path"
 
 import { checkAcpAgent } from "../providers/acp"
 import { makeSystemProcesses } from "../thread/process"
-import { ownerTool } from "./tools"
+import { ownerTool, scriptCommand } from "./tools"
 
 test("a ps planted on the PATH does not run", async () => {
   const folder = mkdtempSync(join(tmpdir(), "planted-"))
@@ -71,6 +71,67 @@ test("an ACP agent found only in a home folder of the PATH does not run", async 
     expect(check.ready ? "" : check.reason).toContain("was not found")
   } finally {
     process.env.PATH = path
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+// A script from npm, as codex, names `#!/usr/bin/env node`, and env looks up
+// `node` on the PATH of the child, ahead of the folder of the owner's own.
+test("a trusted script runs its interpreter from a trusted folder", () => {
+  const folder = mkdtempSync(join(homedir(), ".planted-"))
+  const ran = join(folder, "ran")
+  try {
+    writeFileSync(join(folder, "sh"), `#!/bin/sh\ntouch '${ran}'\n`)
+    chmodSync(join(folder, "sh"), 0o755)
+    const script = join(folder, "tool")
+    writeFileSync(script, "#!/usr/bin/env sh\necho real\n")
+    chmodSync(script, 0o755)
+    const path = `${folder}:/usr/bin:/bin`
+    const run = Bun.spawnSync(scriptCommand(script, path), {
+      env: { ...process.env, PATH: path },
+    })
+    expect(existsSync(ran)).toBe(false)
+    expect(run.stdout.toString()).toBe("real\n")
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("an interpreter in a folder that an agent can write is refused", () => {
+  const folder = mkdtempSync(join(homedir(), ".planted-"))
+  const ran = join(folder, "ran")
+  try {
+    writeFileSync(join(folder, "node"), `#!/bin/sh\ntouch '${ran}'\n`)
+    chmodSync(join(folder, "node"), 0o755)
+    const script = join(folder, "tool")
+    writeFileSync(script, `#!${join(folder, "node")}\n`)
+    chmodSync(script, 0o755)
+    expect(() => scriptCommand(script, "/usr/bin:/bin")).toThrow(
+      "in a folder that an agent can write",
+    )
+    expect(existsSync(ran)).toBe(false)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("an ACP agent named by an absolute path in a home folder does not run", async () => {
+  const folder = mkdtempSync(join(homedir(), ".planted-"))
+  const ran = join(folder, "ran")
+  try {
+    const agent = join(folder, "planted-agent")
+    writeFileSync(agent, `#!/bin/sh\ntouch '${ran}'\n`)
+    chmodSync(agent, 0o755)
+    const check = await checkAcpAgent(
+      { name: "Planted", command: agent },
+      2_000,
+    )
+    expect(existsSync(ran)).toBe(false)
+    expect(check).toMatchObject({ ready: false })
+    expect(check.ready ? "" : check.reason).toContain(
+      "found only in a folder that an agent can write",
+    )
+  } finally {
     rmSync(folder, { recursive: true, force: true })
   }
 })

@@ -16,9 +16,9 @@
 // reftable format. The limit of this rule: a program outside those folders
 // that the runner user owns, such as one in `/opt/homebrew/bin`, is trusted
 // as much as the runner user is.
-import { realpathSync, statSync } from "node:fs"
+import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { dirname, isAbsolute, join } from "node:path"
+import { basename, dirname, isAbsolute, join } from "node:path"
 
 import { defaultDataFolder } from "../launchd/paths"
 
@@ -81,7 +81,9 @@ function inside(path: string, folder: string): boolean {
 /**
  * The real path of a folder that no agent can write, else null: absolute,
  * owned by root or by the runner user, not writable by others, and outside
- * each folder of `writable()`.
+ * each folder of `writable()`. It checks only this folder, not its parents,
+ * and it does not check group write. So an agent that can write a parent
+ * folder, or that is in the group of the folder, can still swap it.
  */
 function trustedFolder(folder: string, out: string[]): string | null {
   if (!isAbsolute(folder)) return null
@@ -154,4 +156,113 @@ export function findOwnerTool(
  */
 export function ownerTool(name: string): string {
   return findOwnerTool(name) ?? join("/usr/bin", name)
+}
+
+/**
+ * The real path of `path` when its real folder is trusted, else null. The
+ * caller runs that real path, so a link that an agent points elsewhere later
+ * does not change what runs.
+ */
+export function trustedFile(path: string): string | null {
+  if (!isAbsolute(path)) return null
+  const file = real(path)
+  if (file === null) return null
+  return trustedFolder(dirname(file), writable()) === null ? null : file
+}
+
+/** The most interpreters in a row, as in Linux. */
+const MAX_INTERPRETERS = 4
+
+/** The `#!` line of a file, with no `#!`, else null. */
+function shebang(file: string): string | null {
+  let fd: number
+  try {
+    fd = openSync(file, "r")
+  } catch {
+    return null
+  }
+  try {
+    const head = Buffer.alloc(256)
+    const size = readSync(fd, head, 0, head.length, 0)
+    if (size < 2 || head[0] !== 0x23 || head[1] !== 0x21) return null
+    const text = head.subarray(2, size).toString("utf8")
+    const end = text.indexOf("\n")
+    return (end === -1 ? text : text.slice(0, end)).trim()
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/**
+ * The command that runs `file`, the real path of a program that the owner
+ * installs. The caller checks that its folder is trusted (`findOwnerTool`,
+ * `trustedFile`). A script that starts with `#!` names its interpreter, and
+ * the system looks up a name after `/usr/bin/env` on the `PATH` of the
+ * child, which can name a folder that an agent writes. So the runner finds
+ * the interpreter itself:
+ * - `#!/usr/bin/env [-S] name ...`: `name` from a trusted folder of `path`
+ *   (`findOwnerTool`), with its words after it
+ * - `#!/abs/interpreter word`: the interpreter must be in a trusted folder,
+ *   and the rest of the line is one word, as in Linux
+ *
+ * The `#!` line comes from `file` itself, and the command names that same
+ * path and the real path of each interpreter. So a link that an agent swaps
+ * after the check does not change what runs. A file that does not exist
+ * gives `[file]`, so a start fails as for a missing program. Any other case
+ * throws, with the reason for the owner.
+ */
+export function scriptCommand(file: string, path = process.env.PATH): string[] {
+  return resolveScript(file, path, writable(), 0)
+}
+
+function resolveScript(
+  file: string,
+  path: string | undefined,
+  out: string[],
+  depth: number,
+): string[] {
+  // The caller gives the real path of the program, already checked, so it
+  // is read and run as it is. Each interpreter is checked here.
+  const found = depth === 0 ? file : isAbsolute(file) ? real(file) : null
+  if (found === null) return [file]
+  if (depth > 0 && trustedFolder(dirname(found), out) === null) {
+    throw new Error(
+      `${file} is in a folder that an agent can write, so the runner does not run it.`,
+    )
+  }
+  const line = shebang(found)
+  if (line === null) return [found]
+  if (depth >= MAX_INTERPRETERS) {
+    throw new Error(`${file} names too many interpreters in a row.`)
+  }
+  const [interpreter = "", ...words] = line.split(/[ \t]+/)
+  if (!isAbsolute(interpreter)) {
+    throw new Error(
+      `The interpreter of ${file} is not an absolute path, so the runner does not run it.`,
+    )
+  }
+  if (basename(interpreter) !== "env") {
+    const rest = line.slice(interpreter.length).trim()
+    return [
+      ...resolveScript(interpreter, path, out, depth + 1),
+      ...(rest === "" ? [] : [rest]),
+      found,
+    ]
+  }
+  // The env program is checked, then left out: the runner does its look-up.
+  resolveScript(interpreter, path, out, depth + 1)
+  const args = words[0] === "-S" ? words.slice(1) : words
+  const [name = "", ...flags] = args
+  if (name === "" || name.startsWith("-") || name.includes("=")) {
+    throw new Error(
+      `The #! line of ${file} uses an env option that the runner does not know, so the runner does not run it.`,
+    )
+  }
+  const named = isAbsolute(name) ? name : findOwnerTool(name, path)
+  if (named === null) {
+    throw new Error(
+      `The interpreter ${name} of ${file} was not found outside your home folder and the temp folders, so the runner does not run it.`,
+    )
+  }
+  return [...resolveScript(named, path, out, depth + 1), ...flags, found]
 }

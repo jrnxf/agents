@@ -74,13 +74,14 @@ export async function checkAcpAgent(
   const env = { ...process.env, ...agent.env }
   // A bare name runs from a trusted folder of the `PATH` only, as in the
   // driver: an agent can write the home folder.
-  let command: string
+  let command: string[]
   try {
     command = agentCommand(agent.command, env.PATH)
   } catch (error) {
     return { ready: false, reason: messageOf(error) }
   }
-  const child = spawn(command, [...(agent.args ?? [])], {
+  const [program = "", ...head] = command
+  const child = spawn(program, [...head, ...(agent.args ?? [])], {
     cwd: homedir(),
     env,
     detached: true,
@@ -107,7 +108,7 @@ export async function checkAcpAgent(
       if (error.code === "ENOENT") {
         resolve({
           ready: false,
-          reason: `The command \`${agent.command}\` was not found. Install ${agent.name}, or give the full path of its command.`,
+          reason: `The command \`${agent.command}\` was not found outside your home folder and the temp folders. Install ${agent.name} in a folder such as /usr/local/bin or /opt/homebrew/bin, or give the full path of its command there.`,
         })
       } else if (error.code === "EACCES") {
         resolve({

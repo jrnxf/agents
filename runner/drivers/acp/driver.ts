@@ -8,6 +8,7 @@
 // thread queues the message (`can.send.whileBusy: "queue"`).
 import * as acp from "@agentclientprotocol/sdk"
 import { spawn, type ChildProcess } from "node:child_process"
+import { existsSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { Readable, Writable } from "node:stream"
 
@@ -22,7 +23,7 @@ import {
   type DriverSink,
   type ToolServerAccess,
 } from "../../queue/types"
-import { findOwnerTool } from "../../system/tools"
+import { findOwnerTool, scriptCommand, trustedFile } from "../../system/tools"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
@@ -48,22 +49,33 @@ const stderrKeep = 4096
 const authRequired = -32_000
 
 /**
- * The program of an ACP agent. An absolute path is the owner's own pick. A
- * bare name comes from a trusted folder of the `PATH` (`findOwnerTool`). A
- * relative path is refused: it would resolve against the thread folder,
- * which the agent writes.
+ * The command line of an ACP agent, before its own args. Its program must be
+ * in a trusted folder, whether the owner gives a bare name (found on the
+ * `PATH` by `findOwnerTool`) or an absolute path. A relative path is
+ * refused: it would resolve against the thread folder, which the agent
+ * writes. A script runs through its interpreter (`scriptCommand`).
  */
 export function agentCommand(
   command: string,
   path: string | undefined,
-): string {
-  if (isAbsolute(command)) return command
-  if (command.includes("/")) {
+): string[] {
+  const name = command.trim()
+  if (name === "") throw new Error("The command of this agent is empty.")
+  if (isAbsolute(name)) {
+    if (trustedFile(name) === null && existsSync(name)) {
+      throw new Error(
+        `The command ${name} was found only in a folder that an agent can write, so the runner does not run it. Install it outside your home folder and the temp folders.`,
+      )
+    }
+    return scriptCommand(name, path)
+  }
+  if (name.includes("/")) {
     throw new Error(
-      `The command ${command} is a relative path. Give an absolute path or a name on the PATH.`,
+      `The command ${name} is a relative path. Give an absolute path or a name on the PATH.`,
     )
   }
-  return findOwnerTool(command, path) ?? join("/usr/bin", command)
+  const found = findOwnerTool(name, path)
+  return found === null ? [join("/usr/bin", name)] : scriptCommand(found, path)
 }
 
 /** The command of one ACP agent, as the owner names it (spec section 7.2). */
@@ -743,8 +755,8 @@ export function makeAcpDriver(
 
   function startProcess(turn: Turn): Proc {
     const env = { ...process.env, ...agent.env }
-    const command = agentCommand(agent.command, env.PATH)
-    const child = spawn(command, [...(agent.args ?? [])], {
+    const [command = "", ...head] = agentCommand(agent.command, env.PATH)
+    const child = spawn(command, [...head, ...(agent.args ?? [])], {
       cwd: config.cwd,
       env,
       detached: true,
