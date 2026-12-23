@@ -115,6 +115,11 @@ export type ThreadSettings = {
   model: string
   permissionMode: string
   effort?: string
+  /**
+   * The mode that the owner set last. It differs from `permissionMode`
+   * when the agent took plan mode by itself.
+   */
+  ownerMode?: string
 }
 
 /** Makes the driver of a thread, for the provider that the thread names. */
@@ -949,7 +954,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         place: facts.place,
         sink,
         data: (saved?.data as DriverData | null | undefined) ?? null,
-        settings: () => ({ ...facts.settings }),
+        settings: () => ({ ...facts.settings, ownerMode: facts.ownerMode }),
         trusted: folderTrusted,
       })
       unavailable = undefined
@@ -2146,7 +2151,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       place,
       sink,
       data: null,
-      settings: () => ({ ...facts.settings }),
+      // `ownerMode` stays "" until `thread.start` commits below. A tool call
+      // before that gets the approval card, never the plan deny.
+      settings: () => ({ ...facts.settings, ownerMode: facts.ownerMode }),
       trusted: folderTrusted,
     })
     // A create with no mode takes the default mode of the provider, and
