@@ -202,9 +202,11 @@ async function folderOf(thread: string): Promise<string | Refusal> {
 /**
  * The top of the work tree of a thread folder. The rule: walk up from the
  * thread folder to the first folder with `.git`. If that folder is the home
- * folder or above it, the top is the thread folder. It applies with or
- * without a repository: a "Choose a folder" thread has none, and its
- * Changes paths start at the git top too.
+ * folder or above it, the top is the thread folder. If a folder from there
+ * down to the thread folder is one that another user can write, the top is
+ * the thread folder too. It applies with or without a repository: a
+ * "Choose a folder" thread has none, and its Changes paths start at the
+ * git top too.
  *
  * topOf gives two folders. `git` is the folder that holds the `.git`, or
  * the thread folder when there is none. Git names each Changes path from
@@ -230,8 +232,36 @@ async function topOf(folder: string): Promise<{ git: string; top: string }> {
     } catch {
       found = false
     }
-    if (found) return { git: dir, top: inside(dir, home) ? folder : dir }
+    if (found) {
+      const wide = !inside(dir, home) && (await unshared(dir, folder))
+      return { git: dir, top: wide ? dir : folder }
+    }
     if (dirname(dir) === dir) return { git: folder, top: folder }
+  }
+}
+
+/** The mode bits of a folder that another user can write. */
+const SHARED_BITS = 0o1022 // the sticky bit, group write, other write
+
+/**
+ * True when no folder from `from` down to `to`, both included, is writable
+ * by group or others, or has the sticky bit. Anyone can add a `.git` to
+ * `/private/tmp` or `/Users/Shared` (mode 1777). OpenSSH refuses a key
+ * file under a group- or world-writable folder in the same way
+ * (StrictModes, `safe_path` in `misc.c`). An owner check would not help:
+ * the agent runs as the owner. It reads each folder with `stat`, as
+ * `safe_path` does: each one is a part of a real path, and a part that
+ * becomes a link later reads as the folder that the path now leads to.
+ */
+async function unshared(from: string, to: string): Promise<boolean> {
+  for (let dir = to; ; dir = dirname(dir)) {
+    try {
+      if (((await stat(dir)).mode & SHARED_BITS) !== 0) return false
+    } catch {
+      return false
+    }
+    if (dir === from) return true
+    if (dirname(dir) === dir) return false
   }
 }
 

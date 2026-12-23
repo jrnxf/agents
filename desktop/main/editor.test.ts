@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test"
 import * as childProcess from "node:child_process"
 import {
+  chmod,
   mkdir,
   mkdtemp,
   realpath,
@@ -69,6 +70,20 @@ const HOME_THREAD = "00000000-0000-4000-8000-0000000000e3"
 const PICKED_THREAD = "00000000-0000-4000-8000-0000000000e4"
 const AT_HOME_THREAD = "00000000-0000-4000-8000-0000000000e5"
 const BARE_HOME_THREAD = "00000000-0000-4000-8000-0000000000e6"
+/** Folders that another user can write, each with a thread folder below. */
+const SHARED = [
+  { thread: "00000000-0000-4000-8000-0000000000e7", name: "tmp", mode: 0o1777 },
+  {
+    thread: "00000000-0000-4000-8000-0000000000e8",
+    name: "group",
+    mode: 0o775,
+  },
+  {
+    thread: "00000000-0000-4000-8000-0000000000e9",
+    name: "world",
+    mode: 0o757,
+  },
+]
 const fromApp = { senderFrame: { origin: "app://app", parent: null } }
 
 let root: string
@@ -130,6 +145,18 @@ beforeAll(async () => {
   await mkdir(bareHome, { recursive: true })
   await writeFile(join(root, "up", "secret.ts"), "s")
   await writeFile(join(bareHome, "notes.md"), "n")
+  // Folders that other users can write, each with a dangling `.git` link:
+  // `/private/tmp` and `/Users/Shared` have the mode 1777.
+  for (const { name, mode } of SHARED) {
+    await mkdir(join(root, name, "x"), { recursive: true })
+    await writeFile(join(root, name, "other.txt"), "o")
+    await symlink(join(root, "nowhere"), join(root, name, ".git"))
+    await chmod(join(root, name, "x"), 0o755)
+    await chmod(join(root, name), mode)
+  }
+  // A plain repository keeps its top under any umask.
+  await chmod(repo, 0o755)
+  await chmod(join(repo, "web"), 0o755)
   home = dotfiles
   // A summary from "Choose a folder" names no repository.
   runner = await startFakeRunner({
@@ -148,6 +175,9 @@ beforeAll(async () => {
         id: BARE_HOME_THREAD,
         place: { repository: "acme/dots", folder: bareHome },
       }),
+      ...SHARED.map(({ thread, name }) =>
+        fakeSummary({ id: thread, place: { folder: join(root, name, "x") } }),
+      ),
     ],
   })
   process.env.AGENTS_DESKTOP_RUNNER_SOCKET = runner.path
@@ -418,4 +448,33 @@ test("a link opens a folder or a workspace file as a workspace", async () => {
     ["-a", join(apps, "vscode.app"), join(repo, "web")],
   ])
   expect(electron.opened).toEqual([])
+})
+
+// A folder that other users can write (`/private/tmp`, `/Users/Shared`)
+// takes a `.git` from anyone. Above a thread folder there, it would give
+// the thread the files of other users.
+test("a stray .git in a shared folder widens the top", async () => {
+  for (const { thread } of SHARED) {
+    expect(
+      await open({
+        thread,
+        editor: "vscode",
+        path: "../other.txt",
+        base: "folder",
+      }),
+    ).toEqual({ ok: false, code: "outside_the_folder" })
+  }
+  expect(launched).toEqual([])
+
+  expect(
+    await open({
+      thread: THREAD,
+      editor: "vscode",
+      path: "../other/b.ts",
+      base: "folder",
+    }),
+  ).toEqual({ ok: true })
+  expect(launched).toEqual([
+    ["-a", join(apps, "vscode.app"), join(repo, "other", "b.ts")],
+  ])
 })
