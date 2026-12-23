@@ -330,7 +330,12 @@ async function main() {
   // Private before the store opens in it: `mode` does not change a folder
   // that exists, so the guard sets 0700 on one that is wider. From here on
   // the runner uses only the real path that the guard gives.
-  mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
+  try {
+    mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
+  } catch (error) {
+    // A file or a link to nothing at the path: the guard names the cause.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+  }
   const folder = guardFolder(dataFolder())
   // A data folder that the deny rule of a Claude thread cannot pin stops
   // the start with a clear line, before any thread runs (runner spec 5.9).

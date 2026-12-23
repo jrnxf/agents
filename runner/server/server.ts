@@ -95,15 +95,26 @@ export class SocketError extends Error {
  * (runner spec 5.9).
  */
 export function guardFolder(folder: string): string {
-  const real = realpathSync(folder)
+  let real: string
+  try {
+    real = realpathSync(folder)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    throw new SocketError(
+      `The data folder ${folder} is a link to a path that does not exist. Remove the link, or make the folder that it names.`,
+    )
+  }
+  // An error names the real path too, so the owner finds a folder behind a
+  // link.
+  const named = real === folder ? folder : `${folder} (real path ${real})`
   const stat = statSync(real)
   if (!stat.isDirectory()) {
-    throw new SocketError(`The data folder ${folder} is not a folder.`)
+    throw new SocketError(`The data folder ${named} is not a folder.`)
   }
   const uid = process.getuid?.()
   if (uid !== undefined && stat.uid !== uid) {
     throw new SocketError(
-      `The data folder ${folder} belongs to another user. Give it to this user before you start the runner.`,
+      `The data folder ${named} belongs to another user. Give it to this user before you start the runner.`,
     )
   }
   if ((stat.mode & 0o777) !== 0o700) chmodSync(real, 0o700)
