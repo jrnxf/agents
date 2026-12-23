@@ -413,18 +413,10 @@ test("a wake takes 45s to connect, and a command runs twice", async () => {
 test("a held line makes a turn wait", async () => {
   const core = startCore({ pairs: 50, size: 100 })
   await core.ready
-  // The store syncs to the disk at each step, so the time of a turn is the
-  // time of the disk: 0.1s on tmpfs, 2.3s on a CI runner. The same turn
-  // with no line is the measure of this disk. The faster of two turns
-  // keeps one slow turn out of the measure.
-  const turn = async (text: string) => {
-    const started = Date.now()
-    await runTurn(core, crypto.randomUUID(), text, true)
-    return Date.now() - started
-  }
-  const alone = Math.min(await turn("Alone"), await turn("Again"))
   let welcomed = false
+  const indexed = new Set<string>()
   // A hub that answers `hello` and then never answers a frame of the copy.
+  // It keeps the threads of each `index` that the line sends.
   const held = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -436,8 +428,15 @@ test("a held line makes a turn wait", async () => {
     },
     websocket: {
       message(socket, message) {
-        if (welcomed || typeof message !== "string") return
-        if ((JSON.parse(message) as { type?: string }).type !== "hello") return
+        if (typeof message !== "string") return
+        const frame = JSON.parse(message) as {
+          type?: string
+          threads?: { thread: string }[]
+        }
+        if (frame.type === "index") {
+          for (const item of frame.threads ?? []) indexed.add(item.thread)
+        }
+        if (welcomed || frame.type !== "hello") return
         welcomed = true
         socket.send(
           JSON.stringify({
@@ -463,5 +462,18 @@ test("a held line makes a turn wait", async () => {
     return state.state === "paired" && state.line
   }, "the line opens")
 
-  expect(await turn("Go")).toBeLessThan(2 * alone + 500)
+  // The hub never answers, so a turn that waits for an answer never ends.
+  // A check of order, not of time: the time of a turn is the disk sync of
+  // the store, so a time limit flakes on a slow CI disk.
+  const thread = crypto.randomUUID()
+  try {
+    await runTurn(core, thread, "Go", true)
+  } catch (error) {
+    throw new Error(
+      `The turn waits for an answer of the held hub (hub copy rule 3). ${String(error)}`,
+    )
+  }
+  // The line saw the turn: it sent the index of the new thread, and the hub
+  // still owes the answer.
+  await waitFor(() => indexed.has(thread), "the index of the thread")
 }, 30_000)
