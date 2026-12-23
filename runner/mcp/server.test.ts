@@ -578,6 +578,7 @@ describe("the tool server", () => {
         sink,
         threadTools: access,
         cwd: tmpdir(),
+        projectSettings: () => false,
         dataFolder: folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
