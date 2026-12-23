@@ -8,6 +8,8 @@
 // owner (section 5.5). Each answer that the owner did not give is a decline
 // or a cancel: a stop, a closed card and a lost answer never let a command
 // run.
+
+import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
   codexModes,
   checkCodex,
@@ -18,7 +20,9 @@ import {
   type Driver,
   type DriverData,
   type DriverSink,
+  type ToolServerAccess,
 } from "../../queue/types"
+import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup } from "../claude/process"
 import {
   approvalAsk,
@@ -32,7 +36,13 @@ import {
   SECRET_LINE,
   UNFIT_QUESTION_LINE,
 } from "./asks"
-import { makeCodexMap, noTokens, turnMethods, type MapOut } from "./map"
+import {
+  codexServerName,
+  makeCodexMap,
+  noTokens,
+  turnMethods,
+  type MapOut,
+} from "./map"
 import { startCodex } from "./rpc"
 import {
   rateLimitSnapshot,
@@ -111,6 +121,12 @@ export type CodexDriverOptions = {
   data?: CodexData
   /** The folder of the shell records (`runner/drivers/claude/process.ts`). */
   records?: string
+  /**
+   * The tool server of the runner, with the token of this thread (tools for
+   * threads spec, section 5.4). Each `thread/start` and `thread/resume`
+   * gives it to Codex in its `config`, never on the command line.
+   */
+  threadTools?: ToolServerAccess
   now?: () => number
   timers?: Timers
   idleMs?: number
@@ -219,6 +235,36 @@ function presetOf(mode: string) {
   return presets[mode] ?? autoPreset
 }
 
+/** The time limit of a tool call, above the longest `thread.wait` of 60m. */
+const toolTimeoutSec = 3900
+
+/**
+ * The servers of the tools for threads, as `config` entries of `thread/start`
+ * and `thread/resume` (tools for threads spec, section 5.4). Each key is a
+ * dotted path, as a `-c` override of the Codex CLI, so it sets one server
+ * and names no other. The name of each has a prefix, so it does not merge
+ * with a server of the owner's Codex config (`codexServerName`). `approve`
+ * pre-approves the tools, as `allowedTools` does for Claude: the tool server
+ * refuses a change in the narrowest mode itself.
+ */
+function mcpConfig(tools: ToolServerAccess | undefined) {
+  if (tools === undefined) return {}
+  const server = (url: string) => ({
+    url,
+    http_headers: { Authorization: `Bearer ${tools.token}` },
+    tool_timeout_sec: toolTimeoutSec,
+    default_tools_approval_mode: "approve",
+  })
+  return {
+    config: Object.fromEntries(
+      TOOL_SERVERS.map((name) => [
+        `mcp_servers.${codexServerName(name)}`,
+        server(tools.urls[name]),
+      ]),
+    ),
+  }
+}
+
 function input(text: string) {
   return [{ type: "text", text, text_elements: [] }]
 }
@@ -293,13 +339,17 @@ const approvalMethods = new Set([
 export function makeCodexDriver(
   config: CodexDriverOptions,
 ): Driver & { dispose(): Promise<void> } {
-  const { sink } = config
+  // Codex can echo its config, and the config holds the token, so each
+  // value and each log line of the driver drops it first.
+  const redact = tokenRedactor(config.threadTools)
+  const sink = redactedSink(config.sink, config.threadTools)
   const now = config.now ?? Date.now
   const timers = config.timers ?? realTimers
   const idleMs = config.idleMs ?? defaultIdleMs
   const stopGraceMs = config.stopGraceMs ?? defaultStopGraceMs
   const startupMs = config.startupMs ?? defaultStartupMs
-  const log = config.log ?? ((line: string) => console.warn(line))
+  const write = config.log ?? ((line: string) => console.warn(line))
+  const log = (line: string) => write(redact(line))
 
   let threadId: string | null = config.data?.threadId ?? null
   const map = makeCodexMap({
@@ -805,6 +855,7 @@ export function makeCodexDriver(
         ...(model === "" ? {} : { model }),
         sandbox: preset.sandbox,
         approvalPolicy: preset.approvalPolicy,
+        ...mcpConfig(config.threadTools),
       }
       const opened =
         threadId === null

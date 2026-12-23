@@ -3,9 +3,9 @@
 // the next call. The times are wall times, so the turns add up to the run:
 // tool calls that ran at the same time count once, and a wait for the owner
 // counts in none. No React and no DOM, so `bun test` covers it.
+import { stepArgument } from "../protocol"
 import { firstLine } from "../protocol/title"
-import { agentCall, builtinArgument } from "./builtin-steps"
-import { commandLine, commandOf, toolArgument } from "./steps"
+import { commandLine, toolArgument } from "./steps"
 
 import type { RunView, StreamStep } from "./run-stream"
 
@@ -370,12 +370,9 @@ export { toolArgument }
  * first plain input value.
  */
 export function callArgument(step: StreamStep): string {
-  if (step.toolName === "Agent") {
-    const { name, task } = agentCall(step.input)
-    return [name, task].filter((part) => part !== null).join(" ")
-  }
-  if (step.toolName === "Bash") return commandLine(commandOf(step.input))
-  return builtinArgument(step.toolName, step.input) ?? toolArgument(step.input)
+  // The argument of `stepArgument`, as `latestEvent` names it too.
+  const arg = stepArgument(step.toolName, step.input)
+  return step.toolName === "Bash" ? commandLine(arg) : arg
 }
 
 /* ------------------------------------------------------------------

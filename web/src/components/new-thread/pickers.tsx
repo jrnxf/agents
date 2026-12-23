@@ -56,7 +56,7 @@ function Chevron() {
 
 /** A value in the foot that the owner cannot change, as a picker reads. */
 const fixedLabel =
-  "inline-flex h-7 min-w-0 items-center gap-1 px-2 text-xs text-muted-foreground [&>svg]:size-4 [&>svg]:shrink-0"
+  "inline-flex h-7 min-w-0 items-center gap-1 px-2 text-xs whitespace-nowrap text-muted-foreground [&>svg]:size-4 [&>svg]:shrink-0"
 
 /** The mono name of an agent or a repository in a picker. */
 // oxlint-disable-next-line shadcn/no-arbitrary-values -- the mono face at 11px reads as large as the 12px sans of the foot

@@ -39,7 +39,7 @@ import {
   SegmentedControlItem,
 } from "@/components/ui/segmented-control"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useIsPhone } from "@/hooks/use-media-query"
+import { scrollMotion, useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 import type { ChangeSummary } from "@platform/http/api-types"
@@ -478,7 +478,7 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
     const section = document.getElementById(sectionId(approvalId, path))
     if (box === null || section === null) return
     jumped.current = path
-    box.scrollTo({ top: section.offsetTop, behavior: "smooth" })
+    box.scrollTo({ top: section.offsetTop, behavior: scrollMotion() })
     setActive(path)
   }
 

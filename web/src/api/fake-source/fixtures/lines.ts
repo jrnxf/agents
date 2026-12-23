@@ -1,12 +1,13 @@
 // The parts of a fixture thread: each entry as the runner writes it, with
 // its turn and its time. A time is ms before the fake source starts, so a
 // running step has run for a known time when the page opens.
-import type { SummaryGaps } from "@jrnxf/agents/chat/client"
 import type {
   Capabilities,
   PlaceChanges,
   ThreadState,
 } from "@jrnxf/agents/chat/protocol"
+
+import type { FakeGaps } from "../store"
 
 export type Body = { type: string } & Record<string, unknown>
 
@@ -29,12 +30,12 @@ export type FakeFixture = {
   state: ThreadState["state"]
   /**
    * The gap fields of desktop shell spec 5.24 that the log does not give:
-   * the time of the state, the latest event, the pull requests and the
-   * place. Times are ms, from `now`, the start of the fake source. The
-   * store reads the last result, the limit and the card answer from the log.
+   * the time of the state, the pull requests and the place. Times are ms,
+   * from `now`, the start of the fake source. The store reads the latest
+   * event, the last result, the limit and the card answer from the log.
    * The list paths put them on the summary of the thread.
    */
-  gaps?: (now: number) => SummaryGaps
+  gaps?: (now: number) => FakeGaps
   /** Controls that differ from those of a runner thread. */
   can?: Partial<Capabilities>
   /** Why a control is off, as the `session` frame says it. */

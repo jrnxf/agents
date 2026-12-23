@@ -64,7 +64,7 @@ async function subscribe(status: number, name = "a") {
     endpoint: `${base}/push/${name}/${status}`,
     keys: keys(),
   }
-  await addPushSubscription(db, subscription)
+  await addPushSubscription(db, subscription, null)
   return subscription
 }
 

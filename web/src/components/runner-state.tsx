@@ -6,6 +6,7 @@
 import {
   mutesRunnerRows,
   nextRunnerChange,
+  RUNNER_OK,
   runnerViewIn,
   type ListThread,
   type RunnerView,
@@ -15,8 +16,6 @@ import * as React from "react"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { Button } from "@/components/ui/button"
 import { shell } from "@/lib/shell"
-
-const OK: RunnerView = { state: "ok" }
 
 /**
  * The view of the runner, or `ok` in the browser build. It draws again when
@@ -36,7 +35,7 @@ export function useRunnerView(): RunnerView {
     )
     return () => clearTimeout(timer)
   }, [due])
-  if (!shell) return OK
+  if (!shell) return RUNNER_OK
   return runnerViewIn(snapshot, now)
 }
 

@@ -15,7 +15,7 @@
   }
 }
 
-/* Fonts: Latin subsets only, inlined by the build. */
+/* Fonts: Latin subsets only. The build preloads both files (preload-fonts.ts). */
 @font-face {
   font-family: "Geist Variable";
   font-style: normal;
@@ -94,6 +94,8 @@
   --color-selected: var(--selected);
   --color-merged: var(--merged);
   --color-subtle: var(--subtle);
+  /* The moss green of the tiller leaf (web/src/components/brand.tsx). */
+  --color-brand: var(--brand);
   /* The Graphite names that shadcn has no word for (spec section 5.20). */
   --color-page: var(--page);
   --color-soft-foreground: var(--soft-fg);
@@ -237,6 +239,8 @@
   --mark-c: 0.04;
   --mark-tl: 0.42;
   --mark-tc: 0.12;
+  /* The moss green of the tiller leaf. The brand fixes the hex values. */
+  --brand: #667c15;
   /* A floating surface: a menu, a palette, a sheet. */
   --float-shadow:
     0 1px 2px oklch(0 0 0 / 0.05), 0 18px 48px -18px oklch(0 0 0 / 0.28);
@@ -329,6 +333,7 @@
   --mark-c: 0.06;
   --mark-tl: 0.86;
   --mark-tc: 0.08;
+  --brand: #c2de67;
   --float-shadow:
     0 1px 2px oklch(0 0 0 / 0.3), 0 18px 48px -18px oklch(0 0 0 / 0.7);
   --composer-shadow: 0 0 #0000; /* not `none`: Tailwind joins it into a comma list */
@@ -845,7 +850,8 @@
    (desktop/main/window.ts puts them 16px from the left, on its center line),
    so its title starts at 88px, after them. That row and the top bar of each
    screen are the drag area. A control in them still takes clicks: each
-   element opts out, as a wrapper of `display: contents` has no box. */
+   element opts out, as a wrapper of `display: contents` has no box. A picture
+   (role="img", as the lockup) is not a control, so it stays a drag area. */
 :root[data-shell] [data-slot="sidebar-top"] {
   padding-left: 88px;
 }
@@ -854,7 +860,15 @@
 }
 :root[data-shell]
   :is([data-slot="sidebar-top"], [data-slot="main"] header)
-  :is(a, button, input, select, textarea, [role], [tabindex]) {
+  :is(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    [role]:not([role="img"]),
+    [tabindex]
+  ) {
   -webkit-app-region: no-drag;
 }
 /* With the sidebar hidden (⌘B), the top bar of the screen holds the

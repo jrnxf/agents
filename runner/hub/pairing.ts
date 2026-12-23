@@ -1,0 +1,374 @@
+// The hub pairing of a runner (sign-in spec 5.8, issue 09). The runner keeps
+// the hub URL, the id and name of the hub, the runner credential and the
+// time of the pairing in `hub.json` in its data folder: mode 0600, in the
+// folder of mode 0700. The socket has the same guard, and a process that
+// can use the socket can already run code on the Mac, so a Keychain item
+// adds no wall (decision 6.2 item 6).
+//
+// The three `/v1/hub` paths of the socket call this module. Only the socket
+// serves them, never the hub. No answer and no log line holds the
+// credential or the pairing code.
+//
+// The line to the hub waits for the line client of the hub copy spec. Until
+// then a pairing reads `paired` with the line closed.
+import {
+  PROTOCOL_VERSION,
+  PROTOCOL_VERSION_HEADER,
+  redeemAnswerSchema,
+  runnerHubSchema,
+  sourceInfoSchema,
+  type RunnerHub,
+  type RunnerHubPair,
+} from "@jrnxf/agents/chat/protocol"
+import { randomUUID } from "node:crypto"
+import { constants } from "node:fs"
+import { chmod, mkdir, open, rename, rm, stat, unlink } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
+import { z } from "zod"
+
+/** The name of the file in the data folder of the runner. */
+export const HUB_FILE = "hub.json"
+
+export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
+
+/** What `hub.json` holds. */
+const hubFileSchema = z.object({
+  /** The origin of the hub, such as `https://hub.example.com`. */
+  url: z.string(),
+  hub: z.object({ id: z.string().min(1), name: z.string() }),
+  /** The public id of the runner credential on the hub. */
+  credentialId: z.string(),
+  /** `agr_…`. Never in an answer or a log line. */
+  credential: z.string().startsWith("agr_"),
+  /** Ms since the epoch. */
+  pairedAt: z.number(),
+})
+export type HubFile = z.infer<typeof hubFileSchema>
+
+/** A refused `PUT /v1/hub`, with the status and the code of the answer. */
+export class HubPairingError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message)
+    this.name = "HubPairingError"
+  }
+}
+
+export type HubPairing = {
+  /** `GET /v1/hub`. */
+  state(): Promise<RunnerHub>
+  /**
+   * `PUT /v1/hub`. Reads `GET /v1/info` of the URL, redeems the code and
+   * writes `hub.json`. Throws a `HubPairingError`, and then writes nothing,
+   * so the pairing of before stays.
+   */
+  pair(body: RunnerHubPair): Promise<RunnerHub>
+  /**
+   * `DELETE /v1/hub`. Deletes `hub.json` first, then tells the hub when it
+   * can. A hub that cannot be reached keeps no pairing here.
+   */
+  leave(): Promise<RunnerHub>
+}
+
+export type HubPairingOptions = {
+  /** The path of `hub.json`. */
+  file: string
+  /** The runner id of the store and the computer name of the Mac. */
+  runner: { id: string; name: string }
+  fetch?: Fetch
+  log?: (message: string) => void
+  /** How long one request to the hub may take. */
+  timeoutMs?: number
+}
+
+const NONE: RunnerHub = { state: "none" }
+
+/** The text of an error, for a log line. The URL of the hub holds no secret. */
+function textOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The answer of a hub path: the schema keeps only what it names. */
+function answerOf(file: HubFile | null): RunnerHub {
+  if (file === null) return NONE
+  return runnerHubSchema.parse({
+    state: "paired",
+    url: file.url,
+    hub: file.hub,
+    line: false,
+  })
+}
+
+/**
+ * Reads `hub.json`, or null when the runner has no hub. It follows no link.
+ * A file of another user, or one that is not a pairing, reads as no hub.
+ * A file that others can read gets mode 0600, as the guard of the data
+ * folder sets 0700 on a wider folder.
+ */
+export async function readHubFile(
+  file: string,
+  log: (message: string) => void = console.log,
+): Promise<HubFile | null> {
+  let handle
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOENT") return null
+    log(`The runner cannot read ${file} (${code ?? textOf(error)}).`)
+    return null
+  }
+  try {
+    const info = await handle.stat()
+    if (!info.isFile()) {
+      log(`${file} is not a file. The runner reads no hub from it.`)
+      return null
+    }
+    const uid = process.getuid?.()
+    if (uid !== undefined && info.uid !== uid) {
+      log(`${file} belongs to another user. The runner reads no hub from it.`)
+      return null
+    }
+    const mode = info.mode & 0o777
+    if (mode !== 0o600) {
+      await handle.chmod(0o600)
+      log(`${file} had mode ${mode.toString(8)}. The runner set 0600.`)
+    }
+    let body: unknown
+    try {
+      body = JSON.parse(await handle.readFile("utf8"))
+    } catch {
+      log(`${file} is not JSON. The runner reads no hub from it.`)
+      return null
+    }
+    const parsed = hubFileSchema.safeParse(body)
+    if (!parsed.success) {
+      log(`${file} holds no pairing. The runner reads no hub from it.`)
+      return null
+    }
+    return parsed.data
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Makes the folder of the file private: mode 0700, as the data folder. */
+async function privateFolder(folder: string): Promise<void> {
+  await mkdir(folder, { recursive: true, mode: 0o700 })
+  const info = await stat(folder)
+  if ((info.mode & 0o777) !== 0o700) await chmod(folder, 0o700)
+}
+
+/**
+ * Writes `hub.json` whole or not at all: a temp file in the same folder,
+ * with mode 0600 before a byte of the credential goes in, then a rename.
+ */
+async function writeHubFile(file: string, value: HubFile): Promise<void> {
+  const folder = dirname(file)
+  await privateFolder(folder)
+  const temp = join(folder, `.${basename(file)}.${randomUUID()}.tmp`)
+  try {
+    const handle = await open(temp, "wx", 0o600)
+    try {
+      // The umask can only narrow the mode of `open`. Set it all the same.
+      await handle.chmod(0o600)
+      await handle.writeFile(`${JSON.stringify(value)}\n`)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
+}
+
+/** The code of an error answer of the hub, `{ error: { code } }`. */
+async function hubCodeOf(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.json()) as { error?: { code?: unknown } }
+    const code = body.error?.code
+    return typeof code === "string" ? code : null
+  } catch {
+    return null
+  }
+}
+
+export function openHubPairing(options: HubPairingOptions): HubPairing {
+  const { file, runner } = options
+  const send = options.fetch ?? fetch
+  const log = options.log ?? ((message: string) => console.log(message))
+  const timeoutMs = options.timeoutMs ?? 10_000
+  const read = () => readHubFile(file, log)
+
+  // One change of the pairing at a time: two `PUT`s at once would each
+  // redeem, and the second rename would keep a credential that the hub
+  // replaced.
+  let queue: Promise<unknown> = Promise.resolve()
+  function serial<T>(change: () => Promise<T>): Promise<T> {
+    const next = queue.then(change, change)
+    queue = next.catch(() => undefined)
+    return next
+  }
+
+  /**
+   * A request to the hub. It follows no redirect: the code and the
+   * credential go only to the URL that the owner gave.
+   */
+  function toHub(url: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers)
+    headers.set(PROTOCOL_VERSION_HEADER, String(PROTOCOL_VERSION))
+    return send(url, {
+      ...init,
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  }
+
+  /** `DELETE /v1/runners/current` with the credential, when the hub answers. */
+  async function tellHub(old: HubFile): Promise<void> {
+    try {
+      const response = await toHub(`${old.url}/v1/runners/current`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${old.credential}` },
+      })
+      if (response.ok) {
+        log(`The hub ${old.url} removed the access of this runner.`)
+      } else {
+        log(`The hub ${old.url} answered ${response.status} to the removal.`)
+      }
+    } catch (error) {
+      log(`The hub ${old.url} could not be reached: ${textOf(error)}`)
+    }
+  }
+
+  async function pair(body: RunnerHubPair): Promise<RunnerHub> {
+    // The schema takes only `https:`. A URL is the origin of the hub: the
+    // link `https://<hub>/pair#…` that the app pastes gives the same one.
+    const url = new URL(body.url).origin
+
+    let info
+    try {
+      const response = await toHub(`${url}/v1/info`)
+      info = response.ok
+        ? sourceInfoSchema.safeParse(await response.json().catch(() => null))
+        : null
+    } catch (error) {
+      log(`The hub ${url} could not be reached: ${textOf(error)}`)
+      throw new HubPairingError(
+        502,
+        "hub_unreachable",
+        `${url} could not be reached.`,
+      )
+    }
+    if (info === null || !info.success || info.data.kind !== "hub") {
+      throw new HubPairingError(400, "not_a_hub", `${url} is not a hub.`)
+    }
+    const hub = { id: info.data.id, name: info.data.name }
+
+    let response
+    try {
+      response = await toHub(`${url}/v1/pair/redeem`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: body.code,
+          kind: "runner",
+          runner: { id: runner.id, name: runner.name },
+        }),
+      })
+    } catch (error) {
+      log(`The hub ${url} could not be reached: ${textOf(error)}`)
+      throw new HubPairingError(
+        502,
+        "hub_unreachable",
+        `${url} could not be reached.`,
+      )
+    }
+    if (!response.ok) {
+      const code = await hubCodeOf(response)
+      log(`The hub ${url} refused the pairing: ${response.status} ${code}.`)
+      // The codes of a code that the owner can fix: pass them on.
+      if (code === "pairing_invalid" || code === "pairing_limit") {
+        throw new HubPairingError(
+          response.status,
+          code,
+          code === "pairing_limit"
+            ? "Too many wrong codes. Wait a minute."
+            : "The code is wrong, used or ended. Make a new one.",
+        )
+      }
+      throw new HubPairingError(
+        502,
+        "hub_refused",
+        `${url} answered ${response.status}.`,
+      )
+    }
+    const answer = redeemAnswerSchema.safeParse(
+      await response.json().catch(() => null),
+    )
+    const credential = answer.success ? answer.data.credential : undefined
+    if (
+      !answer.success ||
+      answer.data.kind !== "runner" ||
+      credential === undefined ||
+      !credential.startsWith("agr_")
+    ) {
+      throw new HubPairingError(
+        502,
+        "hub_refused",
+        `${url} gave no runner credential.`,
+      )
+    }
+
+    const old = await read()
+    const next: HubFile = {
+      url,
+      hub,
+      credentialId: answer.data.id,
+      credential,
+      pairedAt: Date.now(),
+    }
+    try {
+      await writeHubFile(file, next)
+    } catch (error) {
+      log(`The runner could not write ${file}: ${textOf(error)}`)
+      throw new HubPairingError(
+        500,
+        "runner_failed",
+        `The runner could not keep the pairing: ${textOf(error)}`,
+      )
+    }
+    log(`The runner paired with the hub ${hub.name} at ${url}.`)
+    // The same hub replaced the old credential with the redeem (sign-in
+    // spec 5.8). Another hub still holds one: remove it there.
+    if (old !== null && (old.url !== url || old.hub.id !== hub.id)) {
+      void tellHub(old)
+    }
+    return answerOf(next)
+  }
+
+  async function leave(): Promise<RunnerHub> {
+    const old = await read()
+    // The file goes first, so a hub that hangs or is gone keeps no pairing.
+    await unlink(file).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    })
+    if (old !== null) {
+      log(`The runner left the hub ${old.hub.name} at ${old.url}.`)
+      await tellHub(old)
+    }
+    return NONE
+  }
+
+  return {
+    state: async () => answerOf(await read()),
+    pair: (body) => serial(() => pair(body)),
+    leave: () => serial(leave),
+  }
+}

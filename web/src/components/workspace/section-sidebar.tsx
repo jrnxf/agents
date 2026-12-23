@@ -16,6 +16,7 @@ import { agentsQuery, repositoryMarksQuery } from "@/api/queries"
 import { repositoryRows } from "@/api/workspace-view"
 import { useLive } from "@/app/live-runs"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
+import { Lockup } from "@/components/brand"
 import {
   newThreadPage,
   newThreadTo,
@@ -211,6 +212,7 @@ export function SectionSidebar({
         data-slot="sidebar-top"
         className="flex h-11 shrink-0 items-center pr-3 pl-4"
       >
+        <Lockup />
         {onHide !== undefined && (
           <button
             type="button"

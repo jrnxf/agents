@@ -231,6 +231,122 @@ export const pullRequestViewSchema = z.looseObject({
 })
 export type PullRequestView = z.infer<typeof pullRequestViewSchema>
 
+// --- The summary facts (spec 5.17) ------------------------------------------
+
+/** The most code units of a text value of `latestEvent` (spec 5.17). */
+export const LATEST_TEXT_MAX = 160
+
+/** One line, with no line break, of at most `LATEST_TEXT_MAX` code units. */
+const latestText = z
+  .string()
+  .max(LATEST_TEXT_MAX)
+  .refine((text) => !/[\r\n]/.test(text), "A text value is one line.")
+
+/** The kinds of `latestEvent` of this version. */
+export const LATEST_EVENT_KINDS = [
+  "message",
+  "text",
+  "tool",
+  "approval",
+  "question",
+  "result",
+] as const
+
+const latestKnownSchema = z.discriminatedUnion("kind", [
+  /** A `user.message`: its first line. */
+  z.looseObject({ kind: z.literal("message"), text: latestText }),
+  /** A `step.end` of a text step: the first line of its text. */
+  z.looseObject({ kind: z.literal("text"), text: latestText }),
+  /** A `tool.input`: the tool and its main argument (`stepArgument`). */
+  z.looseObject({
+    kind: z.literal("tool"),
+    tool: latestText,
+    arg: latestText.nullable(),
+  }),
+  /** An `approval`: the tool of the card and its main argument. */
+  z.looseObject({
+    kind: z.literal("approval"),
+    tool: latestText,
+    arg: latestText.nullable(),
+  }),
+  /** A `question`: its first question. */
+  z.looseObject({ kind: z.literal("question"), text: latestText }),
+  /** A `result`: its status and its subtype. */
+  z.looseObject({
+    kind: z.literal("result"),
+    status: z.string(),
+    subtype: z.string(),
+  }),
+])
+
+/**
+ * The latest event of a thread, as a kind and its values (spec 5.17). A
+ * known kind with a bad value is invalid. A kind that this version does not
+ * know passes as it came, so a hub that stores the summary keeps it (rule
+ * 7), and a reader reads it as absent (`knownLatestEvent`).
+ */
+export const latestEventSchema = z.union([
+  latestKnownSchema,
+  z.looseObject({
+    kind: z
+      .string()
+      .refine(
+        (kind) => !(LATEST_EVENT_KINDS as readonly string[]).includes(kind),
+      ),
+  }),
+])
+/** A latest event of a kind that this version knows. */
+export type LatestEvent = z.infer<typeof latestKnownSchema>
+/** A latest event as the summary carries it: of any kind. */
+export type SummaryLatestEvent = z.infer<typeof latestEventSchema>
+
+/** The latest event of a summary, or null for none or a kind not known. */
+export function knownLatestEvent(
+  latest: SummaryLatestEvent | null | undefined,
+): LatestEvent | null {
+  return latestKnownSchema.safeParse(latest).data ?? null
+}
+
+/** The last `result` of a thread, with the `run.cancel` of its turn. */
+export const lastResultSchema = z.looseObject({
+  /** The turn of the result, or null for a result outside a turn. */
+  turn: z.string().nullable(),
+  status: z.enum(["success", "error", "deferred"]),
+  subtype: z.string(),
+  /** The `at` of the entry of the result. */
+  at: z.number(),
+  /** The turn has a `run.cancel`: the owner stopped it, or "Send now" cut it. */
+  cancelled: z.boolean().optional(),
+  /** The cause of that cancel (spec 5.19). `causeOf` reads it. */
+  cause: z.string().optional(),
+})
+export type LastResult = z.infer<typeof lastResultSchema>
+
+/**
+ * The last answer of the owner to a card, in the turn of the last result
+ * (spec 5.17). This version writes `approve` or `deny`. An answer that a
+ * reader does not know passes, and reads as absent: a reader compares it
+ * with the answers it knows.
+ */
+export const cardAnswerSchema = z.looseObject({
+  answer: z.string(),
+  /** The tool of the card, as `pr.open`, or null when it is not known. */
+  toolName: z.string().nullable(),
+})
+/** A card answer as the summary carries it: of any answer. */
+export type SummaryCardAnswer = z.infer<typeof cardAnswerSchema>
+/** A card answer as this version writes it. */
+export type CardAnswer = SummaryCardAnswer & { answer: "approve" | "deny" }
+
+/** The last `rate_limit.sample` with the status `rejected` in the turn of the last result. */
+export const limitStopSchema = z.looseObject({
+  /** The window name, such as "seven_day". Null when the sample names none. */
+  window: z.string().nullable(),
+  /** When the window resets, in Unix seconds, or null. */
+  resetsAt: z.number().nullable(),
+})
+export type LimitStop = z.infer<typeof limitStopSchema>
+
 // --- The summary of a thread (spec 5.8) -------------------------------------
 
 /**
@@ -274,6 +390,19 @@ export const threadSummarySchema = z.looseObject({
    * log. A source with no seen path leaves it out.
    */
   seenSeq: z.number().int().nonnegative().optional(),
+  /**
+   * When the state took its name now, in ms, on the clock of the runner
+   * (spec 5.17). A source that does not say leaves it out.
+   */
+  stateSince: z.number().optional(),
+  /** The latest event of the log (spec 5.17). Null: the log holds none. */
+  latestEvent: latestEventSchema.nullable().optional(),
+  /** The last `result` of the log. Null: the log holds none. */
+  lastResult: lastResultSchema.nullable().optional(),
+  /** The last answer of the owner to a card in the turn of the last result. */
+  lastCardAnswer: cardAnswerSchema.nullable().optional(),
+  /** The limit that stopped the turn of the last result, or null. */
+  limit: limitStopSchema.nullable().optional(),
   /** Hub only: the runner of the thread and whether its line is open now. */
   owner: threadOwnerSchema.optional(),
   /** Hub only: how many commands of the thread wait in the mailbox. */
