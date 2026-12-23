@@ -36,13 +36,9 @@ import {
 } from "@/components/chat/composer"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
+import { PHONE_BOX, PHONE_COMPOSER } from "@/components/thread/composer-frame"
 import { PlaceChip, RepositoryChip } from "@/components/thread/new-thread-chips"
-import {
-  PHONE_BOX,
-  PHONE_COMPOSER,
-  Pick,
-  handOffFirstMessage,
-} from "@/components/thread/thread-composer"
+import { Pick, handOffFirstMessage } from "@/components/thread/thread-composer"
 import { ThreadEditor } from "@/components/thread/thread-editor"
 import {
   PhoneHeader,

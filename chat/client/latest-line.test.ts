@@ -150,15 +150,126 @@ test("a done turn shows the reply of another turn", () => {
   expect(latestLineOf(latestEvent)).toBe("Done")
 })
 
+/** The latest line of a thread whose last entry is one text step. */
+function replyLine(text: string): string {
+  const { latestEvent } = summaryFactsOf([
+    {
+      seq: 1,
+      at: 1_000,
+      turn: "turn-1",
+      event: { type: "step.end", step: 1, kind: "text", text },
+    },
+  ])
+  return latestLineOf(latestEvent)
+}
+
 // Bug: a done row showed the raw markdown of the first line of the reply.
 test("the latest line shows the markdown marks of a reply", () => {
-  const line = (text: string) => latestLineOf({ kind: "text", text })
-  expect(line("Fixed `login.ts` in **two** places")).toBe(
+  expect(replyLine("Fixed `login.ts` in **two** places")).toBe(
     "Fixed login.ts in two places",
   )
-  expect(line("## See [the PR](https://example.com/pr/1) ~~now~~")).toBe(
+  expect(replyLine("## See [the PR](https://example.com/pr/1) ~~now~~")).toBe(
     "See the PR now",
   )
-  // A name with underscores keeps them.
-  expect(line("Ran snake_case_name")).toBe("Ran snake_case_name")
+  expect(replyLine("***Both*** marks")).toBe("Both marks")
+  // Brackets in the text of a link, and parentheses in its url.
+  expect(replyLine("Read [a [b] c](https://example.com/(y)) first")).toBe(
+    "Read a [b] c first",
+  )
+})
+
+// Bug: every pair of underscores went, so "__init__.py changed" read
+// "init.py changed" and "2 ** 3 = 8" lost its stars.
+test("the latest line drops the marks of a name and of math", () => {
+  expect(replyLine("__init__.py changed")).toBe("__init__.py changed")
+  expect(replyLine("Updated __init__ and the tests")).toBe(
+    "Updated __init__ and the tests",
+  )
+  expect(replyLine("Renamed `__main__` to `**kwargs`")).toBe(
+    "Renamed __main__ to **kwargs",
+  )
+  expect(replyLine("2 ** 3 = 8")).toBe("2 ** 3 = 8")
+  expect(replyLine("Ran snake_case_name")).toBe("Ran snake_case_name")
+})
+
+// Bug: the runner cut the first line before the app dropped its marks, so a
+// cut link stayed as raw markdown.
+test("a long link stays raw after the cut", () => {
+  const url = `https://example.com/${"x".repeat(200)}`
+  expect(replyLine(`See [the PR](${url}) now`)).toBe("See the PR now")
+})
+
+// Bug: a reply that opened with a code fence showed "ts", or nothing.
+test("a done turn whose reply opens with code shows the language", () => {
+  const { latestEvent } = summaryFactsOf([
+    { seq: 1, at: 1_000, event: { type: "user.message", text: "Fix it" } },
+    {
+      seq: 2,
+      at: 2_000,
+      turn: "turn-1",
+      event: {
+        type: "step.end",
+        step: 1,
+        kind: "text",
+        text: "```ts\nconst a = 1\n```",
+      },
+    },
+    {
+      seq: 3,
+      at: 3_000,
+      turn: "turn-1",
+      event: { type: "result", status: "success", subtype: "success" },
+    },
+  ])
+  expect(latestLineOf(latestEvent)).toBe("Done")
+})
+
+// Bug: a message, a question or a reply that opened with a code fence showed
+// "```ts" or "ts", not its words.
+test("a text that opens with code shows the fence", () => {
+  const code = "```ts\nconst a = 1\n```\n"
+  expect(replyLine(`${code}That fixed it.`)).toBe("That fixed it.")
+  expect(replyLine("~~~\n```\nstill code\n~~~\n\nAfter")).toBe("After")
+  expect(replyLine("```npm i``` fails")).toBe("npm i fails")
+  const { latestEvent: message } = summaryFactsOf([
+    {
+      seq: 1,
+      at: 1_000,
+      event: { type: "user.message", text: `${code}Why does this fail?` },
+    },
+  ])
+  expect(latestLineOf(message)).toBe("Why does this fail?")
+  const { latestEvent: question } = summaryFactsOf([
+    {
+      seq: 1,
+      at: 1_000,
+      turn: "turn-1",
+      event: {
+        type: "question",
+        id: "question-1",
+        step: 1,
+        toolUseId: "tool-1",
+        questions: [
+          {
+            question: `${code}Keep this line?`,
+            header: "Line",
+            options: [],
+            multiSelect: false,
+          },
+        ],
+        state: "pending",
+      },
+    },
+  ])
+  expect(latestLineOf(question)).toBe("Keep this line?")
+})
+
+// Bug: the marks of one long line took seconds to drop, on each entry and at
+// each load of the runner (64 KB of "~~a " took 1.8s).
+test("a long line of marks folds at once", () => {
+  const start = performance.now()
+  for (const mark of [" __a", "**a ", "***a ", "~~a "]) {
+    replyLine(mark.repeat(16_000))
+  }
+  expect(performance.now() - start).toBeLessThan(250)
 })
