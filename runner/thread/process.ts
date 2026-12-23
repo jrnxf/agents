@@ -14,6 +14,7 @@ import {
   sameStart,
   shellRecords,
 } from "../drivers/claude/process"
+import { systemTool } from "../system/tools"
 
 import type { AgentProcess } from "../store/store"
 
@@ -47,7 +48,7 @@ export type ProcessTable = {
  */
 async function psStartedAt(pid: number): Promise<number | null> {
   if (!Number.isInteger(pid) || pid <= 0) return null
-  const ps = Bun.spawn(["ps", "-o", "lstart=", "-p", String(pid)], {
+  const ps = Bun.spawn([systemTool("ps"), "-o", "lstart=", "-p", String(pid)], {
     stdout: "pipe",
     stderr: "ignore",
     env: psEnv(),
