@@ -1209,7 +1209,8 @@ describe("the trust mark", () => {
   // another user could write, or a folder above a submodule where they could
   // swap in a repository, ran their code. A later `git submodule update`
   // takes a git folder of `.git/modules` that is there. The index names
-  // the submodules.
+  // the submodules. The test takes up to 4s alone on a loaded Mac, so it
+  // gets more time than the default 5s.
   test("a submodule, its git folder or the index lets another user in", async () => {
     const h = harness()
     const git = (cwd: string, ...args: string[]) =>
@@ -1314,8 +1315,10 @@ describe("the trust mark", () => {
       0o777,
     )
     rmSync(oldGit, { recursive: true })
-    writeFileSync(oldGit, `gitdir: ${join(top, ".git")}\n`, { mode: 0o644 })
-    opened(top, "a .git file in a submodule that is not there", oldGit, 0o666)
+    // Git takes the folder of a `.git` file as the work tree, from which a
+    // relative path of the config counts, and git never writes one there.
+    writeFileSync(oldGit, `gitdir: ${join(top, ".git")}\n`, { mode: 0o600 })
+    expect(kind(top)).toBe("untrusted")
     rmSync(oldGit)
     git(top, "config", "-f", oldConfig, "core.hooksPath", relative(old, shared))
     expect(kind(top)).toBe("untrusted")
@@ -1330,6 +1333,8 @@ describe("the trust mark", () => {
       "core.fsmonitor",
       relative(old, monitor),
     )
+    expect(kind(top)).toBe("untrusted")
+    git(top, "config", "-f", oldConfig, "core.fsmonitor", "cd '.''.'; true")
     expect(kind(top)).toBe("untrusted")
     git(top, "config", "-f", oldConfig, "--unset", "core.fsmonitor")
 
@@ -1373,7 +1378,7 @@ describe("the trust mark", () => {
       ),
       0o666,
     )
-  })
+  }, 20_000)
 
   // Bug: the check of the mark ran the first git on the PATH, so a git that
   // an agent put in a folder that it can write ran as the runner, outside

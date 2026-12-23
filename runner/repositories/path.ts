@@ -395,13 +395,13 @@ const SUBMODULE_MS = 2_000
 
 /**
  * The submodule part of one check: each git folder that it went into, as
- * git names it, each folder that the walk of the git folders of the
- * submodules read (`ownModules`), each git folder whose config it read,
- * the git folders of submodules whose config it has still to read, and
- * when it ends.
+ * git names it, with the real top of its work tree, each folder that the
+ * walk of the git folders of the submodules read (`ownModules`), each git
+ * folder whose config it read, the git folders of submodules whose config
+ * it has still to read, and when it ends.
  */
 type Modules = {
-  done: Set<string>
+  done: Map<string, string | null>
   walked: Set<string>
   configured: Set<string>
   pending: string[]
@@ -410,7 +410,7 @@ type Modules = {
 
 function newModules(): Modules {
   return {
-    done: new Set(),
+    done: new Map(),
     walked: new Set(),
     configured: new Set(),
     pending: [],
@@ -529,8 +529,9 @@ function climbs(path: string): boolean {
  * reads a relative `core.hooksPath` and a relative program word in the work
  * tree that a later `git submodule update` makes, which can be any path of
  * the work tree, so a relative path with `..` is refused: it can lead out
- * of the work tree that the mark trusts. False when git fails, or when a
- * command holds a path that the rule cannot know.
+ * of the work tree that the mark trusts. So is a command with `..` anywhere
+ * (`cd ..; sh x`), which leaves that work tree before its words run. False
+ * when git fails, or when a command holds a path that the rule cannot know.
  */
 function ownConfig(
   base: string,
@@ -543,7 +544,12 @@ function ownConfig(
   if (text === null) return false
   const named = configPaths(text, homedir())
   if (named.unsafe) return false
-  if (unused && [...named.hooks, ...named.programs].some(climbs)) return false
+  if (
+    unused &&
+    (named.up || [...named.hooks, ...named.programs].some(climbs))
+  ) {
+    return false
+  }
   for (const file of named.files) {
     if (!ownFound(targetOf(base, file, check), check)) return false
   }
@@ -609,11 +615,15 @@ function ownGit(
   if (own === null || (repository.top !== null && top === null)) return false
   // A submodule that is not there finds a repository that the check read
   // already, past each `.git` in its folder and the folders above it, which
-  // another user could fill later.
+  // another user could fill later. Git takes the folder of a `.git` file
+  // that it finds as the work tree, from which a relative path of the
+  // config counts, so the work tree must be the one that the check read:
+  // git writes no other `.git` file that leads to this git folder.
   if (modules.done.has(repository.gitDir)) {
+    if (modules.done.get(repository.gitDir) !== top) return false
     return ownWay(real, own, top === null, check)
   }
-  modules.done.add(repository.gitDir)
+  modules.done.set(repository.gitDir, top)
   const common = ownGitFolder(repository.common, check)
   if (common === null) return false
   if (inside !== null && !inside.some((folder) => covers(folder, own))) {

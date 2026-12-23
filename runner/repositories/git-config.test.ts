@@ -147,12 +147,14 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/Rewrite.sh",
     ],
     unsafe: false,
+    up: false,
   })
   expect(configPaths("", "/home/user")).toEqual({
     files: [],
     hooks: [],
     programs: [],
     unsafe: false,
+    up: false,
   })
 })
 
@@ -195,6 +197,13 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["core.fsmonitor", "%(prefix)/bin/monitor"],
     ["core.fsmonitor", ":(optional)%(prefix)/bin/monitor"],
     ["gpg.program", "%(prefix)/bin/gpg"],
+    // A glob or a brace that the shell expands to a path, and a word that
+    // starts with `.` and can make `..`.
+    ["core.fsmonitor", "sh /tm?/w/monitor.sh"],
+    ["core.fsmonitor", "sh /tm[p]/w/monitor.sh"],
+    ["core.fsmonitor", "sh .{.,}/.{.,}/w/monitor.sh"],
+    ["core.fsmonitor", "cd .?; sh w/monitor.sh"],
+    ["core.fsmonitor", "cd .$E.; sh w/monitor.sh"],
   ]
   for (const [key, value] of cases) {
     expect({ key, value, unsafe: unsafe(key ?? "", value ?? "") }).toEqual({
@@ -209,6 +218,25 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(unsafe("alias.st", "status $1")).toBe(false)
   expect(unsafe("include.path", "~/more.cfg")).toBe(false)
   expect(unsafe("core.hooksPath", "~/hooks")).toBe(false)
+  expect(unsafe("credential.helper", '!f() { test "$1" = get; }; f')).toBe(
+    false,
+  )
+  // A command that can leave the folder where git runs it, once the shell
+  // removes its quotes and backslashes.
+  const up = (value: string) =>
+    configPaths(
+      ["file:.git/config", `core.fsmonitor\n${value}`, ""].join("\0"),
+      "/h",
+    ).up
+  for (const value of [
+    "cd ..; sh x",
+    "cd .\\.; sh x",
+    "cd '.''.'; sh x",
+    'cd "."."; sh x',
+  ]) {
+    expect({ value, up: up(value) }).toEqual({ value, up: true })
+  }
+  expect(up("sh vendor/x")).toBe(false)
 })
 
 // Bug: the rule did not read `hook.<name>.command` (git runs it as a hook)

@@ -20,13 +20,16 @@ import { ownerTool, trustedPath } from "../system/tools"
  * when the config holds an `includeIf`, whose file git may take later, and
  * when an include path or `core.hooksPath` starts with `~name`, `%(` or
  * `:(`, which git expands or strips to a path that the rule does not know,
- * and when a command starts with `%(` or `:(`.
+ * and when a command starts with `%(` or `:(`. `up` is true when a command
+ * holds `..` once its quotes and backslashes are gone (`cd .\.`), so it can
+ * leave the folder where git runs it.
  */
 export type ConfigPaths = {
   files: string[]
   hooks: string[]
   programs: string[]
   unsafe: boolean
+  up: boolean
 }
 
 /**
@@ -155,6 +158,15 @@ function addPrograms(
       if (depth >= MAX_DEPTH) return false
       if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
     } else if (/^~[^/]/.test(word)) return false
+    // The shell expands a glob or a brace to paths that the rule does not
+    // read (`/tm?/x`, `.{.,}/x`), and a word that starts with `.` can make
+    // `..` with no `/` (`cd .?`, `cd .$E.`).
+    else if (
+      (word.includes("/") || word.startsWith(".")) &&
+      /[$*?[{]/.test(word)
+    ) {
+      return false
+    }
     for (const path of pathsOf(word)) {
       if (!split && (/[$`]/.test(path) || /^~[^/]/.test(path))) return false
       programs.add(expandHome(path, home))
@@ -231,6 +243,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
   const hooks = new Set<string>()
   const programs = new Set<string>()
   let unsafe = false
+  let up = false
   for (let at = 0; at + 1 < fields.length; at += 2) {
     const origin = fields[at] ?? ""
     const entry = fields[at + 1] ?? ""
@@ -285,6 +298,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
       if (/^[%:]\(/.test(value) || !addCommand(value, home, programs)) {
         unsafe = true
       }
+      if (value.replaceAll(/['"\\]/g, "").includes("..")) up = true
     }
   }
   return {
@@ -292,6 +306,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     hooks: [...hooks],
     programs: [...programs],
     unsafe,
+    up,
   }
 }
 
