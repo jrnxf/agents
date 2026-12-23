@@ -19,6 +19,7 @@ import {
   type IndexThread,
   LINE_CLOSE,
   type LineMachine,
+  lineWelcomeSchema,
   type Log,
   MAX_BATCH_ENTRIES,
   nextBatch,
@@ -509,13 +510,34 @@ export function openHubLine(options: HubLineOptions): HubLine {
         typeof value === "object" && value !== null && "type" in value
           ? value.type
           : undefined
-      // A hub with no id in `welcome` is older than this runner (thread
-      // protocol spec 5.10).
-      if (type === "welcome") {
+      // A `welcome` with no hub id, or an empty one, comes from a hub older
+      // than this runner (thread protocol spec 5.7). A `welcome` whose
+      // version fails the version rule of `lineWelcomeSchema` names a
+      // version that this runner does not speak (spec 5.10). Both stop the
+      // tries. Any other `welcome` that fails its schema is a bad frame, and
+      // it is skipped.
+      const field = (name: string): unknown =>
+        typeof value === "object" && value !== null && name in value
+          ? (value as Record<string, unknown>)[name]
+          : undefined
+      const hub = field("hub")
+      const version = field("version")
+      if (type === "welcome" && (hub === undefined || hub === "")) {
         close(line, 1000, "version_hub")
         stopTries(
           "version_hub",
           "The hub is older than this runner. Update the hub.",
+        )
+        return
+      }
+      if (
+        type === "welcome" &&
+        !lineWelcomeSchema.shape.version.safeParse(version).success
+      ) {
+        close(line, 1000, "version_hub")
+        stopTries(
+          "version_hub",
+          "The hub sent a version that this runner does not speak. Update the hub.",
         )
         return
       }

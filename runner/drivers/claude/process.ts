@@ -46,6 +46,8 @@ import { readdir, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 
+import { systemTool } from "../../system/tools"
+
 import type {
   SpawnedProcess,
   SpawnOptions,
@@ -403,7 +405,7 @@ type Row = {
 
 async function processTable(): Promise<Row[]> {
   const ps = Bun.spawn(
-    ["ps", "-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="],
+    [systemTool("ps"), "-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="],
     {
       stdout: "pipe",
       stderr: "ignore",
@@ -451,7 +453,7 @@ export async function bootedAt(): Promise<number | null> {
       return null
     }
   }
-  const sysctl = Bun.spawn(["sysctl", "-n", "kern.boottime"], {
+  const sysctl = Bun.spawn([systemTool("sysctl"), "-n", "kern.boottime"], {
     stdout: "pipe",
     stderr: "ignore",
   })
