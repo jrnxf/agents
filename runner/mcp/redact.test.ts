@@ -287,7 +287,7 @@ test("a token split by a break every few characters shows 5 raw characters at mo
       .join("")
     // The text around the token stays, and at most 5 raw characters of the
     // token go out before the mark.
-    expect(shown).toMatch(/^Bearer [A-Za-z0-9_-]{0,5}\[redacted\] x$/)
+    expect(shown).toMatch(/^Bearer [A-Za-z0-9_~-]{0,5}\[redacted\] x$/)
   }
 })
 
@@ -1008,4 +1008,81 @@ test("the saved state and a command name mark a whole token and keep a piece", (
       ],
     },
   ])
+})
+
+// Bug: a plain word in a stored value matched a run of 6 of the token, so
+// the sink marked a field name ("output") or a command description, and
+// the event lost its output. A minted token holds a `~` in each run of 6,
+// so a word with no `~` never matches. The plain words here each share 5
+// characters with the token: a run of 6 of it, with its `~` set to "x".
+test("a word with no ~ in a stored key or text stays, against a minted token", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const near = Array.from({ length: token.length - 5 }, (_, at) =>
+    token.slice(at, at + 6).replace("~", "x"),
+  )
+  const command = {
+    name: "build",
+    description: "Runs the build",
+    hint: "x",
+    source: "agent",
+  } as const
+  const event = {
+    type: "tool.result",
+    step: 1,
+    toolUseId: "u1",
+    isError: false,
+    output: near.join(" "),
+  } as const
+  sink.commands([command])
+  sink.event("turn-1", event)
+  sink.event("turn-1", { ...event, output: JSON.stringify(near) })
+  expect(record.calls).toEqual([
+    { kind: "commands", list: [command] },
+    { kind: "event", turn: "turn-1", event },
+    {
+      kind: "event",
+      turn: "turn-1",
+      event: { ...event, output: JSON.stringify(near) },
+    },
+  ])
+})
+
+// Bug: a prompt-injected agent carries the token out as the keys of a
+// stored value, 6 characters each. The window rule on keys marks each one.
+test("the token carried out in keys of 6 characters is marked in each key", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const pieces: Record<string, number> = {}
+  for (let at = 0; at + 6 <= token.length; at += 6) {
+    pieces[token.slice(at, at + 6)] = at
+  }
+  sink.event("turn-1", {
+    type: "tool.result",
+    step: 1,
+    toolUseId: "u1",
+    isError: false,
+    output: JSON.stringify(pieces),
+  })
+  void sink.approval("turn-1", {
+    kind: "tool",
+    toolUseId: "u2",
+    tool: "x",
+    input: pieces,
+  } as never)
+  const out = JSON.stringify(record.calls)
+  expect(Object.keys(pieces)).toHaveLength(7)
+  expect(Object.keys(pieces).filter((piece) => out.includes(piece))).toEqual([])
 })

@@ -1,7 +1,8 @@
-// The thread tokens (tools for threads spec, section 5.3). A token is 32
-// random bytes in base64url. The registry keeps only its SHA-256 hash and
-// the thread, in memory: no file and no table holds a token. T3 Code keeps
-// its tokens the same way (spec section 2.4).
+// The thread tokens (tools for threads spec, section 5.3). A token is 43
+// characters: a `~` at each fifth one, and 34 random base64url characters,
+// 204 bits. The registry keeps only its SHA-256 hash and the thread, in
+// memory: no file and no table holds a token. T3 Code keeps its tokens the
+// same way (spec section 2.4).
 //
 // `issue` gives the token one time and replaces the older token of that
 // thread. The driver factory of the thread keeps the
@@ -27,7 +28,14 @@ export type TokenRegistry = {
   revokeAll(): void
 }
 
-const tokenBytes = 32
+// The layout of a token. Index 2, 7, 12, ..., 42 holds `~`, so each run of
+// 6 characters of a token holds a `~`, and a plain word, id or number never
+// matches a window of it (`token-scan.ts`). Each other index holds one of
+// the 64 base64url characters, from a byte masked to 6 bits, with no bias.
+const tokenLength = 43
+const fixed = "~"
+const alphabet =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 function hashOf(token: string): string {
   return createHash("sha256").update(token).digest("hex")
@@ -49,8 +57,10 @@ export function makeTokenRegistry(): TokenRegistry {
   return {
     issue(thread) {
       revoke(thread)
-      const bytes = crypto.getRandomValues(new Uint8Array(tokenBytes))
-      const token = Buffer.from(bytes).toString("base64url")
+      const bytes = crypto.getRandomValues(new Uint8Array(tokenLength))
+      const token = Array.from(bytes, (byte, index) =>
+        index % 5 === 2 ? fixed : alphabet.charAt(byte & 63),
+      ).join("")
       const hash = hashOf(token)
       threads.set(hash, thread)
       hashes.set(thread, hash)
@@ -62,13 +72,13 @@ export function makeTokenRegistry(): TokenRegistry {
     },
     redact(text) {
       // A token can be inside a longer word. Test overlapping candidates
-      // against the same hashes as resolve(). The last two bits of the
-      // final base64url digit of 32 bytes are padding.
-      return text.replaceAll(/[A-Za-z0-9_-]{43,}/g, (word) => {
+      // against the same hashes as resolve(). The last character of a
+      // token is always `~`.
+      return text.replaceAll(/[A-Za-z0-9_~-]{43,}/g, (word) => {
         let start = 0
         let clean = ""
         for (let end = 43; end <= word.length; end++) {
-          if (!"AEIMQUYcgkosw048".includes(word.charAt(end - 1))) continue
+          if (word.charAt(end - 1) !== fixed) continue
           if (!threads.has(hashOf(word.slice(end - 43, end)))) continue
           clean += word.slice(start, end - 43) + "[redacted]"
           start = end

@@ -50,7 +50,7 @@ export const INVENTED_PORT = 9
 export const INVENTED_TOKEN = "fixture-thread-token"
 const localPortPattern =
   /\b(http:\/\/127\.0\.0\.1):\d+(?=\/mcp\/(?:thread|pr)\b)/g
-const bearerPattern = /\bBearer [A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/
+const bearerPattern = /\bBearer [A-Za-z0-9_~-]{43}(?![A-Za-z0-9_~-])/
 
 export function scrubTokens(text: string, tokens: readonly string[]): string {
   for (const token of tokens) {
