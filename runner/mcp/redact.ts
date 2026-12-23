@@ -278,5 +278,6 @@ export function redactedSink(
     tasks: (list) => sink.tasks(clean(list)),
     process: (turn, pid) => sink.process(turn, pid),
     exited: (turn, pid, end) => sink.exited(turn, pid, end),
+    mode: (turn, mode) => sink.mode(turn, mode),
   }
 }

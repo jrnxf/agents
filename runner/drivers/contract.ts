@@ -116,6 +116,7 @@ export type SinkCall =
   | { kind: "question"; turn: string; request: QuestionAsk }
   | { kind: "saved"; data: DriverData }
   | { kind: "process"; turn: string; pid: number }
+  | { kind: "mode"; turn: string; mode: string }
   | {
       kind: "exited"
       turn: string
@@ -169,6 +170,7 @@ export function recordingSink(
       return begin(turn)
     },
     tasks: (list) => calls.push({ kind: "tasks", list }),
+    mode: (turn, mode) => calls.push({ kind: "mode", turn, mode }),
   }
   return {
     sink,
