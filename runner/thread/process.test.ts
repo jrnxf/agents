@@ -2,7 +2,6 @@
 // test makes a group whose leader exited while a member runs on, as a
 // background job of the owner does. Each kept row below must leave it be.
 import { afterEach, expect, test } from "bun:test"
-import { spawn } from "node:child_process"
 import {
   mkdirSync,
   mkdtempSync,
@@ -40,22 +39,23 @@ function records(): string {
   return folder
 }
 
-/** A group whose leader exited, and the member that still runs in it. */
+/**
+ * A group whose leader exited, and the member that still runs in it.
+ *
+ * Each child of this file is a `Bun.spawn` and waits on `exited`. On Bun
+ * 1.4.3 under load, the `exit` event of a `node:child_process` child that
+ * exits at once did not come in 3 to 11 of 3000 runs, and the test hung
+ * until its time limit. `exited` did not hang in 3000 runs.
+ */
 async function orphanGroup(): Promise<{ group: number; member: number }> {
-  const leader = spawn(
-    "/bin/sh",
-    ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"],
-    {
-      stdio: ["ignore", "pipe", "ignore"],
-      detached: true,
-    },
+  const leader = Bun.spawn(
+    ["/bin/sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!"],
+    { stdio: ["ignore", "pipe", "ignore"], detached: true },
   )
-  let out = ""
-  leader.stdout.on("data", (chunk: Buffer) => (out += String(chunk)))
-  await new Promise((resolve) => leader.once("exit", resolve))
+  const out = await new Response(leader.stdout).text()
+  await leader.exited
   const member = Number(out)
   pids.push(member)
-  if (leader.pid === undefined) throw new Error("The leader did not start.")
   return { group: leader.pid, member }
 }
 
@@ -122,15 +122,15 @@ test("a reused shell id kills an owner process in the same turn", async () => {
 
   // A fake Claude Code runs one Bash call through the shell script, which
   // records the shell and its start, and the shell exits.
-  const claude = spawn("/bin/sh", ["-c", 'read go; "$0" -c true', wrapper], {
-    stdio: ["pipe", "ignore", "ignore"],
-    detached: true,
-  })
+  const claude = Bun.spawn(
+    ["/bin/sh", "-c", 'read go; "$0" -c true', wrapper],
+    { stdio: ["pipe", "ignore", "ignore"], detached: true },
+  )
   const group = claude.pid
-  if (group === undefined) throw new Error("Claude Code did not start.")
   mkdirSync(join(folder, String(group)), { mode: 0o700 })
-  claude.stdin.end("go\n")
-  await new Promise((resolve) => claude.once("exit", resolve))
+  claude.stdin.write("go\n")
+  await claude.stdin.end()
+  await claude.exited
   const [shell] = await Array.fromAsync(
     new Bun.Glob("*").scan(join(folder, String(group))),
   )
@@ -144,12 +144,11 @@ test("a reused shell id kills an owner process in the same turn", async () => {
   // start within `startSlackMs` of the shell counts as the shell, and a
   // read on Linux can be 1 second early, so the owner starts 3s later.
   await Bun.sleep(3_100)
-  const owner = spawn("/bin/sh", ["-c", "sleep 60 & wait"], {
-    stdio: "ignore",
+  const owner = Bun.spawn(["/bin/sh", "-c", "sleep 60 & wait"], {
+    stdio: ["ignore", "ignore", "ignore"],
     detached: true,
   })
   const leader = owner.pid
-  if (leader === undefined) throw new Error("The owner did not start.")
   // The minus sign ends the whole owner group after the test.
   pids.push(-leader)
   renameSync(join(at, shell), join(at, String(leader)))
@@ -183,10 +182,11 @@ test("an old shell record kills an owner group at a restart", async () => {
   const { group, member } = await orphanGroup()
 
   // The kept agent exited: its id runs no process.
-  const gone = spawn("/bin/sh", ["-c", "true"], { stdio: "ignore" })
-  await new Promise((resolve) => gone.once("exit", resolve))
+  const gone = Bun.spawn(["/bin/sh", "-c", "true"], {
+    stdio: ["ignore", "ignore", "ignore"],
+  })
+  await gone.exited
   const agent = gone.pid
-  if (agent === undefined) throw new Error("The agent did not start.")
   expect(await processes.startedAt(agent)).toBeNull()
 
   // A shell of that agent had the id of the owner group 3 hours ago, past
