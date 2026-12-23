@@ -62,7 +62,11 @@ function setup(
   validate = async () => true,
   onPoke?: (signal: AbortSignal) => Promise<void>,
   /** Another driver than the fake one, for each thread. */
-  makeDriver?: (sink: DriverSink, access: ToolServerAccess) => Driver,
+  makeDriver?: (
+    sink: DriverSink,
+    access: ToolServerAccess,
+    folder: string,
+  ) => Driver,
 ): Setup {
   const folder = mkdtempSync(join(tmpdir(), "tool-server-"))
   const logs: string[] = []
@@ -105,7 +109,7 @@ function setup(
     makeDriver({ thread, sink }) {
       const access = server.access(thread)
       tokens.set(thread, access.token)
-      if (makeDriver !== undefined) return makeDriver(sink, access)
+      if (makeDriver !== undefined) return makeDriver(sink, access, folder)
       const fake = makeFakeDriver({ sink, script: holdTurn })
       drivers.set(thread, fake)
       return fake
@@ -392,11 +396,12 @@ describe("the tool server", () => {
     hooks: NonNullable<Parameters<typeof fakeQuery>[0][number]["hooks"]>,
   ) {
     const sdk = fakeQuery([{ messages, hooks, holdAt: 1 }])
-    const s = setup(undefined, undefined, (sink, access) =>
+    const s = setup(undefined, undefined, (sink, access, folder) =>
       makeClaudeDriver({
         sink,
         threadTools: access,
         cwd: tmpdir(),
+        dataFolder: folder,
         options: () => ({ mode: "default" }),
         query: sdk.query,
       }),
