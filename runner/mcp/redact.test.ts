@@ -185,3 +185,37 @@ test("a token split by a break every few characters shows 5 raw characters at mo
     expect(shown).toMatch(/^Bearer [A-Za-z0-9_-]{0,5}\[redacted\] x$/)
   }
 })
+
+test("a token after a break with token characters glued to its end is marked", () => {
+  const registry = makeTokenRegistry()
+  const token = registry.issue("thread-a")
+  const record = recordingSink()
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const text = (part: string): DeltaEvent => ({
+    type: "text.delta",
+    step: 1,
+    text: part,
+    stored: false,
+  })
+  sink.live("turn-1", text(`Bearer ${token.slice(0, 2)}`))
+  // A stored event of the step sends the tail that waits.
+  sink.event("turn-1", {
+    type: "tool.input",
+    step: 1,
+    toolUseId: "u1",
+    toolName: "Bash",
+    input: {},
+  })
+  sink.live("turn-1", text(`${token.slice(2)}x`))
+  sink.ended("turn-1", { result: stoppedResult(success) })
+  const shown = record.calls
+    .flatMap((call) =>
+      call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
+    )
+    .join("")
+  expect(shown).toBe(`Bearer ${token.slice(0, 2)}[redacted]x`)
+})

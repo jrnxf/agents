@@ -41,7 +41,9 @@ function tailOf(text: string, max: number): string {
 // once in 10^9 checks, so a real word is almost never marked. After a
 // mark, the sink drops each token character that follows it, up to the
 // next other character, so a client sees at most the 5 raw characters
-// before the first mark: 30 of the 256 bits of a token.
+// before the first mark: 30 of the 256 bits of a token. A command gap or
+// an output cut starts a new run, so each part between them can show 5
+// more on the wire. No driver sends a gap or a cut today.
 const minPiece = 6
 
 // The leading run of token characters of a text.
@@ -160,7 +162,14 @@ export function redactedSink(
   // A held tail that goes out before the rest of its text: dropped whole
   // after a mark, or with its end that is a piece of the token marked.
   function tailAlone(stream: Stream): string {
-    return stream.marking ? "" : markEnd(stream.edge, stream.held, token)
+    if (stream.marking) return ""
+    // After a break, the tail can start with the rest of a token and end
+    // with other token characters glued to it.
+    if (stream.broken) {
+      const start = markStart(stream.edge, stream.held, token)
+      if (start !== stream.held) return start
+    }
+    return markEnd(stream.edge, stream.held, token)
   }
 
   function out(turn: string, stream: Stream, text: string) {
@@ -197,7 +206,8 @@ export function redactedSink(
     // A command delta that does not follow the last one keeps its offset,
     // and the tail before it goes out alone.
     if (delta.type === "command.delta" && delta.at !== stream.taken) {
-      if (stream.held !== "") out(turn, stream, tailAlone(stream))
+      const text = stream.held === "" ? "" : tailAlone(stream)
+      if (text !== "") out(turn, stream, text)
       stream.held = ""
       stream.broken = true
       stream.sent += delta.at - stream.taken
