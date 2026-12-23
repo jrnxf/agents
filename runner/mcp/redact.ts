@@ -199,10 +199,15 @@ export function redactedSink(
   const cutAfter = /^\s*[[(]?\s*(?:…|\.\.\.|cut\))/
   const cutBefore = /(?:…|\.\.\.)\s*[\])]?\s*$/
   // A gap that can split a token in a text: a space, a line break, a tab or
-  // another control or format character, or the text escape of a hidden
-  // character, such as `⟨U+202E⟩`.
-  const gapAfter = /^(?:[\s\p{Cc}\p{Cf}]|⟨U\+[0-9A-F]{4,6}⟩)/u
-  const gapBefore = /(?:[\s\p{Cc}\p{Cf}]|⟨U\+[0-9A-F]{4,6}⟩)$/u
+  // another control or format character, the text escape of a hidden
+  // character (`⟨U+202E⟩`), a terminal colour code (`\e[01;31m`), or a JSON
+  // escape that a tool printed as text (`\n`, `\u00e9`). A colour code and
+  // a JSON escape end with a token character, so the scan of a text takes
+  // each gap whole before it takes a run of token characters.
+  const gap = String.raw`\x1b\[[0-9;?]*[@-~]|⟨U\+[0-9A-F]{4,6}⟩|\\(?:u[0-9A-Fa-f]{4}|[nrtfbu])|[\s\p{Cc}\p{Cf}]`
+  const scan = new RegExp(`(${gap})|[A-Za-z0-9_-]+`, "gu")
+  const gapAt = new RegExp(gap, "uy")
+  const endsWithGap = new RegExp(`(?:${gap})$`, "u")
 
   // The text with each piece of the token marked that touches a cut or a
   // gap in it, as the live path marks a piece at a break. `start` and `end`
@@ -212,27 +217,35 @@ export function redactedSink(
   // stays.
   function markRuns(text: string, edge: string, start: boolean, end: boolean) {
     if (!pieces.some((piece) => (edge + text).includes(piece))) return text
-    return text.replaceAll(/[A-Za-z0-9_-]+/g, (run, at: number) => {
-      const to = at + run.length
-      const before = text.slice(Math.max(0, at - 10), at)
-      const after = text.slice(to, to + 10)
-      let marked = run
-      if (
-        (at === 0 && start) ||
-        cutBefore.test(before) ||
-        gapBefore.test(before)
-      ) {
-        marked = markStart("", marked, token)
-      }
-      if (
-        (to === text.length && end) ||
-        cutAfter.test(after) ||
-        gapAfter.test(after)
-      ) {
-        marked = markEnd(at === 0 ? edge : "", marked, token)
-      }
-      return marked
-    })
+    // The end of the last gap of the scan.
+    let gapTo = -1
+    return text.replaceAll(
+      scan,
+      (found: string, isGap: string | undefined, at: number) => {
+        const to = at + found.length
+        if (isGap !== undefined) {
+          gapTo = to
+          return found
+        }
+        gapAt.lastIndex = to
+        let marked = found
+        if (
+          (at === 0 && start) ||
+          gapTo === at ||
+          cutBefore.test(text.slice(Math.max(0, at - 10), at))
+        ) {
+          marked = markStart("", marked, token)
+        }
+        if (
+          (to === text.length && end) ||
+          gapAt.test(text) ||
+          cutAfter.test(text.slice(to, to + 10))
+        ) {
+          marked = markEnd(at === 0 ? edge : "", marked, token)
+        }
+        return marked
+      },
+    )
   }
 
   // A stored event, an approval or a question with the tokens removed, and
@@ -269,7 +282,7 @@ export function redactedSink(
     stream.edge = tailOf(stream.edge + text, token.length - 1)
     if (text !== "") {
       stream.marking = marked
-      stream.gap = gapBefore.test(text.slice(-10))
+      stream.gap = endsWithGap.test(text.slice(-64))
     }
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
@@ -339,6 +352,10 @@ export function redactedSink(
     // that the agent wrote stays just before the tail, as in the raw text.
     const marked = now.endsWith(mark) && !raw.endsWith(mark + tail)
     if (now !== "" || cut) out(turn, stream, now, marked)
+    // A run longer than the tail can go out with a mark at its end, and its
+    // end waits in the tail. The next text drops the token characters that
+    // follow the mark, as after a break.
+    if (marked && tail !== "") stream.broken = true
     // No driver sends a cut today, but the protocol allows it.
     // Only the first part of a cut replaces the output. The held tail of it
     // goes out later, and it must add to that part, not replace it.

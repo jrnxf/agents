@@ -459,8 +459,28 @@ test("a token split in the middle of a text leaves no raw piece", () => {
     redact: registry.redact,
   })
   const [head, rest] = [token.slice(0, 20), token.slice(20)]
-  for (const text of [`a ${head}\n${rest} b c ${head}`, `\t${rest} d`]) {
-    sink.live("turn-1", { type: "text.delta", step: 1, text, stored: false })
+  // The rest glued to other token characters is longer than the held tail,
+  // so its start goes out first, and its end waits.
+  const glued = `${rest}${"zq".repeat(15)}`
+  const parts = [`a ${head}\n${glued}`, ` b c ${head}`, `\t${rest} d`]
+  const types = [
+    "text.delta",
+    "thinking.delta",
+    "tool.output",
+    "command.delta",
+  ] as const
+  for (const type of types) {
+    let at = 0
+    for (const text of parts) {
+      const delta: DeltaEvent =
+        type === "command.delta"
+          ? { type, step: 1, toolUseId: "u0", at, text, stored: false }
+          : type === "tool.output"
+            ? { type, step: 1, toolUseId: "u0", text, stored: false }
+            : { type, step: 1, text, stored: false }
+      sink.live("turn-1", delta)
+      at += text.length
+    }
   }
   sink.event("turn-1", {
     type: "tool.result",
@@ -498,6 +518,47 @@ test("a token split in the middle of a text leaves no raw piece", () => {
     toolUseId: plan.itemId,
     questions: plan.shown,
   })
+  // What each client shows: the live texts of each stream joined.
+  const shown = new Map<string, string>()
+  for (const call of record.calls) {
+    if (call.kind !== "live") continue
+    const { delta } = call
+    shown.set(delta.type, (shown.get(delta.type) ?? "") + delta.text)
+  }
+  const sent = [JSON.stringify(record.calls), ...shown.values()].join("\n")
+  for (let at = 0; at + 6 <= token.length; at++) {
+    expect(sent).not.toContain(token.slice(at, at + 6))
+  }
+})
+
+// Bug: a tool printed the token with a terminal colour code or a JSON
+// escape in it, as `grep --color` and a JSON dump do. The code ends with a
+// token character, so the sink took it for a part of the run, and the
+// stored text showed the token whole (review of PR 696).
+test("a token split by a colour code or a JSON escape leaves no raw piece", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const outputs = [
+    `'Bearer=${token.slice(0, 20)}\u001b[0m${token.slice(20)}'`,
+    `TOKEN="${token.slice(0, 15)}\u001b[01;31m\u001b[K${token.slice(15, 19)}\u001b[m\u001b[K${token.slice(19)}"`,
+    `{"t":"${token.slice(0, 20)}\\n${token.slice(20)}"}`,
+    `{"t":"${token.slice(0, 20)}\\t${token.slice(20)}"}`,
+  ]
+  for (const [at, output] of outputs.entries()) {
+    sink.event("turn-1", {
+      type: "tool.result",
+      step: 1,
+      toolUseId: `u${at}`,
+      isError: false,
+      output,
+    })
+  }
   const sent = JSON.stringify(record.calls)
   for (let at = 0; at + 6 <= token.length; at++) {
     expect(sent).not.toContain(token.slice(at, at + 6))
