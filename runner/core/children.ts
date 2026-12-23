@@ -244,7 +244,9 @@ export function makeChildren(deps: ChildDeps): Children {
         if (deps.hasReceipt(parent, causeId(`notice:${child.id}:${turn}`))) {
           continue
         }
-        if (waitGave(deps.log(parent) ?? [], child.id, last.at)) continue
+        if (waitGave(deps.log(parent) ?? [], child.id, { turn, at: last.at })) {
+          continue
+        }
         lost.push(send(child, parent, turn, last.event as ResultEvent, 0))
       }
       await Promise.all(lost)

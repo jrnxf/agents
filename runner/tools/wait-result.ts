@@ -16,6 +16,8 @@ export type WaitedThread = {
   state: string
   /** Why the thread does not run, when it has a reason. */
   reason?: string
+  /** The last turn of the thread that ended, or null for none. */
+  turn: string | null
   answer: string | null
 }
 
@@ -30,11 +32,15 @@ export function waitResult(
 
 const storedSchema = z.object({
   timedOut: z.boolean(),
-  threads: z.array(z.object({ thread: z.string() })),
+  threads: z.array(
+    z.object({ thread: z.string(), turn: z.string().nullable().optional() }),
+  ),
 })
 
+type Waited = z.infer<typeof storedSchema>["threads"][number]
+
 /** The threads whose state a stored wait result gave, or none. */
-function threadsOf(output: string): string[] {
+function threadsOf(output: string): Waited[] {
   let value: unknown
   try {
     value = JSON.parse(output)
@@ -42,18 +48,32 @@ function threadsOf(output: string): string[] {
     return []
   }
   const parsed = storedSchema.safeParse(value)
-  return parsed.success ? parsed.data.threads.map((one) => one.thread) : []
+  return parsed.success ? parsed.data.threads : []
 }
 
 /**
- * True when a call of `thread.wait` in this log, with a result after `at`,
- * gave the state of `thread`. The call is found by the tool name of its
- * step, so the output of another tool that holds the same text never counts.
+ * True when a stored wait gave the end of `ended`. A wait names the last
+ * turn that ended, so the turn decides, in log order. A wait that a runner
+ * stored before it named the turn falls back to the time of its result.
+ */
+function gaveEnd(
+  waited: Waited,
+  ended: { turn: string; at: number },
+  at: number,
+): boolean {
+  if (waited.turn !== undefined) return waited.turn === ended.turn
+  return at > ended.at
+}
+
+/**
+ * True when a call of `thread.wait` in this log gave the end of the turn
+ * `ended` of `thread`. The call is found by the tool name of its step, so
+ * the output of another tool that holds the same text never counts.
  */
 export function waitGave(
   entries: readonly Entry[],
   thread: string,
-  at: number,
+  ended: { turn: string; at: number },
 ): boolean {
   const waits = new Set<string>()
   for (const entry of entries) {
@@ -69,12 +89,13 @@ export function waitGave(
     }
     if (
       event.type === "tool.result" &&
-      entry.at > at &&
       event.isError !== true &&
       typeof event.toolUseId === "string" &&
       typeof event.output === "string" &&
       waits.has(event.toolUseId) &&
-      threadsOf(event.output).includes(thread)
+      threadsOf(event.output).some(
+        (one) => one.thread === thread && gaveEnd(one, ended, entry.at),
+      )
     ) {
       return true
     }

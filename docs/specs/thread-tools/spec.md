@@ -210,7 +210,7 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 |---|---|---|---|
 | `thread.start` | `title`, `prompt`, `model` (optional), `mode` (optional) | Makes a child thread in the place of the caller, with `parent` set, and sends `prompt` as its first message | The id and the link of the child |
 | `thread.send` | `thread`, `text`, `how` (`auto` or `interrupt`, default `auto`) | Sends a message to a thread of this runner, with a notice mark (section 5.8). `interrupt` stops a turn, so it reaches only a child or a grandchild of the caller, as `thread.stop` does (decision 8) | The command receipt |
-| `thread.wait` | `threads` (1 to 6 ids), `timeoutSec` (default 600, at most 3600) | Waits until each thread is not `running`, or the time ends | For each thread: its state, and the final answer of its last turn, cut to 4,000 characters |
+| `thread.wait` | `threads` (1 to 6 ids), `timeoutSec` (default 600, at most 3600) | Waits until each thread is not `running`, or the time ends | For each thread: its state, the id of its last ended turn, and the final answer of that turn, cut to 4,000 characters |
 | `thread.read` | `thread`, `turns` (default 3, at most 20), `before` (optional cursor), `steps` (default false) | Reads a thread of this runner (section 5.10) | The title, the state, the place, the parent, and the turns |
 | `thread.stop` | `thread` | Cancels the turn of a child or a grandchild of the caller | The command receipt |
 | `thread.list` | `scope`: `children` (default) or `all` | Lists threads of this runner | Summaries: id, title, state, parent, last time |

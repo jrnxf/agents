@@ -399,6 +399,7 @@ export const threadWait = defineTool({
             title: one?.title ?? null,
             state: one?.state ?? "gone",
             ...(reason !== undefined && { reason }),
+            turn,
             answer:
               answer !== null && answer.length > WAIT_ANSWER_CHARS
                 ? `${answer.slice(0, WAIT_ANSWER_CHARS)}… (cut)`
