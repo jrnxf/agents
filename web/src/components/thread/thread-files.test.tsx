@@ -48,36 +48,76 @@ test("a file that the Mac has not sent shows as missing on the screen", async ()
 // The bug: the read kept a pending answer for good, so the chip said "Not
 // copied yet" after the Mac sent the file. A pending answer is stale and
 // polled, so the file shows once it comes. Held bytes are never read again.
+// A fault keeps the last data: a final one stops the poll, another one slows
+// it as an answer does, so 20 pending files never ask 20 times a second.
 test("a pending file shows once the Mac sends it", async () => {
+  const answers: (() => Response)[] = []
   let reads = 0
   const client = makeProtocolClient(async () => {
     reads += 1
-    if (reads === 1) {
-      return Response.json(
-        { code: "file_pending", message: "Not yet." },
-        { status: 404 },
-      )
-    }
-    return new Response(new Uint8Array([1, 2, 3]))
+    const next = answers.shift()
+    if (next === undefined) throw new Error("No answer.")
+    return next()
   })
+  const pending = () =>
+    Response.json(
+      { code: "file_pending", message: "Not yet." },
+      { status: 404 },
+    )
   const queries = new QueryClient()
   const options = fileQueryOptions(client, "thread", file)
-  // The wait before the next read, from the cached answer.
+  // The poll of the query is this rule, so the checks below are its poll.
+  expect(options.refetchInterval).toBe(filePollMs)
+  const read = () => queries.fetchQuery(options).catch(() => null)
   const pollOf = () => {
     const state = queries.getQueryState(options.queryKey)
     if (state === undefined) throw new Error("No query.")
     return filePollMs({ state })
   }
   try {
-    expect((await queries.fetchQuery(options)).state).toBe("pending")
+    answers.push(pending)
+    expect(await read()).toEqual({ state: "pending" })
     expect(pollOf()).toBe(FILE_POLL.firstMs)
-    // A read of a pending file asks the source again.
-    expect((await queries.fetchQuery(options)).state).toBe("held")
+
+    // A fault of the network or the source: the wait still doubles.
+    answers.push(() => new Response("down", { status: 502 }))
+    expect(await read()).toBeNull()
+    expect(pollOf()).toBe(FILE_POLL.firstMs * 2)
+    answers.push(() => {
+      throw new TypeError("Failed to fetch")
+    })
+    expect(await read()).toBeNull()
+    expect(pollOf()).toBe(FILE_POLL.firstMs * 4)
+
+    // A read of a pending file asks the source again, and held bytes stay.
+    answers.push(() => new Response(new Uint8Array([1, 2, 3])))
+    expect((await read())?.state).toBe("held")
     expect(pollOf()).toBe(false)
-    // A read of held bytes does not.
-    expect((await queries.fetchQuery(options)).state).toBe("held")
-    expect(reads).toBe(2)
+    expect((await read())?.state).toBe("held")
+    expect(reads).toBe(4)
   } finally {
     queries.clear()
+  }
+
+  // A final fault stops the poll: the sign-in, or a file the hub does not know.
+  for (const [status, code] of [
+    [401, "signin_required"],
+    [403, "credential_kind"],
+    [404, "attachment_unknown"],
+  ] as const) {
+    const fresh = new QueryClient()
+    try {
+      answers.push(pending, () =>
+        Response.json({ code, message: "No." }, { status }),
+      )
+      await fresh.fetchQuery(options)
+      await fresh.fetchQuery(options).catch(() => null)
+      const state = fresh.getQueryState(options.queryKey)
+      if (state === undefined) throw new Error("No query.")
+      expect(state.data).toEqual({ state: "pending" })
+      expect(filePollMs({ state })).toBe(false)
+    } finally {
+      fresh.clear()
+    }
   }
 })

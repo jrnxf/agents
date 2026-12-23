@@ -3,10 +3,12 @@
 // an object URL: an <img> cannot send the header. A file that the hub names
 // and that the Mac has not sent yet says so, with its name from the entry.
 
+import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
 import { useThreadActions } from "./thread-actions"
+import { ProtocolError } from "@/api/protocol-client"
 import { MessageAttachments } from "@/components/ai/message"
 import { SentAttachment } from "@/components/chat/transcript"
 
@@ -22,25 +24,43 @@ export const PENDING_NOTE = "On the Mac. Not copied yet."
  * held bytes never change: "static" keeps them for good. A pending file comes
  * when the Mac sends it, and no event tells the device, so the read asks
  * again. It waits as the sender of the Mac does (runner `FILE_RETRY`): 1s,
- * doubled after each answer, up to 60s. A tab in the background does not ask.
+ * doubled after each answer or fault, up to 60s. A tab in the background
+ * does not ask.
  */
 export const FILE_POLL = { firstMs: 1000, maxMs: 60_000 } as const
 
-// The part of a query that the two rules read.
+// The part of a query that the two rules read. On a fault the query keeps
+// its last data, so the fault itself must stop or slow the poll.
 type FileQuery = {
-  state: { data?: AttachmentFile | undefined; dataUpdateCount: number }
+  state: {
+    data?: AttachmentFile | undefined
+    dataUpdateCount: number
+    error: Error | null
+    errorUpdateCount: number
+  }
 }
 
 function fileStaleTime(query: FileQuery): number | "static" {
   return query.state.data?.state === "held" ? "static" : 0
 }
 
+/** A fault that no later read can change: the sign-in, or no such file. */
+function isFinal(error: Error | null): boolean {
+  if (!(error instanceof ProtocolError)) return false
+  return (
+    error.status === 401 ||
+    error.status === 403 ||
+    error.code === REFUSAL.attachmentUnknown
+  )
+}
+
 export function filePollMs(query: FileQuery): number | false {
-  const { data, dataUpdateCount } = query.state
-  if (data?.state !== "pending") return false
+  const { data, dataUpdateCount, error, errorUpdateCount } = query.state
+  if (data?.state !== "pending" || isFinal(error)) return false
+  const answers = dataUpdateCount + errorUpdateCount
   return Math.min(
     FILE_POLL.maxMs,
-    FILE_POLL.firstMs * 2 ** Math.max(0, dataUpdateCount - 1),
+    FILE_POLL.firstMs * 2 ** Math.max(0, answers - 1),
   )
 }
 
