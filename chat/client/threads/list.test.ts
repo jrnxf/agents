@@ -8,7 +8,7 @@ import { readHostThreads, type HostThread } from "./host"
 import { isVisible, joinLists } from "./join"
 import { MARKS_KEY, memoryStorage, readMarks, writeMarks } from "./marks"
 import { needsYouSet, ownerInputOf } from "./needs-you"
-import { hubRefusedDevice } from "./sources"
+import { hubRefusedDevice, type SourceConfig } from "./sources"
 import {
   createThreadList,
   SEEN_WRITE_MS,
@@ -311,8 +311,8 @@ test("a thread that the runner and the hub both list shows once, from the runner
   const other = summary({ runner: HUB_RUNNER_ID, title: "On the other Mac" })
   const joined = joinLists(
     [
-      { source: "hub", kind: "hub", summaries: [hubCopy, other] },
-      { source: "runner", kind: "runner", summaries: [shared] },
+      { source: "hub", kind: "hub", summaries: [hubCopy, other], loaded: true },
+      { source: "runner", kind: "runner", summaries: [shared], loaded: true },
     ],
     RUNNER_ID,
   )
@@ -322,6 +322,99 @@ test("a thread that the runner and the hub both list shows once, from the runner
     ["Shared", "runner", "mac"],
     ["On the other Mac", "hub", "remote"],
   ])
+})
+
+// Bug: a thread that the owner deleted on this Mac comes back from the copy
+// of the hub, which has not caught up with the delete.
+test("a hub copy of a thread of this Mac that the runner dropped stays out", () => {
+  const deleted = summary({ title: "Deleted on this Mac" })
+  const other = summary({ runner: HUB_RUNNER_ID, title: "On the other Mac" })
+  const titles = (runnerLoaded: boolean) =>
+    joinLists(
+      [
+        {
+          source: "runner",
+          kind: "runner",
+          summaries: [],
+          loaded: runnerLoaded,
+        },
+        {
+          source: "hub",
+          kind: "hub",
+          summaries: [deleted, other],
+          loaded: true,
+        },
+      ],
+      RUNNER_ID,
+    ).map((thread) => thread.summary.title)
+  expect(titles(true)).toEqual(["On the other Mac"])
+  // Before the runner gives its list, the copy is all the app has.
+  expect(titles(false).toSorted()).toEqual([
+    "Deleted on this Mac",
+    "On the other Mac",
+  ])
+})
+
+// Bug: a hub that the owner pairs while the app runs shows no thread until
+// the window loads again; or a hub that the owner leaves keeps its rows and
+// its reads.
+test("a hub paired while the list runs joins it, and a hub left leaves it", async () => {
+  const mac = summary({ title: "On this Mac" })
+  const runner = fakeRunner([mac])
+  const away = summary({ runner: HUB_RUNNER_ID, title: "On the other Mac" })
+  const hub = fakeRunner([away])
+  const hubBase = "http://app.test/hub"
+  const hubCalls: string[] = []
+  const hubSignals: AbortSignal[] = []
+  const fetch: Fetch = async (input, init) => {
+    if (!input.startsWith(`${hubBase}/`)) return runner.fetch(input, init)
+    hubCalls.push(new URL(input).pathname)
+    if (init?.signal) hubSignals.push(init.signal)
+    return hub.fetch(input.replace(hubBase, "http://app.test"), init)
+  }
+  const runnerSource: SourceConfig = {
+    key: "runner",
+    kind: "runner",
+    baseUrl: RUNNER_BASE,
+  }
+  const list = createThreadList({
+    sources: [runnerSource],
+    storage: memoryStorage(),
+    fetch,
+    now: () => NOW,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  await until(list, isLive)
+
+  list.setSources([
+    runnerSource,
+    { key: "hub", kind: "hub", baseUrl: hubBase, seenPath: true },
+  ])
+  const joined = await until(
+    list,
+    (each) => each.sources.length === 2 && isLive(each),
+  )
+  expect(
+    joined.threads.map((thread) => thread.summary.title).toSorted(),
+  ).toEqual(["On the other Mac", "On this Mac"])
+
+  list.setSources([runnerSource])
+  const left = list.snapshot()
+  expect(left.sources.map((source) => source.config.key)).toEqual(["runner"])
+  expect(left.threads.map((thread) => thread.summary.title)).toEqual([
+    "On this Mac",
+  ])
+  // Each read of the hub stopped, its stream too, and no new one goes.
+  expect(hubSignals.every((signal) => signal.aborted)).toBe(true)
+  const tries = hubCalls.length
+  hub.put({ ...away, title: "Renamed on the other Mac" })
+  await Bun.sleep(50)
+  expect(hubCalls.length).toBe(tries)
+  expect(list.snapshot().threads.map((thread) => thread.summary.title)).toEqual(
+    ["On this Mac"],
+  )
 })
 
 function hostThread(chain: string, more: Partial<HostThread> = {}): HostThread {
@@ -371,7 +464,7 @@ test("the host threads show once each, in their repository group", async () => {
     Response.json(answers[new URL(input).pathname] ?? {})
   const rows = await readHostThreads(fetch, "http://host.test")
   const joined = joinLists(
-    [{ source: "host", kind: "host", summaries: rows }],
+    [{ source: "host", kind: "host", summaries: rows, loaded: true }],
     null,
   )
   expect(

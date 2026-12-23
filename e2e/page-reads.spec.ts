@@ -74,12 +74,15 @@ test("a cold load of each page reads only what its Link header names", async ({
 })
 
 // An API read: the host API, or a path of the hub such as the devices.
-// The event streams stay open and are no data of the first paint.
+// The event streams stay open and are no data of the first paint. The list
+// of the hub is no read here: it needs `Protocol-Version`, which a preload
+// cannot send (platform/http/page-reads.ts).
 function isRead(url: URL, method: string): boolean {
   return (
     method === "GET" &&
     (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) &&
-    !url.pathname.endsWith("/events")
+    !url.pathname.endsWith("/events") &&
+    url.pathname !== "/v1/threads"
   )
 }
 

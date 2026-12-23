@@ -1,13 +1,15 @@
 // The source list (desktop shell spec 5.22): the sources that the app reads,
 // each with its base URL, its kind, its info from `GET /v1/info` and its
 // connection state. The shell has the runner of this Mac, and a hub once
-// one is paired. The browser build has one host-thread source (spec 5.4).
+// one is paired. The browser build has the host threads (spec 5.4) and the
+// hub at its own origin (hub copy spec 5.1).
 import { BRIDGE_PATH, type RunnerReason, type SourceInfo } from "../../protocol"
 
 /**
  * - `runner`: the runner of this Mac, through the bridge.
- * - `hub`: a paired hub. The sign-in spec says what a request to it carries,
- *   so the shell keeps its place and sends nothing yet (spec 5.4).
+ * - `hub`: the copy of the threads of each runner on a hub (hub copy spec
+ *   5.1). The shell reads it through the main process at `app://app/hub`,
+ *   and the browser at its own origin with the cookie.
  * - `host`: the host threads of the browser build, from the host API.
  */
 export type SourceKind = "runner" | "hub" | "host"
@@ -23,6 +25,11 @@ export type SourceConfig = {
    * app keeps its local seen mark as well, and takes the larger.
    */
   seenPath?: boolean
+  /**
+   * The most thread streams of the source at once, the open thread
+   * included. Else `TAIL_CAP` of `tails.ts`.
+   */
+  tailCap?: number
 }
 
 /**
@@ -87,22 +94,32 @@ export function initialSourceState(config: SourceConfig): SourceState {
 
 /**
  * The sources of the shell: the runner through the bridge of the app
- * origin. A paired hub joins the list when the sign-in spec lands.
+ * origin, then the hub at `hub`, its base URL, once one is paired.
  */
-export function shellSources(origin: string): SourceConfig[] {
-  return [
-    {
-      key: "runner",
-      kind: "runner",
-      baseUrl: `${origin}${BRIDGE_PATH}`,
-      seenPath: true,
-    },
-  ]
+export function shellSources(origin: string, hub?: string): SourceConfig[] {
+  const runner: SourceConfig = {
+    key: "runner",
+    kind: "runner",
+    baseUrl: `${origin}${BRIDGE_PATH}`,
+    seenPath: true,
+  }
+  if (hub === undefined) return [runner]
+  return [runner, { key: "hub", kind: "hub", baseUrl: hub, seenPath: true }]
 }
 
-/** The sources of the browser build: the host threads of the service. */
-export function browserSources(origin: string): SourceConfig[] {
-  return [{ key: "host", kind: "host", baseUrl: origin }]
+/**
+ * The sources of the browser build: the host threads of the service, and
+ * the copy of the hub at the same origin. The page sends its cookie only to
+ * its own origin. `hub.tailCap` caps the thread streams of the hub.
+ */
+export function browserSources(
+  origin: string,
+  hub: { tailCap?: number } = {},
+): SourceConfig[] {
+  return [
+    { key: "host", kind: "host", baseUrl: origin },
+    { key: "hub", kind: "hub", baseUrl: origin, seenPath: true, ...hub },
+  ]
 }
 
 /** A source of the hub refused this device: it must pair again. */
