@@ -382,15 +382,39 @@ function withoutSeq(event: StoredEvent): StoredEventBody {
   return body
 }
 
+// Claude Code repeats a bad proxy setting as it is, in quotes, with no escape
+// (claude 2.1.332): `Invalid proxy URL in HTTPS_PROXY: "<value>" cannot be
+// parsed as a URL.` The value can come from the Claude Code settings, so the
+// environment of the runner does not always hold it.
+const proxyHead = /Invalid proxy URL in [A-Za-z_][A-Za-z0-9_]*: "/
+const proxyTail = '" cannot be parsed as a URL.'
+// A `user:password@` with no `scheme://` in front. `git@host:org/repo` has
+// no colon before its `@`, and `ssh://git@host` fails the lookahead.
+const bareUser = /(^|[\s"'(=,;<[])([^\s:/@"'=]+):(?!\/\/)\S*@/g
+
 /**
  * The first line of a failure of Claude Code or the SDK, with no secret:
- * the owner reads it in the thread and can share it. Claude Code repeats
- * a bad setting as it is, such as the proxy URL with its password in
- * `Invalid proxy URL in HTTPS_PROXY: "…"` (claude 2.1.332).
+ * the owner reads it in the thread and can share it.
  */
 function causeOf(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
-  return scrubSecrets(text.split("\n")[0] ?? text, process.env)
+  const line = hideProxyUser(text.split("\n")[0] ?? text)
+  return scrubSecrets(line, process.env).replace(bareUser, "$1$2:[redacted]@")
+}
+
+/**
+ * Removes all text up to the last `@` of a bad proxy value, or the whole
+ * value when the line ends before its closing quote.
+ */
+function hideProxyUser(line: string): string {
+  const head = proxyHead.exec(line)
+  if (head === null) return line
+  const start = head.index + head[0].length
+  const end = line.lastIndexOf(proxyTail)
+  if (end < start) return `${line.slice(0, start)}[redacted]`
+  const at = line.slice(start, end).lastIndexOf("@")
+  if (at === -1) return line
+  return `${line.slice(0, start)}[redacted]${line.slice(start + at)}`
 }
 
 /** The result of a turn that ended with no result from Claude Code. */

@@ -936,30 +936,83 @@ describe("the Claude driver", () => {
 
   // Bug: a Claude Code that failed as it started showed "Prompt <id> got no
   // answer from Claude Code." first, and the cause after it, cut at the
-  // end of the line. The cause can hold the password of a proxy URL.
-  test("a Claude Code that fails as it starts shows its cause first, with no password", async () => {
-    const cause =
-      'Claude Code returned an error result: Invalid proxy URL in HTTPS_PROXY: "http://user:fixture-secret@proxy.example.com:99999" cannot be parsed as a URL.'
-    const record = recordingSink()
-    const driver = makeClaudeDriver({
-      sink: record.sink,
-      cwd: "/home/user/project",
-      projectSettings: () => true,
-      dataFolder: "/home/user/data",
-      options: () => ({}),
-      query() {
-        throw new Error(cause)
-      },
-    })
-    await driver.start("turn-1", { id: "d1", text: "Go." })
-    const { result } = await record.ended("turn-1")
-    // The thread view shows the first line of the first error.
-    expect(result.errors[0]).toBe(
-      cause.replace("user:fixture-secret@", "user:[redacted]@"),
-    )
-    expect(result.errors[1]).toContain("d1")
-    expect(JSON.stringify(result)).not.toContain("fixture-secret")
-  })
+  // end of the line. The cause can hold the password of a proxy URL, which
+  // Claude Code prints as it is, with no escape (claude 2.1.332).
+  const failed = "Claude Code returned an error result: "
+  const head = `${failed}Invalid proxy URL in HTTPS_PROXY: "`
+  const tail = '" cannot be parsed as a URL.'
+  const proxy = (value: string) =>
+    `${head}${value}${tail}\nProxy settings must be a complete URL including the scheme, e.g. "http://proxy.example.com:8080".\nFix or unset HTTPS_PROXY and restart Claude Code.`
+  const kept = `${failed}git@github.com:org/repo and ssh://git@host.example.com/org/repo are not reachable`
+  test.each([
+    [
+      "a password",
+      proxy("http://user:fixture-secret@proxy.example.com:99999"),
+      `${head}[redacted]@proxy.example.com:99999${tail}`,
+    ],
+    [
+      "no scheme",
+      proxy("user:fixture-secret@proxy.example.com:8080"),
+      `${head}[redacted]@proxy.example.com:8080${tail}`,
+    ],
+    [
+      "a / in the password",
+      proxy("http://user:fixture/secret@proxy.example.com:8080"),
+      `${head}[redacted]@proxy.example.com:8080${tail}`,
+    ],
+    [
+      "an @ in the password",
+      proxy("http://user:fixture@secret@proxy.example.com:8080"),
+      `${head}[redacted]@proxy.example.com:8080${tail}`,
+    ],
+    [
+      'a " in the password',
+      proxy('http://user:fixture"secret@proxy.example.com:8080'),
+      `${head}[redacted]@proxy.example.com:8080${tail}`,
+    ],
+    [
+      "a \\ in the password",
+      proxy("http://user:fixture\\secret@proxy.example.com:8080"),
+      `${head}[redacted]@proxy.example.com:8080${tail}`,
+    ],
+    [
+      "the closing text in the password",
+      proxy(`http://user:fixture${tail}secret@proxy.example.com:8080`),
+      `${head}[redacted]@proxy.example.com:8080${tail}`,
+    ],
+    [
+      "a line that ends in the quotes",
+      `${head}http://user:fixture-secret`,
+      `${head}[redacted]`,
+    ],
+    [
+      "no scheme and no quotes",
+      `${failed}could not reach user:fixture-secret@proxy.example.com:8080`,
+      `${failed}could not reach user:[redacted]@proxy.example.com:8080`,
+    ],
+    ["a git address, kept as it is", kept, kept],
+  ])(
+    "a Claude Code that fails as it starts shows its cause first: %s",
+    async (_name, cause, expected) => {
+      const record = recordingSink()
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: "/home/user/project",
+        projectSettings: () => true,
+        dataFolder: "/home/user/data",
+        options: () => ({}),
+        query() {
+          throw new Error(cause)
+        },
+      })
+      await driver.start("turn-1", { id: "d1", text: "Go." })
+      const { result } = await record.ended("turn-1")
+      // The thread view shows the first line of the first error.
+      expect(result.errors[0]).toBe(expected)
+      expect(result.errors[1]).toContain("d1")
+      expect(JSON.stringify(result)).not.toContain("fixture")
+    },
+  )
 
   // Built by hand from task_updated onward to model a resumed query
   // that starts with the notice.
@@ -1368,6 +1421,12 @@ describe("the Claude driver", () => {
       "project",
       "local",
     ])
+    // Claude Code writes the cause of a failed start into a result only
+    // with this key, and the env of the SDK replaces the whole environment.
+    expect(
+      fake.calls[0]?.options.env?.CLAUDE_CODE_STARTUP_FAILURE_RESULTS,
+    ).toBe("1")
+    expect(fake.calls[0]?.options.env?.PATH).toBe(process.env.PATH)
     trusted = false
     fake.release()
     const aborted = () =>
