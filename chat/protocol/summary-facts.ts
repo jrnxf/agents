@@ -109,11 +109,14 @@ function firstLineOf(text: string): string {
 
 /** A line cut to `max` code units, with `…`, between two characters. */
 function cutLine(line: string, max: number): string {
+  return line.length <= max ? line : `${headOf(line, max - 1)}…`
+}
+
+/** The first `max` code units of a line, cut between two characters. */
+function headOf(line: string, max: number): string {
   if (line.length <= max) return line
-  let end = max - 1
-  const last = line.charCodeAt(end - 1)
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1
-  return `${line.slice(0, end)}…`
+  const last = line.charCodeAt(max - 1)
+  return line.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max)
 }
 
 // --- Plain text --------------------------------------------------------------
@@ -147,8 +150,18 @@ const UNDERSCORE_STRONG =
 /** A strike: `~~text~~`. */
 const STRIKE = /~~(?=\S)(.+?)(?<=\S)~~/g
 
-/** The first line of a code fence. */
-const FENCE = /^(```|~~~)/
+/** The fence that opens a code block: three or more backticks or tildes. */
+const FENCE_OPEN = /^(`{3,}|~{3,})/
+
+/** A fence alone on its line, which may close a code block. */
+const FENCE_ALONE = /^(`{3,}|~{3,})\s*$/
+
+/**
+ * The longest line that `plainLine` reads. Its patterns take time in the
+ * square of the length of the line, and the runner folds each entry at each
+ * load, so a long line is cut first. The row shows 160 characters.
+ */
+const PLAIN_LINE_MAX = 2048
 
 /**
  * A line without its inline markdown marks, as the message list of a chat
@@ -159,6 +172,8 @@ const FENCE = /^(```|~~~)/
 export function plainLine(line: string): string {
   const spans: string[] = []
   const held = line
+    // The two marks of a held span: text that holds them would read as one.
+    .replace(/[\uE000\uE001]/g, "")
     .replace(LINE_MARK, "")
     .replace(CODE_SPAN, (_whole, _ticks: string, text: string) => {
       // A space at each end pads a code span (CommonMark).
@@ -180,9 +195,47 @@ export function plainLine(line: string): string {
     .trim()
 }
 
-/** The text of a latest event: the first line, plain, then cut. */
-function latestText(text: string): string {
-  return cutLine(plainLine(firstLineOf(text)), LATEST_TEXT_MAX)
+/**
+ * The text of a latest event: the first line of words, plain, then cut.
+ * A code block holds no words, so a text that opens with one shows the
+ * first line after it. Null when the text has no line of words.
+ */
+function latestText(text: string): string | null {
+  for (const line of linesOutsideCode(text)) {
+    const head = headOf(line, PLAIN_LINE_MAX)
+    const plain = plainLine(head)
+    if (plain === "") continue
+    // A line cut before `plainLine` has more text than it shows.
+    return cutLine(head === line ? plain : `${plain}…`, LATEST_TEXT_MAX)
+  }
+  return null
+}
+
+/**
+ * Each line of a text that is not blank and not in a code block, trimmed.
+ * A code block with no closing fence runs to the end of the text, as in
+ * CommonMark. It reads only as far as the caller takes.
+ */
+function* linesOutsideCode(text: string): Generator<string> {
+  const breaks = /\r\n|\r|\n/g
+  let fence: string | null = null
+  let from = 0
+  for (;;) {
+    const found = breaks.exec(text)
+    const line = text.slice(from, found?.index ?? text.length).trim()
+    if (fence !== null) {
+      const run = FENCE_ALONE.exec(line)?.[1]
+      if (run?.[0] === fence[0] && run.length >= fence.length) fence = null
+    } else {
+      const open = FENCE_OPEN.exec(line)?.[1]
+      // A run of backticks with a backtick after it opens a code span.
+      const span = open?.[0] === "`" && line.includes("`", open.length)
+      if (open !== undefined && !span) fence = open
+      else if (line !== "") yield line
+    }
+    if (found === null) return
+    from = found.index + found[0].length
+  }
 }
 
 // --- The argument of a tool --------------------------------------------------
@@ -259,16 +312,15 @@ function latestOf(event: { type: string }): LatestEvent | null {
     case "user.message":
       return {
         kind: "message",
-        text: latestText((event as UserMessageEvent).text),
+        text: latestText((event as UserMessageEvent).text) ?? "",
       }
     case "step.end": {
       const { kind, text } = event as StepEndEvent
       if (kind !== "text" || text === undefined) return null
-      // A reply that opens with code has no words to show: the row keeps
-      // its last event, or the line of the result.
-      if (FENCE.test(firstLineOf(text))) return null
+      // A reply of code alone has no words to show: the row keeps its last
+      // event, or the line of the result.
       const line = latestText(text)
-      return line === "" ? null : { kind: "text", text: line }
+      return line === null ? null : { kind: "text", text: line }
     }
     case "tool.input": {
       const { toolName, input } = event as ToolInputEvent
@@ -290,7 +342,7 @@ function latestOf(event: { type: string }): LatestEvent | null {
       const first = (event as QuestionEvent).questions[0]
       return first === undefined
         ? null
-        : { kind: "question", text: latestText(first.question) }
+        : { kind: "question", text: latestText(first.question) ?? "" }
     }
     case "result": {
       const { status, subtype } = event as ResultEvent

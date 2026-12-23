@@ -223,3 +223,53 @@ test("a done turn whose reply opens with code shows the language", () => {
   ])
   expect(latestLineOf(latestEvent)).toBe("Done")
 })
+
+// Bug: a message, a question or a reply that opened with a code fence showed
+// "```ts" or "ts", not its words.
+test("a text that opens with code shows the fence", () => {
+  const code = "```ts\nconst a = 1\n```\n"
+  expect(replyLine(`${code}That fixed it.`)).toBe("That fixed it.")
+  expect(replyLine("~~~\n```\nstill code\n~~~\n\nAfter")).toBe("After")
+  expect(replyLine("```npm i``` fails")).toBe("npm i fails")
+  const { latestEvent: message } = summaryFactsOf([
+    {
+      seq: 1,
+      at: 1_000,
+      event: { type: "user.message", text: `${code}Why does this fail?` },
+    },
+  ])
+  expect(latestLineOf(message)).toBe("Why does this fail?")
+  const { latestEvent: question } = summaryFactsOf([
+    {
+      seq: 1,
+      at: 1_000,
+      turn: "turn-1",
+      event: {
+        type: "question",
+        id: "question-1",
+        step: 1,
+        toolUseId: "tool-1",
+        questions: [
+          {
+            question: `${code}Keep this line?`,
+            header: "Line",
+            options: [],
+            multiSelect: false,
+          },
+        ],
+        state: "pending",
+      },
+    },
+  ])
+  expect(latestLineOf(question)).toBe("Keep this line?")
+})
+
+// Bug: the marks of one long line took seconds to drop, on each entry and at
+// each load of the runner (64 KB of "~~a " took 1.8s).
+test("a long line of marks folds at once", () => {
+  const start = performance.now()
+  for (const mark of [" __a", "**a ", "***a ", "~~a "]) {
+    replyLine(mark.repeat(16_000))
+  }
+  expect(performance.now() - start).toBeLessThan(250)
+})
