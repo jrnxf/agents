@@ -734,6 +734,7 @@ function RestoreScroll({
   viewport,
   onJump,
   onDone,
+  scrollRef,
 }: {
   /** The message to open at, or none yet while its page loads. */
   anchor: string | undefined
@@ -742,6 +743,8 @@ function RestoreScroll({
   viewport: React.RefObject<HTMLDivElement | null>
   onJump: () => void
   onDone: () => void
+  /** Set to the scroll to the end when the kept message is gone. */
+  scrollRef: React.RefObject<(() => void) | null>
 }) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
   const shown = anchor !== undefined && turns.some((turn) => turn.id === anchor)
@@ -764,8 +767,15 @@ function RestoreScroll({
       onJump()
       const view = viewport.current
       const top = view?.scrollTop
-      if (anchor === undefined || !scrollToMessage(anchor, { align: "start" }))
+      if (
+        anchor === undefined ||
+        !scrollToMessage(anchor, { align: "start" })
+      ) {
         scrollToEnd()
+        // At the mount of the turns, `AfterComposer` scrolls to the end
+        // again after the editor mounts.
+        scrollRef.current = () => scrollToEnd()
+      }
       // No move, so no scroll event: the scroller holds the place already.
       if (view === null || view.scrollTop === top) return onDone()
       // No cleanup removes this listener: the jump runs once, so a remount
@@ -791,7 +801,14 @@ function RestoreScroll({
     viewport,
     onJump,
     onDone,
+    scrollRef,
   ])
+  React.useLayoutEffect(
+    () => () => {
+      scrollRef.current = null
+    },
+    [scrollRef],
+  )
   return null
 }
 
@@ -810,11 +827,47 @@ function turnOfSeq(
   )
 }
 
+/** Gives `AfterComposer` the scroll to the end of the conversation. */
+function EndScroll({
+  scrollRef,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
+  const { scrollToEnd } = useConversationScroller()
+  React.useLayoutEffect(() => {
+    scrollRef.current = () => scrollToEnd()
+    return () => {
+      scrollRef.current = null
+    }
+  }, [scrollRef, scrollToEnd])
+  return null
+}
+
+/**
+ * The composer comes after the turns in the tree, so its editor mounts in a
+ * layout effect after the first scroll of the conversation to its end. That
+ * scroll lands short by the height of the editor and its draft, and a resize
+ * scroll moves the view one frame later. This part comes after the composer,
+ * so its layout effect scrolls to the end again after the editor mounts, and
+ * before the first paint.
+ */
+function AfterComposer({
+  scrollRef,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
+  React.useLayoutEffect(() => {
+    scrollRef.current?.()
+  }, [scrollRef])
+  return null
+}
+
 function Turns({
   turns,
   threadId,
   earlier,
   jump,
+  endScrollRef,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
@@ -825,6 +878,7 @@ function Turns({
    * No turn yet while the hit is in a page that has not loaded.
    */
   jump: { turn: string | undefined; key: string } | undefined
+  endScrollRef: React.RefObject<(() => void) | null>
 }) {
   // Read once: the view opens where the owner left it, or at the turn of a
   // hit of the log search.
@@ -955,8 +1009,10 @@ function Turns({
           viewport={viewport}
           onJump={jumped}
           onDone={restored}
+          scrollRef={endScrollRef}
         />
       )}
+      {!opensAt && <EndScroll scrollRef={endScrollRef} />}
     </ConversationProvider>
   )
 }
@@ -1005,6 +1061,7 @@ export function ThreadView({
     [log, info, now, turns],
   )
   const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
+  const endScrollRef = React.useRef<(() => void) | null>(null)
   // A hit before the first entry of the log is in a page that has not
   // loaded (thread protocol 5.14): the jump has no turn until it does.
   const first = log.entries[0]?.seq
@@ -1122,6 +1179,7 @@ export function ThreadView({
                     turns={turns}
                     threadId={threadId}
                     earlier={earlier}
+                    endScrollRef={endScrollRef}
                     jump={jump}
                   />
                 ) : (
@@ -1132,6 +1190,7 @@ export function ThreadView({
                 {slots.cards}
                 {slots.planLine}
                 {slots.composer}
+                {log.live && <AfterComposer scrollRef={endScrollRef} />}
               </div>
               {!phone && panelOpen && slots.panel}
             </div>

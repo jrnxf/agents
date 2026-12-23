@@ -681,9 +681,11 @@ export function openStore(options: StoreOptions): Store {
   // The removal of the search rows of deleted threads: one batch for each
   // turn of the event loop, so a delete of a long thread does not hold the
   // runner. A store that closes with rows left goes on at the next open.
-  // A failed batch (a busy store, for example) tries again after a pause, up
-  // to PRUNE_TRIES times in a row. After that the removal waits for the next
-  // delete or open.
+  // The store holds `locking_mode EXCLUSIVE`, so no other connection makes a
+  // batch fail. A failure comes from, for example, a full disk or an I/O
+  // error. A failed batch tries again after a pause, up to PRUNE_TRIES times
+  // in a row. After that the removal waits. Only the delete of a thread that
+  // has a key in `search_threads` starts it again (the next open does too).
   let pruneTimer: ReturnType<typeof setTimeout> | null = null
   let pruneFails = 0
   let closed = false
