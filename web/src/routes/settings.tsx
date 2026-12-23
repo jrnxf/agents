@@ -15,6 +15,7 @@ import {
   useAppSettings,
 } from "@/api/new-thread-ports"
 import { DevicesGroup } from "@/components/access/devices-group"
+import { AppIconSetting } from "@/components/app-icon-setting"
 import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
 import { PageHeader } from "@/components/page"
@@ -325,6 +326,7 @@ export function SettingsScreen() {
           <ThemeSetting />
           <ChatWidthSetting />
           {shell && <ShowInSetting api={shell} />}
+          <AppIconSetting />
           <RunsOnSetting />
           {shell && <OpenAtLoginSetting api={shell} />}
         </SettingsGroup>

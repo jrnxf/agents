@@ -64,6 +64,7 @@ import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
 import { NoteTarget } from "@/components/notes/add-note-button"
+import { NoteList } from "@/components/notes/note-list"
 import {
   shownPieces,
   useSourceMap,
@@ -756,6 +757,12 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
             className="mb-1 max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
           >
             <ThreadMessage text={message.text} />
+            {message.notes !== undefined && (
+              <NoteList
+                notes={message.notes}
+                className={message.text === "" ? undefined : "mt-2"}
+              />
+            )}
           </div>
           <TakenLine draft={message.draftId} />
         </React.Fragment>

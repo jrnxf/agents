@@ -5,6 +5,7 @@
 // removes it. The tray wraps to a second row, then scrolls.
 import {
   editDraftNote,
+  noteCopy,
   noteGist,
   noteKind,
   type NoteKind,
@@ -52,14 +53,15 @@ export type NoteTrayProps = {
   className?: string
 }
 
-const KIND_ICON: Record<NoteKind, typeof TextQuoteIcon> = {
+/** The icon of each kind of note: the tray and the bubble show the same. */
+export const KIND_ICON: Record<NoteKind, typeof TextQuoteIcon> = {
   text: TextQuoteIcon,
   diff: FileDiffIcon,
   page: MousePointerClickIcon,
   other: StickyNoteIcon,
 }
 
-const KIND_NAME: Record<NoteKind, string> = {
+export const KIND_NAME: Record<NoteKind, string> = {
   text: "Text note",
   diff: "Diff note",
   page: "Page note",
@@ -77,7 +79,7 @@ function copyOf(note: Note): string {
     case "page":
       return on.quote ?? on.label ?? on.selector
     case undefined:
-      return ""
+      return noteCopy(note.on)
   }
 }
 

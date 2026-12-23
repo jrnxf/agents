@@ -21,8 +21,10 @@ import {
 import { describe, expect, test } from "bun:test"
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -34,6 +36,8 @@ import { driverContract, recordingSink, type DriverScenario } from "../contract"
 import { claudeModels, claudeModes } from "./choices"
 import {
   ASK_TOOL,
+  DataFolderRefused,
+  denyWrite,
   makeClaudeDriver,
   SKIPPED_MESSAGE,
   SKIPPED_ONE_ANSWER,
@@ -168,6 +172,7 @@ function startsProcess(sink: DriverSink, records: string | undefined) {
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
+    dataFolder: "/home/user/data",
     options: () => ({}),
     now: () => 0,
     exitGraceMs: 20,
@@ -197,6 +202,7 @@ function make(
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
+    dataFolder: "/home/user/data",
     options: () => options,
     query: fake.query,
     now: () => 0,
@@ -778,6 +784,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -809,6 +816,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -838,6 +846,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1087,6 +1096,62 @@ describe("the Claude driver", () => {
     await record.ended("turn-1")
   })
 
+  // Bug (runner issue 21): a thread with no place folder runs in home, and
+  // the data folder is under home. Sandboxed Bash could swap `files` for a
+  // link and write in the rest of the data folder. Each query now denies a
+  // write in the data folder, by its path and by its real path.
+  test("a thread with no place folder cannot write in the data folder", async () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"))
+    try {
+      // `Library` is a link, so the data folder has two spellings.
+      mkdirSync(join(home, "real", "agents"), { recursive: true })
+      symlinkSync(join(home, "real"), join(home, "Library"))
+      const dataFolder = join(home, "Library", "agents")
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: load("text") }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: home,
+        options: () => ({ mode: "bypassPermissions" }),
+        query: fake.query,
+        now: () => 0,
+        files: join(dataFolder, "threads", "t1", "files"),
+        dataFolder,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Say hi." })
+      await record.ended("turn-1")
+      const options = fake.calls[0]?.options
+      expect(options?.cwd).toBe(home)
+      expect(options?.settings).toEqual({
+        permissions: {
+          deny: [
+            `Edit(/${dataFolder}/**)`,
+            `Edit(/${join(realpathSync(home), "real", "agents")}/**)`,
+          ],
+        },
+      })
+      // The settings of the owner still load beside the deny rules.
+      expect(options?.settingSources).toEqual(["user", "project", "local"])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  // Bug: Claude Code reads the rule as a glob, so a data folder named
+  // `d[x]` stayed writable. Live runs: a backslash escape stops the Write
+  // tool but not the Bash sandbox, and `?` stops both.
+  test("a glob character in the last folder of the data folder still denies it", () => {
+    expect(denyWrite("/home/user/a[gents]*")).toEqual([
+      "Edit(//home/user/a?gents??/**)",
+    ])
+  })
+
+  // A glob character above the last folder leaves that folder free to move
+  // out from under the rule, so the runner refuses to start.
+  test("a data folder with a glob character above its last folder is refused", () => {
+    expect(() => denyWrite("/home/user/d[x]/agents")).toThrow(DataFolderRefused)
+  })
+
   // Bug: the agent writes a file named `files`, and each later turn of the
   // thread fails at the start of its query.
   test("a file in place of the copies folder fails no turn", async () => {
@@ -1099,6 +1164,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        dataFolder: "/home/user/data",
         options: () => ({}),
         query: fake.query,
         now: () => 0,
@@ -1129,6 +1195,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        dataFolder: "/home/user/data",
         options: () => ({}),
         query: fake.query,
         now: () => 0,
@@ -1469,6 +1536,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => ({}),
       query: fake.query,
       now: () => 0,
@@ -1588,6 +1656,7 @@ describe("the Claude driver with the thread tools", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => ({}),
       threadTools: { urls: { thread: "", pr: "", chat: "" }, token },
       query() {
@@ -1614,6 +1683,7 @@ describe("the Claude driver with the thread tools", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: folder,
+        dataFolder: folder,
         options: () => ({}),
         records: join(folder, "shells"),
         stopGraceMs: 20,
