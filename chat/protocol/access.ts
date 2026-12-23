@@ -11,8 +11,8 @@
 // real guard is what the hub and the runner send. Dropping a field is how a
 // reader ignores it (rule 7), so a newer optional field breaks no reader.
 //
-// Each URL of a hub is `https:`, or `http:` on a loopback host
-// (`allowsOrigin`). A credential goes to that URL as a bearer.
+// Each URL of a hub is `https:`, or `http:` on a loopback address
+// (127.0.0.0/8 or `[::1]`). A credential goes to that URL as a bearer.
 //
 // A delete path of the hub answers 204 with no body.
 import { z } from "zod"
@@ -69,19 +69,26 @@ const name = z
 const time = z.number()
 
 /**
- * True for the host of a parsed URL that names this computer: 127.0.0.0/8,
- * `[::1]` or `localhost`. The URL parser lowercases the host and writes an
- * IPv4 address in its dotted form (`127.1.` is `127.0.0.1`), so the check
- * reads the parsed host, never the raw text. `localhost.` with its trailing
- * dot, a subdomain such as `localhost.example.com` and another form of an
- * IPv6 address do not count.
+ * True for the host of a parsed URL that is an address of this computer:
+ * 127.0.0.0/8 or `[::1]`. The URL parser writes an IPv4 address in its
+ * dotted form (`127.1.` is `127.0.0.1`), so the check reads the parsed host,
+ * never the raw text. Another form of an IPv6 address does not count.
  */
-function isLoopbackHost(hostname: string): boolean {
+function isLoopbackAddress(hostname: string): boolean {
   return (
-    hostname === "localhost" ||
     hostname === "[::1]" ||
     /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(hostname)
   )
+}
+
+/**
+ * True for the host of a parsed URL that names this computer: a loopback
+ * address or `localhost`. The URL parser lowercases the host. `localhost.`
+ * with its trailing dot and a subdomain such as `localhost.example.com` do
+ * not count.
+ */
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || isLoopbackAddress(hostname)
 }
 
 /**
@@ -105,23 +112,59 @@ export function allowsOrigin(value: string | URL): boolean {
   return url.protocol === "http:" && isLoopbackHost(url.hostname)
 }
 
+/** The parsed URL, or null when the text is not a URL. */
+function parsedUrl(value: string): URL | null {
+  try {
+    return new URL(value)
+  } catch {
+    return null
+  }
+}
+
 /**
- * The URL of a hub: `https:`, or `http:` on a loopback host only. The line
- * and each request carry a credential. No user name or password, as for
- * `PUBLIC_ORIGIN`.
+ * The link of a pairing, as the hub writes it from `PUBLIC_ORIGIN`: the
+ * rule of `allowsOrigin`, with no user name or password. A person opens it
+ * in a browser.
+ */
+const hubLink = z.string().refine(
+  (value) => {
+    const url = parsedUrl(value)
+    return (
+      url !== null &&
+      url.username === "" &&
+      url.password === "" &&
+      allowsOrigin(url)
+    )
+  },
+  { message: "A pairing link is https, or http on a loopback host" },
+)
+
+/**
+ * The URL of a hub that a runner or the app sends a credential to: `https:`,
+ * or `http:` on a loopback address (127.0.0.0/8 or `[::1]`), with no user
+ * name or password. It parses as its origin. `localhost` does not count: it
+ * can name both `127.0.0.1` and `[::1]`, so a second process on `[::1]` at
+ * the port of a hub on `127.0.0.1` would get the credential.
  */
 const hubUrl = z
-  .url({ protocol: /^https?$/ })
-  .refine(allowsOrigin, {
-    message: "A hub URL is https, or http on a loopback host",
-  })
+  .string()
   .refine(
     (value) => {
-      const url = new URL(value)
-      return url.username === "" && url.password === ""
+      const url = parsedUrl(value)
+      if (url === null || url.username !== "" || url.password !== "") {
+        return false
+      }
+      return (
+        url.protocol === "https:" ||
+        (url.protocol === "http:" && isLoopbackAddress(url.hostname))
+      )
     },
-    { message: "A hub URL has no user name or password" },
+    {
+      message:
+        "A hub URL is https, or http on 127.0.0.0/8 or [::1], with no user name or password",
+    },
   )
+  .transform((value) => new URL(value).origin)
 
 // --- The pairings -------------------------------------------------------------
 
@@ -138,8 +181,11 @@ export const pairingSchema = z.looseObject({
   kind: accessKindSchema,
   /** The 12 characters of the code, with no dashes. */
   code: z.string().min(1),
-  /** `https://<hub>/pair#<code>`. The code sits in the fragment. */
-  link: hubUrl,
+  /**
+   * `https://<hub>/pair#<code>`, or `http:` on a loopback host for a hub
+   * on this computer. The code sits in the fragment.
+   */
+  link: hubLink,
   expiresAt: time,
 })
 export type Pairing = z.infer<typeof pairingSchema>

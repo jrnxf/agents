@@ -44,7 +44,8 @@ test("a runner access row passes a credential field through to the app", () => {
 })
 
 // http carries the credential in the clear, so only a host that names this
-// computer may use it: 127.0.0.0/8, [::1] or localhost.
+// computer may use it: 127.0.0.0/8 or [::1]. `localhost` can name both, so
+// another process on [::1] could take the port of a hub on 127.0.0.1.
 test("a runner pairs with a hub URL that is not https", () => {
   const code = "K7M29QXAP4TB"
   for (const url of [
@@ -52,7 +53,6 @@ test("a runner pairs with a hub URL that is not https", () => {
     "http://127.0.0.1:3000",
     "http://127.10.20.30",
     "http://[::1]:3000",
-    "http://LOCALHOST:3000",
   ]) {
     expect(runnerHubPairSchema.safeParse({ url, code }).success).toBe(true)
   }
@@ -68,6 +68,10 @@ test("a runner pairs with a hub URL that is not https", () => {
     "javascript:alert(1)",
     "ftp://127.0.0.1",
     "https://user:secret@hub.example.com",
+    "http://localhost:3000",
+    "http://LOCALHOST:3000",
+    "not a url",
+    "",
   ]) {
     expect(runnerHubPairSchema.safeParse({ url, code }).success).toBe(false)
   }
