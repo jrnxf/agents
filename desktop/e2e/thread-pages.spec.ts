@@ -444,6 +444,17 @@ test("a thread opens at the older turn the owner left it at", async () => {
   // The first page (turns 13 to 17) lands, and the second waits.
   await expect(view.locator('[data-message-id="t13"]')).toBeAttached()
   await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(2)
+  // The view moves during the restore, as the scroller moves it in a dev
+  // build (React StrictMode). A view at the top does not move by itself
+  // when a page lands above it, so move it by script: that is not a
+  // scroll of the owner, and the restore goes on.
+  await view.evaluate(async (element) => {
+    const scrolled = new Promise((resolve) => {
+      element.addEventListener("scroll", resolve, { once: true })
+    })
+    element.scrollTop += 200
+    await scrolled
+  })
   await page.getByRole("link", { name: "Workspace" }).click()
   await page.waitForURL("app://app/agents")
   await page.getByRole("link", { name: /^Threads/ }).click()
