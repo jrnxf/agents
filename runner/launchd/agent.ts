@@ -17,17 +17,18 @@
 //   exits.
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
-import { createReadStream, existsSync } from "node:fs"
+import { createReadStream, existsSync, realpathSync } from "node:fs"
 import {
   chmod,
   copyFile,
   mkdir,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
 } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 
 import { socketLink, type RunnerLink } from "./link"
 import {
@@ -45,6 +46,7 @@ import {
   OLD_LABELS,
   THROTTLE_S,
 } from "./plist"
+import { clearStarts } from "./starts"
 
 /** Runs `launchctl` with these arguments, and gives its exit status. */
 export type Launchctl = (args: readonly string[]) => Promise<number>
@@ -215,6 +217,27 @@ async function replace(
   }
 }
 
+/**
+ * The real path of a folder, or of the nearest folder above it that exists,
+ * with the rest of the path after it. It makes no folder, so the shell can
+ * call it at each start.
+ */
+function realFolder(path: string): string {
+  const rest: string[] = []
+  let at = resolve(path)
+  for (;;) {
+    try {
+      return join(realpathSync(at), ...rest)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      const up = dirname(at)
+      if (up === at) return resolve(path)
+      rest.unshift(basename(at))
+      at = up
+    }
+  }
+}
+
 type Watching = {
   ended: boolean
   close: (() => void) | null
@@ -235,7 +258,10 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
   const service = `${domain}/${label}`
   const agentsFolder = options.agentsFolder ?? defaultAgentsFolder()
   const logFolder = options.logFolder ?? defaultLogFolder()
-  const dataFolder = options.dataFolder ?? defaultDataFolder()
+  // The real path, read once (runner issue 27, item 7). The plist, the
+  // binary and the socket name it, so a link on the way to the data folder
+  // that changes later cannot point launchd at another binary.
+  const dataFolder = realFolder(options.dataFolder ?? defaultDataFolder())
   const binFolder = options.binFolder ?? join(dataFolder, "bin")
   const link = options.link ?? socketLink(join(dataFolder, SOCKET_FILE))
   const plistPath = join(agentsFolder, `${label}.plist`)
@@ -370,6 +396,13 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
   async function install(): Promise<AgentStatus> {
     down = false
     await mkdir(dataFolder, { recursive: true, mode: 0o700 })
+    // A link put on the way since the shell read the path would take the
+    // binary somewhere else.
+    if ((await realpath(dataFolder)) !== dataFolder) {
+      throw new LaunchError(
+        `The data folder ${dataFolder} is now behind a link. Remove the link, and start the runner again.`,
+      )
+    }
     await mkdir(binFolder, { recursive: true, mode: 0o700 })
     await replace(binPath, (temp) => copyFile(options.bundled, temp), 0o755)
     await mkdir(agentsFolder, { recursive: true })
@@ -411,6 +444,10 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
       )
     }
     down = false
+    // The owner's start gets a full try, also after the runner stopped its
+    // loop of failed starts (runner issue 27). Only this act clears the
+    // count: an `ensure()` of the shell does not.
+    clearStarts(logFolder)
     watching?.wake?.()
     const loaded = (await print()) === 0
     const result = await ensure()

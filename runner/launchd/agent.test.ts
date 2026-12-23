@@ -10,7 +10,10 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -22,6 +25,7 @@ import {
   type Clock,
   type Launchctl,
 } from "./agent"
+import { STARTS_FILE } from "./starts"
 
 import type { RunnerLink } from "./link"
 
@@ -215,6 +219,7 @@ function setup() {
     plist: join(root, "agents", "test.runner.plist"),
     binary: join(data, "bin", "agents-runner"),
     marker: join(data, "bin", "update-pending"),
+    starts: join(root, "logs", STARTS_FILE),
   }
 }
 
@@ -534,5 +539,64 @@ describe("the launch agent", () => {
     expect(s.time.clock.now() - at).toBeGreaterThanOrEqual(20_000)
     expect(existsSync(s.marker)).toBe(true)
     expect(await ends(s.agent.uninstall())).toBe(true)
+  })
+
+  test("the owner's start of the runner gives a full try after the limit", async () => {
+    const s = setup()
+    await s.agent.install()
+    // The runner stopped its loop of failed starts with a clean exit.
+    writeFileSync(s.starts, "[1,2,3,4,5]")
+    s.launchd.crash()
+    // The shell's own ensure must not start the loop again.
+    await s.make().ensure()
+    expect(existsSync(s.starts)).toBe(true)
+    expect(await s.agent.start()).toBe("up")
+    expect(existsSync(s.starts)).toBe(false)
+  })
+
+  test("the plist names the binary under the real path of a linked data folder", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "runner-launchd-")))
+    folders.push(root)
+    mkdirSync(join(root, "real", "data"), { recursive: true })
+    mkdirSync(join(root, "agent", "data"), { recursive: true })
+    // A chain of two links on the way to the data folder.
+    symlinkSync(join(root, "real"), join(root, "middle"))
+    symlinkSync(join(root, "middle"), join(root, "first"))
+    const bundled = join(root, "agents-runner")
+    writeFileSync(bundled, "v1")
+    const launchd = fakeLaunchd()
+    const make = () =>
+      makeLaunchAgent({
+        bundled,
+        removed: { get: () => false, set: () => {} },
+        launchctl: launchd.launchctl,
+        link: launchd.link,
+        clock: fakeClock().clock,
+        uid: 501,
+        label: "test.runner",
+        oldLabels: [],
+        agentsFolder: join(root, "agents"),
+        logFolder: join(root, "logs"),
+        dataFolder: join(root, "first", "data"),
+      })
+    const agent = make()
+    // The agent moves the middle link after the shell read the path.
+    unlinkSync(join(root, "middle"))
+    symlinkSync(join(root, "agent"), join(root, "middle"))
+    await agent.install()
+    const plist = readFileSync(
+      join(root, "agents", "test.runner.plist"),
+      "utf8",
+    )
+    expect(plist).toContain(
+      `<string>${join(root, "real", "data", "bin", "agents-runner")}</string>`,
+    )
+    expect(existsSync(join(root, "agent", "data", "bin"))).toBe(false)
+    // A shell that starts after the move reads the new path: its install
+    // refuses a data folder that is a link away from the one it read.
+    const late = make()
+    rmSync(join(root, "agent", "data"), { recursive: true })
+    symlinkSync(join(root, "real", "data"), join(root, "agent", "data"))
+    await expect(late.install()).rejects.toThrow("behind a link")
   })
 })
