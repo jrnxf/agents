@@ -48,3 +48,4 @@ Across specs:
 ## What it does not do
 
 - The cut itself and the refusal of a long command: issue 08.
+- A line for an event that the runner dropped (issue 08: nested more than 1,000 levels, or not JSON). `tool.input` has no field for a note, so the screen cannot yet say that an input was dropped: the tool row shows no input. A line needs a protocol field first.
