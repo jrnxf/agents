@@ -82,6 +82,7 @@ import {
   spawnInGroup,
   type SpawnedGroup,
 } from "./process"
+import { quietExpectedShadow, THREAD_TOOL_RULES } from "./shadow-warning"
 
 import type {
   ApprovalAsk,
@@ -922,11 +923,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
               chat: { type: "http", url: tools.urls.chat, headers, timeout },
             },
             mcpServersDelivery: "initialize",
-            // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED is expected for
-            // mcp__thread__*, mcp__pr__* and mcp__chat__*. The pr.merge
-            // handler is the only merge gate. chat.show checks its path
-            // itself (runner spec 5.10).
-            allowedTools: ["mcp__thread__*", "mcp__pr__*", "mcp__chat__*"],
+            // The tools check the mode and ask the owner themselves, and
+            // chat.show checks its path itself (runner spec 5.10). See
+            // shadow-warning.ts for the warning that the SDK gives here.
+            allowedTools: [...THREAD_TOOL_RULES],
           }),
     }
   }
@@ -983,6 +983,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
+      quietExpectedShadow()
       const running = query({
         prompt: q.input.iterable,
         options: queryOptions(q, session?.sessionId ?? null, files),
