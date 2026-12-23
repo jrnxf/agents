@@ -126,6 +126,12 @@ export type ToolResultEvent = {
   isError: boolean
   /** The text of the result. Other blocks show as a type name. */
   output: string
+  /**
+   * The diff of an edit, as unified diff text from its first `@@`, with the
+   * line numbers of both files. Left out when the tool gives no hunks, and
+   * for a diff over 32,000 bytes of JSON. It is never cut.
+   */
+  diff?: string
 }
 
 export type ApprovalRequestEvent = {
