@@ -22,6 +22,7 @@ import {
   type CodeLine,
   type DiffPlace,
 } from "./diff-anchor"
+import { DiffSheet, keepAboveSheet } from "./diff-sheet"
 import { NotePopover } from "./note-popover"
 import { useDraftNotes } from "./note-tray"
 import { appDrafts } from "@/api/thread-drafts"
@@ -92,6 +93,12 @@ type Gutter = {
     index: number,
     side: Side,
   ) => void
+  /** A press on a row of a phone: a tap anywhere on the row picks it. */
+  onRowPointerDown: (event: React.PointerEvent<HTMLElement>) => void
+  onRowPointerUp: (
+    event: React.PointerEvent<HTMLElement>,
+    index: number,
+  ) => void
 }
 
 function within(pick: Pick | null, index: number): boolean {
@@ -128,6 +135,24 @@ function nextCodeLine(
     if (isCodeLine(lines[index])) return index
   }
   return from
+}
+
+/**
+ * The pick one line of a file up or down, with its span, or null when its
+ * edge is the first or the last line.
+ */
+function movePick(
+  lines: readonly DiffLine[],
+  pick: Pick,
+  step: 1 | -1,
+): Pick | null {
+  const lo = Math.min(pick.a, pick.b)
+  const hi = Math.max(pick.a, pick.b)
+  const edge = step === 1 ? hi : lo
+  const to = nextCodeLine(lines, edge, step)
+  if (to === edge) return null
+  const rest = nextCodeLine(lines, step === 1 ? lo : hi, step)
+  return step === 1 ? { a: rest, b: to } : { a: to, b: rest }
 }
 
 /** Whether the line at `index` has a gutter cell on `side`. */
@@ -308,6 +333,33 @@ function NotedRows({
   // press outside the rows drop it. The focus may be in the composer, as a
   // press on the gutter of a phone does not always move it.
   const picking = pick !== null
+  // On a phone the pick shows in a sheet, and a press in the sheet keeps it.
+  const sheet = React.useRef<HTMLDivElement | null>(null)
+  const sheetOpen = phone && pick !== null && !dragging
+  // The picked rows stay above the sheet, also after a step of the pick or
+  // a change of the height of the sheet.
+  React.useEffect(() => {
+    if (!sheetOpen || pick === null) return
+    const observer = new ResizeObserver(() => {
+      const top = cells.current.get(`lead:${Math.min(pick.a, pick.b)}`)
+      const bottom = cells.current.get(`lead:${Math.max(pick.a, pick.b)}`)
+      if (top === undefined || bottom === undefined || sheet.current === null) {
+        return
+      }
+      keepAboveSheet(top, bottom, sheet.current)
+    })
+    // The sheet mounts with this render: it is there one frame later. The
+    // observer runs once at the start, then at each change of its height.
+    const frame = requestAnimationFrame(() => {
+      if (sheet.current !== null) observer.observe(sheet.current)
+    })
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [sheetOpen, pick])
+  // A tap on a row of a phone: where and when the press started.
+  const tap = React.useRef<{ x: number; y: number; at: number } | null>(null)
   React.useEffect(() => {
     if (!picking || open) return
     function onKey(event: KeyboardEvent) {
@@ -316,6 +368,7 @@ function NotedRows({
     function onPress(event: PointerEvent) {
       const target = event.target
       if (!(target instanceof Node)) return
+      if (sheet.current?.contains(target)) return
       for (const element of cells.current.values()) {
         if (element.contains(target)) return
       }
@@ -364,6 +417,8 @@ function NotedRows({
     cellRef,
     onPointerDown(event, index, side) {
       if (event.button !== 0) return
+      // The field of the phone sheet is open: the pick and its comment stay.
+      if (phone && open) return
       // No text selection: the press picks lines. It stops the focus move
       // too, so the focus goes to the gutter by hand, for Escape.
       event.preventDefault()
@@ -411,13 +466,35 @@ function NotedRows({
       drag.current = null
       setDragging(false)
       const current = pickRef.current
+      // On a phone the sheet of the pick opens on release by itself.
       if (
+        !phone &&
         event.type === "pointerup" &&
         current !== null &&
         (now.plus || now.again || current.a !== current.b)
       ) {
         setOpen(true)
       }
+    },
+    onRowPointerDown(event) {
+      tap.current =
+        phone && event.isPrimary
+          ? { x: event.clientX, y: event.clientY, at: event.timeStamp }
+          : null
+    },
+    onRowPointerUp(event, index) {
+      const start = tap.current
+      tap.current = null
+      // The field of the sheet is open: a tap on a row keeps the pick.
+      if (start === null || open) return
+      // The gutter picks by itself, a move is a scroll, and a long press
+      // selects text.
+      const target = event.target
+      if (target instanceof Element && target.closest("button") !== null) return
+      const moved = Math.hypot(event.clientX - start.x, event.clientY - start.y)
+      if (moved > 8 || event.timeStamp - start.at > 500) return
+      choose({ a: index, b: index })
+      setActive({ side: "u", index })
     },
     onClick(event, index, side) {
       // A pointer press did its work in pointerdown. This is Enter or Space:
@@ -521,7 +598,30 @@ function NotedRows({
   return (
     <>
       <RowsView lines={lines} layout={layout} gutter={gutter} />
-      {open && anchor !== null && hi !== -1 && (
+      {sheetOpen && pick !== null && anchor !== null && hi !== -1 && (
+        <DiffSheet
+          name={rangeName(lines, lo, hi, anchor)}
+          file={anchor.file}
+          quote={quoteOf(lines, lo, hi)}
+          composing={open}
+          can={{
+            up: movePick(lines, pick, -1) !== null,
+            down: movePick(lines, pick, 1) !== null,
+            next: nextCodeLine(lines, hi, 1) !== hi,
+          }}
+          onUp={() => choose(movePick(lines, pick, -1) ?? pick)}
+          onDown={() => choose(movePick(lines, pick, 1) ?? pick)}
+          onNext={() => choose({ a: lo, b: nextCodeLine(lines, hi, 1) })}
+          onCompose={setOpen}
+          onClear={() => {
+            choose(null)
+            setOpen(false)
+          }}
+          onAdd={(text) => add(text, false)}
+          sheetRef={sheet}
+        />
+      )}
+      {!phone && open && anchor !== null && hi !== -1 && (
         <NotePopover
           anchor={popoverAnchor}
           header={
@@ -773,6 +873,12 @@ function RowsView({
           data-slot="code-block-line"
           data-variant={line.kind}
           data-side="u"
+          onPointerDown={gutter?.onRowPointerDown}
+          onPointerUp={
+            gutter === null
+              ? undefined
+              : (event) => gutter.onRowPointerUp(event, index)
+          }
           className={cn(
             "group/row",
             rowBase,
