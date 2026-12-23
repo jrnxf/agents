@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -160,7 +160,21 @@ ALTER TABLE threads ADD COLUMN state_name TEXT;
 ALTER TABLE threads ADD COLUMN state_since INTEGER;
 `
 
-// Version 9: the log search (thread protocol 5.22). `search_rows` holds the
+// Version 9: the runner switches of Settings (desktop shell spec 5.14): the
+// keep-awake and "resume a cut turn" on the settings row, and the override of
+// "resume a cut turn" for each repository. A repository with no row takes the
+// default of the settings row.
+const VERSION_9 = `
+ALTER TABLE settings ADD COLUMN keep_awake TEXT NOT NULL DEFAULT 'power'
+  CHECK (keep_awake IN ('off', 'power', 'battery'));
+ALTER TABLE settings ADD COLUMN resume_cut_turn INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE repository_settings (
+  repository TEXT PRIMARY KEY NOT NULL,
+  resume_cut_turn INTEGER NOT NULL
+) STRICT;
+`
+
+// Version 10: the log search (thread protocol 5.22). `search_rows` holds the
 // text of each entry with text to find, with the id `(key << 32) | seq` and
 // the key of the thread in `search_threads`. The FTS5 table reads its text
 // from `search_rows` (external content), and the triggers keep the two in
@@ -168,29 +182,30 @@ ALTER TABLE threads ADD COLUMN state_since INTEGER;
 // fills `search_rows` from the entries that the store holds already, with
 // the same text as `searchText` and `titleText` of chat/protocol/search.ts.
 // It needs SQLite 3.34.0 for the trigram tokenizer, and no later feature.
-// To go back to version 8: `DROP TABLE search_index; DROP TABLE
+// To go back to version 9: `DROP TABLE search_index; DROP TABLE
 // search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA
-// user_version = 8;`.
-const VERSION_9 = `
-CREATE TABLE search_threads (
+// user_version = 9;`. A dev store may hold the tables from when this step
+// had an earlier number, so each statement can run again.
+const VERSION_10 = `
+CREATE TABLE IF NOT EXISTS search_threads (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   thread TEXT NOT NULL UNIQUE,
   title_seq INTEGER
 ) STRICT;
-CREATE TABLE search_rows (
+CREATE TABLE IF NOT EXISTS search_rows (
   id INTEGER PRIMARY KEY,
   text TEXT NOT NULL
 ) STRICT;
-CREATE TABLE search_trash (
+CREATE TABLE IF NOT EXISTS search_trash (
   key INTEGER PRIMARY KEY
 ) STRICT;
-CREATE VIRTUAL TABLE search_index USING fts5(
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
   text,
   content = 'search_rows',
   content_rowid = 'id',
   tokenize = 'trigram'
 );
-INSERT INTO search_threads (thread) SELECT id FROM threads ORDER BY id;
+INSERT OR IGNORE INTO search_threads (thread) SELECT id FROM threads ORDER BY id;
 UPDATE search_threads SET title_seq = (
   SELECT seq FROM entries
   WHERE entries.thread = search_threads.thread
@@ -205,7 +220,7 @@ WHERE (
   WHERE entries.thread = search_threads.thread
     AND entries.seq = search_threads.title_seq
 ) = '';
-INSERT INTO search_rows (id, text)
+INSERT OR IGNORE INTO search_rows (id, text)
 SELECT (search_threads.id << 32) | found.seq, found.text FROM (
   SELECT thread, seq, CASE json_extract(body, '$.event.type')
     WHEN 'user.message' THEN json_extract(body, '$.event.text')
@@ -226,21 +241,21 @@ SELECT (search_threads.id << 32) | found.seq, found.text FROM (
 ) AS found
 JOIN search_threads ON search_threads.thread = found.thread
 WHERE typeof(found.text) = 'text' AND found.text != '';
-INSERT INTO search_rows (id, text)
+INSERT OR IGNORE INTO search_rows (id, text)
 SELECT (search_threads.id << 32) | search_threads.title_seq,
   json_extract(entries.body, '$.event.title')
 FROM search_threads
 JOIN entries ON entries.thread = search_threads.thread
   AND entries.seq = search_threads.title_seq;
 INSERT INTO search_index (search_index) VALUES ('rebuild');
-CREATE TRIGGER search_rows_insert AFTER INSERT ON search_rows BEGIN
+CREATE TRIGGER IF NOT EXISTS search_rows_insert AFTER INSERT ON search_rows BEGIN
   INSERT INTO search_index (rowid, text) VALUES (new.id, new.text);
 END;
-CREATE TRIGGER search_rows_delete AFTER DELETE ON search_rows BEGIN
+CREATE TRIGGER IF NOT EXISTS search_rows_delete AFTER DELETE ON search_rows BEGIN
   INSERT INTO search_index (search_index, rowid, text)
   VALUES ('delete', old.id, old.text);
 END;
-CREATE TRIGGER search_rows_update AFTER UPDATE ON search_rows BEGIN
+CREATE TRIGGER IF NOT EXISTS search_rows_update AFTER UPDATE ON search_rows BEGIN
   INSERT INTO search_index (search_index, rowid, text)
   VALUES ('delete', old.id, old.text);
   INSERT INTO search_index (rowid, text) VALUES (new.id, new.text);
@@ -258,6 +273,7 @@ const STEPS = [
   VERSION_7,
   VERSION_8,
   VERSION_9,
+  VERSION_10,
 ]
 
 /**

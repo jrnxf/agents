@@ -1,24 +1,27 @@
 import {
-  applyRunnerChange,
+  applySettingsPatch,
   DEFAULT_RUNNER_SETTINGS,
-  type RunnerSettings,
-  type RunnerSettingsChange,
-  type RunnerSettingsValues,
+  type RunnerSettingsPath,
 } from "@jrnxf/agents/chat/client"
 import { QueryClient } from "@tanstack/react-query"
 import { expect, test } from "bun:test"
 
-import { changeRunnerSetting, runnerSettingsQuery } from "./runner-settings"
+import { changeRunnerSettings, runnerSettingsQuery } from "./runner-settings"
+
+import type {
+  RunnerSettings,
+  RunnerSettingsPatch,
+} from "@jrnxf/agents/chat/protocol"
 
 /** A runner with a settings path, or with none (`path: false`). */
 function runner({ path = true } = {}) {
-  let values: RunnerSettingsValues = DEFAULT_RUNNER_SETTINGS
-  const writes: RunnerSettingsChange[] = []
-  const port: RunnerSettings = {
+  let values: Required<RunnerSettings> = DEFAULT_RUNNER_SETTINGS
+  const writes: RunnerSettingsPatch[] = []
+  const port: RunnerSettingsPath = {
     read: () => Promise.resolve(path ? values : null),
-    write(change) {
-      writes.push(change)
-      values = applyRunnerChange(values, change)
+    write(patch) {
+      writes.push(patch)
+      values = applySettingsPatch(values, patch)
       return Promise.resolve(values)
     },
   }
@@ -32,7 +35,7 @@ test("a keep-awake change writes one change, and a reload reads it", async () =>
   const { port, writes } = runner()
   const client = new QueryClient()
   await client.fetchQuery(runnerSettingsQuery(port))
-  await changeRunnerSetting(client, port, { keepAwake: "battery" })
+  await changeRunnerSettings(client, port, { keepAwake: "battery" })
   expect(writes).toEqual([{ keepAwake: "battery" }])
   expect(
     client.getQueryData(runnerSettingsQuery(port).queryKey)?.keepAwake,
@@ -43,16 +46,15 @@ test("a keep-awake change writes one change, and a reload reads it", async () =>
   expect(read?.keepAwake).toBe("battery")
 })
 
-// The real runner has no settings path yet (spec 5.24): the This Mac group
-// reads "Needs a newer runner" and must send nothing.
+// An older runner has no settings path: the This Mac group reads "Needs a
+// newer runner" and must send nothing.
 test("a runner with no settings path gets no write", async () => {
   const { port, writes } = runner({ path: false })
   const client = new QueryClient()
   expect(await client.fetchQuery(runnerSettingsQuery(port))).toBeNull()
-  await changeRunnerSetting(client, port, { keepAwake: "battery" })
-  await changeRunnerSetting(client, port, {
-    repository: "example/app",
-    resumeCutTurn: false,
+  await changeRunnerSettings(client, port, { keepAwake: "battery" })
+  await changeRunnerSettings(client, port, {
+    repositories: { "example/app": { resumeCutTurn: false } },
   })
   expect(writes).toEqual([])
 })

@@ -2,7 +2,7 @@
 
 Status: built in the pull request of the branch `feat/protocol-log-search`.
 
-Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new path, and the index is a cache that the runner can drop and build again. A runner of version 8 refuses a store of version 9, so a step back first runs `DROP TABLE search_index; DROP TABLE search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA user_version = 8;` on the store.
+Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new path, and the index is a cache that the runner can drop and build again. A runner of version 9 refuses a store of version 10, so a step back first runs `DROP TABLE search_index; DROP TABLE search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA user_version = 9;` on the store.
 
 ## What
 
@@ -84,9 +84,9 @@ New: `chat/protocol/search.ts`, `runner/store/search.ts`, `web/src/api/fake-sour
 
 Changed: `chat/protocol/index.ts`, `runner/store/migrate.ts`, `runner/store/schema.ts`, `runner/store/store.ts`, `runner/store/store.test.ts`, `runner/core/core.ts`, `runner/server/server.ts`, `runner/server/server.test.ts`, `chat/client/threads/wire.ts`, `chat/client/threads/store.ts`, `web/src/api/fake-source/index.ts`, `web/src/components/palette-view.ts`, `web/src/components/palette-view.test.ts`, `web/src/components/palette.tsx`, `web/src/components/thread/thread-view.tsx`, `web/src/routes/protocol-thread.tsx`, `web/src/router.tsx`, `tests/protocol-fixtures.test.ts`, `tests/fixtures/protocol/README.md`.
 
-The store version of the index is the next free step of `runner/store/migrate.ts` when this lands. Other open branches claim versions too, so the step renumbers at the merge.
+The store version of the index is the next free step of `runner/store/migrate.ts` when this lands. Other open branches claim versions too, so the step renumbers at the merge. Each statement of the step can run again (`IF NOT EXISTS`, `INSERT OR IGNORE`), so a dev store that ran it under an earlier number does not fail.
 
-To step back to a runner of version 8, run this on the store first: `DROP TABLE search_index; DROP TABLE search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA user_version = 8;`.
+To step back to a runner of version 9, run this on the store first: `DROP TABLE search_index; DROP TABLE search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA user_version = 9;`.
 
 ## Dependencies
 

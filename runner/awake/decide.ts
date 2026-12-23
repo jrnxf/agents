@@ -6,9 +6,10 @@ export type PowerSource = "power" | "battery"
 
 /**
  * The owner setting. `off` never holds. `power` holds only on power, so a
- * trip on battery does not drain it. `always` also holds on battery.
+ * trip on battery does not drain it. `battery` also holds on battery. The
+ * names are those of the settings path (`keepAwakeSchema`).
  */
-export type AwakeSetting = "off" | "power" | "always"
+export type AwakeSetting = "off" | "power" | "battery"
 
 /** Spec section 6, item 3: on, on power only. */
 export const DEFAULT_AWAKE_SETTING: AwakeSetting = "power"
@@ -26,7 +27,7 @@ export type DecideInput = {
 export function decide({ turns, source, setting }: DecideInput): Decision {
   // Written so that NaN lets go too.
   if (!(turns > 0)) return "let-go"
-  if (setting === "always") return "hold"
+  if (setting === "battery") return "hold"
   if (setting === "power" && source === "power") return "hold"
   return "let-go"
 }
