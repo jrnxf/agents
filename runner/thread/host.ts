@@ -401,7 +401,7 @@ function withValue(
 /** A model or mode value over the cap: refused whole, never cut. */
 const tooLongRefusal: Refusal = {
   code: HOST_REFUSAL.option,
-  message: `The value is longer than ${CHOICE_VALUE_MAX} characters.`,
+  message: `The value is longer than ${CHOICE_VALUE_MAX} code points.`,
 }
 
 /** The host stopped: after a failed step, a failed restart check, a delete or a close. */
@@ -501,6 +501,24 @@ function emptyFacts(): Facts {
   }
 }
 
+let toldSavedValue = false
+
+/**
+ * A saved model or mode value as the thread takes it. A value over the cap,
+ * saved before the cap, reads as "" (the default of the agent), never cut.
+ * The runner logs it once.
+ */
+function savedValue(value: string): string {
+  if (valueFits(value)) return value
+  if (!toldSavedValue) {
+    toldSavedValue = true
+    console.error(
+      "A saved model or mode value is over the cap, so the thread takes the default of the agent.",
+    )
+  }
+  return ""
+}
+
 function observe(facts: Facts, entry: Entry) {
   const event = entry.event as
     | StoredEventBody
@@ -524,23 +542,25 @@ function observe(facts: Facts, entry: Entry) {
       facts.title = event.title
       facts.parent = event.parent
       facts.settings = {
-        model: event.model,
+        model: savedValue(event.model),
         ...(event.effort ? { effort: event.effort } : {}),
-        permissionMode: event.permissionMode,
+        permissionMode: savedValue(event.permissionMode),
       }
-      facts.ownerMode = event.permissionMode
+      facts.ownerMode = facts.settings.permissionMode
       return
     case "thread.update":
       if (event.title !== undefined) facts.title = event.title
       if (event.archived !== undefined) facts.archived = event.archived
-      if (event.model !== undefined) facts.settings.model = event.model
+      if (event.model !== undefined)
+        facts.settings.model = savedValue(event.model)
       if (event.model !== undefined || event.effort !== undefined) {
         if (event.effort) facts.settings.effort = event.effort
         else delete facts.settings.effort
       }
       if (event.permissionMode !== undefined) {
-        facts.settings.permissionMode = event.permissionMode
-        if (event.by !== "agent") facts.ownerMode = event.permissionMode
+        facts.settings.permissionMode = savedValue(event.permissionMode)
+        if (event.by !== "agent")
+          facts.ownerMode = facts.settings.permissionMode
       }
       return
     case "run.start":

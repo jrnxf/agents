@@ -3507,4 +3507,58 @@ describe("the value cap of an option", () => {
     expect((await set(atCap)).state).not.toBe("refused")
     expect(model()).toBe(atCap)
   })
+
+  // Bug: a value saved before the cap came back whole on a restart, in the
+  // state and in the settings that the driver reads.
+  test("a saved value over the cap reads as the default of the agent", async () => {
+    const overCap = "\u{1F600}".repeat(257)
+    const h = harness()
+    // The settings function that the runner hands the driver.
+    let read = null as
+      | Parameters<RunnerOptions["makeDriver"]>[0]["settings"]
+      | null
+    h.make = ({ sink, settings }) => {
+      read = settings
+      const fake = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(fake)
+      return fake
+    }
+    const runner = await h.start()
+    await runner.command(create(h, "first"))
+    await driver(h).held()
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "a ends")
+    await h.runner.stop()
+    // The store as a runner before the cap left it.
+    const side = new Database(join(h.folder, STORE_FILE))
+    const rows = side
+      .query("SELECT seq, body FROM entries WHERE thread = ?")
+      .all(h.thread) as { seq: number; body: string }[]
+    for (const row of rows) {
+      const entry = JSON.parse(row.body) as Entry
+      if (entry.event.type !== "thread.start") continue
+      const event = { ...entry.event, model: overCap, permissionMode: overCap }
+      side
+        .query("UPDATE entries SET body = ? WHERE thread = ? AND seq = ?")
+        .run(JSON.stringify({ ...entry, event }), h.thread, row.seq)
+    }
+    side.close()
+
+    const restarted = await h.start()
+    await restarted.ready
+    const value = (id: string) =>
+      restarted.state(h.thread)?.options.find((o) => o.id === id)?.value
+    expect(value("model")).toBe("")
+    expect(value("permissionMode")).toBe("")
+    await restarted.command(send(h, "second"))
+    await driver(h).held()
+    const settings = read?.()
+    expect(settings).toMatchObject({ model: "", permissionMode: "" })
+    // The Claude driver maps "" to no model and no mode, so Claude Code
+    // takes its own.
+    expect(
+      claudeThreadOptions(settings ?? { model: "x", permissionMode: "x" }),
+    ).toEqual({})
+    driver(h).release()
+  })
 })
