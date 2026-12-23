@@ -3,6 +3,7 @@
 // the thin row, part 1 (the band label with its age, and the latest event),
 // part 2 (the work produced) and part 3 (the owner label). Part 3 is the
 // output of `ownerOf` as it is: the band copies no table of it.
+import { latestLineOf } from "../latest-line"
 import {
   ownerOf,
   pullRequestStatus,
@@ -112,14 +113,15 @@ export function bandLabelOf(summary: ThreadRow, now: number): BandLabel {
 }
 
 /**
- * The latest event of part 1, at most 2 lines. Until the summary carries it
- * (spec 5.24), the title on 2 lines.
+ * The latest event of part 1, at most 2 lines: the `latestEvent` of the
+ * summary in the words of the step lines (protocol spec 5.17). With none,
+ * or a kind that this app does not know, the title on 2 lines.
  */
 export function latestEventOf(summary: ThreadRow): {
   text: string
   isTitle: boolean
 } {
-  const latest = summary.latestEvent?.trim() ?? ""
+  const latest = latestLineOf(summary.latestEvent).trim()
   return latest === ""
     ? { text: titleOf(summary), isTitle: true }
     : { text: latest, isTitle: false }

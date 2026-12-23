@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { makeTokenRegistry } from "../../mcp/registry"
 import { AskRefused, type DriverSink } from "../../queue/types"
 import {
   driverContract,
@@ -10,6 +11,8 @@ import {
   type DriverScenario,
   type MadeDriver,
 } from "../contract"
+import { toolCallsOf } from "../fake-tool-call"
+import { calledAs, startFakeToolServer } from "../fake-tool-server"
 import { makeCodexDriver, type Timers } from "./driver"
 import {
   makeFakeCodex,
@@ -17,6 +20,7 @@ import {
   receivedBy,
   type FakeCodexStep,
 } from "./fake-app-server"
+import { codexServerName } from "./map"
 
 const folders: string[] = []
 const drivers: { dispose(): Promise<void> }[] = []
@@ -774,4 +778,151 @@ test("a Codex CLI with no sign-in fails the turn with the line to sign in", asyn
   const exit = record.calls.findIndex((call) => call.kind === "exited")
   expect(exit).toBeGreaterThan(-1)
   expect(exit).toBeLessThan(end)
+})
+
+// Bug: the driver gives Codex the token of another thread, or a token that
+// stopped, in `thread/start` or `thread/resume`, so a thread tool acts as
+// another thread or fails.
+test("a Codex thread acts as another thread with the token of that thread", async () => {
+  const { server } = startFakeToolServer()
+  try {
+    const record = recordingSink()
+    // Codex calls the tool with the config of the request, as it connects
+    // to its MCP servers when it opens the thread.
+    const calling = (how: "start" | "resume") =>
+      boot(how).map((step) =>
+        "method" in step && step.method === `thread/${how}`
+          ? { ...step, callTool: "whoami" }
+          : step,
+      )
+    const run = async (
+      name: string,
+      how: "start" | "resume",
+      data?: { threadId: string; nextStep: number },
+    ) => {
+      const { driver, dir } = make(
+        [...calling(how), startTurn("t1", answer("t1", "Hi."))],
+        record.sink,
+        {
+          threadTools: server.access(name),
+          ...(data === undefined ? {} : { data }),
+        },
+      )
+      const turn = `${name}-${how}`
+      await driver.start(turn, draft(turn, "Hi."))
+      expect((await record.ended(turn)).result.status).toBe("success")
+      return calledAs(toolCallsOf(dir)[0])
+    }
+    expect(await run("thread-a", "start")).toBe("thread-a")
+    expect(await run("thread-b", "start")).toBe("thread-b")
+    // A new driver of thread A, as after a restart: a new token, which
+    // stops the old one, goes in `thread/resume`.
+    expect(
+      await run("thread-a", "resume", { threadId: thread, nextStep: 3 }),
+    ).toBe("thread-a")
+  } finally {
+    await server.stop()
+  }
+})
+
+// Bug: the owner has a Codex MCP server of their own named `pr`, so Codex
+// merges the runner's server into it, refuses `thread/start`, and no Codex
+// thread of the owner starts.
+test("a Codex thread starts with its tools when the owner's Codex has servers named thread, pr and chat", async () => {
+  const { server } = startFakeToolServer()
+  try {
+    const record = recordingSink()
+    const tool = (status: string) => ({
+      type: "mcpToolCall",
+      id: "x1",
+      server: codexServerName("thread"),
+      tool: "whoami",
+      status,
+      arguments: {},
+      result: status === "completed" ? { content: [] } : null,
+      error: null,
+    })
+    const { driver, dir } = make(
+      [
+        ...boot().map((step) =>
+          "method" in step && step.method === "thread/start"
+            ? {
+                ...step,
+                callTool: "whoami",
+                ownerStdio: ["thread", "pr", "chat"],
+              }
+            : step,
+        ),
+        startTurn("t1", [
+          turnStarted("t1"),
+          item("started", "t1", tool("inProgress")),
+          item("completed", "t1", tool("completed")),
+          turnCompleted("t1"),
+        ]),
+      ],
+      record.sink,
+      { threadTools: server.access("thread-a") },
+    )
+    await driver.start("turn-1", draft("d1", "Hi."))
+    expect((await record.ended("turn-1")).result.status).toBe("success")
+    expect(calledAs(toolCallsOf(dir)[0])).toBe("thread-a")
+    // The stored events name the tool as a Claude thread does.
+    const events = JSON.stringify(record.calls)
+    expect(events).toContain('"mcp__thread__whoami"')
+    expect(events).not.toContain(codexServerName("thread"))
+  } finally {
+    await server.stop()
+  }
+})
+
+// Bug: Codex echoes its MCP config, which holds the bearer token of the
+// thread, and the token reaches the thread log or a failure line.
+test("no event or failure line of a Codex thread holds its bearer token", async () => {
+  const registry = makeTokenRegistry()
+  const token = registry.issue("thread-a")
+  const other = registry.issue("thread-b")
+  const echo = `Authorization: Bearer ${token}, and ${other}`
+  const lines: string[] = []
+  const record = recordingSink()
+  const { driver } = make(
+    [
+      ...boot(),
+      startTurn("t1", [
+        turnStarted("t1"),
+        item("started", "t1", agentMessage("m1", "")),
+        delta("item/agentMessage/delta", "t1", "m1", echo),
+        item("completed", "t1", agentMessage("m1", echo)),
+        note("error", {
+          threadId: thread,
+          turnId: "t1",
+          willRetry: false,
+          error: { message: echo },
+        }),
+        note("turn/completed", {
+          threadId: thread,
+          turn: turnOf("t1", "failed", { message: echo }),
+        }),
+      ]),
+    ],
+    record.sink,
+    {
+      threadTools: {
+        urls: {
+          thread: "http://127.0.0.1:9/mcp/thread",
+          pr: "http://127.0.0.1:9/mcp/pr",
+          chat: "http://127.0.0.1:9/mcp/chat",
+        },
+        token,
+        redact: registry.redact,
+      },
+      log: (line) => lines.push(line),
+    },
+  )
+  await driver.start("turn-1", draft("d1", "Hi."))
+  const outcome = await record.ended("turn-1")
+  expect(outcome.result.status).toBe("error")
+  const all = `${JSON.stringify(record.calls)}\n${lines.join("\n")}`
+  expect(JSON.stringify(outcome.result)).toContain("Bearer [redacted]")
+  expect(all).not.toContain(token)
+  expect(all).not.toContain(other)
 })

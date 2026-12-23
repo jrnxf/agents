@@ -22,6 +22,10 @@ let base: string
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
+    // The tests read 127.0.0.1. With the default, the server listens on
+    // every address, and a process that binds 127.0.0.1 on the same port
+    // (a test Postgres) then gets the requests.
+    hostname: "127.0.0.1",
     async fetch(request) {
       const path = new URL(request.url).pathname
       if (path === "/error") return new Response("down", { status: 503 })

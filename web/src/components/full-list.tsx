@@ -34,6 +34,7 @@ import * as React from "react"
 import { protocolClient } from "@/api/protocol-source"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
+import { reducedMotion } from "@/hooks/use-media-query"
 import { useClock } from "@/lib/clock"
 import { isKey } from "@/lib/keys"
 import { shortcutKey } from "@/lib/shortcut"
@@ -48,10 +49,6 @@ const BANDS_MS = 300
 /** The time the bands take to open: the cards have their height after it. */
 export function bandsOpenMs(): number {
   return reducedMotion() ? 0 : BANDS_MS
-}
-
-export function reducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches
 }
 
 /**
@@ -244,7 +241,7 @@ export function useFullListKeys({
 // --- The top row --------------------------------------------------------------
 
 /**
- * The count line after "Threads" (spec 5.8): "4 open · 1 need you · 3
+ * The count line after the lockup (spec 5.8): "4 open · 1 need you · 3
  * working". A count of 0 does not show. "New" waits on the seen mark in the
  * summary (spec 5.24), so it does not show yet.
  */

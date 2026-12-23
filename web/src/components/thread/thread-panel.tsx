@@ -978,6 +978,24 @@ function noPullRequestWhy(
   }
 }
 
+/** The frame of the panel beside the conversation. */
+const PANEL_FRAME =
+  // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets the panel text here, between two steps of the scale; the rows take it
+  "flex w-[300px] shrink-0 [scrollbar-width:none] flex-col gap-5 overflow-y-auto border-l bg-sidebar px-4 pt-3.5 pb-5 text-[12.5px]"
+
+/**
+ * The place of the panel while the thread loads, so the conversation keeps
+ * its width when the panel comes. Only the first section has a shape: a
+ * section can grow, and nothing sits below it to move.
+ */
+export function ThreadPanelSkeleton() {
+  return (
+    <div aria-hidden data-slot="thread-panel-skeleton" className={PANEL_FRAME}>
+      <Skeleton className="h-16" />
+    </div>
+  )
+}
+
 /**
  * The thread panel. The page gives it a key by thread, so the pick and a
  * failure of one thread do not stay on the next.
@@ -1126,8 +1144,7 @@ export function ThreadPanel({
       data-slot="thread-side-panel"
       aria-label="Thread panel"
       className={cn(
-        // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets the panel text here, between two steps of the scale; the rows take it
-        "flex w-[300px] shrink-0 [scrollbar-width:none] flex-col gap-5 overflow-y-auto border-l bg-sidebar px-4 pt-3.5 pb-5 text-[12.5px]",
+        PANEL_FRAME,
         // The more sheet of the phone: the sheet scrolls, at its width.
         inSheet &&
           "-mx-4 -mt-1 w-auto overflow-visible border-l-0 bg-transparent pb-0 text-sm",

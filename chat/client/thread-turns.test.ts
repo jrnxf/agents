@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { isStored } from "../protocol"
+import { isStored, type SessionState } from "../protocol"
 import { createEventMapper } from "../server"
 import { initialThreadLog, reduceThreadLog, type ThreadLog } from "./thread-log"
 import { summaryStatus, threadStatus, threadTurns } from "./thread-turns"
@@ -1115,7 +1115,7 @@ describe("threadStatus", () => {
       ...say("a", 1, "Done.", 1 * s),
       { turn: "a", at: 2 * s, body: result("success") },
     ])
-    const status = (state: "idle" | "running" | "waiting") => {
+    const status = (state: SessionState) => {
       const log = reduceThreadLog(entries, {
         type: "frame",
         frame: {
@@ -1142,6 +1142,8 @@ describe("threadStatus", () => {
     // word: it may be a card the list has not seen.
     expect(summaryStatus("running", null)).toEqual(status("running"))
     expect(summaryStatus("idle", null)).toEqual(status("idle"))
+    expect(summaryStatus("failed", null)).toEqual(status("failed"))
+    expect(summaryStatus("ended", null)).toEqual(status("ended"))
     expect(summaryStatus("waiting", null)).toBeNull()
   })
 })
