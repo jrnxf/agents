@@ -29,8 +29,8 @@ const END = ". Bare allowedTools entries"
 
 /** True for the warning that names exactly the pre-approved tool servers. */
 export function isExpectedShadow(warning: unknown, code: unknown): boolean {
-  // The SDK sends this warning as a string. An Error keeps its own code, so
-  // it always passes.
+  // The SDK sends this warning as a string. An Error is never dropped: it
+  // always reaches process.emitWarning.
   if (code !== CODE || typeof warning !== "string") return false
   const text = warning
   if (!text.startsWith(START)) return false
