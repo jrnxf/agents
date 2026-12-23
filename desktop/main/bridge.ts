@@ -242,6 +242,7 @@ function relay(
   upstream: ClientRequest,
   hooks: RelayHooks,
   answerDrop: ReadonlySet<string> = NONE,
+  buffered?: Buffer,
 ): Promise<Response> {
   return new Promise((resolve) => {
     let closed = false
@@ -303,8 +304,8 @@ function relay(
       resolve(new Response(streamOf(answer, close), { status, headers }))
     })
 
-    if (request.body === null) {
-      upstream.end()
+    if (buffered !== undefined || request.body === null) {
+      upstream.end(buffered)
       startTimer()
       return
     }
@@ -402,19 +403,44 @@ export type HubAccess = {
  * The request headers of the window that go to the hub. Each other header
  * stays here: a proxy in front of the hub may act on one that the window
  * sets, such as `X-Original-URL`, `X-HTTP-Method-Override` or `Forwarded`.
- * The bridge sets the credential itself. The upload of the hub needs the
- * `Content-Length`.
+ * The bridge sets the credential and the `Content-Length` itself.
  */
 const HUB_REQUEST_KEEP: ReadonlySet<string> = new Set([
   "accept",
   "accept-language",
   "cache-control",
-  "content-length",
   "content-type",
   "if-none-match",
   "last-event-id",
   PROTOCOL_VERSION_HEADER.toLowerCase(),
 ])
+
+/**
+ * The largest body that the bridge passes to the hub: the largest request
+ * that the hub takes (`MAX_UPLOAD_REQUEST_BYTES`, a file of 25 MiB and room
+ * for the rest).
+ */
+export const HUB_BODY_MAX = 26 * 1024 * 1024
+
+/**
+ * The whole body of a request of the window, or null when it is larger than
+ * `HUB_BODY_MAX`. Chromium sends the body of an `app:` request in chunks,
+ * with no `Content-Length`, and the upload of the hub answers 411 to a body
+ * with none. So the bridge reads the body first, and sends its length.
+ */
+async function wholeBody(
+  body: ReadableStream<Uint8Array>,
+): Promise<Buffer | null> {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  // A return out of the loop cancels the stream.
+  for await (const chunk of body) {
+    size += chunk.byteLength
+    if (size > HUB_BODY_MAX) return null
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks, size)
+}
 
 /** The answer headers of the hub that never reach the window. */
 const HUB_ANSWER_DROP: ReadonlySet<string> = new Set(["set-cookie"])
@@ -427,13 +453,18 @@ const HUB_ANSWER_DROP: ReadonlySet<string> = new Set(["set-cookie"])
  */
 const ENCODED_SEPARATOR = /%(?:2f|5c|25)/i
 
+// A control character (`\p{Cc}`: U+0000 to U+001F and U+007F to U+009F) in a
+// decoded path. No route of the hub has one, and a proxy that cuts the path
+// at a NUL would read `/v1/pair/redeem%00.json` as a redeem.
+const CONTROL = /\p{Cc}/u
+
 /**
  * The path of a URL as the hub reads it, decoded. Null for a path that no
  * route of the hub has, and that a proxy in front of the hub may read in its
  * own way: an encoded separator, an escape that does not decode (`%u002f`,
  * which an IIS-style proxy reads as a slash, or the overlong `%c0%af`), or a
- * `;` (a Tomcat-style proxy drops what follows it in a segment). With no
- * `%25`, one decode leaves no escape.
+ * `;` (a Tomcat-style proxy drops what follows it in a segment), or a
+ * control character (`CONTROL`). With no `%25`, one decode leaves no escape.
  */
 function hubPathOf(url: URL): string | null {
   if (ENCODED_SEPARATOR.test(url.pathname)) return null
@@ -443,7 +474,7 @@ function hubPathOf(url: URL): string | null {
   } catch {
     return null
   }
-  return path.includes(";") ? null : path
+  return path.includes(";") || CONTROL.test(path) ? null : path
 }
 
 /**
@@ -550,7 +581,7 @@ export function hubBridge(options: {
       return problem(
         400,
         "path_invalid",
-        "The path holds an encoded separator, a bad escape or a semicolon.",
+        "The path holds an encoded separator, a bad escape, a semicolon or a control character.",
       )
     }
     if (hubRefuses(request.method, decoded, access.credentialId)) {
@@ -563,6 +594,22 @@ export function hubBridge(options: {
     }
     headers.authorization = `Bearer ${access.credential}`
     headers[PROTOCOL_VERSION_HEADER.toLowerCase()] ??= String(PROTOCOL_VERSION)
+    let body: Buffer | undefined
+    if (request.body !== null) {
+      const whole = await wholeBody(request.body).catch(() => undefined)
+      if (whole === undefined) {
+        return problem(499, "request_closed", "The request closed first.")
+      }
+      if (whole === null) {
+        return problem(
+          413,
+          "payload_too_large",
+          `The body is larger than ${HUB_BODY_MAX} bytes.`,
+        )
+      }
+      body = whole
+      headers["content-length"] = String(whole.byteLength)
+    }
     const upstream = httpsRequest(url, {
       method: request.method,
       headers,
@@ -596,6 +643,7 @@ export function hubBridge(options: {
         },
       },
       HUB_ANSWER_DROP,
+      body,
     )
   }
 }

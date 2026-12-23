@@ -4,7 +4,10 @@
 
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { Agent } from "node:https"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { Agent, createServer } from "node:https"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
@@ -12,7 +15,9 @@ import {
   startFakeRunner,
   type FakeRunner,
 } from "../test/fake-runner"
-import { hubBridge, runnerBridge } from "./bridge"
+import { HUB_BODY_MAX, hubBridge, runnerBridge } from "./bridge"
+
+import type { IncomingHttpHeaders } from "node:http"
 
 let runner: FakeRunner
 
@@ -31,10 +36,14 @@ function schemeRequest(
     initiator?: string
     dest?: string
     method?: string
-    body?: string
+    body?: BodyInit
+    headers?: Record<string, string>
   } = {},
 ): Request {
-  const headers = new Headers({ "Protocol-Version": String(PROTOCOL_VERSION) })
+  const headers = new Headers({
+    "Protocol-Version": String(PROTOCOL_VERSION),
+    ...options.headers,
+  })
   if (options.dest !== undefined) headers.set("Sec-Fetch-Dest", options.dest)
   const request = new Request(`app://app${path}`, {
     method: options.method ?? "GET",
@@ -189,6 +198,128 @@ test("a hub path with an escape that does not decode never reaches the hub", asy
       schemeRequest(`/hub${path}`, { initiator: "app://app", method: "POST" }),
     )
     expect(answer.status, path).toBe(400)
+  }
+})
+
+type TlsHub = {
+  bridge: ReturnType<typeof hubBridge>
+  /** Each request that reached the hub, in order. */
+  seen: { path: string; headers: IncomingHttpHeaders; bytes: number }[]
+  stop(): Promise<void>
+}
+
+/** A hub on loopback with a certificate of its own, and its bridge. */
+async function startTlsHub(): Promise<TlsHub> {
+  const folder = mkdtempSync(join(tmpdir(), "bridge-hub-"))
+  const key = join(folder, "key.pem")
+  const cert = join(folder, "cert.pem")
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ],
+    { stdio: "ignore" },
+  )
+  const seen: TlsHub["seen"] = []
+  const hub = createServer(
+    { key: readFileSync(key), cert: readFileSync(cert) },
+    (request, response) => {
+      let bytes = 0
+      request.on("data", (chunk: Buffer) => (bytes += chunk.length))
+      request.on("end", () => {
+        seen.push({ path: request.url ?? "", headers: request.headers, bytes })
+        response.writeHead(200, { "content-type": "application/json" })
+        response.end("{}")
+      })
+    },
+  )
+  await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve))
+  const address = hub.address()
+  if (address === null || typeof address === "string") {
+    throw new Error("The hub has no port.")
+  }
+  const agent = new Agent({ ca: readFileSync(cert) })
+  const bridge = hubBridge({
+    access: async () => ({
+      origin: `https://127.0.0.1:${address.port}`,
+      credential: "agd_test",
+      credentialId: "device-1",
+    }),
+    agent: () => agent,
+  })
+  return {
+    bridge,
+    seen,
+    async stop() {
+      agent.destroy()
+      hub.closeAllConnections()
+      await new Promise<void>((resolve) => hub.close(() => resolve()))
+      rmSync(folder, { recursive: true, force: true })
+    },
+  }
+}
+
+// A proxy in front of the hub may act on a header that the window sets, or
+// cut a path at a NUL, and then route the request as a redeem.
+test("a header or a path that a proxy may read as a redeem never reaches the hub", async () => {
+  // Bug: the bridge passed each header of the window but four, so
+  // X-Original-URL reached the hub. A path with %00 reached it as it was.
+  const hub = await startTlsHub()
+  try {
+    const read = await hub.bridge(
+      schemeRequest("/hub/v1/threads", {
+        initiator: "app://app",
+        headers: { "X-Original-URL": "/v1/pair/redeem" },
+      }),
+    )
+    expect(read.status).toBe(200)
+    const nul = await hub.bridge(
+      schemeRequest("/hub/v1/pair/redeem%00.json", {
+        initiator: "app://app",
+        method: "POST",
+      }),
+    )
+    expect(nul.status).toBe(400)
+    expect(hub.seen.map(({ path }) => path)).toEqual(["/v1/threads"])
+    expect(hub.seen[0]?.headers["x-original-url"]).toBeUndefined()
+  } finally {
+    await hub.stop()
+  }
+})
+
+// A body over the cap would fill the memory of the main process, as the
+// bridge reads the whole body to send its length (the hidden Electron check
+// proves that an upload of the window reaches the hub, hub.spec.ts).
+test("a body over the cap of the hub never reaches the hub", async () => {
+  const hub = await startTlsHub()
+  try {
+    const answer = await hub.bridge(
+      schemeRequest("/hub/api/attachments?name=big.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new Uint8Array(HUB_BODY_MAX + 1),
+      }),
+    )
+    expect(answer.status).toBe(413)
+    expect(hub.seen).toEqual([])
+  } finally {
+    await hub.stop()
   }
 })
 
