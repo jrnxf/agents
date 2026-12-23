@@ -630,6 +630,28 @@ test("a token split by an escape that a delta break cuts leaves no raw piece", (
       parts.join("").replace(head, "[redacted]").replace(rest, "[redacted]"),
     )
   }
+  // A run longer than the hold before a cut colour code: two pieces of the
+  // token glued into a run of 44, so the start of the run goes out first.
+  const record = recordingSink()
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const run = `${token.slice(10, 21)}${token.slice(8, 41)}`
+  for (const text of [`\u001b[1m${run}\u001b[${"1".repeat(40)}`, `m done`]) {
+    sink.live("turn-1", { type: "text.delta", step: 1, text, stored: false })
+  }
+  sink.ended("turn-1", { result: stoppedResult(success) })
+  const shown = record.calls
+    .flatMap((call) =>
+      call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
+    )
+    .join("")
+  expect(shown).toEndWith(`\u001b[${"1".repeat(40)}m done`)
+  for (let at = 0; at + 6 <= token.length; at++) {
+    expect(shown).not.toContain(token.slice(at, at + 6))
+  }
 })
 
 // Bug: after the sink marked a whole token, the next delta dropped the token

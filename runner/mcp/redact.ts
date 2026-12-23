@@ -41,10 +41,11 @@ function tailOf(text: string, max: number): string {
 // once in 10^9 checks, so a real word is almost never marked. After a
 // mark, the sink drops the token characters that follow it up to the
 // first character that the token does not hold, and drops the glue after
-// that too when it holds a piece of 6. So a client sees no more than 5 raw
-// characters of the token in a row: 30 of the 256 bits of a token. A
-// command gap or an output cut starts a new run, so each part between
-// them can show 5 more on the wire. No driver sends a gap or a cut today.
+// that too when it holds a piece of 6. So after a mark, a client sees no
+// more than 5 raw characters of the token in a row: 30 of the 256 bits of
+// a token. A command gap or an output cut starts a new run, so each part
+// between them can show 5 more on the wire. No driver sends a gap or a cut
+// today.
 const minPiece = 6
 
 // The leading run of token characters of a text.
@@ -288,6 +289,16 @@ export function redactedSink(
     if (escape === "") return tailOf(text, hold)
     const body = text.slice(0, text.length - escape.length)
     const from = body.length - tailOf(body, hold).length
+    // A colour code is a gap however it ends. So when the run before a cut
+    // colour code is longer than the hold, the run goes out now, marked as
+    // a run before a gap, and only the code waits.
+    if (
+      escape.startsWith("\x1b") &&
+      from > 0 &&
+      tokenChar.test(body.charAt(from - 1))
+    ) {
+      return escape
+    }
     // The run before a cut escape can end a whole escape, such as the `n`
     // of `\n\`. That escape goes out whole, so it stays one gap.
     const inside = escapeStart.exec(body.slice(Math.max(0, from - 72), from))
@@ -344,7 +355,7 @@ export function redactedSink(
     stream.edge = tailOf(stream.edge + text, token.length - 1)
     if (text !== "") {
       stream.marking = marked
-      stream.gap = endsWithGap.test(text.slice(-64))
+      stream.gap = endsWithGap.test(text.slice(-128))
     }
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
@@ -406,7 +417,7 @@ export function redactedSink(
       text.slice(0, text.length - tail.length),
       stream.edge,
       stream.gap,
-      false,
+      tail.startsWith("\x1b"),
     )
     // A delta with no text to send yet sends nothing, unless it cuts. A mark
     // at the end of what goes out is the sink's, unless the agent wrote it:
