@@ -33,6 +33,14 @@ import { scheduler } from "node:timers/promises"
 
 import { ownerTool, trustedPath } from "../system/tools"
 
+/**
+ * The looks again for a `.git` folder that has no `HEAD` yet, one each
+ * `maxWaitMs` (10s in all). `git init` and `git clone` write `HEAD` within
+ * a few ms of `.git`, so only a slow copy of a `.git` folder waits longer.
+ * A later `.git` event, tool result or turn end still finds it after that.
+ */
+const GIT_WAITS = 10
+
 /** The time limit of one read, in ms. */
 export const CHANGES_LIMIT_MS = 2_000
 
@@ -842,11 +850,14 @@ export function makeChangesWatch(options: {
   /** A look for the repo of the place runs, and one more may wait. */
   let looking: Promise<void> | null = null
   let lookAgain = false
+  /** The looks again for a `.git` that has no repo in it yet. */
+  let gitWaits = 0
 
   /** The first reader opened the stream: a new watch session. */
   function startWatchers() {
     generation++
     repoWatched = false
+    gitWaits = 0
     lookForRepo(true)
   }
 
@@ -875,13 +886,14 @@ export function makeChangesWatch(options: {
 
   async function watchPlace(own: number, opening: boolean) {
     const folder = options.folder()
-    if (folder === undefined) return
+    if (folder === undefined || repoWatched) return
     const place = await locate(folder).catch(() => undefined)
     if (own !== generation || !active() || repoWatched) return
     // A folder in no repo: watch the folder itself, so a `git init` in it
     // shows at once, as in the source control panel of an editor.
     if (place === null) {
       if (watchers.length === 0) watchFolder(folder, own)
+      await waitForHead(folder, own)
       return
     }
     if (place === undefined) return
@@ -951,13 +963,13 @@ export function makeChangesWatch(options: {
    */
   function watchFolder(folder: string, own: number) {
     try {
-      const plain = watch(folder, () => {
+      const plain = watch(folder, (_event, name) => {
+        // Only a `.git` can make the folder a repo. Null: the platform gave
+        // no name.
+        if (name !== null && String(name) !== ".git") return
         if (own !== generation || !active() || repoWatched) return
-        if (quiet !== null) clearTimeout(quiet)
-        quiet = setTimeout(() => {
-          quiet = null
-          if (own === generation) lookForRepo()
-        }, timing.debounceMs)
+        gitWaits = 0
+        lookAfter(own, timing.debounceMs)
       })
       plain.on("error", ignoreError)
       watchers.push(plain)
@@ -965,6 +977,31 @@ export function makeChangesWatch(options: {
       // A folder that cannot be watched still gets the reads at each
       // tool result and turn end.
     }
+  }
+
+  /** A look for the repo after `ms`, in place of one that waits. */
+  function lookAfter(own: number, ms: number) {
+    if (quiet !== null) clearTimeout(quiet)
+    quiet = setTimeout(() => {
+      quiet = null
+      if (own === generation) lookForRepo()
+    }, ms)
+  }
+
+  /**
+   * A `.git` with no repo in it yet: its `HEAD` comes later, and the watch
+   * of the folder sees no write inside `.git`. Looks again each `maxWaitMs`,
+   * up to `GIT_WAITS` times.
+   */
+  async function waitForHead(folder: string, own: number) {
+    if (gitWaits >= GIT_WAITS) return
+    const found = await lstat(join(folder, ".git")).then(
+      () => true,
+      () => false,
+    )
+    if (!found || own !== generation || !active() || repoWatched) return
+    gitWaits++
+    lookAfter(own, timing.maxWaitMs)
   }
 
   return {
