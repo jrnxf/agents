@@ -4,8 +4,9 @@
 // of the turn in a dialog (`diff-surface`).
 import * as React from "react"
 
-import { DiffCard, useStepPlace, type StepDiffData } from "./diff-card"
+import { DiffCard, useStepFile } from "./diff-card"
 import { DiffSurface } from "./diff-surface"
+import { type StepDiffData } from "./step-file"
 import { DiffCounts } from "@/components/chat/diff-block"
 
 import type { StreamStep } from "@jrnxf/agents/chat/client"
@@ -50,11 +51,12 @@ export function StepDiff({
 }
 
 function OpenDiff({ step, diff }: { step: StreamStep; diff: StepDiffData }) {
-  const place = useStepPlace(step, diff.view.path)
+  const { file, place } = useStepFile(step, diff.view.path)
   return (
     <DiffCard
       view={diff.view}
       text={diff.text}
+      file={file}
       place={place}
       expand={<DiffSurface step={step} />}
     />

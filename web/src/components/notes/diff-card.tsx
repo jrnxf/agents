@@ -10,7 +10,7 @@ import * as React from "react"
 import { type DiffPlace } from "./diff-anchor"
 import { DiffRows, type DiffRowsProps } from "./diff-gutter"
 import { useDiffLayout, type DiffLayout } from "./diff-layout"
-import { callDiff } from "@/components/chat/call-detail"
+import { placeFile, stepPlace } from "./step-file"
 import { DiffCounts } from "@/components/chat/diff-block"
 import { WrapToggle } from "@/components/chat/wrap-toggle"
 import { useThreadView } from "@/components/thread/thread-view"
@@ -25,20 +25,7 @@ import {
 import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
-import type {
-  DiffView,
-  StreamStep,
-  ThreadEntry,
-} from "@jrnxf/agents/chat/client"
-
-export type StepDiffData = { view: DiffView; text: string }
-
-/** The diff of a step, when the step wrote a file and the diff has its text. */
-export function stepDiff(step: StreamStep): StepDiffData | null {
-  const diff = callDiff(step)
-  if (diff === null || diff.text === null) return null
-  return { view: diff.view, text: diff.text }
-}
+import type { DiffView, StreamStep } from "@jrnxf/agents/chat/client"
 
 /** The segmented control of the diff layout: unified or split. */
 export function DiffLayoutToggle() {
@@ -77,6 +64,8 @@ export function DiffLayoutToggle() {
 export type DiffCardProps = {
   view: DiffView
   text: string
+  /** The path of the file to show: from the root of the place. */
+  file: string
   /** Where the diff comes from. With none, the lines take no notes. */
   place: DiffPlace | null
   /** The layout toggle in the header. The dialog has its own. */
@@ -92,6 +81,7 @@ export type DiffCardProps = {
 export function DiffCard({
   view,
   text,
+  file,
   place,
   toggle = true,
   expand,
@@ -107,7 +97,7 @@ export function DiffCard({
     <CodeBlock data-slot="diff-block" size="sm">
       <CodeBlockHeader>
         <CodeBlockTitle>
-          <span className="font-mono">{view.path}</span>
+          <FileName path={file} />
         </CodeBlockTitle>
         <CodeBlockActions>
           <DiffCounts view={view} className="meta-size" />
@@ -143,36 +133,33 @@ export function DiffCard({
 }
 
 /**
- * The seq of the result of a call: the source of a diff note on its diff.
- * Null while the call runs.
+ * A path whose file name always shows: a long folder part truncates before
+ * it, so a narrow block keeps the name of the file.
  */
-export function resultSeq(
-  entries: readonly ThreadEntry[],
-  toolUseId: string | null,
-): number | null {
-  if (toolUseId === null) return null
-  const entry = entries.find(
-    (one) =>
-      one.event.type === "tool.result" &&
-      "toolUseId" in one.event &&
-      one.event.toolUseId === toolUseId,
+function FileName({ path }: { path: string }) {
+  const cut = path.lastIndexOf("/") + 1
+  return (
+    <span title={path} className="flex min-w-0 font-mono">
+      {cut > 0 && (
+        <span className="min-w-0 truncate">{path.slice(0, cut)}</span>
+      )}
+      <span className="shrink-0">{path.slice(cut)}</span>
+    </span>
   )
-  return entry?.seq ?? null
 }
 
-/**
- * The place of the diff of a call, for the anchor of a note on it. Null
- * while the call runs: a note needs the seq of its result.
- */
-export function useStepPlace(step: StreamStep, path: string): DiffPlace | null {
+/** The path to show and the place of the diff of a call, for its notes. */
+export function useStepFile(
+  step: StreamStep,
+  path: string,
+): { file: string; place: ReturnType<typeof stepPlace> } {
   const { log } = useThreadView()
-  const seq = React.useMemo(
-    () => resultSeq(log.entries, step.toolUseId),
-    [log.entries, step.toolUseId],
-  )
+  const { toolUseId } = step
   return React.useMemo(
-    () =>
-      seq === null ? null : { file: path, oldFile: path, source: { seq } },
-    [seq, path],
+    () => ({
+      file: placeFile(log.entries, path),
+      place: stepPlace(log.entries, toolUseId, path),
+    }),
+    [log.entries, toolUseId, path],
   )
 }

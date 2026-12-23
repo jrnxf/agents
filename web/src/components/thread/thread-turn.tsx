@@ -64,9 +64,9 @@ import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
 import { NoteTarget } from "@/components/notes/add-note-button"
-import { stepDiff } from "@/components/notes/diff-card"
 import { NoteList } from "@/components/notes/note-list"
 import { StepDiff } from "@/components/notes/step-diff"
+import { stepDiff } from "@/components/notes/step-file"
 import {
   shownPieces,
   useSourceMap,
@@ -144,7 +144,8 @@ function StepRow({
       {...(toggle !== undefined && {
         type: "button",
         "aria-expanded": toggle.open,
-        "aria-controls": toggle.controls,
+        // The region of the diff exists only while it is open.
+        "aria-controls": toggle.open ? toggle.controls : undefined,
         onClick: toggle.onToggle,
       })}
       className={cn(
@@ -182,13 +183,15 @@ function StepRow({
             as="b"
             duration={1.5}
             strong
-            className="mr-1.5 font-medium text-muted-foreground"
+            className="mr-1 font-medium text-muted-foreground"
           >
             {verb}
           </Shimmer>
         ) : (
-          <b className="mr-1.5 font-medium text-foreground">{verb}</b>
+          <b className="mr-1 font-medium text-foreground">{verb}</b>
         )}
+        {/* A space, so the name of the row reads "Edit sort.ts". */}
+        {argument !== "" && " "}
         {argument !== "" && (
           <span
             className={cn(

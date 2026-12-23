@@ -14,8 +14,9 @@ import {
 import { FileDiffIcon, Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react"
 import * as React from "react"
 
-import { DiffCard, DiffLayoutToggle, stepDiff, useStepPlace } from "./diff-card"
+import { DiffCard, DiffLayoutToggle, useStepFile } from "./diff-card"
 import { NoteTray, useDraftNotes } from "./note-tray"
+import { placeFile, stepDiff } from "./step-file"
 import { appDrafts } from "@/api/thread-drafts"
 import { useThreadActions } from "@/components/thread/thread-actions"
 import { useThreadView } from "@/components/thread/thread-view"
@@ -44,7 +45,11 @@ export function DiffSurface({ step }: { step: StreamStep }) {
       >
         <Maximize2Icon />
       </DialogPrimitive.Trigger>
-      {open && <DiffDialog step={step} onClose={() => setOpen(false)} />}
+      {/* The portal holds the dialog while it shows and while it closes,
+          so the exit animation runs. */}
+      <DialogPrimitive.Portal>
+        <DiffDialog step={step} onClose={() => setOpen(false)} />
+      </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   )
 }
@@ -152,11 +157,10 @@ function DiffDialog({
         : `${notes.length} notes for the next message`
 
   return (
-    <DialogPrimitive.Portal>
+    <>
       <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/38 duration-100 dark:bg-black/62 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0" />
       <DialogPrimitive.Popup
         data-slot="diff-dialog"
-        aria-label="Changes of this turn"
         className={cn(
           "fixed z-50 flex flex-col overflow-hidden bg-background text-foreground outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
           phone
@@ -216,7 +220,7 @@ function DiffDialog({
                   className="flex h-7 items-center gap-2 rounded-md px-2 text-left text-xs text-soft-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=true]:bg-sidebar-accent aria-[current=true]:text-foreground"
                 >
                   <span className="min-w-0 flex-1 truncate font-mono meta-size">
-                    {diff.view.path}
+                    {placeFile(log.entries, diff.view.path)}
                   </span>
                   <Stats added={diff.view.added} removed={diff.view.removed} />
                 </button>
@@ -256,7 +260,12 @@ function DiffDialog({
             )}
           />
           <span
-            className={cn("whitespace-nowrap", notes.length === 0 && "flex-1")}
+            // On a phone the tray takes a line of its own, so Done goes to
+            // the end of the line of the count.
+            className={cn(
+              "whitespace-nowrap",
+              (notes.length === 0 || phone) && "flex-1",
+            )}
           >
             {count}
           </span>
@@ -265,7 +274,7 @@ function DiffDialog({
           </DialogPrimitive.Close>
         </div>
       </DialogPrimitive.Popup>
-    </DialogPrimitive.Portal>
+    </>
   )
 }
 
@@ -277,11 +286,12 @@ function DialogDiff({
   diff: TurnDiff
   afterAdd: (send: boolean) => void
 }) {
-  const place = useStepPlace(diff.step, diff.view.path)
+  const { file, place } = useStepFile(diff.step, diff.view.path)
   return (
     <DiffCard
       view={diff.view}
       text={diff.text}
+      file={file}
       place={place}
       toggle={false}
       capped={false}

@@ -1,12 +1,15 @@
 // The rows of a diff, with a gutter that takes diff notes (notes spec 5.4
 // and 5.6, issue 05). Each line shows its number in the old and in the new
-// file. A press on a line number or on the + of a line picks the line, and
-// a drag picks a range: the lines light up, and the note popover opens on
-// release, as on GitHub. Shift with a click or an arrow key extends the
-// range. Escape closes the popover, then drops the range. The same rows
-// show unified or split, and both give the anchor of the same `DiffLine`
-// rows, so a note is the same in either view.
-import { addDraftNote } from "@jrnxf/agents/chat/client"
+// file. The number column of a line is one button: a press picks the line,
+// and a drag picks a range. The lines light up, and the note popover opens
+// on release of a range, on a press of the +, or on a second press of the
+// picked line, as on GitHub. Shift with a click or an arrow key extends the
+// range. Escape closes the popover, then drops the range, and a press
+// outside the rows drops it too. The gutter is one Tab stop: the arrow keys
+// move between lines and sides, and Enter or Space opens the popover. The
+// same rows show unified or split, and both give the anchor of the same
+// `DiffLine` rows, so a note is the same in either view.
+import { addDraftNote, diffLineRange } from "@jrnxf/agents/chat/client"
 import { knownAnchor } from "@jrnxf/agents/chat/protocol"
 import { PlusIcon } from "lucide-react"
 import * as React from "react"
@@ -27,6 +30,7 @@ import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 import type { DiffLine } from "@jrnxf/agents/chat/client"
+import type { DiffAnchor } from "@jrnxf/agents/chat/protocol"
 
 import type { DiffLayout } from "./diff-layout"
 
@@ -35,6 +39,9 @@ type Side = "u" | "l" | "r"
 
 /** The picked rows: `a` where the press started, `b` where it is now. */
 type Pick = { a: number; b: number }
+
+/** A cell of the gutter: a line on a side. */
+type Cell = { side: Side; index: number }
 
 export type DiffRowsProps = {
   lines: readonly DiffLine[]
@@ -63,21 +70,28 @@ type Gutter = {
   marked: ReadonlySet<number>
   dragging: boolean
   phone: boolean
+  /** The cell with the one Tab stop of the rows, as `<side>:<index>`. */
+  tabCell: string | null
+  /** The split side that shows the + of a picked line in both files. */
+  plusSide: "l" | "r"
   cellRef: (key: string) => (element: HTMLElement | null) => void
   onPointerDown: (
     event: React.PointerEvent<HTMLButtonElement>,
     index: number,
     side: Side,
-    plus: boolean,
   ) => void
   onPointerMove: (event: React.PointerEvent<HTMLButtonElement>) => void
   onPointerEnd: (event: React.PointerEvent<HTMLButtonElement>) => void
   onClick: (
     event: React.MouseEvent<HTMLButtonElement>,
     index: number,
-    plus: boolean,
+    side: Side,
   ) => void
-  onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => void
+  onKeyDown: (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    index: number,
+    side: Side,
+  ) => void
 }
 
 function within(pick: Pick | null, index: number): boolean {
@@ -88,24 +102,15 @@ function within(pick: Pick | null, index: number): boolean {
   )
 }
 
-/** The number that names a line: its number in the new file, else the old. */
-function lineNumber(line: CodeLine): number | null {
-  if (line.kind === "removed") return line.oldLine
-  if (line.kind === "added") return line.line
-  return line.line ?? line.oldLine
-}
-
-/** "Line 2", "Line 2, removed", "Line 2, old and new" or "Lines 2-3". */
-function rangeName(lines: readonly DiffLine[], lo: number, hi: number): string {
-  const top = lines[lo]
-  const bottom = lines[hi]
-  if (!isCodeLine(top) || !isCodeLine(bottom)) return "Lines"
-  const a = lineNumber(top)
-  const b = lineNumber(bottom)
-  if (lo === hi)
-    return `Line ${a ?? ""}${top.kind === "removed" ? ", removed" : ""}`
-  if (a === b) return `Line ${a ?? ""}, old and new`
-  return `Lines ${a ?? ""}-${b ?? ""}`
+/** "Line 2", "Line 2, removed", "Lines 2-3" or "Lines −4 to +3". */
+function rangeName(
+  lines: readonly DiffLine[],
+  lo: number,
+  hi: number,
+  anchor: DiffAnchor,
+): string {
+  if (lo !== hi) return `Lines ${diffLineRange(anchor)}`
+  return `Line ${anchor.end}${lines[lo]?.kind === "removed" ? ", removed" : ""}`
 }
 
 /** The next line of a file from `from`, one step in `step`, or `from`. */
@@ -122,6 +127,93 @@ function nextCodeLine(
     if (isCodeLine(lines[index])) return index
   }
   return from
+}
+
+/** Whether the line at `index` has a gutter cell on `side`. */
+function hasCell(
+  lines: readonly DiffLine[],
+  index: number,
+  side: Side,
+): boolean {
+  const line = lines[index]
+  if (!isCodeLine(line)) return false
+  if (side === "l") return line.kind !== "added"
+  if (side === "r") return line.kind !== "removed"
+  return true
+}
+
+/** The next cell on `side` from `from`, one step in `step`, or null. */
+function nextOnSide(
+  lines: readonly DiffLine[],
+  from: number,
+  side: Side,
+  step: 1 | -1,
+): number | null {
+  for (
+    let index = from + step;
+    index >= 0 && index < lines.length;
+    index += step
+  ) {
+    if (hasCell(lines, index, side)) return index
+  }
+  return null
+}
+
+/**
+ * A row of the split view: the line of its old and its new cell (-1 for an
+ * empty cell), or a line with no number across both.
+ */
+type SplitRow = { left: number; right: number } | { other: number }
+
+/**
+ * The rows of the split view. A run of removed lines and the run of added
+ * lines after it pair row by row, as GitHub pairs them. The longer run has
+ * empty cells.
+ */
+function splitRows(lines: readonly DiffLine[]): SplitRow[] {
+  const rows: SplitRow[] = []
+  for (let index = 0; index < lines.length;) {
+    const line = lines[index]
+    if (!isCodeLine(line)) {
+      rows.push({ other: index })
+      index++
+      continue
+    }
+    if (line.kind === "same") {
+      rows.push({ left: index, right: index })
+      index++
+      continue
+    }
+    const removed: number[] = []
+    while (lines[index]?.kind === "removed") removed.push(index++)
+    const added: number[] = []
+    while (lines[index]?.kind === "added") added.push(index++)
+    for (let at = 0; at < Math.max(removed.length, added.length); at++) {
+      rows.push({ left: removed[at] ?? -1, right: added[at] ?? -1 })
+    }
+  }
+  return rows
+}
+
+/** The cell across the split row of a cell, or of the nearest row with one. */
+function across(
+  rows: readonly SplitRow[],
+  index: number,
+  side: "l" | "r",
+): Cell | null {
+  const at = rows.findIndex(
+    (row) => "left" in row && (side === "l" ? row.left : row.right) === index,
+  )
+  if (at === -1) return null
+  for (let distance = 0; distance < rows.length; distance++) {
+    for (const row of [rows[at - distance], rows[at + distance]]) {
+      if (row === undefined || !("left" in row)) continue
+      const target = side === "l" ? row.right : row.left
+      if (target !== -1)
+        return { side: side === "l" ? "r" : "l", index: target }
+    }
+  }
+  return null
 }
 
 function NotedRows({
@@ -142,15 +234,20 @@ function NotedRows({
   }, [])
   const [open, setOpen] = React.useState(false)
   const [dragging, setDragging] = React.useState(false)
+  // The cell of the last press or arrow key: it holds the Tab stop.
+  const [active, setActive] = React.useState<Cell | null>(null)
   const drag = React.useRef<{
     plus: boolean
     side: Side
     /** A press on the + of a picked range keeps the range until it moves. */
     keep: Pick | null
+    /** The press is on the line that is picked alone. */
+    again: boolean
   } | null>(null)
-  // Each cell by `<side>:<index>`, and the first cell of each row by
-  // `lead:<index>`: the pointer finds the row under it, and the popover
-  // opens at the start of the row.
+  // Each row cell by `<side>:<index>`, the first cell of each row by
+  // `lead:<index>`, and each gutter button by `button:<side>:<index>`: the
+  // pointer finds the row under it, the popover opens at the start of the
+  // row, and an arrow key moves the focus.
   const cells = React.useRef(new Map<string, HTMLElement>())
   const cellRef = React.useCallback(
     (key: string) => (element: HTMLElement | null) => {
@@ -159,6 +256,7 @@ function NotedRows({
     },
     [],
   )
+  const rows = React.useMemo(() => splitRows(lines), [lines])
 
   // A new layout draws new cells: a picked range stays, but the popover
   // closes, as its row is gone.
@@ -166,6 +264,28 @@ function NotedRows({
   if (drawn !== layout) {
     setDrawn(layout)
     setOpen(false)
+    setActive(null)
+  }
+
+  const sides: readonly Side[] = layout === "unified" ? ["u"] : ["l", "r"]
+  let tab: Cell | null = null
+  if (
+    active !== null &&
+    sides.includes(active.side) &&
+    hasCell(lines, active.index, active.side)
+  ) {
+    tab = active
+  } else {
+    // No cell was used yet: the first cell of the rows.
+    for (let index = 0; index < lines.length && tab === null; index++) {
+      const side = sides.find((one) => hasCell(lines, index, one))
+      if (side !== undefined) tab = { side, index }
+    }
+  }
+
+  function focusCell(cell: Cell) {
+    setActive(cell)
+    cells.current.get(`button:${cell.side}:${cell.index}`)?.focus()
   }
 
   const notes = useDraftNotes(threadId)
@@ -182,6 +302,31 @@ function NotedRows({
     }
     return rows
   }, [notes, lines, place])
+
+  // While a range is picked and its popover is closed, Escape anywhere and a
+  // press outside the rows drop it. The focus may be in the composer, as a
+  // press on the gutter of a phone does not always move it.
+  const picking = pick !== null
+  React.useEffect(() => {
+    if (!picking || open) return
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented) choose(null)
+    }
+    function onPress(event: PointerEvent) {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      for (const element of cells.current.values()) {
+        if (element.contains(target)) return
+      }
+      choose(null)
+    }
+    document.addEventListener("keydown", onKey)
+    document.addEventListener("pointerdown", onPress, true)
+    return () => {
+      document.removeEventListener("keydown", onKey)
+      document.removeEventListener("pointerdown", onPress, true)
+    }
+  }, [picking, open, choose])
 
   // The column under the pointer: a drag in a split view crosses from the
   // old file to the new one, as a range from a removed to an added line.
@@ -213,11 +358,19 @@ function NotedRows({
     marked,
     dragging,
     phone,
+    tabCell: tab === null ? null : `${tab.side}:${tab.index}`,
+    plusSide: active?.side === "l" ? "l" : "r",
     cellRef,
-    onPointerDown(event, index, side, plus) {
+    onPointerDown(event, index, side) {
       if (event.button !== 0) return
-      // No text selection and no focus move: the press picks lines.
+      // No text selection: the press picks lines. It stops the focus move
+      // too, so the focus goes to the gutter by hand, for Escape.
       event.preventDefault()
+      event.currentTarget.focus({ preventScroll: true, focusVisible: false })
+      setActive({ side, index })
+      const plus =
+        event.target instanceof Element &&
+        event.target.closest("[data-plus]") !== null
       const now = pickRef.current
       if (event.shiftKey && now !== null) {
         choose({ a: now.a, b: index })
@@ -225,7 +378,8 @@ function NotedRows({
         return
       }
       const keep = plus && within(now, index) ? now : null
-      drag.current = { plus, side, keep }
+      const again = !plus && now !== null && now.a === index && now.b === index
+      drag.current = { plus, side, keep, again }
       if (keep === null) {
         choose({ a: index, b: index })
         setOpen(false)
@@ -259,20 +413,23 @@ function NotedRows({
       if (
         event.type === "pointerup" &&
         current !== null &&
-        (now.plus || current.a !== current.b)
+        (now.plus || now.again || current.a !== current.b)
       ) {
         setOpen(true)
       }
     },
-    onClick(event, index, plus) {
-      // A pointer press did its work in pointerdown. This is Enter or Space.
+    onClick(event, index, side) {
+      // A pointer press did its work in pointerdown. This is Enter or Space:
+      // it picks the line, or keeps the range that holds it, and opens the
+      // popover.
       if (event.detail !== 0) return
       const now = pickRef.current
       if (event.shiftKey && now !== null) choose({ a: now.a, b: index })
-      else if (!(plus && within(now, index))) choose({ a: index, b: index })
-      if (plus) setOpen(true)
+      else if (!within(now, index)) choose({ a: index, b: index })
+      setActive({ side, index })
+      setOpen(true)
     },
-    onKeyDown(event) {
+    onKeyDown(event, index, side) {
       const now = pickRef.current
       if (event.key === "Escape" && now !== null) {
         // The range goes before the dialog around it closes.
@@ -281,15 +438,45 @@ function NotedRows({
         else choose(null)
         return
       }
-      if (!event.shiftKey) return
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      const step =
+        event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : null
+      if (event.shiftKey) {
+        if (step === null) return
+        event.preventDefault()
+        // Shift with an arrow key moves the end of the range, and the focus
+        // goes with it.
+        const from = within(now, index) && now !== null ? now : null
+        const start = from ?? { a: index, b: index }
+        const end = nextCodeLine(lines, start.b, step)
+        choose({ a: start.a, b: end })
+        const other = side === "l" ? "r" : side === "r" ? "l" : "u"
+        focusCell({
+          side: hasCell(lines, end, side) ? side : other,
+          index: end,
+        })
+        return
+      }
+      let to: Cell | null = null
+      if (step !== null) {
+        const next = nextOnSide(lines, index, side, step)
+        to = next === null ? null : { side, index: next }
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        if (side === "u") return
+        if ((event.key === "ArrowRight") === (side === "l")) {
+          to = across(rows, index, side)
+        }
+      } else if (event.key === "Home" || event.key === "End") {
+        const next =
+          event.key === "Home"
+            ? nextOnSide(lines, -1, side, 1)
+            : nextOnSide(lines, lines.length, side, -1)
+        to = next === null ? null : { side, index: next }
+      } else {
+        return
+      }
       event.preventDefault()
-      const index = Number(event.currentTarget.dataset.index)
-      const from = now ?? { a: index, b: index }
-      choose({
-        a: from.a,
-        b: nextCodeLine(lines, from.b, event.key === "ArrowDown" ? 1 : -1),
-      })
+      if (to !== null) focusCell(to)
     },
   }
 
@@ -339,7 +526,7 @@ function NotedRows({
           header={
             <div className="flex min-w-0 items-baseline gap-2 text-xs">
               <b className="font-semibold whitespace-nowrap">
-                {rangeName(lines, lo, hi)}
+                {rangeName(lines, lo, hi, anchor)}
               </b>
               <span className="min-w-0 truncate font-mono meta-size text-muted-foreground">
                 {anchor.file}
@@ -384,10 +571,13 @@ const TONE: Record<CodeLine["kind"], string> = {
 const breakClass =
   "my-1.5 border-y border-dashed bg-subtle py-1 font-sans text-muted-foreground"
 
-/** The width of the number columns for the highest number of the diff. */
+/**
+ * The width of the number columns for the highest number of the diff: a
+ * column with no +, and a column that holds the + too.
+ */
 function numberWidths(lines: readonly DiffLine[]): {
-  old: string
-  new: string
+  bare: string
+  plus: string
 } {
   let top = 0
   for (const line of lines) {
@@ -396,10 +586,9 @@ function numberWidths(lines: readonly DiffLine[]): {
     top = Math.max(top, line.kind === "added" ? 0 : (line.oldLine ?? 0))
   }
   const digits = String(top).length
-  // Three digits fit the 24px column of the design. The new column holds
-  // the + too.
-  if (digits <= 3) return { old: "1.5rem", new: "2.875rem" }
-  return { old: `${digits}ch`, new: `calc(${digits}ch + 1.375rem)` }
+  // Three digits fit the 24px column of the design.
+  if (digits <= 3) return { bare: "1.5rem", plus: "2.875rem" }
+  return { bare: `${digits}ch`, plus: `calc(${digits}ch + 1.375rem)` }
 }
 
 /** The text of a line that has no number: a gap, a cut or a remark. */
@@ -421,6 +610,35 @@ function breakText(line: DiffLine): React.ReactNode {
   }
 }
 
+/** A number column of a line: its width, its number, and room for the +. */
+type Column = { width: string; number: number | null; plus: boolean }
+
+/** A number column with its number, and the + when it has room. */
+function columnSpan(column: Column, plus: React.ReactNode, key: number) {
+  return (
+    <span
+      key={key}
+      data-slot="code-block-line-number"
+      style={{ "--number-w": column.width } as React.CSSProperties}
+      className={cn(
+        "relative flex w-(--number-w) items-center justify-end",
+        column.plus && "pr-5.5",
+      )}
+    >
+      {column.number}
+      {column.plus && plus}
+    </span>
+  )
+}
+
+/** The name of the gutter button of a line, for a screen reader. */
+function cellName(line: CodeLine, side: Side): string {
+  if (line.kind === "removed") return `Line ${line.oldLine ?? ""}, removed`
+  if (line.kind === "added") return `Line ${line.line ?? ""}, added`
+  if (side === "l") return `Old line ${line.oldLine ?? ""}`
+  return `Line ${line.line ?? line.oldLine ?? ""}`
+}
+
 function RowsView({
   lines,
   layout,
@@ -431,6 +649,7 @@ function RowsView({
   gutter: Gutter | null
 }) {
   const widths = React.useMemo(() => numberWidths(lines), [lines])
+  const rows = React.useMemo(() => splitRows(lines), [lines])
   const lo = gutter?.pick ? Math.min(gutter.pick.a, gutter.pick.b) : -1
   const hi = gutter?.pick ? Math.max(gutter.pick.a, gutter.pick.b) : -1
   // The + of the picked range: at the moving end while a drag goes, else
@@ -439,85 +658,78 @@ function RowsView({
     gutter?.pick == null ? -1 : gutter.dragging ? gutter.pick.b : hi
   const picked = (index: number) => index >= lo && index <= hi
 
-  function numberCell(
-    index: number,
-    side: Side,
-    column: "old" | "new",
-    number: number | null,
-    plusNumber: number | null,
-  ) {
+  // The number columns of a line. On a thread page they are one button,
+  // with the + at the end of the last column.
+  function numbers(index: number, side: Side, columns: readonly Column[]) {
+    const line = lines[index]
+    if (gutter === null || !isCodeLine(line)) {
+      return columns.map((column, at) => (
+        <span
+          key={at}
+          data-slot="code-block-line-number"
+          style={{ "--number-w": column.width } as React.CSSProperties}
+          className={cn(
+            "flex w-(--number-w) items-center justify-end text-muted-foreground tabular-nums select-none",
+            column.plus && "pr-5.5",
+          )}
+        >
+          {column.number}
+        </span>
+      ))
+    }
     const on = picked(index)
-    return (
+    const key = `${side}:${index}`
+    const other = side === "l" ? "r" : "l"
+    // A line in both files of a split view shows the + of its pick on one
+    // side only.
+    const showPlus =
+      index === plusAt &&
+      (side === "u" ||
+        !hasCell(lines, index, other) ||
+        side === gutter.plusSide)
+    const plus = (
       <span
-        data-slot="code-block-line-number"
-        style={{ "--number-w": widths[column] } as React.CSSProperties}
+        data-plus
+        aria-hidden
         className={cn(
-          "relative flex w-(--number-w) items-center justify-end",
-          column === "new" && "pr-5.5",
+          "absolute top-1/2 right-0 z-10 flex size-4.5 -translate-y-1/2 items-center justify-center rounded-sm bg-primary text-primary-foreground shadow-sm ring-1 ring-background hover:scale-110",
+          showPlus ? "opacity-100" : "pointer-events-none opacity-0",
+          // The + shows on the row under the pointer and on the focused
+          // line, but not while a drag goes.
+          !showPlus &&
+            !gutter.dragging &&
+            "group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-visible/cell:opacity-100",
         )}
       >
-        {number !== null &&
-          (gutter === null ? (
-            <span className="text-muted-foreground tabular-nums select-none">
-              {number}
-            </span>
-          ) : (
-            <button
-              type="button"
-              data-index={index}
-              aria-label={`${column === "old" ? "Old" : "New"} line ${number}`}
-              aria-pressed={on}
-              onPointerDown={(event) =>
-                gutter.onPointerDown(event, index, side, false)
-              }
-              onPointerMove={gutter.onPointerMove}
-              onPointerUp={gutter.onPointerEnd}
-              onPointerCancel={gutter.onPointerEnd}
-              onClick={(event) => gutter.onClick(event, index, false)}
-              onKeyDown={gutter.onKeyDown}
-              className={cn(
-                "cursor-pointer touch-none rounded-sm text-end tabular-nums outline-none select-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                on
-                  ? "font-medium text-note-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-                gutter.phone && "-my-1 py-1",
-                gutter.dragging && "cursor-row-resize",
-              )}
-            >
-              {number}
-            </button>
-          ))}
-        {gutter !== null && plusNumber !== null && (
-          <button
-            type="button"
-            data-index={index}
-            aria-label={`Add a note on line ${plusNumber}. Drag to select more lines`}
-            onPointerDown={(event) =>
-              gutter.onPointerDown(event, index, side, true)
-            }
-            onPointerMove={gutter.onPointerMove}
-            onPointerUp={gutter.onPointerEnd}
-            onPointerCancel={gutter.onPointerEnd}
-            onClick={(event) => gutter.onClick(event, index, true)}
-            onKeyDown={gutter.onKeyDown}
-            className={cn(
-              "absolute top-1/2 right-0 z-10 flex size-4.5 -translate-y-1/2 cursor-pointer touch-none items-center justify-center rounded-sm bg-primary text-primary-foreground shadow-sm ring-1 ring-background outline-none hover:scale-110 focus-visible:ring-3 focus-visible:ring-ring/50",
-              index === plusAt
-                ? "pointer-events-auto opacity-100"
-                : "pointer-events-none opacity-0",
-              // The + shows on the row under the pointer, but not while a
-              // drag goes. A hover on the old cell of a split row shows the
-              // + of its new cell.
-              index !== plusAt &&
-                !gutter.dragging &&
-                "group-hover/row:pointer-events-auto group-hover/row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 [[data-side=l]:hover+[data-side=r]_&]:pointer-events-auto [[data-side=l]:hover+[data-side=r]_&]:opacity-100",
-              gutter.dragging && "cursor-row-resize",
-            )}
-          >
-            <PlusIcon aria-hidden className="size-3" />
-          </button>
-        )}
+        <PlusIcon className="size-3" />
       </span>
+    )
+    return (
+      <button
+        type="button"
+        ref={gutter.cellRef(`button:${key}`)}
+        tabIndex={gutter.tabCell === key ? 0 : -1}
+        aria-label={cellName(line, side)}
+        aria-pressed={on}
+        aria-haspopup="dialog"
+        onPointerDown={(event) => gutter.onPointerDown(event, index, side)}
+        onPointerMove={gutter.onPointerMove}
+        onPointerUp={gutter.onPointerEnd}
+        onPointerCancel={gutter.onPointerEnd}
+        onClick={(event) => gutter.onClick(event, index, side)}
+        onKeyDown={(event) => gutter.onKeyDown(event, index, side)}
+        className={cn(
+          "group/cell grid cursor-pointer touch-none rounded-sm tabular-nums outline-none select-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          columns.length > 1 && "col-span-2 grid-cols-subgrid",
+          on
+            ? "font-medium text-note-foreground"
+            : "text-muted-foreground hover:text-foreground",
+          gutter.phone && "-my-1 py-1",
+          gutter.dragging && "cursor-row-resize",
+        )}
+      >
+        {columns.map((column, at) => columnSpan(column, plus, at))}
+      </button>
     )
   }
 
@@ -534,11 +746,11 @@ function RowsView({
             className={cn(rowBase, "grid-cols-[auto_auto_1fr]", breakClass)}
           >
             <span
-              style={{ "--number-w": widths.old } as React.CSSProperties}
+              style={{ "--number-w": widths.bare } as React.CSSProperties}
               className="w-(--number-w)"
             />
             <span
-              style={{ "--number-w": widths.new } as React.CSSProperties}
+              style={{ "--number-w": widths.plus } as React.CSSProperties}
               className="w-(--number-w)"
             />
             <span className="min-w-0">{breakText(line)}</span>
@@ -572,20 +784,18 @@ function RowsView({
             gutter?.dragging && "select-none",
           )}
         >
-          {numberCell(
-            index,
-            "u",
-            "old",
-            line.kind === "added" ? null : line.oldLine,
-            null,
-          )}
-          {numberCell(
-            index,
-            "u",
-            "new",
-            line.kind === "removed" ? null : line.line,
-            lineNumber(line),
-          )}
+          {numbers(index, "u", [
+            {
+              width: widths.bare,
+              number: line.kind === "added" ? null : line.oldLine,
+              plus: false,
+            },
+            {
+              width: widths.plus,
+              number: line.kind === "removed" ? null : line.line,
+              plus: true,
+            },
+          ])}
           <span
             data-slot="code-block-line-content"
             className={cn(textClass, "whitespace-pre")}
@@ -595,31 +805,6 @@ function RowsView({
         </span>
       )
     })
-  }
-
-  // Split: a run of removed lines and the run of added lines after it pair
-  // row by row, as GitHub pairs them. The longer run has empty cells.
-  type Row = { left: number; right: number } | { other: number }
-  const rows: Row[] = []
-  for (let index = 0; index < lines.length;) {
-    const line = lines[index]
-    if (!isCodeLine(line)) {
-      rows.push({ other: index })
-      index++
-      continue
-    }
-    if (line.kind === "same") {
-      rows.push({ left: index, right: index })
-      index++
-      continue
-    }
-    const removed: number[] = []
-    while (lines[index]?.kind === "removed") removed.push(index++)
-    const added: number[] = []
-    while (lines[index]?.kind === "added") added.push(index++)
-    for (let at = 0; at < Math.max(removed.length, added.length); at++) {
-      rows.push({ left: removed[at] ?? -1, right: added[at] ?? -1 })
-    }
   }
 
   function cell(index: number, side: "l" | "r", leadOf: readonly number[]) {
@@ -657,19 +842,22 @@ function RowsView({
           gutter?.dragging && "select-none",
         )}
       >
-        {numberCell(
-          index,
-          side,
-          side === "l" ? "old" : "new",
-          side === "l"
-            ? line.kind === "added"
-              ? null
-              : line.oldLine
-            : line.kind === "removed"
-              ? null
-              : line.line,
-          side === "r" ? lineNumber(line) : null,
-        )}
+        {numbers(index, side, [
+          {
+            // Each side has a +, so a removed line with no partner takes a
+            // note too.
+            width: widths.plus,
+            number:
+              side === "l"
+                ? line.kind === "added"
+                  ? null
+                  : line.oldLine
+                : line.kind === "removed"
+                  ? null
+                  : line.line,
+            plus: true,
+          },
+        ])}
         <span
           data-slot="code-block-line-content"
           className={cn(textClass, "truncate whitespace-pre")}
