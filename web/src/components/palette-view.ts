@@ -1,7 +1,8 @@
-// The items of the palette (desktop shell spec 5.11, issue 08): three
-// groups, "Go to", then threads, then agents. Pure, so the palette reads
-// it on each key press with no request: the thread search runs in the
-// shared core (`searchThreads`).
+// The items of the palette (desktop shell spec 5.11, issue 08): "Go to",
+// then threads, then the hits of the log search, then agents. Pure, so the
+// palette reads it on each key press: the thread search runs in the shared
+// core (`searchThreads`), and the palette passes in what the log search
+// (thread protocol 5.22) gave so far.
 import {
   bandLabelOf,
   repositoryLabel,
@@ -9,6 +10,7 @@ import {
   titleOf,
   wordsOf,
   type ListThread,
+  type LogSearch,
 } from "@jrnxf/agents/chat/client"
 import {
   ArchiveIcon,
@@ -92,6 +94,19 @@ export type PaletteItem =
       hint: string | null
     }
   | {
+      kind: "hit"
+      value: string
+      /** The text around the match, cut so the match shows at the start. */
+      label: string
+      thread: ListThread
+      /** The entry of the hit: the thread opens there. */
+      seq: number
+      /** The repository label of the place, or null with none. */
+      place: string | null
+      /** The title of the thread. */
+      hint: string | null
+    }
+  | {
       kind: "agent"
       value: string
       label: string
@@ -100,10 +115,47 @@ export type PaletteItem =
     }
 
 export type PaletteGroup = {
-  value: "Go to" | "Threads" | "Agents"
+  value: "Go to" | "Threads" | "Messages" | "Agents"
   items: PaletteItem[]
   /** The matches past the cap that the group does not draw. */
   more: number
+  /**
+   * The log search runs and has no hit to show yet: skeleton rows. Base UI
+   * draws no group with no items, so the palette draws them below its list,
+   * and the group of hits is the last one.
+   */
+  pending?: boolean
+  /**
+   * The answer of the query has more threads than it gave: "Refine your
+   * search", the last row of the group, or below the list with no hit.
+   */
+  refine?: boolean
+}
+
+/**
+ * The log search as the palette knows it: none (a short query, or a source
+ * with no search path), running, or its last answer. `words` are the words
+ * of that answer: while the search of new words waits or runs, they are
+ * the words of the last one.
+ */
+export type PaletteLogSearch =
+  | { state: "off" }
+  | { state: "pending" }
+  | { state: "done"; words: string; search: LogSearch }
+
+/**
+ * The characters of a hit row before the match. The snippet holds up to
+ * 240 characters around the match, and a row shows about 60, so the row
+ * starts near the match.
+ */
+const HIT_LEAD = 24
+
+/** The text of a hit row: the snippet, from a little before the match. */
+export function hitLabel(snippet: string, query: string): string {
+  const at = snippet.toLowerCase().indexOf(query.trim().toLowerCase())
+  if (at <= HIT_LEAD) return snippet
+  const from = snippet.lastIndexOf(" ", at - HIT_LEAD)
+  return `…${snippet.slice(from < 0 ? at - HIT_LEAD : from + 1)}`
 }
 
 /**
@@ -140,6 +192,8 @@ export function paletteGroups(input: {
   needsCount: number
   actions: ReadonlySet<PaletteAction>
   now: number
+  /** The log search of the query. Left out, the palette has none. */
+  logSearch?: PaletteLogSearch
 }): PaletteGroup[] {
   const words = wordsOf(input.query)
   const go: PaletteItem[] = goToTable
@@ -175,6 +229,55 @@ export function paletteGroups(input: {
             : place,
       }
     })
+  // A hit of a thread that the threads group draws already, or that the
+  // list does not hold (an archived one, or one that the list has not read
+  // yet), does not show: it would repeat a row, or have no title.
+  const drawn = new Set(
+    threads.map((item) => (item.kind === "thread" ? item.value : "")),
+  )
+  const byKey = new Map(
+    input.threads
+      .filter((thread) => !thread.summary.archived)
+      .map((thread) => [`${thread.source}:${thread.summary.id}`, thread]),
+  )
+  const logSearch = input.logSearch ?? { state: "off" }
+  // An answer of other words: the search of the query waits or runs. Only
+  // a hit whose text or title holds the query stays, so Enter does not open
+  // a thread that the query does not find. The snippet has its white space
+  // made into single spaces, and the index keeps it, so this test can drop a
+  // hit that the index finds (a query with two spaces, or a line break). That
+  // lasts one search round trip at most: the answer for the query replaces
+  // the old one, and a hit of the current words is never tested.
+  const query = input.query.trim().toLowerCase()
+  const stale =
+    logSearch.state === "done" && logSearch.words.toLowerCase() !== query
+  const hits: PaletteItem[] =
+    logSearch.state !== "done"
+      ? []
+      : logSearch.search.hits.flatMap((hit) => {
+          const key = `${hit.source}:${hit.thread}`
+          const thread = byKey.get(key)
+          if (thread === undefined || drawn.has(`thread:${key}`)) return []
+          if (
+            stale &&
+            !`${hit.snippet}\n${titleOf(thread.summary)}`
+              .toLowerCase()
+              .includes(query)
+          ) {
+            return []
+          }
+          return [
+            {
+              kind: "hit",
+              value: `hit:${key}`,
+              label: hitLabel(hit.snippet, input.query),
+              thread,
+              seq: hit.seq,
+              place: repositoryLabel(thread.summary.place) ?? null,
+              hint: titleOf(thread.summary),
+            } satisfies PaletteItem,
+          ]
+        })
   const agents: PaletteItem[] = input.agents
     .filter((agent) => holds(words, agent.id, agent.description))
     .map((agent) => ({
@@ -192,6 +295,17 @@ export function paletteGroups(input: {
       more: Math.max(0, found.length - PALETTE_THREADS),
     },
     { value: "Agents", items: agents, more: 0 },
+    {
+      value: "Messages",
+      items: hits,
+      more: 0,
+      // An old answer with no hit left is no answer yet.
+      pending: logSearch.state === "pending" || (stale && hits.length === 0),
+      refine: logSearch.state === "done" && !stale && logSearch.search.more,
+    },
   ]
-  return groups.filter((group) => group.items.length > 0)
+  return groups.filter(
+    (group) =>
+      group.items.length > 0 || group.pending === true || group.refine === true,
+  )
 }
