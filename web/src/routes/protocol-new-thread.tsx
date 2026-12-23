@@ -28,8 +28,13 @@ import { useNavigate } from "@tanstack/react-router"
 import { ShieldAlertIcon, ShieldIcon, SquarePenIcon } from "lucide-react"
 import * as React from "react"
 
+import { whileChecking } from "@/api/acp-agents"
 import { HOST_SPEAKS, type ChooseFolder } from "@/api/new-thread-ports"
-import { protocolInfoQuery, protocolThreadsQuery } from "@/api/protocol-source"
+import {
+  protocolInfoQuery,
+  protocolProvidersQuery,
+  protocolThreadsQuery,
+} from "@/api/protocol-source"
 import {
   ComposerShell,
   type ComposerShellProps,
@@ -218,10 +223,11 @@ export function ProtocolNewThreadPage({
     refetchInterval: retryDown,
   })
   const providersQuery = useQuery({
-    queryKey: ["protocol", "providers"],
+    ...protocolProvidersQuery,
     queryFn: () => client.providers(),
     refetchOnMount: "always",
-    refetchInterval: retryDown,
+    refetchInterval: (query) =>
+      whileChecking(query.state.data) || retryDown(query),
   })
   const providers = providersQuery.data ?? []
   const info = infoQuery.data ?? null

@@ -10,12 +10,14 @@
 // `modules` with one line, and its fixtures as files of `./fixtures`.
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
-import { attachmentsModule } from "./attachments"
+import { acpAgentsModule } from "./acp-agents"
+import { attachmentsModule, seedFile } from "./attachments"
 import { asleep } from "./fixtures/asleep"
 import { cards } from "./fixtures/cards"
 import { bugChild, childSteps, testsChild } from "./fixtures/child-steps"
 import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { cutRetry, cutWaits } from "./fixtures/cut-turns"
+import { entryLimit } from "./fixtures/entry-limit"
 import { failed } from "./fixtures/failed"
 import { folderOnly } from "./fixtures/folder-only"
 import { ownerCases } from "./fixtures/owner-cases"
@@ -31,6 +33,7 @@ import { stops } from "./fixtures/stops"
 import { untitled } from "./fixtures/untitled"
 import { problem, type FakeModule } from "./http"
 import { infoModule } from "./info"
+import { limitsModule } from "./limits"
 import { listModule } from "./list"
 import { mailboxModule } from "./mailbox"
 import { FAKE_SOURCE_MARK } from "./mark"
@@ -57,6 +60,10 @@ const modules: FakeModule[] = [
   settingsModule,
   // The search of log text (thread protocol issue 14).
   searchModule,
+  // The plan limits of the runner (more drivers issue 10).
+  limitsModule,
+  // The ACP agents of the owner (more drivers issue 11).
+  acpAgentsModule,
 ]
 
 /** The fixture threads. */
@@ -85,6 +92,8 @@ export const fixtures: FakeFixture[] = [
   childSteps,
   bugChild,
   testsChild,
+  // The size limit of an entry (thread protocol issue 15).
+  entryLimit,
 ]
 
 /** The id of the fake runner. */
@@ -125,6 +134,9 @@ export function loadFixture(
     })
   }
   if (fixture.gaps !== undefined) store.setGaps(fixture.id, fixture.gaps(now))
+  for (const file of fixture.files ?? []) {
+    seedFile(file.id, file.name, file.text)
+  }
 }
 
 export function createFakeSource(

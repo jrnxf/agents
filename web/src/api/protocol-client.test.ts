@@ -1,7 +1,17 @@
+import {
+  initialThreadLog,
+  reduceThreadLog,
+  wholeFiles,
+  withWholeText,
+} from "@jrnxf/agents/chat/client"
 import { SessionGoneError } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
+import { createFakeSource } from "./fake-source"
+import { entryLimit, LOG_TEXT } from "./fake-source/fixtures/entry-limit"
 import { makeProtocolClient, ProtocolError } from "./protocol-client"
+
+import type { Body } from "./fake-source/fixtures/lines"
 
 function answer(status: number, body: unknown) {
   return makeProtocolClient(async () => Response.json(body, { status }))
@@ -24,5 +34,44 @@ describe("the stream of a thread", () => {
     }).catch((error: unknown) => error)
     expect(other).toBeInstanceOf(ProtocolError)
     expect(other).not.toBeInstanceOf(SessionGoneError)
+  })
+})
+
+describe("the whole text of a cut", () => {
+  // Bug: a tool output that the runner cut over the entry limit shows only
+  // its cut text, though the runner keeps the whole text in a file.
+  test("a cut output never shows its whole text", async () => {
+    const source = createFakeSource({ fixtures: [entryLimit] })
+    const client = makeProtocolClient((request) => source.fetch(request))
+    const log = entryLimit.lines.reduce((all, line, index) => {
+      const event: Body = {
+        ...line.event,
+        seq: index + 1,
+        loggedAt: index,
+        turnId: line.turn,
+      }
+      return reduceThreadLog(all, {
+        type: "frame",
+        frame: { type: "event", cursor: `log:${index + 1}`, event },
+      })
+    }, initialThreadLog())
+    const steps = [...log.turns.values()].flatMap((view) => view.steps)
+    const test = steps.find((step) => step.toolName === "Bash")
+    const edit = steps.find((step) => step.toolName === "Edit")
+    if (test === undefined || edit === undefined) throw new Error("no calls")
+
+    const files = wholeFiles(test, "output") ?? []
+    expect(files).toHaveLength(1)
+    const texts = new Map(
+      await Promise.all(
+        files.map(
+          async (file) => [file, await client.attachmentText(file)] as const,
+        ),
+      ),
+    )
+    expect(withWholeText(test, "output", texts).output).toBe(LOG_TEXT)
+    expect(test.output?.length).toBeLessThan(LOG_TEXT.length)
+    // A cut with no file has no action.
+    expect(wholeFiles(edit, "input")).toBeNull()
   })
 })

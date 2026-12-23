@@ -34,7 +34,7 @@ Contents:
 | Disk | Room for your project, `node_modules`, the data folder, the database and the sandbox image with its build cache (about 1.7 GB, with the browser not measured). Run history grows with each run |
 | Time | A clock kept in sync, for example with `systemd-timesyncd`. Schedules and signed webhooks depend on it |
 | Network in | The private network only. The browser and the phone reach the service there. No public path. A relay takes the GitHub events, and the service pulls them. The console has a sign-in, and it is a second wall inside the network gate, see [Access to the console](#access-to-the-console) |
-| HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS |
+| HTTPS | A certificate that the phone trusts, on the origin of `PUBLIC_ORIGIN`. A reverse proxy on the host can end TLS. Only a loopback origin may use plain `http://` |
 | Network out | HTTPS to the Anthropic API. HTTPS to the push services of the browser vendors. SMTP to the mail server, if mail is on. For a run with a workspace, HTTPS to the hosts of its network level: the platform list and the egress list of the agent at `limited`, and any public host at `full`. HTTPS to `github.com`, if an agent has a workspace. For GitHub events: HTTPS to the Cloudflare API, to the GitHub API and to the address that GitHub gives for a job log. For the build of the sandbox image, see [The sandbox](#the-sandbox) |
 | Sandbox | Rootless Podman for the account, with cgroup v2. See [The sandbox](#the-sandbox) |
 | Backup | A copy of the database, the env file and the data folder on another machine. See [Backups](#backups) |
@@ -57,9 +57,9 @@ cd /srv/agents/app
 sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents pair
 ```
 
-Pair each device this way. A signed-in device cannot yet pair the next one. That comes with a later release. If you removed or lost each device, run `agents pair` on the host again.
+After that, a signed-in device pairs the next one: in Settings, under Devices, choose "Pair a device". The host command still works for each device. If you removed or lost each device, run `agents pair` on the host again.
 
-The link uses `PUBLIC_ORIGIN`, and it must start with `https://`. The session cookie is `Secure` and has the `__Host-` prefix, so a browser does not keep it from a plain `http://` page. A code works one time. It ends after 10 minutes. If it ends first, run `agents pair` again.
+The link uses `PUBLIC_ORIGIN`. It must start with `https://`, or be `http://` on a loopback host (`127.0.0.1`, `[::1]` or `localhost`). The service refuses to start with an `http://` origin on any other host. The session cookie is `Secure` and has the `__Host-` prefix, so no browser keeps it from a plain `http://` page on another host. On a loopback host, Chromium and the desktop app keep it, and Safari does not. A code works one time. It ends after 10 minutes. If it ends first, run `agents pair` again.
 
 The command line of the host (`agents runs`, `agents reminders` and `agents tickets`) does not pair. It sends the runs token. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers).
 
@@ -117,7 +117,7 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
    sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
    ```
 
-6. Copy the `.env.example` of your project to `/srv/agents/agents.env`. Fill each value. An empty value counts as not set. Set the mode to 0600 and the owner to the account. Skip this step if deploy tooling writes the file.
+6. Copy the `.env.example` of your project to `/srv/agents/agents.env`. Fill each value. An empty value counts as not set. Set the mode to 0600 and the owner to the account. Skip this step if deploy tooling writes the file. Such tooling can put the file at another path: then use that path in each `--env-file` and `EnvironmentFile` of this guide.
 
    For phone notifications, make one VAPID key pair with the `web-push` package, which the app installs. Put the two keys in `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and a `mailto:` address in `VAPID_SUBJECT`. Make the pair once. A new pair ends every browser subscription.
 
@@ -298,6 +298,10 @@ The owner can attach images and other files to the messages of a run. The servic
 
 The values are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
 
+### The files of the hub copy
+
+A paired runner sends the files that its threads name, and a device puts the files of a command for a runner ([hub copy spec](specs/hub-copy/spec.md), section 5.10). The service keeps them in `DATA_DIR/hub-files/<sha256>`, with mode 0600, and a put in flight in `DATA_DIR/hub-files/tmp`. One image can be 10 MiB, and one other file 50 MiB. A put keeps `SANDBOX_MIN_FREE_DISK_GB` free. A daily sweep deletes each file that no thread and no waiting or sent command names, 24h after its last put. There is no setting.
+
 - An upload fails with 507 when the unsent uploads would pass 1 GiB, or when the disk of the data folder would fall under `SANDBOX_MIN_FREE_DISK_GB`. At 0, the second check is off.
 - The model proxy refuses a request over 32 MiB. A thread with many images can reach it. Its run then fails with a reason, and the owner starts a new thread.
 
@@ -386,7 +390,7 @@ Back up three things, and keep the copies on another machine. A copy on the same
 
 - The database. It holds the agents' runs, transcripts, stores, budgets and phone subscriptions.
 - The env file. It holds every secret. Keep its copy encrypted, for example in a password manager.
-- The data folder (`DATA_DIR`). It holds the files of the Claude CLI, the working folder of each agent and the uploaded attachments.
+- The data folder (`DATA_DIR`). It holds the files of the Claude CLI, the working folder of each agent, the uploaded attachments and the files of the hub copy.
 
 Dump the database in the custom format of `pg_dump`. The service can keep running. Run it as the `postgres` account over the local socket, so no password goes on the command line.
 

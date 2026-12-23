@@ -90,6 +90,19 @@ export type Play = {
     /** The input of the tool call. It is `{}` when left out. */
     input?: Record<string, unknown>
   }
+  /**
+   * Run the PreToolUse hooks of the query before the message at `at`, and
+   * wait for them, as Claude Code does before a tool call. Each matcher is
+   * a regular expression of the tool name. They run in order, before a hold
+   * at `at`. `agentId` makes the call come from a subagent.
+   */
+  hooks?: {
+    at: number
+    toolName: string
+    toolUseID: string
+    permissionMode: string
+    agentId?: string
+  }[]
   /** The tasks that an interrupt while it stands still takes to stop it. */
   stopTasks?: number
   /**
@@ -97,6 +110,12 @@ export type Play = {
    * gave the rest of its answer before it read the interrupt.
    */
   lateStop?: boolean
+  /**
+   * Runs at each change of a model, a mode or an effort, before it counts.
+   * A rejection is a change that Claude Code refused, and a promise that
+   * never settles is a change that Claude Code never answers.
+   */
+  onChange?: (change: Record<string, unknown>) => void | Promise<void>
 }
 
 export type FakeCall = {
@@ -108,6 +127,8 @@ export type FakeCall = {
   played: number
   /** Each change of the model, the mode or the effort while it ran. */
   changes: Record<string, unknown>[]
+  /** The ids of the tasks that `stopTask` got. */
+  stoppedTasks: string[]
 }
 
 // The read-back of a user message that the driver wrote, in the shape of
@@ -173,6 +194,7 @@ export function fakeQuery(plays: Play[]) {
       interrupts: 0,
       played: 0,
       changes: [],
+      stoppedTasks: [],
     }
     let cancelAsk: (() => void) | null = null
     calls.push(call)
@@ -268,6 +290,32 @@ export function fakeQuery(plays: Play[]) {
             yield aborted(play.messages)
             break
           }
+        }
+        for (const hook of play.hooks ?? []) {
+          if (i !== hook.at) continue
+          for (const matcher of options.hooks?.PreToolUse ?? []) {
+            if (!new RegExp(matcher.matcher ?? "").test(hook.toolName)) continue
+            for (const callback of matcher.hooks) {
+              await callback(
+                {
+                  hook_event_name: "PreToolUse",
+                  session_id: "",
+                  transcript_path: "",
+                  cwd: "",
+                  permission_mode: hook.permissionMode,
+                  tool_name: hook.toolName,
+                  tool_input: {},
+                  tool_use_id: hook.toolUseID,
+                  ...(hook.agentId === undefined
+                    ? {}
+                    : { agent_id: hook.agentId }),
+                },
+                hook.toolUseID,
+                { signal: new AbortController().signal },
+              )
+            }
+          }
+          check()
         }
         if (i === play.holdAt) {
           holding = { release: () => ((released = true), notify()) }
@@ -370,14 +418,20 @@ export function fakeQuery(plays: Play[]) {
         notify()
         return undefined
       },
+      stopTask: async (task: string) => {
+        call.stoppedTasks.push(task)
+      },
       setModel: async (model?: string) => {
+        await play.onChange?.({ model })
         call.changes.push({ model })
       },
       setPermissionMode: async (mode: string) => {
+        await play.onChange?.({ mode })
         call.changes.push({ mode })
         return { mode }
       },
       applyFlagSettings: async (settings: Record<string, unknown>) => {
+        await play.onChange?.(settings)
         call.changes.push(settings)
       },
     }) as unknown as Query

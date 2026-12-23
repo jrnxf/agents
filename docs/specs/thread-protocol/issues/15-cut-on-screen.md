@@ -1,6 +1,6 @@
 # The size limit on the screens
 
-Status: not built.
+Status: built in the pull request of the branch `feat/protocol-cut-on-screen`. The actions are in the thread view (`web/src/components/thread/`), not in the run page parts: the run page reads the service, which never cuts.
 
 Wave 6. Spec: [thread protocol](../spec.md), section 5.15, and the owner's picks of 2026-12-21, second round (protocol question 7.4).
 
@@ -48,3 +48,4 @@ Across specs:
 ## What it does not do
 
 - The cut itself and the refusal of a long command: issue 08.
+- A line for an event that the runner dropped (issue 08: nested more than 1,000 levels, or not JSON). `tool.input` has no field for a note, so the screen cannot yet say that an input was dropped: the tool row shows no input. A line needs a protocol field first.

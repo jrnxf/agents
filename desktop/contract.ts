@@ -82,6 +82,19 @@ export const SHOW_IN = ["dock", "menu-bar", "both"] as const
 
 export type ShowIn = (typeof SHOW_IN)[number]
 
+/**
+ * The app icon: the dark leaf on the green tile (the default), the green
+ * leaf on the dark tile, or the white leaf on the dark tile. The web UI sets
+ * the favicon with it, and the shell sets the Dock tile while the app runs.
+ */
+export const APP_ICONS = [
+  "dark-on-green",
+  "green-on-dark",
+  "white-on-dark",
+] as const
+
+export type AppIcon = (typeof APP_ICONS)[number]
+
 /** Ends a subscription of an `on…` call. */
 export type Unsubscribe = () => void
 
@@ -166,6 +179,10 @@ export type ShellApi = {
   getUpdate(): Promise<UpdateState>
   onUpdate(callback: (state: UpdateState) => void): Unsubscribe
   restartToUpdate(): Promise<void>
+
+  // The app icon setting (desktop shell spec 5.25).
+  /** Sets the Dock tile to the icon, and keeps it for the next start. */
+  setAppIcon(icon: AppIcon): Promise<void>
 }
 
 /**
