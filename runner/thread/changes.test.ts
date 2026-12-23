@@ -2,7 +2,7 @@
 // reads a git repository of its own in a temp folder.
 import { afterEach, describe, expect, jest, test } from "bun:test"
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
-import { mkdirSync } from "node:fs"
+import { mkdirSync, watch } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
@@ -302,24 +302,40 @@ describe("the watch", () => {
 
   test("an edit outside a turn shows, and an ignored file reads nothing", async () => {
     const folder = repository()
+    mkdirSync(join(folder, "ignored"))
     const w = watchOf(folder)
     w.watch.open()
     await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
-    await w.watch.idle()
-    expect(w.paths()).toEqual([])
+    // The test watches the folder too, to know which events came. A watcher
+    // gets the events in the order of the changes.
+    const seen = new Set<string>()
+    const own = watch(folder, { recursive: true }, (_event, name) => {
+      if (name !== null) seen.add(String(name))
+    })
+    try {
+      await w.watch.idle()
+      expect(w.paths()).toEqual([])
 
-    writeFileSync(join(folder, "a.txt"), "edited by the owner\n")
-    await waitFor(() => w.paths().includes("a.txt"), "the edit in the list")
+      writeFileSync(join(folder, "a.txt"), "edited by the owner\n")
+      await waitFor(() => w.paths().includes("a.txt"), "the edit in the list")
 
-    // macOS can send a second event of the edit while it reads: idle waits
-    // out its debounce and its read too.
-    await w.watch.idle()
-    const reads = w.reads()
-    mkdirSync(join(folder, "ignored"))
-    writeFileSync(join(folder, "ignored", "out.js"), "x\n")
-    // Longer than the debounce and the ignore check.
-    await Bun.sleep(400)
-    expect(w.reads()).toBe(reads)
+      // macOS can send an event late, also an event of the repository setup
+      // from before the watch started. A read that such an event starts
+      // shows the edit before the event of the edit comes. When the event of
+      // a later change comes, each event before it came too.
+      mkdirSync(join(folder, "barrier"))
+      await waitFor(() => seen.has("barrier"), "the event of the barrier")
+      await w.watch.idle()
+      const reads = w.reads()
+
+      writeFileSync(join(folder, "ignored", "out.js"), "x\n")
+      await waitFor(() => seen.has("ignored/out.js"), "the ignored event")
+      // It waits out the debounce and the ignore check.
+      await w.watch.idle()
+      expect(w.reads()).toBe(reads)
+    } finally {
+      own.close()
+    }
   })
 
   test("a commit reads again through the index", async () => {
