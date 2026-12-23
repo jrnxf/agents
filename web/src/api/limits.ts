@@ -82,8 +82,8 @@ export function useReadPlanLimitsWhenRunnerReturns(
   state: RunnerView["state"],
 ): void {
   const client = useQueryClient()
-  // The view starts in a state other than "ok", so a cold start reads once
-  // more when the runner connects. That read gives the fast Workspace quota.
+  // The view is "ok" before the first read. If that read fails, the view
+  // goes to "starting", and its return to "ok" reads the limits again.
   const last = React.useRef(state)
   React.useEffect(() => {
     const was = last.current
