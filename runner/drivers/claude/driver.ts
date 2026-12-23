@@ -160,6 +160,8 @@ export type ClaudeDriverOptions = {
    * Required, so a driver without the rule does not type-check.
    */
   dataFolder: string
+  /** The real path of `dataFolder` that the runner read at its start. */
+  realDataFolder?: string
   /**
    * Runs before each query. The runner puts back a CLI copy that another
    * runner of this user removed (`runner/drivers/claude/extract.ts`).
@@ -1190,7 +1192,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   // Once for the driver: the data folder of the runner does not move while
   // it runs.
-  const deny = denyWrite(config.dataFolder)
+  const deny = denyWrite(config.dataFolder, config.realDataFolder)
 
   function queryOptions(
     q: Live,
@@ -1729,11 +1731,14 @@ export class DataFolderRefused extends Error {
  * Each path goes through `rulePath`. It throws `DataFolderRefused` for a
  * path that the rule cannot pin.
  */
-export function denyWrite(folder: string): string[] {
+export function denyWrite(folder: string, real?: string): string[] {
   const paths = [resolvePath(folder)]
   try {
-    const real = realpathSync(folder)
-    if (real !== paths[0]) paths.push(real)
+    // `real` is the real path that the runner read at its start. A thread
+    // can point a link on the way elsewhere later, so a path read now may
+    // name a folder of the agent.
+    const resolved = real ?? realpathSync(folder)
+    if (resolved !== paths[0]) paths.push(resolved)
   } catch {
     // The runner makes the data folder before a thread starts.
   }
