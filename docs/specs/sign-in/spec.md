@@ -242,6 +242,8 @@ This replaces two lines of the desktop shell spec section 5.4: the hub origin in
 
 **The runner checks the hub too.** The line uses HTTPS with a certificate that the Mac trusts. `welcome` names the id of the hub. A runner that reads another id than the one in `hub.json` closes the line and reports `refused` with `hub_mismatch`. So a runner takes commands only from the hub that it paired with (decision 0007). A URL that now points to another server cannot feed it commands.
 
+**The loopback exception.** A hub URL may use `http` when its host is `127.0.0.1` (any address of 127.0.0.0/8), `[::1]` or `localhost`, so the quickstart on one computer can pair. Traffic to a loopback host never leaves the computer. The rest of this section holds, with one gap: no certificate binds the URL to the hub. If the hub stops and another local process takes its port, that process gets the `agr_…` bearer of the runner on the next try, and it can send the hub id of `hub.json` in `welcome`. So the exception trusts every process of the computer, and it is for development only. A browser on loopback `http` also sends the sign-in cookie to every port of that host, as a cookie does not name a port. Chromium keeps the `Secure` `__Host-` cookie on loopback `http`. Safari drops it, so a Safari sign-in needs `https`.
+
 **A refused line.** A 401 on the line means the owner removed the runner, or its credential expired. The runner stops the tries, reports `refused` in `GET /v1/hub`, and keeps its threads. The app shows "The hub removed this Mac. Pair again." with the button "Pair again".
 
 ### 5.9 What each request carries
