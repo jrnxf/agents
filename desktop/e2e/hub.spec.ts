@@ -151,6 +151,16 @@ async function startFakeHub(folder: string): Promise<FakeHub> {
         } else if (route === "DELETE /v1/devices/current") {
           live.delete(bearer)
           send(204)
+        } else if (
+          request.method === "POST" &&
+          path.startsWith("/api/attachments?")
+        ) {
+          // As the upload of the hub (platform/http/routes/attachments.ts).
+          if (request.headers["content-length"] === undefined) {
+            send(411, { error: { code: "length_required", message: "No." } })
+            return
+          }
+          send(201, { bytes: Buffer.concat(chunks).length })
         } else if (route === "GET /v1/redirect") {
           send(302, undefined, { location: "https://example.com/" })
         } else {
@@ -475,6 +485,22 @@ test("a request to app://app/hub/ from another initiator reaches the hub", async
   expect(hub.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
     "GET /v1/redirect",
   ])
+})
+
+// Chromium sends the body of an `app:` request in chunks, with no
+// Content-Length, and the upload of the hub answers 411 to a body with none.
+test("a file that the window uploads reaches the hub with its length", async () => {
+  if (hub.issued.length === 0) await pair("P4TB9QXAK7M2")
+  const result = await page.evaluate(async (url) => {
+    const file = new File([`The notes. ${"x".repeat(100_000)}`], "notes.txt")
+    const answer = await fetch(url, { method: "POST", body: file })
+    return { status: answer.status, body: await answer.json(), size: file.size }
+  }, `${HUB}/api/attachments?name=notes.txt`)
+  expect(result).toEqual({
+    status: 201,
+    body: { bytes: result.size },
+    size: 100_011,
+  })
 })
 
 test("leave keeps the runner paired", async () => {
