@@ -136,6 +136,7 @@ test("the renderer can reach Node", async () => {
       "readHub",
       "removeRunner",
       "restartToUpdate",
+      "setAppIcon",
       "setMenuKeys",
       "setNeedsYou",
       "setOpenAtLogin",
