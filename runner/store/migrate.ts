@@ -265,8 +265,10 @@ END;
 // Version 11: an index of the turn starts of each log (thread protocol 5.13
 // and 5.14). The tail read and the history pages find the first entry of
 // each turn from it, and read no body. To go back to version 10: `DROP
-// INDEX entries_turn; PRAGMA user_version = 10;`. IF NOT EXISTS: a dev store
-// may hold the index from when this step had a lower number.
+// INDEX entries_turn; PRAGMA user_version = 10;`. IF NOT EXISTS lets the
+// step run on a store that holds the index already. A dev store from an
+// earlier build of this branch, when this step had a lower number, skipped
+// the steps of main that took that number: delete such a store.
 const VERSION_11 = `
 CREATE INDEX IF NOT EXISTS entries_turn ON entries (thread, turn, seq);
 `

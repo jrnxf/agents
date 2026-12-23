@@ -48,7 +48,7 @@ export const entries = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.thread, t.seq] }),
-    // The turn starts of a log (schema version 10).
+    // The turn starts of a log (schema version 11).
     index("entries_turn").on(t.thread, t.turn, t.seq),
   ],
 )
