@@ -1,0 +1,715 @@
+// The copy routes of the hub, end to end (hub copy spec 5.7, issue 05): a
+// fake runner fills the copy over the real line, and a device reads it
+// through the real server, with real credentials and a real Postgres.
+
+import {
+  type Entry,
+  type Log,
+  PROTOCOL_VERSION,
+  summaryFactsOf,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { join } from "node:path"
+
+import { copyEntries, copyGone, GONE_KEEP_MS } from "../db/copy"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { connectFakeRunner, type FakeLineRunner } from "../hub/fake-runner"
+import { createLineServer, LINE_PATH } from "../hub/line"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { startServer, type HttpServer } from "./server"
+import { loadConfig } from "@/platform/config"
+import { loadRegistry } from "@/platform/registry"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { signIn, type SignedIn } from "@/tests/support/sign-in"
+
+let postgres: TestPostgres
+let db: Db
+let executor: Executor
+let server: HttpServer
+let base: string
+let lineUrl: string
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  db = createDb(postgres.url)
+  const config = loadConfig({
+    DATABASE_URL: postgres.url,
+    PUBLIC_ORIGIN: "https://agents.example.com",
+  })
+  const registry = await loadRegistry(
+    join(import.meta.dir, "../../tests/fixtures/agents"),
+  )
+  executor = createExecutor({
+    db,
+    registry,
+    runner: createFakeRunner({ recordings: "text" }),
+    liveRunLimit: config.liveRunLimit,
+  })
+  server = startServer({
+    config,
+    deps: {
+      registry,
+      db,
+      executor,
+      line: createLineServer({ db, log: () => {} }),
+    },
+    port: 0,
+  })
+  base = `http://127.0.0.1:${server.port}`
+  lineUrl = `ws://127.0.0.1:${server.port}${LINE_PATH}`
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await server?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
+})
+
+function send(
+  method: string,
+  path: string,
+  as: Pick<SignedIn, "authorization"> | null,
+  body?: unknown,
+): Promise<Response> {
+  return fetch(new URL(path, base), {
+    method,
+    headers: {
+      origin: base,
+      ...(as === null ? {} : { authorization: as.authorization }),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+/** The code of an error: `{ code }` of protocol 5.11, or `{ error: { code } }` of the guard. */
+async function codeOf(response: Response): Promise<string | undefined> {
+  const body = (await response.json()) as {
+    code?: string
+    error?: { code?: string }
+  }
+  return body.code ?? body.error?.code
+}
+
+type Frame = { event: string; id: string | null; data: unknown }
+
+type Stream = {
+  readonly frames: readonly Frame[]
+  /** Resolves with the first frame from `after` on that fits, and its place. */
+  next(
+    event: string,
+    options?: { after?: number; fits?: (frame: Frame) => boolean },
+  ): Promise<{ frame: Frame; index: number }>
+  readonly ended: Promise<"ended">
+  close(): void
+}
+
+/** Opens an SSE path as a device, and parses its frames as they come. */
+async function openStream(path: string, as: SignedIn): Promise<Stream> {
+  const abort = new AbortController()
+  const response = await fetch(new URL(path, base), {
+    headers: { origin: base, authorization: as.authorization },
+    signal: abort.signal,
+  })
+  expect(response.status).toBe(200)
+  const reader = response.body?.getReader()
+  if (reader === undefined) throw new Error("The stream has no body.")
+  const frames: Frame[] = []
+  const waits = new Set<() => void>()
+  let done = false
+  const ended = (async () => {
+    const decoder = new TextDecoder()
+    let text = ""
+    try {
+      for (;;) {
+        const { done: end, value } = await reader.read()
+        if (end) break
+        text += decoder.decode(value, { stream: true })
+        let cut = text.indexOf("\n\n")
+        while (cut >= 0) {
+          const message = text.slice(0, cut)
+          text = text.slice(cut + 2)
+          cut = text.indexOf("\n\n")
+          const fields = new Map<string, string>()
+          for (const line of message.split("\n")) {
+            if (line.startsWith(":")) continue
+            const colon = line.indexOf(": ")
+            if (colon > 0)
+              fields.set(line.slice(0, colon), line.slice(colon + 2))
+          }
+          const event = fields.get("event")
+          if (event === undefined) continue
+          frames.push({
+            event,
+            id: fields.get("id") ?? null,
+            data: JSON.parse(fields.get("data") ?? "null"),
+          })
+          for (const wake of waits) wake()
+        }
+      }
+    } catch {
+      // An abort or a reset ends the stream too.
+    }
+    done = true
+    for (const wake of waits) wake()
+    return "ended" as const
+  })()
+  return {
+    frames,
+    ended,
+    next(event, options = {}) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          waits.delete(look)
+          reject(new Error(`No ${event} frame came in 5s.`))
+        }, 5000)
+        function look() {
+          for (let index = options.after ?? 0; index < frames.length; index++) {
+            const frame = frames[index]
+            if (frame === undefined || frame.event !== event) continue
+            if (options.fits !== undefined && !options.fits(frame)) continue
+            clearTimeout(timer)
+            waits.delete(look)
+            resolve({ frame, index })
+            return
+          }
+          if (done) {
+            clearTimeout(timer)
+            waits.delete(look)
+            reject(new Error(`The stream ended with no ${event} frame.`))
+          }
+        }
+        waits.add(look)
+        look()
+      })
+    },
+    close: () => abort.abort(),
+  }
+}
+
+const withinOneSecond = (ended: Promise<"ended">) =>
+  Promise.race([ended, Bun.sleep(1000).then(() => "still open" as const)])
+
+/** A log of `turns` turns: each a message, `steps` text steps and a result. */
+function logOf(runner: string, turns: number, steps: number) {
+  const id = crypto.randomUUID()
+  const entries: Entry[] = [
+    {
+      seq: 1,
+      at: 1_000,
+      event: {
+        type: "thread.start",
+        runner,
+        place: {},
+        provider: "claude",
+        model: "model",
+        permissionMode: "default",
+      },
+    },
+  ]
+  const push = (turn: string, event: Entry["event"]) =>
+    entries.push({
+      seq: entries.length + 1,
+      at: 1_000 + entries.length,
+      turn,
+      event,
+    })
+  for (let index = 1; index <= turns; index++) {
+    const turn = `turn-${index}`
+    push(turn, { type: "user.message", text: `Turn ${index}.` })
+    for (let step = 1; step <= steps; step++) {
+      push(turn, { type: "step.start", step, kind: "text" })
+    }
+    push(turn, { type: "result", status: "success", subtype: "success" })
+  }
+  const log: Log = { id: `log-${id}`, entries }
+  const summary: ThreadSummary = {
+    id,
+    runner,
+    state: "idle",
+    needsYou: false,
+    place: {},
+    provider: "claude",
+    model: "model",
+    firstAt: 1_000,
+    lastAt: entries.at(-1)?.at ?? null,
+    seq: entries.length,
+    archived: false,
+  }
+  return { log, summary }
+}
+
+/** A runner with its line open, once the hub copied each of its threads. */
+async function connect(
+  runner: string,
+  threads: ReturnType<typeof logOf>[],
+): Promise<FakeLineRunner> {
+  const credential = await signIn(db, { runner })
+  const line = await connectFakeRunner(lineUrl, {
+    authorization: credential.authorization,
+    hello: {
+      type: "hello",
+      version: PROTOCOL_VERSION,
+      runner,
+      name: `Mac ${runner}`,
+    },
+    threads,
+  })
+  for (const { log, summary } of threads) {
+    const last = log.entries.length
+    await line.next(
+      "ack",
+      (ack) => ack.thread === summary.id && ack.seq === last,
+    )
+  }
+  return line
+}
+
+async function listed(as: SignedIn, thread: string) {
+  const response = await send("GET", "/v1/threads", as)
+  expect(response.status).toBe(200)
+  const body = (await response.json()) as { threads: ThreadSummary[] }
+  return body.threads.find((summary) => summary.id === thread)
+}
+
+// Bug: the phone list shows another latest event, last result or stop than
+// the Mac list for the same thread (decision 6.2 item 6).
+test("a copied thread shows other gap fields than the Mac", async () => {
+  const device = await signIn(db)
+  // 604 entries: two batches of the line, so the hub folds a batch onto the
+  // fold of the batch before.
+  const thread = logOf("mac-gaps", 3, 199)
+  // The summary of the index holds facts of an older part of the log.
+  thread.summary.latestEvent = { kind: "message", text: "Old." }
+  thread.summary.lastResult = null
+  const line = await connect("mac-gaps", [thread])
+
+  const first = await listed(device, thread.summary.id)
+  const facts = summaryFactsOf(thread.log.entries)
+  expect(facts.lastResult).not.toBeNull()
+  expect(first).toMatchObject({
+    ...facts,
+    owner: { runner: "mac-gaps", name: "Mac mac-gaps", open: true },
+    mailboxWaiting: 0,
+  })
+
+  // A new turn on the Mac reaches the copy as one more batch.
+  const seq = thread.log.entries.length
+  const added: Entry[] = [
+    {
+      seq: seq + 1,
+      at: 9_000,
+      turn: "turn-4",
+      event: { type: "user.message", text: "Next." },
+    },
+  ]
+  line.send({
+    type: "entries",
+    thread: thread.summary.id,
+    log: thread.log.id,
+    entries: added,
+  })
+  await line.next("ack", (ack) => ack.seq === seq + 1)
+  const second = await listed(device, thread.summary.id)
+  expect(second).toMatchObject(
+    summaryFactsOf([...thread.log.entries, ...added]),
+  )
+
+  // After a restart, the hub holds no fold: it folds the copy again. An
+  // event with no turn keeps the latest event of the log.
+  const restarted = createDb(postgres.url)
+  const late: Entry[] = [
+    { seq: seq + 2, at: 9_500, event: { type: "note.later" } },
+  ]
+  try {
+    const result = await copyEntries(restarted, "mac-gaps", {
+      type: "entries",
+      thread: thread.summary.id,
+      log: thread.log.id,
+      entries: late,
+    })
+    expect(result).toMatchObject({ kind: "followed", added: 1 })
+  } finally {
+    await restarted.close()
+  }
+  const third = await listed(device, thread.summary.id)
+  const all = summaryFactsOf([...thread.log.entries, ...added, ...late])
+  expect(all.latestEvent).not.toBeNull()
+  expect(third).toMatchObject(all)
+  line.close()
+})
+
+// Bug: a phone that reconnects after a gone thread was purged keeps the
+// thread in its list for good, as it never gets its `thread.gone`.
+test("a list cursor older than the oldest tombstone misses a gone thread", async () => {
+  const device = await signIn(db)
+  const kept = logOf("mac-purge", 1, 1)
+  const lost = logOf("mac-purge", 1, 1)
+  const line = await connect("mac-purge", [kept, lost])
+
+  const before = await openStream("/v1/threads/events", device)
+  await before.next("live")
+  const cursor = before.frames.at(-2)?.id
+  before.close()
+  expect(cursor).toEqual(expect.any(String))
+
+  // The owner deletes a thread, and a later delete purges its row.
+  line.send({ type: "gone", thread: lost.summary.id })
+  await waitForGone(lost.summary.id)
+  const later = new Date(Date.now() + GONE_KEEP_MS + 60_000)
+  const purge = logOf("mac-purge", 1, 1)
+  line.send({ type: "index", threads: [indexItem(purge)] })
+  await line.next("want", (want) => want.thread === purge.summary.id)
+  expect(await copyGone(db, "mac-purge", purge.summary.id, later)).toEqual({
+    kind: "stored",
+  })
+
+  const after = await openStream(`/v1/threads/events?after=${cursor}`, device)
+  const { index: reset } = await after.next("reset")
+  const { index: live } = await after.next("live", { after: reset })
+  const threads = after.frames
+    .slice(reset, live)
+    .filter((frame) => frame.event === "thread")
+    .map((frame) => (frame.data as { summary: ThreadSummary }).summary.id)
+  expect(threads).toContain(kept.summary.id)
+  expect(threads).not.toContain(lost.summary.id)
+  after.close()
+  line.close()
+})
+
+function indexItem({ log, summary }: ReturnType<typeof logOf>) {
+  return { thread: summary.id, log: log.id, seq: log.entries.length, summary }
+}
+
+async function waitForGone(thread: string): Promise<void> {
+  for (let index = 0; index < 100; index++) {
+    const rows = await db.query<{ gone: boolean }>(
+      "SELECT gone_at IS NOT NULL AS gone FROM thread_copies WHERE thread_id = $1",
+      [thread],
+    )
+    if (rows[0]?.gone === true) return
+    await Bun.sleep(20)
+  }
+  throw new Error("The copy did not go.")
+}
+
+// Bug: the phone lowers the seen mark that the Mac set, so a thread that the
+// owner read on the Mac shows as unread again.
+test("a seen mark goes back", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-seen", 1, 3)
+  const id = thread.summary.id
+  const line = await connect("mac-seen", [thread])
+  const copied = thread.log.entries.length
+
+  // A raise from the phone goes to the runner on the line.
+  const raised = await send("PUT", `/v1/threads/${id}/seen`, device, { seq: 2 })
+  expect(await raised.json()).toEqual({ seq: 2 })
+  await line.next("seen", (seen) => seen.thread === id && seen.seq === 2)
+  // A lower mark keeps the higher one.
+  const lower = await send("PUT", `/v1/threads/${id}/seen`, device, { seq: 1 })
+  expect(await lower.json()).toEqual({ seq: 2 })
+
+  // The Mac read past the copy. Its mark is not limited by the copy.
+  line.send({ type: "seen", thread: id, seq: copied + 10 })
+  await waitFor(async () => (await listed(device, id))?.seenSeq === copied + 10)
+  // A phone mark past the copy goes no further than the copy, and never
+  // lowers the mark of the Mac.
+  const past = await send("PUT", `/v1/threads/${id}/seen`, device, {
+    seq: copied + 50,
+  })
+  expect(await past.json()).toEqual({ seq: copied + 10 })
+  line.close()
+})
+
+async function waitFor(check: () => Promise<boolean>): Promise<void> {
+  for (let index = 0; index < 100; index++) {
+    if (await check()) return
+    await Bun.sleep(20)
+  }
+  throw new Error("The wait ran out.")
+}
+
+// Bug: a stolen runner credential reads each thread of each runner.
+test("a runner credential reads the copy", async () => {
+  const runner = await signIn(db, { runner: "mac-kind" })
+  const id = crypto.randomUUID()
+  const paths: [string, string][] = [
+    ["GET", "/v1/threads"],
+    ["GET", "/v1/threads/events"],
+    ["GET", `/v1/threads/${id}/events`],
+    ["GET", `/v1/threads/${id}/history`],
+    ["PUT", `/v1/threads/${id}/seen`],
+  ]
+  const answers: string[] = []
+  for (const [method, path] of paths) {
+    const body = method === "PUT" ? { seq: 1 } : undefined
+    const asRunner = await send(method, path, runner, body)
+    const asNone = await send(method, path, null, body)
+    answers.push(
+      `${method} ${path}: ${asRunner.status} ${await codeOf(asRunner)}, ${asNone.status} ${await codeOf(asNone)}`,
+    )
+  }
+  expect(answers).toEqual(
+    paths.map(
+      ([method, path]) =>
+        `${method} ${path}: 403 credential_kind, 401 signin_required`,
+    ),
+  )
+})
+
+// Bug: a removed phone keeps reading the threads through the streams that it
+// opened before, and the Mac keeps sending the live text of the thread.
+test("a removed device keeps its copy streams", async () => {
+  const owner = await signIn(db)
+  const lost = await signIn(db)
+  const thread = logOf("mac-removed", 1, 1)
+  const id = thread.summary.id
+  const line = await connect("mac-removed", [thread])
+
+  const list = await openStream("/v1/threads/events", lost)
+  const one = await openStream(`/v1/threads/${id}/events`, lost)
+  await Promise.all([list.next("live"), one.next("live")])
+  await line.next("watch", (watch) => watch.thread === id && watch.watched)
+
+  const removed = await send("DELETE", `/v1/devices/${lost.id}`, owner)
+  expect(removed.status).toBe(204)
+  expect(await withinOneSecond(list.ended)).toBe("ended")
+  expect(await withinOneSecond(one.ended)).toBe("ended")
+  // The last stream of the thread closed: the Mac stops the live text.
+  await line.next("watch", (watch) => watch.thread === id && !watch.watched)
+  line.close()
+})
+
+// Bug: the phone shows a new step of a Mac thread only after a reload
+// ("done when" item 5).
+test("a new entry waits for a reload", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-live", 1, 1)
+  const id = thread.summary.id
+  const line = await connect("mac-live", [thread])
+  const stream = await openStream(`/v1/threads/${id}/events`, device)
+  const { index: live } = await stream.next("live")
+  expect(stream.frames[0]?.event).toBe("clock")
+  expect(stream.frames.filter((frame) => frame.id !== null)).toHaveLength(
+    thread.log.entries.length,
+  )
+  await line.next("watch", (watch) => watch.thread === id && watch.watched)
+
+  // A delta of the watched thread passes through, as it comes.
+  line.send({
+    type: "delta",
+    thread: id,
+    turn: "turn-2",
+    event: { type: "text.delta", step: 1, text: "Hel", stored: false },
+  })
+  await stream.next("text.delta", { after: live })
+
+  const seq = thread.log.entries.length + 1
+  const sentAt = Date.now()
+  line.send({
+    type: "entries",
+    thread: id,
+    log: thread.log.id,
+    entries: [
+      {
+        seq,
+        at: 9_000,
+        turn: "turn-2",
+        event: { type: "user.message", text: "Next." },
+      },
+    ],
+  })
+  const { frame } = await stream.next("user.message", { after: live })
+  expect(Date.now() - sentAt).toBeLessThan(2000)
+  expect(frame).toMatchObject({
+    id: `${thread.log.id}:${seq}`,
+    data: { seq, loggedAt: 9_000, turnId: "turn-2", text: "Next." },
+  })
+  stream.close()
+  line.close()
+})
+
+// Bug: a bad query reads the whole copy, or fails with a 500.
+test("a bad cursor, tail or mark fails with a 500", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-input", 1, 1)
+  const id = thread.summary.id
+  const line = await connect("mac-input", [thread])
+  const log = thread.log.id
+  const cases: [string, string, unknown, number, string][] = [
+    ["GET", "/v1/threads?archived=all", undefined, 400, "query_invalid"],
+    ["GET", "/v1/threads?after=bad", undefined, 400, "cursor_invalid"],
+    ["GET", "/v1/threads/events?after=-1", undefined, 400, "cursor_invalid"],
+    ["GET", "/v1/threads/events?after=1e3", undefined, 400, "cursor_invalid"],
+    [
+      "GET",
+      "/v1/threads/not-a-thread/events",
+      undefined,
+      404,
+      "thread_unknown",
+    ],
+    [
+      "GET",
+      `/v1/threads/${crypto.randomUUID()}/events`,
+      undefined,
+      404,
+      "thread_unknown",
+    ],
+    [
+      "GET",
+      `/v1/threads/${id}/events?after=nocolon`,
+      undefined,
+      400,
+      "cursor_invalid",
+    ],
+    [
+      "GET",
+      `/v1/threads/${id}/events?after=${log}:99999999999999999999`,
+      undefined,
+      400,
+      "cursor_invalid",
+    ],
+    [
+      "GET",
+      `/v1/threads/${id}/events?tail=-1`,
+      undefined,
+      400,
+      "query_invalid",
+    ],
+    [
+      "GET",
+      `/v1/threads/${id}/events?tail=1.5`,
+      undefined,
+      400,
+      "query_invalid",
+    ],
+    [
+      "GET",
+      `/v1/threads/${id}/events?tail=${"9".repeat(400)}`,
+      undefined,
+      400,
+      "query_invalid",
+    ],
+    [
+      "GET",
+      `/v1/threads/${id}/history?turns=0`,
+      undefined,
+      400,
+      "query_invalid",
+    ],
+    [
+      "GET",
+      `/v1/threads/${id}/history?turns=21`,
+      undefined,
+      400,
+      "query_invalid",
+    ],
+    [
+      "GET",
+      `/v1/threads/${id}/history?before=other:1`,
+      undefined,
+      400,
+      "cursor_invalid",
+    ],
+    ["PUT", `/v1/threads/${id}/seen`, { seq: -1 }, 400, "body_invalid"],
+    ["PUT", `/v1/threads/${id}/seen`, { seq: 1.5 }, 400, "body_invalid"],
+    ["PUT", `/v1/threads/${id}/seen`, { seq: "1" }, 400, "body_invalid"],
+    [
+      "PUT",
+      `/v1/threads/${crypto.randomUUID()}/seen`,
+      { seq: 1 },
+      404,
+      "thread_unknown",
+    ],
+  ]
+  const answers: string[] = []
+  for (const [method, path, body, status, code] of cases) {
+    const response = await send(method, path, device, body)
+    const got = `${response.status} ${await codeOf(response)}`
+    if (got !== `${status} ${code}`) answers.push(`${method} ${path}: ${got}`)
+  }
+  expect(answers).toEqual([])
+
+  // A tail past the turns of the log reads the whole log, with no gap.
+  const tail = await openStream(
+    `/v1/threads/${id}/events?tail=99999999`,
+    device,
+  )
+  await tail.next("live")
+  expect(tail.frames.some((frame) => frame.event === "gap")).toBe(false)
+  expect(tail.frames.filter((frame) => frame.id !== null)).toHaveLength(
+    thread.log.entries.length,
+  )
+  tail.close()
+  // A list cursor past each change is not one of this hub.
+  const list = await openStream(
+    "/v1/threads/events?after=9007199254740991",
+    device,
+  )
+  await list.next("reset")
+  await list.next("live")
+  list.close()
+  line.close()
+})
+
+// Bug: the phone opens a long thread with a turn missing or shown twice
+// between its tail and the first older page (protocol 5.13 and 5.14).
+test("a tail and its history pages skip a turn", async () => {
+  const device = await signIn(db)
+  // seq 1 is thread.start, then 4 turns of 4 entries: 2-5, 6-9, 10-13, 14-17.
+  const thread = logOf("mac-tail", 4, 2)
+  const id = thread.summary.id
+  const log = thread.log.id
+  const line = await connect("mac-tail", [thread])
+
+  const tail = await openStream(`/v1/threads/${id}/events?tail=1`, device)
+  const { index: live } = await tail.next("live")
+  const { frame: gap } = await tail.next("gap")
+  expect(gap.data).toEqual({ type: "gap", before: `${log}:9`, turns: 2 })
+  const seqs = (frames: readonly Frame[]) =>
+    frames
+      .filter((frame) => frame.id !== null)
+      .map((frame) => (frame.data as { seq: number }).seq)
+  expect(seqs(tail.frames.slice(0, live))).toEqual([
+    10, 11, 12, 13, 14, 15, 16, 17,
+  ])
+  tail.close()
+
+  const page = await send(
+    "GET",
+    `/v1/threads/${id}/history?before=${log}:9&turns=1`,
+    device,
+  )
+  const first = (await page.json()) as {
+    entries: Entry[]
+    before: string | null
+    turns: number
+  }
+  expect(first.entries.map((entry) => entry.seq)).toEqual([6, 7, 8, 9])
+  expect(first).toMatchObject({ before: `${log}:5`, turns: 1 })
+
+  const last = await send(
+    "GET",
+    `/v1/threads/${id}/history?before=${log}:5`,
+    device,
+  )
+  const rest = (await last.json()) as {
+    entries: Entry[]
+    before: string | null
+    turns: number
+  }
+  // The oldest page holds the entries before the first turn.
+  expect(rest.entries.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5])
+  expect(rest).toMatchObject({ before: null, turns: 0 })
+  line.close()
+})

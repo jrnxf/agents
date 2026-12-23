@@ -15,7 +15,7 @@ import {
   moveMailbox,
   type Refusal,
 } from "@jrnxf/agents/chat/protocol"
-import { asc, eq, or, type SQL } from "drizzle-orm"
+import { and, asc, count, eq, inArray, or, type SQL } from "drizzle-orm"
 
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
@@ -77,6 +77,61 @@ export async function readMailbox(db: Db, runner: string): Promise<Mailbox> {
       .orderBy(asc(mailboxCommands.position)),
   )
   return rows.map(heldOf)
+}
+
+/**
+ * The commands of one thread in the mailbox of its runner, in the order in
+ * which they came: waiting, sent and refused (hub copy spec 5.6). A command
+ * moves with the thread when the thread changes its runner, so the read
+ * takes the index of the runner.
+ */
+export async function readThreadMailbox(
+  db: Db,
+  runner: string,
+  thread: string,
+): Promise<Mailbox> {
+  const rows = await run(
+    db.orm
+      .select()
+      .from(mailboxCommands)
+      .where(
+        and(
+          eq(mailboxCommands.runnerId, runner),
+          eq(mailboxCommands.threadId, thread),
+        ),
+      )
+      .orderBy(asc(mailboxCommands.position)),
+  )
+  return rows.map(heldOf)
+}
+
+/**
+ * How many commands wait for each thread of `threads`, by thread. A thread
+ * with none is not in the map. `threads` pairs each thread with its runner.
+ */
+export async function countWaiting(
+  db: Db,
+  threads: readonly { thread: string; runner: string }[],
+): Promise<Map<string, number>> {
+  if (threads.length === 0) return new Map()
+  const runners = [...new Set(threads.map((item) => item.runner))]
+  const rows = await run(
+    db.orm
+      .select({ thread: mailboxCommands.threadId, count: count() })
+      .from(mailboxCommands)
+      .where(
+        and(
+          inArray(mailboxCommands.runnerId, runners),
+          inArray(
+            mailboxCommands.threadId,
+            threads.map((item) => item.thread),
+          ),
+          eq(mailboxCommands.state, "waiting"),
+        ),
+      )
+      .groupBy(mailboxCommands.threadId),
+  )
+  return new Map(rows.map((row) => [row.thread, Number(row.count)]))
 }
 
 // Writes one change. False when a stored command lost a race with another

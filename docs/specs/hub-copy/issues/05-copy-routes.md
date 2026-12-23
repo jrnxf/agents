@@ -1,6 +1,6 @@
 # The copy routes of the hub
 
-Status: not built.
+Status: built, on branch feat/hub-copy-routes.
 
 Wave 3. Spec: [the hub copy and the mailbox](../spec.md), sections 5.6 (the live frames) and 5.7, decision 6.2 item 6, and "done when" item 5.
 
