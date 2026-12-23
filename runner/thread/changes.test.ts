@@ -548,6 +548,8 @@ describe("the watch", () => {
     // On macOS the close restarts the one FSEvents stream of the process,
     // so an event of a.txt in flight just then would be lost.
     b.watch.leave()
+    // The notice of the closes of one tick comes in a microtask.
+    await Promise.resolve()
     expect(a.reads()).toBe(reads + 1)
   })
 

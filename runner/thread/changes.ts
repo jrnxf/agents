@@ -10,10 +10,10 @@
 // (at most once in 500ms), at each turn end, at a change in the work tree,
 // `HEAD`, the index or a ref that matters (a file watcher, about 200ms
 // after the last change), when another watch of the process closes its
-// watchers, and 5s after a read ends as a safety net. With no reader open, no watcher or timer runs, and the list is cleared. A
-// folder in no repo gets one watcher of the folder itself, without
-// recursion: a `git init` in it starts the watchers of the new repo and a
-// read, with no reopen.
+// watchers, and 5s after a read ends as a safety net. With no reader open,
+// no watcher or timer runs, and the list is cleared. A folder in no repo
+// gets one watcher of the folder itself, without recursion: a `git init` in
+// it starts the watchers of the new repo and a read, with no reopen.
 //
 // The watcher is `fs.watch` of Node, as Bun gives it, in recursive mode: on
 // macOS one FSEvents stream covers the whole tree, with no handle per
@@ -667,14 +667,29 @@ function ignoreError() {
  * The watches that have a reader open, each by its read-again callback. On
  * macOS, a close of an `fs.watch` watcher restarts the one FSEvents stream
  * of the process "since now", so an event in flight for another watch can be
- * lost (in a measure, 5 of 35 writes within 10ms before a close). So each
- * other watch reads again after a close.
+ * lost (in a measure, 5 of 35 writes within 10ms before a close, and 5 of
+ * 60 within 10ms after it). So each other watch reads again after a close.
  */
 const openWatches = new Set<() => void>()
 
-/** A watch closed its watchers: each other open watch reads again. */
+/** The watches that closed watchers in this tick, while a notice waits. */
+let closing: Set<() => void> | null = null
+
+/**
+ * A watch closed its watchers: each other open watch reads again, once for
+ * all the closes of one tick, in a microtask. So a shutdown, which stops
+ * every watch in one tick, reads nothing, and a burst reads each watch once.
+ */
 function watchersClosed(own: () => void) {
-  for (const other of openWatches) if (other !== own) other()
+  if (closing === null) {
+    const closed = new Set<() => void>()
+    closing = closed
+    queueMicrotask(() => {
+      closing = null
+      for (const other of openWatches) if (!closed.has(other)) other()
+    })
+  }
+  closing.add(own)
 }
 
 /**
