@@ -2,16 +2,17 @@
 // owner's picks of 2026-12-21, item 2). The host has limits of its own
 // (platform/attachments/limits.ts). These follow T3 Code.
 
-import { nameBreaksLine } from "@jrnxf/agents/chat/server"
+import { fileLimits } from "@jrnxf/agents/chat/protocol"
+import { nameBreaksLine, nameHasSeparator } from "@jrnxf/agents/chat/server"
 
 /** One mebibyte, the unit of each limit. */
 export const MIB = 1024 * 1024
 
 export const attachmentLimits = {
-  /** One image. */
-  imageBytes: 10 * MIB,
+  /** One image. The hub copy keeps the same limits (`fileLimits`). */
+  imageBytes: fileLimits.imageBytes,
   /** One other file. */
-  fileBytes: 50 * MIB,
+  fileBytes: fileLimits.fileBytes,
   /** The references of one message. */
   messageFiles: 100,
   /** The bytes of one message, from the sizes of the rows. */
@@ -31,18 +32,18 @@ export const attachmentLimits = {
 
 /**
  * Whether the runner takes a name from the app: 1 to 255 characters, no
- * `/`, and no character that breaks a line of text (`nameBreaksLine`: a
- * control character, a line or paragraph separator, a bidi control). The
- * bytes live under their hash, so `.gitignore` is a good name. The UI and
- * the prompt of the agent show the name, and a line break in it would look
- * like a second line.
+ * `/` or `\` (`nameHasSeparator`), and no character that breaks a line of
+ * text (`nameBreaksLine`: a control character, a line or paragraph
+ * separator, a bidi control). The bytes live under their hash, so
+ * `.gitignore` is a good name. The UI and the prompt of the agent show the
+ * name, and a line break in it would look like a second line.
  */
 export function nameIsValid(name: string): boolean {
   const length = [...name].length
   return (
     length >= 1 &&
     length <= attachmentLimits.nameLength &&
-    !name.includes("/") &&
+    !nameHasSeparator(name) &&
     !nameBreaksLine(name)
   )
 }

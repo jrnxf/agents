@@ -1,6 +1,6 @@
 # The copy routes of the hub
 
-Status: not built.
+Status: built, on branch feat/hub-copy-routes.
 
 Wave 3. Spec: [the hub copy and the mailbox](../spec.md), sections 5.6 (the live frames) and 5.7, decision 6.2 item 6, and "done when" item 5.
 
@@ -24,7 +24,7 @@ The phone and the browser read each Mac thread from the hub while the Mac sleeps
 - A new entry reaches an open stream within 2s. ("Done when" item 5, its second half.)
 - The list of a copied thread holds the same gap fields as the list of the runner for the same log. A test compares them.
 - A runner credential gets 403 `credential_kind` on each of these paths.
-- A new read on a cold page load is listed in `platform/http/page-reads.ts`.
+- A new read on a cold page load is listed in `platform/http/page-reads.ts`. Moved to issue 06: no page reads these routes until the hub source exists.
 - `bun preflight` passes.
 
 ## Tests
@@ -40,3 +40,10 @@ Changed: `platform/http/routes/threads.ts` (it holds the `/api/threads` routes o
 ## Dependencies
 
 Issues 02 and 03. Sign-in issue 04 (the proof). Sign-in issue 07 (the map of connections).
+
+## Follow-ups
+
+The security review of this issue left these for later:
+
+1. Measure the cost of the turn-start reads (`tail=` and `GET …/history`) on a long copy, and report it.
+2. A limit on the open streams of one credential. Today each stream holds one page of the copy and at most `LIVE_QUEUE_MAX_BYTES` of live frames, but a credential can open any number of streams.

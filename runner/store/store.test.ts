@@ -313,6 +313,8 @@ describe("the store", () => {
     side.exec("DROP TABLE search_trash")
     side.exec("DROP TABLE search_threads")
     side.exec("DROP TABLE repository_settings")
+    side.exec("DROP TABLE acp_agents")
+    side.exec("DROP TABLE runner_receipts")
     side.exec("PRAGMA user_version = 1")
     side.close()
 
@@ -346,6 +348,43 @@ describe("the store", () => {
     }
     after.close()
     expect(row.user_version).toBe(SCHEMA_VERSION + 1)
+  })
+
+  // Bun 1.4.3 does not throw when a statement before the last one of an
+  // `exec` fails at run time, so a step that failed part way could commit.
+  // The text of the entry is not JSON, so a statement in the middle of the
+  // log search step fails.
+  test("a step that fails in the middle leaves the version and the tables as they were", () => {
+    const at = folder()
+    create(store(at))
+    open.pop()?.close()
+    const side = new Database(join(at, STORE_FILE))
+    side.exec(
+      `INSERT INTO entries (thread, seq, body) VALUES ('${THREAD}', 99, 'not json')`,
+    )
+    // The store as a runner of version 9 left it.
+    for (const table of [
+      "search_index",
+      "search_rows",
+      "search_trash",
+      "search_threads",
+    ]) {
+      side.exec(`DROP TABLE ${table}`)
+    }
+    side.exec("PRAGMA user_version = 9")
+    side.close()
+
+    expect(() => store(at)).toThrow()
+    const after = new Database(join(at, STORE_FILE), { readonly: true })
+    expect(after.query("PRAGMA user_version").get()).toEqual({
+      user_version: 9,
+    })
+    expect(
+      after
+        .query("SELECT name FROM sqlite_master WHERE name LIKE 'search_%'")
+        .all(),
+    ).toEqual([])
+    after.close()
   })
 
   test("a log of 5,000 entries reads the same after each cursor as the whole log cut there", () => {
@@ -650,12 +689,15 @@ describe("the store", () => {
       })
       lane.commit()
       open.pop()?.close()
-      // The store as a runner of version 9 left it: no search tables.
+      // The store as a runner of version 9 left it: no search tables, and
+      // none of the later steps.
       const side = new Database(join(at, STORE_FILE))
       side.exec("DROP TABLE search_index")
       side.exec("DROP TABLE search_rows")
       side.exec("DROP TABLE search_trash")
       side.exec("DROP TABLE search_threads")
+      side.exec("DROP TABLE acp_agents")
+      side.exec("DROP TABLE runner_receipts")
       side.exec("PRAGMA user_version = 9")
       side.close()
 

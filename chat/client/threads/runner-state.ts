@@ -31,9 +31,9 @@ export type RunnerView =
 /** The view of a runner that answers, or of a window with no runner. */
 export const RUNNER_OK: RunnerView = { state: "ok" }
 
-/** The runner source of a snapshot, if the list has one. */
+/** The runner source of a snapshot (or of its sources), if it has one. */
 export function runnerSourceOf(
-  snapshot: ThreadListSnapshot,
+  snapshot: Pick<ThreadListSnapshot, "sources">,
 ): SourceState | undefined {
   return snapshot.sources.find((state) => state.config.kind === "runner")
 }
