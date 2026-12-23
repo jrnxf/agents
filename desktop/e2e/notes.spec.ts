@@ -26,7 +26,9 @@ const MODEL = "claude-opus-5-5"
 const START = Date.UTC(2026, 11, 20, 9)
 const ANSWER = "The split timer waits for the first rider, then it stops."
 
-const entries = [
+type Entry = { turn?: string; event: { type: string; [key: string]: unknown } }
+
+const entries: Entry[] = [
   {
     event: {
       type: "thread.start",
@@ -88,11 +90,71 @@ const entries = [
   },
 ]
 
+// A second thread: a long answer, then a sent message with three notes (notes
+// issue 08). Note 1 is on the start of the answer, note 2 on an entry out of
+// the loaded range, and note 3 has a kind that the app does not know.
+const NOTED = "8f4b7d0e-5a6c-4b2d-9e3f-3c4d5e6f7081"
+const LONG = [
+  "The split timer waits for the first rider.",
+  ...Array.from({ length: 40 }, (_, n) => `Lap ${n + 1} of the race log.`),
+].join("\n\n")
+const notedEntries: Entry[] = [
+  ...entries.map((entry) =>
+    entry.event.type === "step.end"
+      ? { ...entry, event: { ...entry.event, text: LONG } }
+      : entry,
+  ),
+  {
+    turn: "t1",
+    event: {
+      type: "user.message",
+      text: "See the notes.",
+      notes: [
+        {
+          id: "n1",
+          text: "Which rider?",
+          on: {
+            kind: "text",
+            seq: 5,
+            start: 0,
+            end: 15,
+            quote: "The split timer",
+            prefix: "",
+            suffix: " waits for the first",
+          },
+        },
+        {
+          id: "n2",
+          text: "",
+          on: {
+            kind: "text",
+            seq: 999,
+            start: 0,
+            end: 22,
+            quote: "an answer of long ago",
+            prefix: "",
+            suffix: "",
+          },
+        },
+        {
+          id: "n3",
+          text: "Round this corner",
+          on: { kind: "shape", quote: "the red box" },
+        },
+      ],
+    },
+  },
+]
+const logs: Record<string, Entry[]> = {
+  [THREAD]: entries,
+  [NOTED]: notedEntries,
+}
+
 /** `GET /v1/threads/:thread/events`: the state, each entry, then `live`. */
 const threadEvents: FakeRoute = {
   method: "GET",
   path: /^\/v1\/threads\/([^/]+)\/events$/,
-  handle: ({ response }) => {
+  handle: ({ response, match }) => {
     const state = threadStateSchema.parse({
       state: "idle",
       can: {
@@ -110,7 +172,9 @@ const threadEvents: FakeRoute = {
     })
     response.write(sse("clock", { type: "clock", now: Date.now() }))
     response.write(sse("session", { ...state, type: "session" }))
-    for (const [index, { turn, event }] of entries.entries()) {
+    for (const [index, { turn, event }] of (
+      logs[match[1] ?? ""] ?? []
+    ).entries()) {
       const seq = index + 1
       response.write(
         sse(
@@ -141,6 +205,12 @@ test.beforeAll(async () => {
       fakeSummary({
         id: THREAD,
         title: "Why the timer stops",
+        place: { repository: "example/race-timer", branch: "main" },
+        lastAt: START,
+      }),
+      fakeSummary({
+        id: NOTED,
+        title: "The notes of the timer",
         place: { repository: "example/race-timer", branch: "main" },
         lastAt: START,
       }),
@@ -233,4 +303,52 @@ test("an edited note sends with its edited comment", async () => {
   const field = await editFirstChip("rider-sent")
   await field.press("ControlOrMeta+Enter")
   await expect.poll(sentComments).toEqual([["bold-saved"], ["rider-sent"]])
+})
+
+// Value score: 62. The click is the only way from a note to its target. It
+// needs the real layout and scroll of the thread and the real registry of
+// note targets, which no unit test reaches.
+test("a click on a note of a sent message marks its target for 2s", async () => {
+  await page.goto(`app://app/threads/${NOTED}`)
+  const rows = page.locator("[data-slot=note-row]")
+  await expect(rows).toHaveCount(3)
+
+  /** The marked text, and whether it shows in the window. */
+  const mark = () =>
+    page.evaluate(() => {
+      const range = [...(CSS.highlights.get("agents-note-pending") ?? [])][0]
+      if (!(range instanceof Range)) return null
+      const box = range.getBoundingClientRect()
+      return {
+        text: range.toString(),
+        shown: box.top >= 0 && box.bottom <= window.innerHeight,
+      }
+    })
+  expect(await mark()).toBeNull()
+  // The thread grows in the frame after the click, as a late font or image
+  // does. The view, which follows the end, must not go back to the end.
+  // The window of the check never shows, so it gets no frames on Linux, and
+  // a smooth scroll there never moves. So on Linux the jump is instant. On a
+  // Mac the scroll stays smooth: there the old code failed 3 runs of 3, and
+  // with an instant jump only 1 run of 3.
+  if (process.platform === "linux") {
+    await page.emulateMedia({ reducedMotion: "reduce" })
+  }
+  await page.evaluate(() => {
+    document.addEventListener(
+      "click",
+      () =>
+        requestAnimationFrame(() =>
+          document.querySelector("[data-slot=note-list]")?.append(
+            Object.assign(document.createElement("div"), {
+              style: "height:1px",
+            }),
+          ),
+        ),
+      { capture: true, once: true },
+    )
+  })
+  await rows.nth(0).getByRole("button").click()
+  await expect.poll(mark).toEqual({ text: "The split timer", shown: true })
+  await expect.poll(mark, { timeout: 4000 }).toBeNull()
 })

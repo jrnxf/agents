@@ -30,6 +30,7 @@ import { join } from "node:path"
 
 import { SHOW_IN, type NeedsYou, type ShowIn } from "../contract"
 import { badgeOf, needsYouNow, watchNeedsYou } from "./alerts"
+import { showAppIconAgain } from "./app-icon"
 import { type Feature, type ShellContext } from "./feature"
 import { go, showWindow } from "./go"
 import { buildDockMenu, dockMenuTemplate, menuActions } from "./menus"
@@ -227,11 +228,12 @@ function setShowIn(context: ShellContext, where: unknown): void {
   const before = showIn
   showIn = where
   if (context.hidden || policyOf(before) === policyOf(where)) return
-  // A new Dock tile starts with no badge and no menu, and a change of the
-  // policy can send the window behind other apps.
+  // A new Dock tile starts with no badge, no menu and the icon of the
+  // bundle, and a change of the policy can send the window behind other apps.
   if (policyOf(where) === "regular") {
     app.dock?.setBadge(badgeOf(needsYouNow().count))
     buildDockMenu(needsYouNow())
+    showAppIconAgain()
   }
   if (visible) showWindow()
 }

@@ -4,6 +4,7 @@
 import {
   firstGap,
   PROTOCOL_VERSION,
+  searchAnswerSchema,
   threadSummarySchema,
   uploadAnswerSchema,
   type Command,
@@ -24,7 +25,8 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { startRunner, type Runner } from "../core/core"
+import { keepAwakeOnPower } from "../awake/fake"
+import { startRunner, type Runner, type RunnerOptions } from "../core/core"
 import {
   makeFakeDriver,
   stoppedResult,
@@ -83,7 +85,12 @@ type Harness = {
   post(path: string, body: unknown): Promise<Response>
 }
 
-function harness(options: { wrap?: (core: Runner) => Runner } = {}): Harness {
+function harness(
+  options: {
+    wrap?: (core: Runner) => Runner
+    keepAwake?: RunnerOptions["keepAwake"]
+  } = {},
+): Harness {
   const folder = tempFolder()
   const drivers: FakeDriver[] = []
   const h = { folder, drivers, hold: false } as Harness
@@ -94,7 +101,7 @@ function harness(options: { wrap?: (core: Runner) => Runner } = {}): Harness {
       drivers.push(fake)
       return fake
     },
-    keepAwake: { setTurns() {}, stop() {} },
+    keepAwake: options.keepAwake ?? { setTurns() {}, stop() {} },
   })
   cleanups.push(() => core.stop())
   h.core = core
@@ -730,6 +737,64 @@ describe("the server on the Unix socket", () => {
       .findLast((summary) => summary?.id === kept)
     expect(last).toMatchObject({ archived: true, title: "later" })
     await back.stream.return(undefined)
+  })
+})
+
+describe("the log search", () => {
+  test("a query with a quote mark answers 200 and reads it as text, and one with a NUL answers 400", async () => {
+    const h = harness()
+    const thread = crypto.randomUUID()
+    await h.post(
+      `/v1/threads/${thread}/commands`,
+      create(thread, 'Grep for "NEAR(x, y)" in the parser.'),
+    )
+    await waitFor(
+      () => h.core.threads().find((one) => one.id === thread)?.state === "idle",
+      "the first turn",
+    )
+    const search = async (q: string) =>
+      h.get(`/v1/search?${new URLSearchParams({ q })}`)
+
+    for (const q of ['"NEAR(x', '"NE']) {
+      const found = await search(q)
+      expect(found.status).toBe(200)
+      expect(
+        searchAnswerSchema
+          .parse(await found.json())
+          .hits.map((hit) => hit.thread),
+      ).toEqual([thread])
+    }
+    // A NUL reached SQLite and answered 500. Blank ends and code points
+    // count as the palette counts them.
+    for (const q of ["NE", "x".repeat(201), "ab\0", "  ab  ", "😀😀"]) {
+      const refused = await search(q)
+      expect(refused.status).toBe(400)
+      expect(await refused.json()).toMatchObject({ code: "query_invalid" })
+    }
+  })
+})
+
+describe("the settings path", () => {
+  // Bug: keep-awake "off" in Settings left the Mac awake through the turn:
+  // the route passed only auto-fix, and the core never gave the setting to
+  // the keep-awake (runner spec 5.6).
+  test("a PATCH of keep-awake off ends the hold of a running turn", async () => {
+    const power = keepAwakeOnPower()
+    const h = harness({ keepAwake: power.awake })
+    h.hold = true
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    await h.drivers[0]?.held()
+    expect(power.held()).toBe(true)
+
+    const answer = await h.get("/v1/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ keepAwake: "off" }),
+      headers: { "content-type": "application/json" },
+    })
+
+    expect(await answer.json()).toMatchObject({ keepAwake: "off" })
+    expect(power.held()).toBe(false)
   })
 })
 

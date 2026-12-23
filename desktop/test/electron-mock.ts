@@ -104,8 +104,9 @@ export class FakeMenu {
   }
 }
 
-/** An image of `nativeImage`: its sizes and its template mark. */
+/** An image of `nativeImage`: its bytes, its sizes and its template mark. */
 export class FakeImage {
+  buffer: Buffer | null = null
   scales: number[] = []
   template = false
   addRepresentation(options: { scaleFactor: number }) {
@@ -139,16 +140,20 @@ export class FakeTray extends Emitter {
   }
 }
 
-/** The Dock of macOS: its badge and its menu. */
+/** The Dock of macOS: its badge, its menu and its icon. */
 const dock = {
   badge: "",
   menu: null as FakeMenu | null,
+  icon: null as FakeImage | null,
   hide: () => undefined,
   setMenu(menu: FakeMenu) {
     dock.menu = menu
   },
   setBadge(text: string) {
     dock.badge = text
+  },
+  setIcon(image: FakeImage) {
+    dock.icon = image
   },
   getBadge() {
     return dock.badge
@@ -198,6 +203,7 @@ export const electron = {
     electron.policies.length = 0
     dock.badge = ""
     dock.menu = null
+    dock.icon = null
     electron.appMenu = null
     electron.handlers.clear()
     electron.dialogAnswer = { canceled: true, filePaths: [] }
@@ -238,8 +244,9 @@ const fake = {
   Menu: FakeMenu,
   Tray: FakeTray,
   nativeImage: {
-    createFromBuffer(_buffer: Buffer, options: { scaleFactor: number }) {
+    createFromBuffer(buffer: Buffer, options: { scaleFactor: number }) {
       const image = new FakeImage()
+      image.buffer = buffer
       image.addRepresentation(options)
       return image
     },
@@ -291,6 +298,18 @@ const fake = {
   globalShortcut: {
     register: () => true,
     unregister: () => undefined,
+  },
+  // The hub feature (hub.ts) imports it. No unit test pairs a hub, and each
+  // use fails, so no test can reach the Keychain.
+  safeStorage: {
+    getSelectedStorageBackend: () => "unknown",
+    isAsyncEncryptionAvailable: async () => false,
+    encryptStringAsync: async () => {
+      throw new Error("The unit tests keep no secret.")
+    },
+    decryptStringAsync: async () => {
+      throw new Error("The unit tests keep no secret.")
+    },
   },
   contextBridge: { exposeInMainWorld: () => undefined },
   ipcRenderer: { invoke: async () => undefined, on: () => undefined },

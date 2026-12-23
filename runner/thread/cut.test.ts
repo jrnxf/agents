@@ -25,7 +25,7 @@ import {
   type DriverSink,
   type QuestionAsk,
 } from "../queue/types"
-import { cutEvent, MAX_DEPTH } from "./cut"
+import { cutEvent, MAX_DEPTH, standInResult } from "./cut"
 
 const KIB = 1024
 const HOUR = 60 * 60 * 1000
@@ -425,7 +425,11 @@ test("a deep event is dropped, a deep ask is refused, and the turn ends", async 
     ],
     {
       approval,
-      result: { ...done, text: output, structuredOutput: nested(100_000) },
+      result: {
+        ...stoppedResult,
+        text: output,
+        structuredOutput: nested(100_000),
+      },
     },
   )
   const logged = spyOn(console, "error").mockImplementation(() => undefined)
@@ -468,7 +472,7 @@ test("a deep event is dropped, a deep ask is refused, and the turn ends", async 
   expect(entries.at(-1)?.event).toMatchObject({
     type: "result",
     status: "error",
-    terminalReason: done.terminalReason,
+    terminalReason: stoppedResult.terminalReason,
     text: output,
     structuredOutput: null,
     errors: ["The result of the turn could not be stored."],
@@ -583,4 +587,32 @@ test("a long message of the owner is cut", async () => {
   expect(
     entries.filter((entry) => entry.event.type === "user.message"),
   ).toHaveLength(1)
+})
+
+// The deep-event test ends with a stopped result, so this one guards the
+// success case: a success that the store cannot write must not read as a
+// success.
+test("a stand-in result ends a success as an error, and keeps a stopped or deferred end", () => {
+  expect(
+    standInResult({ ...done, structuredOutput: nested(10) }),
+  ).toMatchObject({
+    status: "error",
+    subtype: "error_during_execution",
+    terminalReason: done.terminalReason,
+    structuredOutput: null,
+  })
+  const deferred: ResultEvent = {
+    ...done,
+    status: "deferred",
+    subtype: "tool_deferred",
+    terminalReason: "tool_deferred",
+  }
+  for (const end of [stoppedResult, deferred]) {
+    const { status, subtype, terminalReason } = standInResult(end)
+    expect({ status, subtype, terminalReason }).toEqual({
+      status: end.status,
+      subtype: end.subtype,
+      terminalReason: end.terminalReason,
+    })
+  }
 })
