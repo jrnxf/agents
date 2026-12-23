@@ -463,7 +463,8 @@ function setup(scripts: FakeStep[][]): Setup {
 const manual = { kind: "manual" } as const
 
 // Ends under the 5s limit of a test, so a stuck wait names what it waited for
-// and the last value it saw. The slowest test of this file on CI took 0.4s.
+// and the last value it saw. 3s is far above the slowest test of this file on
+// CI (0.4s) and the slowest whole test on a loaded Mac (2s).
 async function waitFor<T>(
   read: () => Promise<T>,
   done: (value: T) => boolean,
@@ -838,8 +839,8 @@ describe("several ask calls in one turn", () => {
     }
     // The resume defers the new call, and the run waits again.
     await waitFor(
-      () => listApprovals(db, run.id),
-      (seen) => seen.length === 3,
+      async () => (await listApprovals(db, run.id)).length,
+      (count) => count === 3,
       "the new approval",
     )
     await settled(run.id, "waiting")
