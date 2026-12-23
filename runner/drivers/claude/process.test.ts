@@ -234,6 +234,7 @@ test("a background process that calls setsid ends with its turn", async () => {
     options: () => ({}),
     query: fake.query,
     records: dir,
+    dataFolder: dir,
   })
   const pids: number[] = []
   const outside = async (open: string) => {
