@@ -66,7 +66,6 @@ import { useThreadListSnapshot } from "@/app/thread-list"
 import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
-import { IoBlock } from "@/components/chat/steps"
 import { NoteTarget } from "@/components/notes/add-note-button"
 import {
   shownPieces,
@@ -724,13 +723,15 @@ function answerSource(
 }
 
 /**
- * The longest whole text that shows as Markdown. In a dev build, the
- * Markdown of a whole text of 64 KiB made a long task of about 210ms, and one
- * of 300 KiB a task of about 790ms, against about 120ms for 32 KiB or less.
- * A cut text is over the entry limit of 64 KiB, so its whole text shows as
- * plain text, in the block of a call output.
+ * The longest whole text, in UTF-8 bytes, that shows as Markdown. Claude,
+ * ChatGPT and Gemini keep Markdown for a long answer, so this view does too,
+ * up to a size where the Markdown blocks the page. Above it, the text shows
+ * as plain text in the style of an answer. In a production build, the
+ * longest task after the click was about 75ms for 90 KiB of Markdown and
+ * about 100ms for 128 KiB. As plain text, 129 KiB made no long task and
+ * 300 KiB about 210ms, which is the layout of the text alone.
  */
-const WHOLE_MARKDOWN_MAX = 32 * 1024
+const WHOLE_MARKDOWN_MAX = 128 * 1024
 
 /**
  * A text of the agent in the turn. While it streams, its new words fade in
@@ -791,9 +792,10 @@ function ReplyText({
     />
   )
   const body =
-    wholeText !== undefined && wholeText.length > WHOLE_MARKDOWN_MAX ? (
-      <div data-slot={slot}>
-        <IoBlock label="Text" value={wholeText} />
+    wholeText !== undefined &&
+    new TextEncoder().encode(wholeText).length > WHOLE_MARKDOWN_MAX ? (
+      <div data-slot={slot} className={className}>
+        <p className="break-words whitespace-pre-wrap">{wholeText.trim()}</p>
       </div>
     ) : noted === null ? (
       <div data-slot={slot} className={className}>
