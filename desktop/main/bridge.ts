@@ -257,12 +257,18 @@ function relay(
     }
     request.signal.addEventListener("abort", close, { once: true })
 
-    // Until the first byte of the answer. The answer clears it, so an SSE
-    // stream stays open.
-    timer = setTimeout(() => {
-      resolve(hooks.timedOut())
-      close()
-    }, hooks.timeoutMs)
+    // From the end of the request body of the window until the first byte
+    // of the answer, so a slow upload does not count. It starts at our end,
+    // not at a flush to the socket, so a source that never takes the
+    // connection still times out. The answer clears it, so an SSE stream
+    // stays open.
+    const startTimer = () => {
+      if (closed) return
+      timer = setTimeout(() => {
+        resolve(hooks.timedOut())
+        close()
+      }, hooks.timeoutMs)
+    }
 
     // Before an answer: the source is missing or refused the connect, or
     // the window left first. After an answer, the body stream ends it.
@@ -299,10 +305,12 @@ function relay(
 
     if (request.body === null) {
       upstream.end()
+      startTimer()
       return
     }
     const body = Readable.from(request.body)
     body.on("error", close)
+    body.on("end", startTimer)
     body.pipe(upstream)
   })
 }
@@ -400,6 +408,41 @@ const HUB_REQUEST_DROP: ReadonlySet<string> = new Set([
 /** The answer headers of the hub that never reach the window. */
 const HUB_ANSWER_DROP: ReadonlySet<string> = new Set(["set-cookie"])
 
+/**
+ * The paths of the hub that the window may not call, by method and segments.
+ * A redeem through the bridge would give a script of the window a credential
+ * of its own, which outlasts the window. The removal of this Mac goes only
+ * through `leaveHub`, which also removes the file and the runner pairing.
+ */
+const HUB_REFUSED: readonly { method: string | null; path: string[] }[] = [
+  { method: null, path: ["v1", "pair", "redeem"] },
+  { method: "DELETE", path: ["v1", "devices", "current"] },
+]
+
+/**
+ * True for a path that the bridge refuses. The hub router drops empty
+ * segments and compares each segment as it is, so this check does the same,
+ * and also decodes and lowercases each segment: a refusal of more is safe.
+ */
+function hubRefuses(method: string, url: URL): boolean {
+  const segments = url.pathname
+    .split("/")
+    .filter((segment) => segment !== "")
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment).toLowerCase()
+      } catch {
+        return segment.toLowerCase()
+      }
+    })
+  return HUB_REFUSED.some(
+    (refused) =>
+      (refused.method === null || refused.method === method) &&
+      refused.path.length === segments.length &&
+      refused.path.every((segment, index) => segments[index] === segment),
+  )
+}
+
 /** A redirect would send the window to another URL than the bridge. */
 const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
 
@@ -441,8 +484,11 @@ export function hubUrlOf(path: string, origin: string): URL | null {
 export function hubBridge(options: {
   access(): Promise<HubAccess | null>
   agent(): Agent | null
-  /** Each status of the hub, so the pairing sees a 401. */
-  saw?(status: number): void
+  /**
+   * Each status of the hub, with the access that the request carried, so
+   * the pairing sees a 401 to its own credential.
+   */
+  saw?(status: number, access: HubAccess): void
   answerTimeoutMs?: number
 }) {
   const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
@@ -464,6 +510,10 @@ export function hubBridge(options: {
     if (url === null) {
       console.warn(`[hub] refused ${request.method}: the path leaves the hub`)
       return problem(400, "path_invalid", "The path leaves the hub.")
+    }
+    if (hubRefuses(request.method, url)) {
+      console.warn(`[hub] refused ${request.method} ${url.pathname}`)
+      return problem(403, "forbidden", "The app does this itself.")
     }
     const headers = forwardHeaders(request, HUB_REQUEST_DROP)
     headers.authorization = `Bearer ${access.credential}`
@@ -494,7 +544,7 @@ export function hubBridge(options: {
         },
         answered(answer) {
           const status = answer.statusCode ?? 502
-          options.saw?.(status)
+          options.saw?.(status, access)
           if (!REDIRECTS.has(status)) return null
           console.warn(`[hub] refused a redirect ${status} of the hub`)
           return problem(502, "hub_redirect", "The hub answered a redirect.")

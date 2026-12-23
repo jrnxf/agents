@@ -61,6 +61,22 @@ export type HubPairResult =
   | { ok: true; hub: HubState; runner?: { code: string; message: string } }
   | { ok: false; code: string; message: string }
 
+/**
+ * The answer of `readHub`: the name of the hub, so the window asks "Pair
+ * with <name>?" before it uses up the code.
+ */
+export type HubReadResult =
+  | { ok: true; hub: { id: string; name: string } }
+  | { ok: false; code: string; message: string }
+
+/**
+ * The answer of `leaveHub`. This Mac holds no pairing after it. With
+ * `hubRemoved` false, the hub may keep the credential: it could not be
+ * reached, or it refused the removal. The owner removes the device on the
+ * hub then.
+ */
+export type HubLeaveResult = HubState & { hubRemoved: boolean }
+
 /** Where the app shows: the Dock (the default), the menu bar, or both. */
 export const SHOW_IN = ["dock", "menu-bar", "both"] as const
 
@@ -135,13 +151,15 @@ export type ShellApi = {
   // the credential of the hub: the main process keeps it (sign-in 5.7).
   /** The hub of this Mac, and the hub state of its runner. */
   getHub(): Promise<HubState>
+  /** Reads the name of a hub from its https URL. No credential goes. */
+  readHub(url: string): Promise<HubReadResult>
   /**
    * Pairs this Mac with a hub: the https URL of the hub, or its pairing
    * link, and the code. Then pairs the runner of this Mac with it too.
    */
   pairHub(url: string, code: string): Promise<HubPairResult>
   /** Removes the hub from this Mac and from its runner. */
-  leaveHub(): Promise<HubState>
+  leaveHub(): Promise<HubLeaveResult>
 
   // Issue 14. The app menu items "Restart to update" and "Check for
   // updates" come with issue 11.

@@ -5,6 +5,7 @@
 // script that a message injects could read it: the first test is the one
 // proof. The bridge to the hub keeps every check of the bridge to the
 // runner, and a removal of the hub removes the pairing of the runner too.
+// The window cannot pair or remove the device itself through the bridge.
 //
 // The hidden mode seals the credential with a key of the process, so no
 // check calls `safeStorage` and none can raise a Keychain prompt (hub.ts).
@@ -202,7 +203,7 @@ test.afterAll(async () => {
 })
 
 /** Calls the preload of the window. */
-function shell<Call extends "getHub" | "pairHub" | "leaveHub">(
+function shell<Call extends "getHub" | "readHub" | "pairHub" | "leaveHub">(
   call: Call,
   ...args: Parameters<ShellApi[Call]>
 ): Promise<Awaited<ReturnType<ShellApi[Call]>>> {
@@ -246,10 +247,33 @@ function fetchIn(
   )
 }
 
-/** The path of the sealed pairing in the data folder of the app. */
+/** A request of the page with a method: the status, or the failure name. */
+function requestIn(method: string, url: string): Promise<number | string> {
+  return page.evaluate(
+    ([method, url]) =>
+      fetch(url, {
+        method,
+        ...(method === "POST"
+          ? {
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ code: "W2XA4TBK7M9P", kind: "device" }),
+            }
+          : {}),
+      }).then(
+        (answer) => answer.status,
+        (error: Error) => error.name,
+      ),
+    [method, url] as const,
+  )
+}
+
+/**
+ * The path of the sealed pairing in the data folder of the app. The hidden
+ * mode seals in memory, so it writes the file of a dev build.
+ */
 async function hubFile(): Promise<string> {
   const data = await hidden.app.evaluate(({ app }) => app.getPath("userData"))
-  return join(data, "hub-access.json")
+  return join(data, "hub-access.dev.json")
 }
 
 /** Waits for a line of the main process log. */
@@ -260,6 +284,11 @@ async function logged(text: string): Promise<void> {
 }
 
 test("the renderer holds the hub credential", async () => {
+  // The window asks "Pair with <name>?" before it uses up the code.
+  expect(await shell("readHub", `${hub.url}/pair`)).toEqual({
+    ok: true,
+    hub: { id: "hub-fake", name: "fake-hub" },
+  })
   const { result, credential } = await pair("K7M29QXAP4TB")
   const paired: HubState = {
     state: "paired",
@@ -415,6 +444,21 @@ test("a request to app://app/hub/ from another initiator reaches the hub", async
   )
   expect(redirect).toEqual({ status: 502, csp: "sandbox", nosniff: "nosniff" })
 
+  // The window cannot redeem a code with the credential of the app, or
+  // remove the device past leaveHub, which removes the file first. A path
+  // that the hub may read as the same route is refused too.
+  for (const [method, path] of [
+    ["POST", "/v1/pair/redeem"],
+    ["POST", "/v1/pair/redeem/"],
+    ["POST", "/v1/pair/%72edeem"],
+    ["DELETE", "/v1/devices/current"],
+    ["DELETE", "/v1/devices//current/"],
+  ] as const) {
+    expect(await requestIn(method, `${HUB}${path}`), `${method} ${path}`).toBe(
+      403,
+    )
+  }
+
   // Of all these, only the redirect reached the hub.
   expect(hub.calls.map(({ method, path }) => `${method} ${path}`)).toEqual([
     "GET /v1/redirect",
@@ -427,7 +471,11 @@ test("leave keeps the runner paired", async () => {
   hub.calls.length = 0
 
   const left = await shell("leaveHub")
-  expect(left).toEqual({ state: "none", runner: { state: "none" } })
+  expect(left).toEqual({
+    state: "none",
+    runner: { state: "none" },
+    hubRemoved: true,
+  })
   // The hub removed the device credential, and the runner left the hub.
   expect(hub.calls).toContainEqual({
     method: "DELETE",

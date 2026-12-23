@@ -133,6 +133,7 @@ test("the renderer can reach Node", async () => {
       "onUpdate",
       "openExternal",
       "pairHub",
+      "readHub",
       "removeRunner",
       "restartToUpdate",
       "setMenuKeys",

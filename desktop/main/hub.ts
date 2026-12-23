@@ -17,7 +17,9 @@
 // and no check can raise a Keychain prompt, which is a window. The login
 // item (login.ts) draws the same line. When the system store is not there,
 // such as a Linux with no password store, the app keeps no credential and
-// refuses the pairing (spec 5.7: never in plain text).
+// refuses the pairing (spec 5.7: never in plain text). The memory box writes
+// a file of its own name, so a dev build never writes over or removes the
+// pairing of the package.
 //
 // AGENTS_DESKTOP_HUB_CA names a PEM file of a certificate that the hub agent
 // trusts too, for the fake hub of the hidden check. Only the hidden mode
@@ -53,7 +55,9 @@ import { rootCertificates } from "node:tls"
 import { z } from "zod"
 
 import {
+  type HubLeaveResult,
   type HubPairResult,
+  type HubReadResult,
   type HubRunnerState,
   type HubState,
 } from "../contract"
@@ -64,6 +68,17 @@ import { type Feature } from "./feature"
 /** The file of the sealed pairing, in the data folder of the app. */
 export const HUB_FILE = "hub-access.json"
 
+/** The file of the memory box: a dev build and the hidden check. */
+export const HUB_DEV_FILE = "hub-access.dev.json"
+
+/** The Linux stores of `safeStorage` that keep the key in a password store. */
+const LINUX_STORES = new Set([
+  "gnome_libsecret",
+  "kwallet",
+  "kwallet5",
+  "kwallet6",
+])
+
 /** How long one request of the main process to the hub or the runner may take. */
 const CALL_TIMEOUT_MS = 10_000
 
@@ -72,6 +87,11 @@ const MAX_ANSWER_BYTES = 1024 * 1024
 
 /** Seals a text, so the file of the data folder holds no plain secret. */
 export type SecretBox = {
+  /**
+   * The key outlives the process: a file that does not open is a fault, not
+   * a file of an earlier run.
+   */
+  durable: boolean
   /** Null when the box can keep a secret, or why it cannot. */
   unavailable(): Promise<string | null>
   seal(text: string): Promise<Buffer>
@@ -82,12 +102,14 @@ export type SecretBox = {
 /** `safeStorage`: the key lives in the Keychain of the Mac. */
 function systemBox(): SecretBox {
   return {
+    durable: true,
     async unavailable() {
       // With no password store, Linux seals with a key that is the same on
-      // each computer: that is plain text.
+      // each computer: that is plain text. Only a store that keeps the key
+      // counts, so a new or unknown backend is refused too.
       if (
         process.platform === "linux" &&
-        safeStorage.getSelectedStorageBackend() === "basic_text"
+        !LINUX_STORES.has(safeStorage.getSelectedStorageBackend())
       ) {
         return "the system has no password store"
       }
@@ -111,6 +133,7 @@ function systemBox(): SecretBox {
 function memoryBox(): SecretBox {
   const key = randomBytes(32)
   return {
+    durable: false,
     unavailable: () => Promise.resolve(null),
     seal(text) {
       const iv = randomBytes(12)
@@ -161,9 +184,12 @@ const sealedFileSchema = z.object({
   sealed: z.string().min(1),
 })
 
-/** The body of `pairHub`. A link of the hub gives the same origin. */
+/** The URL of a hub. A link of the hub gives the same origin. */
+const hubUrlSchema = z.url({ protocol: /^https$/ })
+
+/** The body of `pairHub`. */
 const pairInputSchema = z.object({
-  url: z.url({ protocol: /^https$/ }),
+  url: hubUrlSchema,
   code: z.string().trim().min(1).max(64),
 })
 
@@ -327,26 +353,28 @@ async function runnerState(): Promise<HubRunnerState> {
 
 export type Hub = {
   state(): Promise<HubState>
+  read(url: unknown): Promise<HubReadResult>
   pair(url: unknown, code: unknown): Promise<HubPairResult>
-  leave(): Promise<HubState>
+  leave(): Promise<HubLeaveResult>
   /** The origin and the credential, for the bridge only. */
   access(): Promise<HubAccess | null>
-  /** The bridge saw this status from the hub. */
-  saw(status: number): void
+  /** The bridge saw this status from the hub, to a request with `access`. */
+  saw(status: number, access: HubAccess): void
   agent: Agent
 }
 
-export function openHub(options: {
-  dataDir: string
-  hidden: boolean
-  box?: SecretBox
-}): Hub {
-  const file = join(options.dataDir, HUB_FILE)
-  const box = options.box ?? boxOf(options.hidden)
+export function openHub(options: { dataDir: string; hidden: boolean }): Hub {
+  const box = boxOf(options.hidden)
+  const file = join(options.dataDir, box.durable ? HUB_FILE : HUB_DEV_FILE)
   const agent = hubAgent(options.hidden)
 
   /** The pairing in memory: undefined until the first read of the file. */
   let current: HubPairing | null | undefined
+  /**
+   * Why the file of a durable box does not open, or null. A pairing never
+   * writes over it: leave() removes it first.
+   */
+  let unopened: string | null = null
   /** The hub answered 401 to the credential: it removed this Mac. */
   let refused = false
 
@@ -413,16 +441,18 @@ export function openHub(options: {
       text = await readFile(file, "utf8")
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        log(`cannot read the pairing: ${textOf(error)}`)
+        const why = textOf(error)
+        log(`cannot read the pairing: ${why}`)
+        if (box.durable) unopened = why
       }
       current = null
       return current
     }
+    let opened
     try {
       const { sealed } = sealedFileSchema.parse(JSON.parse(text))
-      const opened = await box.open(Buffer.from(sealed, "base64"))
+      opened = await box.open(Buffer.from(sealed, "base64"))
       current = pairingFileSchema.parse(JSON.parse(opened.text))
-      if (opened.stale) await write(current)
     } catch (error) {
       // A key of another process, or a file that is not a pairing. A parse
       // error is named, not shown: its text can quote the opened secret.
@@ -431,22 +461,90 @@ export function openHub(options: {
           ? "not a pairing"
           : textOf(error)
       log(`the pairing does not open, so this Mac has no hub: ${why}`)
+      // The memory box never opens the file of an earlier run: that is no
+      // fault, and a new pairing writes over it.
+      if (box.durable) unopened = why
       current = null
+      return current
+    }
+    if (opened.stale) {
+      // The old seal still opens, so a failed write keeps the pairing.
+      await write(current).catch((error: unknown) => {
+        log(`cannot seal the pairing again: ${textOf(error)}`)
+      })
     }
     return current
   }
 
-  /** `DELETE /v1/devices/current`: the hub removes this credential. */
-  async function removeDevice(pairing: HubPairing): Promise<void> {
+  /**
+   * `DELETE /v1/devices/current`: the hub removes this credential. True when
+   * the hub holds it no more: a 2xx, or a 401, as the hub refuses it already.
+   */
+  async function removeDevice(pairing: HubPairing): Promise<boolean> {
     try {
       const answer = await toHub(pairing.url, "/v1/devices/current", {
         method: "DELETE",
         credential: pairing.credential,
       })
       log(`the hub ${pairing.url} answered ${answer.status} to the removal`)
+      return (
+        (answer.status >= 200 && answer.status < 300) || answer.status === 401
+      )
     } catch (error) {
       log(`the hub ${pairing.url} could not be reached: ${textOf(error)}`)
+      return false
     }
+  }
+
+  /**
+   * `GET /v1/info` of a hub: its id and name. It must be a hub that speaks
+   * the protocol of this app, as a pairing with another one cannot work.
+   */
+  async function readInfo(origin: string): Promise<HubReadResult> {
+    let info: Answer
+    try {
+      info = await toHub(origin, "/v1/info")
+    } catch (error) {
+      log(`the hub ${origin} could not be reached: ${textOf(error)}`)
+      return {
+        ok: false,
+        code: "hub_unreachable",
+        message: `${origin} could not be reached.`,
+      }
+    }
+    const source = sourceInfoSchema.safeParse(info.body)
+    if (info.status !== 200 || !source.success || source.data.kind !== "hub") {
+      return {
+        ok: false,
+        code: "not_a_hub",
+        message: `${origin} is not a hub.`,
+      }
+    }
+    const { min, max } = source.data.versions
+    if (PROTOCOL_VERSION < min || PROTOCOL_VERSION > max) {
+      log(`the hub ${origin} speaks versions ${min} to ${max}`)
+      return {
+        ok: false,
+        code: "version_unsupported",
+        message:
+          PROTOCOL_VERSION < min
+            ? "The hub is newer than this app. Update the app."
+            : "The hub is older than this app. Update the hub.",
+      }
+    }
+    return { ok: true, hub: { id: source.data.id, name: source.data.name } }
+  }
+
+  async function read(rawUrl: unknown): Promise<HubReadResult> {
+    const url = hubUrlSchema.safeParse(rawUrl)
+    if (!url.success) {
+      return {
+        ok: false,
+        code: "body_invalid",
+        message: "Give the https URL of a hub.",
+      }
+    }
+    return readInfo(new URL(url.data).origin)
   }
 
   async function state(): Promise<HubState> {
@@ -529,8 +627,8 @@ export function openHub(options: {
       }
     }
     const origin = new URL(input.data.url).origin
-    // Before the redeem, so a Mac that cannot keep the credential does not
-    // use up the code.
+    // Each check goes before the redeem, so a Mac that cannot keep the
+    // credential does not use up the code.
     const why = await box.unavailable()
     if (why !== null) {
       log(`refused a pairing: ${why}`)
@@ -540,26 +638,20 @@ export function openHub(options: {
         message: `This Mac cannot keep the credential safe: ${why}.`,
       }
     }
+    const old = await load()
+    if (unopened !== null) {
+      // It may hold a credential that a fix of the system store opens
+      // again, so only the owner removes it.
+      log(`refused a pairing: the pairing file does not open: ${unopened}`)
+      return {
+        ok: false,
+        code: "store_unopened",
+        message: `This Mac has a pairing that does not open (${unopened}). Leave the hub to remove it, then pair again.`,
+      }
+    }
 
-    let info
-    try {
-      info = await toHub(origin, "/v1/info")
-    } catch (error) {
-      log(`the hub ${origin} could not be reached: ${textOf(error)}`)
-      return {
-        ok: false,
-        code: "hub_unreachable",
-        message: `${origin} could not be reached.`,
-      }
-    }
-    const source = sourceInfoSchema.safeParse(info.body)
-    if (info.status !== 200 || !source.success || source.data.kind !== "hub") {
-      return {
-        ok: false,
-        code: "not_a_hub",
-        message: `${origin} is not a hub.`,
-      }
-    }
+    const source = await readInfo(origin)
+    if (!source.ok) return source
 
     let redeem: Answer
     try {
@@ -616,12 +708,11 @@ export function openHub(options: {
 
     const next: HubPairing = {
       url: origin,
-      hub: { id: source.data.id, name: source.data.name },
+      hub: source.hub,
       credentialId: answer.data.id,
       credential,
       pairedAt: Date.now(),
     }
-    const old = await load()
     try {
       await write(next)
     } catch (error) {
@@ -650,29 +741,34 @@ export function openHub(options: {
     }
   }
 
-  async function leave(): Promise<HubState> {
+  async function leave(): Promise<HubLeaveResult> {
     const old = await load()
     // The file goes first, so a hub that hangs or is gone keeps no pairing
     // on this Mac. The credential stays in memory for the removal.
     await rm(file, { force: true })
     current = null
+    unopened = null
     refused = false
+    let hubRemoved = true
     if (old !== null) {
       log(`left the hub ${old.hub.name} at ${old.url}`)
-      await removeDevice(old)
+      hubRemoved = await removeDevice(old)
+      // One step of the owner paired both, so one step removes both. With
+      // no pairing on this Mac, the app did not pair the runner, so a
+      // runner that the owner paired by hand stays.
+      try {
+        const answer = await toRunner("DELETE", "/v1/hub")
+        log(`the runner answered ${answer.status} to the removal`)
+      } catch (error) {
+        log(`the runner could not be reached: ${textOf(error)}`)
+      }
     }
-    // One step of the owner paired both, so one step removes both.
-    try {
-      const answer = await toRunner("DELETE", "/v1/hub")
-      log(`the runner answered ${answer.status} to the removal`)
-    } catch (error) {
-      log(`the runner could not be reached: ${textOf(error)}`)
-    }
-    return state()
+    return { ...(await state()), hubRemoved }
   }
 
   return {
     state,
+    read,
     pair: (url, code) => serial(() => pair(url, code)),
     leave: () => serial(leave),
     async access() {
@@ -681,8 +777,14 @@ export function openHub(options: {
         ? null
         : { origin: pairing.url, credential: pairing.credential }
     },
-    saw(status) {
-      if (status === 401 && !refused) {
+    saw(status, access) {
+      // A 401 to the credential of an earlier pairing says nothing of the
+      // one that took its place.
+      if (
+        status === 401 &&
+        !refused &&
+        current?.credential === access.credential
+      ) {
         refused = true
         log("the hub refused the credential: it removed this Mac")
       }
@@ -700,13 +802,19 @@ let hub: Hub | null = null
 export const shellHubBridge = hubBridge({
   access: () => hub?.access() ?? Promise.resolve(null),
   agent: () => hub?.agent ?? null,
-  saw: (status) => hub?.saw(status),
+  saw: (status, access) => hub?.saw(status, access),
 })
 
 export const hubFeature: Feature = {
   name: "hub",
   handlers: {
     getHub: () => hub?.state() ?? { state: "none", runner: { state: "none" } },
+    readHub: (_context, url) =>
+      hub?.read(url) ?? {
+        ok: false,
+        code: "not_ready",
+        message: "The app is starting.",
+      },
     pairHub: (_context, url, code) =>
       hub?.pair(url, code) ?? {
         ok: false,
@@ -714,7 +822,11 @@ export const hubFeature: Feature = {
         message: "The app is starting.",
       },
     leaveHub: () =>
-      hub?.leave() ?? { state: "none", runner: { state: "none" } },
+      hub?.leave() ?? {
+        state: "none",
+        runner: { state: "none" },
+        hubRemoved: false,
+      },
   },
   start(context) {
     hub = openHub({ dataDir: context.dataDir, hidden: context.hidden })
