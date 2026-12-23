@@ -1,9 +1,3 @@
-import {
-  lastStarts,
-  planPage,
-  turnStarts,
-  type LastStarts,
-} from "@jrnxf/agents/chat/protocol"
 // The store of the runner (runner spec 5.2): one SQLite database that holds
 // the log, the receipts, the queue and the driver data of each thread.
 //
@@ -11,6 +5,12 @@ import {
 // gives each its `seq`. The commit of a step writes the staged entries, the
 // receipt, the queue and the driver data in one transaction. After a crash,
 // the store holds all of them or none.
+import {
+  lastStarts,
+  planPage,
+  turnStarts,
+  type LastStarts,
+} from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
 import {
   and,
