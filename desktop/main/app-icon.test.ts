@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,6 +11,10 @@ const electron = installElectron()
 // The Dock tiles live in desktop/assets/dock.
 electron.appPath = join(import.meta.dir, "..")
 const { appIconFeature, readAppIcon } = await import("./app-icon")
+
+// Each test file shares one fake. The shell tests start each feature, so
+// they leave a Dock icon set, and the first test here then sees it.
+beforeEach(() => electron.reset())
 
 const folders: string[] = []
 afterEach(() => {
