@@ -30,6 +30,7 @@ import {
   shownPath,
   trustedFile,
 } from "../../system/tools"
+import { cleanChoices } from "../../thread/choices"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
@@ -363,13 +364,15 @@ function usageOf(response: unknown): TokenCounts | null {
 
 function selectValues(option: acp.SessionConfigOption): DriverChoice[] {
   if (option.type !== "select") return []
-  return option.options.flatMap((one) =>
-    "group" in one
-      ? one.options.map((choice) => ({
-          value: choice.value,
-          label: choice.name,
-        }))
-      : [{ value: one.value, label: one.name }],
+  return cleanChoices(
+    option.options.flatMap((one) =>
+      "group" in one
+        ? one.options.map((choice) => ({
+            value: choice.value,
+            label: choice.name,
+          }))
+        : [{ value: one.value, label: one.name }],
+    ),
   )
 }
 
@@ -441,8 +444,8 @@ export function makeAcpDriver(
     log,
   })
   // The lists of the last session (spec section 5.7).
-  let modes: DriverChoice[] = config.data?.modes ?? []
-  let models: DriverChoice[] = config.data?.models ?? []
+  let modes: DriverChoice[] = cleanChoices(config.data?.modes ?? [])
+  let models: DriverChoice[] = cleanChoices(config.data?.models ?? [])
   let toldLists: string | null = null
   let modeSetter: Setter | null = null
   let modelSetter: Setter | null = null
@@ -561,10 +564,12 @@ export function makeAcpDriver(
     }
     if (modeSetter?.via !== "config" && session.modes) {
       modeSetter = { via: "mode" }
-      modes = session.modes.availableModes.map((one) => ({
-        value: one.id,
-        label: one.name,
-      }))
+      modes = cleanChoices(
+        session.modes.availableModes.map((one) => ({
+          value: one.id,
+          label: one.name,
+        })),
+      )
       p.held.mode = session.modes.currentModeId
     }
   }

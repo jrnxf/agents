@@ -72,6 +72,7 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
+import { cleanChoices } from "./choices"
 import {
   cutEvent,
   cutFileName,
@@ -380,18 +381,19 @@ function ownerSeen(staged: readonly Entry[]): number {
 }
 
 /**
- * The choices of an option, with the value of the thread first when the
- * driver does not list it (a model that the owner named, or a mode of an
+ * The clean choices of an option (`cleanChoices`: the state goes to the hub,
+ * which closes a frame over 4 MB), with the value of the thread first when
+ * the driver does not list it (a model that the owner named, or a mode of an
  * older driver), so the choices always hold the value. Its name is the
- * value, as nothing else names it.
+ * value, as nothing else names it. A value over the cap stays out.
  */
 function withValue(
   choices: readonly DriverChoice[],
   value: string,
 ): DriverChoice[] {
-  const listed = choices.map(({ value, label }) => ({ value, label }))
+  const listed = cleanChoices(choices)
   if (!listed.some((choice) => choice.value === value))
-    listed.unshift({ value, label: value })
+    listed.unshift(...cleanChoices([{ value, label: value }]))
   return listed
 }
 

@@ -3440,3 +3440,35 @@ describe("the summary facts", () => {
     })
   })
 })
+
+describe("the slash menu rows of a driver", () => {
+  // Bug: a driver row with a name or a description that is not a string
+  // threw in the cleaner of the slash menu, and a name of one invisible
+  // character showed a blank `/` row that can pass for another command.
+  test("a bad row of a driver neither throws nor shows", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const bad = (row: Record<string, unknown>) => row as unknown as SlashCommand
+    driver(h).reportCommands([
+      bad({ name: 5, description: "A number name.", source: "agent" }),
+      bad({ name: undefined, description: "No name.", source: "agent" }),
+      bad({ name: "number-text", description: 7, source: "agent" }),
+      bad({
+        name: "object-hint",
+        description: "Kept.",
+        hint: {},
+        source: "agent",
+      }),
+      { name: "ㅤ", description: "A Hangul filler.", source: "agent" },
+      { name: "a⠀b", description: "A braille blank.", source: "agent" },
+      { name: "a\uD800", description: "A lone surrogate.", source: "agent" },
+      { name: "plain", description: "A command.", source: "agent" },
+    ])
+    expect(runner.state(h.thread)?.commands).toEqual([
+      { name: "object-hint", description: "Kept.", source: "agent" },
+      { name: "plain", description: "A command.", source: "agent" },
+    ])
+  })
+})

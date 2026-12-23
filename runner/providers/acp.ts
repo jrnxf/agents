@@ -31,6 +31,7 @@ import {
   type AcpAgent,
 } from "../drivers/acp/driver"
 import { killGroup } from "../drivers/claude/process"
+import { cleanChoices } from "../thread/choices"
 
 import type {
   AcpAgentRow,
@@ -327,9 +328,12 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
         : result.ready
           ? {}
           : { reason: result.reason }),
-      models: withDefault(row.models).map((one) => ({ ...one, efforts: [] })),
+      models: withDefault(cleanChoices(row.models ?? [])).map((one) => ({
+        ...one,
+        efforts: [],
+      })),
       defaultModel: "",
-      modes: withDefault(row.modes),
+      modes: withDefault(cleanChoices(row.modes ?? [])),
       defaultMode: "",
       agent: {
         command: row.command,
