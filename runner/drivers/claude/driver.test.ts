@@ -1956,6 +1956,7 @@ describe("the deny rules of the checkout of the thread", () => {
         files: join(root, "data", "threads", "t1", "files"),
         dataFolder: join(root, "data"),
         realDataFolder: join(root, "data"),
+        projectSettings: () => true,
       })
       await driver.start("turn-1", { id: "d1", text: "Say hi." })
       await record.ended("turn-1")
