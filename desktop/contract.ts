@@ -198,6 +198,8 @@ export const MENU_COMMANDS = [
   "needs-you",
   "next-thread",
   "previous-thread",
+  "back",
+  "forward",
   "key-list",
 ] as const
 

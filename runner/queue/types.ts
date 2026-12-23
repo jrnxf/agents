@@ -14,12 +14,14 @@ import type {
   QuestionReply,
   QueuedDraft,
   Receipt,
-  ThreadTask,
+  Refusal,
   ResultEvent,
   RunCancelEvent,
   RunStartEvent,
+  SlashCommand,
   SteerEvent,
   StoredEventBody,
+  ThreadTask,
   UserMessageEvent,
 } from "@jrnxf/agents/chat/protocol"
 
@@ -251,6 +253,19 @@ export type DriverSink = {
    * wrapper of a sink must pass it on, so it is not optional.
    */
   mode(turn: string, mode: string): void
+  /**
+   * The main agent changed its own mode (Claude Code reports it in a status
+   * message after EnterPlanMode and an approved ExitPlanMode). The thread
+   * setting follows it, so the mode pick and the next turn agree with the
+   * agent. A subagent never calls it. Not optional, as `mode`.
+   */
+  modeChanged(mode: string): void
+  /**
+   * The commands and skills that the agent takes as `/name` now, for the
+   * slash menu. Each list replaces the one before. Not in the store. A
+   * driver whose agent lists none never calls it. Not optional, as `mode`.
+   */
+  commands(list: readonly SlashCommand[]): void
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */
@@ -318,13 +333,33 @@ export function stoppedResult(result: ResultEvent): ResultEvent {
 /**
  * The events that the queue writes. The driver writes the rest of a turn.
  * The `run.start` is the one that the runner writes for a resumed turn, or
- * for a turn that the agent started by itself.
+ * for a turn that the agent started by itself. The `result` ends the turn of
+ * a waiting message whose start was refused.
  */
 export type QueueEvent =
   | (UserMessageEvent & { command: string })
   | (SteerEvent & { command: string })
   | RunCancelEvent
   | RunStartEvent
+  | ResultEvent
+
+/**
+ * The driver refused to start a waiting message for a reason that the owner
+ * must fix first, such as a folder whose mark the owner took back (runner
+ * spec 5.11). The queue ends a turn for each waiting message with `result`,
+ * so each one shows why it did not run, and the queue empties: a message
+ * never starts later on its own, after the owner fixed the reason. A
+ * message that would start at once gets `refusal` as its receipt instead.
+ */
+export class StartRefused extends Error {
+  constructor(
+    readonly refusal: Refusal,
+    readonly result: ResultEvent,
+  ) {
+    super(refusal.message)
+    this.name = "StartRefused"
+  }
+}
 
 /** An entry of the log (thread protocol spec 5.1). */
 export type Entry = {

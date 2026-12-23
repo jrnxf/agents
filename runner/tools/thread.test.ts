@@ -2,6 +2,7 @@
 // the fake driver (tools for threads spec, section 5.6). Each test speaks
 // HTTP to the tool server as Claude Code does, with the id of the tool call
 // in `_meta`, and waits on a state, not on time.
+import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -16,11 +17,12 @@ import {
 } from "../drivers/fake"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
+import { markableTempdir } from "../repositories/markable-temp"
 import { openStore, STORE_FILE } from "../store/store"
 import { threadTools } from "./index"
 import { MAX_CHAIN, MAX_RUNNING_CHILDREN, MAX_SENDS_PER_TURN } from "./limits"
 
-import type { Command, Entry } from "@jrnxf/agents/chat/protocol"
+import type { Command, Entry, ThreadPlace } from "@jrnxf/agents/chat/protocol"
 
 import type { ProcessTable } from "../thread/process"
 
@@ -174,6 +176,7 @@ async function ownerThread(
   permissionMode: string,
   text = "Go.",
   provider = "fake",
+  place: ThreadPlace = {},
 ) {
   const thread = crypto.randomUUID()
   const command: Command = {
@@ -181,7 +184,7 @@ async function ownerThread(
     thread,
     type: "thread.create",
     runner: s.runner.id,
-    place: {},
+    place,
     provider,
     model: "claude-haiku-5-5",
     permissionMode,
@@ -325,6 +328,28 @@ describe("the child thread tools", () => {
     })
     expect(grandchild.error).not.toBeNull()
     expect(s.runner.threads()).toHaveLength(2)
+  })
+
+  // Bug: a tool starts a child in a folder whose mark the owner took back,
+  // so its hooks run with no trust (runner spec 5.11).
+  test("a child starts in a folder that is no longer trusted", async () => {
+    const s = setup()
+    const work = mkdtempSync(join(markableTempdir(), "thread-tools-work-"))
+    cleanups.push(() => rmSync(work, { recursive: true, force: true }))
+    const mark = await s.runner.repositories.add(work, true)
+    const parent = await ownerThread(s, "default", "Go.", "fake", {
+      folder: work,
+    })
+    s.runner.repositories.trust(mark.id, false)
+
+    const started = await call(s, parent, "start", {
+      title: "Fix the login bug",
+      prompt: "Go.",
+    })
+    expect(started.error).toBe(
+      "The runner refused it: Trust this folder on the Mac first.",
+    )
+    expect(s.runner.threads()).toHaveLength(1)
   })
 
   // Bug: rule 5 says a child gets the mode of its parent or a narrower one.
@@ -1035,6 +1060,99 @@ describe("a wait for a thread with a queued message", () => {
     await waitFor(() => tries.get(second) === 1, "the start of the held child")
     ends(second, 1)
     expect((await taken).value).toMatchObject({ timedOut: false })
+  })
+
+  // Bug: a failed step opens the thread again with a new host, which lost
+  // the mark of a failed start and started no queued message, so a wait for
+  // the child held to its time limit (follow-up of PR 699). The new host
+  // starts its queue, as at a start of the runner. Each part fails a store
+  // step through a trigger and checks one outcome of that start.
+  test("a host that opens again after a failed step starts its queue", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "thread-tools-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    const crash = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ]
+    const arm = crypto.randomUUID()
+    // The runner locks its store, so the triggers go in before it starts.
+    openStore({ folder }).close()
+    const db = new Database(join(folder, STORE_FILE))
+    db.exec(
+      `CREATE TRIGGER crash BEFORE INSERT ON receipts WHEN NEW.command IN ('${crash.join("', '")}') BEGIN SELECT RAISE(ABORT, 'crash'); END`,
+    )
+    // After the arm command, no entry of its thread writes.
+    db.exec(
+      `CREATE TRIGGER jam BEFORE INSERT ON entries WHEN EXISTS (SELECT 1 FROM receipts WHERE command = '${arm}' AND thread = NEW.thread) BEGIN SELECT RAISE(ABORT, 'jam'); END`,
+    )
+    db.close()
+    const s = setup({ folder })
+    const parent = await ownerThread(s, "default")
+    // The agents and the starts of each thread, across its hosts.
+    const opens = new Map<string, number>()
+    const starts = new Map<string, number>()
+    const refused = new Set<string>()
+    const keep = s.drivers.set.bind(s.drivers)
+    s.drivers.set = (thread, driver) => {
+      opens.set(thread, (opens.get(thread) ?? 0) + 1)
+      const start = driver.start.bind(driver)
+      driver.start = (...args) => {
+        starts.set(thread, (starts.get(thread) ?? 0) + 1)
+        if (!refused.has(thread)) return start(...args)
+        return Promise.reject(new Error("The agent is gone."))
+      }
+      return keep(thread, driver)
+    }
+    // A child whose queued message failed to start at the end of its turn.
+    const failedStart = async (title: string) => {
+      const child = await startChild(s, parent, { title })
+      await call(s, parent, "send", { thread: child, text: "Also." })
+      refused.add(child)
+      await endTurn(s, child)
+      expect(s.runner.startsLater(child)).toBe(false)
+      return child
+    }
+    const rename = (thread: string, id = crypto.randomUUID()) =>
+      s.runner.command({ id, thread, type: "thread.update", title: "Renamed" })
+
+    // The agent is back: the new host starts the queued message.
+    const healed = await failedStart("Fix the CSS")
+    refused.delete(healed)
+    await expect(rename(healed, crash[0])).rejects.toThrow("crash")
+    await waitFor(() => s.runner.caller(healed) !== null, "the queued turn")
+    expect(s.runner.state(healed)?.queued).toHaveLength(0)
+    // The same again on the same thread: the first start cleared its mark.
+    await call(s, parent, "send", { thread: healed, text: "And this." })
+    refused.add(healed)
+    await endTurn(s, healed)
+    refused.delete(healed)
+    await expect(rename(healed, crash[2])).rejects.toThrow("crash")
+    await waitFor(
+      () => s.runner.caller(healed) !== null,
+      "the second queued turn",
+    )
+
+    // The agent is still gone: the start fails again, and the wait returns.
+    const gone = await failedStart("Fix the docs")
+    await expect(rename(gone, crash[1])).rejects.toThrow("crash")
+    await waitFor(() => starts.get(gone) === 3, "the start of the new host")
+    expect(s.runner.caller(gone)).toBeNull()
+    expect(s.runner.startsLater(gone)).toBe(false)
+    const waited = await call(s, parent, "wait", { threads: [gone] })
+    expect(waited.value).toMatchObject({ timedOut: false })
+
+    // No entry writes: the start of the new host fails at its commit, and
+    // the thread opens once more with no start, not in a loop.
+    const jammed = await failedStart("Fix the logout bug")
+    refused.delete(jammed)
+    expect((await rename(jammed, arm)).state).toBe("accepted")
+    await expect(rename(jammed)).rejects.toThrow("jam")
+    await waitFor(
+      () => opens.get(jammed) === 3 && s.runner.state(jammed)?.state === "idle",
+      "the last host",
+    )
+    expect(starts.get(jammed)).toBe(3)
   })
 
   // Bug: a queued message counts as a turn to come, but not for a turn that a

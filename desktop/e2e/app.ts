@@ -4,7 +4,7 @@
 //
 // AGENTS_DESKTOP_APP runs the checks on a package in place of the dev build:
 // the path of the executable in the `.app` (desktop/scripts/package.ts), as
-// `build/desktop/Agents-darwin-arm64/Agents.app/Contents/MacOS/Agents`.
+// `build/desktop/tiller-darwin-arm64/tiller.app/Contents/MacOS/tiller`.
 
 import {
   _electron,

@@ -24,6 +24,7 @@ import {
   type AcpAgents,
   type CheckAcpAgent,
 } from "../providers/acp"
+import { makeRepositories, type Repositories } from "../repositories/list"
 import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
@@ -34,6 +35,7 @@ import {
   type ThreadHost,
 } from "../thread/host"
 import { makeSystemProcesses, type ProcessTable } from "../thread/process"
+import { causeId } from "../tools/ids"
 import { callerRank } from "../tools/modes"
 import { startWatch, type Watch, type WatchPace } from "../watch/watch"
 import { makeChildren, type Children } from "./children"
@@ -50,6 +52,7 @@ import type {
   SearchAnswer,
   SearchQuery,
   RunnerSettingsPatch,
+  SlashCommand,
   ThreadPlace,
   ThreadState,
   ThreadSummary,
@@ -236,6 +239,11 @@ export type Runner = {
    */
   readonly recovered: Promise<void>
   /**
+   * The repository list and the trust marks (runner spec 5.11). Only the
+   * socket reaches it (rule 9): no command sets a mark.
+   */
+  readonly repositories: Repositories
+  /**
    * Stops each thread host in parallel, then the keep-awake and the store.
    * It writes no result: a cut turn resumes at the next start (spec 5.5).
    * A second call gets the same promise.
@@ -286,6 +294,11 @@ function refuseLargeMessage(command: Command): Receipt | null {
       message: `The message is over the size limit of an entry, ${ENTRY_MAX_BYTES / 1024} KiB. Send the text as a file.`,
     },
   }
+}
+
+/** The key of the list of slash commands of one provider in one folder. */
+function commandKey(provider: string, folder: string | undefined): string {
+  return JSON.stringify([provider, folder ?? null])
 }
 
 function modeOf(host: ThreadHost) {
@@ -345,6 +358,14 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     ...(options.now ? { now: options.now } : {}),
   })
+  const repositories = makeRepositories(store, {
+    // Claude Code reads the trust of a folder at the start of a session, so
+    // a turn that runs keeps the hooks it read. Stop it (runner spec 5.11).
+    onMarkGone: () => stopUntrustedTurns(),
+  })
+  // The marks of the first start hold no repository: read each one now, in
+  // the background. A stop during it ends the reads.
+  void repositories.fill().catch(() => {})
   // The keep-awake acts on the setting that the store keeps, so a change
   // holds after a restart (desktop shell spec 5.14).
   const keepAwake = options.keepAwake ?? makeKeepAwake()
@@ -372,10 +393,18 @@ export function startRunner(options: RunnerOptions): Runner {
    * the next start of the runner.
    */
   const hosts = new Map<string, ThreadHost>()
+  /** The threads whose queue starts now after a failed step opened them. */
+  const reopenStarts = new Set<string>()
   /** The modes of the driver of each thread, with their rank. */
   const modes = new Map<string, DriverModes>()
   /** The models of the driver of each thread. */
   const models = new Map<string, readonly DriverChoice[]>()
+  /**
+   * The last slash commands of each provider and folder, in memory only. A
+   * Claude thread has no agent before its first turn, so a new thread shows
+   * the list of the last thread of the same provider in the same folder.
+   */
+  const commandLists = new Map<string, readonly SlashCommand[]>()
   /** The listeners of `watch`. */
   const watchers = new Set<() => void>()
   const turns = new Map<
@@ -473,6 +502,52 @@ export function startRunner(options: RunnerOptions): Runner {
     }
   }
 
+  /**
+   * A trust mark went: in each thread whose folder no mark covers now, the
+   * queue empties, the turn stops, and the tasks of the agent in the
+   * background end, as a session keeps the hooks that it read at its start.
+   * A queued message that failed to start waits with no turn, and must not
+   * start later in a folder that the owner no longer trusts. The command id
+   * comes from the cause, so a second call for the same turn gets the first
+   * receipt.
+   */
+  function stopUntrustedTurns() {
+    if (stopped) return
+    const trust = new Map<string, boolean>()
+    for (const thread of list.summaries()) {
+      const host = hosts.get(thread.id)
+      const folder = thread.place.folder
+      if (host === undefined || folder === undefined) continue
+      const kept =
+        trust.get(folder) ?? repositories.trusted(folder).kind === "trusted"
+      trust.set(folder, kept)
+      if (kept) continue
+      const { turn } = thread
+      const queued = turn === undefined ? host.state().queued : []
+      void (async () => {
+        for (const message of queued) {
+          await command({
+            id: causeId(`untrust:${thread.id}:${message.id}`),
+            thread: thread.id,
+            type: "queue.remove",
+            queued: message.id,
+          })
+        }
+        if (turn !== undefined) {
+          await command({
+            id: causeId(`untrust:${thread.id}:${turn}`),
+            thread: thread.id,
+            type: "turn.cancel",
+            turn,
+          })
+        }
+        await host.endTasks()
+      })().catch(() => {
+        console.log(`The stop of the thread ${thread.id} failed.`)
+      })
+    }
+  }
+
   /** The pull requests of a thread, while the watch has a sign-in. */
   function pullRequestsOf(thread: string): Pick<ThreadSummary, "pullRequests"> {
     const pullRequests = watch?.pullRequests(thread)
@@ -505,6 +580,7 @@ export function startRunner(options: RunnerOptions): Runner {
     const host = makeThreadHost({
       ...(watch ? { pullRequest: watch.command } : {}),
       store,
+      repositories,
       files: attachments,
       thread,
       copies,
@@ -521,6 +597,12 @@ export function startRunner(options: RunnerOptions): Runner {
       },
       processes,
       held: () => store.settings().paused,
+      commandCache: {
+        get: (provider, folder) =>
+          commandLists.get(commandKey(provider, folder)),
+        set: (provider, folder, list) =>
+          commandLists.set(commandKey(provider, folder), list),
+      },
       now: clock,
       onChange() {
         countTurns()
@@ -543,11 +625,26 @@ export function startRunner(options: RunnerOptions): Runner {
         // crash, once the agent of the failed host stopped. A failed create
         // left no thread to start. A failure inside the restart check
         // leaves the thread stopped until the next start of the runner.
+        // The new host starts its queue, as at a start of the runner. A
+        // failure inside that start opens the thread with no start, so a
+        // step that keeps failing cannot loop.
         if (recovering) return
-        void agentStopped.then(() => {
+        const start = !reopenStarts.has(thread)
+        void agentStopped.then(async () => {
           if (stopped) return
           if (!store.threads().some((row) => row.id === thread)) return
-          void open(thread, { resume })
+          await open(thread, { resume })
+          const again = hosts.get(thread)
+          if (!start || stopped || store.settings().paused) return
+          if (again === undefined || again.closed || again.deleting) return
+          reopenStarts.add(thread)
+          try {
+            await again.pauseChanged()
+          } catch {
+            // The failed start opened the thread again, with no start.
+          } finally {
+            reopenStarts.delete(thread)
+          }
         })
       },
     })
@@ -686,7 +783,10 @@ export function startRunner(options: RunnerOptions): Runner {
     hasReceipt: (thread, one) =>
       store.receipts(thread).some((kept) => kept.command.id === one),
   })
-  const startedAt = (options.now ?? Date.now)()
+  // Take this before any host opens: open() writes restart results for cut
+  // turns and calls no onTurnEnded. The last seq of each log at this start:
+  // the recover counts a result at or before it, by log order, not by time.
+  const startSeqs = new Map(store.threads().map((row) => [row.id, row.lastSeq]))
   const ready = Promise.all(store.threads().map((row) => open(row.id))).then(
     () =>
       sweepShellRecords(records, { keep: named, booted: processes.bootedAt }),
@@ -784,7 +884,7 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   const recovered = ready.then(
-    () => (stopped ? undefined : children.recover(startedAt)),
+    () => (stopped ? undefined : children.recover(startSeqs)),
     () => undefined,
   )
 
@@ -844,6 +944,7 @@ export function startRunner(options: RunnerOptions): Runner {
     recovered,
     children,
     pulls,
+    repositories,
     shows,
     attachments,
     acpAgents,

@@ -246,7 +246,8 @@ The map of ACP:
 | `tool_call_update` | `tool.output` live for new content. `tool.result` at status `completed` or `failed` |
 | `plan` | The `plan` event (section 5.9) |
 | `current_mode_update`, `config_option_update` | `thread.update` of the mode or the model, when it differs from the setting |
-| `available_commands_update`, `user_message_chunk` | Skipped |
+| `available_commands_update` | The commands of the agent for the slash menu (thread protocol section 5.3). Not an event |
+| `user_message_chunk` | Skipped |
 | `PromptResponse.usage`, when it is there | `step.usage` |
 
 ### 5.5 Approvals and questions

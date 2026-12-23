@@ -38,6 +38,8 @@ export type KeyRow = {
   menu?: MenuCommand
   /** Only the browser app binds it: the shell has a menu key in its place. */
   browserOnly?: boolean
+  /** Only the shell binds it: the browser has its own key for it. */
+  shellOnly?: boolean
 }
 
 /** The rows, in the order of the key list. */
@@ -98,6 +100,23 @@ export const keyTable = [
     action: "Previous thread in the list",
     places: ["anywhere"],
     menu: "previous-thread",
+  },
+  // The browser has its own back and forward on these keys.
+  {
+    id: "back",
+    chord: { key: "[", mod: true },
+    action: "Back",
+    places: ["anywhere"],
+    menu: "back",
+    shellOnly: true,
+  },
+  {
+    id: "forward",
+    chord: { key: "]", mod: true },
+    action: "Forward",
+    places: ["anywhere"],
+    menu: "forward",
+    shellOnly: true,
   },
   {
     id: "needs-you",

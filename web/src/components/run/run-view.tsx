@@ -24,6 +24,7 @@ import {
   overlayHeight,
   PinnedBar,
   pillLift,
+  useBarFade,
   useBarRoom,
   useFollowToTarget,
   useAnchors,
@@ -503,6 +504,18 @@ function RunViewInner({
   usePillClear(anchors)
   useFollowToTarget(pinned?.anchorId ?? null)
   const barRoom = useBarRoom(leftAtEnd)
+  const barFade = useBarFade(anchors)
+  const barBox = React.useCallback(
+    (box: HTMLDivElement | null) => {
+      const room = barRoom(box)
+      const fade = barFade(box)
+      return () => {
+        if (typeof room === "function") room()
+        if (typeof fade === "function") fade()
+      }
+    },
+    [barRoom, barFade],
+  )
 
   const live = state === "running" || state === "waiting"
   const queued = state === "queued"
@@ -592,7 +605,7 @@ function RunViewInner({
   // The key starts the slide in of the bar when it comes out of hiding.
   const bar = pinnedBar !== null && (
     <div
-      ref={barRoom}
+      ref={barBox}
       inert={waitsHidden}
       className={cn(
         "pointer-events-none absolute inset-x-4 md:inset-x-5",

@@ -3,7 +3,7 @@
 // this file proves what the bridge does with it, on every CI run.
 
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { Agent, createServer } from "node:https"
@@ -28,6 +28,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await runner.stop()
+})
+
+// Each test reads only the requests that it sent itself.
+beforeEach(() => {
+  runner.requests.length = 0
 })
 
 /** A request of the scheme, with the initiator that Electron sets. */

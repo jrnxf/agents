@@ -168,6 +168,9 @@ export function appMenuTemplate(options: {
         item("Next thread", "next-thread"),
         item("Previous thread", "previous-thread"),
         { type: "separator" },
+        item("Back", "back"),
+        item("Forward", "forward"),
+        { type: "separator" },
         ...GO_SCREENS.map(({ label, path }): Item => ({
           id: `go:${path}`,
           label,

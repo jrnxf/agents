@@ -10,7 +10,12 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
-import { connect as tcpConnect, createServer, type Server } from "node:net"
+import {
+  connect as tcpConnect,
+  createServer,
+  type Server,
+  type Socket,
+} from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -98,12 +103,17 @@ const done: ResultEvent = {
  * Each turn: `pairs` text steps of `size` characters, then the result. Large
  * turns make a copy of several batches, so a drop can fall in the middle.
  */
-function startCore(turn: { pairs: number; size: number }): Runner {
+function startCore(turn: {
+  pairs: number
+  size: number
+  models?: Parameters<typeof makeFakeDriver>[0]["models"]
+}): Runner {
   const folder = mkdtempSync(join(tmpdir(), "hub-line-"))
   const core = startRunner({
     folder,
     makeDriver: ({ sink }) =>
       makeFakeDriver({
+        ...(turn.models === undefined ? {} : { models: turn.models }),
         sink,
         script: ({ kind, text }) => {
           const steps: FakeStep[] = []
@@ -203,19 +213,24 @@ async function runTurn(
         draft: { id: crypto.randomUUID(), text },
         how: "auto",
       }
-  // The same deadline as the wait for the result, so a receipt that never
-  // comes fails with its name before the limit of the test.
+  // The receipt and the result share one 20s budget, so a slow receipt and a
+  // turn that never ends fail with a name before the 30s limit of the test.
+  const deadline = Date.now() + 20_000
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(new Error(`Timed out: the receipt of the turn "${text}"`))
-    }, 20_000)
+    }, deadline - Date.now())
   })
   const receipt = await Promise.race([core.command(command), late]).finally(
     () => clearTimeout(timer),
   )
   expect(receipt.state).not.toBe("refused")
-  await waitFor(() => results(core, thread) > before, `the turn "${text}" ends`)
+  await waitFor(
+    () => results(core, thread) > before,
+    `the turn "${text}" ends`,
+    Math.max(0, deadline - Date.now()),
+  )
 }
 
 /** A pairing with a credential that the hub made for this runner. */
@@ -281,15 +296,20 @@ async function startProxy(hubPort: number, cutAfter: number) {
   let connections = 0
   let cut = false
   let own = ""
+  const sockets = new Set<Socket>()
   const server: Server = createServer((client) => {
     connections++
     const first = connections === 1
     let sent = 0
     let head = true
     const hub = tcpConnect(hubPort, "127.0.0.1")
+    sockets.add(client)
+    sockets.add(hub)
     const drop = () => {
       client.destroy()
       hub.destroy()
+      sockets.delete(client)
+      sockets.delete(hub)
     }
     hub.on("error", drop)
     client.on("error", drop)
@@ -318,7 +338,16 @@ async function startProxy(hubPort: number, cutAfter: number) {
   if (address === null || typeof address === "string")
     throw new Error("No port.")
   own = `127.0.0.1:${address.port}`
-  cleanups.push(() => new Promise<void>((done) => server.close(() => done())))
+  // `close` waits for each open connection. A try of the line that does
+  // not open probes the hub with `fetch`, which keeps its socket open, so
+  // the close waited past the 5s of the hook. The cleanup ends them first.
+  cleanups.push(
+    () =>
+      new Promise<void>((done) => {
+        for (const socket of sockets) socket.destroy()
+        server.close(() => done())
+      }),
+  )
   return {
     url: `http://127.0.0.1:${address.port}`,
     cut: () => cut,
@@ -339,7 +368,12 @@ test("a drop and a hub restart leave the copy short of the log", async () => {
   const port = hub.server.port
   cleanups.push(() => hub.server.stop())
   const proxy = await startProxy(port, 1_500_000)
-  const line = startLine(core, await pairingFor(core, proxy.url))
+  // The backoff grows while the hub is down, and a line that was open for
+  // less than 60s keeps it. With full jitter, the try after the restart
+  // can come up to 60s later, past the 20s wait. A fixed jitter of 0.01
+  // keeps each wait under 0.6s.
+  const timers = { ...systemTimers, random: () => 0.01 }
+  const line = startLine(core, await pairingFor(core, proxy.url), timers)
 
   await waitFor(() => proxy.cut(), "the proxy cuts the first line")
   await waitFor(() => copyEquals(core, thread), "the copy after the drop")
@@ -491,4 +525,50 @@ test("a held line lets a turn end", async () => {
   // The line saw the turn: it sent the index of the new thread, and the hub
   // still owes the answer.
   await waitFor(() => indexed.has(thread), "the index of the thread")
+}, 30_000)
+
+/** The model choices of the state that the hub keeps for a thread. */
+async function storedModelChoices(thread: string): Promise<unknown[] | null> {
+  const rows = await db.query<{
+    state: { options?: { id: string; choices: unknown[] }[] } | null
+  }>("SELECT state FROM thread_copies WHERE thread_id = $1", [thread])
+  const model = rows[0]?.state?.options?.find((one) => one.id === "model")
+  return model?.choices ?? null
+}
+
+// Bug: an agent with a 5 MB model name (a repository `opencode.json`) made a
+// state frame over the 4 MB limit of the hub. The hub closed the line with
+// 1009, and the line opened and closed again without end.
+test("a huge model list does not close the hub line again and again", async () => {
+  const core = startCore({
+    pairs: 1,
+    size: 10,
+    models: [{ value: "huge", label: "x".repeat(5_000_000) }],
+  })
+  await core.ready
+  const thread = crypto.randomUUID()
+  await runTurn(core, thread, "Start", true)
+  const hub = startHub()
+  cleanups.push(() => hub.server.stop())
+  let welcomes = 0
+  hub.line.onReady((runner) => {
+    if (runner === core.id) welcomes += 1
+  })
+  startLine(core, await pairingFor(core, hub.server.url))
+
+  // A check of order, not of time: the hub keeps the state only from a
+  // frame under its limit, and the line that sent it is still the first.
+  await waitFor(
+    async () => (await storedModelChoices(thread)) !== null,
+    "the hub keeps the state of the thread",
+  ).catch((error: unknown) => {
+    throw new Error(`${String(error)}, after ${welcomes} welcomes`, {
+      cause: error,
+    })
+  })
+  const choices = (await storedModelChoices(thread)) ?? []
+  expect(Buffer.byteLength(JSON.stringify(choices))).toBeLessThanOrEqual(
+    128 * 1024,
+  )
+  expect(welcomes).toBe(1)
 }, 30_000)

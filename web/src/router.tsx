@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query"
+import { QueryClientProvider, useQuery } from "@tanstack/react-query"
 import {
   Outlet,
   RouterProvider,
@@ -17,7 +17,12 @@ import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { startPlanLimits } from "@/api/limits"
 import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
-import { chipAgents } from "@/api/new-thread-view"
+import {
+  chipAgents,
+  openingAgent,
+  repositoryMode,
+  textAgents,
+} from "@/api/new-thread-view"
 import {
   hasProtocolSource,
   isProtocolThread,
@@ -33,6 +38,7 @@ import {
   machineQuery,
   queryClient,
   recentQuery,
+  repositoriesQuery,
   runQuery,
   remindersQuery,
   scheduleQuery,
@@ -63,6 +69,7 @@ import { hostLoader, hostScreen } from "@/components/workspace/parts"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
 import { isPhoneNow, useIsPhone } from "@/hooks/use-media-query"
 import { shell, readsHost } from "@/lib/shell"
+import { useWantedDefaults } from "@/lib/thread-defaults"
 import {
   AgentScreen,
   AgentSkeleton,
@@ -127,7 +134,14 @@ const shellRoute = createRoute({
 // runner that does not answer still shows the page, with an error line.
 // Else the chips under the composer show the next scheduled run, and the
 // one that ran last comes first. Both load here, so the chips do not move.
+// An agent that picks its repository at each start sets the shape of the
+// composer with the repository of its last run, so its runs load here too.
+// The repository list does not hold the loader: when the composer opens on
+// such an agent, the page waits for it under the skeleton, 3s at most from
+// the start of the load (useListWait).
+const shapeWait = 3000
 const newThreadLoader = async () => {
+  const started = Date.now()
   const client = await protocolClient()
   if (client !== null) {
     const down = await Promise.all([
@@ -137,18 +151,32 @@ const newThreadLoader = async () => {
       () => false,
       () => true,
     )
-    return { client, down }
+    return { client, down, texts: [], started }
   }
   const [agents] = await Promise.all([
     queryClient.ensureQueryData(agentsQuery),
     queryClient.prefetchQuery(scheduleQuery),
   ])
+  const chips = chipAgents(agents.agents)
+  const chipIds = new Set(chips.map((agent) => agent.id))
+  const pick = [
+    ...chips,
+    ...textAgents(agents.agents).filter((agent) => !chipIds.has(agent.id)),
+  ].filter((agent) => repositoryMode(agent).kind === "pick")
+  // Started, not awaited. It retries as the composer would, and the composer
+  // joins the read in flight, so a failed list costs no extra read.
+  if (pick.length > 0) void queryClient.prefetchQuery(repositoriesQuery)
   await Promise.all(
-    chipAgents(agents.agents).map((agent) =>
+    [...chips, ...pick.filter((agent) => !chipIds.has(agent.id))].map((agent) =>
       queryClient.prefetchQuery(recentQuery(agent.id)),
     ),
   )
-  return { client: null, down: false }
+  return {
+    client: null,
+    down: false,
+    texts: textAgents(agents.agents),
+    started,
+  }
 }
 
 type NewThreadData = Awaited<ReturnType<typeof newThreadLoader>>
@@ -163,11 +191,19 @@ function NewThreadPendingBody() {
 
 function NewThreadBody({
   agent,
-  data: { client, down },
+  data: { client, down, texts, started },
 }: {
   agent: string | undefined
   data: NewThreadData
 }) {
+  // The composer takes its shape from the agent it opens on, so only that
+  // agent makes the page wait.
+  const wanted = useWantedDefaults()
+  const opening = openingAgent(texts, agent, wanted.agent)
+  const waiting = useListWait(
+    opening !== undefined && repositoryMode(opening).kind === "pick",
+    started,
+  )
   if (client !== null) {
     return (
       <ProtocolNewThreadPage
@@ -179,7 +215,39 @@ function NewThreadBody({
       />
     )
   }
+  if (waiting) return <NewThreadSkeleton />
   return <NewThreadScreen agent={agent} />
+}
+
+/**
+ * True while the page waits for the repository list under the skeleton: the
+ * opening agent picks its repository at each start, the list has not come,
+ * and 3s have not passed since the load started. The first failure ends the
+ * wait, while the read of the loader goes on with its retries. This observer
+ * starts no read of its own: it joins the one of the loader. The wait holds
+ * only the first paint: once the composer shows, a switch to another agent
+ * does not bring the skeleton back.
+ */
+function useListWait(pick: boolean, started: number): boolean {
+  const [shown, setShown] = React.useState(false)
+  const list = useQuery({
+    ...repositoriesQuery,
+    enabled: pick && !shown,
+    retry: false,
+    retryOnMount: false,
+  })
+  const [late, setLate] = React.useState(false)
+  React.useEffect(() => {
+    if (!pick || shown) return
+    const timer = setTimeout(
+      () => setLate(true),
+      Math.max(0, started + shapeWait - Date.now()),
+    )
+    return () => clearTimeout(timer)
+  }, [pick, shown, started])
+  const waiting = pick && list.isPending && list.failureCount === 0 && !late
+  if (!waiting && !shown) setShown(true)
+  return waiting && !shown
 }
 
 /** `?agent=` of the new thread page: the agent that the form picks. */
