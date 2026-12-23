@@ -1,4 +1,4 @@
-import { titleOf } from "@jrnxf/agents/chat/client"
+import { hubRefusedDevice, titleOf } from "@jrnxf/agents/chat/client"
 import * as React from "react"
 
 import { appThreadList } from "@/api/thread-sources"
@@ -186,6 +186,23 @@ export function useHasHub(): boolean {
   const snapshot = useThreadListSnapshot()
   return snapshot.sources.some(
     (source) => source.config.kind !== "runner" && source.connection === "open",
+  )
+}
+
+/**
+ * True when the hub refused this device with a 401 (sign-in spec 5.11): the
+ * owner removed it, or its credential expired. False with no list above, as
+ * a screen outside the shell has no hub source.
+ */
+export function useHubRefusedDevice(): boolean {
+  const context = React.useContext(ThreadListContext)
+  const list = context?.list ?? null
+  const subscribe = React.useCallback(
+    (listener: () => void) => list?.subscribe(listener) ?? (() => undefined),
+    [list],
+  )
+  return React.useSyncExternalStore(subscribe, () =>
+    list === null ? false : hubRefusedDevice(list.snapshot().sources),
   )
 }
 
