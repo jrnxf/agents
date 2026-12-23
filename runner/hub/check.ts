@@ -63,11 +63,12 @@ export async function checkWelcome(
 ): Promise<WelcomeNext> {
   if (typeof frame !== "object" || frame === null) return "other"
   if (!("type" in frame) || frame.type !== "welcome") return "other"
+  // Only a missing or empty id means a hub from before the field. An id of
+  // another type is a bad frame: the schema below refuses it.
   const hub = "hub" in frame ? frame.hub : undefined
-  if (typeof hub !== "string" || hub === "") {
-    // A hub from before the field. Its id is not known, so the pairing and
-    // its credential stay: the owner updates the hub, and the runner
-    // connects after its next start.
+  if (hub === undefined || hub === "") {
+    // Its id is not known, so the pairing and its credential stay: the
+    // owner updates the hub, and the runner connects after its next start.
     log(
       `The hub at ${paired.url} sent no hub id in its welcome. The runner closed the line and stops its tries. Update the hub.`,
     )
