@@ -28,10 +28,12 @@ function opened(
   return { calls, abort, stream }
 }
 
+// A stream with no frames: it ends only when the stream closes.
 async function* quiet(signal: AbortSignal): AsyncGenerator<string, void> {
   await new Promise((resolve) =>
     signal.addEventListener("abort", resolve, { once: true }),
   )
+  yield* []
 }
 
 async function* one(): AsyncGenerator<string, void> {
