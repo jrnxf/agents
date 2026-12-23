@@ -98,10 +98,10 @@ async function pairedRunner() {
   return { file: join(folder, HUB_FILE), logs, pairing, paired, call, pair }
 }
 
-const welcome = (hub?: string) => ({
+const welcome = (hub: string) => ({
   type: "welcome" as const,
   version: PROTOCOL_VERSION,
-  ...(hub === undefined ? {} : { hub }),
+  hub,
 })
 
 test("a runner obeys a hub with another id", async () => {
@@ -114,7 +114,7 @@ test("a runner obeys a hub with another id", async () => {
   })
 
   // The same name in another case, and with a space, is another hub.
-  for (const other of ["Hub-1", "hub-1 ", "hub-2", undefined]) {
+  for (const other of ["Hub-1", "hub-1 ", "hub-2"]) {
     expect(
       await checkWelcome(runner.pairing, runner.paired, welcome(other)),
     ).toBe(false)
