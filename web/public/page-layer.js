@@ -56,6 +56,7 @@ const selectionOf = bound(Document.prototype, "getSelection")
 const createRange = bound(Document.prototype, "createRange")
 const querySelectorAll = bound(Document.prototype, "querySelectorAll")
 const createElement = bound(Document.prototype, "createElement")
+const removeNode = bound(Element.prototype, "remove")
 const listen = bound(EventTarget.prototype, "addEventListener")
 const bodyOf = getter(Document.prototype, "body")
 const rootOf = getter(Document.prototype, "documentElement")
@@ -84,6 +85,17 @@ const UNIQUE_TRIES = 32
 // the page: no element of the page can clobber `currentScript` yet. Only
 // this script has the nonce, and the app drops a message without it.
 const NONCE = document.currentScript?.nonce ?? ""
+
+// The policy meta names the nonce in its content, and a style of the page
+// could read an attribute through a selector. So the layer removes the meta
+// before the parser reaches the page. A policy from a meta stays in force
+// after its element is gone (page-document.ts).
+for (const meta of querySelectorAll(
+  document,
+  'meta[http-equiv="Content-Security-Policy" i]',
+)) {
+  removeNode(meta)
+}
 const post = (message) =>
   parent.postMessage({ source: SOURCE, nonce: NONCE, ...message }, "*")
 

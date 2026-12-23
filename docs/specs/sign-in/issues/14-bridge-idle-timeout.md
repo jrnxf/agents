@@ -17,9 +17,9 @@ Main answered 504 for a small body. The buffers took the body, so the end of the
 The scope is each request with a body, to the runner or to the hub.
 
 1. The bridge writes the body in slices of 64 KiB. A slice is a view of the chunk, not a copy. Electron gives a file as one chunk, and one write of it all would show no progress until its end.
-2. While a write waits for the source, a send timer runs. Each write that the socket takes starts it again. So a slow link that still moves bytes is not cut.
+2. While a write waits for the source, a send timer runs. Each write that the socket takes starts it again. So a slow link that still moves bytes is not cut while the body goes out. The flush comes when the last bytes enter the socket buffers, so the source may still be reading them after it. Item 4 covers that time.
 3. On a stall, the bridge closes the socket to the source, gives the bytes of the request back to the budget, and answers 504, as for the answer timer.
-4. At the flush of the body, the answer timer takes over (`ANSWER_TIMEOUT_MS`, 10s). A request with no body starts the answer timer at once, as before.
+4. At the flush of the body, the answer timer takes over with the longer of `ANSWER_TIMEOUT_MS` and `SEND_IDLE_TIMEOUT_MS`, so 60s. nginx `proxy_read_timeout` (default 60s) also starts once the request has gone out. A request with no body starts the answer timer at once with `ANSWER_TIMEOUT_MS`, 10s, as before.
 5. The send timer is `SEND_IDLE_TIMEOUT_MS`, 60s, as nginx does. Comparable proxies:
    - nginx `proxy_send_timeout`: "a timeout for transmitting a request to the proxied server ... only between two successive write operations". Default 60s.
    - nginx `client_body_timeout`: the same rule for reading the body of a client, also between two successive reads. Default 60s.
@@ -30,6 +30,7 @@ The scope is each request with a body, to the runner or to the hub.
 - A test with a hub that takes the connection and never reads, and a short send timer, gets 504. With no send timer, it gets no answer.
 - A test with a hub that reads one 24 MiB chunk after 1s, and an answer timer of 500ms, gets 201.
 - A request with a body to a host that drops the SYN gets 504 after the send timer.
+- A test with a hub that reads a 64 KiB body after 800ms, and an answer timer of 300ms, gets 201. The body fits the socket buffers, so the flush comes at once. With only the answer timer after the flush, it gets 504 at 300ms.
 
 ## Tests
 
@@ -37,3 +38,4 @@ In `desktop/main/bridge.test.ts`:
 
 1. "an upload to a hub that takes the connection and never reads gets 504"
 2. "a large upload to a slow hub reaches it, and the timer waits for the body"
+3. "an upload that fits the socket buffers, to a hub that reads it after the answer timer, gets 201"
