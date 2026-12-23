@@ -121,9 +121,9 @@ function fakePairing() {
       paired = null
       return answer()
     },
-    // No `GET /v1/info`: a 401 gives `signin_required`, as for a hub that
-    // cannot be reached.
-    hubIdAt: async () => null,
+    // `GET /v1/info` names the hub of the pairing: a 401 gives
+    // `signin_required`.
+    hubIdAt: async () => PAIRED.hub.id,
   }
   return { pairing, refused }
 }
