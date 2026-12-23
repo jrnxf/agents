@@ -290,7 +290,9 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 | Both | `seen` | The seen mark of a thread grew on this side (section 5.16) |
 | Both | `ping`, `pong` | The line is alive |
 
-The `hub` of `welcome` is required. The runner checks it against the id in its `hub.json`, and closes a line to another hub with `hub_mismatch` (sign-in spec 5.8). The field came with no new protocol version: no line client read or sent the old `welcome` then (hub copy issue 04 was not built), so no peer speaks the old shape.
+The `hub` of `welcome` is required. The runner checks it against the id in its `hub.json`, and closes a line to another hub with `hub_mismatch` (sign-in spec 5.8).
+
+A required field breaks rule 7, and this one is a deliberate exception. It came with no new protocol version, for two reasons. An older reader is safe: the schema is a loose object, so a reader that does not know `hub` skips it, and no line client read the old `welcome` then (hub copy issue 04 was not built). The case that remains is a new runner and an older hub that was not deployed again: that hub sends a `welcome` with no `hub`. So a runner that gets a `welcome` with no `hub` closes the line, stops its tries and says "Update the hub", the same as for a `welcome` with a version that it does not speak (hub copy spec 5.4).
 
 The rules of the copy:
 
