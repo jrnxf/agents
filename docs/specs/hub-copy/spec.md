@@ -166,7 +166,7 @@ The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 The known flaw of a long socket is a socket that died in a sleep and gives no close event (protocol question 7.1). A Mac sleeps. So each side checks the other.
 
 - **The hub** sets `idleTimeout: 60` on the WebSocket. Bun pings before the timeout and closes a line that gives no pong (section 2.4).
-- **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again.
+- **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again. A frame before `welcome` does not count, so a line with no `welcome` 45s after the connect is dropped too.
 - **A wake.** The runner runs a timer each 5s. When the wall clock moved 15s more than the timer, the Mac slept. The runner then closes the line and connects at once, with no backoff. So a wake reconnects in about 5s, not 45s.
 - **The backoff.** 1s, then double, at most 60s, with full jitter. It resets after a line stays open for 60s. This follows T3 Code (section 2.5).
 - **What stops the tries**: 4401, 4403, 4426, and a 401 on the upgrade. The runner shows the reason in `GET /v1/hub` (sign-in spec section 5.8).
@@ -271,7 +271,10 @@ Section 6.1.5 holds the costly choice. The pick: the runner sends each file that
 - These are the two new paths that a runner credential reaches. The sign-in spec lists the line path and `DELETE /v1/runners/current` today. This spec adds these two.
 - The runner sends a file after the batch that names it is acked, and before it sends more files of later batches. A file never blocks a batch (rule 3).
 - The limits are the limits of the runner store: an image up to 10 MiB, another file up to 50 MiB (the build 3 plan, decision 5, from T3 Code).
+- `POST /v1/attachments?name=` on the hub takes the bytes of a device, with the codes of the same path on the runner (issue 11). The SHA-256 of the bytes is the id, and the same bytes again answer the same id with no new file.
 - `GET /v1/attachments/:id` on the hub serves the bytes to a device. A file that has not come yet answers 404 with `file_pending`. The screen shows "On the Mac. Not copied yet."
+- Each put has a time limit for its whole body: 60s, then its length at 32 KiB/s, with 408 `timeout` after it (issue 11). A file of 50 MiB gets about 27.7m. So a body that trickles cannot hold its count of the free disk for as long as it stays connected.
+- A device puts a file again before a command when its last put is older than 1h (issue 11). A younger put is safe inside the 24h of the sweep.
 - A daily sweep deletes each file that no entry and no waiting or sent command names, once its last put is older than 24h. A sent command goes back to waiting after a drop, so its files stay (issue 10).
 
 ### 5.11 Push

@@ -95,7 +95,7 @@ A turn of a runner thread is a segment, as a run of a host chat is today. Its fi
 The new events:
 
 - `thread.start`: the first entry. It holds the title, the runner, the place (the repository, the branch and the folder), the provider, the model, the permission mode and, for a child thread, its parent.
-- `thread.update`: a change of the title, the model, the permission mode or the archived mark. It holds only the fields that changed.
+- `thread.update`: a change of the title, the model, the permission mode or the archived mark. It holds only the fields that changed. `by: "agent"` marks a permission mode that the agent took by itself (Claude Code enters plan mode). A change with no `by` comes from the owner.
 - `question`: the agent asks the owner one to four questions, and its turn waits (question 7.6). It holds an `id`, the `step` and `toolUseId` of the call, `questions` and the state `pending`. Each question has the shape of the Agent SDK's AskUserQuestion input: `question`, `header`, `options` (2 to 4, each with `label`, `description` and an optional `preview`) and `multiSelect`.
 - `question.update`: the question closed. Its state is `answered`, `skipped` or `cancelled` (the turn ended first). An answered one holds `answers`, one reply for each question in order: `{ labels }` for the picked options, `{ text }` for the owner's own text, or `{ skipped: true }` for a question that the owner skipped. A reply holds exactly one of these fields. A skip and a cancel hold `answers: null`. So a reader of the log shows the card in its last state, and `replayQuestions` gives that state. A reader that meets a close state it does not know shows the card as closed, not as pending.
 
@@ -486,7 +486,7 @@ This section makes the tail read of section 5.4 exact. The owner picked whole tu
 A page holds whole turns too, with a stop at 1,000,000 bytes (question 7.3).
 
 - `GET /v1/threads/:thread/history?before=<cursor>&turns=<n>`. `turns` is 1 to 20, and 5 when left out.
-- The answer is `{ entries, before, turns }`. `entries` are in the shape of `entrySchema` (`{ seq, at, turn?, event }`), in `seq` order, up to the entry before the cursor. `before` is the cursor before the first entry of the page, or null when the page starts at `seq` 1. `turns` is the count of turn starts before the page.
+- The answer is `{ entries, before, turns }`. `entries` are in the shape of `entrySchema` (`{ seq, at, turn?, event }`), in `seq` order, up to and including the entry of the cursor. `before` is the cursor of the entry before the first entry of the page, or null when the page starts at `seq` 1. `turns` is the count of turn starts before the page.
 - A page is a range of `seq` with no hole: from the start of the turn `n` turns back to the cursor. It holds each entry in that range, the late entries of an older turn too.
 - A page stops at a turn start once it passes 1,000,000 bytes, the size of a batch of the line. It always holds at least one turn start, or the entries from the last start to the cursor. A cursor that falls inside a turn gives the rest of that turn as the first part of the page. That rest counts as one of the `n` turns.
 - A page that reaches `seq` 1 holds the entries before the first turn.

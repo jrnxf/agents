@@ -105,7 +105,17 @@ type DraftFile = {
   /** The reference of the source, once the upload is in. */
   ref: AttachmentRef | null
   abort: AbortController
+  /** The bytes, for a put again before a send. */
+  file: File
 }
+
+/**
+ * A file whose last put is older than this goes up again before a send
+ * (hub copy issue 11). The hub keeps a file 24h after its last put, so a
+ * draft that waits a day still sends a file that the hub holds. A younger
+ * put needs no second one: the command reaches the hub well inside the 24h.
+ */
+const PUT_AGAIN_AFTER_MS = 60 * 60 * 1000
 
 /** Stops the upload of a file and frees its thumbnail. */
 function freeFile(file: DraftFile) {
@@ -295,6 +305,17 @@ export function ThreadComposer({
   // The draft now, for "Send as a file": the upload takes time, and an
   // edit in that time must not go lost.
   const draftNow = React.useRef({ text, files, notes })
+  // The time of the last put of each file, by its key: from the render
+  // that shows its upload in.
+  const putAt = React.useRef(new Map<string, number>())
+  React.useEffect(() => {
+    const now = Date.now()
+    for (const f of files) {
+      if (f.ref !== null && !putAt.current.has(f.key)) {
+        putAt.current.set(f.key, now)
+      }
+    }
+  }, [files])
   React.useEffect(() => {
     draftNow.current = { text, files, notes }
   }, [text, files, notes])
@@ -359,8 +380,64 @@ export function ThreadComposer({
   // A draft with notes and no text can send (notes spec 5.7).
   const empty = text.trim() === "" && files.length === 0 && notes.length === 0
 
+  /**
+   * Puts each file whose last put is old again, then calls `go`. Gives
+   * false when no file is old: the caller goes on. The same bytes answer
+   * the same id. Send shows the wait, and an edit in that time keeps the
+   * draft in the field.
+   */
+  function putAgainFirst(how: SendHow, go: (how: SendHow) => void): boolean {
+    const now = Date.now()
+    const old = files.filter(
+      (f) =>
+        f.ref !== null &&
+        now - (putAt.current.get(f.key) ?? now) > PUT_AGAIN_AFTER_MS,
+    )
+    if (old.length === 0) return false
+    const upload = new AbortController()
+    filingNow.current = upload
+    setFiling(true)
+    const before = draftNow.current
+    void (async () => {
+      let failed: string | null = null
+      for (const f of old) {
+        try {
+          const ref = await client.upload(f.file, f.name, upload.signal)
+          if (ref.id !== f.ref?.id) {
+            failed = `${f.name}: the file changed on this device. Add it again.`
+            break
+          }
+          putAt.current.set(f.key, Date.now())
+        } catch (failure: unknown) {
+          failed = `${f.name}: ${reasonOf(failure)}`
+          break
+        }
+      }
+      // The owner left the thread: nothing goes, and the draft stays.
+      if (upload.signal.aborted) return
+      filingNow.current = null
+      setFiling(false)
+      if (failed !== null) {
+        setError(failed)
+        return
+      }
+      const after = draftNow.current
+      if (
+        after.text !== before.text ||
+        after.files !== before.files ||
+        after.notes !== before.notes
+      ) {
+        setError("The message changed during the upload. Send it again.")
+        return
+      }
+      go(how)
+    })()
+    return true
+  }
+
   function submit(how: SendHow) {
     if (empty || uploading || filingNow.current !== null || controls.off) return
+    if (putAgainFirst(how, submit)) return
     const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
     const draft = draftOf({ text, attachments: refs, notes })
     // The entry limit, before the send: the runner refuses the same drafts.
@@ -393,6 +470,7 @@ export function ThreadComposer({
       setError("Wait for the files to upload.")
       return
     }
+    if (putAgainFirst(how, (next) => void sendAsFile(next))) return
     const before = { text, files, notes }
     const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
     const draft = draftOf({ text, attachments: refs, notes })
@@ -447,6 +525,7 @@ export function ThreadComposer({
     setLarge(null)
     appDrafts.write(threadId, { text: "", notes: [] })
     for (const f of files) freeFile(f)
+    putAt.current.clear()
     setFiles([])
     setError(null)
     void dispatch({
@@ -554,6 +633,7 @@ export function ThreadComposer({
         preview: kind === "image" ? URL.createObjectURL(file) : null,
         ref: null,
         abort: new AbortController(),
+        file,
       }
       setFiles((all) => [...all, entry])
       client.upload(file, file.name, entry.abort.signal).then(
@@ -750,6 +830,7 @@ export function ThreadComposer({
                     note={sizeLabel(f.bytes)}
                     onRemove={() => {
                       freeFile(f)
+                      putAt.current.delete(f.key)
                       setFiles((all) => all.filter((x) => x.key !== f.key))
                       field.current?.focus()
                     }}

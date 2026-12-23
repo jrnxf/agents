@@ -57,6 +57,12 @@ test("a git planted in a home folder of the PATH does not run", () => {
   }
 })
 
+test("an owner tool that no trusted folder holds throws", () => {
+  expect(() => ownerTool("no-such-tool-for-the-runner")).toThrow(
+    "was not found",
+  )
+})
+
 test("an ACP agent found only in a home folder of the PATH does not run", async () => {
   const folder = mkdtempSync(join(homedir(), ".planted-"))
   const ran = join(folder, "ran")
@@ -72,6 +78,9 @@ test("an ACP agent found only in a home folder of the PATH does not run", async 
     expect(existsSync(ran)).toBe(false)
     expect(check).toMatchObject({ ready: false })
     expect(check.ready ? "" : check.reason).toContain("was not found")
+    expect(() =>
+      agentCommand("no-such-agent-for-the-runner", "/usr/bin:/bin"),
+    ).toThrow("was not found")
   } finally {
     process.env.PATH = path
     rmSync(folder, { recursive: true, force: true })
@@ -110,7 +119,7 @@ test("an interpreter in a folder that an agent can write is refused", () => {
     writeFileSync(script, `#!${join(folder, "node")}\n`)
     chmodSync(script, 0o755)
     expect(() => scriptCommand(script, "/usr/bin:/bin")).toThrow(
-      "in a folder that an agent can write",
+      "is in a folder that the runner does not trust",
     )
     expect(existsSync(ran)).toBe(false)
   } finally {
@@ -132,7 +141,7 @@ test("an ACP agent named by an absolute path in a home folder does not run", asy
     expect(existsSync(ran)).toBe(false)
     expect(check).toMatchObject({ ready: false })
     expect(check.ready ? "" : check.reason).toContain(
-      "found only in a folder that an agent can write",
+      "is in a folder that the runner does not trust",
     )
   } finally {
     rmSync(folder, { recursive: true, force: true })
@@ -173,16 +182,23 @@ test("a missing interpreter is refused", () => {
   }
 })
 
-// A shared folder that others can write, as on a stock Mac or Linux. An agent
+// A shared folder that others can write, on each stock Mac and Linux. An agent
 // makes a folder of its own there, owned by the runner user with mode 755.
-const shared = ["/Library/Caches", "/dev/shm"].find(
-  (folder) => existsSync(folder) && (statSync(folder).mode & 0o002) !== 0,
-)
+const shared =
+  process.platform === "darwin"
+    ? "/Library/Caches"
+    : process.platform === "linux"
+      ? "/dev/shm"
+      : undefined
 
 test.skipIf(shared === undefined)(
-  "a folder below one that others can write is not trusted (skips with no /Library/Caches or /dev/shm that others can write)",
+  "a folder below one that others can write is not trusted (skips only on a system other than macOS and Linux)",
   () => {
-    const folder = mkdtempSync(join(shared ?? "/nowhere", "planted-"))
+    const stock = shared ?? "/nowhere"
+    if (!existsSync(stock) || (statSync(stock).mode & 0o002) === 0) {
+      throw new Error(`${stock} is missing or others cannot write it`)
+    }
+    const folder = mkdtempSync(join(stock, "planted-"))
     const ran = join(folder, "ran")
     const path = process.env.PATH
     try {

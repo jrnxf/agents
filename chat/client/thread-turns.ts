@@ -89,7 +89,7 @@ export type ThreadStep = {
 /**
  * The live row: "Run `bun test`", or "Thinking", with the time of the turn.
  * `key` names what the row shows (`step:<n>` for a call, `thinking`), so a
- * call whose input comes after it opens stays the same row.
+ * row whose clock or argument changes stays the same row.
  */
 export type LiveRow = {
   key: string
@@ -189,10 +189,25 @@ export type ThreadTurn = {
   /**
    * The row under the text while the turn runs: the call that runs, or
    * "Thinking". Null while text streams, as the text shows the work, and for
-   * 750ms after a text ends, so a short pause shows no word. Null when the
-   * turn does not run or waits.
+   * 750ms after a text ends, so a short pause shows no word. Null for up to
+   * 1000ms after a text ends while the next call waits for its input, so
+   * the call shows as its input comes. Null when the turn does not run or
+   * waits.
    */
   liveStep: LiveRow | null
+  /**
+   * True in the wait after a text ends (`LIVE_QUIET_MS`, or
+   * `LIVE_CALL_QUIET_MS` while the next call waits): `liveStep` is null, but
+   * a row that still says "Thinking" keeps it. Else the row left for the
+   * wait and came back, and the turn moved by a line.
+   */
+  liveQuiet: boolean
+  /**
+   * The key of the newest call that runs with no input yet (`step:<n>`), so
+   * the row can count its reveal from its open. Null when no call waits for
+   * its input, or the turn does not run or waits.
+   */
+  liveOpening: string | null
   /**
    * The texts of the turn before its answer, in order. They stay in view
    * while the turn runs and after it ends, so nothing folds away at the end.
@@ -229,11 +244,22 @@ export type ThreadTurn = {
 }
 
 export type ThreadTurnsInput = {
-  log: Pick<ThreadLog, "entries" | "turns" | "state">
+  /**
+   * The log. With `before` (a tail, thread protocol 5.13), a turn whose
+   * start the log does not hold yet stays out until its page loads.
+   */
+  log: Pick<ThreadLog, "entries" | "turns" | "state"> &
+    Partial<Pick<ThreadLog, "before">>
   /** The time now, on the clock of the runner. */
   now: number
   /** Formats a reset time ("18:00"). Unset: the local hour and minute. */
   clock?: (ms: number) => string
+  /**
+   * The folder of the place from the summary of the thread, for a tail that
+   * holds no `thread.start` yet: the paths of a step stay the same when the
+   * last page lands.
+   */
+  placeFolder?: string | null
 }
 
 const emptyRun: RunView["steps"] = []
@@ -425,12 +451,34 @@ function threadStep(
 export const LIVE_QUIET_MS = 750
 
 /**
+ * How long the row says no new word after a text ends while the next call
+ * waits for its input. A call whose input comes in this time shows as its
+ * input comes, as no new "Thinking" holds the row. With the 1s tick of the
+ * thread view and the 300ms reveal, "Thinking" shows 1.3s to 2.3s after the
+ * text ends. In a real turn of seven calls the inputs came 392ms to 2,087ms
+ * after the open, and 1000ms keeps the row empty no longer than a text then
+ * a call did before (about 1s). A call whose input comes after "Thinking"
+ * showed takes its place after 200ms (`holdLive`).
+ */
+export const LIVE_CALL_QUIET_MS = 1000
+
+/** `liveStepOf` in the wait after a text: no new word, see `liveQuiet`. */
+const QUIET = "quiet"
+
+/**
  * The live row of a running turn, with the time of the turn. A call shows
- * its verb and argument. A thought, a gap between two steps and a text with
- * no word yet say "Thinking". A text that streams has no row: the text shows
- * the work, and the row stays until its first word, so the two swap in one
- * frame. After a text ends the row waits `LIVE_QUIET_MS`, so a short pause
- * flashes no word.
+ * its verb and argument. A thought, a gap between two steps, a text with no
+ * word yet and a call with no input yet say "Thinking". The verb and the
+ * argument of a call come from its input, which the Claude driver streams
+ * after the call opens: 444ms to 6.9s in a stored run. A bare "Run" showed
+ * then. The Codex TUI draws a command only with its begin event, which
+ * carries the command. A call that runs with its input comes before a newer
+ * call with none, so a call in parallel does not give way to "Thinking"
+ * while the newer one streams. A text that streams has no row: the text
+ * shows the work, and the row stays until its first word, so the two swap
+ * in one frame. After a text ends the row waits `LIVE_QUIET_MS`, so a short
+ * pause flashes no word. A call that opens right after a text keeps the row
+ * empty for `LIVE_CALL_QUIET_MS`, so it shows as its input comes.
  */
 function liveStepOf(
   steps: readonly StreamStep[],
@@ -438,14 +486,24 @@ function liveStepOf(
   waits: readonly Wait[],
   now: number,
   workMs: number,
-): LiveRow | null {
-  const open =
-    steps.findLast((s) => s.kind === "tool" && s.status === "running") ??
-    steps.findLast((s) => s.status === "running")
-  if (open?.kind === "tool") {
-    const { verb, argument } = threadStep(open, folder, waits, now)
-    return { key: `step:${open.step}`, verb, argument, ms: workMs }
+): LiveRow | typeof QUIET | null {
+  const call = steps.findLast(
+    (s) => s.kind === "tool" && s.status === "running" && s.input !== null,
+  )
+  const waiting = steps.findLast(
+    (s) => s.kind === "tool" && s.status === "running" && s.input === null,
+  )
+  if (call !== undefined) {
+    const { verb, argument } = threadStep(call, folder, waits, now)
+    return { key: `step:${call.step}`, verb, argument, ms: workMs }
   }
+  if (waiting !== undefined) {
+    const before = steps[steps.indexOf(waiting) - 1]
+    const said = before?.kind === "text" ? stepEnd(before) : null
+    if (said !== null && now - said < LIVE_CALL_QUIET_MS) return QUIET
+    return thinkingRow(workMs)
+  }
+  const open = steps.findLast((s) => s.status === "running")
   if (open?.kind === "text" && open.text.trim() !== "") return null
   const last = steps.at(-1)
   const ended = last === undefined ? null : stepEnd(last)
@@ -455,9 +513,22 @@ function liveStepOf(
     ended !== null &&
     now - ended < LIVE_QUIET_MS
   ) {
-    return null
+    return QUIET
   }
-  return { key: "thinking", verb: "Thinking", argument: "", ms: workMs }
+  return thinkingRow(workMs)
+}
+
+/** The "Thinking" row, with the work time of the turn. */
+export function thinkingRow(ms: number): LiveRow {
+  return { key: "thinking", verb: "Thinking", argument: "", ms }
+}
+
+/** The key of the newest call that runs with no input yet, or null. */
+function liveOpeningOf(steps: readonly StreamStep[]): string | null {
+  const waiting = steps.findLast(
+    (s) => s.kind === "tool" && s.status === "running" && s.input === null,
+  )
+  return waiting === undefined ? null : `step:${waiting.step}`
 }
 
 /** The first paragraph of a text, and the rest. */
@@ -766,6 +837,16 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
   return turns
 }
 
+/**
+ * The entry is a turn start (thread protocol 5.13): the `user.message` of a
+ * turn, or the `run.start` of a resumed turn. A tail can hold the late
+ * `result` of a stopped turn whose start is before the gap.
+ */
+function startsTurn(entry: ThreadEntry | undefined): boolean {
+  const type = entry?.event.type
+  return type === "user.message" || type === "run.start"
+}
+
 /** The event ends its turn: a stop, or a result that the runner did not defer. */
 function endsTurn(event: { type: string }): boolean {
   return (
@@ -805,7 +886,8 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
   const state = log.state?.state ?? null
   const working = state === null || state === "running" || state === "waiting"
   // The folder of the place, so a step shows a path from the repository.
-  const placeFolder = threadStartOf(log.entries)?.place.folder ?? null
+  const placeFolder =
+    threadStartOf(log.entries)?.place.folder ?? input.placeFolder ?? null
   const updates = approvalStates(log.entries)
   // The update of a question can come with no turn too.
   const questions = new Map(
@@ -821,7 +903,10 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     [...questions.values()].map((card) => card.event.toolUseId),
   )
   const queued = log.state?.queued.length ?? 0
-  const grouped = [...byTurn(log.entries)]
+  const tail = (log.before ?? null) !== null
+  const grouped = [...byTurn(log.entries)].filter(
+    ([, entries]) => !tail || startsTurn(entries[0]),
+  )
   return grouped.map(([id, entries], index): ThreadTurn => {
     const view = log.turns.get(id)
     const running = working && !isEnded(entries)
@@ -864,6 +949,8 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           questionCalls.has(s.toolUseId)
         ),
     )
+    const live =
+      running && !waiting ? liveStepOf(own, folder, waits, now, workMs) : null
     // While its approval waits, the gated call is no step after the text:
     // the card shows the call, so the text before it shows as for a
     // question. The call stays a step of the fold.
@@ -999,10 +1086,9 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
               ).length,
               live: running && !waiting,
             },
-      liveStep:
-        running && !waiting
-          ? liveStepOf(own, folder, waits, now, workMs)
-          : null,
+      liveStep: live === QUIET ? null : live,
+      liveQuiet: live === QUIET,
+      liveOpening: running && !waiting ? liveOpeningOf(own) : null,
       notes: notes.map((s) => ({ step: s.step, text: s.text })),
       answer:
         answerStep === null

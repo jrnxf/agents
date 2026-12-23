@@ -50,6 +50,16 @@ export type SseOptions = {
   onError?: (error: unknown) => void
 }
 
+/**
+ * The idle timeout of the socket of a closed stream, in seconds. It is
+ * shorter than the 60s of the hub server, because the body has ended: a
+ * client that stopped reading loses only its socket, and reads again from
+ * its last cursor or Last-Event-ID. The next request on a kept-alive socket
+ * gets the 60s of the server again (measured on Bun 1.4.5). The pull
+ * streams of the hub (platform/hub/bus.ts) use it too.
+ */
+export const CLOSED_IDLE_SECONDS = 10
+
 export function sseResponse(
   request: Request,
   options: SseOptions,
@@ -77,6 +87,10 @@ export function sseResponse(
     if (closed) return
     closed = true
     clearInterval(keepalive)
+    // The idle timeout comes back. A client that never reads again holds the
+    // end of the body in its socket, and the socket would stay open for good
+    // with the timeout off.
+    options.server?.timeout(request, CLOSED_IDLE_SECONDS)
     for (const callback of closers.splice(0)) {
       try {
         callback()

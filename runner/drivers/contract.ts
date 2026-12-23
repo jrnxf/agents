@@ -119,6 +119,7 @@ export type SinkCall =
   | { kind: "saved"; data: DriverData }
   | { kind: "process"; turn: string; pid: number }
   | { kind: "mode"; turn: string; mode: string }
+  | { kind: "modeChanged"; mode: string }
   | {
       kind: "exited"
       turn: string
@@ -173,6 +174,7 @@ export function recordingSink(
     },
     tasks: (list) => calls.push({ kind: "tasks", list }),
     mode: (turn, mode) => calls.push({ kind: "mode", turn, mode }),
+    modeChanged: (mode) => calls.push({ kind: "modeChanged", mode }),
   }
   return {
     sink,
@@ -344,6 +346,9 @@ export function driverContract(
         await record.asked()
         // An approval is an event of the log once the host gives it an id,
         // so a bad piece of its parts fails here, not in the card.
+        expect(
+          record.calls.filter((call) => call.kind === "approval"),
+        ).toHaveLength(1)
         for (const call of record.calls) {
           if (call.kind !== "approval") continue
           const event = {

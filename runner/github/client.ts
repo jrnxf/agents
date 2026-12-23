@@ -12,7 +12,7 @@
 // - keeps the output of `gh auth status` out of each log: it holds a masked
 //   token line, so the check reads only the exit code.
 
-import { ownerTool, trustedPath } from "../system/tools"
+import { ownerTool, refusedReason, trustedPath } from "../system/tools"
 import {
   RunAborted,
   runLimited,
@@ -92,7 +92,7 @@ export type GithubFailure =
   | "failed"
 
 const SENTENCES: Record<GithubFailure, string> = {
-  missing: "Install the GitHub CLI (`gh`) on this Mac.",
+  missing: refusedReason("The GitHub CLI (`gh`)"),
   signed_out: "Sign in to GitHub with `gh auth login` on this Mac.",
   not_found:
     "GitHub has no such pull request, or the sign-in of this Mac cannot see it.",

@@ -49,6 +49,7 @@ import {
   isDeviceFrom,
   lastTurnFailed,
   notesProblem,
+  questionItemsSchema,
   raiseSeen,
   summaryFacts,
   type SummaryFacts,
@@ -199,6 +200,16 @@ export type ThreadHost = {
    * that joins later ends the wait, as it would start the queue then.
    */
   waitsForOwner(): boolean
+  /**
+   * A queued message starts a turn later: the host is open, runs no turn,
+   * holds a queue, and does not wait for the owner. The pause holds it, or
+   * "Take new runs" has not reached it yet. A wait of a parent goes on.
+   * A queued start that failed does not count: nothing starts it again
+   * until a turn starts, a new message joins the queue, "Take new runs"
+   * (a pause toggle) runs, or the runner starts again with new runs not
+   * paused. A start of the runner skips a thread that waits for the owner.
+   */
+  startsLater(): boolean
   /**
    * The live tasks of the agent in the background, from the last list of
    * the driver (runner spec 5.13). Empty after the host stopped.
@@ -415,6 +426,12 @@ type Facts = {
   seenSeq: number
   settings: ThreadSettings
   /**
+   * The mode that the owner set last: the one of `thread.start`, or of a
+   * `thread.update` that the agent did not write. A mode that the agent
+   * reports never takes the setting past it.
+   */
+  ownerMode: string
+  /**
    * The fold of the log for the summary (protocol 5.17). Its `ends` hold
    * the fold of each turn with an entry: its `result`, its stop, its deny
    * and its limit, by the shared fold of the thread view and the owner
@@ -425,11 +442,12 @@ type Facts = {
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
   /**
-   * The time of the last `result` of a cut turn that waits for the owner
+   * The `seq` of the last `result` of a cut turn that waits for the owner
    * after a restart (an approval, no session, the limit or the setting),
-   * while no turn ran after it. Null otherwise.
+   * while no turn ran after it. Null otherwise. A seq, not a time: a clock
+   * step must not turn a new message into an old one.
    */
-  ownerWaitAt: number | null
+  ownerWaitSeq: number | null
   lastMessage?: Draft
   /**
    * Who sent the last message, when it was not the owner. A retry sends it
@@ -448,10 +466,11 @@ function emptyFacts(): Facts {
     seq: 0,
     seenSeq: 0,
     settings: { model: "", permissionMode: "" },
+    ownerMode: "",
     summary: emptySummaryFold(),
     approvals: new Map(),
     questions: new Map(),
-    ownerWaitAt: null,
+    ownerWaitSeq: null,
   }
 }
 
@@ -482,6 +501,7 @@ function observe(facts: Facts, entry: Entry) {
         ...(event.effort ? { effort: event.effort } : {}),
         permissionMode: event.permissionMode,
       }
+      facts.ownerMode = event.permissionMode
       return
     case "thread.update":
       if (event.title !== undefined) facts.title = event.title
@@ -493,14 +513,15 @@ function observe(facts: Facts, entry: Entry) {
       }
       if (event.permissionMode !== undefined) {
         facts.settings.permissionMode = event.permissionMode
+        if (event.by !== "agent") facts.ownerMode = event.permissionMode
       }
       return
     case "run.start":
       facts.lastRunStart = event
-      facts.ownerWaitAt = null
+      facts.ownerWaitSeq = null
       return
     case "result":
-      if (OWNER_WAITS.has(event.subtype)) facts.ownerWaitAt = entry.at
+      if (OWNER_WAITS.has(event.subtype)) facts.ownerWaitSeq = entry.seq
       return
     case "user.message":
       facts.firstLine ??= firstLine(event.text)
@@ -788,6 +809,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (closed) return
       agentMode = { turn, mode }
     },
+    modeChanged(mode) {
+      if (closed) return
+      void serial(async () => followAgentMode(mode)).catch(() => undefined)
+    },
   }
 
   let driver: Driver | null = null
@@ -890,10 +915,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     ...(options.titleOf === undefined ? {} : { titleOf: options.titleOf }),
     held: () => options.held?.() ?? false,
     ...(options.now === undefined ? {} : { now: options.now }),
+    logSeq: () => facts.seq,
   })
   let queueState: QueueState = {
     turn: null,
     queued: store.queue(thread)?.queued ?? [],
+  }
+  // The ids of the queue at a queued start that failed. Nothing starts it
+  // again until a turn starts, a new message joins the queue, "Take new
+  // runs" (a pause toggle) runs, or the runner starts again with new runs
+  // not paused (not for a thread that waits for the owner). So a wait of a
+  // parent does not hold for it, as Codex treats an errored agent as final.
+  let failedIds: ReadonlySet<string> | null = null
+  function markFailed(queue: QueueState) {
+    failedIds = new Set(queue.queued.map((queued) => queued.id))
   }
 
   // One job at a time, in the order of the calls (rule 3). A job that
@@ -1117,6 +1152,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       changes.toolResult()
     }
     if (step.queue) queueState = step.queue
+    if (queueState.turn !== null) failedIds = null
     for (const entry of staged) emit({ type: "entry", entry })
     for (const frame of after) emit(frame)
     emit({ type: "state", state: state() })
@@ -1315,6 +1351,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
+    if (step.error !== undefined) markFailed(step.state)
     staged.push(...step.entries)
     commit(
       {
@@ -1398,6 +1435,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       reply.reject(
         new AskRefused(
           `The owner did not see this question: it nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
+      return
+    }
+    // The driver checks the questions before the redact and the cut, and
+    // each one can make two labels or two question texts the same. A client
+    // skips a card that fails the schema, so the owner would not see it,
+    // and the agent would wait until the turn ends.
+    if (!questionItemsSchema.safeParse(fitted.event.questions).success) {
+      reply.reject(
+        new AskRefused(
+          "The owner did not see this question: after the runner removed the thread token from it and cut it to size, it is no longer a question that the app can show.",
         ),
       )
       return
@@ -1513,6 +1562,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     holds: readonly string[] = [],
   ): Promise<Receipt> {
     const taken = await queue.take(queued)
+    if (taken.error !== undefined) markFailed(taken.state)
     // The receipt names the command that the owner sent.
     const receipt = { ...taken.receipt, command: command.id }
     kept.set(command.id, { command, receipt })
@@ -1821,6 +1871,53 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
   }
 
+  /**
+   * The setting follows a mode that the main agent took by itself: Claude
+   * Code enters plan mode with EnterPlanMode. The change goes through the
+   * log, as a change of the owner does, so the mode pick and the next turn
+   * read it. It never goes past the mode that the owner set: a wider mode
+   * takes the mode of the owner, and with a ranked mode of the owner the
+   * agent goes back to it. With no
+   * mode of the owner that the driver ranks (Claude decides is ""), the
+   * setting follows only the narrowest mode, plan, and any other report
+   * takes it back to the mode of the owner. The runner sends no mode for
+   * it, so the agent keeps the mode it took until its next process. A
+   * caller in an unranked mode counts as the narrowest, so a ranked mode
+   * there would widen the gate.
+   *
+   * When the agent leaves the narrower mode that it took (an approved
+   * ExitPlanMode), the thread goes back to the mode of the owner: the mode
+   * before plan. Claude Code does the same in one process (`prePlanMode` of
+   * claude 2.1.332). But a turn with no task ends its process, and a new
+   * process that starts in plan leaves it for `default`.
+   */
+  async function followAgentMode(reported: string) {
+    if (closed || deleting || driver === null) return
+    const ranks = driver.modes.ranks
+    // A mode that the driver does not rank is no choice of the pick.
+    if (!Object.hasOwn(ranks, reported)) return
+    const rank = (one: string) => ranks[one] ?? 0
+    const owner = facts.ownerMode
+    const setting = facts.settings.permissionMode
+    const bounded = Object.hasOwn(ranks, owner)
+    const leaves = setting !== owner && rank(reported) > rank(setting)
+    let mode = reported
+    if (!bounded) mode = rank(reported) === 0 ? reported : owner
+    else if (leaves || rank(reported) > rank(owner)) mode = owner
+    if (mode !== setting) {
+      const event: ThreadUpdateEvent = {
+        type: "thread.update",
+        permissionMode: mode,
+        by: "agent",
+      }
+      commit({}, [append(undefined, event)])
+    }
+    // An unranked mode has no mode to send: the driver would send its
+    // default mode for it.
+    if (mode !== reported && Object.hasOwn(ranks, mode))
+      await driver.optionsChanged?.().catch(() => undefined)
+  }
+
   function writeUpdate(
     command: Command,
     event: ThreadUpdateEvent,
@@ -2041,10 +2138,30 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     ])
   }
 
+  // A message that joined after the wait has a log seq at or after it. A
+  // message that a runner saved before it kept the seq counts as older.
   function waitsForOwner(): boolean {
-    const since = facts.ownerWaitAt
+    const since = facts.ownerWaitSeq
     if (since === null) return false
-    return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
+    return queueState.queued.every((queued) => (queued.logSeq ?? 0) < since)
+  }
+
+  // The mark of a failed start stands while each queued message was in the
+  // queue at the failure. So the late result of a stopped turn and a remove
+  // keep it, and a new message ends it. A turn start clears it in commit.
+  function startFailed(failed: ReadonlySet<string> | null): boolean {
+    return failed !== null && queueState.queued.every((q) => failed.has(q.id))
+  }
+
+  function startsLater(): boolean {
+    return (
+      !closed &&
+      !deleting &&
+      queueState.turn === null &&
+      queueState.queued.length > 0 &&
+      !startFailed(failedIds) &&
+      !waitsForOwner()
+    )
   }
 
   return {
@@ -2087,11 +2204,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           commit({ queue: step.state }, step.entries)
           return
         }
+        // A failed start writes no entry, so it comes only here.
+        if (step.error !== undefined) markFailed(queueState)
         emit({ type: "state", state: state() })
         options.onChange?.()
       }),
     waitingSince: () => queue.waitingSince(),
     waitsForOwner,
+    startsLater,
     tasks: () => tasks,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),

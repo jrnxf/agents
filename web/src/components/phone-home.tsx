@@ -28,9 +28,7 @@ import {
   EllipsisIcon,
   GaugeIcon,
   InboxIcon,
-  LaptopIcon,
   SearchIcon,
-  ServerIcon,
   Settings2Icon,
   ShieldIcon,
   SquarePenIcon,
@@ -43,6 +41,7 @@ import { planWindow, resetLabel, wholePercent } from "@/api/usage-view"
 import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
 import { OwnerButtons, useRowCommands } from "@/components/full-list"
 import { SidebarSheetContext } from "@/components/page"
+import { PlaceChip } from "@/components/place-chip"
 import { RepoMark } from "@/components/repo-mark"
 import { RowStatus } from "@/components/thin-sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -298,9 +297,6 @@ function PhoneRow({
   soft: boolean
 }) {
   const { summary } = thread
-  const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
-  const place =
-    thread.place === "mac" ? "Mac" : thread.place === "host" ? "Host" : "Remote"
   return (
     <Link
       to="/threads/$threadId"
@@ -310,10 +306,7 @@ function PhoneRow({
       className="flex shrink-0 flex-col gap-0.5 border-b py-2.5 outline-none last:border-b-0 focus-visible:bg-muted active:bg-muted"
     >
       <span className="flex h-4.5 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <span className="inline-flex h-4 shrink-0 items-center gap-0.75 rounded-xs bg-fg7 pr-1.25 pl-1 chip-size font-medium">
-          <PlaceIcon aria-hidden className="size-2.75" />
-          {place}
-        </span>
+        <PlaceChip thread={thread} />
         <RepoLabel thread={thread} />
         <RowStatus thread={thread} snapshot={snapshot} />
       </span>

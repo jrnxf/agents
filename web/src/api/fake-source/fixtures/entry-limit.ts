@@ -1,8 +1,9 @@
 // The size limit of an entry on the screen (thread protocol issue 15): a
 // test log of 300 KiB that the runner cut, with its whole text in a file,
-// a text of the agent cut the same way, and an Edit whose cut input has no
-// file (`file: null`, over the file limit). The thread takes files, so a
-// long draft offers "Send as a file" here.
+// a text of the agent cut the same way, a query whose cut input has its
+// whole text in a file, and an Edit whose cut input has no file (`file:
+// null`, over the file limit). The thread takes files, so a long draft
+// offers "Send as a file" here.
 import {
   ago,
   block,
@@ -22,6 +23,8 @@ export const LOG_FILE =
   "9b3e5d7f1a2c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b"
 const TEXT_FILE =
   "4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f"
+const QUERY_FILE =
+  "2c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e"
 
 /** The size label of the cut line, as `sizeLabel` of `runner/thread/cut.ts`. */
 function sizeLabel(bytes: number): string {
@@ -69,9 +72,21 @@ function slowReport(): string {
   return lines.join("\n")
 }
 
+/** One statement that writes 600 split times, about 14 KiB. */
+function splitsQuery(): string {
+  const rows: string[] = []
+  for (let index = 1; index <= 600; index++) {
+    const rider = String(((index - 1) % 40) + 1).padStart(2, "0")
+    const ms = 61_000 + ((index * 7919) % 9000)
+    rows.push(`('rider-${rider}', ${Math.ceil(index / 40)}, ${ms})`)
+  }
+  return `INSERT INTO splits (rider, lap, ms) VALUES ${rows.join(", ")};`
+}
+
 /** The whole log of 300 KiB, in the file of its cut. */
 export const LOG_TEXT = testLog()
 const REPORT_TEXT = slowReport()
+const QUERY_TEXT = splitsQuery()
 
 const NEW_STRING = '{"rows": [\n\n[… 60 MB cut …]\n]}'
 
@@ -101,6 +116,15 @@ function cutLines(): Line[] {
     ago(5, 20),
     ago(5, 19),
     "The file was updated.",
+  )
+  const query = call(
+    "e1",
+    4,
+    "mcp__race_db__query",
+    { database: "race-timer", sql: cutText(QUERY_TEXT, 2 * 1024) },
+    ago(5, 18),
+    ago(5, 17),
+    "600 rows written.",
   )
   const report = block(
     "e1",
@@ -137,6 +161,17 @@ function cutLines(): Line[] {
           ])
         : line,
     ),
+    ...query.map((line) =>
+      line.event.type === "tool.input"
+        ? withCut(line, [
+            {
+              path: ["input", "sql"],
+              bytes: QUERY_TEXT.length,
+              file: QUERY_FILE,
+            },
+          ])
+        : line,
+    ),
   ]
 }
 
@@ -156,6 +191,7 @@ export const entryLimit: FakeFixture = {
   files: [
     { id: LOG_FILE, name: "tool.result-output.txt", text: LOG_TEXT },
     { id: TEXT_FILE, name: "step.end-text.txt", text: REPORT_TEXT },
+    { id: QUERY_FILE, name: "tool.input-input-sql.txt", text: QUERY_TEXT },
   ],
   lines: [
     message("e1", ago(7), "Run the whole test suite and find the slow tests."),
@@ -163,7 +199,7 @@ export const entryLimit: FakeFixture = {
     ...cutLines(),
     ...block(
       "e1",
-      4,
+      5,
       "text",
       "Each slow test waits for the real clock. A fake clock in `tests/race/setup.ts` would cut the run from 48s to about 6s.",
       ago(5, 10),

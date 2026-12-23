@@ -203,9 +203,24 @@ async function runTurn(
         draft: { id: crypto.randomUUID(), text },
         how: "auto",
       }
-  const receipt = await core.command(command)
+  // The receipt and the result share one 20s budget, so a slow receipt and a
+  // turn that never ends fail with a name before the 30s limit of the test.
+  const deadline = Date.now() + 20_000
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Timed out: the receipt of the turn "${text}"`))
+    }, deadline - Date.now())
+  })
+  const receipt = await Promise.race([core.command(command), late]).finally(
+    () => clearTimeout(timer),
+  )
   expect(receipt.state).not.toBe("refused")
-  await waitFor(() => results(core, thread) > before, `the turn "${text}" ends`)
+  await waitFor(
+    () => results(core, thread) > before,
+    `the turn "${text}" ends`,
+    Math.max(0, deadline - Date.now()),
+  )
 }
 
 /** A pairing with a credential that the hub made for this runner. */
@@ -230,7 +245,8 @@ async function pairingFor(
     refuse: async () => {
       throw new Error("The hub refused the line in this test.")
     },
-    hubIdAt: async () => null,
+    // `GET /v1/info` names the hub of the pairing, so the line connects.
+    hubIdAt: async () => paired.hub.id,
   }
 }
 
@@ -407,13 +423,15 @@ test("a wake takes 45s to connect, and a command runs twice", async () => {
   expect(sent).toEqual(["Start", "Again", "Fence"])
 }, 30_000)
 
-// Bug: a hub that stops reading the line holds up the turns of the Mac
-// (hub copy rule 3).
-test("a held line makes a turn wait", async () => {
+// Bug: a hub that reads the line but never answers `want` or `ack` holds
+// up the turns of the Mac (hub copy rule 3).
+test("a held line lets a turn end", async () => {
   const core = startCore({ pairs: 50, size: 100 })
   await core.ready
   let welcomed = false
-  // A hub that answers `hello` and then never reads a frame of the copy.
+  const indexed = new Set<string>()
+  // A hub that answers `hello` and then never answers a frame of the copy.
+  // It keeps the threads of each `index` that the line sends.
   const held = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -425,8 +443,15 @@ test("a held line makes a turn wait", async () => {
     },
     websocket: {
       message(socket, message) {
-        if (welcomed || typeof message !== "string") return
-        if ((JSON.parse(message) as { type?: string }).type !== "hello") return
+        if (typeof message !== "string") return
+        const frame = JSON.parse(message) as {
+          type?: string
+          threads?: { thread: string }[]
+        }
+        if (frame.type === "index") {
+          for (const item of frame.threads ?? []) indexed.add(item.thread)
+        }
+        if (welcomed || frame.type !== "hello") return
         welcomed = true
         socket.send(
           JSON.stringify({
@@ -452,8 +477,23 @@ test("a held line makes a turn wait", async () => {
     return state.state === "paired" && state.line
   }, "the line opens")
 
-  const started = Date.now()
+  // The hub never answers, so a turn that waits for an answer never ends.
+  // A check of order, not of time: the time of a turn is the disk sync of
+  // the store, so a time limit flakes on a slow CI disk.
   const thread = crypto.randomUUID()
-  await runTurn(core, thread, "Go", true)
-  expect(Date.now() - started).toBeLessThan(2_000)
+  try {
+    await runTurn(core, thread, "Go", true)
+  } catch (error) {
+    // Only a timeout of the receipt or of the result means that the turn
+    // waits for the hub. A refused receipt keeps its own error.
+    if (!(error instanceof Error) || !error.message.startsWith("Timed out:"))
+      throw error
+    throw new Error(
+      `The turn waits for an answer of the held hub (hub copy rule 3): ${error.message}`,
+      { cause: error },
+    )
+  }
+  // The line saw the turn: it sent the index of the new thread, and the hub
+  // still owes the answer.
+  await waitFor(() => indexed.has(thread), "the index of the thread")
 }, 30_000)

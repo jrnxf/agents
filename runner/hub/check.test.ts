@@ -167,20 +167,47 @@ test("a runner tries again for ever after a welcome with no hub id", async () =>
     state: "paired",
   })
   expect(await runner.pairing.line()).not.toBeNull()
-  // A frame that is not a welcome is for the line client, and so is a
-  // welcome with a hub id of another type: it is a bad frame, not an old hub.
+  // A frame that is not a welcome is for the line client.
   expect(
     await checkWelcome(runner.pairing, runner.paired, { type: "want" }, push),
   ).toBe("other")
-  expect(
-    await checkWelcome(
-      runner.pairing,
-      runner.paired,
-      { type: "welcome", version: PROTOCOL_VERSION, hub: 123 },
-      push,
-    ),
-  ).toBe("other")
   expect(logs).toHaveLength(2)
+  // A hub id of another type is another id, not an old hub, whatever the
+  // version: the server got the credential with the upgrade, so it goes.
+  for (const version of [0, PROTOCOL_VERSION]) {
+    expect(
+      await checkWelcome(
+        runner.pairing,
+        runner.paired,
+        { type: "welcome", version, hub: 123 },
+        push,
+      ),
+    ).toBe("stop")
+  }
+  expect(JSON.parse(await runner.call("GET"))).toMatchObject({
+    state: "refused",
+    code: "hub_mismatch",
+  })
+  expect(await runner.pairing.line()).toBeNull()
+})
+
+test("a welcome with a version that the runner does not speak lets the line go on", async () => {
+  // Thread protocol spec 5.10: the runner stops, says "Update the hub" and
+  // keeps its pairing, as `line.ts` does for the same frame.
+  const runner = await pairedRunner()
+  for (const version of [0, 1.5, "1"]) {
+    expect(
+      await checkWelcome(runner.pairing, runner.paired, {
+        type: "welcome",
+        version,
+        hub: "hub-1",
+      }),
+    ).toBe("stop")
+  }
+  expect(JSON.parse(await runner.call("GET"))).toMatchObject({
+    state: "paired",
+  })
+  expect(await runner.pairing.line()).not.toBeNull()
 })
 
 test("a 401 from another server says that the hub removed this Mac", async () => {
@@ -189,7 +216,9 @@ test("a 401 from another server says that the hub removed this Mac", async () =>
   // credential, so it answers 401.
   runner.hub.id = "hub-2"
   runner.hub.infoAuth.length = 0
-  expect(await checkUpgrade(runner.pairing, runner.paired, 401)).toBe("stop")
+  expect(await checkUpgrade(runner.pairing, runner.paired, 401)).toBe(
+    "mismatch",
+  )
   const answer = await runner.call("GET")
   expect(JSON.parse(answer)).toEqual({
     state: "refused",
@@ -334,6 +363,6 @@ test("a check throws when hub.json cannot be written", async () => {
     code: "signin_required",
   })
   expect(runner.logs.filter((line) => line.startsWith("ERROR:"))).toEqual([
-    `ERROR: The runner could not delete ${runner.file} either: EROFS: read-only file system, unlink. The runner credential is still on disk, and the runner sends it to https://hub.example.com after a restart. Pair this runner with the hub agents-hub again, which replaces the credential, or remove this runner on the hub.`,
+    `ERROR: The runner could not delete ${runner.file} either: EROFS: read-only file system, unlink. The runner credential is still on disk. After a restart the runner sends it only to a server at https://hub.example.com that names the hub agents-hub. Pair this runner with the hub agents-hub again, which replaces the credential, or remove this runner on the hub.`,
   ])
 })

@@ -110,6 +110,7 @@ import type {
 import type {
   ApiClock,
   ApiCommandDelta,
+  ApiGap,
   ApiLive,
   ApiLogged,
   ApiOutputFormat,
@@ -951,6 +952,7 @@ export const queuedDraftSchema = z.looseObject({
   id: z.string(),
   text: z.string(),
   at: z.number().optional(),
+  logSeq: z.number().optional(),
   from: messageFromSchema.optional(),
   draftId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
@@ -1075,6 +1077,11 @@ export const sessionFrameSchema = z.union([
   }),
   z.looseObject({ type: z.literal("clock"), now: z.number() }),
   z.looseObject({ type: z.literal("reset") }),
+  z.looseObject({
+    type: z.literal("gap"),
+    before: cursorSchema,
+    turns: z.number().int().nonnegative(),
+  }),
 ])
 
 // --- The thread events (thread protocol spec 5.2) ----------------------------
@@ -1118,6 +1125,12 @@ export const threadUpdateEventSchema = z.looseObject({
   effort: z.string().optional(),
   permissionMode: z.string().optional(),
   archived: z.boolean().optional(),
+  /**
+   * `agent` when the agent changed its own mode (Claude Code enters and
+   * leaves plan mode by itself), and absent for a change of the owner.
+   * Any other value reads as the owner too.
+   */
+  by: z.string().optional(),
 })
 export type ThreadUpdateEvent = z.infer<typeof threadUpdateEventSchema>
 
@@ -1229,6 +1242,14 @@ export const apiSessionSchema = z.looseObject({
 })
 
 export const apiResetSchema = z.looseObject({ type: z.literal("reset") })
+
+// The tail read (thread protocol spec 5.13): the first frame of a stream
+// with `tail=` that does not reach `seq` 1.
+export const apiGapSchema = z.looseObject({
+  type: z.literal("gap"),
+  before: cursorSchema,
+  turns: z.number().int().nonnegative(),
+})
 
 // --- The checks -------------------------------------------------------------
 
@@ -1418,6 +1439,7 @@ export type SchemaProofs = [
   Expect<Proof<ApiLive, typeof apiLiveSchema>>,
   Expect<Proof<ApiSession, typeof apiSessionSchema>>,
   Expect<Proof<ApiReset, typeof apiResetSchema>>,
+  Expect<Proof<ApiGap, typeof apiGapSchema>>,
 ]
 
 // Protocol issue 08: the cut of an event over the size limit (spec 5.15).

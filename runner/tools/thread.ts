@@ -325,7 +325,7 @@ export const threadSend = defineTool({
 export const threadWait = defineTool({
   name: "wait",
   description:
-    "Waits until each thread is not running, or the time ends. A thread that waits for the owner counts as not running. Gives each thread's state and the final answer of its last turn. While you wait for a child, it sends you no notice.",
+    "Waits until each thread is not running, or the time ends. A thread that waits for the owner counts as not running. A thread with a queued message counts as running, also while new runs are paused: then its reason says so. A thread whose queued message failed to start counts as not running. Gives each thread's state and the final answer of its last turn. While you wait for a child, it sends you no notice.",
   input: z.object({
     threads: z.array(z.string()).min(1).max(MAX_WAIT_THREADS),
     timeoutSec: z
@@ -353,8 +353,19 @@ export const threadWait = defineTool({
     // Only a result that reaches the agent gives it the end of a child.
     let outcome: WaitOutcome = "lost"
     try {
+      // A thread with a queued message and no turn starts a turn later,
+      // idle or failed: the pause holds it, or "Take new runs" has not
+      // reached it yet. The wait goes on, as for a queued job (runner
+      // issue 17). A queued start that failed ends the wait: nothing starts
+      // it again until a turn starts, a new message joins the queue, "Take
+      // new runs" (a pause toggle) runs, or the runner starts again with new
+      // runs not paused (not for a thread that waits for the owner).
       const done = () =>
-        ids.every((id) => find(runner.threads(), id)?.state !== "running")
+        ids.every(
+          (id) =>
+            find(runner.threads(), id)?.state !== "running" &&
+            !runner.startsLater(id),
+        )
       const ended = await new Promise<"done" | "time" | "aborted">(
         (resolve) => {
           const timer = setTimeout(() => finish("time"), timeoutSec * 1000)
@@ -382,10 +393,12 @@ export const threadWait = defineTool({
           const entries = runner.log(id) ?? []
           const turn = lastEndedTurn(entries)
           const answer = turn === null ? null : turnAnswer(entries, turn)
+          const reason = runner.state(id)?.reason
           return {
             thread: id,
             title: one?.title ?? null,
             state: one?.state ?? "gone",
+            ...(reason !== undefined && { reason }),
             answer:
               answer !== null && answer.length > WAIT_ANSWER_CHARS
                 ? `${answer.slice(0, WAIT_ANSWER_CHARS)}… (cut)`

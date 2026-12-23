@@ -1,6 +1,10 @@
 // The checks of the runner on its line to the hub (sign-in spec 5.8, issue
 // 13). The line client of the hub copy spec (hub copy issue 04) calls them.
 //
+// - Before each connect, `GET /v1/info` of the URL, which carries no
+//   credential, must name the id of the hub in `hub.json`. Another id stops
+//   the tries with `hub_mismatch` before the credential leaves the Mac. No
+//   id (no answer, a redirect, or not a hub) tries again with the backoff.
 // - `welcome` must name the id of the hub in `hub.json`, exactly. Else the
 //   runner closes the line and reports `refused` with `hub_mismatch`: a URL
 //   that now points to another server cannot feed it commands.
@@ -30,6 +34,11 @@ import type { HubPairing, PairedFile, RefusedCode } from "./pairing"
 export type LineNext =
   /** Stop all tries: `GET /v1/hub` now reports `refused`. */
   | "stop"
+  /**
+   * Stop all tries: the URL names another hub. The line halts with
+   * `hub_mismatch` whatever `hub.json` could record.
+   */
+  | "mismatch"
   /** Connect again with the backoff. */
   | "retry"
   /** Not a sign-in answer: the rules of the line client decide. */
@@ -41,7 +50,11 @@ export type WelcomeNext =
   | "go"
   /** Close the line and stop all tries. */
   | "stop"
-  /** Not a `welcome`: the rules of the line client decide. */
+  /**
+   * Not a `welcome`, or a `welcome` with the right id and a version that
+   * this runner speaks that fails its schema for another cause: the caller
+   * closes it with 4400, and it never counts as a good `welcome`.
+   */
   | "other"
 
 /** The close code of the hub for `signin_required` (hub copy spec 5.2). */
@@ -49,8 +62,18 @@ const CLOSE_SIGNIN_REQUIRED = 4401
 
 /**
  * Checks the first frame of the hub, as it came, against the pairing that
- * the line opened with. On "stop" for another id, `GET /v1/hub` reports
- * `hub_mismatch`.
+ * the line opened with. It gives "stop" for three cases, in this order:
+ * - no hub id, or an empty one: an old hub. The pairing stays.
+ * - another hub id, of any type and whatever version the frame names:
+ *   `GET /v1/hub` reports `hub_mismatch`, and the credential goes.
+ * - a version that fails the version rule of `lineWelcomeSchema`: a version
+ *   that this runner does not speak (thread protocol spec 5.10). The
+ *   pairing stays, and the caller says "Update the hub".
+ *
+ * A frame that is not a `welcome` is for the line client: "other". So is a
+ * `welcome` with the right id and a version that this runner speaks that
+ * fails its schema for another cause: the caller closes it with 4400, and it
+ * never counts as a good `welcome`.
  *
  * The caller treats a rejected promise of any check here as a stop: it
  * closes the line and makes no more tries.
@@ -64,7 +87,7 @@ export async function checkWelcome(
   if (typeof frame !== "object" || frame === null) return "other"
   if (!("type" in frame) || frame.type !== "welcome") return "other"
   // Only a missing or empty id means a hub from before the field. An id of
-  // another type is a bad frame: the schema below refuses it.
+  // another type is another id: `hub.json` holds a string.
   const hub = "hub" in frame ? frame.hub : undefined
   if (hub === undefined || hub === "") {
     // Its id is not known, so the pairing and its credential stay: the
@@ -74,11 +97,55 @@ export async function checkWelcome(
     )
     return "stop"
   }
-  // The version and the other fields: the rules of the line client decide.
-  const welcome = lineWelcomeSchema.safeParse(frame)
-  if (!welcome.success) return "other"
-  // No case fold and no trim: only the same id is the same hub.
-  if (welcome.data.hub === paired.hub.id) return "go"
+  // The hub id before the version (sign-in spec 5.8): a server with another
+  // id must not keep the credential, whatever version it names. No case
+  // fold and no trim: only the same id is the same hub.
+  if (hub !== paired.hub.id) {
+    await record(pairing, paired, "hub_mismatch", log)
+    return "stop"
+  }
+  if (lineWelcomeSchema.safeParse(frame).success) return "go"
+  // The right hub, only of another age: the pairing stays.
+  const version = "version" in frame ? frame.version : undefined
+  if (!lineWelcomeSchema.shape.version.safeParse(version).success) {
+    return "stop"
+  }
+  return "other"
+}
+
+/** What the line client does after `GET /v1/info`, before it connects. */
+export type InfoNext =
+  /** The URL names the hub of `hub.json`: connect. */
+  | "go"
+  /** Another hub: stop all tries. `GET /v1/hub` now reports `refused`. */
+  | "stop"
+  /** No hub id: try again with the backoff, and send no credential. */
+  | "retry"
+
+/**
+ * Checks the id that `GET /v1/info` of the paired URL named, before the line
+ * sends the credential with its upgrade. OpenSSH checks the host key of a
+ * server in the same way before it signs in.
+ * - the id of `hub.json`: "go". The `welcome` check still runs after the
+ *   upgrade, as DNS can change between the two requests.
+ * - another id: "stop". The refusal is recorded, and no credential left the
+ *   Mac. This also holds after a restart that finds a credential on disk.
+ * - no id (no answer, a redirect, or not a hub): "retry" with the backoff,
+ *   and the credential stays on the Mac.
+ *
+ * A server that names the public id of the hub still gets the credential,
+ * as it does with the `welcome` check.
+ */
+export async function checkInfo(
+  pairing: HubPairing,
+  paired: PairedFile,
+  id: string | null,
+  log: (message: string) => void = console.log,
+): Promise<InfoNext> {
+  if (id === paired.hub.id) return "go"
+  // No log: a hub that cannot be reached would log at each try, and a
+  // refused upgrade tries again with no log line too.
+  if (id === null) return "retry"
   await record(pairing, paired, "hub_mismatch", log)
   return "stop"
 }
@@ -103,7 +170,7 @@ export async function checkUpgrade(
     const code =
       id !== null && id !== paired.hub.id ? "hub_mismatch" : "signin_required"
     await record(pairing, paired, code, log)
-    return "stop"
+    return code === "hub_mismatch" ? "mismatch" : "stop"
   }
   if (status === 403) {
     // The peer rule and the Host check of the guard both answer 403

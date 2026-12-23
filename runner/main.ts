@@ -347,10 +347,11 @@ async function main() {
   try {
     mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
   } catch (error) {
-    // A file, or a link to nothing at the path or on the way to it: the
-    // guard names the cause.
+    // A file, a link to nothing, a link loop or too long a chain of links, at
+    // the path or on the way to it: the guard names the cause.
     const code = (error as NodeJS.ErrnoException).code
-    if (code !== "EEXIST" && code !== "ENOENT") throw error
+    const named = ["EEXIST", "ENOENT", "ENOTDIR", "ELOOP"]
+    if (code === undefined || !named.includes(code)) throw error
   }
   const folder = guardFolder(dataFolder())
   // A data folder that the deny rule of a Claude thread cannot pin stops

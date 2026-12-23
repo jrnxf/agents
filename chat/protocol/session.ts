@@ -346,6 +346,12 @@ export type QueuedDraft = {
   text: string
   /** When the message joined the queue, in ms since the epoch. */
   at?: number
+  /**
+   * The last `seq` of the thread's log when the message joined the queue. A
+   * runner compares it with the `seq` of an entry, never with a clock, so a
+   * clock step does not change which came first.
+   */
+  logSeq?: number
   /** The sender of a notice while it waits for its turn. */
   from?: MessageFrom
   /** The id of the draft that the page sent, when the host keeps it. */
@@ -579,6 +585,9 @@ export type SegmentEnd = "succeeded" | "failed" | "cancelled"
  *   send it first on each subscription.
  * - reset: the history changed below the page. The page clears and
  *   subscribes again from null.
+ * - gap: the stream starts at a turn, not at `seq` 1 (thread protocol spec
+ *   5.13). `before` is the cursor for the page of older turns, and `turns`
+ *   the count of turns before it.
  */
 export type SessionFrame<E extends { type: string } = SessionEvent> =
   | { type: "event"; cursor: Cursor; event: E; segment?: string }
@@ -615,6 +624,7 @@ export type SessionFrame<E extends { type: string } = SessionEvent> =
   | { type: "end"; state: SegmentEnd; segment?: string }
   | { type: "clock"; now: number }
   | { type: "reset" }
+  | { type: "gap"; before: Cursor; turns: number }
 
 /**
  * An event of the transcript. A host can add event kinds of its own (a host

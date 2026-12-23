@@ -7,10 +7,11 @@
 // protocol 5.21).
 import { modelLabel, titleOf, type ListThread } from "@jrnxf/agents/chat/client"
 import { Link } from "@tanstack/react-router"
-import { ArrowLeftIcon, LaptopIcon, ServerIcon } from "lucide-react"
+import { ArrowLeftIcon } from "lucide-react"
 import * as React from "react"
 
 import { useThreadList, useThreadListSnapshot } from "@/app/thread-list"
+import { PlaceChip } from "@/components/place-chip"
 import { RowMenu } from "@/components/row-menu"
 import {
   blocksThread,
@@ -18,6 +19,7 @@ import {
   useRunnerView,
 } from "@/components/runner-state"
 import { Skeleton } from "@/components/ui/skeleton"
+import { CornerSpace } from "@/components/window-bar"
 import { cn } from "@/lib/utils"
 
 function ArchivedRow({
@@ -30,9 +32,6 @@ function ArchivedRow({
   onNavigate?: () => void
 }) {
   const { summary } = thread
-  const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
-  const place =
-    thread.place === "mac" ? "Mac" : thread.place === "host" ? "Host" : "Remote"
   return (
     <div data-slot="thread-row" className="group/row relative grid">
       <Link
@@ -46,10 +45,7 @@ function ArchivedRow({
         className="col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-sidebar-accent"
       >
         <span className="flex h-4 min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">
-          <span className="inline-flex h-4 shrink-0 items-center gap-0.75 rounded-xs bg-fg7 pr-1.25 pl-1 chip-size font-medium">
-            <PlaceIcon aria-hidden className="size-[11px]" />
-            {place}
-          </span>
+          <PlaceChip thread={thread} />
           <span className="truncate font-mono meta-size">
             {modelLabel(summary.model)}
           </span>
@@ -125,7 +121,11 @@ export function ArchivedView({
         className,
       )}
     >
-      <div className="flex h-11 shrink-0 items-center gap-1.5 pr-3 pl-2">
+      <div
+        data-slot="sidebar-top"
+        className="flex h-13 shrink-0 items-center gap-1.5 pr-3 pl-4"
+      >
+        <CornerSpace />
         <button
           ref={back}
           type="button"

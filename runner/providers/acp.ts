@@ -21,6 +21,7 @@ import {
   type RunnerCommand,
 } from "@jrnxf/agents/chat/protocol"
 import { spawn } from "node:child_process"
+import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { Readable, Writable } from "node:stream"
 
@@ -81,8 +82,9 @@ export async function checkAcpAgent(
     return { ready: false, reason: messageOf(error) }
   }
   const [program = "", ...head] = command
+  const cwd = homedir()
   const child = spawn(program, [...head, ...(agent.args ?? [])], {
-    cwd: homedir(),
+    cwd,
     env,
     detached: true,
     stdio: ["pipe", "pipe", "pipe"],
@@ -108,7 +110,12 @@ export async function checkAcpAgent(
       if (error.code === "ENOENT") {
         resolve({
           ready: false,
-          reason: `The command \`${agent.command}\` was not found outside your home folder and the temp folders. Install ${agent.name} in a folder such as /usr/local/bin or /opt/homebrew/bin, or give the full path of its command there.`,
+          // The error names the program for each cause, so the files tell.
+          reason: !existsSync(cwd)
+            ? `The home folder ${cwd} of the runner does not exist, so ${agent.name} cannot start in it. Create that folder, or start the runner with a HOME that exists.`
+            : !existsSync(program)
+              ? `${program} was not found when the runner started ${agent.name}. Install it again.`
+              : `The system could not start ${program}: a file that it needs, such as its loader, was not found. ${terminal}`,
         })
       } else if (error.code === "EACCES") {
         resolve({

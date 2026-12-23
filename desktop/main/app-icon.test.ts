@@ -14,7 +14,16 @@ const { appIconFeature, readAppIcon } = await import("./app-icon")
 
 // Each test file shares one fake. The shell tests start each feature, so
 // they leave a Dock icon set, and the first test here then sees it.
-beforeEach(() => electron.reset())
+// A hidden start with no copy puts the icon of app-icon.ts back to the
+// default, so no test sees the icon that another test or file left.
+beforeEach(() => {
+  electron.reset()
+  appIconFeature.start?.({
+    window: () => null,
+    dataDir: join(tmpdir(), "app-icon-no-copy"),
+    hidden: true,
+  })
+})
 
 const folders: string[] = []
 afterEach(() => {
@@ -66,4 +75,28 @@ test("the saved icon goes on the Dock again at the next start", async () => {
   electron.reset()
   appIconFeature.start?.(shell)
   expect(electron.dock.icon?.buffer).toEqual(tile("white-on-dark"))
+})
+
+// The bug: the window sends its icon again while the first write is still
+// out. The second call skipped its write and said it went through, so the
+// owner's pick was lost after a restart when the first write failed.
+test("a second call for the icon while its write fails also fails", async () => {
+  const shell = context()
+  // A file in place of the data folder: each write fails.
+  const blocked = { ...shell, dataDir: join(shell.dataDir, "file") }
+  await Bun.write(blocked.dataDir, "")
+  const first = setAppIcon(blocked, "white-on-dark")
+  const second = setAppIcon(blocked, "white-on-dark")
+  expect(
+    await first.then(
+      () => "ok",
+      () => "failed",
+    ),
+  ).toBe("failed")
+  expect(
+    await second.then(
+      () => "ok",
+      () => "failed",
+    ),
+  ).toBe("failed")
 })

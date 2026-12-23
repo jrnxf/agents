@@ -13,6 +13,7 @@ import {
 } from "@jrnxf/agents/chat/client"
 import * as React from "react"
 
+import { useReadPlanLimitsWhenRunnerReturns } from "@/api/limits"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { Button } from "@/components/ui/button"
 import { shell } from "@/lib/shell"
@@ -164,7 +165,8 @@ export function RunnerDownNotice({ view }: { view: RunnerView }) {
 /**
  * The slots of the thin sidebar for the runner states: the line or the
  * banner, the muted mark of the Mac rows, and no empty line while the
- * runner is down.
+ * runner is down. The shell calls it once on every page, so it also reads
+ * the plan limits again when the runner comes back, for each reader.
  */
 export function useRunnerSlots(): {
   banner: React.ReactNode
@@ -172,6 +174,7 @@ export function useRunnerSlots(): {
   quiet: boolean
 } {
   const view = useRunnerView()
+  useReadPlanLimitsWhenRunnerReturns(view.state)
   const mutes = mutesRunnerRows(view)
   const muted = React.useCallback(
     (thread: ListThread) => mutes && thread.sourceKind === "runner",
