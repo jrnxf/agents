@@ -93,7 +93,8 @@ export type LiveHold<T> = {
  * - A label that showed stays for `MIN_DISPLAY_MS`, then the newest state
  *   that is ready takes its place. A state that stands for a call gives way
  *   to that call after `GIVE_WAY_MS`. A call that lasted its reveal but
- *   ended in that time still draws when it is over, unless the turn ends.
+ *   ended in that time still draws when it is over, unless the turn ends or
+ *   a text streams first.
  * - No row (a blank or the end) needs no reveal and no minimum of its own,
  *   so the end comes at most `MIN_DISPLAY_MS` after the last label first
  *   drew, and never later. A blank that keeps a label (`LiveWant.keep`)
@@ -154,9 +155,14 @@ export function holdLive<T>(
     const drawn = show(key, value, "label")
     return key === want.key ? drawn : holdLive(drawn.state, asked, now, same)
   }
-  // A call that is owed its draw waits for its time, unless the turn ends.
+  // A call that is owed its draw waits for its time, unless the turn ends or
+  // a text streams (a blank that keeps no label). Else the call first drew
+  // under the text, and the row stayed under it for more than
+  // `MIN_DISPLAY_MS`.
   const owedAt = prev.next?.owedAt ?? null
-  if (prev.next !== null && owedAt !== null && want.kind !== "end") {
+  const gone =
+    want.kind === "end" || (want.kind === "blank" && want.keep === undefined)
+  if (prev.next !== null && owedAt !== null && !gone) {
     if (now >= owedAt) return owe(prev.next.key, prev.next.value)
     return {
       state: opened === prev.opened ? prev : { ...prev, opened },

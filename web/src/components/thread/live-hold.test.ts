@@ -227,6 +227,27 @@ test("the live row shows no label for less than the minimum display, and ends wi
     [4000, "end"],
   ])
 
+  // A text that streams before that time takes the place of the call, as
+  // the end does. Else the call first drew under the text, and the row
+  // stayed under it for up to 787ms.
+  const textFirst = play(
+    [
+      [0, waits],
+      [1300, { ...stands, stands: true }],
+      [1650, call(7)],
+      [1700, thinking],
+      [1750, blank],
+      [4000, end],
+    ],
+    5000,
+  )
+  expect(textFirst).toEqual([
+    [0, "blank"],
+    [1300 + REVEAL_MS, "Thinking"],
+    [1600 + MIN_DISPLAY_MS, "blank"],
+    [4000, "end"],
+  ])
+
   // The end draws no row to hold: a turn that goes on after a card (or a
   // new turn, which mounts one frame before it runs) shows its row at once.
   const resumed = play(
