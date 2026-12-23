@@ -4,6 +4,7 @@
 
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { Agent } from "node:https"
 import { join } from "node:path"
 
 import {
@@ -11,7 +12,7 @@ import {
   startFakeRunner,
   type FakeRunner,
 } from "../test/fake-runner"
-import { runnerBridge } from "./bridge"
+import { hubBridge, runnerBridge } from "./bridge"
 
 let runner: FakeRunner
 
@@ -167,6 +168,27 @@ test("a runner that never answers gives a 504 in time, and a stream outlives the
     expect(text).toContain("event: thread")
   } finally {
     await hung.stop()
+  }
+})
+
+// The scheme of the app never hands such a path to the bridge (scheme.test.ts).
+// The bridge refuses it as well, so a change of the scheme cannot open it.
+test("a hub path with an escape that does not decode never reaches the hub", async () => {
+  // Bug: a path such as /v1/pair%u002fredeem went to the hub, and a proxy
+  // that reads %u002f as a slash would redeem a code for the window.
+  const bridge = hubBridge({
+    access: async () => ({
+      origin: "https://hub.example.com",
+      credential: "agd_test",
+      credentialId: "device-1",
+    }),
+    agent: () => new Agent(),
+  })
+  for (const path of ["/v1/pair%u002fredeem", "/v1/pair%c0%afredeem"]) {
+    const answer = await bridge(
+      schemeRequest(`/hub${path}`, { initiator: "app://app", method: "POST" }),
+    )
+    expect(answer.status, path).toBe(400)
   }
 })
 
