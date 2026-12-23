@@ -51,6 +51,9 @@ test("a git planted in a home folder of the PATH does not run", () => {
     const git = Bun.spawnSync([ownerTool("git"), "--version"])
     expect(existsSync(ran)).toBe(false)
     expect(git.stdout.toString()).toStartWith("git version")
+    expect(() => ownerTool("no-such-tool-for-the-runner")).toThrow(
+      "was not found",
+    )
   } finally {
     process.env.PATH = path
     rmSync(folder, { recursive: true, force: true })
@@ -113,7 +116,7 @@ test("an interpreter in a folder that an agent can write is refused", () => {
     writeFileSync(script, `#!${join(folder, "node")}\n`)
     chmodSync(script, 0o755)
     expect(() => scriptCommand(script, "/usr/bin:/bin")).toThrow(
-      "in a folder that an agent can write",
+      "is in your home folder or a temp folder",
     )
     expect(existsSync(ran)).toBe(false)
   } finally {
@@ -135,7 +138,7 @@ test("an ACP agent named by an absolute path in a home folder does not run", asy
     expect(existsSync(ran)).toBe(false)
     expect(check).toMatchObject({ ready: false })
     expect(check.ready ? "" : check.reason).toContain(
-      "found only in a folder that an agent can write",
+      "is in your home folder or a temp folder",
     )
   } finally {
     rmSync(folder, { recursive: true, force: true })

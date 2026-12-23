@@ -23,7 +23,12 @@ import {
   type DriverSink,
   type ToolServerAccess,
 } from "../../queue/types"
-import { findOwnerTool, scriptCommand, trustedFile } from "../../system/tools"
+import {
+  findOwnerTool,
+  refusedReason,
+  scriptCommand,
+  trustedFile,
+} from "../../system/tools"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
@@ -69,7 +74,7 @@ export function agentCommand(
     if (file === null) {
       throw new Error(
         existsSync(name)
-          ? `The command ${name} was found only in a folder that an agent can write, or others can write the file, so the runner does not run it. Install it outside your home folder and the temp folders, as a file that others cannot write.`
+          ? `The command ${name} is in your home folder or a temp folder, or in a folder that other users own or can write, or others can write the file, so the runner does not run it. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, that you or root own and that other users cannot write, nor any folder above it, as a file that other users cannot write.`
           : `The command ${name} was not found.`,
       )
     }
@@ -83,7 +88,10 @@ export function agentCommand(
   const found = findOwnerTool(name, path)
   if (found === null) {
     throw new Error(
-      `The command \`${name}\` was not found outside your home folder and the temp folders, or it is in a folder that other users own or can write, or others can write the file. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, that you or root own and that other users cannot write, nor any folder above it, as a file that other users cannot write, or give the full path of its command there.`,
+      refusedReason(
+        `The command \`${name}\``,
+        "or give the full path of its command there",
+      ),
     )
   }
   return scriptCommand(found, path)
