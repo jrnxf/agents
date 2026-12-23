@@ -11,7 +11,7 @@ The live sink hides the thread token in text that a driver streams. It sees the 
 Example, with a token of 43 characters split into `A` (20) and `B` (23):
 
 - Deltas: `=A\n`, then `B.done`.
-- Main and PR 710 both show the 23 characters of `B` raw, and 43 token characters in all.
+- Main shows the 23 characters of `B` raw, and 43 token characters in all.
 - The whole text `=A\nB.done` in one delta shows none.
 
 The sink must treat a whole escape at the end of a delta as a gap, so that the start of the next delta is checked as a possible rest of the token.
@@ -43,4 +43,4 @@ A fix states, for each path of `heldOf`, `live()` and `tailAlone`, why the rule 
 
 ## Depends on
 
-PR 710.
+Nothing. PR 710 closed unmerged. Issue 13 changes the same functions, so one writer can build both.
