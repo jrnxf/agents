@@ -48,11 +48,16 @@ export function RunNow({
   const now = useMinute()
   const row = React.useRef<HTMLDivElement>(null)
   // How many chips show. All of them first, then fewer until they and the
-  // more chip fit in one row. It counts again when the width changes.
+  // more chip fit in one row. It counts again when the width changes. The
+  // row is w-full for this: with mx-auto alone it is only as wide as its
+  // chips, so a new width of the column does not reach the observer.
   // A new width makes a new object, so the count starts again even when all
   // the chips showed before.
   const [fit, setFit] = React.useState({ shown: agents.length })
   const shown = fit.shown
+  // The chips whose name the row cuts short, as on a phone at 200% zoom.
+  // Each one gets its full name as a title.
+  const [cut, setCut] = React.useState<ReadonlySet<string>>(new Set())
   React.useLayoutEffect(() => {
     const node = row.current
     if (node === null) return
@@ -77,7 +82,20 @@ export function RunNow({
         (button) => button.offsetTop,
       ),
     )
-    if (tops.size > 1) setFit({ shown: fit.shown - 1 })
+    if (tops.size > 1) {
+      setFit({ shown: fit.shown - 1 })
+      return
+    }
+    const names = Array.from(
+      node.querySelectorAll<HTMLElement>("[data-agent-name]"),
+      (name) =>
+        name.scrollWidth > name.clientWidth ? (name.textContent ?? "") : "",
+    ).filter((name) => name !== "")
+    setCut((was) =>
+      names.length === was.size && names.every((name) => was.has(name))
+        ? was
+        : new Set(names),
+    )
   }, [fit])
 
   if (agents.length === 0) return null
@@ -91,7 +109,9 @@ export function RunNow({
         variant="outline"
         size="chip"
         data-slot="run-now-chip"
+        className="max-w-full min-w-0"
         aria-label={`Run ${agent.id} now`}
+        title={cut.has(agent.id) ? agent.id : undefined}
         disabled={pending !== null}
         onClick={() => onRun(agent)}
       >
@@ -102,7 +122,9 @@ export function RunNow({
             <PlayIcon aria-hidden className="size-2.5" />
           )}
         </span>
-        <span className="font-mono">{agent.id}</span>
+        <span data-agent-name className="truncate font-mono">
+          {agent.id}
+        </span>
         {at !== undefined && (
           <span className="text-muted-foreground num">
             {whenLabel(at, now)}
@@ -116,7 +138,7 @@ export function RunNow({
       ref={row}
       data-slot="run-now"
       inert={inert}
-      className="mx-auto flex max-w-144 flex-wrap items-center justify-center gap-2"
+      className="mx-auto flex w-full max-w-144 flex-wrap items-center justify-center gap-2"
     >
       {agents.slice(0, shown).map(chip)}
       {rest.length > 0 && (
@@ -131,6 +153,7 @@ export function RunNow({
           autoHighlight
         >
           <ComboboxTrigger
+            aria-label={`${rest.length} more agents`}
             render={
               <Button
                 type="button"
