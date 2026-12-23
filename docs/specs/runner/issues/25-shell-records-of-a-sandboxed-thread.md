@@ -24,7 +24,7 @@ The measure, with a shell that exits at once (the case of issue 06), and three j
 | `systemd-run --user --scope` and `cgroup.kill` | no such tool | 3 of 3, also with descriptors closed |
 | A PID namespace (`bwrap --unshare-pid --die-with-parent`) | no such tool | 3 of 3 |
 
-macOS used `sandbox-exec` with a profile that closes the data folder to writes and allows each read, as the profile of Claude Code does. Linux used kernel 7.0 with cgroup v2.
+macOS used `sandbox-exec` with a profile that closes the data folder to writes and allows each read, as the profile of Claude Code does. Linux used kernel 7.0 with cgroup v2. A live run of Claude Code 2.1.322 on macOS, with its Bash sandbox on and the deny rule of the driver, ran the 3 jobs from a script: the write in the record folder got "Operation not permitted", each job had the parent 1 and the mark on descriptor 9, and a stop of the turn ended all 3.
 
 The socket design that this file held before is not built. It added one allow rule to the sandbox, it needed `LOCAL_PEERTOKEN` and a walk of the parents, and it did not work on Linux, where Claude Code ignores `allowUnixSockets`.
 
@@ -43,7 +43,7 @@ The cleanup of issue 06 promises that no process of the agent runs after its tur
 - On Linux, a job that closes its descriptors and leaves in a double fork ends with its turn, when a scope can start.
 - With no user manager, the driver starts Claude Code with no scope, and the turn runs.
 - The runner ends only a cgroup under its own user manager whose last part is the unit, and reads the unit only in the form that the driver writes.
-- A live sandboxed run of Claude Code on macOS: a turn that starts the three jobs, then a stop, leaves none of them running.
+- A live sandboxed run of Claude Code on macOS: a turn that starts the three jobs, then a stop, leaves none of them running. Done with Claude Code 2.1.322.
 
 ## Tests
 
