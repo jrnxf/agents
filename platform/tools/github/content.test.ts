@@ -79,7 +79,9 @@ function cutBody() {
         controller.enqueue(new TextEncoder().encode("part of the log\n"))
         return
       }
-      // A turn later, so the first bytes leave before the break.
+      // A turn later, so the first bytes leave before the break. Without it,
+      // fetch rejects before the headers, and the case tests the catch in
+      // `download` instead of the one in `withNewError`.
       await Bun.sleep(10)
       controller.error()
     },
