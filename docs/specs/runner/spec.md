@@ -414,6 +414,11 @@ The Bash sandbox of Claude Code lets the agent write in `additionalDirectories`.
 
 The live run of issue 21 (Claude Code 2.1.332, acceptEdits, the place folder above the data folder) showed it: sandboxed Bash got "Operation not permitted" for a `touch` in the data folder and for a `mv` of it, and the Write tool got "File is in a directory that is denied by your permission settings" in the data folder and in `files`, with no approval asked.
 
+The rule has two limits:
+
+- **A Bash command that Claude Code cannot read.** Without the sandbox of the owner, only the permission check of Claude Code applies the rule to Bash, and that check reads the paths of a command it can parse. A command such as `python -c ...` or `sqlite3` writes where it likes, and in `bypassPermissions` it runs with no approval. The same holds for every deny rule of Claude Code. Only the Bash sandbox confines such a command.
+- **No shell records for a sandboxed thread.** The script of `CLAUDE_CODE_SHELL` writes the records from inside the sandboxed shell, into `<data folder>/shells` (section 5.3), and the rule closes that folder. So a sandboxed thread has no shell records, and a background job that outlives its shell is not ended when the group of the thread ends (section 5.5: a stop, a cancel, a delete, a restart). A thread with no sandbox still writes them. Issue 25 is the fix.
+
 A review must catch any change that lets the agent write in `files`, in `threads/<thread>` or above, such as a narrower rule or a new folder in `additionalDirectories`. The Bash sandbox does not follow a link at `files`, but the file tools do: in the live check of issue 20 the Write tool wrote in the target of such a link with no approval. So a write in `threads/<thread>` opens the swap of `files` again. A Write through a link that Bash made inside `files` asked for approval in the probe of issue 21, but that rests on the checks of Claude Code, not on this rule.
 
 The Codex and ACP drivers get no `files` folder and no such rule. A thread of theirs with no place folder runs in the home folder, so the agent can write in the data folder there (issue 24).
