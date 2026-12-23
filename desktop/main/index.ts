@@ -12,21 +12,24 @@
 import { app } from "electron"
 import { join } from "node:path"
 
-import { APP_NAME } from "../identity"
+import { APP_NAME, DATA_FOLDER } from "../identity"
 import { firstPath } from "./go"
 import { registerScheme, start } from "./shell"
 import { listenForLinks } from "./thread-links"
 
-// The name of the menu, the Dock and the data folder. Without it, Electron
-// takes the name of desktop/package.json ("@jrnxf/agents-desktop"). It
-// comes before any path read, as the data folder takes its name from it.
+// The name of the menu and the Dock. Without it, Electron takes the name of
+// desktop/package.json ("@jrnxf/agents-desktop"). The data folder keeps its
+// own name (DATA_FOLDER), set before any path read.
 app.setName(APP_NAME)
 
 const hidden = process.env.AGENTS_DESKTOP_HIDDEN === "1"
 const dataOverride = process.env.AGENTS_DESKTOP_DATA
-if (dataOverride !== undefined && dataOverride !== "") {
-  app.setPath("userData", dataOverride)
-}
+app.setPath(
+  "userData",
+  dataOverride !== undefined && dataOverride !== ""
+    ? dataOverride
+    : join(app.getPath("appData"), DATA_FOLDER),
+)
 
 // The debug port is for the dev build only.
 const debug = !app.isPackaged

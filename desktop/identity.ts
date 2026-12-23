@@ -5,7 +5,14 @@
 // runner/launchd/plist.ts.
 
 /** The name of the app: the `.app` folder, the menu and the Dock. */
-export const APP_NAME = "Agents"
+export const APP_NAME = "tiller"
+
+/**
+ * The folder of the window data in `~/Library/Application Support`. Electron
+ * names it after the app, but the data stays in the folder of the old name
+ * until the move of the Mac install (the tiller identifiers spec, issue 04).
+ */
+export const DATA_FOLDER = "Agents"
 
 /**
  * The bundle id. The same value as `APP_BUNDLE_ID` of runner/launchd/plist.ts,
