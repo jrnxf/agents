@@ -86,6 +86,10 @@ export const WATCH_PACE: WatchPace = {
   calls: 4,
 }
 
+/** The refusal of a command that a stop of the runner cut short. */
+export const STOPPED =
+  "The runner stopped during this command, so it can have run or not. Refresh the pull request before you try again."
+
 export type WatchOptions = {
   github: GithubClient
   store: Pick<
@@ -361,6 +365,9 @@ export function startWatch(options: WatchOptions): Watch {
       return null
     } catch (error) {
       if (!(error instanceof GithubError)) throw error
+      // The stop ended the `gh` call: no turn of the agent ended, and the
+      // call can have reached github.com before it died.
+      if (stopped) return { code: "pr_failed", message: STOPPED }
       return { code: "pr_failed", message: error.message }
     } finally {
       reading.delete(key)
