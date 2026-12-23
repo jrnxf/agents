@@ -710,6 +710,7 @@ export function ThreadComposer({
       value={text}
       onChange={setText}
       threadId={threadId}
+      commands={state?.commands}
       phone={phone}
       addFiles={addFiles}
       label="Message"

@@ -19,16 +19,25 @@ function DrawerClose({ ...props }: DrawerPrimitive.Close.Props) {
 }
 
 function DrawerContent({
-  className,
+  className: given,
   children,
+  backdrop = true,
   ...props
-}: DrawerPrimitive.Popup.Props) {
+}: DrawerPrimitive.Popup.Props & {
+  /** False for a sheet that keeps the page above it in view and in reach. */
+  backdrop?: boolean
+}) {
+  // With no backdrop, an edge keeps the sheet apart from the page under it,
+  // also in the dark theme, where the shadow does not show.
+  const className = backdrop ? given : cn("ring-1 ring-border", given)
   return (
     <DrawerPrimitive.Portal>
-      <DrawerPrimitive.Backdrop
-        data-slot="drawer-overlay"
-        className="fixed inset-0 z-50 bg-black/35 opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] data-ending-style:opacity-0 data-starting-style:opacity-0 data-swiping:duration-0"
-      />
+      {backdrop && (
+        <DrawerPrimitive.Backdrop
+          data-slot="drawer-overlay"
+          className="fixed inset-0 z-50 bg-black/35 opacity-[calc(1-var(--drawer-swipe-progress,0))] transition-opacity duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] data-ending-style:opacity-0 data-starting-style:opacity-0 data-swiping:duration-0"
+        />
+      )}
       <DrawerPrimitive.Viewport
         data-slot="drawer-viewport"
         className="pointer-events-none fixed inset-0 z-50 flex items-end"

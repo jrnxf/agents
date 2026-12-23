@@ -209,6 +209,7 @@ async function makeDriver(
     settings,
     records,
     files,
+    trusted,
     agents,
   }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
@@ -245,6 +246,7 @@ async function makeDriver(
       data,
       settings,
       records,
+      trusted,
       agents,
       threadTools: () => tools.access(thread),
       bridge: bridgeCommand(),
@@ -255,7 +257,12 @@ async function makeDriver(
     if (!claude.ready) throw new UnknownProvider(provider, claude.reason)
     return makeClaudeDriver({
       sink,
+      // A thread with no folder runs in the home folder with no trust mark,
+      // so it loads no project or local settings there (runner spec 5.11).
+      // A folder loads them only while a mark covers it.
       cwd: place.folder ?? homedir(),
+      projectSettings: trusted,
+      ...(place.folder === undefined ? {} : { folder: place.folder }),
       records,
       files,
       dataFolder: given,

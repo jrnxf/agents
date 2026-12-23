@@ -82,13 +82,16 @@ import { AskRefused, stoppedResult } from "../../queue/types"
 import { callerRank } from "../../tools/modes"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
+import { makeCommandList } from "./commands"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
+import { denyLaterRun, readCheckoutDeny } from "./later-run"
 import {
   endProcessGroup,
   killGroup,
   spawnInGroup,
   type SpawnedGroup,
 } from "./process"
+import { globAbove, rulePath } from "./rule-path"
 import { quietExpectedShadow, THREAD_TOOL_RULES } from "./shadow-warning"
 
 import type {
@@ -138,6 +141,19 @@ export type ClaudeDriverOptions = {
   sink: DriverSink
   /** The folder of the thread. */
   cwd: string
+  /**
+   * Loads the project and local settings of the folder: its hooks, its MCP
+   * servers and its permission rules. False for a thread with no folder,
+   * which runs in the home folder with no trust mark (runner spec 5.11), so
+   * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads, and for
+   * a folder whose mark the owner took back. Read at each query start.
+   */
+  projectSettings: () => boolean
+  /**
+   * The folder the thread belongs to. A thread with no folder runs in the
+   * home folder, and its commands are not commands of a repository.
+   */
+  folder?: string
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
   /**
@@ -269,6 +285,8 @@ type Live = {
   mode: string | null
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
+  /** The process loaded the project and local settings of the folder. */
+  project: boolean
   input: Input<SDKUserMessage>
   abort: AbortController
   query: Query | null
@@ -534,6 +552,9 @@ function questionResult(
     toolUseID,
   }
 }
+
+/** True once the runner logged a failed read of the slash commands. */
+let commandsFailed = false
 
 export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const { threadTools } = config
@@ -912,18 +933,29 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   /**
    * Whether a task turn can run in the live query. It applies the options
    * that a live process can take. Only an unsafe run gives false: a mode
-   * that Claude Code refused or did not take in time, or a link in place of
-   * the folder of the copies. The folder check runs after the changes, as
+   * that Claude Code refused or did not take in time, a link in place of
+   * the folder of the copies, or a mark that the owner took back from a
+   * process that loaded the settings of the folder. The folder check runs after the changes, as
    * in `joins`, so a swap during them counts. A change that needs a new
    * process waits for the next message of the owner (see `liveOptions`).
    */
   async function fits(q: Live): Promise<boolean> {
+    // A process that loaded the hooks of the folder runs no turn of its own
+    // after the owner took the mark back (runner spec 5.11): before the
+    // changes, which wait on the process, and after them.
+    if (!keepsMark(q)) return false
     const mode = () => ({ ...q.options, mode: live(q).mode })
     if (!(await settles(change(q, mode)))) return false
     // A model or an effort that Claude Code refused is no risk: the turn
     // runs with the value before.
     await settles(change(q, () => live(q)))
+    if (!keepsMark(q)) return false
     return filesFolder() === q.files
+  }
+
+  /** False when the process loaded the settings of a folder whose mark the owner took back. */
+  function keepsMark(q: Live): boolean {
+    return !q.project || config.projectSettings()
   }
 
   // Whether a change settled within the grace time.
@@ -1194,15 +1226,30 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // Once for the driver: the data folder of the runner does not move while
-  // it runs.
-  const deny = denyWrite(config.dataFolder, config.realDataFolder)
+  // it runs. The places where a written file runs code later get their
+  // rules too (runner spec 5.9, issue 26). Their real paths are read as the
+  // driver of the thread starts, and the rule of each path as given holds
+  // whatever a link does later.
+  const fixedDeny = [
+    ...denyWrite(config.dataFolder, config.realDataFolder),
+    ...denyLaterRun(),
+  ]
+  // The git folders of the thread's checkout and the files that the global
+  // git config includes, read once with the runner's git as the driver
+  // starts. Each query awaits it. It rejects only for a git config that the
+  // runner cannot read, and then each turn ends with the reason.
+  const checkoutDeny = readCheckoutDeny(config.cwd)
+  // A rejection before the first query is not an unhandled one.
+  checkoutDeny.catch(() => undefined)
 
   function queryOptions(
     q: Live,
     resume: string | null,
     files: string | null,
+    deny: string[],
   ): Options {
     const thread = q.options
+    q.project = config.projectSettings()
     // The tool server (tools for threads spec, section 5.4). `initialize`
     // sends the servers with their header over stdin: the default `argv`
     // puts the token on the command line, where each user of the Mac reads
@@ -1221,8 +1268,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // flag settings join the settings of the owner, so their rules stay.
       settings: { permissions: { deny } },
       // The settings of the owner, as Claude Code in the same folder loads
-      // them. The default of the SDK, said out loud (runner spec 5.3).
-      settingSources: ["user", "project", "local"],
+      // them. The default of the SDK, said out loud (runner spec 5.3). A
+      // thread with no folder loads the user settings only (spec 5.11).
+      settingSources: q.project ? ["user", "project", "local"] : ["user"],
       includePartialMessages: true,
       // Claude Code reads back each user message as it takes it into a turn.
       extraArgs: { "replay-user-messages": null },
@@ -1321,6 +1369,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       const files = filesFolder()
       q.files = files
       await config.beforeQuery?.()
+      const deny = [...fixedDeny, ...(await checkoutDeny)]
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
       // The query starts with the options of now. An option change between
@@ -1334,9 +1383,22 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       quietExpectedShadow()
       const running = query({
         prompt: q.input.iterable,
-        options: queryOptions(q, session?.sessionId ?? null, files),
+        options: queryOptions(q, session?.sessionId ?? null, files, deny),
       })
       q.query = running
+      // The rows of the slash menu come from the start of the query, and
+      // their tags from its `init` message (commands.ts).
+      const commandList = makeCommandList(config.folder, (list) =>
+        sink.commands(list),
+      )
+      running
+        .initializationResult()
+        .then((result) => commandList.rows(result.commands))
+        .catch((error: unknown) => {
+          if (commandsFailed) return
+          commandsFailed = true
+          console.error("The slash menu could not read the commands.", error)
+        })
       for await (const message of running) {
         // A message only narrows the mode. It can come after a newer mode
         // that a hook gave: the SDK queues each message, while it answers
@@ -1369,6 +1431,20 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           setTasks(q, tasksOf(q, message.tasks))
           rest(q)
           continue
+        }
+        if (message.type === "system" && message.subtype === "init") {
+          commandList.tags({
+            skills: message.skills,
+            terminal: message.terminal_slash_commands ?? [],
+          })
+        }
+        // Claude Code sends the whole list again, and the SDK says to
+        // replace the list with it.
+        if (
+          message.type === "system" &&
+          message.subtype === "commands_changed"
+        ) {
+          commandList.rows(message.commands)
         }
         const turn = q.turn
         if (turn === null) onOwnTurn(q, message)
@@ -1572,6 +1648,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       bypass: options.mode === "bypassPermissions",
       mode: null,
       files: null,
+      project: false,
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),
       query: null,
@@ -1725,9 +1802,6 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 }
 
-/** The characters that a rule of Claude Code reads as a glob. */
-const GLOB = /[*?[\]\\]/
-
 /**
  * A data folder that the deny rule cannot pin. A glob character in a folder
  * above the last one leaves that folder free to move: in a live run of
@@ -1762,29 +1836,7 @@ export function denyWrite(folder: string, real?: string): string[] {
     // The runner makes the data folder before a thread starts.
   }
   for (const path of paths) {
-    if (
-      path
-        .split("/")
-        .slice(0, -1)
-        .some((segment) => GLOB.test(segment))
-    ) {
-      throw new DataFolderRefused(path)
-    }
+    if (globAbove(path)) throw new DataFolderRefused(path)
   }
   return paths.map((path) => `Edit(/${rulePath(path)}/**)`)
-}
-
-/**
- * A path as the pattern of a rule. Claude Code reads an `Edit` rule as a
- * gitignore pattern, and gives it to the Bash sandbox as a glob, so a glob
- * character in the last folder would change what the rule names: a folder
- * `d[x]` would stay writable. A backslash escape holds for the Write tool
- * but not for the sandbox, so each such character becomes `?`, which both
- * read as one character (live runs of Claude Code 2.1.332: the Write tool,
- * a `touch` and a `mv` of the folder were all refused). The rule then also
- * covers a path that differs only in that character. `denyWrite` refuses a
- * glob character above the last folder.
- */
-export function rulePath(path: string): string {
-  return path.replace(new RegExp(GLOB.source, "g"), "?")
 }

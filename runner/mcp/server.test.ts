@@ -581,6 +581,7 @@ describe("the tool server", () => {
         sink,
         threadTools: access,
         cwd: tmpdir(),
+        projectSettings: () => false,
         dataFolder: folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -627,6 +628,7 @@ describe("the tool server", () => {
         sink,
         threadTools: access,
         cwd: tmpdir(),
+        projectSettings: () => false,
         dataFolder: folder,
         options: () => ({ mode: "default" }),
         query: sdk.query,
@@ -732,6 +734,7 @@ describe("the tool server", () => {
         dataFolder: folder,
         options: () => claudeThreadOptions(settings()),
         ownerMode: () => settings().ownerMode ?? "",
+        projectSettings: () => false,
         query: ({ prompt, options }) => {
           const canUseTool = options?.canUseTool
           if (canUseTool === undefined) throw new Error("No canUseTool.")

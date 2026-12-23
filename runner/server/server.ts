@@ -16,6 +16,8 @@ import {
   readSearchQuery,
   readTail,
   refuseUnknownCommand,
+  repositoryAddSchema,
+  repositoryPatchSchema,
   runnerHubPairSchema,
   runnerSettingsPatchSchema,
   seenBodySchema,
@@ -42,6 +44,7 @@ import {
 import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
+import { FolderMissing, FolderTooWide } from "../repositories/list"
 import { runnerCommand } from "./runner-commands"
 
 import type { ListFrame } from "../core/list"
@@ -281,6 +284,20 @@ function cursorOf(request: Request, url: URL): string | null {
 const INFO_WAIT_MS = 3_000
 
 const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history)$/
+const REPOSITORY_PATH = /^\/v1\/repositories\/([^/]+)$/
+
+function repositoryMissing(): Response {
+  return problem(404, "repository_unknown", "The list holds no such folder.")
+}
+
+/** The JSON of a body, or undefined when it is not JSON. */
+async function jsonOf(request: Request): Promise<unknown> {
+  try {
+    return (await request.json()) as unknown
+  } catch {
+    return undefined
+  }
+}
 
 /** The seen path of a thread (protocol 5.16). */
 const SEEN_PATH = /^\/v1\/threads\/([^/]+)\/seen$/
@@ -546,6 +563,76 @@ export function startServer(options: ServerOptions): RunnerServer {
     return stream(request, source, threadMessage, clock)
   }
 
+  // The repository list and the trust marks (runner spec 5.11), on the
+  // socket only. Only these paths set a mark (rule 9): no command and no
+  // hub frame does.
+  async function repositoryPaths(
+    request: Request,
+    url: URL,
+  ): Promise<Response | null> {
+    const method = request.method
+    if (url.pathname === "/v1/repositories") {
+      if (method === "GET") {
+        return Response.json({ repositories: core.repositories.list() })
+      }
+      if (method !== "POST") return null
+      const body = await jsonOf(request)
+      const parsed = repositoryAddSchema.safeParse(body)
+      if (!parsed.success) {
+        return problem(
+          400,
+          "body_invalid",
+          "The body needs `folder` and `trust`.",
+        )
+      }
+      try {
+        return Response.json(
+          await core.repositories.add(parsed.data.folder, parsed.data.trust),
+        )
+      } catch (error) {
+        if (error instanceof FolderMissing) {
+          return problem(400, "folder_missing", error.message)
+        }
+        if (error instanceof FolderTooWide) {
+          return problem(400, "folder_too_wide", error.message)
+        }
+        throw error
+      }
+    }
+    const match = REPOSITORY_PATH.exec(url.pathname)
+    if (match === null) return null
+    let id: string
+    try {
+      id = decodeURIComponent(match[1] ?? "")
+    } catch {
+      return problem(404, "path_unknown", "No such path.")
+    }
+    if (method === "PATCH") {
+      const parsed = repositoryPatchSchema.safeParse(await jsonOf(request))
+      if (!parsed.success) {
+        return problem(400, "body_invalid", "The body needs `trust`.")
+      }
+      try {
+        const row = core.repositories.trust(id, parsed.data.trust)
+        return row === null ? repositoryMissing() : Response.json(row)
+      } catch (error) {
+        if (error instanceof FolderMissing) {
+          return problem(400, "folder_missing", error.message)
+        }
+        if (error instanceof FolderTooWide) {
+          return problem(400, "folder_too_wide", error.message)
+        }
+        throw error
+      }
+    }
+    if (method === "DELETE") {
+      return core.repositories.remove(id)
+        ? new Response(null, { status: 204 })
+        : repositoryMissing()
+    }
+    return null
+  }
+
   /** `PUT /v1/threads/:thread/seen`: raises the seen mark (protocol 5.16). */
   async function seen(request: Request, thread: string) {
     let body: unknown
@@ -655,6 +742,8 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       return Response.json(core.search(query))
     }
+    const repositories = await repositoryPaths(request, url)
+    if (repositories !== null) return repositories
     const attachment = attachmentPath(core, request, url)
     if (attachment !== null) return attachment
     const paired = await hubPath(hub, request, url)

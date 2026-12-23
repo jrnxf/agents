@@ -8,13 +8,14 @@ import {
   type MessageFrom,
   type Receipt,
   REFUSAL,
+  type ResultEvent,
   type Refusal,
   type RunCancelCause,
   sendHow,
 } from "@jrnxf/agents/chat/protocol"
 
 import { agentText, promptTitle, referenceBlock } from "../tools/references"
-import { QUEUE_REFUSAL } from "./types"
+import { QUEUE_REFUSAL, StartRefused } from "./types"
 
 import type {
   Append,
@@ -244,7 +245,41 @@ export function makeQueue(options: {
   async function startNext(doing: Doing) {
     const next = waiting[0]
     if (next === undefined) return
-    await start(doing, next, true)
+    try {
+      await start(doing, next, true)
+    } catch (thrown) {
+      if (!(thrown instanceof DriverFailed)) throw thrown
+      if (!(thrown.reason instanceof StartRefused)) throw thrown
+      refuseWaiting(doing, thrown.reason.result)
+    }
+  }
+
+  /**
+   * Ends a turn for each waiting message, with the `result` that says why
+   * it did not start, and empties the queue (see `StartRefused`).
+   */
+  function refuseWaiting(doing: Doing, result: ResultEvent) {
+    for (const next of waiting) {
+      const id = crypto.randomUUID()
+      const { draft, command, from } = next
+      write(
+        doing,
+        id,
+        {
+          type: "user.message",
+          text: draft.text,
+          draftId: draft.id,
+          queuedId: command,
+          ...(draft.attachments ? { attachments: draft.attachments } : {}),
+          ...(draft.notes ? { notes: draft.notes } : {}),
+          ...(from === undefined ? {} : { from }),
+          command,
+        },
+        command === doing.command,
+      )
+      write(doing, id, { ...result, errors: [...result.errors] }, false)
+    }
+    waiting = []
   }
 
   /**
@@ -402,11 +437,16 @@ export function makeQueue(options: {
             doing.entries.length > 0 ||
             turn !== before.turn ||
             waiting !== before.waiting
+          // A start that the driver refused for a reason of the owner, such
+          // as a mark taken back after the command's own check, says why.
           if (!changed) {
-            refusal = {
-              code: QUEUE_REFUSAL.agentFailed,
-              message: "The agent failed to take the command.",
-            }
+            refusal =
+              thrown.reason instanceof StartRefused
+                ? { ...thrown.reason.refusal }
+                : {
+                    code: QUEUE_REFUSAL.agentFailed,
+                    message: "The agent failed to take the command.",
+                  }
           }
         }
         const receipt = receiptOf(command, doing, refusal)
