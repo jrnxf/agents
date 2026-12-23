@@ -426,6 +426,30 @@ export type FileChange = {
 }
 
 /**
+ * A piece of a text of a card: a run of plain text, or one hidden
+ * character (a control, a bidi or a zero-width character) that the app
+ * draws as a chip with its code point. Model text is always a string
+ * piece, so it cannot make a chip.
+ */
+export type TextPart = string | { hidden: number }
+
+/**
+ * The texts of an approval in pieces, for a card that shows hidden
+ * characters as chips. Each list matches the text of the same name, where
+ * the text holds each chip as an escape such as `⟨U+202E⟩`. A reader
+ * that does not know this field reads the texts. A list that is absent,
+ * or that does not match its field or option, leaves that text as it is.
+ */
+export type ApprovalParts = {
+  question?: TextPart[]
+  effect?: TextPart[]
+  /** The value of each field, in the order of `fields`. */
+  fields?: TextPart[][]
+  /** The label of each option, in the order of `options`. */
+  options?: TextPart[][]
+}
+
+/**
  * The service stored an approval for an `ask` call, and the owner can answer
  * it. It comes after the result of the turn. The approval.request event of
  * the mapper only says that the call was deferred.
@@ -458,6 +482,11 @@ export type ApprovalEvent = {
    * today (approve and deny) stand.
    */
   options?: ApprovalOption[]
+  /**
+   * The texts of the card in pieces, with each hidden character apart.
+   * Absent in an older event, and when no text holds one.
+   */
+  parts?: ApprovalParts
 }
 
 /** An approval got an answer, or the end of its run marked it. */

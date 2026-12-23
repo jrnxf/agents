@@ -10,6 +10,7 @@
 // `modules` with one line, and its fixtures as files of `./fixtures`.
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
+import { acpAgentsModule } from "./acp-agents"
 import { attachmentsModule, seedFile } from "./attachments"
 import { asleep } from "./fixtures/asleep"
 import { cards } from "./fixtures/cards"
@@ -32,6 +33,7 @@ import { stops } from "./fixtures/stops"
 import { untitled } from "./fixtures/untitled"
 import { problem, type FakeModule } from "./http"
 import { infoModule } from "./info"
+import { limitsModule } from "./limits"
 import { listModule } from "./list"
 import { mailboxModule } from "./mailbox"
 import { FAKE_SOURCE_MARK } from "./mark"
@@ -58,6 +60,10 @@ const modules: FakeModule[] = [
   settingsModule,
   // The search of log text (thread protocol issue 14).
   searchModule,
+  // The plan limits of the runner (more drivers issue 10).
+  limitsModule,
+  // The ACP agents of the owner (more drivers issue 11).
+  acpAgentsModule,
 ]
 
 /** The fixture threads. */

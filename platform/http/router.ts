@@ -36,7 +36,8 @@ export type Route = {
   // route. The guard reads no credential on such a path.
   public?: boolean
   // Takes a runner credential, and only a runner credential (sign-in spec
-  // 5.9): `DELETE /v1/runners/current` and the line path. A device credential
+  // 5.9): `DELETE /v1/runners/current`, the line path and the two file paths
+  // of a runner (`/v1/runner/files/:sha256`). A device credential
   // gets 403 here, as a runner credential does on each other route.
   runnerPath?: boolean
   // Skips the Origin check, for a route that proves itself in another way
