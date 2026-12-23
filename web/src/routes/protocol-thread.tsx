@@ -8,6 +8,7 @@ import * as React from "react"
 
 import {
   protocolArchivedThreadsQuery,
+  protocolInfoQuery,
   protocolThreadsQuery,
 } from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
@@ -24,6 +25,8 @@ import { ThreadPanel } from "@/components/thread/thread-panel"
 import { ThreadPlanLine } from "@/components/thread/thread-plan-line"
 import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
 
+import type { ThreadRow } from "@jrnxf/agents/chat/client"
+
 import type { ProtocolClient } from "@/api/protocol-client"
 
 export function ProtocolThreadPage({
@@ -39,9 +42,22 @@ export function ProtocolThreadPage({
   // is down, and a pull request that changes shows at once. The summaries
   // give the panel the pull requests (a gap field) and the child threads.
   const snapshot = useThreadListSnapshot()
-  const info =
-    snapshot.sources.find((state) => state.config.kind === "runner")?.info ??
-    null
+  const runner = snapshot.sources.find(
+    (state) => state.config.kind === "runner",
+  )
+  // The route loader read the info and the list of the source. Until the
+  // thread list loads its own, the page reads those, so the panel draws its
+  // pull requests, child threads and place in the first frame, and nothing
+  // moves when the list arrives.
+  const { data: infoAtLoad } = useQuery({
+    ...protocolInfoQuery,
+    enabled: false,
+  })
+  const { data: threadsAtLoad } = useQuery({
+    ...protocolThreadsQuery,
+    enabled: false,
+  })
+  const info = runner?.info ?? infoAtLoad ?? null
   // The default list leaves archived threads out (protocol 5.21). An
   // archived thread that the list does not hold follows the archived list
   // while it is open, so its panel has its own summary.
@@ -57,17 +73,30 @@ export function ProtocolThreadPage({
     () => (followsArchived ? list.followArchived() : undefined),
     [list, followsArchived],
   )
+  const listLoaded = runner?.loaded === true
   const summaries = React.useMemo(() => {
+    const atLoad: readonly ThreadRow[] = listLoaded
+      ? []
+      : [...(archivedAtLoad ?? []), ...(threadsAtLoad ?? [])]
     const byId = new Map(
-      [...snapshot.archived, ...snapshot.all]
-        .filter((thread) => thread.sourceKind === "runner")
-        .map((thread) => [thread.summary.id, thread.summary]),
+      [
+        ...atLoad,
+        ...[...snapshot.archived, ...snapshot.all]
+          .filter((thread) => thread.sourceKind === "runner")
+          .map((thread) => thread.summary),
+      ].map((summary) => [summary.id, summary]),
     )
     return [...byId.values()]
-  }, [snapshot.all, snapshot.archived])
-  const runner = useRunnerView()
-  const down = blocksThread(runner) ? (
-    <RunnerDownNotice view={runner} />
+  }, [
+    listLoaded,
+    archivedAtLoad,
+    threadsAtLoad,
+    snapshot.all,
+    snapshot.archived,
+  ])
+  const runnerView = useRunnerView()
+  const down = blocksThread(runnerView) ? (
+    <RunnerDownNotice view={runnerView} />
   ) : undefined
   const source = React.useMemo(
     () => client.thread(threadId),
