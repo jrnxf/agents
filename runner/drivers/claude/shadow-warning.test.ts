@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test"
 
-import { isExpectedShadow, THREAD_TOOL_RULES } from "./shadow-warning"
+import { isExpectedShadow } from "./shadow-warning"
 
 const CODE = "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED"
+// Written out, not taken from the code: a fourth name in the code must make
+// this test fail, not widen what the filter drops.
+const THREAD_TOOL_RULES = ["mcp__thread__*", "mcp__pr__*", "mcp__chat__*"]
 
 // The text of the warning in the SDK 0.3.332 (sdk.mjs), with the names.
 function warning(names: readonly string[]): string {
@@ -36,5 +39,8 @@ describe("the shadowed-tool warning", () => {
         CODE,
       ),
     ).toBe(false)
+    expect(isExpectedShadow(new Error(warning(THREAD_TOOL_RULES)), CODE)).toBe(
+      false,
+    )
   })
 })

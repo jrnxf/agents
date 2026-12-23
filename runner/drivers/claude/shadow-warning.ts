@@ -11,12 +11,17 @@
 // when its list is exactly these names. Any other shadowed name, or a
 // message in a form this does not know, still warns.
 
-/** The tools that `allowedTools` pre-approves when the tool server runs. */
-export const THREAD_TOOL_RULES: readonly string[] = [
-  "mcp__thread__*",
-  "mcp__pr__*",
-  "mcp__chat__*",
-]
+import { TOOL_SERVERS } from "../../tools/tool"
+
+/**
+ * The tools that `allowedTools` pre-approves when the tool server runs: one
+ * rule for each server of the runner, and nothing else. Each tool on these
+ * servers passes the mode check of the tool server. A name added to
+ * `allowedTools` outside this list makes the warning show again.
+ */
+export const THREAD_TOOL_RULES: readonly string[] = TOOL_SERVERS.map(
+  (server) => `mcp__${server}__*`,
+)
 
 const CODE = "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED"
 const START = "canUseTool will not be invoked for: "
@@ -24,9 +29,11 @@ const END = ". Bare allowedTools entries"
 
 /** True for the warning that names exactly the pre-approved tool servers. */
 export function isExpectedShadow(warning: unknown, code: unknown): boolean {
-  if (code !== CODE) return false
-  const text = warning instanceof Error ? warning.message : warning
-  if (typeof text !== "string" || !text.startsWith(START)) return false
+  // The SDK sends this warning as a string. An Error keeps its own code, so
+  // it always passes.
+  if (code !== CODE || typeof warning !== "string") return false
+  const text = warning
+  if (!text.startsWith(START)) return false
   const end = text.indexOf(END)
   if (end === -1) return false
   const names = text.slice(START.length, end).split(", ")
