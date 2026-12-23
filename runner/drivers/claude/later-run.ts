@@ -238,9 +238,9 @@ const MAX_POINTER_BYTES = 4096
 
 /**
  * The exact `Edit` rules of the checkout that holds `cwd`, of the system
- * git config, and of each file that the global or system git config
- * includes. The driver reads them once, as it starts, with the runner's
- * git:
+ * git config, and of each file that the global, system, repository or
+ * worktree git config includes. The driver reads them once, as it starts,
+ * with the runner's git:
  * - A linked worktree's `.git` file names its git folder, and `commondir`
  *   names the shared one. A thread that points either at a folder of its
  *   own makes git run that folder's `core.fsmonitor` at the next
@@ -295,13 +295,25 @@ export async function readCheckoutDeny(
       `git could not name its system config, so the deny rules name each path it may be: ${systemFiles.join(", ")}`,
     )
   }
+  const walked = walkGitEntries(cwd)
+  // A file that the repository or worktree config includes runs code as
+  // that config does, so each such config is a root of the include read.
+  const repoConfigs = [
+    ...walked.files,
+    ...(folders === null
+      ? []
+      : [
+          join(folders.common, "config"),
+          join(folders.gitDir, "config.worktree"),
+        ]),
+  ].filter((file) => ["config", "config.worktree"].includes(basename(file)))
   const { files: includes, hooks: includeHooks } = await readIncludes(
-    [...gitConfigFiles(home, env), ...systemFiles],
+    [...gitConfigFiles(home, env), ...systemFiles, ...unique(repoConfigs)],
     home,
+    folders?.top,
   )
   const files = [...systemFiles, ...includes]
   const hooks: string[] = []
-  const walked = walkGitEntries(cwd)
   files.push(...walked.files)
   hooks.push(...walked.hooks)
   if (folders !== null) {
@@ -510,8 +522,9 @@ function gitConfigFiles(home: string, env: Env): string[] {
  * Each file that the config files include, at most `MAX_INCLUDE_DEPTH`
  * includes deep, with at most `MAX_INCLUDE_FILES` files read, and in at
  * most `INCLUDE_READ_MS` in all. It always reads the roots. It reads an
- * included file only when its real path is in the home folder: a path
- * outside gets its rule but is not opened. It opens only a regular file of
+ * included file only when its real path is in the home folder or under
+ * `top`, the top of the checkout: a path outside both gets its rule but is
+ * not opened. It opens only a regular file of
  * at most `MAX_CONFIG_BYTES`: a FIFO would hold git until its time limit,
  * and a larger output is cut. Each condition of `includeIf` counts as met.
  * It also gives each `core.hooksPath` of the files it reads, as written
@@ -521,9 +534,12 @@ function gitConfigFiles(home: string, env: Env): string[] {
 async function readIncludes(
   roots: readonly string[],
   home: string,
+  top?: string,
 ): Promise<{ files: string[]; hooks: string[] }> {
   const deadline = Date.now() + INCLUDE_READ_MS
-  const realHome = realOf(resolvePath(home))
+  const open = [home, ...(top === undefined ? [] : [top])].map((folder) =>
+    realOf(resolvePath(folder)),
+  )
   const found = new Set<string>()
   const hooks: string[] = []
   const read = new Set<string>()
@@ -533,8 +549,10 @@ async function readIncludes(
     for (const file of level) {
       const real = realOf(file)
       if (read.has(real) || read.size >= MAX_INCLUDE_FILES) continue
-      const inHome = real === realHome || real.startsWith(`${realHome}/`)
-      if (depth > 0 && !inHome) continue
+      const inOpen = open.some(
+        (folder) => real === folder || real.startsWith(`${folder}/`),
+      )
+      if (depth > 0 && !inOpen) continue
       if (!isSmallFile(real, MAX_CONFIG_BYTES)) continue
       const left = deadline - Date.now()
       if (left <= 0) return { files: [...found], hooks }

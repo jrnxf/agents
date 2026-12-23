@@ -69,3 +69,7 @@ The data folder rule keeps the agent away from the runner while the runner runs.
 ## Dependencies
 
 Issue 21 (PR 642). Issue 24 has the same gap for the Codex and ACP drivers.
+
+## Follow-up
+
+- A last `core.hooksPath` value of `%(prefix)/` or an empty value gets no rule, with a warning. git 2.54.0 does not fall back to an earlier value there: a commit ran no hook in either case. A rule for `%(prefix)/` needs the prefix of the owner's git, not the runner's.

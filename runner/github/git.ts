@@ -618,9 +618,10 @@ export type HooksPath =
  * - a value that git cannot expand, such as `~user/` of an unknown user;
  * - `%(prefix)/`, which each git expands to its own prefix, while the
  *   owner's commit may run another git;
- * - `:(optional)` with nothing at its path: git then skips the value, and
- *   uses it once the path exists;
  * - an empty value, or output too long to keep whole.
+ * An `:(optional)` value with nothing at its path comes back as written,
+ * with its prefix: git runs the stock hooks until the path exists, and the
+ * value from then on, so the caller denies it anyway.
  */
 export async function hooksPath(folder: string): Promise<HooksPath> {
   const read = (type: string[]) =>
@@ -644,8 +645,10 @@ export async function hooksPath(folder: string): Promise<HooksPath> {
   if (last.replace(/^:\(optional\)/, "").startsWith("%(prefix)/")) {
     return { read: false, why: "each git expands %(prefix)/ in its own way" }
   }
-  if (expanded.length !== written.length) {
-    return { read: false, why: "git skips an optional path that is missing" }
+  // git runs the stock hooks while an optional path is missing, and the
+  // value once it exists. So the caller gets the value as written.
+  if (expanded.length !== written.length && last.startsWith(":(optional)")) {
+    return { read: true, path: last }
   }
   const path = expanded.at(-1) ?? ""
   if (path === "") return { read: false, why: "it is empty" }

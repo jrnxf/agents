@@ -372,6 +372,18 @@ describe("the deny rules that the driver reads as it starts", () => {
           expect(covers(again, join(repo, ".git", "index.lock"))).toBe(false)
           expect(String(warn.mock.calls.at(-1)?.[0])).toContain(`${value} (`)
         }
+        // Bug: an optional path that is missing at start-up got no rule, and
+        // git runs the hooks there once a thread makes the folder. The value
+        // is in a file outside the home folder and the checkout, which only
+        // git's own read (`hooksPath`) opens.
+        writeFileSync(
+          join(root, "outside.inc"),
+          "[core]\n\thooksPath = :(optional)missing\n",
+        )
+        git(repo, "config", "include.path", "../../outside.inc")
+        const optional = await readCheckoutDeny(repo, join(root, "home"), {})
+        expect(covers(optional, join(repo, "missing", "pre-commit"))).toBe(true)
+        git(repo, "config", "--unset", "include.path")
         // Bug: `~` for a checkout outside the home folder denied each write
         // in the home folder, with no warning.
         git(repo, "config", "--unset", "core.hooksPath")
@@ -387,6 +399,29 @@ describe("the deny rules that the driver reads as it starts", () => {
       } finally {
         warn.mockRestore()
       }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("a file that the repository config includes gets a rule, and so does its core.hooksPath", async () => {
+    // Bug: a thread wrote the file that `.git/config` includes on a branch,
+    // set core.hooksPath there, and the owner's commit on that branch ran
+    // the thread's hook (live run of Claude Code 2.1.332).
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "later-run-repo-include-")),
+    )
+    try {
+      const repo = join(root, "repo")
+      git(root, "init", "-q", repo)
+      git(repo, "config", "includeIf.onbranch:feature.path", "../team.inc")
+      writeFileSync(join(repo, "team.inc"), "[core]\n\thooksPath = evil\n")
+
+      const rules = await readCheckoutDeny(repo, join(root, "home"), {})
+
+      expect(covers(rules, join(repo, "team.inc"))).toBe(true)
+      expect(covers(rules, join(repo, "evil", "pre-commit"))).toBe(true)
+      expect(covers(rules, join(repo, "notes.txt"))).toBe(false)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
