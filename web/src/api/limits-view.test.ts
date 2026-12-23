@@ -72,4 +72,6 @@ test("Usage asks to sign in only to a signed-out Codex", () => {
 
   expect(codexSignInLine(codex("signed_out"), [])).toBe(true)
   expect(codexSignInLine(codex("not_installed"), [])).toBe(false)
+  // A runner before `notReady` does not say why, so the app asks nothing.
+  expect(codexSignInLine(codex(undefined), [])).toBe(false)
 })

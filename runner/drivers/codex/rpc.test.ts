@@ -74,7 +74,7 @@ test("a Codex CLI older than the driver supports shows as ready", async () => {
 // The bug: "the app tells a user with no Codex to sign in to Codex" (more
 // drivers issue 10). Usage shows its sign-in line from this field, so a
 // signed-out Codex must say so, apart from one that is not installed.
-test("a signed-out Codex is named as signed out, not as not installed", async () => {
+test("a signed-out Codex is named as signed out", async () => {
   const path = makeFakeCodex(folder(), [
     { method: "initialize", result: { userAgent: "codex/0.168.0 (macOS)" } },
     { method: "initialized" },

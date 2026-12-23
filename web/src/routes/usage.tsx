@@ -313,7 +313,13 @@ function MacMetersSkeleton({ className }: { className?: string }) {
   )
 }
 
-const macLine = "px-2 text-ui leading-5 text-muted-foreground"
+/**
+ * The inset of the label and the lines of "This Mac": the border and the
+ * padding of a meter card, so their text lines up with the card text.
+ */
+const macInset = "px-3.75"
+
+const macLine = cn(macInset, "text-ui leading-5 text-muted-foreground")
 
 /**
  * "This Mac": each current plan window of each provider of the runner, with
@@ -333,7 +339,7 @@ function MacLimits({ className }: { className?: string }) {
       aria-busy={meters === null || undefined}
       className={className}
     >
-      <div className="flex h-7 items-center px-2">
+      <div className={cn("flex h-7 items-center", macInset)}>
         <SectionLabel>This Mac</SectionLabel>
       </div>
       {meters === null ? (
@@ -422,7 +428,7 @@ function MacUsageScreen() {
 function MacSectionSkeleton({ className }: { className?: string }) {
   return (
     <div className={className}>
-      <div className="flex h-7 items-center px-2">
+      <div className={cn("flex h-7 items-center", macInset)}>
         <Skeleton className="h-3 w-14" />
       </div>
       <MacMetersSkeleton className="mt-1" />
