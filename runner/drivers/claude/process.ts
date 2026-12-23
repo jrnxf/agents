@@ -269,11 +269,20 @@ export function spawnInGroup(
       // process with no folder is not recorded.
       if (shell !== null) {
         const folder = join(records, String(pid))
-        rmSync(folder, { recursive: true, force: true })
-        mkdirSync(folder, { mode: 0o700 })
-        // A new file, so a process that holds the mark of an older process
-        // with the same id holds another inode.
-        writeFileSync(join(folder, markName), "", { mode: 0o600, flag: "wx" })
+        try {
+          rmSync(folder, { recursive: true, force: true })
+          mkdirSync(folder, { mode: 0o700 })
+          // A new file, so a process that holds the mark of an older
+          // process with the same id holds another inode.
+          writeFileSync(join(folder, markName), "", {
+            mode: 0o600,
+            flag: "wx",
+          })
+        } catch (error) {
+          log(
+            `runner: the shell record of process ${pid} could not be made (${String(error)}), so its background shells may not be recorded`,
+          )
+        }
       }
       const exited = new Promise<void>((resolve) => {
         if (child.exitCode !== null || child.signalCode !== null) resolve()
@@ -515,20 +524,34 @@ async function markHolders(
   const uid = process.getuid?.()
   if (mark === undefined || !mark.isFile()) return []
   if (uid !== undefined && mark.uid !== uid) return []
-  const deadline = Date.now() + markCapMs
-  const found =
-    process.platform === "linux"
-      ? await procHolders(deadline)
-      : await lsofHolders(path, deadline)
-  if (found === null) return null
-  return found
-    .filter(
-      (holder) =>
-        holder.fd === String(markFd) &&
-        holder.dev === mark.dev &&
-        holder.ino === mark.ino,
-    )
-    .map((holder) => holder.pid)
+  // The cap is hard: the search loses to the timer whatever it waits on (a
+  // child of lsof that keeps its stdout open, a stat of a file on a dead
+  // network mount). A stopped search ends what it can.
+  const stop = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const cap = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), markCapMs)
+  })
+  try {
+    const found = await Promise.race([
+      process.platform === "linux"
+        ? procHolders(stop.signal)
+        : lsofHolders(path, stop.signal),
+      cap,
+    ])
+    if (found === null) return null
+    return found
+      .filter(
+        (holder) =>
+          holder.fd === String(markFd) &&
+          holder.dev === mark.dev &&
+          holder.ino === mark.ino,
+      )
+      .map((holder) => holder.pid)
+  } finally {
+    clearTimeout(timer)
+    stop.abort()
+  }
 }
 
 /**
@@ -536,11 +559,11 @@ async function markHolders(
  * `/proc/<pid>/fd/<n>` gives the open file, also when it was removed. The
  * fd folder of a process of another user cannot be read, so it is skipped.
  */
-async function procHolders(deadline: number): Promise<Holder[] | null> {
+async function procHolders(signal: AbortSignal): Promise<Holder[]> {
   const uid = process.getuid?.()
   const holders: Holder[] = []
   for (const name of await readdir("/proc")) {
-    if (Date.now() > deadline) return null
+    if (signal.aborted) break
     if (!/^\d+$/.test(name)) continue
     try {
       if (uid !== undefined && (await stat(`/proc/${name}`)).uid !== uid) {
@@ -563,28 +586,34 @@ async function procHolders(deadline: number): Promise<Holder[] | null> {
 /**
  * The holders of the file at `path` from `lsof` on macOS, each with its
  * descriptor and the device and inode of the open file. `lsof` lists only
- * the processes that the runner user may read.
+ * the processes that the runner user may read. The path of `lsof` is fixed,
+ * so an `lsof` that the agent put on the PATH of the runner never runs.
  */
 async function lsofHolders(
   path: string,
-  deadline: number,
-): Promise<Holder[] | null> {
-  const lsof = Bun.spawn(["lsof", "-n", "-P", "-w", "-F", "pfDi", "--", path], {
-    stdout: "pipe",
-    stderr: "ignore",
-  })
-  let late = false
-  const timer = setTimeout(
-    () => {
-      late = true
-      lsof.kill("SIGKILL")
-    },
-    Math.max(0, deadline - Date.now()),
+  signal: AbortSignal,
+): Promise<Holder[]> {
+  const lsof = Bun.spawn(
+    ["/usr/sbin/lsof", "-n", "-P", "-w", "-F", "pfDi", "--", path],
+    { stdout: "pipe", stderr: "ignore" },
   )
+  const reader = lsof.stdout.getReader()
+  // A child of lsof can keep the pipe open after the kill, so the reader
+  // lets go of it too.
+  const stop = () => {
+    lsof.kill("SIGKILL")
+    void reader.cancel().catch(() => {})
+  }
+  signal.addEventListener("abort", stop, { once: true })
   try {
-    const text = await new Response(lsof.stdout).text()
+    const decoder = new TextDecoder()
+    let text = ""
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += decoder.decode(value, { stream: true })
+    }
     await lsof.exited
-    if (late) return null
     const holders: Holder[] = []
     let pid = 0
     let holder: Holder | null = null
@@ -599,7 +628,7 @@ async function lsofHolders(
     }
     return holders
   } finally {
-    clearTimeout(timer)
+    signal.removeEventListener("abort", stop)
   }
 }
 
@@ -707,10 +736,11 @@ function members(
 /**
  * Ends the process group of a Claude Code process, the group of each shell
  * in its record, each holder of its mark, and each process under them, and
- * waits until each one is gone. The leader may have exited already. It reads the tree before the
- * kill, because a child whose parent died moves to the init process. It
- * resolves with the ids that still ran at the deadline: an empty list when
- * all ended. Then it removes the record.
+ * waits until each one is gone. The leader may have exited already. It
+ * reads the tree before the kill, because a child whose parent died moves
+ * to the init process. It resolves with the ids that still ran at the
+ * deadline: an empty list when all ended. Then it removes the record. One
+ * search for the mark can run past `timeoutMs`, by at most `markCapMs`.
  *
  * It ends only the processes that `members` names (runner spec 5.5).
  * `until` is the latest start of a process in the group of Claude Code: its
@@ -770,7 +800,10 @@ export async function endProcessGroup(
     )
     return []
   }
-  let left = members(pgid, shells, bounds, await processTable(), await marked())
+  // The search for the mark comes before the read of the process table, so
+  // each holder that it finds is in that read.
+  const first = await marked()
+  let left = members(pgid, shells, bounds, await processTable(), first)
   while (true) {
     for (const pid of left) {
       try {
@@ -780,9 +813,10 @@ export async function endProcessGroup(
       }
     }
     // A process can start a child between the read and the kill.
+    const holders = await marked()
     const rows = await processTable()
     const running = new Set(rows.map((row) => row.pid))
-    const now = members(pgid, shells, bounds, rows, await marked())
+    const now = members(pgid, shells, bounds, rows, holders)
     left = [...new Set([...left, ...now])].filter((pid) => running.has(pid))
     if (left.length === 0) {
       if (trustRecords(records)) {
