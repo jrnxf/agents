@@ -77,9 +77,10 @@ const PROBE_TIMEOUT_MS = 10_000
  * - `version_runner`: the hub closed with 4426. "Update the runner."
  * - `version_hub`: `welcome` named a version that the runner does not speak,
  *   or no hub id. "Update the hub."
- * - `hub_mismatch`: `welcome` named another hub id. The line stops here
- *   whatever `pairing.ts` could record, so a refusal that the pairing lost
- *   still holds until a new pairing.
+ * - `hub_mismatch`: `GET /v1/info`, `welcome` or the server of a 401
+ *   named another hub id. The line stops here whatever `pairing.ts` could
+ *   record, so a refusal that the pairing lost still holds until a new
+ *   pairing.
  */
 export type LineHalt =
   | "runner_mismatch"
