@@ -301,12 +301,11 @@ const settled = (runId: string, states: string[]) =>
     return run !== null && states.includes(run.state) ? run : null
   })
 
-// The run is real work: about 45 `git` processes, 56 recorded messages and 74
-// queries. It takes 0.6s on an idle Linux machine, and the time grows with the
-// load, since most of it is the start of processes. At a load of about 10
-// times the cores (a preflight with its other gates) 50 runs took 8s at the
-// median and 17.5s at most, which is over the default limit of 5s. Each wait
-// inside the test ends after 20s, so a hang still fails soon.
+// The run is real work: real `git` processes, recorded messages and queries.
+// Most of its time is the start of processes, so it grows with the load of the
+// machine and can pass the default limit of 5s. The limit is over the sum of
+// the two waits inside the test (20s each), so a hang fails with the name of
+// its wait.
 describe("a whole run of the coding agent", () => {
   test("edits, commits, waits at the pr.open card, and opens one pull request with the approved work", async () => {
     const submitted = await executor.submit({
@@ -361,5 +360,5 @@ describe("a whole run of the coding agent", () => {
     for (const name of ["Edit", "Bash", "Agent", PR_TOOL]) {
       expect(called).toContain(name)
     }
-  }, 30_000)
+  }, 45_000)
 })
