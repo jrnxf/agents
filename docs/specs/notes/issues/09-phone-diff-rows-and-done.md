@@ -1,6 +1,6 @@
 # Phone diff rows and the Done button
 
-Status: built, with option 2: a tap on a row opens a short sheet.
+Status: built in PR 748, with option 2: a tap on a row opens a short sheet.
 
 Follow-up of issue 05. Spec: [notes on any output](../spec.md), section 5.4, and issue 05 item 7 ("On the phone, a diff line takes a tap on its number").
 
