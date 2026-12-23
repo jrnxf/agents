@@ -498,6 +498,8 @@ export function startRunner(options: RunnerOptions): Runner {
         return driver
       },
       processes,
+      held: () => store.settings().paused,
+      now: clock,
       onChange() {
         countTurns()
         if (hosts.get(thread) === host) show(thread)
@@ -561,6 +563,25 @@ export function startRunner(options: RunnerOptions): Runner {
       if (group !== undefined) groups.add(group)
     }
     return groups
+  }
+
+  /**
+   * "Pause new runs" changed (runner spec 5.14). Each thread shows it in its
+   * state. At "Take new runs", each thread with a waiting message starts
+   * it, the oldest message first, across threads: each start waits for the
+   * one before it.
+   */
+  async function pauseChanged() {
+    const order = [...hosts.values()]
+      .filter((host) => !host.closed && !host.deleting && !host.waitsForOwner())
+      .map((host) => ({ host, since: host.waitingSince() ?? Infinity }))
+      .toSorted((a, b) => a.since - b.since)
+    for (const { host } of order) {
+      if (stopped) return
+      // A host that stops or fails meanwhile keeps its queue for the next
+      // start, and the others go on.
+      await host.pauseChanged().catch(() => undefined)
+    }
   }
 
   /** Links a pull request: the `pr.link` entry and the row in one step. */
@@ -745,6 +766,15 @@ export function startRunner(options: RunnerOptions): Runner {
     () => undefined,
   )
 
+  // A stop during "Take new runs" leaves the rest of the queue in idle
+  // threads, and the recover of a host starts no queued message. So a start
+  // with new runs not paused runs the same pass once (runner issue 17). A
+  // thread whose cut turn waits for the owner keeps its queue, as before.
+  void ready.then(
+    () => (stopped || store.settings().paused ? undefined : pauseChanged()),
+    () => undefined,
+  )
+
   function modeOfThread(thread: string): ThreadMode | null {
     const host = hosts.get(thread)
     if (host === undefined || host.deleting) return null
@@ -838,8 +868,10 @@ export function startRunner(options: RunnerOptions): Runner {
     githubChecked: () => watch?.checked ?? Promise.resolve(),
     settings: () => store.settings(),
     changeSettings(patch) {
+      const was = store.settings().paused
       const next = store.changeSettings(keyedSettingsPatch(patch))
       keepAwake.setSetting?.(next.keepAwake)
+      if (next.paused !== was && !stopped) void pauseChanged()
       return next
     },
     caller(thread) {
