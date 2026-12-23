@@ -420,10 +420,10 @@ test("a failure shows in place, at the end of the transcript", async ({
     // A follow-up that did not go stays under the retry. A long one puts the
     // retry out of the frame at the end, so the bar shows there, and it
     // waits hidden while the retry is in view (useLeftAtEnd). The owner
-    // scrolls up with the wheel first: the scroller follows the end while the
-    // failed send resizes the list, and only a wheel, a touch or a key stops
-    // that. A script scroll alone lands, and the next resize takes the view
-    // back to the end.
+    // scrolls up with the wheel first. The scroller follows the end for 180ms
+    // after each resize, and a script scroll in that window does not stop the
+    // follow: the next resize takes the view back to the end. A wheel stops
+    // it at once.
     await page.route("**/api/runs/*/follow-up", (route) =>
       route.fulfill({
         status: 503,
