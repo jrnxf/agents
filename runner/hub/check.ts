@@ -15,7 +15,7 @@
 // runner sends it nowhere until the owner pairs it again. Each check decides
 // first, then records the refusal: a write of `hub.json` that fails is
 // logged, and the line stops all the same.
-import type { LineWelcome } from "@jrnxf/agents/chat/protocol"
+import { LINE_CLOSE, type LineWelcome } from "@jrnxf/agents/chat/protocol"
 
 import type { HubPairing, PairedFile, RefusedCode } from "./pairing"
 
@@ -27,9 +27,6 @@ export type LineNext =
   | "retry"
   /** Not a sign-in answer: the rules of the line client decide. */
   | "other"
-
-/** The close code of the hub for `signin_required` (hub copy spec 5.2). */
-const CLOSE_SIGNIN_REQUIRED = 4401
 
 /**
  * Checks the hub id of `welcome` against the pairing that the line opened
@@ -87,7 +84,7 @@ export async function checkClose(
   code: number,
   log: (message: string) => void = console.log,
 ): Promise<LineNext> {
-  if (code !== CLOSE_SIGNIN_REQUIRED) return "other"
+  if (code !== LINE_CLOSE.signinRequired.code) return "other"
   await record(pairing, paired, "signin_required", log)
   return "stop"
 }

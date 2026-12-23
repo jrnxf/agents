@@ -176,8 +176,9 @@ export const bunConnect: Connect = (url, authorization, on) => {
 
 export const fetchProbe: Probe = async (url, authorization) => {
   try {
-    // No redirect, as `pairing.ts` does: a 401 of another server must not
-    // refuse the pairing. A 3xx goes to `checkUpgrade`, which tries again.
+    // No redirect: a 401 of another server must not refuse the pairing.
+    // `pairing.ts` uses "error", but the probe needs the status, so it uses
+    // "manual". A 3xx goes to `checkUpgrade`, which tries again.
     const response = await fetch(new URL(LINE_PATH, url), {
       headers: { Authorization: authorization },
       redirect: "manual",
@@ -302,7 +303,14 @@ export function openHubLine(options: HubLineOptions): HubLine {
   function stopTries(why: LineHalt, message: string): void {
     halt = why
     clearWait()
+    endWake()
     log(message)
+  }
+
+  /** No tries until a new pairing: no wake timer either. `open()` starts it again. */
+  function endWake(): void {
+    stopWake?.()
+    stopWake = null
   }
 
   async function open(): Promise<void> {
@@ -318,8 +326,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     // No hub, or a refused one: no line, and no wake timer, until a new
     // pairing.
     if (paired === null) {
-      stopWake?.()
-      stopWake = null
+      endWake()
       return
     }
     if (!running || halt !== null || replaced || current !== null) return
@@ -421,15 +428,22 @@ export function openHubLine(options: HubLineOptions): HubLine {
         const status = await probe(line.paired.url, line.authorization)
         if (status !== null) {
           const next = await checkUpgrade(pairing, line.paired, status, log)
-          if (next === "stop") return
+          if (next === "stop") {
+            endWake()
+            return
+          }
         }
         schedule()
         return
       }
       const next = await checkClose(pairing, line.paired, code, log)
-      if (next === "stop") return
+      if (next === "stop") {
+        endWake()
+        return
+      }
     } catch (error) {
       // A check that throws stops the line (`check.ts`).
+      endWake()
       log(`The runner stopped the line: ${textOf(error)}`)
       return
     }
@@ -581,6 +595,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (!ok) {
       // `check.ts` recorded the refusal, so `pairing.line()` gives null.
       close(line, 1000, "hub_mismatch")
+      endWake()
       return
     }
     if (version !== PROTOCOL_VERSION) {
@@ -845,6 +860,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       // The line closes first, so the removal on the hub closes no open line.
       if (current !== null) close(current, 1000, "leave")
       clearWait()
+      endWake()
       halt = null
       replaced = false
       return pairing.leave()
@@ -858,8 +874,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     },
     async stop() {
       running = false
-      stopWake?.()
-      stopWake = null
+      endWake()
       clearWait()
       if (current !== null) close(current, 1000, "stop")
     },
