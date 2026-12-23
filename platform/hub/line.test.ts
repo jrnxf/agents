@@ -265,6 +265,24 @@ test("a runner that speaks only 3 gets a welcome", async () => {
   expect(newRunner.received).toEqual([])
 })
 
+// Bug: the welcome does not name the hub, so a runner that checks the id in
+// its hub.json refuses every line (sign-in spec 5.8).
+test("the welcome does not name the hub", async () => {
+  const credential = await signIn(db, { runner: "mac-hub-id" })
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-hub-id"),
+  })
+  const info = await fetch(`http://127.0.0.1:${server.port}/v1/info`)
+  const { id } = (await info.json()) as { id: string }
+  expect(await runner.next("welcome")).toEqual({
+    type: "welcome",
+    version: 2,
+    hub: id,
+  })
+  runner.close()
+})
+
 // Bug: a runner credential opens the line of another runner, so a stolen
 // credential of one Mac writes the threads of another (sign-in spec 5.8).
 test("a runner credential opens the line of another runner", async () => {

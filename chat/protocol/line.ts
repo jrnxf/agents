@@ -173,6 +173,11 @@ export const lineWelcomeSchema = z.looseObject({
   type: z.literal("welcome"),
   /** The protocol version of the line. */
   version,
+  /**
+   * The id of the hub, as `GET /v1/info` gives it. The runner checks it
+   * against the id in `hub.json` (sign-in spec 5.8), so it is required.
+   */
+  hub: z.string().min(1),
 })
 export type LineWelcome = z.infer<typeof lineWelcomeSchema>
 

@@ -3,6 +3,7 @@ import { z } from "zod"
 
 import { commandSchema } from "./commands"
 import {
+  hubFrameSchema,
   lineDeltaSchema,
   lineEntriesSchema,
   lineGoneSchema,
@@ -82,4 +83,20 @@ test("a reader of today fails on a frame or a field that a newer side sends", ()
   ).toBe("known")
   expect(isThreadFrom(from)).toBe(false)
   expect(isWatchFrom(from)).toBe(false)
+})
+
+// Bug: a welcome with no hub id passes, so a runner cannot check that the
+// line goes to the hub it paired with (sign-in spec 5.8).
+test("a welcome with no hub id passes", () => {
+  const welcome = { type: "welcome", version: 2, hub: "hub-1" } as const
+  expect(readFrame(hubFrameSchema, welcome)).toEqual({
+    kind: "frame",
+    frame: welcome,
+  })
+  expect(
+    readFrame(hubFrameSchema, { type: "welcome", version: 2 }),
+  ).toMatchObject({ kind: "invalid" })
+  expect(
+    readFrame(hubFrameSchema, { type: "welcome", version: 2, hub: "" }),
+  ).toMatchObject({ kind: "invalid" })
 })

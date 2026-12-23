@@ -33,6 +33,7 @@ import {
 import { connections } from "../access/connections"
 import { refreshCredentialUse } from "../access/credential"
 import { joinLine, lineCheck } from "../access/line"
+import { ensureHubId } from "../db/access"
 import {
   copyEntries,
   copyGone,
@@ -256,6 +257,17 @@ export function createLineServer(options: LineServerOptions): LineServer {
   const log =
     options.log ?? ((message: string) => console.warn(`line: ${message}`))
   const now = options.now ?? (() => new Date())
+  // The id of the hub, which `welcome` names (sign-in spec 5.8). It never
+  // changes while the service runs, so it is read once, as `GET /v1/info`
+  // does. A read that fails is read again by the next `hello`.
+  let hubId: Promise<string> | undefined
+  const hubIdOf = () => {
+    hubId ??= ensureHubId(db).catch((error: unknown) => {
+      hubId = undefined
+      throw error
+    })
+    return hubId
+  }
 
   // Each socket that is open, welcomed or not.
   const sockets = new Set<Line>()
@@ -337,6 +349,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
       closeLine(line, LINE_CLOSE.versionRunner)
       return
     }
+    const hub = await hubIdOf()
+    if (line.closed) return
     const at = now()
     const name = Array.from(frame.name)
       .slice(0, RUNNER_NAME_MAX_LENGTH)
@@ -352,7 +366,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
     lines.set(frame.runner, line)
     line.runner = frame.runner
     line.heardAt = at.getTime()
-    send(line, { type: "welcome", version })
+    send(line, { type: "welcome", version, hub })
     ready(frame.runner)
   }
 

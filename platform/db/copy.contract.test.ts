@@ -254,7 +254,11 @@ async function hubGets(
   switch (frame.type) {
     case "hello":
       hub.runner = frame.runner
-      line.toRunner({ type: "welcome", version: PROTOCOL_VERSION })
+      line.toRunner({
+        type: "welcome",
+        version: PROTOCOL_VERSION,
+        hub: "hub-1",
+      })
       for (const command of await hub.store.waiting(frame.runner)) {
         await hub.store.mailbox({ type: "send", command: command.id })
         line.toRunner({ type: "command", command })

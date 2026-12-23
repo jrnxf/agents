@@ -275,7 +275,7 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 | Direction | Frame | Meaning |
 |---|---|---|
 | Runner to hub | `hello` | The version, and the id and the name of the runner. Optional: `versions: { min, max }`, each version that the runner speaks (section 5.10) |
-| Hub to runner | `welcome` | The version |
+| Hub to runner | `welcome` | The version, and `hub`: the id of the hub, as `GET /v1/info` gives it |
 | Runner to hub | `index` | For each thread: its log id, its last `seq` and its summary |
 | Hub to runner | `want` | A thread, and the `seq` that the copy holds |
 | Runner to hub | `entries` | The entries of one thread after that `seq`, in order. At most 500, and at most 1 MB |
@@ -289,6 +289,8 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 | Runner to hub | `machine` | The numbers of the Mac, each 60s: `{ turns, cpu, memory: { used, total }, disk: { free } }` (hub copy spec 5.12). The hub keeps the last one |
 | Both | `seen` | The seen mark of a thread grew on this side (section 5.16) |
 | Both | `ping`, `pong` | The line is alive |
+
+The `hub` of `welcome` is required. The runner checks it against the id in its `hub.json`, and closes a line to another hub with `hub_mismatch` (sign-in spec 5.8). The field came with no new protocol version: no line client read or sent the old `welcome` then (hub copy issue 04 was not built), so no peer speaks the old shape.
 
 The rules of the copy:
 
