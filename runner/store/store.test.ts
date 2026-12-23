@@ -692,6 +692,7 @@ describe("the store", () => {
       // The store as a runner of version 9 left it: no search tables, and
       // none of the later steps.
       const side = new Database(join(at, STORE_FILE))
+      side.exec("ALTER TABLE settings DROP COLUMN paused")
       side.exec("DROP TABLE search_index")
       side.exec("DROP TABLE search_rows")
       side.exec("DROP TABLE search_trash")

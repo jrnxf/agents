@@ -22,6 +22,8 @@ const isMac =
 export type NotePopoverProps = {
   /** What the popover points at: the end of a selection, or a chip. */
   anchor: Anchor
+  /** A line above the copy, as "Lines 2-3" and the path of a diff note. */
+  header?: React.ReactNode
   /** The copy of the target. The popover shows its first line. */
   copy: string
   /** "add" for a new note, "edit" for the comment of a note in the tray. */
@@ -38,6 +40,7 @@ export type NotePopoverProps = {
 
 export function NotePopover({
   anchor,
+  header,
   copy,
   mode,
   text: initial = "",
@@ -79,6 +82,7 @@ export function NotePopover({
             aria-label={mode === "add" ? "Add a note" : "Edit the note"}
             className="flex w-80 max-w-[calc(100vw-16px)] origin-(--transform-origin) flex-col gap-2 rounded-lg bg-popover p-2.5 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95"
           >
+            {header}
             {line !== "" && (
               <p
                 data-slot="note-popover-copy"

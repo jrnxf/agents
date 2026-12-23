@@ -41,6 +41,11 @@ export const runnerSettingsSchema = z.looseObject({
       z.looseObject({ resumeCutTurn: z.boolean().optional() }),
     )
     .optional(),
+  /**
+   * "Pause new runs" (runner spec 5.14): no new turn starts, and each message
+   * that would start one waits in its queue. False by default.
+   */
+  paused: z.boolean().optional(),
 })
 export type RunnerSettings = z.infer<typeof runnerSettingsSchema>
 
@@ -55,6 +60,7 @@ export const runnerSettingsPatchSchema = z.looseObject({
   autoFix: z.boolean().optional(),
   keepAwake: keepAwakeSchema.optional(),
   resumeCutTurn: z.boolean().optional(),
+  paused: z.boolean().optional(),
   repositories: z
     .record(
       z.string(),

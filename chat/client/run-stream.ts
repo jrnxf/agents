@@ -72,6 +72,12 @@ export type StreamStep = {
   /** The text of the tool result. Null until the tool returns. */
   output: string | null
   /**
+   * The diff of an Edit or Write result, with the line numbers of both
+   * files (`tool.result`, thread protocol spec 5.2). Unset when the result
+   * has none.
+   */
+  resultDiff?: string
+  /**
    * How the UI shows the result of a tool call (M4 8, E1): the format of its
    * tool, never its name. Null for a text or thinking step, and for a call
    * whose step.start frame gave none.
@@ -743,6 +749,7 @@ function applyStored(
       return patchStep(view, index, {
         // The result holds the output, so the live copy goes.
         output: event.output,
+        ...(event.diff === undefined ? {} : { resultDiff: event.diff }),
         isError: event.isError,
         liveOutput: null,
         resultAt: at,
