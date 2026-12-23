@@ -1128,6 +1128,7 @@ export const threadUpdateEventSchema = z.looseObject({
   /**
    * `agent` when the agent changed its own mode (Claude Code enters and
    * leaves plan mode by itself), and absent for a change of the owner.
+   * Any other value reads as the owner too.
    */
   by: z.string().optional(),
 })

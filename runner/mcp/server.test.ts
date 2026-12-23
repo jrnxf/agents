@@ -400,7 +400,7 @@ describe("the tool server", () => {
   // refused each change. Claude Code reports each mode it takes in a status
   // message, and an approved ExitPlanMode takes it back to the mode before
   // plan (`prePlanMode` of claude 2.1.332).
-  test("the mode setting stays on the mode of the owner after the agent enters plan mode", async () => {
+  test("the mode setting follows the agent into plan and back to the owner's mode", async () => {
     // A turn with no task ends its process, so each turn is a new one.
     const sdk = fakeQuery([
       { messages: turn("acceptEdits", "plan") },
@@ -436,7 +436,7 @@ describe("the tool server", () => {
   // Bug: the setting follows a wider mode that the agent reports, so an
   // approved ExitPlanMode widens a thread that the owner set to plan, and
   // its thread tools change something (rule of PR 653).
-  test("an approved ExitPlanMode widens a thread that the owner set to plan", async () => {
+  test("an approved ExitPlanMode does not widen a thread that the owner set to plan", async () => {
     const sdk = fakeQuery([{ messages: turn("plan", "default"), holdAt: 3 }])
     const s = claudeSetup(sdk)
     const thread = await claudeThread(s, "plan")
@@ -453,6 +453,38 @@ describe("the tool server", () => {
       (entry) => entry.event.type === "thread.update",
     )
     expect(updates).toEqual([])
+  })
+
+  // Bug: with no mode of the owner (Claude decides, ""), the setting takes
+  // the default mode that Claude Code reports after a plan round trip. The
+  // next turn then starts in a ranked mode, so its thread tools change
+  // something, where "" counts as the narrowest caller.
+  test("a plan round trip leaves a Claude decides thread on its unranked mode", async () => {
+    const sdk = fakeQuery([
+      { messages: turn("default", "plan") },
+      { messages: turn("plan", "default") },
+      { messages: load("text"), holdAt: 1 },
+    ])
+    const s = claudeSetup(sdk)
+    const thread = await claudeThread(s, "")
+    await turnsEnd(s, thread, 1)
+    expect(s.runner.modeOf(thread)?.setting).toBe("plan")
+    await send(s, thread)
+    await turnsEnd(s, thread, 2)
+    expect(s.runner.modeOf(thread)?.setting).toBe("")
+    expect(sdk.calls[1]?.changes).toEqual([])
+
+    await send(s, thread)
+    await sdk.held()
+    expect(sdk.calls[2]?.options.permissionMode).toBeUndefined()
+    expect(s.runner.caller(thread)?.mode).toBe("")
+    const token = s.tokens.get(thread)
+    if (token === undefined) throw new Error("The core made no driver.")
+    const refused = await resultOf(await call(s, token, "poke"))
+    expect(refused.isError).toBe(true)
+    expect(s.poked).toEqual([])
+    sdk.release()
+    await turnsEnd(s, thread, 3)
   })
 
   /** Waits for the `result` of turn `count` of the thread. */
