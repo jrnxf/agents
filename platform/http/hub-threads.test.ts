@@ -17,6 +17,7 @@ import { join } from "node:path"
 import { copyEntries, copyGone, GONE_KEEP_MS } from "../db/copy"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
+import { CLOSED_IDLE_SECONDS } from "../hub/bus"
 import { connectFakeRunner, type FakeLineRunner } from "../hub/fake-runner"
 import { createLineServer, LINE_PATH } from "../hub/line"
 import { createExecutor, type Executor } from "../runs/executor"
@@ -485,8 +486,9 @@ test("a runner credential reads the copy", async () => {
   )
 })
 
-// Bug: an app of another protocol version reads the copy as if it spoke this
-// one, and shows wrong fields with no "update" words (protocol 5.10).
+// Bug: an app of another protocol version, or an old app that sends no
+// version, reads the copy as if it spoke this one, and shows wrong fields with
+// no "update" words (protocol 5.10).
 test("an app of an unknown protocol version reads the copy", async () => {
   const device = await signIn(db)
   const id = crypto.randomUUID()
@@ -506,14 +508,24 @@ test("an app of an unknown protocol version reads the copy", async () => {
     const bad = await send(method, path, device, body, {
       [PROTOCOL_VERSION_HEADER]: "one",
     })
+    // An app with no header speaks version 1 (protocol 5.10).
+    const none = await fetch(new URL(path, base), {
+      method,
+      headers: {
+        origin: base,
+        authorization: device.authorization,
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
     answers.push(
-      `${method} ${path}: ${await statusOf(newer)}, ${await statusOf(bad)}`,
+      `${method} ${path}: ${await statusOf(newer)}, ${await statusOf(bad)}, ${await statusOf(none)}`,
     )
   }
   expect(answers).toEqual(
     paths.map(
       ([method, path]) =>
-        `${method} ${path}: 400 version_server, 400 version_header`,
+        `${method} ${path}: 400 version_server, 400 version_header, 400 version_app`,
     ),
   )
 })
@@ -628,36 +640,43 @@ test("a stalled reader keeps the live text on", async () => {
   const line = await connect("mac-stall", [thread])
   const socket = await openStalled(`/v1/threads/${id}/events`, device)
   await line.next("watch", (watch) => watch.thread === id && watch.watched)
+  expect(await overflow(line, id)).toBe("unwatched")
+  socket.destroy()
+  line.close()
+})
 
-  // Deltas well past the queue of the stream and the buffers of the socket,
-  // 1 MiB at a time, until the hub lets go of the watch.
+/**
+ * Sends deltas of `thread` well past the queue of a stream and the buffers
+ * of its socket, 1 MiB at a time, until the hub lets go of the watch.
+ */
+async function overflow(
+  line: FakeLineRunner,
+  thread: string,
+): Promise<"unwatched" | "still watched"> {
   const text = "x".repeat(256 * 1024)
   const unwatched = () =>
     line.received.some(
       (frame) =>
-        frame.type === "watch" && frame.thread === id && !frame.watched,
+        frame.type === "watch" && frame.thread === thread && !frame.watched,
     )
   for (let sent = 0; sent < 64 && !unwatched(); sent++) {
     for (let index = 0; index < 4; index++) {
       line.send({
         type: "delta",
-        thread: id,
+        thread,
         turn: "turn-2",
         event: { type: "text.delta", step: 1, text, stored: false },
       })
     }
     await Bun.sleep(10)
   }
-  const stopped = await Promise.race([
+  return Promise.race([
     line
-      .next("watch", (watch) => watch.thread === id && !watch.watched)
+      .next("watch", (watch) => watch.thread === thread && !watch.watched)
       .then(() => "unwatched" as const),
     Bun.sleep(2000).then(() => "still watched" as const),
   ])
-  expect(stopped).toBe("unwatched")
-  socket.destroy()
-  line.close()
-})
+}
 
 // Bug: a bad query reads the whole copy, or fails with a 500.
 test("a bad cursor, tail or mark fails with a 500", async () => {
@@ -827,3 +846,36 @@ test("a tail and its history pages skip a turn", async () => {
   expect(rest).toMatchObject({ before: null, turns: 0 })
   line.close()
 })
+
+// Bug: a phone that stops reading holds its socket on the hub for good after
+// its stream closed, so many quiet phones use up the sockets of the hub.
+test("a stalled reader's socket closes after an overflow", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-stall-socket", 1, 1)
+  const id = thread.summary.id
+  const line = await connect("mac-stall-socket", [thread])
+  const socket = await openStalled(`/v1/threads/${id}/events`, device)
+  await line.next("watch", (watch) => watch.thread === id && watch.watched)
+  expect(await overflow(line, id)).toBe("unwatched")
+  line.close()
+
+  // A paused socket shows no close, and a byte that it sends ends the socket
+  // with no fix too. So the socket reads nothing past the idle timeout (Bun
+  // checks it in steps of 4s, and closed it at 16s of 10 in a measure), then
+  // reads again: the hub closed its end, and the socket ends after the bytes
+  // that it holds. With no fix, the body ends and the socket stays open.
+  await Bun.sleep((CLOSED_IDLE_SECONDS + 10) * 1000)
+  const { promise: gone, resolve } = Promise.withResolvers<"closed">()
+  socket.on("error", () => resolve("closed"))
+  socket.on("end", () => resolve("closed"))
+  socket.on("close", () => resolve("closed"))
+  // The handler of openStalled pauses the socket again on each chunk.
+  socket.removeAllListeners("data")
+  socket.resume()
+  const closed = await Promise.race([
+    gone,
+    Bun.sleep(5000).then(() => "still open" as const),
+  ])
+  socket.destroy()
+  expect(closed).toBe("closed")
+}, 60_000)
