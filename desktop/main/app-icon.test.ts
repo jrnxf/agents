@@ -14,7 +14,16 @@ const { appIconFeature, readAppIcon } = await import("./app-icon")
 
 // Each test file shares one fake. The shell tests start each feature, so
 // they leave a Dock icon set, and the first test here then sees it.
-beforeEach(() => electron.reset())
+// A hidden start with no copy puts the icon of app-icon.ts back to the
+// default, so no test sees the icon that another test or file left.
+beforeEach(() => {
+  electron.reset()
+  appIconFeature.start?.({
+    window: () => null,
+    dataDir: join(tmpdir(), "app-icon-no-copy"),
+    hidden: true,
+  })
+})
 
 const folders: string[] = []
 afterEach(() => {
