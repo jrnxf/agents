@@ -216,10 +216,20 @@ export function ConversationContent({
           release.abort()
           if (held.current === release) held.current = null
         }
-        window.addEventListener("pointerup", end, { signal: release.signal })
-        window.addEventListener("pointercancel", end, {
-          signal: release.signal,
-        })
+        const on = { capture: true, signal: release.signal }
+        window.addEventListener("pointerup", end, on)
+        window.addEventListener("pointercancel", end, on)
+        // A press can lose its pointerup, out of the window or under a
+        // context menu. So a context menu, or a move with no button held,
+        // ends it. No move reaches the page during a scrollbar drag.
+        window.addEventListener(
+          "pointermove",
+          (move) => {
+            if (move.buttons === 0) end()
+          },
+          on,
+        )
+        window.addEventListener("contextmenu", end, on)
         held.current = release
         lastTop.current = view.scrollTop
       }}
