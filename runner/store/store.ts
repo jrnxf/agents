@@ -23,8 +23,10 @@ import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 
+import { acpAgentRows, type AcpAgentRows } from "./acp-agents"
 import { attachmentRows, type AttachmentRows } from "./attachments"
 import { migrate } from "./migrate"
+import { receiptKey } from "./receipt-key"
 import { run } from "./run"
 import {
   attachmentRefs,
@@ -365,6 +367,8 @@ export type Store = {
   trustRepository(id: string, trust: boolean): StoredRepository | null
   /** Takes a row off the list, with its mark. False when no row has the id. */
   deleteRepository(id: string): boolean
+  /** The ACP agents of the owner (more drivers spec 5.10). */
+  readonly acpAgents: AcpAgentRows
   close(): void
 }
 
@@ -599,6 +603,10 @@ function openLocked(file: string): Database {
     client.exec("PRAGMA synchronous = FULL")
     client.exec("PRAGMA fullfsync = ON")
     client.exec("PRAGMA checkpoint_fullfsync = ON")
+    // A delete zeroes the old bytes, so a removed agent leaves no copy of
+    // its environment in a free page (more drivers issue 11). The default
+    // of Bun, FAST, skips a page that goes to the free list.
+    client.exec("PRAGMA secure_delete = ON")
     // The write at open takes the lock now, not at the first command.
     client.exec("BEGIN EXCLUSIVE")
     client.exec("COMMIT")
@@ -684,8 +692,11 @@ export function openStore(options: StoreOptions): Store {
   }
 
   let id: string
+  let key: Uint8Array
   try {
     id = runnerRow(orm, now)
+    // Under the store lock: no other runner writes the key at the same time.
+    key = receiptKey(options.folder)
   } catch (error) {
     client.close(true)
     throw error
@@ -1005,6 +1016,21 @@ export function openStore(options: StoreOptions): Store {
   return {
     runnerId: () => id,
     attachments: files,
+    acpAgents: acpAgentRows(orm, {
+      receiptKey: key,
+      checkpoint: () => {
+        const [row] = run(() =>
+          orm.all<{ busy: number }>(sql`PRAGMA wal_checkpoint(TRUNCATE)`),
+        )
+        // A reader held the WAL, so it can keep a copy until the next
+        // checkpoint. The line names no value.
+        if (row?.busy !== 0) {
+          console.warn(
+            "The checkpoint after an agent remove did not end: a reader held the store.",
+          )
+        }
+      },
+    }),
     now,
 
     lane(thread) {

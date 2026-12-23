@@ -36,7 +36,7 @@ export const readsMacRunner: boolean =
   shell !== undefined || import.meta.env.DEV
 
 /** Sends a request to the runner, with the `Protocol-Version` header. */
-function runnerRequest(
+export function runnerRequest(
   send: (request: Request) => Promise<Response>,
 ): RunnerRequest {
   return (path, init = {}) => {
