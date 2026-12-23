@@ -76,7 +76,24 @@ test("a tap on a diff row of a phone picks it and takes a note", async ({
   // scroll it up above the sheet.
   await row(28).getByText("handler(28)").tap()
   await expect(title).toHaveText("Line 28")
-  await expect.poll(() => gapAbove(row(28), sheet)).toBeGreaterThan(0)
+  // The sheet slides in: check the rows only where it stops.
+  await sheet.evaluate((element) =>
+    Promise.all(
+      element.getAnimations({ subtree: true }).map((motion) => motion.finished),
+    ).then(() => undefined),
+  )
+  await expect
+    .poll(() =>
+      sheet.evaluate((element: HTMLElement) =>
+        Math.round(
+          window.innerHeight -
+            element.offsetHeight -
+            element.getBoundingClientRect().top,
+        ),
+      ),
+    )
+    .toBe(0)
+  expect(await gapAbove(row(28), sheet)).toBeGreaterThan(0)
   for (const name of [
     "Drop the pick",
     "Line above",
@@ -150,6 +167,23 @@ test("the last rows rise above the sheet after a close and a new pick", async ({
   await expect(sheet).toBeHidden()
   await row(57).getByText("handler(57)").tap()
   await expect(title).toHaveText("Line 57")
+  // The sheet slides in: check the rows only where it stops.
+  await sheet.evaluate((element) =>
+    Promise.all(
+      element.getAnimations({ subtree: true }).map((motion) => motion.finished),
+    ).then(() => undefined),
+  )
+  await expect
+    .poll(() =>
+      sheet.evaluate((element: HTMLElement) =>
+        Math.round(
+          window.innerHeight -
+            element.offsetHeight -
+            element.getBoundingClientRect().top,
+        ),
+      ),
+    )
+    .toBe(0)
   await rows.evaluate((element) => {
     element.scrollTop -= 300
   })
@@ -157,5 +191,6 @@ test("the last rows rise above the sheet after a close and a new pick", async ({
   await rows.evaluate((element) => {
     element.scrollTop = element.scrollHeight
   })
-  await expect.poll(() => gapAbove(row(60), sheet)).toBeGreaterThan(0)
+  await frame()
+  expect(await gapAbove(row(60), sheet)).toBeGreaterThan(0)
 })

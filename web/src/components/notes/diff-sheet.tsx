@@ -266,7 +266,7 @@ export function keepAboveSheet(
   if (high < start + 8) scroller.scrollTop -= start + 48 - high
 }
 
-/** The shrink of the room of a closed sheet, by the box that scrolls the rows. */
+/** Stops the pending shrink of a closed sheet, for each box that scrolls rows. */
 const shrinking = new WeakMap<HTMLElement, () => void>()
 
 /**
