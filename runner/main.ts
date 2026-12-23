@@ -274,6 +274,7 @@ async function makeDriver(
         ? {}
         : { pathToClaudeCodeExecutable: cli.path, beforeQuery: cli.restore }),
       options: () => claudeThreadOptions(settings()),
+      ownerMode: () => settings().ownerMode ?? "",
       ...(data !== null && isClaudeData(data) ? { data } : {}),
     })
   }
