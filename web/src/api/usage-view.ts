@@ -1,5 +1,7 @@
 // What the Usage screen and the quota of the Workspace row show, from GET
 // /api/usage.
+import { formatDuration } from "@jrnxf/agents/chat/client"
+
 import type { ApiPlanWindow, UsageResponse } from "@platform/http/api-types"
 
 /** A window of the plan, when its sample is still current. */
@@ -26,6 +28,21 @@ const resetFormat = new Intl.DateTimeFormat("en-GB", {
 })
 
 /** "Mon 09:00", in the time zone of the browser. */
-export function resetLabel(iso: string): string {
-  return resetFormat.format(new Date(iso)).replace(",", "")
+export function resetLabel(at: string | number): string {
+  return resetFormat.format(new Date(at)).replace(",", "")
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * "Resets in 2h 10m" within a day, else "Resets Mon 09:00", as the mock.
+ * Both times are in milliseconds.
+ */
+export function resetWords(atMs: number, nowMs: number): string {
+  const left = atMs - nowMs
+  if (left < DAY_MS) {
+    // A minute at least: a reset in seconds reads as "1m".
+    return `Resets in ${formatDuration(Math.max(60, Math.round(left / 60_000) * 60))}`
+  }
+  return `Resets ${resetLabel(atMs)}`
 }
