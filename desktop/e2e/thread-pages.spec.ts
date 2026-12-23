@@ -18,6 +18,11 @@
 // it opens dropped the jump, and the view opened at the wrong turn (10 of 10
 // runs before the fix). Only a real pointer, layout and scroll prove it.
 //
+// The fourth check: a drag of the scrollbar thumb while the first page
+// waits cancels the restore. Value score: 60. A drag is a scroll of the
+// owner, as in Chromium, so the jump must not come. It guards the press
+// rule of the third check, which lets the scroll of a page through.
+//
 // The fake runner serves the tail and the pages of a log of its own, cut by
 // the same functions as the runner, and holds the first page until the
 // check lets it go.
@@ -602,20 +607,27 @@ test("a thumb drag while the first page waits cancels the restore", async () => 
       (element.scrollTop / element.scrollHeight) * element.clientHeight
     return { x: box.right - 7, y: top + height / 2 }
   })
-  const hit = view.evaluate(
-    (element) =>
-      new Promise<boolean>((resolve) => {
-        window.addEventListener(
-          "pointerdown",
-          (event) => resolve(event.target === element),
-          { capture: true, once: true },
-        )
-      }),
-  )
+  // Mark whether the press hits the view itself. Set the mark before the
+  // press, so the press cannot come first.
+  await view.evaluate((element) => {
+    const mark = window as unknown as { hit?: boolean }
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        mark.hit = event.target === element
+      },
+      { capture: true, once: true },
+    )
+  })
   await page.mouse.move(thumb.x, thumb.y)
   await page.mouse.down()
   try {
-    expect(await hit, "the press hit the view").toBe(true)
+    await expect
+      .poll(
+        () => page.evaluate(() => (window as unknown as { hit?: boolean }).hit),
+        { message: "the press hit the view" },
+      )
+      .toBe(true)
     const before = await view.evaluate((element) => element.scrollTop)
     await page.mouse.move(thumb.x, thumb.y + 80, { steps: 5 })
     await expect
