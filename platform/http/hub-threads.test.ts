@@ -21,6 +21,7 @@ import { connectFakeRunner, type FakeLineRunner } from "../hub/fake-runner"
 import { createLineServer, LINE_PATH } from "../hub/line"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
+import { COPY_STREAMS_MAX } from "./routes/threads"
 import { startServer, type HttpServer } from "./server"
 import { loadConfig } from "@/platform/config"
 import { loadRegistry } from "@/platform/registry"
@@ -128,9 +129,13 @@ type Stream = {
 }
 
 /** Opens an SSE path as a device, and parses its frames as they come. */
-async function openStream(path: string, as: SignedIn): Promise<Stream> {
+async function openStream(
+  path: string,
+  as: SignedIn,
+  at = base,
+): Promise<Stream> {
   const abort = new AbortController()
-  const response = await fetch(new URL(path, base), {
+  const response = await fetch(new URL(path, at), {
     headers: {
       origin: base,
       authorization: as.authorization,
@@ -868,5 +873,157 @@ test("two seen marks at once send seen two times", async () => {
     (frame) => frame.type === "seen" && frame.thread === id && frame.seq === 2,
   )
   expect(sent).toHaveLength(1)
+  line.close()
+})
+
+// Bug: a phone that never reads a quiet stream holds a socket of the hub for
+// good: the keepalive is a few bytes, so its socket never fills.
+test("a quiet stream ends past its age, and the reader goes on from its cursor", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-age", 1, 1)
+  const id = thread.summary.id
+  const log = thread.log.id
+  const line = await connect("mac-age", [thread])
+  // A second hub on the same copy, whose streams are past their age at once.
+  const aged = startServer({
+    config: loadConfig({
+      DATABASE_URL: postgres.url,
+      PUBLIC_ORIGIN: "https://agents.example.com",
+    }),
+    deps: {
+      registry: await loadRegistry(
+        join(import.meta.dir, "../../tests/fixtures/agents"),
+      ),
+      db,
+      executor,
+      line: createLineServer({ db, log: () => {} }),
+      copyStreams: { keepaliveMs: 20, maxAgeMs: () => 0 },
+    },
+    port: 0,
+  })
+  const at = `http://127.0.0.1:${aged.port}`
+  try {
+    const list = await openStream("/v1/threads/events", device, at)
+    const one = await openStream(`/v1/threads/${id}/events`, device, at)
+    await Promise.all([list.next("live"), one.next("live")])
+    // The first quiet tick ends each stream, after the whole replay.
+    expect(await list.ended).toBe("ended")
+    expect(await one.ended).toBe("ended")
+    const last = one.frames.filter((frame) => frame.id !== null).at(-1)?.id
+    expect(last).toBe(`${log}:${thread.log.entries.length}`)
+
+    const seq = thread.log.entries.length + 1
+    line.send({
+      type: "entries",
+      thread: id,
+      log,
+      entries: [
+        {
+          seq,
+          at: 9_000,
+          turn: "turn-2",
+          event: { type: "user.message", text: "Next." },
+        },
+      ],
+    })
+    await line.next("ack", (ack) => ack.thread === id && ack.seq === seq)
+    const again = await openStream(
+      `/v1/threads/${id}/events?after=${last}`,
+      device,
+      at,
+    )
+    await again.next("live")
+    expect(
+      again.frames
+        .filter((frame) => frame.id !== null)
+        .map((frame) => frame.id),
+    ).toEqual([`${log}:${seq}`])
+    again.close()
+
+    // An end at the age gives the place of the stream back: more streams
+    // than the cap open one after the other.
+    for (let index = 0; index <= COPY_STREAMS_MAX; index++) {
+      const each = await openStream("/v1/threads/events", device, at)
+      expect(await each.ended).toBe("ended")
+    }
+  } finally {
+    await aged.stop()
+    line.close()
+  }
+})
+
+/**
+ * Opens a stream as soon as the credential has a free place, and holds it
+ * unread. A refusal at the cap tries again: the hub gives a place back when
+ * it sees the close, a moment after the client.
+ */
+async function holdWhenFree(
+  path: string,
+  as: SignedIn,
+): Promise<AbortController> {
+  for (let tries = 0; tries < 200; tries += 1) {
+    const abort = new AbortController()
+    const response = await fetch(new URL(path, base), {
+      headers: {
+        origin: base,
+        authorization: as.authorization,
+        [PROTOCOL_VERSION_HEADER]: String(PROTOCOL_VERSION),
+      },
+      signal: abort.signal,
+    })
+    if (response.status === 200) return abort
+    expect(response.status).toBe(429)
+    await response.body?.cancel()
+    await Bun.sleep(10)
+  }
+  throw new Error(`${path} got no free place after 200 tries`)
+}
+
+// Bug: one device, or a stolen credential, opens streams with no bound and
+// uses up the sockets of the hub. A stream that never gives its place back
+// locks the phone out for good.
+test("a credential past its stream cap gets 429, and each close gives a place back", async () => {
+  const device = await signIn(db)
+  const other = await signIn(db)
+  const thread = logOf("mac-cap", 1, 1)
+  const id = thread.summary.id
+  const line = await connect("mac-cap", [thread])
+  const lists: Stream[] = []
+  for (let index = 1; index < COPY_STREAMS_MAX; index++) {
+    const list = await openStream("/v1/threads/events", device)
+    await list.next("live")
+    lists.push(list)
+  }
+  // The last place: a thread stream whose reader stops reading.
+  const stalled = await openStalled(`/v1/threads/${id}/events`, device)
+  await line.next("watch", (watch) => watch.thread === id && watch.watched)
+
+  const refused = await send("GET", "/v1/threads/events", device)
+  expect(refused.status).toBe(429)
+  const seconds = Number(refused.headers.get("retry-after"))
+  expect(seconds >= 5 && seconds <= 10).toBe(true)
+  expect(await codeOf(refused)).toBe("stream_limit")
+  const path = `/v1/threads/${id}/events`
+  expect(await statusOf(await send("GET", path, device))).toBe(
+    "429 stream_limit",
+  )
+  // The cap is of each credential.
+  expect(await statusOf(await send("GET", path, other))).toBe("200")
+
+  // The reader goes away.
+  lists.shift()?.close()
+  const held = await holdWhenFree("/v1/threads/events", device)
+  expect(await statusOf(await send("GET", path, device))).toBe(
+    "429 stream_limit",
+  )
+
+  // The hub ends the stream of the reader that lets its live text wait.
+  expect(await overflow(line, id)).toBe("unwatched")
+  const again = await holdWhenFree("/v1/threads/events", device)
+
+  for (const list of lists) list.close()
+  held.abort()
+  again.abort()
+  stalled.destroy()
   line.close()
 })
