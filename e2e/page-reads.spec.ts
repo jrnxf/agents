@@ -72,12 +72,12 @@ test("a cold load of each page reads only what its Link header names", async ({
   expect(landed).toEqual(moved)
 })
 
-// An API read. The event streams stay open and are no data of the first
-// paint.
+// An API read: the host API, or a path of the hub such as the devices.
+// The event streams stay open and are no data of the first paint.
 function isRead(url: URL, method: string): boolean {
   return (
     method === "GET" &&
-    url.pathname.startsWith("/api/") &&
+    (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) &&
     !url.pathname.endsWith("/events")
   )
 }

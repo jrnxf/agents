@@ -5,6 +5,7 @@
 // stream is read from the body of a `fetch`, not with `EventSource`, so it
 // can send the `Protocol-Version` header and read the status of a refusal.
 import {
+  ACCESS_REFUSAL,
   PROTOCOL_VERSION,
   commandAnswerSchema,
   PROTOCOL_VERSION_HEADER,
@@ -45,6 +46,11 @@ export class SourceError extends Error {
   get isVersion(): boolean {
     return this.code.startsWith("version_")
   }
+
+  /** The hub needs a new sign-in: the device was removed or expired. */
+  get isSigninRequired(): boolean {
+    return this.status === 401 && this.code === ACCESS_REFUSAL.signinRequired
+  }
 }
 
 /** The URL of a path of a source, with no double slash. */
@@ -63,9 +69,14 @@ async function refusal(response: Response): Promise<SourceError> {
   try {
     const body: unknown = await response.json()
     if (typeof body === "object" && body !== null) {
-      if ("code" in body && typeof body.code === "string") code = body.code
-      if ("message" in body && typeof body.message === "string") {
-        message = body.message
+      // The hub nests its code and words in `error`. A runner does not.
+      const words =
+        "error" in body && typeof body.error === "object" && body.error !== null
+          ? body.error
+          : body
+      if ("code" in words && typeof words.code === "string") code = words.code
+      if ("message" in words && typeof words.message === "string") {
+        message = words.message
       }
       if ("reason" in body) reason = runnerReasonOf(body.reason)
     }
