@@ -40,7 +40,7 @@ import {
 } from "../drivers/fake"
 import { startServer } from "../server/server"
 import { openStore, STORE_FILE } from "../store/store"
-import { makeRepositories } from "./list"
+import { FolderTooWide, makeRepositories } from "./list"
 import { markableTempdir } from "./markable-temp"
 import { aclWrite, privateGroup } from "./owner"
 import { LOADED_LIMIT } from "./path"
@@ -1413,6 +1413,85 @@ describe("the trust mark", () => {
       0o666,
     )
   }, 20_000)
+
+  // Bug: the rule refused a mark in the temp folder, but not a git folder,
+  // an include, a hook folder or a program there. A sandbox lets an agent
+  // write the temp folder, so the agent wrote the git setup of a repository
+  // in the home folder, and git ran it outside the sandbox. The temp folder
+  // of the test is a private one, so each other rule passes it, on Linux too.
+  const run = (cwd: string, ...args: string[]) =>
+    expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+  const layouts: [string, (work: string, temp: string) => string][] = [
+    [
+      "a git folder",
+      (work, temp) => {
+        run(work, "init", "-q", `--separate-git-dir=${join(temp, "git")}`)
+        return work
+      },
+    ],
+    [
+      "the main checkout of a worktree",
+      (work, temp) => {
+        const main = join(temp, "main")
+        mkdirSync(main)
+        run(main, "init", "-q")
+        const who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        run(main, ...who, "commit", "-q", "--allow-empty", "-m", "one")
+        run(main, "worktree", "add", "-q", join(work, "wt"))
+        return join(work, "wt")
+      },
+    ],
+    [
+      "a hook folder",
+      (work, temp) => {
+        run(work, "init", "-q")
+        run(work, "config", "core.hooksPath", join(temp, "hooks"))
+        return work
+      },
+    ],
+    [
+      "an include",
+      (work, temp) => {
+        run(work, "init", "-q")
+        writeFileSync(join(temp, "more.cfg"), "")
+        run(work, "config", "include.path", join(temp, "more.cfg"))
+        return work
+      },
+    ],
+    [
+      "a program",
+      (work, temp) => {
+        run(work, "init", "-q")
+        run(work, "config", "core.fsmonitor", `sh ${join(temp, "monitor.sh")}`)
+        return work
+      },
+    ],
+  ]
+  test.each(layouts)(
+    "%s in the temp folder lets a sandboxed agent in",
+    async (_, make) => {
+      const temp = tempFolder("runner-trust-temp-")
+      const folder = make(tempFolder("runner-trust-work-"), temp)
+      const store = openStore({ folder: tempFolder("runner-trust-store-") })
+      cleanups.push(() => store.close())
+      const repositories = makeRepositories(store)
+      // A mark from before the rule. The folder is trusted while the temp
+      // folder is elsewhere.
+      store.putRepository({ folder, repository: null, trust: true })
+      expect(repositories.trusted(folder).kind).toBe("trusted")
+      const before = process.env.TMPDIR
+      process.env.TMPDIR = temp
+      try {
+        expect(repositories.trusted(folder).kind).toBe("untrusted")
+        await expect(repositories.add(folder, true)).rejects.toBeInstanceOf(
+          FolderTooWide,
+        )
+      } finally {
+        if (before === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = before
+      }
+    },
+  )
 
   // Bug: the check of the mark ran the first git on the PATH, so a git that
   // an agent put in a folder that it can write ran as the runner, outside

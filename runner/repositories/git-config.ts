@@ -21,7 +21,8 @@ import { ownerTool, trustedPath } from "../system/tools"
  * when an include path or `core.hooksPath` starts with `~name`, `%(` or
  * `:(`, which git expands or strips to a path that the rule does not know,
  * and when a command starts with `%(` or `:(`. `commands` is true when the
- * config holds a command: a key whose value git runs.
+ * config holds a command: a key whose value git runs, or an `ext::` address,
+ * whose words git runs.
  */
 export type ConfigPaths = {
   files: string[]
@@ -266,6 +267,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     if (ext !== null) {
       const words = extWordsOf(ext.slice(EXT.length))
       if (words === null || !addPrograms(words, home, programs)) unsafe = true
+      commands = true
       continue
     }
     if (value === "") continue

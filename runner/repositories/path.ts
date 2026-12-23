@@ -65,12 +65,37 @@ const MAX_HOPS = 40
 /**
  * The state of one check: each path that it read, for the ACL read
  * (`aclWrite`), how many entries it may still read (`LOADED_LIMIT`), and
- * each real folder that it found the owner's alone with each folder above.
+ * each real folder that it found the owner's alone with each folder above,
+ * and the real path of the temp folder.
  */
-type Check = { seen: Seen[]; left: number; chains: Set<string> }
+type Check = {
+  seen: Seen[]
+  left: number
+  chains: Set<string>
+  temp: string | null
+}
 
 function newCheck(): Check {
-  return { seen: [], left: LOADED_LIMIT, chains: new Set() }
+  return {
+    seen: [],
+    left: LOADED_LIMIT,
+    chains: new Set(),
+    temp: realFolder(tmpdir()),
+  }
+}
+
+/**
+ * True when the real path `path` is in the temp folder, or on macOS in
+ * `/private/var/folders`, the temp folders of the users (for a runner with
+ * no `TMPDIR`, whose `tmpdir()` is `/tmp`). A sandbox that lets an agent
+ * write the temp folder guards only a `.git` at its top, so the agent can
+ * write each git folder, config, hook and program there, and git then runs
+ * it outside the sandbox. The callers pass real paths, so `/var/folders`
+ * comes as `/private/var/folders`.
+ */
+function inTemp(path: string, check: Check): boolean {
+  if (check.temp !== null && covers(check.temp, path)) return true
+  return process.platform === "darwin" && covers("/private/var/folders", path)
 }
 
 /**
@@ -137,8 +162,11 @@ function ownChain(
  * next read would get their file. "missing" when nothing is at the path, no
  * link led there, and the last folder that the walk reached is the owner's
  * alone, so no other user can make the path. Null when a link leads nowhere
- * or a folder on the way is not the owner's. Else the real path of the end
- * and its facts.
+ * or a folder on the way is not the owner's, or when the walk reads a path
+ * in the temp folder (`inTemp`): the git folder, a file that points to it,
+ * an include, a hook folder or a program there, even a missing one, is one
+ * that a sandboxed agent can write. Else the real path of the end and its
+ * facts.
  */
 function walk(
   from: string,
@@ -161,6 +189,7 @@ function walk(
       continue
     }
     const next = join(folder, name)
+    if (inTemp(next, check)) return null
     let found: Stats
     try {
       found = lstatSync(next)
@@ -593,8 +622,9 @@ function ownWay(
  * commit of the agent runs the hooks, and a `git submodule update` runs
  * the config of the git folder that it takes. `inside` holds the folders
  * where the git folder of a submodule must be, or null for the repository
- * of the mark. False when git fails, or when a command holds a path that
- * the rule cannot know.
+ * of the mark. Each path that it reads in the temp folder is refused
+ * (`walk`). False when git fails, or when a command holds a path that the
+ * rule cannot know.
  */
 function ownGit(
   real: string,
@@ -761,10 +791,11 @@ const NOT_FIRST = new Set(["Library", "Downloads"])
  * True when a mark on the real folder `real` trusts no more than the owner
  * meant (runner spec 5.11). A mark covers each folder below it, so the rule
  * refuses `/`, the home folder and each folder above it. It refuses the
- * temp folder, each folder that holds it and each folder in it, by their
- * real paths (`/var` is a link to `/private/var` on macOS): a sandbox that
- * lets an agent write the temp folder guards only a `.git` at its top, so
- * the agent could write the git config of a repository below it. It
+ * temp folder, each folder that holds it and each folder in it (`inTemp`),
+ * by their real paths (`/var` is a link to `/private/var` on macOS): a
+ * sandbox that lets an agent write the temp folder guards only a `.git` at
+ * its top, so the agent could write the git config of a repository below
+ * it. It
  * refuses a folder that another user owns or can write (`ownFolder`,
  * `aclWrite`), a folder with a file that Claude Code or git loads that is
  * not the owner's alone (`ownLoaded`, `ownGit`), and a folder below one
@@ -787,17 +818,10 @@ export function canHoldMark(
     const first = real.slice(home.length + 1).split(sep)[0] ?? ""
     if (NOT_FIRST.has(first) || first.startsWith(".")) return false
   }
-  const temp = realFolder(tmpdir())
-  if (temp !== null && (covers(real, temp) || covers(temp, real))) {
-    return false
-  }
-  // The temp folders of the users of macOS, for a runner with no `TMPDIR`,
-  // whose `tmpdir()` is `/tmp`. The callers pass real paths (`list.ts`,
-  // `migrate.ts`), so `/var/folders` comes as `/private/var/folders`.
-  if (process.platform === "darwin" && covers("/private/var/folders", real)) {
-    return false
-  }
   const check = newCheck()
+  // The callers pass real paths (`list.ts`, `migrate.ts`).
+  if (check.temp !== null && covers(real, check.temp)) return false
+  if (inTemp(real, check)) return false
   return (
     ownFolder(real, check) &&
     ownLoaded(real, check) &&

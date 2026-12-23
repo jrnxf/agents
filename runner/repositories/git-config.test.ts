@@ -233,6 +233,8 @@ test("a command with a path that the shell makes is unsafe", () => {
   )
   expect(commands("alias.st", "!sh x")).toBe(true)
   expect(commands("alias.st", "status")).toBe(false)
+  expect(commands("remote.origin.url", "ext::sh x")).toBe(true)
+  expect(commands("url.ext::sh x.insteadOf", "lib")).toBe(true)
   expect(commands("core.worktree", "../../../sub")).toBe(false)
 })
 
