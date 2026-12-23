@@ -62,12 +62,17 @@ export function agentCommand(
   const name = command.trim()
   if (name === "") throw new Error("The command of this agent is empty.")
   if (isAbsolute(name)) {
-    if (trustedFile(name) === null && existsSync(name)) {
+    // The real path that passed the check is the one to read and run, so a
+    // link that an agent swaps after the check does not change what runs.
+    const file = trustedFile(name)
+    if (file === null) {
       throw new Error(
-        `The command ${name} was found only in a folder that an agent can write, so the runner does not run it. Install it outside your home folder and the temp folders.`,
+        existsSync(name)
+          ? `The command ${name} was found only in a folder that an agent can write, so the runner does not run it. Install it outside your home folder and the temp folders.`
+          : `The command ${name} was not found.`,
       )
     }
-    return scriptCommand(name, path)
+    return scriptCommand(file, path)
   }
   if (name.includes("/")) {
     throw new Error(
@@ -753,9 +758,9 @@ export function makeAcpDriver(
     }
   }
 
-  function startProcess(turn: Turn): Proc {
+  function startProcess(turn: Turn, argv: string[]): Proc {
     const env = { ...process.env, ...agent.env }
-    const [command = "", ...head] = agentCommand(agent.command, env.PATH)
+    const [command = "", ...head] = argv
     const child = spawn(command, [...head, ...(agent.args ?? [])], {
       cwd: config.cwd,
       env,
@@ -837,9 +842,18 @@ export function makeAcpDriver(
       // handled the exit, so it ends no turn of the new process.
       await close(kept)
     }
+    // A refused command says why, as the check of the agent does.
+    let argv: string[]
+    try {
+      argv = agentCommand(agent.command, { ...process.env, ...agent.env }.PATH)
+    } catch (error) {
+      throw new Error(`${agent.name} did not start: ${messageOf(error)}`, {
+        cause: error,
+      })
+    }
     let started: Proc
     try {
-      started = startProcess(turn)
+      started = startProcess(turn, argv)
     } catch (error) {
       await (error as { gone?: Promise<void> }).gone
       throw new Error(

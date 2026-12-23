@@ -158,8 +158,17 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
 export const PROBE_TIMEOUT_MS = 5_000
 
 export async function probeCodex(path: string): Promise<Probe> {
+  let rpc: ReturnType<typeof startCodex>
   try {
-    const rpc = startCodex(path)
+    rpc = startCodex(path)
+  } catch (error) {
+    // A refused interpreter says why (`scriptCommand`).
+    return unavailable({
+      notReady: "unresponsive",
+      reason: error instanceof Error ? error.message : String(error),
+    })
+  }
+  try {
     const timeout = setTimeout(() => void rpc.close(), PROBE_TIMEOUT_MS)
     try {
       return await inspect(rpc)

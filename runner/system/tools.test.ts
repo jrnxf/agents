@@ -6,11 +6,13 @@ import {
   existsSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { agentCommand } from "../drivers/acp/driver"
 import { checkAcpAgent } from "../providers/acp"
 import { makeSystemProcesses } from "../thread/process"
 import { ownerTool, scriptCommand } from "./tools"
@@ -130,6 +132,40 @@ test("an ACP agent named by an absolute path in a home folder does not run", asy
     expect(check).toMatchObject({ ready: false })
     expect(check.ready ? "" : check.reason).toContain(
       "found only in a folder that an agent can write",
+    )
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+test("a home link swapped after the check does not run", () => {
+  const folder = mkdtempSync(join(homedir(), ".planted-"))
+  const ran = join(folder, "ran")
+  try {
+    const planted = join(folder, "planted")
+    writeFileSync(planted, `#!/bin/sh\ntouch '${ran}'\n`)
+    chmodSync(planted, 0o755)
+    const link = join(folder, "agent")
+    symlinkSync("/bin/echo", link)
+    const argv = agentCommand(link, "/usr/bin:/bin")
+    // The agent points the link at its own script after the check.
+    rmSync(link)
+    symlinkSync(planted, link)
+    Bun.spawnSync([...argv, "hi"])
+    expect(existsSync(ran)).toBe(false)
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+// An interpreter that is missing at the check could be made before the spawn.
+test("a missing interpreter is refused", () => {
+  const folder = mkdtempSync(join(homedir(), ".planted-"))
+  try {
+    const script = join(folder, "tool")
+    writeFileSync(script, `#!${join(folder, "node")}\n`)
+    expect(() => scriptCommand(script, "/usr/bin:/bin")).toThrow(
+      "was not found",
     )
   } finally {
     rmSync(folder, { recursive: true, force: true })

@@ -51,7 +51,8 @@ function real(path: string): string | null {
 
 /**
  * The real paths of the folders that an agent can write: the home folder,
- * the temp folders and the data folder. On macOS `/tmp` and `/var` are links
+ * the temp folders (with `/var/tmp`), `/Users/Shared` and the data folder.
+ * On macOS `/tmp` and `/var` are links
  * to `/private`, so each one is a real path, as is each path it is compared
  * with.
  */
@@ -63,6 +64,8 @@ function writable(): string[] {
     "/tmp",
     "/private/tmp",
     "/var/folders",
+    "/var/tmp",
+    "/Users/Shared",
     process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder(),
   ]
   return folders.flatMap((folder) => {
@@ -224,7 +227,15 @@ function resolveScript(
   // The caller gives the real path of the program, already checked, so it
   // is read and run as it is. Each interpreter is checked here.
   const found = depth === 0 ? file : isAbsolute(file) ? real(file) : null
-  if (found === null) return [file]
+  if (found === null) {
+    // An interpreter that does not exist yet could be made after the check.
+    if (depth > 0) {
+      throw new Error(
+        `The interpreter ${file} was not found, so the runner does not run it.`,
+      )
+    }
+    return [file]
+  }
   if (depth > 0 && trustedFolder(dirname(found), out) === null) {
     throw new Error(
       `${file} is in a folder that an agent can write, so the runner does not run it.`,
