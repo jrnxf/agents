@@ -152,10 +152,10 @@ export function ThreadCallDetail({ step: stored }: { step: StreamStep }) {
   if (output.texts !== null) step = withWholeText(step, "output", output.texts)
   if (input.texts !== null) step = withWholeText(step, "input", input.texts)
   return (
-    <div className="flex flex-col gap-1">
-      <CallDetail step={step} />
-      {input.action}
-      {output.action}
-    </div>
+    <CallDetail
+      step={step}
+      afterInput={input.action}
+      afterOutput={output.action}
+    />
   )
 }

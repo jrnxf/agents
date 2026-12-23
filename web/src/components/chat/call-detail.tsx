@@ -13,6 +13,8 @@ import { DiffBlock } from "./diff-block"
 import { IoBlock, inputText, showsError } from "./steps"
 import { TerminalBlock } from "./terminal-block"
 
+import type * as React from "react"
+
 /** The time of a call. A call of a few milliseconds must not read as no time. */
 export function callDuration(ms: number | null): string {
   if (ms === null) return ""
@@ -53,32 +55,59 @@ export function inTerminal(step: StreamStep): boolean {
   )
 }
 
-/** What the call sent and got: its diff, its terminal or its input and output. */
-export function CallDetail({ step }: { step: StreamStep }) {
-  if (inTerminal(step)) {
+/**
+ * What the call sent and got: its diff, its terminal or its input and output.
+ * `afterInput` and `afterOutput` show under the part they name. A diff or a
+ * terminal shows both parts in one block, so both go under it.
+ */
+export function CallDetail({
+  step,
+  afterInput,
+  afterOutput,
+}: {
+  step: StreamStep
+  afterInput?: React.ReactNode
+  afterOutput?: React.ReactNode
+}) {
+  const diff = inTerminal(step) ? null : callDiff(step)
+  if (inTerminal(step) || (diff !== null && diff.text !== null)) {
     return (
-      <TerminalBlock
-        view={callTerminal(step)}
-        startedAt={step.callStartedAt}
-        limitSec={step.limitSec}
-      />
+      <div className="flex flex-col gap-1">
+        {diff !== null && diff.text !== null ? (
+          <DiffBlock view={diff.view} text={diff.text} />
+        ) : (
+          <TerminalBlock
+            view={callTerminal(step)}
+            startedAt={step.callStartedAt}
+            limitSec={step.limitSec}
+          />
+        )}
+        {afterInput}
+        {afterOutput}
+      </div>
     )
-  }
-  const diff = callDiff(step)
-  if (diff !== null && diff.text !== null) {
-    return <DiffBlock view={diff.view} text={diff.text} />
   }
   const input = inputText(step)
   return (
     <div className="flex flex-col gap-2">
-      {input && <IoBlock label="Input" value={input} />}
-      {step.output !== null && (
-        <IoBlock
-          label="Output"
-          value={step.output}
-          destructive={showsError(step)}
-        />
+      {input && (
+        <div className="flex flex-col gap-1">
+          <IoBlock label="Input" value={input} />
+          {afterInput}
+        </div>
       )}
+      {!input && afterInput}
+      {step.output !== null && (
+        <div className="flex flex-col gap-1">
+          <IoBlock
+            label="Output"
+            value={step.output}
+            destructive={showsError(step)}
+          />
+          {afterOutput}
+        </div>
+      )}
+      {step.output === null && afterOutput}
     </div>
   )
 }
