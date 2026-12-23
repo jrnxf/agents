@@ -71,7 +71,9 @@ export function makePlist(options: PlistOptions): string {
   const lines = [
     `<key>Label</key>${string(options.label)}`,
     `<key>ProgramArguments</key><array>${string(options.program)}</array>`,
-    // Starts at login and after a crash, but not after a clean stop.
+    // Starts at login and after a crash, but not after a clean stop. launchd
+    // sets no limit on the restarts, so the runner stops a loop of failed
+    // starts itself, with a clean exit (`starts.ts`, runner issue 27).
     "<key>RunAtLoad</key><true/>",
     "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
     `<key>ExitTimeOut</key><integer>${EXIT_TIMEOUT_S}</integer>`,

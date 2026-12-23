@@ -79,6 +79,16 @@ const sends = (page: Page) =>
 
 test("a send request from a page frame sends a message", async ({ page }) => {
   const frame = await openHarness(page, await buildHarness())
+  // No markup of the frame shows the nonce, so no style of the page can read
+  // it through a selector. The layer removed the policy meta. Chromium hides
+  // the nonce attribute of the layer script, because the app sends its
+  // policy as a header.
+  expect(
+    await frame.evaluate(() => [
+      document.querySelector("meta[http-equiv]") === null,
+      document.querySelector('[nonce]:not([nonce=""])') === null,
+    ]),
+  ).toEqual([true, true])
   const addNote = page.locator('[data-slot="add-note"]')
   const chips = page.locator('[data-slot="note-chip"]')
   const field = page.locator('[data-slot="composer-field"]')
