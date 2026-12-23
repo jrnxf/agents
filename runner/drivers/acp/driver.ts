@@ -27,6 +27,7 @@ import {
   findOwnerTool,
   refusedReason,
   scriptCommand,
+  shownPath,
   trustedFile,
 } from "../../system/tools"
 import { TOOL_SERVERS } from "../../tools/tool"
@@ -74,7 +75,7 @@ export function agentCommand(
     if (file === null) {
       throw new Error(
         existsSync(name)
-          ? `The command ${name} is in your home folder or a temp folder, or in a folder that other users own or can write, or others can write the file, so the runner does not run it. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, that you or root own and that other users cannot write, nor any folder above it, as a file that other users cannot write.`
+          ? `The command ${shownPath(name)} is in a folder that the runner does not trust, such as your home folder, a temp folder or its data folder, or other users can write the file, so the runner does not run it. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, outside your home folder and the temp folders, that you or root own and that other users cannot write, nor any folder above it, as a file that other users cannot write.`
           : `The command ${name} was not found.`,
       )
     }

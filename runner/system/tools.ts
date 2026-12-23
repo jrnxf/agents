@@ -50,6 +50,11 @@ function real(path: string): string | null {
   }
 }
 
+/** `path` for a text, with its real path after it when a link leads elsewhere. */
+export function shownPath(path: string, file = real(path)): string {
+  return file === null || file === path ? path : `${path} (real path ${file})`
+}
+
 /**
  * The real paths of the folders that an agent can write: the home folder,
  * the temp folders (with `/var/tmp`), `/Users/Shared`, `$XDG_RUNTIME_DIR`
@@ -191,13 +196,13 @@ export function findOwnerTool(
 }
 
 /**
- * Why no trusted program was found for `subject`: each case that the trust
- * rule refuses (`trustedFolder`, `trustedTool`), then where to install it.
- * `other` adds one more way out, such as a full path, at the end.
+ * Why no trusted program was found for `subject`, then where to install it.
+ * The first sentence holds for each case that `trustedFolder`, `trustedTool`
+ * and `findOwnerTool` refuse. `other` adds one more way out at the end.
  */
 export function refusedReason(subject: string, other?: string): string {
   const way = other === undefined ? "" : `, ${other}`
-  return `${subject} was not found outside your home folder and the temp folders, or it is in a folder that other users own or can write, or others can write the file. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, that you or root own and that other users cannot write, nor any folder above it, as a file that other users cannot write${way}.`
+  return `${subject} was not found on the PATH as a program that the runner trusts. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, outside your home folder and the temp folders, that you or root own and that other users cannot write, nor any folder above it, as a file that other users cannot write${way}.`
 }
 
 /** The error of `ownerTool` when no trusted program has the name. */
@@ -288,7 +293,7 @@ function resolveScript(
   }
   if (depth > 0 && !trustedTool(found, out)) {
     throw new Error(
-      `${file} is in your home folder or a temp folder, or in a folder that other users own or can write, or others can write the file, so the runner does not run it.`,
+      `${shownPath(file, found)} is in a folder that the runner does not trust, such as your home folder, a temp folder or its data folder, or other users can write the file, so the runner does not run it.`,
     )
   }
   const line = shebang(found)
