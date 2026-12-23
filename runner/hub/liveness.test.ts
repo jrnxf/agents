@@ -407,9 +407,13 @@ test("the runner sends a machine frame at once and each 60s", async () => {
   // of turns on a busy machine, so the read answers at once here, and each
   // frame lands within the settle of the clock.
   const real = { ...fs }
+  let reads = 0
   mock.module("node:fs/promises", () => ({
     ...real,
-    statfs: async () => ({ bavail: 1_000, bsize: 4_096 }),
+    statfs: async () => {
+      reads++
+      return { bavail: 1_000, bsize: 4_096 }
+    },
   }))
   try {
     const { line, clock, sockets } = startLine()
@@ -418,11 +422,13 @@ test("the runner sends a machine frame at once and each 60s", async () => {
     await welcome(socket)
     const machines = () =>
       socket.sent.filter((frame) => frame.type === "machine").length
+    // A read that misses the stub fails here, not as a missing frame.
+    expect(reads).toBe(1)
     expect(machines()).toBe(1)
     // The stub reaches the free-disk read: 1,000 blocks of 4,096 bytes.
-    expect(
-      socket.sent.find((frame) => frame.type === "machine")?.disk,
-    ).toEqual({ free: 4_096_000 })
+    expect(socket.sent.find((frame) => frame.type === "machine")).toMatchObject(
+      { disk: { free: 4_096_000 } },
+    )
     await clock.advance(30_000)
     socket.on.message(JSON.stringify({ type: "pong" }))
     await clock.advance(29_999)
