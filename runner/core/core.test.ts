@@ -38,7 +38,7 @@ import { makeRepositories } from "../repositories/list"
 import { markableTempdir } from "../repositories/markable-temp"
 import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
-import { HOST_REFUSAL, makeThreadHost } from "../thread/host"
+import { HOST_REFUSAL, makeThreadHost, PAUSED_REASON } from "../thread/host"
 import { systemProcesses, type ProcessTable } from "../thread/process"
 import {
   HostStopped,
@@ -150,6 +150,8 @@ type Harness = {
   resumeCutTurn: boolean
   /** The keep-awake of the core in place of the fake, when set. */
   keepAwake: RunnerOptions["keepAwake"] | null
+  /** The clock of the core in place of Date.now, when set. */
+  now: (() => number) | null
   runner: Runner
   /** Starts a core on the folder, after a stop of the one before. */
   start(): Promise<Runner>
@@ -174,6 +176,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
     make: null,
     resumeCutTurn: true,
     keepAwake: null,
+    now: null,
     runner: undefined as unknown as Runner,
     async start() {
       await h.runner.stop()
@@ -200,6 +203,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
         setTurns: (n) => h.turns.push(n),
         stop() {},
       },
+      ...(h.now === null ? {} : { now: h.now }),
     })
     runners.push(runner)
     h.runner = runner
@@ -2526,6 +2530,275 @@ describe("the runner switches", () => {
   )
 })
 
+describe("pause new runs", () => {
+  const queued = (runner: Runner, thread: string) =>
+    runner.state(thread)?.queued.map((q) => q.text)
+
+  // Bug: a message to an idle thread started a turn while new runs were
+  // paused, or the pause cut the turn that ran (runner issue 17).
+  test("a pause holds a new message, the running turn ends, and Take new runs starts it", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    runner.changeSettings({ paused: true })
+    expect((await runner.command(send(h, "b"))).state).toBe("accepted")
+    driver(h).release()
+    await stateIs(h, "idle")
+    expect(starts(driver(h))).toEqual(["a"])
+    expect(queued(runner, h.thread)).toEqual(["b"])
+    expect(runner.state(h.thread)?.reason).toBe(PAUSED_REASON)
+
+    runner.changeSettings({ paused: false })
+    await waitFor(() => starts(driver(h)).length === 2, "the start of b")
+    expect(starts(driver(h))).toEqual(["a", "b"])
+    expect(runner.state(h.thread)?.reason).toBeUndefined()
+  })
+
+  // Bug: a cancel or a Send now while paused started a queued message.
+  test("a cancel or a Send now while paused ends the turn and starts nothing", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await runner.command(send(h, "b"))
+    runner.changeSettings({ paused: true })
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.cancel",
+      turn: startedTurn(h),
+    })
+    await stateIs(h, "idle")
+    await settle(h)
+    expect(starts(driver(h))).toEqual(["a"])
+    expect(queued(runner, h.thread)).toEqual(["b"])
+
+    runner.changeSettings({ paused: false })
+    await waitFor(() => starts(driver(h)).length === 2, "the start of b")
+    runner.changeSettings({ paused: true })
+    await runner.command(send(h, "c", "interrupt"))
+    await stateIs(h, "idle")
+    await settle(h)
+    expect(starts(driver(h))).toEqual(["a", "b"])
+    expect(queued(runner, h.thread)).toEqual(["c"])
+  })
+
+  // Bug: Take new runs while a turn ran started the next message beside
+  // it, so two turns of one thread ran at once.
+  test("Take new runs while a turn runs starts the next message only after it ends", async () => {
+    const h = harness()
+    // Each call, also one that the fake refuses because a turn still runs.
+    const calls: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        calls.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    runner.changeSettings({ paused: true })
+    await runner.command(send(h, "b"))
+    runner.changeSettings({ paused: false })
+    await settle(h)
+    expect(calls).toEqual(["a"])
+    expect(queued(runner, h.thread)).toEqual(["b"])
+
+    driver(h).release()
+    await waitFor(() => calls.length === 2, "the start of b")
+    expect(starts(driver(h))).toEqual(["a", "b"])
+  })
+
+  // Bug: a restart forgot the pause, or the pause also held the resume of
+  // the turn that a stop cut.
+  test("a pause holds after a restart, and a cut turn still resumes", async () => {
+    const h = harness()
+    await cutTurn(h)
+    h.runner.changeSettings({ paused: true })
+    await h.runner.command(send(h, "b"))
+
+    const runner = await h.start()
+    await runner.ready
+    expect(runner.settings().paused).toBe(true)
+    await driver(h).held()
+    expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
+    driver(h).release()
+    await stateIs(h, "idle")
+    await settle(h)
+    expect(starts(driver(h))).toEqual([])
+    expect(queued(runner, h.thread)).toEqual(["b"])
+  })
+
+  // Bug: a stop during Take new runs left the rest of the queue waiting
+  // after the restart, with new runs no longer paused.
+  test("a start with new runs not paused starts the queue of an idle thread, and not of a thread whose cut turn waits", async () => {
+    const h = harness()
+    h.resumeCutTurn = false
+    const calls: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        calls.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    driver(h).release()
+    await stateIs(h, "idle")
+    const cut = { thread: crypto.randomUUID() }
+    await runner.command(create(cut, "c1"))
+    await driver(h).held()
+    await runner.command(send(cut, "c2"))
+    runner.changeSettings({ paused: true })
+    await runner.command(send(h, "b"))
+    await runner.stop()
+    // The pause went off, and the stop came before the start of b.
+    const store = openStore({ folder: h.folder })
+    store.changeSettings({ paused: false })
+    store.close()
+
+    const again = await h.start()
+    await again.ready
+    await waitFor(() => calls.includes("b"), "the start of b")
+    await settle({ ...h, ...cut, runner: again })
+    expect(calls).toEqual(["a", "c1", "b"])
+    expect(queued(again, cut.thread)).toEqual(["c2"])
+
+    // The cut turn has its result now, and the owner still did nothing.
+    await again.stop()
+    const third = await h.start()
+    await third.ready
+    await settle({ ...h, ...cut, runner: third })
+    expect(calls).toEqual(["a", "c1", "b"])
+    expect(queued(third, cut.thread)).toEqual(["c2"])
+  })
+
+  // Bug: Take new runs after a restart started the queue of a thread whose
+  // cut turn waits for the owner.
+  test("Take new runs starts nothing in a thread whose cut turn waits, until a new message joins its queue", async () => {
+    const h = harness()
+    h.resumeCutTurn = false
+    const calls: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        calls.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "c1"))
+    await driver(h).held()
+    await runner.command(send(h, "c2"))
+    runner.changeSettings({ paused: true })
+    await runner.stop()
+
+    const again = await h.start()
+    await again.ready
+    await settle({ ...h, runner: again })
+    again.changeSettings({ paused: false })
+    await settle({ ...h, runner: again })
+    expect(calls).toEqual(["c1"])
+    expect(queued(again, h.thread)).toEqual(["c2"])
+
+    // A new message ends the wait.
+    again.changeSettings({ paused: true })
+    await again.command(send(h, "c3"))
+    again.changeSettings({ paused: false })
+    await waitFor(() => calls.length === 2, "the start of c2")
+    expect(calls).toEqual(["c1", "c2"])
+  })
+
+  // Bug: Take new runs during the start read the wait of the owner before
+  // the restart rule wrote it, and started the queue.
+  test("Take new runs before the start ends starts nothing in a thread whose cut turn waits", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.resumeCutTurn = false
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+    }
+    fake.alive.set(4242, 1_000)
+    const calls: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        calls.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "c1"))
+    await driver(h).held()
+    await runner.command(send(h, "c2"))
+    runner.changeSettings({ paused: true })
+    await runner.stop()
+
+    // The end of the processes of the cut turn holds the restart rule.
+    const ends = gate()
+    h.processes = {
+      ...fake.table,
+      async end(kept, until) {
+        await ends.opened
+        return fake.table.end(kept, until)
+      },
+    }
+    const again = await h.start()
+    again.changeSettings({ paused: false })
+    ends.open()
+    await again.ready
+    await settle({ ...h, runner: again })
+    expect(calls).toEqual(["c1"])
+    expect(queued(again, h.thread)).toEqual(["c2"])
+  })
+
+  // Bug: Take new runs started the threads in the order of the map, not
+  // the oldest waiting message first, and a restart forgot when each
+  // message joined the queue.
+  test("Take new runs starts the oldest waiting message first, across threads and after a restart", async () => {
+    const h = harness()
+    // The store lists the threads by id, so this thread loads first.
+    h.thread = "00000000-0000-4000-8000-000000000000"
+    let clock = 1_000
+    h.now = () => clock
+    const order: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        order.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "a1"))
+    await driver(h).held()
+    driver(h).release()
+    await stateIs(h, "idle")
+
+    runner.changeSettings({ paused: true })
+    const other = { thread: "ffffffff-ffff-4fff-bfff-ffffffffffff" }
+    expect((await runner.command(create(other, "b1"))).state).toBe("accepted")
+    clock += 1_000
+    await runner.command(send(h, "a2"))
+    expect(order).toEqual(["a1"])
+    expect(queued(runner, other.thread)).toEqual(["b1"])
+
+    // The thread of a2 loads first, so the map order is a2 before b1.
+    clock += 1_000
+    const again = await h.start()
+    await again.ready
+    again.changeSettings({ paused: false })
+    await waitFor(() => order.length === 3, "both starts")
+    expect(order).toEqual(["a1", "b1", "a2"])
+  })
+})
+
 /** A gate that a test opens. */
 function gate() {
   let open = () => {}
@@ -3043,6 +3316,7 @@ describe("the summary facts", () => {
     side.exec("DROP TABLE repository_settings")
     side.exec("ALTER TABLE settings DROP COLUMN keep_awake")
     side.exec("ALTER TABLE settings DROP COLUMN resume_cut_turn")
+    side.exec("ALTER TABLE settings DROP COLUMN paused")
     side.exec("ALTER TABLE threads DROP COLUMN state_name")
     side.exec("ALTER TABLE threads DROP COLUMN state_since")
     side.exec("PRAGMA user_version = 7")

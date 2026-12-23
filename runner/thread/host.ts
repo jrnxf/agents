@@ -165,6 +165,13 @@ export const HOST_REFUSAL = {
   threadExists: "thread_exists",
 } as const
 
+/**
+ * The `reason` of the state of an idle thread whose message waits for "Take
+ * new runs" (runner spec 5.14). It is text for the owner, as the reason of a
+ * thread that cannot run is.
+ */
+export const PAUSED_REASON = "New runs are paused on this Mac."
+
 export type ThreadHost = {
   readonly thread: string
   /** Does one command. A command with a known id gets its first receipt. */
@@ -184,6 +191,23 @@ export type ThreadHost = {
   open(): OpenState | null
   /** The turn that runs, or null. */
   turn(): string | null
+  /**
+   * "Pause new runs" changed (runner spec 5.14). Off, the first waiting
+   * message starts, as at the end of a turn. Either way the state shows it.
+   */
+  pauseChanged(): Promise<void>
+  /**
+   * When the first waiting message began to wait, while no turn runs, or
+   * null. "Take new runs" starts the threads by it, the oldest first.
+   */
+  waitingSince(): number | null
+  /**
+   * The cut turn waits for the owner after a restart, and each queued
+   * message joined the queue before that wait. "Take new runs" then starts
+   * nothing in the thread, as no start does without the pause. A message
+   * that joins later ends the wait, as it would start the queue then.
+   */
+  waitsForOwner(): boolean
   /**
    * The live tasks of the agent in the background, from the last list of
    * the driver (runner spec 5.13). Empty after the host stopped.
@@ -274,6 +298,13 @@ export type HostOptions = {
   }) => void
   /** The state or the log changed. */
   onChange?: () => void
+  /**
+   * "Pause new runs" is on (runner spec 5.14): no new turn starts, and each
+   * message that would start one waits in the queue.
+   */
+  held?: () => boolean
+  /** The clock of the waiting messages. */
+  now?: () => number
   /**
    * A turn ended with its result, after the commit of that result. It runs
    * before the readers that `onChange` woke get to run, so a wait of a parent
@@ -378,6 +409,14 @@ type Question = {
   reply?: { resolve(answer: QuestionAnswer): void; reject(error: Error): void }
 }
 
+/** The `result` subtypes of a cut turn that waits for the owner. */
+const OWNER_WAITS: ReadonlySet<string> = new Set([
+  RESTART_SUBTYPE.approval,
+  RESTART_SUBTYPE.noSession,
+  RESTART_SUBTYPE.limit,
+  RESTART_SUBTYPE.setting,
+])
+
 /** The facts of the log that the host needs, kept up to date at each commit. */
 type Facts = {
   provider: string
@@ -406,6 +445,12 @@ type Facts = {
   approvals: Map<string, Approval>
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
+  /**
+   * The time of the last `result` of a cut turn that waits for the owner
+   * after a restart (an approval, no session, the limit or the setting),
+   * while no turn ran after it. Null otherwise.
+   */
+  ownerWaitAt: number | null
   lastMessage?: Draft
   /**
    * Who sent the last message, when it was not the owner. A retry sends it
@@ -427,6 +472,7 @@ function emptyFacts(): Facts {
     summary: emptySummaryFold(),
     approvals: new Map(),
     questions: new Map(),
+    ownerWaitAt: null,
   }
 }
 
@@ -472,6 +518,10 @@ function observe(facts: Facts, entry: Entry) {
       return
     case "run.start":
       facts.lastRunStart = event
+      facts.ownerWaitAt = null
+      return
+    case "result":
+      if (OWNER_WAITS.has(event.subtype)) facts.ownerWaitAt = entry.at
       return
     case "user.message":
       facts.firstLine ??= firstLine(event.text)
@@ -931,6 +981,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       kept: [...kept.values()],
     },
     ...(options.titleOf === undefined ? {} : { titleOf: options.titleOf }),
+    held: () => options.held?.() ?? false,
+    ...(options.now === undefined ? {} : { now: options.now }),
   })
   let queueState: QueueState = {
     turn: null,
@@ -1016,8 +1068,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const turn = queueState.turn
     const name = stateName()
     stateSince()
+    // A message waits for "Take new runs", so the banner can say why
+    // nothing runs (runner spec 5.14).
+    const paused =
+      turn === null &&
+      queueState.queued.length > 0 &&
+      (options.held?.() ?? false)
     return {
       ...(unavailable !== undefined && { reason: unavailable }),
+      ...(unavailable === undefined && paused && { reason: PAUSED_REASON }),
       state: name,
       can: {
         send: { whileBusy: "queue", interrupt: true },
@@ -1973,6 +2032,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       how: "auto",
       ...(command.from === undefined ? {} : { from: command.from }),
     })
+    // A pause held the first message (runner spec 5.14): it waits in the
+    // queue of a thread that exists, so `thread.start` goes in alone.
+    if (
+      taken.receipt.state === "accepted" &&
+      prelude !== null &&
+      prelude.entries === undefined &&
+      taken.state.queued.length > 0
+    ) {
+      const { turn: own, events } = prelude
+      prelude.entries = events.map((event) => append(own, event))
+    }
     const first = prelude?.entries?.[0]
     prelude = null
     if (taken.receipt.state === "refused" || first === undefined) {
@@ -2107,6 +2177,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     ])
   }
 
+  function waitsForOwner(): boolean {
+    const since = facts.ownerWaitAt
+    if (since === null) return false
+    return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
+  }
+
   return {
     thread,
     command: (command) => serial(() => run(command)),
@@ -2133,6 +2209,25 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     state,
     open: () => opened.open(),
     turn: () => queueState.turn,
+    pauseChanged: () =>
+      serial(async () => {
+        // Read the wait in the lane: a "Take new runs" during the start
+        // comes before the restart rule writes it (runner issue 17).
+        if (waitsForOwner()) {
+          emit({ type: "state", state: state() })
+          options.onChange?.()
+          return
+        }
+        const step = await queue.release()
+        if (step.entries.length > 0) {
+          commit({ queue: step.state }, step.entries)
+          return
+        }
+        emit({ type: "state", state: state() })
+        options.onChange?.()
+      }),
+    waitingSince: () => queue.waitingSince(),
+    waitsForOwner,
     tasks: () => tasks,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),

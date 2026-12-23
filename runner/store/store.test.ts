@@ -694,6 +694,7 @@ describe("the store", () => {
       // no table of a later step.
       const side = new Database(join(at, STORE_FILE))
       side.exec("DROP TABLE repositories")
+      side.exec("ALTER TABLE settings DROP COLUMN paused")
       side.exec("DROP TABLE search_index")
       side.exec("DROP TABLE search_rows")
       side.exec("DROP TABLE search_trash")

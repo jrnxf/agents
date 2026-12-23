@@ -32,9 +32,16 @@ import type {
 
 /**
  * A message that waits for its turn, with the command that sent it, and who
- * sent it when that is not the owner (tools for threads spec 5.8).
+ * sent it when that is not the owner (tools for threads spec 5.8). `at` is
+ * when it began to wait, on the clock of the queue: "Take new runs" starts
+ * the oldest one first, across threads (runner spec 5.14).
  */
-type Waiting = { command: string; draft: Draft; from?: MessageFrom }
+type Waiting = {
+  command: string
+  draft: Draft
+  from?: MessageFrom
+  at: number
+}
 
 /**
  * What one call to the queue did so far. `command` is the id of the command
@@ -121,14 +128,28 @@ export function makeQueue(options: {
    * no reference block.
    */
   titleOf?: (thread: string) => string | undefined
+  /**
+   * "Pause new runs" is on (runner spec 5.14): the queue starts no new turn,
+   * and each message that would start one waits. A resume and a cancel run
+   * as before. `release` starts the first message when it goes off.
+   */
+  held?: () => boolean
+  now?: () => number
 }): ThreadQueue {
   const { append } = options
+  const held = options.held ?? (() => false)
+  const now = options.now ?? Date.now
   const from = options.from ?? {}
   const kept = new Map<string, KeptCommand>(
     (from.kept ?? []).map((one) => [one.command.id, one]),
   )
   let turn: string | null = from.turn ?? null
+  // A saved message keeps the time it joined the queue, so the oldest
+  // message across threads still starts first after a restart. A message
+  // that a runner saved before it kept the time waits from the load.
+  const loadedAt = now()
   let waiting: Waiting[] = (from.queued ?? []).map((queued) => ({
+    at: queued.at ?? loadedAt,
     command: queued.id,
     draft: {
       id: queued.draftId ?? queued.id,
@@ -151,9 +172,10 @@ export function makeQueue(options: {
   function state(): QueueState {
     return {
       turn,
-      queued: waiting.map(({ command, draft, from }) => ({
+      queued: waiting.map(({ command, draft, from, at }) => ({
         id: command,
         text: draft.text,
+        at,
         draftId: draft.id,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.notes ? { notes: draft.notes } : {}),
@@ -281,6 +303,7 @@ export function makeQueue(options: {
     switch (command.type) {
       case "message.send": {
         const message: Waiting = {
+          at: now(),
           command: command.id,
           draft: command.draft,
           ...(command.from === undefined ? {} : { from: command.from }),
@@ -293,6 +316,10 @@ export function makeQueue(options: {
             ? "auto"
             : sendHow(command.how, turn !== null)
         if (turn === null) {
+          if (held()) {
+            waiting = [...waiting, message]
+            return
+          }
           if (waiting.length === 0) {
             await start(doing, message, false)
             return
@@ -326,6 +353,8 @@ export function makeQueue(options: {
         // The message waits first before the stop, so a failed start or a
         // failed write leaves it queued once, as after `ended`.
         await cut(doing, turn, "send_now", message)
+        // The stop works while paused, and the message waits first.
+        if (held()) return
         await start(doing, message, false)
         return
       }
@@ -342,14 +371,32 @@ export function makeQueue(options: {
       case "turn.cancel": {
         // decide() refused a cancel of any turn but the one that runs.
         await cut(doing, command.turn, "stop")
-        await startNext(doing)
+        if (!held()) await startNext(doing)
         return
       }
     }
   }
 
+  /** Starts the first waiting message, as at the end of a turn. */
+  async function next(): Promise<Step> {
+    const doing: Doing = { entries: [], called: false }
+    if (held()) return { entries: doing.entries, state: state() }
+    try {
+      await startNext(doing)
+    } catch (thrown) {
+      if (!(thrown instanceof DriverFailed)) throw thrown
+      return { entries: doing.entries, state: state(), error: thrown.reason }
+    }
+    return { entries: doing.entries, state: state() }
+  }
+
   return {
     turn: () => turn,
+    // The oldest message of the queue, also behind a Send now message.
+    waitingSince: () =>
+      turn !== null || waiting.length === 0
+        ? null
+        : Math.min(...waiting.map((message) => message.at)),
     take: (command) =>
       serial(async (): Promise<Taken> => {
         const decided = decide(kept, { turn, approvals: new Map() }, command)
@@ -399,20 +446,14 @@ export function makeQueue(options: {
       }),
     ended: (ended) =>
       serial(async (): Promise<Step> => {
-        const doing: Doing = { entries: [], called: false }
-        if (ended !== turn) return { entries: doing.entries, state: state() }
+        if (ended !== turn) return { entries: [], state: state() }
         turn = null
-        try {
-          await startNext(doing)
-        } catch (thrown) {
-          if (!(thrown instanceof DriverFailed)) throw thrown
-          return {
-            entries: doing.entries,
-            state: state(),
-            error: thrown.reason,
-          }
-        }
-        return { entries: doing.entries, state: state() }
+        return next()
+      }),
+    release: () =>
+      serial(async (): Promise<Step> => {
+        if (turn !== null) return { entries: [], state: state() }
+        return next()
       }),
     resume: (id, data, note, resumed) =>
       serial(async (): Promise<Step> => {

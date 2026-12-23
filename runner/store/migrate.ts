@@ -10,7 +10,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -303,12 +303,22 @@ CREATE TABLE IF NOT EXISTS runner_receipts (
 ) STRICT;
 `
 
-// Version 12: the `repositories` table of the trust mark (runner spec 5.11
+// Version 12: "Pause new runs" (runner issue 17). A pause survives a
+// restart. To go back to version 11: `ALTER TABLE settings DROP COLUMN
+// paused; PRAGMA user_version = 11;`. A step runs by its place in STEPS. A
+// dev store from an earlier build of this branch that has `paused` at version
+// 10 or 11 fails at open with "duplicate column name: paused": delete it. A
+// store that an earlier build left at version 12 is correct.
+const VERSION_12 = `
+ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+`
+
+// Version 13: the `repositories` table of the trust mark (runner spec 5.11
 // and 5.16), and the marks of the first start of this round. A step runs by
 // its place in STEPS, so a dev store from an earlier build of this branch
 // skipped each step of main that took the number of this one. Delete such a
 // store: it opens, but it is broken.
-const VERSION_12_TABLE = `
+const VERSION_13_TABLE = `
 CREATE TABLE IF NOT EXISTS repositories (
   id TEXT PRIMARY KEY NOT NULL,
   folder TEXT NOT NULL UNIQUE,
@@ -327,7 +337,7 @@ CREATE TABLE IF NOT EXISTS repositories (
  * that does not hold the temp folder (`canHoldMark`): a mark covers each
  * folder below it, so a mark on a shared folder such as `/tmp` would trust
  * a folder that another user makes there. A folder that is gone gets no
- * row. The step runs once, when the store reaches version 12, so it never
+ * row. The step runs once, when the store reaches version 13, so it never
  * marks a folder again.
  */
 function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
@@ -381,7 +391,8 @@ const STEPS: Step[][] = [
   [VERSION_9],
   [VERSION_10],
   [VERSION_11],
-  [VERSION_12_TABLE, markFirstFolders],
+  [VERSION_12],
+  [VERSION_13_TABLE, markFirstFolders],
 ]
 
 /**

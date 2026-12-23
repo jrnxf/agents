@@ -207,6 +207,8 @@ export const settings = sqliteTable("settings", {
   resumeCutTurn: integer("resume_cut_turn", { mode: "boolean" })
     .notNull()
     .default(true),
+  /** "Pause new runs": no new turn starts (runner spec 5.14). */
+  paused: integer("paused", { mode: "boolean" }).notNull().default(false),
 })
 
 /**
