@@ -200,6 +200,12 @@ export type ThreadHost = {
    */
   waitsForOwner(): boolean
   /**
+   * A queued message starts a turn later: the host is open, runs no turn,
+   * holds a queue, and does not wait for the owner. The pause holds it, or
+   * "Take new runs" has not reached it yet. A wait of a parent goes on.
+   */
+  startsLater(): boolean
+  /**
    * The live tasks of the agent in the background, from the last list of
    * the driver (runner spec 5.13). Empty after the host stopped.
    */
@@ -389,7 +395,7 @@ type Question = {
 }
 
 /** The `result` subtypes of a cut turn that waits for the owner. */
-export const OWNER_WAITS: ReadonlySet<string> = new Set([
+const OWNER_WAITS: ReadonlySet<string> = new Set([
   RESTART_SUBTYPE.approval,
   RESTART_SUBTYPE.noSession,
   RESTART_SUBTYPE.limit,
@@ -2047,6 +2053,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
   }
 
+  function startsLater(): boolean {
+    return (
+      !closed &&
+      !deleting &&
+      queueState.turn === null &&
+      queueState.queued.length > 0 &&
+      !waitsForOwner()
+    )
+  }
+
   return {
     thread,
     command: (command) => serial(() => run(command)),
@@ -2092,6 +2108,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }),
     waitingSince: () => queue.waitingSince(),
     waitsForOwner,
+    startsLater,
     tasks: () => tasks,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),

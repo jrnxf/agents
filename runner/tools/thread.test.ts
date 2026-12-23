@@ -771,19 +771,21 @@ describe("the child thread tools", () => {
 
 describe("a wait for a thread with a queued message", () => {
   // Bug: a held child read as idle, so the wait of its parent returned at
-  // once with no answer (review of PR 656). "Take new runs" starts the held
-  // threads one after another, so the second child is still held while the
-  // first one starts.
+  // once with no answer (review of PR 656). Two causes: the pause holds the
+  // child, and "Take new runs" starts the held threads one after another,
+  // so the second child is still held while the first one starts.
   test("a wait for a child that the pause holds returns at once", async () => {
-    const s = setup()
+    const { PAUSED_REASON } = await import("../thread/host")
+    let watched = () => {}
+    const s = setup({ onWatch: () => watched() })
     const parent = await ownerThread(s, "default")
     s.runner.changeSettings({ paused: true })
-    const [first, second] = await Promise.all(
-      ["Fix the login bug", "Fix the logout bug"].map(async (title) => {
-        const started = await call(s, parent, "start", { title, prompt: "Go." })
-        return (started.value as { thread: string }).thread
-      }),
-    )
+    const children: string[] = []
+    for (const title of ["Fix the login bug", "Fix the logout bug"]) {
+      const started = await call(s, parent, "start", { title, prompt: "Go." })
+      children.push((started.value as { thread: string }).thread)
+    }
+    const [first, second] = children
     if (first === undefined || second === undefined) throw new Error("No child")
 
     const short = await call(s, parent, "wait", {
@@ -793,22 +795,91 @@ describe("a wait for a thread with a queued message", () => {
     expect(short.value).toMatchObject({
       timedOut: true,
       threads: [
-        {
-          thread: second,
-          state: "idle",
-          reason: "New runs are paused on this Mac.",
-          answer: null,
-        },
+        { thread: second, state: "idle", reason: PAUSED_REASON, answer: null },
       ],
     })
 
-    const waiting = call(s, parent, "wait", { threads: [second] })
+    // The start of the first child stands still, so the second one waits
+    // with no pause while the wait checks it.
+    const driver = s.drivers.get(first)
+    if (driver === undefined) throw new Error("No driver")
+    const realStart = driver.start.bind(driver)
+    let go = () => {}
+    const gate = new Promise<void>((resolve) => {
+      go = resolve
+    })
+    let reached = () => {}
+    const startReached = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    driver.start = async (turn, message) => {
+      reached()
+      await gate
+      return realStart(turn, message)
+    }
     s.runner.changeSettings({ paused: false })
+    await startReached
+    expect(s.runner.state(second)).toMatchObject({ state: "idle" })
+    expect(s.runner.state(second)?.reason).toBeUndefined()
+
+    const checked = new Promise<void>((resolve) => {
+      watched = resolve
+    })
+    const waiting = call(s, parent, "wait", { threads: [second] })
+    await checked
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    go()
     await endTurn(s, first)
     await endTurn(s, second)
     expect((await waiting).value).toMatchObject({
       timedOut: false,
       threads: [{ thread: second, state: "idle", answer: "The answer." }],
+    })
+  })
+
+  // Bug: a failed child with a held message read as not running, so the
+  // wait returned at once with the old answer (review of PR 699). The host
+  // shows "failed" until the next turn starts.
+  test("a wait for a failed child with a held message returns at once", async () => {
+    const s = setup()
+    const failTurn: FakeTurn = {
+      steps: [],
+      result: {
+        ...stoppedResult,
+        terminalReason: null,
+        text: "It broke.",
+      },
+    }
+    s.script = (text) => (/(^|\n)Break/.test(text) ? failTurn : holdTurn())
+    const parent = await ownerThread(s, "default")
+    const started = await call(s, parent, "start", {
+      title: "Fix the login bug",
+      prompt: "Break.",
+    })
+    const child = (started.value as { thread: string }).thread
+    await waitFor(() => s.runner.state(child)?.state === "failed", "the fail")
+    s.runner.changeSettings({ paused: true })
+    const sent = await call(s, parent, "send", {
+      thread: child,
+      text: "Try again.",
+    })
+    expect(sent.error).toBeNull()
+
+    const short = await call(s, parent, "wait", {
+      threads: [child],
+      timeoutSec: 1,
+    })
+    expect(short.value).toMatchObject({
+      timedOut: true,
+      threads: [{ thread: child, state: "failed" }],
+    })
+
+    const waiting = call(s, parent, "wait", { threads: [child] })
+    s.runner.changeSettings({ paused: false })
+    await endTurn(s, child)
+    expect((await waiting).value).toMatchObject({
+      timedOut: false,
+      threads: [{ thread: child, state: "idle", answer: "The answer." }],
     })
   })
 

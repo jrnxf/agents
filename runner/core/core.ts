@@ -148,6 +148,8 @@ export type Runner = {
   followThreads(cursor: string | null, filter?: ArchivedFilter): ListFollow
   /** The whole log of a thread, archived ones too, or null. */
   log(thread: string): Entry[] | null
+  /** A queued message of the thread starts a turn later (ThreadHost). */
+  startsLater(thread: string): boolean
   /**
    * Raises the seen mark of a thread (protocol 5.16). It gives the mark
    * after the write, or null for a thread that the runner lacks. A write
@@ -909,6 +911,10 @@ export function startRunner(options: RunnerOptions): Runner {
       return { modes: own, models: models.get(thread) ?? [] }
     },
     modeOf: modeOfThread,
+    startsLater(thread) {
+      const host = hosts.get(thread)
+      return host !== undefined && host.startsLater()
+    },
     ask(thread, turn, request) {
       const host = hosts.get(thread)
       if (stopped || host === undefined || host.closed || host.deleting) {
