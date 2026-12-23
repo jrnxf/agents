@@ -239,7 +239,10 @@ export function useBarFade(
       const check = () => effect.setKeyframes(fadeFrames(anchors, viewport))
       check()
       // As in useLeftAtEnd: the queue and the room of the bar set the height
-      // of the spacer at the end of the transcript.
+      // of the spacer at the end of the transcript. New keyframes on each
+      // size change, and a new animation on a new anchors map, may reach the
+      // compositor a frame late. That is accepted: a failed run does not
+      // stream, and anchors change seldom.
       const sizes = new ResizeObserver(check)
       sizes.observe(viewport)
       for (const child of viewport.children) sizes.observe(child)
@@ -258,7 +261,8 @@ export function useBarFade(
  * view, else 1. An anchor shows IN_VIEW_RATIO of itself from the offset at
  * which that much of it rose over the bottom of the frame, to the offset at
  * which only that much of it is under the top. An anchor with no box, or
- * taller than the frame, never hides the bar.
+ * taller than the frame, is skipped here: the fade stays at 1, while
+ * useLeftView may still hide the bar. That error is safe.
  */
 function fadeFrames(anchors: Anchors, viewport: HTMLElement): Keyframe[] {
   const end = viewport.scrollHeight - viewport.clientHeight
