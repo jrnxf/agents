@@ -30,7 +30,7 @@ import {
   type VersionRange,
 } from "@jrnxf/agents/chat/protocol"
 
-import { connections } from "../access/connections"
+import { connections as openConnections } from "../access/connections"
 import { refreshCredentialUse } from "../access/credential"
 import { joinLine, lineCheck } from "../access/line"
 import { ensureHubId } from "../db/access"
@@ -172,7 +172,7 @@ export type JoinConnections = (
   close: () => void,
 ) => () => void
 
-export const defaultConnections: JoinConnections = joinLine(connections)
+export const defaultConnections: JoinConnections = joinLine(openConnections)
 
 /** What the hub sends to the app streams of a watched thread. */
 export type LiveFrame = LineDelta | LineSnapshot

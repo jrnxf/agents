@@ -153,6 +153,10 @@ function ownServer(options: Omit<LineServerOptions, "db">) {
   return { server: own, url: `ws://127.0.0.1:${own.port}${LINE_PATH}` }
 }
 
+// A close that does not come in 1s fails at once, not at the test timeout.
+const withinOneSecond = <T>(closed: Promise<T>) =>
+  Promise.race([closed, Bun.sleep(1000).then(() => "still open" as const)])
+
 async function seenRow(thread: string) {
   const rows = await db.query<{ seq: number }>(
     "SELECT seq FROM thread_seen WHERE thread_id = $1",
@@ -292,7 +296,7 @@ test("a runner credential opens the line of another runner", async () => {
     authorization: thief.authorization,
     hello: hello("mac-victim"),
   })
-  expect(await runner.closed).toEqual({
+  expect(await withinOneSecond(runner.closed)).toEqual({
     code: 4403,
     reason: "runner_mismatch",
   })
