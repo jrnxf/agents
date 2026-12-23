@@ -247,6 +247,7 @@ async function makeDriver(
       cwd: place.folder ?? homedir(),
       records,
       files,
+      dataFolder: dataFolder(),
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),

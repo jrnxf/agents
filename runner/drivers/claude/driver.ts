@@ -69,7 +69,8 @@ import {
   type UserContent,
 } from "@jrnxf/agents/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
-import { lstatSync, mkdirSync } from "node:fs"
+import { lstatSync, mkdirSync, realpathSync } from "node:fs"
+import { resolve as resolvePath } from "node:path"
 
 import { claudeWindow, planLimits } from "../../limits"
 import { redactedSink } from "../../mcp/redact"
@@ -137,6 +138,12 @@ export type ClaudeDriverOptions = {
   /** The query of the SDK. The tests pass a fake that plays recordings. */
   query?: typeof sdkQuery
   pathToClaudeCodeExecutable?: string
+  /**
+   * The data folder of the runner. Each query denies the agent a write in
+   * it (runner spec 5.9), so a thread in home, or in a place folder above
+   * the data folder, cannot change its store, its logs or its copies.
+   */
+  dataFolder?: string
   /**
    * Runs before each query. The runner puts back a CLI copy that another
    * runner of this user removed (`runner/drivers/claude/extract.ts`).
@@ -860,6 +867,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
   }
 
+  const deny =
+    config.dataFolder === undefined ? [] : denyWrite(config.dataFolder)
+
   function queryOptions(
     q: Live,
     resume: string | null,
@@ -878,6 +888,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     return {
       cwd: config.cwd,
       ...(files === null ? {} : { additionalDirectories: [files] }),
+      // The data folder stays outside every folder the agent can write
+      // (runner spec 5.9). A deny rule holds in every mode, bypass too, and
+      // Claude Code adds it to the write rules of the Bash sandbox. The
+      // flag settings join the settings of the owner, so their rules stay.
+      ...(deny.length === 0 ? {} : { settings: { permissions: { deny } } }),
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3).
       settingSources: ["user", "project", "local"],
@@ -1298,4 +1313,19 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       await last
     },
   }
+}
+
+/**
+ * The `Edit` deny rules for a folder: its path and, when a link sits on the
+ * way, its real path. `//` starts an absolute path in a rule of Claude Code.
+ */
+export function denyWrite(folder: string): string[] {
+  const paths = [resolvePath(folder)]
+  try {
+    const real = realpathSync(folder)
+    if (real !== paths[0]) paths.push(real)
+  } catch {
+    // The runner makes the data folder before a thread starts.
+  }
+  return paths.map((path) => `Edit(/${path}/**)`)
 }

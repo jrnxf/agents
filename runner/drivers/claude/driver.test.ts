@@ -21,8 +21,10 @@ import {
 import { describe, expect, test } from "bun:test"
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1065,6 +1067,47 @@ describe("the Claude driver", () => {
     })
     fake.release()
     await record.ended("turn-1")
+  })
+
+  // Bug (runner issue 21): a thread with no place folder runs in home, and
+  // the data folder is under home. Sandboxed Bash could swap `files` for a
+  // link and write in the rest of the data folder. Each query now denies a
+  // write in the data folder, by its path and by its real path.
+  test("a thread with no place folder cannot write in the data folder", async () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"))
+    try {
+      // `Library` is a link, so the data folder has two spellings.
+      mkdirSync(join(home, "real", "agents"), { recursive: true })
+      symlinkSync(join(home, "real"), join(home, "Library"))
+      const dataFolder = join(home, "Library", "agents")
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: load("text") }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: home,
+        options: () => ({ mode: "bypassPermissions" }),
+        query: fake.query,
+        now: () => 0,
+        files: join(dataFolder, "threads", "t1", "files"),
+        dataFolder,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Say hi." })
+      await record.ended("turn-1")
+      const options = fake.calls[0]?.options
+      expect(options?.cwd).toBe(home)
+      expect(options?.settings).toEqual({
+        permissions: {
+          deny: [
+            `Edit(/${dataFolder}/**)`,
+            `Edit(/${join(realpathSync(home), "real", "agents")}/**)`,
+          ],
+        },
+      })
+      // The settings of the owner still load beside the deny rules.
+      expect(options?.settingSources).toEqual(["user", "project", "local"])
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   // Bug: the agent writes a file named `files`, and each later turn of the
