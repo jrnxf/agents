@@ -18,6 +18,7 @@ import {
   fixtureThreads,
   gapSummary,
   HUB_RUNNER_ID,
+  lastResult,
   NOW,
   RUNNER_ID,
   summary,
@@ -449,11 +450,7 @@ test("with no seen path, opening a thread sends no PUT and moves the local mark"
     state: "idle",
     seq: 20,
     seenSeq: 14,
-    lastResult: {
-      status: "error",
-      subtype: "error_during_execution",
-      cancelled: false,
-    },
+    lastResult: lastResult("error", "error_during_execution"),
   })
   const { list, runner, storage } = await liveList([failed])
   expect(list.snapshot().needsYou.has(failed.id)).toBe(true)

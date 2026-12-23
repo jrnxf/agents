@@ -72,7 +72,9 @@ import { randomUUID, type UUID } from "node:crypto"
 import { lstatSync, mkdirSync } from "node:fs"
 
 import { claudeWindow, planLimits } from "../../limits"
+import { redactedSink } from "../../mcp/redact"
 import { AskRefused, stoppedResult } from "../../queue/types"
+import { TOOL_SERVERS } from "../../tools/tool"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
 import {
@@ -81,6 +83,7 @@ import {
   spawnInGroup,
   type SpawnedGroup,
 } from "./process"
+import { quietExpectedShadow, THREAD_TOOL_RULES } from "./shadow-warning"
 
 import type {
   ApprovalAsk,
@@ -458,17 +461,11 @@ function questionResult(
 }
 
 export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
-  const { sink, threadTools } = config
-
+  const { threadTools } = config
   // Scrub before the sink can persist SDK text, including tool inputs,
-  // approval cards and errors. The query may outlive its own registration.
-  function clean<T>(value: T): T {
-    if (!threadTools?.token) return value
-    const json = JSON.stringify(value)
-    const own = json.replaceAll(threadTools.token, "[redacted]")
-    const safe = threadTools.redact?.(own) ?? own
-    return safe === json ? value : (JSON.parse(safe) as T)
-  }
+  // approval cards, errors and the live deltas. The query may outlive its
+  // own registration.
+  const sink = redactedSink(config.sink, threadTools)
 
   const query = config.query ?? sdkQuery
   const now = config.now ?? Date.now
@@ -519,7 +516,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         // claude 2.1.332, `./fake-query.ts`), so an ask that waits in the
         // lane of the thread behind a stop gets a deny at once.
         const reply = await untilAborted(
-          sink.approval(turn.id, clean(ask)),
+          sink.approval(turn.id, ask),
           options.signal,
         )
         return permission(reply, input, options.toolUseID)
@@ -561,14 +558,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // An interrupt aborts the signal, as for an approval, so a stop ends
       // the wait at once.
       const answer = await untilAborted(
-        sink.question(
-          turn.id,
-          clean({
-            step: turn.steps.get(toolUseID) ?? null,
-            toolUseId: toolUseID,
-            questions,
-          }),
-        ),
+        sink.question(turn.id, {
+          step: turn.steps.get(toolUseID) ?? null,
+          toolUseId: toolUseID,
+          questions,
+        }),
         options.signal,
       )
       return questionResult(answer, questions, input, toolUseID)
@@ -598,7 +592,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   function take(turn: Turn, event: ReturnType<Mapper["map"]>[number]) {
     if (!isStored(event)) {
-      sink.live(turn.id, clean(event))
+      sink.live(turn.id, event)
       return
     }
     const body = withoutSeq(event)
@@ -614,7 +608,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     if (body.type === "step.start" && body.kind === "tool") {
       turn.steps.set(body.toolUseId, body.step)
     }
-    sink.event(turn.id, clean(body))
+    sink.event(turn.id, body)
   }
 
   // The last events of the turn, and the step count of the session.
@@ -623,7 +617,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     for (const event of turn.mapper.endBackground()) take(turn, event)
     if (session !== null) {
       session = { ...session, nextStep: turn.mapper.state().nextStep }
-      sink.saved(clean({ ...session }))
+      sink.saved({ ...session })
     }
   }
 
@@ -634,7 +628,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     clearTimeout(turn.readTimer)
     turns.delete(turn.id)
     if (steerable === turn) steerable = null
-    sink.ended(turn.id, { result: clean(result) })
+    sink.ended(turn.id, { result })
     turn.end()
     const q = turn.live
     if (q.turn === turn) {
@@ -736,7 +730,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         sessionId: message.session_id,
         nextStep: mapper.state().nextStep,
       }
-      sink.saved(clean({ ...session }))
+      sink.saved({ ...session })
     }
     const kept: ResultEvent | null = turn.result
     for (const event of mapper.map(message)) take(turn, event)
@@ -919,22 +913,19 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       ...(tools === undefined
         ? {}
         : {
-            mcpServers: {
-              thread: {
-                type: "http",
-                url: tools.urls.thread,
-                headers,
-                timeout,
-              },
-              pr: { type: "http", url: tools.urls.pr, headers, timeout },
-              chat: { type: "http", url: tools.urls.chat, headers, timeout },
-            },
+            // One server for each name of TOOL_SERVERS, the same list that
+            // THREAD_TOOL_RULES pre-approves.
+            mcpServers: Object.fromEntries(
+              TOOL_SERVERS.map((name) => [
+                name,
+                { type: "http", url: tools.urls[name], headers, timeout },
+              ]),
+            ),
             mcpServersDelivery: "initialize",
-            // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED is expected for
-            // mcp__thread__*, mcp__pr__* and mcp__chat__*. The pr.merge
-            // handler is the only merge gate. chat.show checks its path
-            // itself (runner spec 5.10).
-            allowedTools: ["mcp__thread__*", "mcp__pr__*", "mcp__chat__*"],
+            // The tools check the mode and ask the owner themselves, and
+            // chat.show checks its path itself (runner spec 5.10). See
+            // shadow-warning.ts for the warning that the SDK gives here.
+            allowedTools: [...THREAD_TOOL_RULES],
           }),
     }
   }
@@ -991,6 +982,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
+      quietExpectedShadow()
       const running = query({
         prompt: q.input.iterable,
         options: queryOptions(q, session?.sessionId ?? null, files),

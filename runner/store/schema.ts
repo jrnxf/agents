@@ -26,6 +26,14 @@ export const threads = sqliteTable("threads", {
    * none. It only grows, and it is never past `last_seq`.
    */
   seenSeq: integer("seen_seq").notNull().default(0),
+  /**
+   * The state name of the thread (protocol 5.17) when `state_since` was
+   * set, so a restart that keeps the name keeps the time. Null for a row
+   * from before version 8, until the host sets it.
+   */
+  stateName: text("state_name"),
+  /** The time in ms that the state got `state_name`, by the runner clock. */
+  stateSince: integer("state_since"),
 })
 
 /** Each entry of each log. */
@@ -191,4 +199,21 @@ export const settings = sqliteTable("settings", {
   key: integer("key").primaryKey(),
   /** Auto-fix is on for each pull request that the runner links from now on. */
   autoFix: integer("auto_fix", { mode: "boolean" }).notNull().default(false),
+  /** The keep-awake (runner spec 5.6): `off`, `power` or `battery`. */
+  keepAwake: text("keep_awake", { enum: ["off", "power", "battery"] })
+    .notNull()
+    .default("power"),
+  /** "Resume a cut turn after a restart" (runner spec 5.5). */
+  resumeCutTurn: integer("resume_cut_turn", { mode: "boolean" })
+    .notNull()
+    .default(true),
+})
+
+/**
+ * The override of "resume a cut turn" for one repository, by its
+ * `owner/name`. A repository with no row takes the default of `settings`.
+ */
+export const repositorySettings = sqliteTable("repository_settings", {
+  repository: text("repository").primaryKey(),
+  resumeCutTurn: integer("resume_cut_turn", { mode: "boolean" }).notNull(),
 })

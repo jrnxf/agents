@@ -21,6 +21,7 @@ import {
   pullRequests,
   queued,
   receipts,
+  repositorySettings,
   runner,
   settings,
   threads,
@@ -32,7 +33,9 @@ import type {
   KeptCommand,
   LogCursor,
   QueuedDraft,
+  KeepAwake,
   Receipt,
+  RunnerSettingsPatch,
   ThreadPlace,
 } from "@jrnxf/agents/chat/protocol"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
@@ -97,7 +100,16 @@ export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
 }
 
 /** The settings of the runner (tools for threads spec 5.11). */
-export type StoredSettings = { autoFix: boolean }
+export type StoredSettings = {
+  autoFix: boolean
+  keepAwake: KeepAwake
+  resumeCutTurn: boolean
+  /** The overrides of each repository, by its `owner/name`. */
+  repositories: Record<string, { resumeCutTurn: boolean }>
+}
+
+/** The state name of a thread, and the time in ms that it got it. */
+export type StateMark = { name: string; since: number }
 
 /** The fields of a new thread row. */
 export type NewThread = { logId: string; provider: string; place: ThreadPlace }
@@ -251,8 +263,11 @@ export type Store = {
   clearTries(key: { thread: string; repository: string; number: number }): void
   /** The settings of the runner. */
   settings(): StoredSettings
-  /** Changes the settings that the patch names, and gives them all. */
-  changeSettings(patch: Partial<StoredSettings>): StoredSettings
+  /**
+   * Changes the settings that the patch names, in one transaction, and
+   * gives them all. A null override of a repository removes it.
+   */
+  changeSettings(patch: RunnerSettingsPatch): StoredSettings
   /**
    * A write outside a step (rule 2): the count of restart recoveries,
    * before the driver call of a resume.
@@ -266,6 +281,18 @@ export type Store = {
    * stored one. It gives the mark after the write, or null for no thread.
    */
   raiseSeen(thread: string, seq: number): number | null
+  /**
+   * The state name of a thread and the time it got it (protocol 5.17), or
+   * null for no thread or no mark yet.
+   */
+  stateMark(thread: string): StateMark | null
+  /**
+   * A write outside a step (rule 2): the state is not an entry. It gives
+   * false, and writes nothing, for no thread.
+   */
+  setStateMark(thread: string, mark: StateMark): boolean
+  /** The time now, by the clock of the store (`StoreOptions.now`). */
+  now(): number
   /**
    * Removes each row of a thread in one transaction (`thread.delete`). The
    * receipt of the delete, when given, stays in the same transaction, so a
@@ -466,12 +493,33 @@ export function openStore(options: StoreOptions): Store {
   function readSettings(): StoredSettings {
     const row = run(() =>
       orm
-        .select({ autoFix: settings.autoFix })
+        .select({
+          autoFix: settings.autoFix,
+          keepAwake: settings.keepAwake,
+          resumeCutTurn: settings.resumeCutTurn,
+        })
         .from(settings)
         .where(eq(settings.key, 1))
         .get(),
     )
-    return { autoFix: row?.autoFix ?? false }
+    const overrides = run(() =>
+      orm
+        .select()
+        .from(repositorySettings)
+        .orderBy(asc(repositorySettings.repository))
+        .all(),
+    )
+    return {
+      autoFix: row?.autoFix ?? false,
+      keepAwake: row?.keepAwake ?? "power",
+      resumeCutTurn: row?.resumeCutTurn ?? true,
+      repositories: Object.fromEntries(
+        overrides.map((o) => [
+          o.repository,
+          { resumeCutTurn: o.resumeCutTurn },
+        ]),
+      ),
+    }
   }
 
   function lastSeq(thread: string): number {
@@ -720,6 +768,7 @@ export function openStore(options: StoreOptions): Store {
   return {
     runnerId: () => id,
     attachments: files,
+    now,
 
     lane(thread) {
       const known = lanes.get(thread)
@@ -965,16 +1014,47 @@ export function openStore(options: StoreOptions): Store {
     settings: readSettings,
 
     changeSettings(patch) {
-      if (patch.autoFix !== undefined) {
-        const autoFix = patch.autoFix
-        run(() =>
-          orm
-            .insert(settings)
-            .values({ key: 1, autoFix })
-            .onConflictDoUpdate({ target: settings.key, set: { autoFix } })
-            .run(),
-        )
+      const { autoFix, keepAwake, resumeCutTurn } = patch
+      const row = {
+        ...(autoFix === undefined ? {} : { autoFix }),
+        ...(keepAwake === undefined ? {} : { keepAwake }),
+        ...(resumeCutTurn === undefined ? {} : { resumeCutTurn }),
       }
+      orm.transaction(
+        (tx) => {
+          if (Object.keys(row).length > 0) {
+            run(() =>
+              tx
+                .insert(settings)
+                .values({ key: 1, ...row })
+                .onConflictDoUpdate({ target: settings.key, set: row })
+                .run(),
+            )
+          }
+          for (const [repository, override] of Object.entries(
+            patch.repositories ?? {},
+          )) {
+            const value = override.resumeCutTurn
+            if (value === undefined) continue
+            run(() =>
+              value === null
+                ? tx
+                    .delete(repositorySettings)
+                    .where(eq(repositorySettings.repository, repository))
+                    .run()
+                : tx
+                    .insert(repositorySettings)
+                    .values({ repository, resumeCutTurn: value })
+                    .onConflictDoUpdate({
+                      target: repositorySettings.repository,
+                      set: { resumeCutTurn: value },
+                    })
+                    .run(),
+            )
+          }
+        },
+        { behavior: "immediate" },
+      )
       return readSettings()
     },
 
@@ -1013,6 +1093,30 @@ export function openStore(options: StoreOptions): Store {
           .all(),
       )
       return row?.seenSeq ?? null
+    },
+
+    stateMark(thread) {
+      const row = run(() =>
+        orm
+          .select({ name: threads.stateName, since: threads.stateSince })
+          .from(threads)
+          .where(eq(threads.id, thread))
+          .get(),
+      )
+      if (row?.name == null || row.since === null) return null
+      return { name: row.name, since: row.since }
+    },
+
+    setStateMark(thread, mark) {
+      const updated = run(() =>
+        orm
+          .update(threads)
+          .set({ stateName: mark.name, stateSince: mark.since })
+          .where(eq(threads.id, thread))
+          .returning({ id: threads.id })
+          .all(),
+      )
+      return updated.length === 1
     },
 
     deleteThread(thread, receipt) {

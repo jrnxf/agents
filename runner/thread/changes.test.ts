@@ -311,6 +311,8 @@ describe("the watch", () => {
     writeFileSync(join(folder, "a.txt"), "edited by the owner\n")
     await waitFor(() => w.paths().includes("a.txt"), "the edit in the list")
 
+    // macOS can send a second event of the edit while it reads: idle waits
+    // out its debounce and its read too.
     await w.watch.idle()
     const reads = w.reads()
     mkdirSync(join(folder, "ignored"))
