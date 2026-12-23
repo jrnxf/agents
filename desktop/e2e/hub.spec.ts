@@ -464,6 +464,9 @@ test("a request to app://app/hub/ from another initiator reaches the hub", async
     ["DELETE", "/v1/devices//current/", 403],
     ["DELETE", "/v1/devices%2Fcurrent", 400],
     ["DELETE", `/v1/devices/${own.toUpperCase()}`, 403],
+    ["POST", "/v1/pair%u002fredeem", 400],
+    ["POST", "/v1/pair%c0%afredeem", 400],
+    ["POST", "/v1/pair/redeem;x", 400],
   ] as const) {
     expect(await requestIn(method, `${HUB}${path}`), `${method} ${path}`).toBe(
       status,

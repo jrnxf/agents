@@ -148,13 +148,10 @@ export function runnerPath(url: URL): string | null {
   return `${pathname.slice(BRIDGE_PATH.length)}${search}`
 }
 
-function forwardHeaders(
-  request: Request,
-  drop: ReadonlySet<string> = NONE,
-): Record<string, string> {
+function forwardHeaders(request: Request): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [name, value] of request.headers) {
-    if (!HOP_HEADERS.has(name) && !drop.has(name)) out[name] = value
+    if (!HOP_HEADERS.has(name)) out[name] = value
   }
   return out
 }
@@ -402,15 +399,21 @@ export type HubAccess = {
 }
 
 /**
- * The request headers of the window that never go to the hub. The bridge
- * sets the credential itself. A cookie, the origin and the referer of the
- * app origin mean nothing to the hub.
+ * The request headers of the window that go to the hub. Each other header
+ * stays here: a proxy in front of the hub may act on one that the window
+ * sets, such as `X-Original-URL`, `X-HTTP-Method-Override` or `Forwarded`.
+ * The bridge sets the credential itself. The upload of the hub needs the
+ * `Content-Length`.
  */
-const HUB_REQUEST_DROP: ReadonlySet<string> = new Set([
-  "authorization",
-  "cookie",
-  "origin",
-  "referer",
+const HUB_REQUEST_KEEP: ReadonlySet<string> = new Set([
+  "accept",
+  "accept-language",
+  "cache-control",
+  "content-length",
+  "content-type",
+  "if-none-match",
+  "last-event-id",
+  PROTOCOL_VERSION_HEADER.toLowerCase(),
 ])
 
 /** The answer headers of the hub that never reach the window. */
@@ -425,27 +428,39 @@ const HUB_ANSWER_DROP: ReadonlySet<string> = new Set(["set-cookie"])
 const ENCODED_SEPARATOR = /%(?:2f|5c|25)/i
 
 /**
+ * The path of a URL as the hub reads it, decoded. Null for a path that no
+ * route of the hub has, and that a proxy in front of the hub may read in its
+ * own way: an encoded separator, an escape that does not decode (`%u002f`,
+ * which an IIS-style proxy reads as a slash, or the overlong `%c0%af`), or a
+ * `;` (a Tomcat-style proxy drops what follows it in a segment). With no
+ * `%25`, one decode leaves no escape.
+ */
+function hubPathOf(url: URL): string | null {
+  if (ENCODED_SEPARATOR.test(url.pathname)) return null
+  let path: string
+  try {
+    path = decodeURIComponent(url.pathname)
+  } catch {
+    return null
+  }
+  return path.includes(";") ? null : path
+}
+
+/**
  * True for a path that the window may not call. A redeem through the bridge
  * would give a script of the window a credential of its own, which outlasts
  * the window. The removal of this Mac goes only through `leaveHub`, which
  * also removes the file and the runner pairing.
  *
- * The check decodes the whole path until it stops changing, parses it again,
- * then drops empty segments as the hub router does and lowercases each one:
- * a refusal of more is safe.
+ * The check takes the decoded path (`hubPathOf`), parses it again, then
+ * drops empty segments as the hub router does and lowercases each one: a
+ * refusal of more is safe.
  */
-function hubRefuses(method: string, url: URL, credentialId: string): boolean {
-  let path = url.pathname
-  for (let round = 0; round < 4; round += 1) {
-    let decoded: string
-    try {
-      decoded = decodeURIComponent(path)
-    } catch {
-      break
-    }
-    if (decoded === path) break
-    path = decoded
-  }
+function hubRefuses(
+  method: string,
+  path: string,
+  credentialId: string,
+): boolean {
   const segments = new URL(path, "https://hub.invalid").pathname
     .toLowerCase()
     .split("/")
@@ -529,19 +544,23 @@ export function hubBridge(options: {
       console.warn(`[hub] refused ${request.method}: the path leaves the hub`)
       return problem(400, "path_invalid", "The path leaves the hub.")
     }
-    if (ENCODED_SEPARATOR.test(url.pathname)) {
-      console.warn(`[hub] refused ${request.method}: an encoded separator`)
+    const decoded = hubPathOf(url)
+    if (decoded === null) {
+      console.warn(`[hub] refused ${request.method}: a path no route has`)
       return problem(
         400,
         "path_invalid",
-        "The path holds an encoded slash, backslash or percent sign.",
+        "The path holds an encoded separator, a bad escape or a semicolon.",
       )
     }
-    if (hubRefuses(request.method, url, access.credentialId)) {
+    if (hubRefuses(request.method, decoded, access.credentialId)) {
       console.warn(`[hub] refused ${request.method} ${url.pathname}`)
       return problem(403, "forbidden", "The app does this itself.")
     }
-    const headers = forwardHeaders(request, HUB_REQUEST_DROP)
+    const headers: Record<string, string> = {}
+    for (const [name, value] of request.headers) {
+      if (HUB_REQUEST_KEEP.has(name)) headers[name] = value
+    }
     headers.authorization = `Bearer ${access.credential}`
     headers[PROTOCOL_VERSION_HEADER.toLowerCase()] ??= String(PROTOCOL_VERSION)
     const upstream = httpsRequest(url, {

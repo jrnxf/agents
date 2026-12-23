@@ -561,7 +561,7 @@ export function openHub(options: { dataDir: string; hidden: boolean }): Hub {
       ok: true,
       hub: {
         id: source.data.id,
-        name: source.data.name.slice(0, HUB_NAME_MAX),
+        name: Array.from(source.data.name).slice(0, HUB_NAME_MAX).join(""),
       },
     }
   }
