@@ -1,6 +1,12 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query"
+import {
+  focusManager,
+  QueryClient,
+  QueryObserver,
+  type QueryObserverResult,
+} from "@tanstack/react-query"
 import { expect, test } from "bun:test"
 
+import { planLimitsQuery, readPlanLimitsAgain } from "./limits"
 import { codexSignInLine, limitLine, planLimitsReadOf } from "./limits-view"
 
 import type { PlanLimits, ProviderInfo } from "@jrnxf/agents/chat/protocol"
@@ -88,12 +94,9 @@ test("a failed limits read stays failed while the app reads again", async () => 
     queryFn: () => Promise.reject(new Error("The source answered 503.")),
     retry: false,
   })
-  const failed = new Promise<void>((resolve) => {
-    observer.subscribe((result) => {
-      if (result.isError) resolve()
-    })
-  })
-  await failed
+  // The observer reads the query only while it has a listener.
+  const keep = observer.subscribe(() => {})
+  await until(observer, (result) => result.isError)
   expect(planLimitsReadOf(observer.getCurrentResult()).failed).toBe(true)
 
   const again = observer.refetch()
@@ -102,5 +105,80 @@ test("a failed limits read stays failed while the app reads again", async () => 
   expect(planLimitsReadOf(during)).toEqual({ limits: [], failed: true })
 
   await again
+  keep()
   client.clear()
+})
+
+/** Waits for a result of the observer that is done, then unsubscribes. */
+function until<T>(
+  observer: QueryObserver<T>,
+  done: (result: QueryObserverResult<T>) => boolean,
+): Promise<void> {
+  return new Promise((resolve) => {
+    if (done(observer.getCurrentResult())) {
+      resolve()
+      return
+    }
+    const unsubscribe = observer.subscribe((result) => {
+      if (!done(result)) return
+      unsubscribe()
+      resolve()
+    })
+  })
+}
+
+// The bug: "the composer limit line stays empty for 30s after the runner
+// comes back" (PR 609, re-check 4). The first read answered 503 and does not
+// retry, so only the read of the shell fills the line. A window that shows
+// reads at once. A hidden window reads when it shows, not before.
+test("the composer limit line fills when the runner returns", async () => {
+  const client = new QueryClient()
+  // As the app: the provider of TanStack Query mounts the client, which then
+  // hears when the window shows.
+  client.mount()
+  const limits: PlanLimits[] = [
+    { provider: "claude", at: now / 1000, windows: [] },
+  ]
+  const later: PlanLimits[] = [
+    { provider: "codex", at: now / 1000, windows: [] },
+  ]
+  let reads = 0
+  const observer = new QueryObserver<readonly PlanLimits[]>(client, {
+    queryKey: planLimitsQuery.queryKey,
+    retry: false,
+    queryFn: () => {
+      reads += 1
+      if (reads === 1) {
+        return Promise.reject(new Error("The runner answered 503."))
+      }
+      return Promise.resolve(reads === 2 ? limits : later)
+    },
+  })
+  const keep = observer.subscribe(() => {})
+  try {
+    await until(observer, (result) => result.isError)
+
+    focusManager.setFocused(false)
+    await readPlanLimitsAgain(client)
+    expect(reads).toBe(1)
+    expect(planLimitsReadOf(observer.getCurrentResult()).failed).toBe(true)
+
+    const filled = until(observer, (result) => result.data !== undefined)
+    focusManager.setFocused(true)
+    await filled
+    expect(reads).toBe(2)
+    expect(planLimitsReadOf(observer.getCurrentResult())).toEqual({
+      limits,
+      failed: false,
+    })
+
+    await readPlanLimitsAgain(client)
+    expect(reads).toBe(3)
+    expect(planLimitsReadOf(observer.getCurrentResult()).limits).toEqual(later)
+  } finally {
+    keep()
+    focusManager.setFocused(undefined)
+    client.unmount()
+    client.clear()
+  }
 })
