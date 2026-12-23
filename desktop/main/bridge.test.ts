@@ -349,7 +349,13 @@ test("a large upload to a slow hub reaches it, and the timer waits for the body"
       schemeRequest("/hub/api/attachments?name=big.bin", {
         initiator: "app://app",
         method: "POST",
-        body: new Uint8Array(size),
+        // Electron gives a file as one chunk.
+        body: new ReadableStream<Uint8Array>({
+          start: (stream) => {
+            stream.enqueue(new Uint8Array(size))
+            stream.close()
+          },
+        }),
       }),
     )
     expect(answer.status).toBe(201)
@@ -404,6 +410,41 @@ test("uploads over the budget of the bridge get 503, and a cancel frees the budg
     for (const controller of held) controller.abort()
     for (const answer of await Promise.all(open)) {
       expect(answer.status).toBe(499)
+    }
+    const after = await hub.bridge(
+      schemeRequest("/hub/api/attachments?name=small.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new Uint8Array(1024),
+      }),
+    )
+    expect(after.status).toBe(201)
+    expect(hub.seen.map(({ path }) => path)).toEqual([
+      "/api/attachments?name=small.bin",
+    ])
+  } finally {
+    await hub.stop()
+  }
+})
+
+// Node refuses some header values that fetch lets through. Such a request
+// must not keep its body in the budget, or each later upload gets 503 until
+// the app restarts.
+test("an upload with a header that Node refuses gets 400 and frees the budget", async () => {
+  // Bug: the bridge counted the body, then the request threw on the header,
+  // and nothing gave the bytes back.
+  const hub = await startTlsHub()
+  try {
+    for (let index = 0; index < 2; index += 1) {
+      const bad = await hub.bridge(
+        schemeRequest("/hub/api/attachments?name=bad.bin", {
+          initiator: "app://app",
+          method: "POST",
+          headers: { "Content-Type": "a\x01b" },
+          body: new Uint8Array(HUB_BODIES_MAX / 2),
+        }),
+      )
+      expect(bad.status).toBe(400)
     }
     const after = await hub.bridge(
       schemeRequest("/hub/api/attachments?name=small.bin", {

@@ -269,11 +269,9 @@ function relay(
     }
     request.signal.addEventListener("abort", close, { once: true })
 
-    // From the end of the request body until the first byte of the answer,
-    // so a slow upload does not count. The body ends when its last chunk
-    // goes to the request, and the pipe waits on the socket for each chunk,
-    // so the end comes near the flush. The answer clears it, so an SSE
-    // stream stays open.
+    // From the flush of the request body until the first byte of the
+    // answer, so a slow upload does not count. The answer clears it, so an
+    // SSE stream stays open.
     const startTimer = () => {
       if (closed || answered) return
       timer = setTimeout(() => {
@@ -324,8 +322,11 @@ function relay(
       return
     }
     body.on("error", close)
-    body.on("end", startTimer)
-    body.pipe(upstream)
+    // The end of the body comes when its last chunk goes to the request, and
+    // Electron gives a file as one chunk. The callback of `end` waits until
+    // Node has handed each byte to the socket.
+    body.on("end", () => upstream.end(startTimer))
+    body.pipe(upstream, { end: false })
   })
 }
 
@@ -466,10 +467,10 @@ async function wholeBody(
   const chunks: Uint8Array[] = []
   let size = 0
   // An abort does not always end the read of the body, so race the two.
-  const closed = new Promise<"closed">((resolve) => {
-    if (signal.aborted) resolve("closed")
-    signal.addEventListener("abort", () => resolve("closed"), { once: true })
-  })
+  const { promise: closed, resolve } = Promise.withResolvers<"closed">()
+  const onAbort = () => resolve("closed")
+  if (signal.aborted) onAbort()
+  signal.addEventListener("abort", onAbort, { once: true })
   let outcome: Whole | "closed" | "too_large" | "busy" = "closed"
   try {
     for (;;) {
@@ -495,6 +496,7 @@ async function wholeBody(
   } catch {
     outcome = "closed"
   }
+  signal.removeEventListener("abort", onAbort)
   if (typeof outcome === "string") {
     budget.held -= size
     reader.cancel().catch(() => {})
@@ -503,28 +505,19 @@ async function wholeBody(
 }
 
 /**
- * The chunks of a whole body as a stream that drops each chunk once it
- * goes on, and gives its bytes back to the budget at the end or at a close.
+ * Gives the bytes of a whole body back to the budget once, when the request
+ * has handed its last byte to the socket (`finish`) or has closed. A chunk
+ * that the stream has passed on still waits in the buffer of the request
+ * until then.
  */
-function bodySource(whole: Whole, budget: BodyBudget): Readable {
+function releaseOn(upstream: ClientRequest, whole: Whole, budget: BodyBudget) {
   let left = whole.size
   const release = () => {
     budget.held -= left
     left = 0
   }
-  const source = Readable.from(
-    (function* drain() {
-      let chunk = whole.chunks.shift()
-      while (chunk !== undefined) {
-        left -= chunk.byteLength
-        budget.held -= chunk.byteLength
-        yield chunk
-        chunk = whole.chunks.shift()
-      }
-    })(),
-  )
-  source.once("close", release)
-  return source
+  upstream.once("finish", release)
+  upstream.once("close", release)
 }
 
 /** The answer headers of the hub that never reach the window. */
@@ -680,7 +673,7 @@ export function hubBridge(options: {
     }
     headers.authorization = `Bearer ${access.credential}`
     headers[PROTOCOL_VERSION_HEADER.toLowerCase()] ??= String(PROTOCOL_VERSION)
-    let source: Readable | undefined
+    let body: Whole | undefined
     if (request.body !== null) {
       const whole = await wholeBody(request.body, request.signal, budget)
       if (whole === "closed") {
@@ -703,14 +696,30 @@ export function hubBridge(options: {
           "Other uploads use the memory of the bridge. Try again soon.",
         )
       }
-      source = bodySource(whole, budget)
+      body = whole
       headers["content-length"] = String(whole.size)
     }
-    const upstream = httpsRequest(url, {
-      method: request.method,
-      headers,
-      agent,
-    })
+    let upstream: ClientRequest
+    try {
+      upstream = httpsRequest(url, {
+        method: request.method,
+        headers,
+        agent,
+      })
+    } catch (error) {
+      // Node refuses a header value that fetch lets through, such as a
+      // control character in `Content-Type`.
+      if (body !== undefined) budget.held -= body.size
+      console.warn(
+        `[hub] refused ${request.method}: ${(error as NodeJS.ErrnoException).code ?? "a bad request"}`,
+      )
+      return problem(400, "request_invalid", "A header is not valid.")
+    }
+    let source: Readable | undefined
+    if (body !== undefined) {
+      releaseOn(upstream, body, budget)
+      source = Readable.from(body.chunks)
+    }
     return relay(
       request,
       upstream,
