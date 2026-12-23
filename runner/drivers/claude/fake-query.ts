@@ -93,14 +93,16 @@ export type Play = {
   /**
    * Run the PreToolUse hooks of the query before the message at `at`, and
    * wait for them, as Claude Code does before a tool call. Each matcher is
-   * a regular expression of the tool name. It runs before a hold at `at`.
+   * a regular expression of the tool name. They run in order, before a hold
+   * at `at`. `agentId` makes the call come from a subagent.
    */
-  hook?: {
+  hooks?: {
     at: number
     toolName: string
     toolUseID: string
     permissionMode: string
-  }
+    agentId?: string
+  }[]
   /** The tasks that an interrupt while it stands still takes to stop it. */
   stopTasks?: number
   /**
@@ -280,8 +282,8 @@ export function fakeQuery(plays: Play[]) {
             break
           }
         }
-        const hook = play.hook
-        if (hook !== undefined && i === hook.at) {
+        for (const hook of play.hooks ?? []) {
+          if (i !== hook.at) continue
           for (const matcher of options.hooks?.PreToolUse ?? []) {
             if (!new RegExp(matcher.matcher ?? "").test(hook.toolName)) continue
             for (const callback of matcher.hooks) {
@@ -295,6 +297,9 @@ export function fakeQuery(plays: Play[]) {
                   tool_name: hook.toolName,
                   tool_input: {},
                   tool_use_id: hook.toolUseID,
+                  ...(hook.agentId === undefined
+                    ? {}
+                    : { agent_id: hook.agentId }),
                 },
                 hook.toolUseID,
                 { signal: new AbortController().signal },

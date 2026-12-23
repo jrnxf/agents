@@ -529,12 +529,23 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
    * mode waits in the queue of the SDK, so a tool in the same assistant
    * message as EnterPlanMode could run on the old mode. A hook goes over
    * the control channel, and the call waits for its answer.
+   *
+   * A subagent can run in its own mode (AgentDefinition.permissionMode), and
+   * its hook carries that mode with agent_id set. The tool server cannot tell
+   * the agents apart, so a subagent hook only narrows: a wider subagent must
+   * not open the call of a main agent in plan.
    */
   const modeHook =
     (q: Live): HookCallback =>
     async (input) => {
+      // A hook with no mode keeps the last one. The bundled Claude Code
+      // always sends the field, and the spec asks for one at least as new.
       const mode: unknown = input.permission_mode
-      if (typeof mode === "string") reportMode(q, mode)
+      if (typeof mode !== "string") return {}
+      reportMode(
+        q,
+        input.agent_id === undefined ? mode : narrowest(q.mode, mode),
+      )
       return {}
     }
 
@@ -1148,7 +1159,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // always the one asked for (sdk.d.ts of 0.3.332).
       const answer = await running.setPermissionMode(asked)
       q.options = { ...q.options, mode: options.mode }
-      reportMode(q, answer?.mode ?? asked)
+      const resolved: unknown = answer?.mode
+      reportMode(q, typeof resolved === "string" ? resolved : asked)
     }
     if (options.effort !== q.options.effort) {
       await running.applyFlagSettings({ effortLevel: options.effort ?? null })

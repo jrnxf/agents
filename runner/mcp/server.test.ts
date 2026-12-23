@@ -351,18 +351,47 @@ describe("the tool server", () => {
     } as SDKMessage
     // The hook of the call runs, then the turn stands still with the status
     // message still in the queue.
-    const sdk = fakeQuery([
-      {
-        messages: [init, entered, ...rest],
-        hook: {
+    await expectPlanRefusal(
+      [init, entered, ...rest],
+      [
+        {
           at: 1,
           toolName: "mcp__thread__poke",
           toolUseID: "toolu_poke",
           permissionMode: "plan",
         },
-        holdAt: 1,
+      ],
+    )
+  })
+
+  // Bug: a subagent runs in its own mode (AgentDefinition.permissionMode),
+  // and its hook carries that mode. The tool server cannot tell the agents
+  // apart, so a subagent in default that calls between the hook of a main
+  // agent in plan and its call opened that call.
+  test("a subagent in a wider mode does not open the call of a main agent in plan", async () => {
+    await expectPlanRefusal(load("text"), [
+      {
+        at: 1,
+        toolName: "mcp__thread__poke",
+        toolUseID: "toolu_main",
+        permissionMode: "plan",
+      },
+      {
+        at: 1,
+        toolName: "mcp__thread__poke",
+        toolUseID: "toolu_sub",
+        permissionMode: "default",
+        agentId: "agent-1",
       },
     ])
+  })
+
+  /** Runs the hooks in a Claude turn that started in default, then calls a tool that changes something, which must be refused. */
+  async function expectPlanRefusal(
+    messages: SDKMessage[],
+    hooks: NonNullable<Parameters<typeof fakeQuery>[0][number]["hooks"]>,
+  ) {
+    const sdk = fakeQuery([{ messages, hooks, holdAt: 1 }])
     const s = setup(undefined, undefined, (sink, access) =>
       makeClaudeDriver({
         sink,
@@ -395,7 +424,7 @@ describe("the tool server", () => {
     expect(s.poked).toEqual([])
     sdk.release()
     await waitFor(() => s.runner.caller(thread) === null, "the turn ends")
-  })
+  }
 
   // Bug: a delete keeps the hash in the registry, so the token of a gone
   // thread resolves, and a new thread that reuses nothing still fails open.
