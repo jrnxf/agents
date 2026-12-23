@@ -353,15 +353,24 @@ async function main() {
     github: makeGithubClient(),
   })
   tools.bind(core)
+  // The line to the hub (hub copy issue 04). The socket serves its pairing.
+  const { openRunnerHubLine } = await import("./hub/line")
+  const hub = openRunnerHubLine({ folder, core, name })
   let server: RunnerServer
   try {
-    server = startServer({ folder, core, name })
+    server = startServer({ folder, core, name, hub })
   } catch (error) {
     await tools.stop()
     await core.stop()
     throw error
   }
-  stopOn(server, tools, core, log)
+  hub.start()
+  const served = server
+  const stop = async () => {
+    await hub.stop()
+    await served.stop()
+  }
+  stopOn({ path: server.path, stop }, tools, core, log)
   console.log(`The runner serves ${server.path}.`)
 }
 

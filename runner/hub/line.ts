@@ -1,0 +1,869 @@
+// The line client of the runner (hub copy spec 5.2 to 5.4, issue 04). The
+// runner opens one WebSocket to its hub, `GET /v1/runner/line` with its
+// bearer, and keeps the copy of the hub in step with its logs by the rules
+// of `chat/protocol/copy.ts`.
+//
+// - After each connect it sends `hello`, then `index` of each thread. It
+//   sends a batch only after a `want` or an `ack`, so it never pushes from a
+//   `seq` that the copy may not hold.
+// - The copy never blocks a turn (rule 3): the store wrote each entry
+//   before the line reads it, and each send goes to the socket buffer.
+// - The liveness and the backoff are in `liveness.ts`. The checks of the
+//   hub id and of a 401 are in `check.ts` (sign-in issue 13).
+//
+// The bearer goes only in the `Authorization` header: never in the URL, a
+// log line or a frame.
+import {
+  hubFrameSchema,
+  type IndexThread,
+  type LineMachine,
+  type Log,
+  MAX_BATCH_ENTRIES,
+  nextBatch,
+  PROTOCOL_VERSION,
+  readFrame,
+  type HubFrame,
+  type RunnerFrame,
+  type RunnerHub,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
+import { statfs } from "node:fs/promises"
+import { cpus, freemem, totalmem } from "node:os"
+import { join } from "node:path"
+
+import { checkClose, checkUpgrade, checkWelcome } from "./check"
+import {
+  type LineWatch,
+  MACHINE_EVERY_MS,
+  makeBackoff,
+  systemTimers,
+  type Timers,
+  watchLine,
+  watchWake,
+} from "./liveness"
+import {
+  HUB_FILE,
+  openHubPairing,
+  type HubPairing,
+  type PairedFile,
+} from "./pairing"
+
+import type { Runner } from "../core/core"
+
+/** The path of the line on the hub (`LINE_PATH` of `platform/hub/line.ts`). */
+const LINE_PATH = "/v1/runner/line"
+
+/** The most items in one `index` frame, so a large runner fits the 4 MB limit. */
+const INDEX_CHUNK = 200
+
+/** How long the request that reads the status of a refused upgrade may take. */
+const PROBE_TIMEOUT_MS = 10_000
+
+/** The close codes that the runner reads (hub copy spec 5.2). */
+const CLOSE = {
+  signinRequired: 4401,
+  runnerMismatch: 4403,
+  replaced: 4409,
+  versionRunner: 4426,
+} as const
+
+/**
+ * Why the line stopped its tries, as `GET /v1/hub` reports it next to the
+ * codes of `check.ts`. Only a new pairing clears it, or a restart of the
+ * runner.
+ * - `runner_mismatch`: the hub closed with 4403.
+ * - `version_runner`: the hub closed with 4426. "Update the runner."
+ * - `version_hub`: `welcome` named a version that the runner does not speak,
+ *   or no hub id. "Update the hub."
+ */
+export type LineHalt = "runner_mismatch" | "version_runner" | "version_hub"
+
+/** What the line needs of the runner core. */
+export type LineCore = Pick<
+  Runner,
+  | "id"
+  | "command"
+  | "state"
+  | "follow"
+  | "threads"
+  | "markSeen"
+  | "watch"
+  | "logAfter"
+>
+
+/** One WebSocket of the line. */
+export type LineSocket = {
+  send(text: string): void
+  close(code: number, reason: string): void
+  /** Drops the socket at once, with no close handshake. */
+  terminate(): void
+}
+
+export type LineSocketEvents = {
+  open(): void
+  message(text: string): void
+  /** `opened` is false when the upgrade failed. */
+  close(code: number, opened: boolean): void
+}
+
+/** Opens a WebSocket with the bearer in its `Authorization` header. */
+export type Connect = (
+  url: string,
+  authorization: string,
+  on: LineSocketEvents,
+) => LineSocket
+
+/**
+ * The HTTP status of the line path for this bearer, or null when the hub
+ * gave none. A WebSocket of Bun does not give the status of a refused
+ * upgrade, so the runner asks again with no `Upgrade` header: the guard of
+ * the hub answers 401 or 403 before the path answers 400.
+ */
+export type Probe = (
+  url: string,
+  authorization: string,
+) => Promise<number | null>
+
+export type HubLineOptions = {
+  core: LineCore
+  pairing: HubPairing
+  /** The computer name of the Mac, for `hello`. */
+  name: string
+  /** The data folder, for the free disk of the `machine` frame. */
+  folder: string
+  connect?: Connect
+  probe?: Probe
+  timers?: Timers
+  log?: (message: string) => void
+}
+
+/**
+ * The hub pairing of the `/v1/hub` paths, with the line. `GET` reports
+ * whether the line is open, `PUT` opens the line of the new pairing, and
+ * `DELETE` closes the line before it leaves the hub.
+ */
+export type HubLine = HubPairing & {
+  /** Starts the line, and the timer that finds a wake. */
+  start(): void
+  /** Closes the line and stops each timer. */
+  stop(): Promise<void>
+}
+
+function textOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The WebSocket URL of the line of a hub origin. */
+export function lineUrl(origin: string): string {
+  const url = new URL(LINE_PATH, origin)
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
+  return url.toString()
+}
+
+export const bunConnect: Connect = (url, authorization, on) => {
+  const socket = new WebSocket(url, {
+    headers: { Authorization: authorization },
+  })
+  let opened = false
+  socket.addEventListener("open", () => {
+    opened = true
+    on.open()
+  })
+  socket.addEventListener("message", (event) => {
+    if (typeof event.data === "string") on.message(event.data)
+  })
+  socket.addEventListener("close", (event) => on.close(event.code, opened))
+  return {
+    send: (text) => socket.send(text),
+    close: (code, reason) => socket.close(code, reason),
+    terminate: () => socket.terminate(),
+  }
+}
+
+export const fetchProbe: Probe = async (url, authorization) => {
+  try {
+    const response = await fetch(new URL(LINE_PATH, url), {
+      headers: { Authorization: authorization },
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    })
+    await response.body?.cancel()
+    return response.status
+  } catch {
+    return null
+  }
+}
+
+/** The CPU times of all cores, for the busy share between two samples. */
+function cpuSample(): { busy: number; total: number } {
+  let busy = 0
+  let total = 0
+  for (const cpu of cpus()) {
+    const { user, nice, sys, idle, irq } = cpu.times
+    busy += user + nice + sys + irq
+    total += user + nice + sys + irq + idle
+  }
+  return { busy, total }
+}
+
+/** The copy of one thread on the hub, as this line knows it. */
+type Copy = {
+  /** The log id that the last `index` item named. */
+  log: string
+  /** The last `seq` of the copy, from the last `want` or `ack`. Null before one. */
+  hub: number | null
+  /** The `want` and `ack` frames that the hub still owes. */
+  waiting: number
+  /** The summary of the last `index` item, as JSON. */
+  summary: string
+  /** The state of the last `state` frame, as JSON. */
+  state: string
+  /** The seen mark that both sides hold. */
+  seen: number
+}
+
+/** One connect: a socket and what it knows of the copy. */
+type Connection = {
+  socket: LineSocket | null
+  paired: PairedFile
+  authorization: string
+  welcomed: boolean
+  watch: LineWatch | null
+  machine: unknown
+  copies: Map<string, Copy>
+  /** The `watch` frames of the hub: the stream of each watched thread. */
+  follows: Map<string, { close(): void }>
+  /** Frames are read one at a time, in order. */
+  frames: Promise<void>
+  /** Commands run one at a time, in order. */
+  commands: Promise<void>
+  stopCore: (() => void) | null
+  flushing: boolean
+  logged: Set<string>
+}
+
+export function openHubLine(options: HubLineOptions): HubLine {
+  const { core, pairing, name, folder } = options
+  const connect = options.connect ?? bunConnect
+  const probe = options.probe ?? fetchProbe
+  const timers = options.timers ?? systemTimers
+  const log = options.log ?? console.log
+
+  const backoff = makeBackoff()
+  let running = false
+  let halt: LineHalt | null = null
+  /** A newer line of the same runner took over (4409): no tries from here. */
+  let replaced = false
+  let current: Connection | null = null
+  let wait: unknown = null
+  let stopWake: (() => void) | null = null
+  let cpu = cpuSample()
+
+  function logOnce(line: Connection, key: string, message: string): void {
+    if (line.logged.has(key)) return
+    line.logged.add(key)
+    log(message)
+  }
+
+  function send(line: Connection, frame: RunnerFrame): void {
+    if (current !== line || line.socket === null) return
+    try {
+      line.socket.send(JSON.stringify(frame))
+    } catch (error) {
+      logOnce(line, "send", `The line could not send a frame: ${textOf(error)}`)
+    }
+  }
+
+  /** Lets go of a connection: its timers, its streams and its core watch. */
+  function drop(line: Connection): void {
+    if (current === line) current = null
+    line.watch?.stop()
+    if (line.machine !== null) timers.clearInterval(line.machine)
+    line.stopCore?.()
+    for (const follow of line.follows.values()) follow.close()
+    line.follows.clear()
+  }
+
+  function clearWait(): void {
+    if (wait !== null) timers.clearTimeout(wait)
+    wait = null
+  }
+
+  function schedule(): void {
+    if (!running || halt !== null || replaced) return
+    clearWait()
+    wait = timers.setTimeout(() => {
+      wait = null
+      void open()
+    }, backoff.next(timers.random()))
+  }
+
+  function stopTries(why: LineHalt, message: string): void {
+    halt = why
+    clearWait()
+    log(message)
+  }
+
+  async function open(): Promise<void> {
+    if (!running || halt !== null || replaced || current !== null) return
+    let paired: PairedFile | null
+    try {
+      paired = await pairing.line()
+    } catch (error) {
+      log(`The runner could not read its hub: ${textOf(error)}`)
+      schedule()
+      return
+    }
+    // No hub, or a refused one: no line until a new pairing.
+    if (paired === null) return
+    if (!running || halt !== null || replaced || current !== null) return
+    const line: Connection = {
+      socket: null,
+      paired,
+      authorization: `Bearer ${paired.credential}`,
+      welcomed: false,
+      watch: null,
+      machine: null,
+      copies: new Map(),
+      follows: new Map(),
+      frames: Promise.resolve(),
+      commands: Promise.resolve(),
+      stopCore: null,
+      flushing: false,
+      logged: new Set(),
+    }
+    current = line
+    // The silence limit counts from the connect, so a hub that never
+    // answers the upgrade is dropped too. The ping waits for `welcome`: the
+    // hub closes a line that sends another frame before it.
+    line.watch = watchLine(timers, {
+      ping: () => {
+        if (line.welcomed) send(line, { type: "ping" })
+      },
+      silent: () => {
+        if (current !== line) return
+        log(
+          `The line to ${paired.url} gave no frame for a while. It connects again.`,
+        )
+        terminate(line)
+        backoff.closed(timers.now())
+        schedule()
+      },
+    })
+    try {
+      line.socket = connect(lineUrl(paired.url), line.authorization, {
+        open: () => {
+          if (current !== line) return
+          send(line, {
+            type: "hello",
+            version: PROTOCOL_VERSION,
+            versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+            runner: core.id,
+            name,
+          })
+        },
+        message: (text) => {
+          if (current !== line) return
+          line.watch?.heard()
+          line.frames = line.frames
+            .then(() => (current === line ? frame(line, text) : undefined))
+            .catch((error: unknown) => {
+              log(`The line failed on a frame of the hub: ${textOf(error)}`)
+            })
+        },
+        close: (code, opened) => {
+          if (current !== line) return
+          drop(line)
+          void closed(line, code, opened)
+        },
+      })
+    } catch (error) {
+      drop(line)
+      log(
+        `The runner could not open the line to ${paired.url}: ${textOf(error)}`,
+      )
+      schedule()
+    }
+  }
+
+  function terminate(line: Connection): void {
+    drop(line)
+    try {
+      line.socket?.terminate()
+    } catch {
+      // A socket that never opened has nothing to drop.
+    }
+  }
+
+  function close(line: Connection, code: number, reason: string): void {
+    drop(line)
+    try {
+      line.socket?.close(code, reason)
+    } catch {
+      line.socket?.terminate()
+    }
+  }
+
+  async function closed(
+    line: Connection,
+    code: number,
+    opened: boolean,
+  ): Promise<void> {
+    backoff.closed(timers.now())
+    try {
+      if (!opened) {
+        const status = await probe(line.paired.url, line.authorization)
+        if (status !== null) {
+          const next = await checkUpgrade(pairing, line.paired, status, log)
+          if (next === "stop") return
+        }
+        schedule()
+        return
+      }
+      const next = await checkClose(pairing, line.paired, code, log)
+      if (next === "stop") return
+    } catch (error) {
+      // A check that throws stops the line (`check.ts`).
+      log(`The runner stopped the line: ${textOf(error)}`)
+      return
+    }
+    switch (code) {
+      case CLOSE.runnerMismatch:
+        stopTries(
+          "runner_mismatch",
+          "The hub says that the credential belongs to another runner. Pair this runner again.",
+        )
+        return
+      case CLOSE.versionRunner:
+        stopTries(
+          "version_runner",
+          "The hub does not speak the protocol of this runner. Update the runner.",
+        )
+        return
+      case CLOSE.replaced:
+        replaced = true
+        clearWait()
+        log("A newer line of this runner opened on the hub. This line stops.")
+        return
+      default:
+        schedule()
+    }
+  }
+
+  async function frame(line: Connection, text: string): Promise<void> {
+    let value: unknown
+    try {
+      value = JSON.parse(text)
+    } catch {
+      logOnce(
+        line,
+        "json",
+        "The hub sent a frame that is not JSON. It is skipped.",
+      )
+      return
+    }
+    const read = readFrame(hubFrameSchema, value)
+    if (read.kind === "unknown") {
+      logOnce(
+        line,
+        `type:${read.type}`,
+        `The hub sent a frame of type ${read.type}, which this runner does not know. It is skipped.`,
+      )
+      return
+    }
+    if (read.kind === "invalid") {
+      const type =
+        typeof value === "object" && value !== null && "type" in value
+          ? value.type
+          : undefined
+      // A hub with no id in `welcome` is older than this runner (thread
+      // protocol spec 5.10).
+      if (type === "welcome") {
+        close(line, 1000, "version_hub")
+        stopTries(
+          "version_hub",
+          "The hub is older than this runner. Update the hub.",
+        )
+        return
+      }
+      logOnce(
+        line,
+        `invalid:${String(type)}`,
+        `The hub sent a ${String(type)} frame that fails its schema. It is skipped.`,
+      )
+      return
+    }
+    await take(line, read.frame)
+  }
+
+  async function take(line: Connection, each: HubFrame): Promise<void> {
+    if (each.type !== "welcome" && !line.welcomed) return
+    switch (each.type) {
+      case "welcome":
+        await welcome(line, each.version, each)
+        return
+      case "want":
+      case "ack": {
+        const copy = line.copies.get(each.thread)
+        if (copy === undefined) return
+        copy.waiting = Math.max(0, copy.waiting - 1)
+        copy.hub = each.type === "want" || each.log === copy.log ? each.seq : 0
+        pump(line, each.thread, copy)
+        return
+      }
+      case "seen": {
+        const copy = line.copies.get(each.thread)
+        if (copy !== undefined) copy.seen = Math.max(copy.seen, each.seq)
+        // The hub limited its mark already. The runner limits it by its own
+        // log (raiseSeen), never by the copy.
+        core.markSeen(each.thread, each.seq)
+        return
+      }
+      case "watch":
+        if (each.watched) watch(line, each.thread)
+        else {
+          line.follows.get(each.thread)?.close()
+          line.follows.delete(each.thread)
+        }
+        return
+      case "command":
+        line.commands = line.commands.then(async () => {
+          try {
+            const receipt = await core.command(each.command)
+            send(line, {
+              type: "receipt",
+              thread: each.command.thread,
+              receipt,
+            })
+          } catch (error) {
+            log(`A command from the hub failed: ${textOf(error)}`)
+          }
+        })
+        return
+      case "ping":
+        send(line, { type: "pong" })
+        return
+      case "pong":
+        return
+    }
+  }
+
+  async function welcome(
+    line: Connection,
+    version: number,
+    frame: HubFrame & { type: "welcome" },
+  ): Promise<void> {
+    if (line.welcomed) return
+    if (version !== PROTOCOL_VERSION) {
+      close(line, 1000, "version_hub")
+      stopTries(
+        "version_hub",
+        `The hub speaks protocol version ${version}, which this runner does not. Update the hub.`,
+      )
+      return
+    }
+    let ok: boolean
+    try {
+      ok = await checkWelcome(pairing, line.paired, frame, log)
+    } catch (error) {
+      log(`The runner stopped the line: ${textOf(error)}`)
+      ok = false
+    }
+    if (current !== line) return
+    if (!ok) {
+      // `check.ts` recorded the refusal, so `pairing.line()` gives null.
+      close(line, 1000, "hub_mismatch")
+      return
+    }
+    line.welcomed = true
+    backoff.opened(timers.now())
+    log(`The line to the hub ${line.paired.hub.name} is open.`)
+    const items: IndexThread[] = []
+    for (const summary of core.threads()) {
+      const item = indexItem(line, summary)
+      if (item !== null) items.push(item)
+    }
+    for (let at = 0; at < items.length; at += INDEX_CHUNK) {
+      send(line, { type: "index", threads: items.slice(at, at + INDEX_CHUNK) })
+    }
+    for (const summary of core.threads()) sendState(line, summary)
+    let flushQueued = false
+    line.stopCore = core.watch(() => {
+      if (flushQueued) return
+      flushQueued = true
+      queueMicrotask(() => {
+        flushQueued = false
+        if (current === line) flush(line)
+      })
+    })
+    void sendMachine(line)
+    line.machine = timers.setInterval(
+      () => void sendMachine(line),
+      MACHINE_EVERY_MS,
+    )
+  }
+
+  /**
+   * The `index` item of a thread, and the copy that waits for its answer.
+   * Null for a thread whose log the store no longer holds.
+   */
+  function indexItem(
+    line: Connection,
+    summary: ThreadSummary,
+  ): IndexThread | null {
+    const head = core.logAfter(summary.id, summary.seq, 1)
+    if (head === null) return null
+    const known = line.copies.get(summary.id)
+    const json = JSON.stringify(summary)
+    if (known === undefined) {
+      line.copies.set(summary.id, {
+        log: head.id,
+        hub: null,
+        waiting: 1,
+        summary: json,
+        state: "",
+        seen: summary.seenSeq ?? 0,
+      })
+    } else {
+      known.log = head.id
+      known.summary = json
+      known.waiting++
+      known.seen = Math.max(known.seen, summary.seenSeq ?? 0)
+    }
+    return { thread: summary.id, log: head.id, seq: summary.seq, summary }
+  }
+
+  function sendIndex(line: Connection, summary: ThreadSummary): void {
+    const item = indexItem(line, summary)
+    if (item !== null) send(line, { type: "index", threads: [item] })
+  }
+
+  function sendState(line: Connection, summary: ThreadSummary): void {
+    const copy = line.copies.get(summary.id)
+    const state = core.state(summary.id)
+    if (copy === undefined || state === null) return
+    const json = JSON.stringify(state)
+    if (json === copy.state) return
+    copy.state = json
+    send(line, {
+      type: "state",
+      thread: summary.id,
+      seq: summary.seq,
+      state,
+      ...(summary.stateSince === undefined
+        ? {}
+        : { since: summary.stateSince }),
+    })
+  }
+
+  function sendSeen(line: Connection, summary: ThreadSummary): void {
+    const copy = line.copies.get(summary.id)
+    const mark = summary.seenSeq ?? 0
+    if (copy === undefined || mark <= copy.seen) return
+    copy.seen = mark
+    send(line, { type: "seen", thread: summary.id, seq: mark })
+  }
+
+  /**
+   * Sends what the copy of a thread lacks, once the hub named its `seq`
+   * and owes no answer: the next batch, then the summary when it changed,
+   * the state and the seen mark.
+   */
+  function pump(
+    line: Connection,
+    thread: string,
+    copy: Copy,
+    known?: ThreadSummary,
+  ): void {
+    if (copy.waiting > 0 || copy.hub === null) return
+    const summary = known ?? core.threads().find((one) => one.id === thread)
+    if (summary === undefined) return
+    const read: Log | null = core.logAfter(thread, copy.hub, MAX_BATCH_ENTRIES)
+    if (read === null || read.id !== copy.log) {
+      // The log was built again, or the copy holds more than the log: the
+      // `index` item makes the hub drop its copy and ask from 1.
+      sendIndex(line, summary)
+    } else {
+      const batch = nextBatch(thread, read, 0)
+      if (batch !== null) {
+        copy.waiting++
+        send(line, batch)
+      }
+      // After the batch, so the hub never asks again for what the batch
+      // carries.
+      if (JSON.stringify(summary) !== copy.summary) sendIndex(line, summary)
+    }
+    sendState(line, summary)
+    sendSeen(line, summary)
+  }
+
+  /** After a change of the list: new threads, gone threads and new entries. */
+  function flush(line: Connection): void {
+    const summaries = core.threads()
+    const ids = new Set<string>()
+    for (const summary of summaries) {
+      ids.add(summary.id)
+      const copy = line.copies.get(summary.id)
+      if (copy === undefined) {
+        sendIndex(line, summary)
+        sendState(line, summary)
+      } else if (JSON.stringify(summary) !== copy.summary) {
+        pump(line, summary.id, copy, summary)
+      } else {
+        sendState(line, summary)
+      }
+    }
+    for (const thread of line.copies.keys()) {
+      if (ids.has(thread)) continue
+      line.copies.delete(thread)
+      line.follows.get(thread)?.close()
+      line.follows.delete(thread)
+      send(line, { type: "gone", thread })
+    }
+  }
+
+  /** An app watches a thread on the hub: pass its live frames up the line. */
+  function watch(line: Connection, thread: string): void {
+    if (line.follows.has(thread)) return
+    const summary = core.threads().find((one) => one.id === thread)
+    const head =
+      summary === undefined ? null : core.logAfter(thread, summary.seq, 1)
+    // The cursor at the end of the log: the copy carries the entries.
+    const source = core.follow(
+      thread,
+      head === null || summary === undefined
+        ? null
+        : { log: head.id, seq: summary.seq },
+    )
+    if (source === null) return
+    line.follows.set(thread, source)
+    void (async () => {
+      try {
+        for await (const each of source.frames) {
+          if (current !== line || line.follows.get(thread) !== source) break
+          if (each.type === "delta") {
+            send(line, {
+              type: "delta",
+              thread,
+              turn: each.turn,
+              event: each.delta,
+            })
+          } else if (each.type === "snapshot") {
+            send(line, { type: "snapshot", thread, open: each.open })
+          } else if (each.type === "gone") {
+            break
+          }
+        }
+      } catch (error) {
+        log(`The live frames of a thread stopped: ${textOf(error)}`)
+      } finally {
+        source.close()
+        if (line.follows.get(thread) === source) line.follows.delete(thread)
+      }
+    })()
+  }
+
+  async function sendMachine(line: Connection): Promise<void> {
+    const next = cpuSample()
+    const total = next.total - cpu.total
+    const share = total > 0 ? (next.busy - cpu.busy) / total : 0
+    cpu = next
+    let free = 0
+    try {
+      const disk = await statfs(folder)
+      free = disk.bavail * disk.bsize
+    } catch (error) {
+      logOnce(
+        line,
+        "disk",
+        `The runner could not read its free disk: ${textOf(error)}`,
+      )
+    }
+    const all = totalmem()
+    const frame: LineMachine = {
+      type: "machine",
+      turns: core.threads().filter((one) => one.turn !== undefined).length,
+      cpu: Math.min(1, Math.max(0, share)),
+      memory: { used: Math.max(0, all - freemem()), total: all },
+      disk: { free },
+    }
+    send(line, frame)
+  }
+
+  /** A wake: drop the line, which may have died in the sleep, and connect at once. */
+  function wake(): void {
+    if (!running || halt !== null || replaced) return
+    log("The Mac woke. The line connects again.")
+    clearWait()
+    if (current !== null) {
+      terminate(current)
+      backoff.closed(timers.now())
+    }
+    void open()
+  }
+
+  /** Closes the line of before and connects with the pairing of now. */
+  function restart(): void {
+    if (current !== null) close(current, 1000, "pairing")
+    clearWait()
+    halt = null
+    replaced = false
+    void open()
+  }
+
+  async function state(): Promise<RunnerHub> {
+    const base = await pairing.state()
+    if (base.state !== "paired") return base
+    if (halt !== null) return { state: "refused", url: base.url, code: halt }
+    return { ...base, line: current?.welcomed === true }
+  }
+
+  return {
+    state,
+    async pair(body) {
+      await pairing.pair(body)
+      if (running) restart()
+      return state()
+    },
+    async leave() {
+      // The line closes first, so the removal on the hub closes no open line.
+      if (current !== null) close(current, 1000, "leave")
+      clearWait()
+      halt = null
+      replaced = false
+      return pairing.leave()
+    },
+    line: () => pairing.line(),
+    refuse: (code, credential) => pairing.refuse(code, credential),
+    start() {
+      if (running) return
+      running = true
+      stopWake = watchWake(timers, wake)
+      void open()
+    },
+    async stop() {
+      running = false
+      stopWake?.()
+      stopWake = null
+      clearWait()
+      if (current !== null) close(current, 1000, "stop")
+    },
+  }
+}
+
+/** The line of the runner: the pairing in `hub.json` of its data folder. */
+export function openRunnerHubLine(input: {
+  folder: string
+  core: LineCore
+  name: string
+}): HubLine {
+  const { folder, core, name } = input
+  return openHubLine({
+    core,
+    name,
+    folder,
+    pairing: openHubPairing({
+      file: join(folder, HUB_FILE),
+      runner: { id: core.id, name },
+    }),
+  })
+}

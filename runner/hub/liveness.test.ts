@@ -1,0 +1,329 @@
+import { PROTOCOL_VERSION, type RunnerHub } from "@jrnxf/agents/chat/protocol"
+// The numbers of hub copy spec 5.3, each with a fake clock: the line client
+// of `line.ts` with a fake socket, a fake hub pairing and a core with no
+// thread. A fake sleep moves the wall clock and fires no timer, as macOS
+// does while the Mac sleeps.
+import { expect, test } from "bun:test"
+
+import {
+  openHubLine,
+  type Connect,
+  type LineCore,
+  type LineSocketEvents,
+} from "./line"
+
+import type { Timers } from "./liveness"
+import type { HubPairing, PairedFile } from "./pairing"
+
+type Pending = { at: number; run: () => void; every: number | null }
+
+/** A clock whose timers fire only when a test moves it. */
+function fakeClock() {
+  let mono = 0
+  let wall = Date.UTC(2026, 0, 1)
+  let id = 0
+  const pending = new Map<number, Pending>()
+  const clock = { random: 1 - 1e-6 }
+  const add = (run: () => void, ms: number, every: number | null) => {
+    id++
+    pending.set(id, { at: mono + ms, run, every })
+    return id
+  }
+  const timers: Timers = {
+    now: () => wall,
+    setTimeout: (run, ms) => add(run, ms, null),
+    clearTimeout: (handle) => pending.delete(handle as number),
+    setInterval: (run, ms) => add(run, ms, ms),
+    clearInterval: (handle) => pending.delete(handle as number),
+    random: () => clock.random,
+  }
+  return {
+    timers,
+    clock,
+    /** The time of the timers, in ms from the start of the test. */
+    mono: () => mono,
+    /** Moves both clocks, and fires each timer that falls due, in order. */
+    async advance(ms: number) {
+      const end = mono + ms
+      while (true) {
+        let first: [number, Pending] | null = null
+        for (const entry of pending) {
+          if (
+            entry[1].at <= end &&
+            (first === null || entry[1].at < first[1].at)
+          ) {
+            first = entry
+          }
+        }
+        if (first === null) break
+        const [key, timer] = first
+        wall += timer.at - mono
+        mono = timer.at
+        if (timer.every === null) pending.delete(key)
+        else timer.at += timer.every
+        timer.run()
+        await settle()
+      }
+      wall += end - mono
+      mono = end
+      await settle()
+    },
+    /** The Mac sleeps: the wall clock moves, and no timer fires. */
+    sleep(ms: number) {
+      wall += ms
+    },
+  }
+}
+
+/** Lets each promise of the line run. */
+async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise((done) => setImmediate(done))
+}
+
+type FakeSocket = {
+  on: LineSocketEvents
+  at: number
+  sent: { type: string }[]
+  closed: number | null
+  terminated: boolean
+}
+
+const PAIRED: PairedFile = {
+  url: "https://hub.example.com",
+  hub: { id: "hub-1", name: "Hub" },
+  credentialId: "credential-1",
+  credential: "agr_test",
+  pairedAt: 0,
+}
+
+function fakePairing() {
+  const refused: string[] = []
+  let paired: PairedFile | null = PAIRED
+  const answer = (): RunnerHub =>
+    paired === null
+      ? { state: "refused", url: PAIRED.url, code: refused.at(-1) ?? "" }
+      : { state: "paired", url: PAIRED.url, hub: PAIRED.hub, line: false }
+  const pairing: HubPairing = {
+    state: async () => answer(),
+    pair: async () => answer(),
+    leave: async () => ({ state: "none" }),
+    line: async () => paired,
+    refuse: async (code) => {
+      refused.push(code)
+      paired = null
+      return answer()
+    },
+  }
+  return { pairing, refused }
+}
+
+const core: LineCore = {
+  id: "runner-1",
+  command: () => Promise.reject(new Error("no command in this test")),
+  state: () => null,
+  follow: () => null,
+  threads: () => [],
+  markSeen: () => null,
+  watch: () => () => {},
+  logAfter: () => null,
+}
+
+function startLine(input: { probe?: number | null } = {}) {
+  const clock = fakeClock()
+  const sockets: FakeSocket[] = []
+  const connect: Connect = (_url, _authorization, on) => {
+    const socket: FakeSocket = {
+      on,
+      at: clock.mono(),
+      sent: [],
+      closed: null,
+      terminated: false,
+    }
+    sockets.push(socket)
+    return {
+      send: (text) => socket.sent.push(JSON.parse(text) as { type: string }),
+      close: (code) => {
+        socket.closed = code
+      },
+      terminate: () => {
+        socket.terminated = true
+      },
+    }
+  }
+  const { pairing, refused } = fakePairing()
+  const line = openHubLine({
+    core,
+    pairing,
+    name: "Mac",
+    folder: import.meta.dir,
+    connect,
+    probe: async () => input.probe ?? null,
+    timers: clock.timers,
+    log: () => {},
+  })
+  line.start()
+  return { line, clock, sockets, refused }
+}
+
+function last(sockets: FakeSocket[]): FakeSocket {
+  const socket = sockets.at(-1)
+  if (socket === undefined) throw new Error("The line opened no socket.")
+  return socket
+}
+
+async function welcome(socket: FakeSocket) {
+  socket.on.open()
+  socket.on.message(
+    JSON.stringify({
+      type: "welcome",
+      version: PROTOCOL_VERSION,
+      hub: "hub-1",
+    }),
+  )
+  await settle()
+}
+
+/** The upgrade of the newest socket fails, and the line waits its backoff. */
+async function refuseUpgrade(sockets: FakeSocket[]) {
+  last(sockets).on.close(1006, false)
+  await settle()
+}
+
+/** Moves the clock until the line opens a new socket. Gives the wait. */
+async function waitForConnect(
+  clock: ReturnType<typeof fakeClock>,
+  sockets: FakeSocket[],
+): Promise<number> {
+  const before = sockets.length
+  const from = clock.mono()
+  for (let ms = 0; ms <= 120_000 && sockets.length === before; ms += 500) {
+    await clock.advance(500)
+  }
+  if (sockets.length === before)
+    throw new Error("The line did not connect again.")
+  return last(sockets).at - from
+}
+
+test("the runner sends no ping for 20s", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  const socket = last(sockets)
+  await welcome(socket)
+  await clock.advance(19_999)
+  expect(socket.sent.some((frame) => frame.type === "ping")).toBe(false)
+  await clock.advance(1)
+  expect(socket.sent.filter((frame) => frame.type === "ping")).toHaveLength(1)
+  await line.stop()
+})
+
+test("a line with no frame for 45s stays open", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  const socket = last(sockets)
+  await welcome(socket)
+  // A frame of the hub at 20s: the limit counts from the last frame.
+  await clock.advance(20_000)
+  socket.on.message(JSON.stringify({ type: "pong" }))
+  await clock.advance(44_999)
+  expect(socket.terminated).toBe(false)
+  await clock.advance(1)
+  expect(socket.terminated).toBe(true)
+  await waitForConnect(clock, sockets)
+  expect(sockets).toHaveLength(2)
+  await line.stop()
+})
+
+test("a wake waits for the backoff", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  // Six refused upgrades: the next wait of the backoff is about 60s.
+  for (let i = 0; i < 6; i++) {
+    await refuseUpgrade(sockets)
+    await waitForConnect(clock, sockets)
+  }
+  await refuseUpgrade(sockets)
+  const before = sockets.length
+  clock.sleep(10 * 60_000)
+  // The next tick of the 5s timer finds the sleep.
+  await clock.advance(5_000)
+  expect(sockets).toHaveLength(before + 1)
+
+  // A wake with a line that died in the sleep: no close event came.
+  await welcome(last(sockets))
+  const dead = last(sockets)
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  expect(dead.terminated).toBe(true)
+  expect(sockets).toHaveLength(before + 2)
+  await line.stop()
+})
+
+test("the backoff grows past 60s", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  const waits: number[] = []
+  for (let i = 0; i < 10; i++) {
+    await refuseUpgrade(sockets)
+    waits.push(await waitForConnect(clock, sockets))
+  }
+  // Full jitter with a random of almost 1: each wait is just under its cap.
+  expect(waits.slice(0, 3)).toEqual([999, 1_999, 3_999])
+  expect(Math.max(...waits)).toBe(59_999)
+  expect(waits.slice(-3)).toEqual([59_999, 59_999, 59_999])
+  await line.stop()
+})
+
+test("the backoff does not reset after a line stays open for 60s", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  for (let i = 0; i < 8; i++) {
+    await refuseUpgrade(sockets)
+    await waitForConnect(clock, sockets)
+  }
+  const socket = last(sockets)
+  await welcome(socket)
+  for (let i = 0; i < 3; i++) {
+    await clock.advance(20_000)
+    socket.on.message(JSON.stringify({ type: "pong" }))
+  }
+  socket.on.close(1001, true)
+  await settle()
+  // The first wait again: at most 1s.
+  expect(await waitForConnect(clock, sockets)).toBe(999)
+  await line.stop()
+})
+
+test("a runner that gets 4426 tries again", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  await welcome(last(sockets))
+  last(sockets).on.close(4426, true)
+  await settle()
+  await clock.advance(10 * 60_000)
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  expect(sockets).toHaveLength(1)
+  expect(await line.state()).toEqual({
+    state: "refused",
+    url: PAIRED.url,
+    code: "version_runner",
+  })
+  await line.stop()
+})
+
+test("a 401 on the upgrade keeps the runner knocking, and a 403 stops it", async () => {
+  const forbidden = startLine({ probe: 403 })
+  await settle()
+  await refuseUpgrade(forbidden.sockets)
+  await waitForConnect(forbidden.clock, forbidden.sockets)
+  expect(forbidden.refused).toEqual([])
+  await forbidden.line.stop()
+
+  const removed = startLine({ probe: 401 })
+  await settle()
+  await refuseUpgrade(removed.sockets)
+  await removed.clock.advance(10 * 60_000)
+  expect(removed.sockets).toHaveLength(1)
+  expect(removed.refused).toEqual(["signin_required"])
+  await removed.line.stop()
+})

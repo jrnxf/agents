@@ -1,6 +1,6 @@
 # The line client of the runner
 
-Status: not built.
+Status: built on the branch `feat/hub-copy-line-client`, which holds PR 633 (sign-in issue 13) until that PR merges.
 
 Wave 2. Spec: [the hub copy and the mailbox](../spec.md), sections 5.2 (the close codes and what the runner then does), 5.3 and 5.4, rule 3, and decisions 6.2 items 2 and 3. Sign-in: [sign-in and pairing](../../sign-in/spec.md), section 5.8.
 
