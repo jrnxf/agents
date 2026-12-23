@@ -67,8 +67,9 @@ export type Children = {
    * before this start of the runner, with no receipt of its notice in the
    * parent, and no stored result of a wait of the parent that gave its end.
    * `startSeqs` holds the last seq of each log at the start, so the log
-   * order, not the clock, says which turn ended before it. The check of a
-   * stored wait still compares times (`waitGave`).
+   * order, not the clock, says which turn ended before it. A stored wait
+   * matches by the turn it gave (`waitGave`). Only a wait with no `turn` key,
+   * from an older runner, falls back to the time.
    */
   recover(startSeqs: ReadonlyMap<string, number>): Promise<void>
 }
@@ -244,7 +245,9 @@ export function makeChildren(deps: ChildDeps): Children {
         if (deps.hasReceipt(parent, causeId(`notice:${child.id}:${turn}`))) {
           continue
         }
-        if (waitGave(deps.log(parent) ?? [], child.id, last.at)) continue
+        if (waitGave(deps.log(parent) ?? [], child.id, { turn, at: last.at })) {
+          continue
+        }
         lost.push(send(child, parent, turn, last.event as ResultEvent, 0))
       }
       await Promise.all(lost)
