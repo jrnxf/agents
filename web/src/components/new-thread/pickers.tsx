@@ -85,6 +85,7 @@ export function AgentPicker({
     >
       <ComboboxTrigger
         data-slot="agent-picker"
+        aria-label={`Agent: ${agent.id}`}
         render={<PromptInputButton size="pick" data-chosen="" />}
       >
         <BotIcon aria-hidden />
@@ -191,6 +192,13 @@ export function RepositoryPicker({
     >
       <ComboboxTrigger
         data-slot="repository-picker"
+        aria-label={
+          trigger !== undefined
+            ? undefined
+            : picked === null
+              ? "Select repository"
+              : `Repository: ${picked.name}`
+        }
         render={
           trigger ?? (
             <PromptInputButton
