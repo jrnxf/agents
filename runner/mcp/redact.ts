@@ -103,8 +103,9 @@ type Stream = {
   /** The run of token characters at the end of what went out. */
   edge: string
   /**
-   * True when what went out ends with a mark: the token characters that
-   * follow it can be the rest of the token, so they are dropped.
+   * True when what went out ends with a mark that the sink put there: the
+   * token characters that follow it can be the rest of the token, so they
+   * are dropped. A mark that the agent wrote itself does not count.
    */
   marking: boolean
 }
@@ -159,6 +160,53 @@ export function redactedSink(
     return safe === json ? value : (JSON.parse(safe) as T)
   }
 
+  // Each run of minPiece characters of the token: a string with none of
+  // them holds no piece that the sink marks.
+  const pieces = Array.from({ length: token.length - minPiece + 1 }, (_, at) =>
+    token.slice(at, at + minPiece),
+  )
+
+  // A cut line next to a run of token characters: an ellipsis, maybe with
+  // space and a bracket between, as the cut of a size limit writes it.
+  const cutAfter = /^\s*[[(]?\s*(?:…|\.\.\.)/
+  const cutBefore = /(?:…|\.\.\.)\s*[\])]?\s*$/
+
+  // The text with each piece of the token marked that touches an edge of
+  // the text or a cut in it, as the live path marks a piece at a break. A
+  // run of token characters in the middle of a text, with no cut next to
+  // it, stays.
+  function markCuts(text: string): string {
+    if (!pieces.some((piece) => text.includes(piece))) return text
+    return text.replaceAll(/[A-Za-z0-9_-]+/g, (run, at: number) => {
+      const end = at + run.length
+      let marked = run
+      if (at === 0 || cutBefore.test(text.slice(Math.max(0, at - 8), at))) {
+        marked = markStart("", marked, token)
+      }
+      if (end === text.length || cutAfter.test(text.slice(end, end + 8))) {
+        marked = markEnd("", marked, token)
+      }
+      return marked
+    })
+  }
+
+  // A stored event with the tokens removed, and each piece of the token at
+  // an edge or a cut of its strings marked. The redact finds only a whole
+  // token, and a stored text can hold a piece: a tool result that a size
+  // limit cut through the token, or the end of an output whose start went
+  // out live.
+  function cleanStored<T>(value: T): T {
+    const json = JSON.stringify(value)
+    if (json === undefined) return value
+    const safe = redact(json)
+    if (!pieces.some((piece) => safe.includes(piece))) {
+      return safe === json ? value : (JSON.parse(safe) as T)
+    }
+    return JSON.parse(safe, (_key, item: unknown) =>
+      typeof item === "string" ? markCuts(item) : item,
+    ) as T
+  }
+
   // A held tail that goes out before the rest of its text: dropped whole
   // after a mark, or with its end that is a piece of the token marked.
   function tailAlone(stream: Stream): string {
@@ -172,12 +220,14 @@ export function redactedSink(
     return markEnd(stream.edge, stream.held, token)
   }
 
-  function out(turn: string, stream: Stream, text: string) {
+  // Sends a text of the stream. `marked` is true when the text ends with a
+  // mark that the sink put there.
+  function out(turn: string, stream: Stream, text: string, marked: boolean) {
     const { delta } = stream
     const at = delta.type === "command.delta" ? { at: stream.sent } : {}
     stream.sent += text.length
     stream.edge = tailOf(stream.edge + text, token.length - 1)
-    if (text !== "") stream.marking = text.endsWith(mark)
+    if (text !== "") stream.marking = marked
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
 
@@ -207,7 +257,9 @@ export function redactedSink(
     // and the tail before it goes out alone.
     if (delta.type === "command.delta" && delta.at !== stream.taken) {
       const text = stream.held === "" ? "" : tailAlone(stream)
-      if (text !== "") out(turn, stream, text)
+      // A held tail has token characters only, so a mark at its end is the
+      // sink's.
+      if (text !== "") out(turn, stream, text, text.endsWith(mark))
       stream.held = ""
       stream.broken = true
       stream.sent += delta.at - stream.taken
@@ -215,7 +267,8 @@ export function redactedSink(
     }
     stream.taken += delta.text.length
     stream.delta = delta
-    let text = redact(stream.held + delta.text)
+    const raw = stream.held + delta.text
+    let text = redact(raw)
     // After a break, the start of the text can be the rest of a token. A
     // text of token characters only, shorter than a token, waits
     // whole in the tail, so the check waits for more of it.
@@ -228,8 +281,12 @@ export function redactedSink(
     const tail = tailOf(text, hold)
     stream.held = tail
     const now = text.slice(0, text.length - tail.length)
-    // A delta with no text to send yet sends nothing, unless it cuts.
-    if (now !== "" || cut) out(turn, stream, now)
+    // A delta with no text to send yet sends nothing, unless it cuts. A mark
+    // at the end of what goes out is the sink's, unless the agent wrote it:
+    // each step above changes only runs of token characters, so the mark
+    // that the agent wrote stays just before the tail, as in the raw text.
+    const marked = now.endsWith(mark) && !raw.endsWith(mark + tail)
+    if (now !== "" || cut) out(turn, stream, now, marked)
     // No driver sends a cut today, but the protocol allows it.
     // Only the first part of a cut replaces the output. The held tail of it
     // goes out later, and it must add to that part, not replace it.
@@ -246,7 +303,9 @@ export function redactedSink(
       if (step !== undefined && stream.delta.step !== step) continue
       if (stream.held === "") continue
       const text = tailAlone(stream)
-      if (text !== "") out(turn, stream, text)
+      // A held tail has token characters only, so a mark at its end is the
+      // sink's.
+      if (text !== "") out(turn, stream, text, text.endsWith(mark))
       stream.held = ""
       stream.broken = true
     }
@@ -257,7 +316,7 @@ export function redactedSink(
       if ("step" in event && typeof event.step === "number") {
         flush(turn, event.step)
       }
-      sink.event(turn, clean(event))
+      sink.event(turn, cleanStored(event))
     },
     live,
     ended(turn, outcome) {
