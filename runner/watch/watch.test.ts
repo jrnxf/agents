@@ -466,18 +466,25 @@ test("a stop ends the gh calls that run", async () => {
 
 // Bug: a `gh auth status` that took too long read as signed out, and the
 // watch stopped all reads until the next sign-in check, 10m later.
-test("a slow sign-in check does not pause the watch until the next check", async () => {
-  const gh = makeFakeGh(tempFolder(), {
+test("a slow sign-in check keeps the watch on the sign-in it knew", async () => {
+  const state: FakeGhState = {
     auth: "signed_in",
     pulls: { [`${REPOSITORY}#1`]: openPull(1, "aaa") },
-  })
+  }
+  const gh = makeFakeGh(tempFolder(), state)
   const thread = crypto.randomUUID()
   const store = storeWith([{ id: thread, number: 1 }])
+  // A slow first check, then signed in, then slow from then on.
   const answers: GithubSignInCheck[] = ["timeout", "signed_in"]
+  let checks = 0
+  let skew = 0
   const watch = startWatch({
     github: {
       ...makeGithubClient({ gh: gh.path, env: gh.env }),
-      signIn: async () => answers.shift() ?? "signed_in",
+      signIn: async () => {
+        checks += 1
+        return answers.shift() ?? "timeout"
+      },
     },
     store,
     threads: () => [
@@ -494,13 +501,23 @@ test("a slow sign-in check does not pause the watch until the next check", async
     async mergeCancelled() {},
     send: noFix,
     changed() {},
+    now: () => Date.now() + skew,
     pace: { ...PACE, signInRetry: 20 },
   })
   watches.push(watch)
 
+  // The retry comes soon, not at the sign-in pace.
   await waitFor(
     () => watch.pullRequests(thread)?.[0]?.head === "aaa",
     "the pull request is read after the second sign-in check",
+  )
+  // The next sign-in check is due, and gh is slow from then on.
+  skew = PACE.signIn
+  await waitFor(() => checks >= 4, "two slow sign-in checks end")
+  gh.set({ ...state, pulls: { [`${REPOSITORY}#1`]: openPull(1, "bbb") } })
+  await waitFor(
+    () => watch.pullRequests(thread)?.[0]?.head === "bbb",
+    "the pull request is read while gh is slow",
   )
   expect(watch.github()).toBe("signed_in")
 })
