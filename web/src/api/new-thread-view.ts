@@ -24,6 +24,22 @@ export function textAgents(entries: readonly ApiAgentEntry[]): StartAgent[] {
 }
 
 /**
+ * The agent that the composer opens on: the one of the URL, else the
+ * default of Settings, else the first that takes a text.
+ */
+export function openingAgent(
+  agents: readonly StartAgent[],
+  urlAgent: string | undefined,
+  wantedAgent: string | undefined,
+): StartAgent | undefined {
+  return (
+    agents.find((a) => a.id === urlAgent) ??
+    agents.find((a) => a.id === wantedAgent) ??
+    agents[0]
+  )
+}
+
+/**
  * The agents that start with no text, for the chips under the composer: no
  * input, or an input that they do not require.
  */

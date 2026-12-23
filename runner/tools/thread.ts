@@ -325,7 +325,7 @@ export const threadSend = defineTool({
 export const threadWait = defineTool({
   name: "wait",
   description:
-    "Waits until each thread is not running, or the time ends. A thread that waits for the owner counts as not running. A thread with a queued message counts as running, also while new runs are paused: then its reason says so. A thread whose queued message failed to start counts as not running. Gives each thread's state and the final answer of its last turn. While you wait for a child, it sends you no notice.",
+    "Waits until each thread is not running, or the time ends. A thread that waits for the owner counts as not running. A thread with a queued message counts as running, also while new runs are paused: then its reason says so. A thread whose queued message failed to start counts as not running. Gives each thread's state, the id of its last ended turn, and the final answer of that turn. While you wait for a child, it sends you no notice.",
   input: z.object({
     threads: z.array(z.string()).min(1).max(MAX_WAIT_THREADS),
     timeoutSec: z
@@ -399,6 +399,7 @@ export const threadWait = defineTool({
             title: one?.title ?? null,
             state: one?.state ?? "gone",
             ...(reason !== undefined && { reason }),
+            turn,
             answer:
               answer !== null && answer.length > WAIT_ANSWER_CHARS
                 ? `${answer.slice(0, WAIT_ANSWER_CHARS)}… (cut)`
