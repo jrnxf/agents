@@ -18,8 +18,9 @@ import { ownerTool, trustedPath } from "../system/tools"
  * path the rule cannot know before the shell runs it: a `$`, a `$(`, a
  * backtick, a `~name`, a `${IFS}` or a backslash at the end of a line,
  * when the config holds an `includeIf`, whose file git may take later, and
- * when an include path or `core.hooksPath` starts with `~name` or `%(`,
- * which git expands to a folder that the rule does not know.
+ * when an include path or `core.hooksPath` starts with `~name`, `%(` or
+ * `:(`, which git expands or strips to a path that the rule does not know,
+ * and when a command starts with `%(`.
  */
 export type ConfigPaths = {
   files: string[]
@@ -203,10 +204,11 @@ function expandHome(value: string, home: string): string {
 /**
  * True when git reads a path value of the config as the rule does: git also
  * expands `~name/` (the home folder of a user) and `%(prefix)/` (the
- * folder of git itself), which the rule does not.
+ * folder of git itself), and strips a leading `:(optional)`, which the
+ * rule does not.
  */
 function knownPath(value: string): boolean {
-  return !/^~(?!\/)/.test(value) && !value.startsWith("%(")
+  return !/^~(?!\/)/.test(value) && !/^[%:]\(/.test(value)
 }
 
 /** The folder part of a path, with no `..` removed. */
@@ -278,7 +280,11 @@ export function configPaths(text: string, home: string): ConfigPaths {
       COMMAND_KEY.test(key) ||
       (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
     ) {
-      if (!addCommand(value, home, programs)) unsafe = true
+      // Git runs `%(prefix)/bin/x` of a monitor or a key program from the
+      // folder of git itself.
+      if (value.startsWith("%(") || !addCommand(value, home, programs)) {
+        unsafe = true
+      }
     }
   }
   return {
@@ -357,14 +363,27 @@ const NOT_FOUND =
  * folder of a work tree, where git runs with no work tree.
  */
 export function findRepository(folder: string): Repository | "none" | null {
-  const found = git(folder, [
+  const asked = [
     "rev-parse",
     "--path-format=absolute",
     "--is-bare-repository",
     "--is-inside-git-dir",
     "--git-dir",
     "--git-common-dir",
-  ])
+  ]
+  // One call answers for a work tree. With no work tree (a bare repository,
+  // or inside a git folder), `--show-toplevel` fails, and the call below
+  // asks again without it.
+  const one = git(folder, [...asked, "--show-toplevel"])
+  if (one.ok) {
+    const [bare, inside, gitDir, common, top] = one.out.split("\n")
+    if (bare === "false" && inside === "false" && gitDir && common && top) {
+      return { top, gitDir, common }
+    }
+  } else if (NOT_FOUND.test(one.err)) {
+    return "none"
+  }
+  const found = git(folder, asked)
   if (!found.ok) {
     // Only the search that found nothing is "none": a `.git` file that names
     // a missing folder fails too, and another user could make that folder.

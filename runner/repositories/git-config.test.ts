@@ -160,7 +160,9 @@ test("each config file, included file, hooks folder and program of a config coun
 // shell expands a `$`, a backtick, a `~name` and `$IFS`, and joins two lines
 // at a backslash, so git ran a script that another user could write. Git
 // also expands `~name/` and `%(prefix)/` in an include path and in
-// `core.hooksPath`, where the rule checked a relative path that is not there.
+// `core.hooksPath`, and strips a leading `:(optional)`, where the rule
+// checked a relative path that is not there. It runs `%(prefix)/bin/x` of a
+// monitor or a key program from its own folder.
 test("a command with a path that the shell makes is unsafe", () => {
   const unsafe = (key: string, value: string) =>
     configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
@@ -187,6 +189,11 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["include.path", "%(prefix)/etc/more.cfg"],
     ["core.hooksPath", "~bob/hooks"],
     ["core.hooksPath", "%(prefix)/hooks"],
+    ["core.hooksPath", ":(optional)hooks"],
+    ["core.hooksPath", ":(optional)~root/hooks"],
+    ["include.path", ":(optional)more.cfg"],
+    ["core.fsmonitor", "%(prefix)/bin/monitor"],
+    ["gpg.program", "%(prefix)/bin/gpg"],
   ]
   for (const [key, value] of cases) {
     expect({ key, value, unsafe: unsafe(key ?? "", value ?? "") }).toEqual({

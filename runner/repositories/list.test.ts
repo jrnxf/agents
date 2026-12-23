@@ -1272,6 +1272,72 @@ describe("the trust mark", () => {
       0o666,
     )
     opened(top, "the index", join(top, ".git", "index"), 0o666)
+
+    // Bug: the folder of a submodule was not checked, so another user put a
+    // `.git` of their own in it, even in the empty folder of a submodule
+    // that is not there. The config of a git folder of a submodule that no
+    // work tree uses was not read, so a `git submodule update` ran a hooks
+    // folder or a monitor that another user could write. A linked worktree
+    // keeps its git folders of submodules in its own git folder. A `.git`
+    // file could name a git folder outside `.git/modules`.
+    opened(top, "the folder of a submodule", join(top, "vendor", "lib"), 0o777)
+    opened(
+      top,
+      "the empty folder of a submodule that is not there",
+      join(top, "vendor", "old"),
+      0o777,
+    )
+    const shared = tempFolder("runner-trust-sub-shared-")
+    const monitor = join(shared, "monitor.sh")
+    writeFileSync(monitor, "#!/bin/sh\n", { mode: 0o755 })
+    const oldConfig = join(modules, "old", "config")
+    git(top, "config", "-f", oldConfig, "core.hooksPath", shared)
+    opened(top, "a hooks folder that a submodule config names", shared, 0o777)
+    git(top, "config", "-f", oldConfig, "--unset", "core.hooksPath")
+    git(top, "config", "-f", oldConfig, "core.fsmonitor", monitor)
+    opened(top, "a monitor that a submodule config names", monitor, 0o777)
+    git(top, "config", "-f", oldConfig, "--unset", "core.fsmonitor")
+
+    const other = tempFolder("runner-trust-sub-other-")
+    git(other, "clone", "-q", source, "x")
+    const dotGit = join(top, "vendor", "lib", ".git")
+    const pointer = readFileSync(dotGit, "utf8")
+    writeFileSync(dotGit, `gitdir: ${join(other, "x", ".git")}\n`)
+    expect(kind(top)).toBe("untrusted")
+    writeFileSync(dotGit, pointer)
+    expect(kind(top)).toBe("trusted")
+
+    git(
+      top,
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "-m",
+      "submodules",
+    )
+    const tree = join(tempFolder("runner-trust-sub-tree-"), "wt")
+    git(top, "worktree", "add", "-q", tree)
+    git(tree, "submodule", "update", "--init", "-q", "vendor/lib")
+    git(tree, "submodule", "deinit", "-q", "-f", "vendor/lib")
+    await trust(h, tree)
+    opened(
+      tree,
+      "the git folder of a submodule of a linked worktree",
+      join(
+        top,
+        ".git",
+        "worktrees",
+        "wt",
+        "modules",
+        "vendor",
+        "lib",
+        "config",
+      ),
+      0o666,
+    )
   })
 
   // Bug: the check of the mark ran the first git on the PATH, so a git that

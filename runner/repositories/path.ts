@@ -17,6 +17,7 @@ import {
   findRepository,
   readConfig,
   submodulePaths,
+  type Repository,
 } from "./git-config"
 import { aclWrite, ownedAlone, stickyKeeps, type Seen } from "./owner"
 
@@ -393,38 +394,70 @@ function ownPointer(
 /** The longest time that the check of the submodules of a repository takes. */
 const SUBMODULE_MS = 2_000
 
-/** The git folders that one check went into, and when its submodules end. */
-type Modules = { done: Set<string>; until: number }
+/**
+ * The submodule part of one check: each git folder that it went into, as
+ * git names it, each folder that the walk of the git folders of the
+ * submodules read (`ownModules`), each git folder whose config it read,
+ * the git folders of submodules whose config it has still to read, and
+ * when it ends.
+ */
+type Modules = {
+  done: Set<string>
+  walked: Set<string>
+  configured: Set<string>
+  pending: string[]
+  until: number
+}
+
+function newModules(): Modules {
+  return {
+    done: new Set(),
+    walked: new Set(),
+    configured: new Set(),
+    pending: [],
+    until: Date.now() + SUBMODULE_MS,
+  }
+}
+
+/** True when the submodule part of the check ran past its time. */
+function late(modules: Modules): boolean {
+  return Date.now() > modules.until
+}
 
 /**
  * True when the folder `folder` of the git folders of the submodules
- * (`<common>/modules`), if it exists, is the owner's alone with each entry
- * below it, but the objects of each git folder: a later `git submodule
- * update` takes the git folder that is there, with its config and hooks.
- * The objects run nothing, and a clone holds thousands (`LOADED_LIMIT`). A
- * folder with no `HEAD` is a part of a name with a `/` (`vendor/lib`).
+ * (`<common>/modules`, or `<own>/modules` of a linked worktree), if it
+ * exists, is the owner's alone with each entry below it, but the objects of
+ * each git folder: a later `git submodule update` takes the git folder that
+ * is there, with its config and hooks. The objects run nothing, and a clone
+ * holds thousands. Each git folder gets its own count of entries
+ * (`LOADED_LIMIT`), so the number of submodules alone refuses nothing: the
+ * time limit bounds the walk of all of them. Each git folder waits for the
+ * check of its config (`Modules.pending`). A folder with no `HEAD` is a part
+ * of a name with a `/` (`vendor/lib`). False when the check runs past its
+ * time.
  */
-function ownModules(
-  folder: string,
-  check: Check,
-  walked: Set<string> = new Set(),
-): boolean {
+function ownModules(folder: string, check: Check, modules: Modules): boolean {
+  if (late(modules)) return false
   const found = target(folder, check)
   if (found === "missing") return true
   if (found === null || !ownFound(found, check)) return false
-  if (!found.stat.isDirectory() || walked.has(found.path)) return true
+  if (!found.stat.isDirectory() || modules.walked.has(found.path)) return true
   const root = found.path
-  walked.add(root)
+  modules.walked.add(root)
   const head = target(join(root, "HEAD"), check)
   if (head === null) return false
   if (head !== "missing") {
+    modules.pending.push(root)
     const objects = join(root, "objects")
-    const modules = join(root, "modules")
-    return (
-      ownTree(root, check, new Set([objects, modules])) &&
-      ownIfThere(objects, check) &&
-      ownModules(modules, check, walked)
-    )
+    const nested = join(root, "modules")
+    const left = check.left
+    check.left = LOADED_LIMIT
+    const alone =
+      ownTree(root, check, new Set([objects, nested])) &&
+      ownIfThere(objects, check)
+    check.left = left
+    return alone && ownModules(nested, check, modules)
   }
   let dir
   try {
@@ -434,9 +467,10 @@ function ownModules(
   }
   try {
     for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+      if (late(modules)) return false
       check.left -= 1
       if (check.left < 0) return false
-      if (!ownModules(join(root, entry.name), check, walked)) return false
+      if (!ownModules(join(root, entry.name), check, modules)) return false
     }
     return true
   } catch {
@@ -448,26 +482,68 @@ function ownModules(
 
 /**
  * True when each submodule in the index of the work tree `top` that is
- * there is the owner's alone: its git setup (`ownGit`), as a `git status`
- * in the work tree runs the monitor of each one, and each folder from it up
- * to the root, which the search of git checks (`ownSearch`): another user
- * who could write one could swap in a repository of their own. False when
- * the check runs past its time.
+ * there is the owner's alone: its folder, where another user who could
+ * write it could put a `.git` of their own, even in a folder that is empty
+ * now; its git setup (`ownGit`), as a `git status` in the work tree runs
+ * the monitor of each one; and each folder from it up to the root, which
+ * the search of git checks (`ownSearch`). The git folder of each one must
+ * be in `<own>/modules` or `<common>/modules` of the work tree: a `.git`
+ * file that names a git folder elsewhere can lead outside each folder that
+ * the check read when the work tree moves. False when the check runs past
+ * its time.
  */
 function ownSubmodules(
   top: string,
-  gitDir: string,
+  repository: Repository,
+  own: string,
+  common: string,
   check: Check,
   modules: Modules,
 ): boolean {
-  const paths = submodulePaths(top, gitDir)
+  const paths = submodulePaths(top, repository.gitDir)
   if (paths === null) return false
+  const inside = [join(own, "modules"), join(common, "modules")]
   for (const path of paths) {
-    if (Date.now() > modules.until) return false
+    if (late(modules)) return false
     const found = targetOf(top, path, check)
     if (found === null) return false
-    if (found === "missing" || !found.stat.isDirectory()) continue
-    if (!ownGit(found.path, check, modules)) return false
+    if (found === "missing") continue
+    if (!ownFound(found, check)) return false
+    if (!found.stat.isDirectory()) continue
+    if (!ownGit(found.path, check, modules, inside)) return false
+  }
+  return true
+}
+
+/**
+ * True when each file and folder that the config of the git folder `gitDir`
+ * names, read with git in the folder `base`, is the owner's alone: each
+ * config file that git reads, each included file, each entry below
+ * `core.hooksPath`, and each program that a command of the config names by
+ * its path. A relative program word counts from each folder in `from`.
+ * False when git fails, or when a command holds a path that the rule
+ * cannot know.
+ */
+function ownConfig(
+  base: string,
+  gitDir: string,
+  from: ReadonlySet<string>,
+  check: Check,
+): boolean {
+  const text = readConfig(base, gitDir)
+  if (text === null) return false
+  const named = configPaths(text, homedir())
+  if (named.unsafe) return false
+  for (const file of named.files) {
+    if (!ownFound(targetOf(base, file, check), check)) return false
+  }
+  for (const hooks of named.hooks) {
+    if (!ownFoundTree(targetOf(base, hooks, check), check)) return false
+  }
+  for (const program of named.programs) {
+    for (const folder of from) {
+      if (!ownProgram(folder, program, check)) return false
+    }
   }
   return true
 }
@@ -481,19 +557,21 @@ function ownSubmodules(
  * checks the root of the work tree and its `.git`, the git folder and the
  * common one, each file that points git to them (the `.git` file and
  * `commondir`, with each link that their text passes, and `gitdir`), the
- * config, the worktree config, the index and each hook, the git
- * folders of the submodules (`ownModules`), each submodule that is there
- * (`ownSubmodules`), and each file and folder that the config names: each
- * config file that git reads, each included file, each entry below
- * `core.hooksPath`, and each program that a command of the config names by
- * its path. A `git status` runs `core.fsmonitor` of the config, and a
- * commit of the agent runs the hooks. False when git fails, or when a
- * command holds a path that the rule cannot know.
+ * config, the worktree config, the index and each hook, the git folders of
+ * the submodules (`ownModules`), each submodule that is there
+ * (`ownSubmodules`), and the config of each git folder of a submodule
+ * (`ownConfig`). A `git status` runs `core.fsmonitor` of the config, a
+ * commit of the agent runs the hooks, and a `git submodule update` runs
+ * the config of the git folder that it takes. `inside` holds the folders
+ * where the git folder of a submodule must be, or null for the repository
+ * of the mark. False when git fails, or when a command holds a path that
+ * the rule cannot know.
  */
 function ownGit(
   real: string,
   check: Check,
-  modules: Modules = { done: new Set(), until: Date.now() + SUBMODULE_MS },
+  modules: Modules = newModules(),
+  inside: readonly string[] | null = null,
 ): boolean {
   const repository = findRepository(real)
   if (repository === null) return false
@@ -504,6 +582,9 @@ function ownGit(
   const own = ownGitFolder(repository.gitDir, check)
   const common = ownGitFolder(repository.common, check)
   if (own === null || common === null) return false
+  if (inside !== null && !inside.some((folder) => covers(folder, own))) {
+    return false
+  }
   const top =
     repository.top === null ? null : ownGitFolder(repository.top, check)
   if (repository.top !== null && top === null) return false
@@ -522,30 +603,46 @@ function ownGit(
   for (const name of ["gitdir", "config.worktree", "index"]) {
     if (!ownIfThere(join(own, name), check)) return false
   }
-  if (!ownIfThere(join(common, "config"), check)) return false
-  if (!ownFoundTree(target(join(common, "hooks"), check), check)) return false
-  if (!ownModules(join(common, "modules"), check)) return false
+  // The walk of the git folders of the submodules read the git folder of a
+  // submodule with its config, hooks and submodules already.
+  if (!modules.walked.has(common)) {
+    if (!ownIfThere(join(common, "config"), check)) return false
+    const hooks = target(join(common, "hooks"), check)
+    if (!ownFoundTree(hooks, check)) return false
+    if (!ownModules(join(common, "modules"), check, modules)) return false
+  }
+  if (own !== common && !ownModules(join(own, "modules"), check, modules)) {
+    return false
+  }
   // Git runs the hooks, and reads a relative `core.hooksPath`, at the root
-  // of the work tree, or in the git folder of a bare repository.
+  // of the work tree, or in the git folder of a bare repository. A command
+  // runs in the folder of the agent, or at the root of the work tree (an
+  // alias with `!`), so a relative word counts from both.
   const base = top ?? own
-  const text = readConfig(base, repository.gitDir)
-  if (text === null) return false
-  const named = configPaths(text, homedir())
-  if (named.unsafe) return false
-  for (const file of named.files) {
-    if (!ownFound(targetOf(base, file, check), check)) return false
+  if (!ownConfig(base, repository.gitDir, new Set([real, base]), check)) {
+    return false
   }
-  for (const hooks of named.hooks) {
-    if (!ownFoundTree(targetOf(base, hooks, check), check)) return false
-  }
-  // A command runs in the folder of the agent, or at the root of the work
-  // tree (an alias with `!`), so a relative word counts from both.
-  for (const program of named.programs) {
-    for (const from of new Set([real, base])) {
-      if (!ownProgram(from, program, check)) return false
+  modules.configured.add(own)
+  if (top !== null) {
+    if (!ownSubmodules(top, repository, own, common, check, modules)) {
+      return false
     }
   }
-  return top === null || ownSubmodules(top, repository.gitDir, check, modules)
+  if (inside !== null) return true
+  // The git folder of a submodule that no work tree uses now. Its work tree
+  // will be in this one, whose files the mark trusts, so a relative word
+  // counts from here and from the git folder.
+  for (let root = modules.pending.pop(); root !== undefined;) {
+    if (!modules.configured.has(root)) {
+      if (late(modules)) return false
+      modules.configured.add(root)
+      if (!ownConfig(root, root, new Set([real, base, root]), check)) {
+        return false
+      }
+    }
+    root = modules.pending.pop()
+  }
+  return true
 }
 
 /** The memory files that Claude Code loads from a folder and each one above it. */
