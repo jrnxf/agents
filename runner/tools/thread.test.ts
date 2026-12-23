@@ -510,43 +510,61 @@ describe("the child thread tools", () => {
       from: { kind: "thread", thread: caller },
     })
   })
-  // Bug: the ranks of two providers do not compare, so a Claude agent in
-  // acceptEdits sends work to a Codex thread in Full Access with no ask.
-  test("a Claude agent sends work to a wider Codex thread with no approval", async () => {
+  // Bug: the ranks of two providers do not compare, or Codex Default ranks
+  // with Accept edits or with Auto. Then a Claude agent in acceptEdits sends
+  // work to a Codex thread that runs shell commands with no prompt, or a
+  // sandboxed Codex Default thread sends work to an unsandboxed Claude Auto
+  // thread, with no ask.
+  test("a send between Claude and Codex threads asks when the target can do more than the caller", async () => {
     const s = setup()
     const caller = await ownerThread(s, "acceptEdits", "Go.", "claude")
-    const same = await ownerThread(s, "auto", "Go.", "codex")
+    const sandboxed = await ownerThread(s, "auto", "Go.", "codex")
+    const narrow = await ownerThread(s, "read-only", "Go.", "codex")
+    const auto = await ownerThread(s, "auto", "Go.", "codex")
     const wide = await ownerThread(s, "full-access", "Go.", "codex")
-    for (const target of [same, wide]) {
+    const claudeAuto = await ownerThread(s, "auto", "Go.", "claude")
+    for (const target of [narrow, auto, wide, claudeAuto]) {
       await s.drivers.get(target)?.held()
       s.drivers.get(target)?.release()
       await waitFor(() => s.runner.caller(target) === null, "the turn ends")
     }
 
-    // Default (auto) has the rank of acceptEdits, so the send needs no ask.
-    const sent = await call(s, caller, "send", { thread: same, text: "Edit." })
+    // Read Only has the rank of Plan, so the send needs no ask.
+    const sent = await call(s, caller, "send", {
+      thread: narrow,
+      text: "Read.",
+    })
     expect(sent.error).toBeNull()
     await waitFor(
-      () => fromThreads(s.runner.log(same)).length === 1,
+      () => fromThreads(s.runner.log(narrow)).length === 1,
       "the message",
     )
 
-    const denied = call(s, caller, "send", { thread: wide, text: "Push." })
-    const card = () =>
-      (s.runner.log(caller) ?? []).find(
-        (entry) => entry.event.type === "approval",
-      )
-    await waitFor(() => card() !== undefined, "the approval card")
-    const receipt = await s.runner.command({
-      id: crypto.randomUUID(),
-      thread: caller,
-      type: "approval.answer",
-      approval: String(card()?.event.id),
-      answer: "deny",
-    })
-    expect(receipt.state).toBe("accepted")
-    expect((await denied).error).toContain("Nothing was sent")
-    expect(fromThreads(s.runner.log(wide))).toHaveLength(0)
+    // Default runs commands with no prompt, Full Access is wider still, and
+    // Claude Auto has no sandbox: each send waits for the owner's card.
+    for (const [from, target] of [
+      [caller, auto],
+      [caller, wide],
+      [sandboxed, claudeAuto],
+    ] as const) {
+      const cards = () =>
+        (s.runner.log(from) ?? []).filter(
+          (entry) => entry.event.type === "approval",
+        )
+      const asked = cards().length
+      const denied = call(s, from, "send", { thread: target, text: "Run." })
+      await waitFor(() => cards().length > asked, "the approval card")
+      const receipt = await s.runner.command({
+        id: crypto.randomUUID(),
+        thread: from,
+        type: "approval.answer",
+        approval: String(cards()[asked]?.event.id),
+        answer: "deny",
+      })
+      expect(receipt.state).toBe("accepted")
+      expect((await denied).error).toContain("Nothing was sent")
+      expect(fromThreads(s.runner.log(target))).toHaveLength(0)
+    }
   })
 
   // Bug: an unranked mode counted as the widest for the caller too, so a
