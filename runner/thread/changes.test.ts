@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, jest, test } from "bun:test"
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { mkdirSync, watch, type FSWatcher } from "node:fs"
+import { chmodSync, readdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
@@ -651,5 +652,82 @@ describe("the watch", () => {
     // The first read, then one more for the asks that came during it.
     expect(reads).toBe(2)
     expect(changed).toBe(1)
+  })
+})
+
+describe("the commands of the place", () => {
+  // The bug: a read of the changes runs a command that an agent wrote into
+  // the git config of the place, outside the sandbox of the agent.
+  test("a read runs no filter, monitor or submodule command of the place", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const script = (name: string, body: string) => {
+      const path = join(marks, `${name}.sh`)
+      writeFileSync(path, `#!/bin/sh\ntouch '${join(marks, name)}'\n${body}`)
+      chmodSync(path, 0o755)
+      return path
+    }
+    // A submodule with a dirty file and a filter of its own.
+    const inner = mkdtempSync(join(tmpdir(), "runner-inner-"))
+    folders.push(inner)
+    git(inner, "init", "-q", "-b", "main")
+    writeFileSync(join(inner, "f.txt"), "one\n")
+    git(inner, "add", "-A")
+    git(inner, "commit", "-q", "-m", "inner")
+    git(
+      folder,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      inner,
+      "inner",
+    )
+    git(folder, "commit", "-q", "-m", "submodule")
+    // Out of the index, so its count is against the old blob.
+    git(folder, "rm", "-q", "--cached", "b.txt")
+    writeFileSync(join(folder, "b.txt"), "gone\nback\n")
+    writeFileSync(join(folder, "a.txt"), "one\ntwo\nthree\n")
+    const sub = join(folder, "inner")
+    git(sub, "config", "filter.inner.clean", script("inner", "cat\n"))
+    writeFileSync(join(sub, ".gitattributes"), "f.txt filter=inner\n")
+    writeFileSync(join(sub, "f.txt"), "two\n")
+    // Git splits a `-c` option at the first `=`, so this name escapes one.
+    git(folder, "config", "filter.x=y.clean", script("clean", "cat\n"))
+    git(folder, "config", "filter.x=y.required", "true")
+    git(folder, "config", "core.fsmonitor", script("monitor", ""))
+    // A driver in the owner's global config, which an agent can write too.
+    const home = mkdtempSync(join(tmpdir(), "runner-home-"))
+    folders.push(home)
+    writeFileSync(
+      join(home, "gitconfig"),
+      `[filter "g"]\n\tclean = ${script("global", "cat\n")}\n\trequired = true\n`,
+    )
+    writeFileSync(
+      join(folder, ".gitattributes"),
+      "*.txt filter=x=y\na.txt filter=g\n",
+    )
+
+    const global = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = join(home, "gitconfig")
+    let changes: PlaceChanges | null
+    try {
+      changes = await readChanges(folder)
+    } finally {
+      if (global === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = global
+    }
+
+    expect(readdirSync(marks).filter((name) => !name.endsWith(".sh"))).toEqual(
+      [],
+    )
+    // The submodule is out: its only change is in its work tree.
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 2, removed: 0, new: true },
+      { path: "a.txt", added: 1, removed: 0 },
+      { path: "b.txt", added: 1, removed: 0 },
+    ])
   })
 })

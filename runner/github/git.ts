@@ -43,7 +43,7 @@ const OUTPUT_TAIL_BYTES = 65_536
  * - no file system monitor runs;
  * - no `gc` or `maintenance` runs after a fetch.
  */
-const SAFE_CONFIG = [
+export const SAFE_CONFIG = [
   "-c",
   "core.hooksPath=/dev/null",
   "-c",

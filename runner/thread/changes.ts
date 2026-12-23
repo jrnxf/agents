@@ -31,6 +31,7 @@ import { lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
+import { SAFE_CONFIG } from "../github/git"
 import { ownerTool, trustedPath } from "../system/tools"
 
 /**
@@ -127,16 +128,19 @@ export function newChangesMemo(): ChangesMemo {
 /**
  * Runs git, and gives its output. A code that is not 0 is for the caller.
  * It throws when git cannot start, and `ChangesTimeout` when `signal`
- * aborts.
+ * aborts. Each call takes `SAFE_CONFIG`, so no hook and no file system
+ * monitor of the config of the place runs. A call that reads files of the
+ * work tree takes `noFilters` too, as `config`.
  */
 async function git(
   cwd: string,
   args: readonly string[],
   signal: AbortSignal,
   input?: string | ReadableStream<Uint8Array>,
+  config: Record<string, string> = {},
 ): Promise<{ code: number; out: string; err: string }> {
   if (signal.aborted) throw new ChangesTimeout()
-  const child = Bun.spawn([ownerTool("git"), ...args], {
+  const child = Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
     cwd,
     signal,
     stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
@@ -150,6 +154,7 @@ async function git(
       // of the agent or of the owner.
       GIT_OPTIONAL_LOCKS: "0",
       LC_ALL: "C",
+      ...config,
     },
   })
   if (typeof input === "string" && child.stdin !== undefined) {
@@ -170,6 +175,58 @@ function ok(run: { code: number; out: string }, what: string): string {
   if (run.code !== 0)
     throw new Error(`git ${what} ended with code ${run.code}.`)
   return run.out
+}
+
+/** The keys of a filter driver that turn it off. */
+const FILTER_OFF = { clean: "", smudge: "", process: "", required: "false" }
+
+/**
+ * The config that turns off each filter driver of the place, as the
+ * `GIT_CONFIG_COUNT` keys of the environment of git. A diff of the work
+ * tree runs the `clean` command of the driver that `.gitattributes` names,
+ * and an agent can write the config of the place and the owner's
+ * `~/.gitconfig`. So each driver of each scope is off, `git-lfs` too: an
+ * LFS file whose stat changed can then show as changed. The keys are in the
+ * environment, not in `-c`, as git splits `-c` at the first `=`, and the
+ * name of a driver can hold one.
+ *
+ * The limit: git reads the config again in the next call. An agent that
+ * adds a driver between the two calls can still run it.
+ */
+async function noFilters(
+  top: string,
+  signal: AbortSignal,
+): Promise<Record<string, string>> {
+  const found = await git(
+    top,
+    [
+      "config",
+      "--name-only",
+      "--get-regexp",
+      String.raw`^filter\..*\.(clean|smudge|process)$`,
+    ],
+    signal,
+  )
+  // 1: no such key.
+  if (found.code === 1) return {}
+  const names = new Set<string>()
+  for (const key of ok(found, "config").split("\n")) {
+    const name = /^filter\.(.+)\.(?:clean|smudge|process)$/s.exec(key)?.[1]
+    if (name !== undefined) names.add(name)
+  }
+  // Keys that the environment of the runner holds already stay first.
+  const start = Number(process.env.GIT_CONFIG_COUNT) || 0
+  const config: Record<string, string> = {}
+  let count = start
+  for (const name of names) {
+    for (const [key, value] of Object.entries(FILTER_OFF)) {
+      config[`GIT_CONFIG_KEY_${count}`] = `filter.${name}.${key}`
+      config[`GIT_CONFIG_VALUE_${count}`] = value
+      count += 1
+    }
+  }
+  if (count > start) config.GIT_CONFIG_COUNT = String(count)
+  return config
 }
 
 /**
@@ -330,6 +387,7 @@ async function countAgainstBlob(
   path: string,
   before: string,
   signal: AbortSignal,
+  config: Record<string, string>,
 ): Promise<Count> {
   const size = ok(
     await git(top, ["cat-file", "-s", before], signal),
@@ -337,13 +395,16 @@ async function countAgainstBlob(
   )
   if (Number(size) > COUNT_LIMIT_BYTES) return { uncounted: true }
   if (signal.aborted) throw new ChangesTimeout()
-  const blob = Bun.spawn([ownerTool("git"), "cat-file", "blob", before], {
-    cwd: top,
-    signal,
-    stdout: "pipe",
-    stderr: "ignore",
-    env: { ...process.env, PATH: trustedPath() },
-  })
+  const blob = Bun.spawn(
+    [ownerTool("git"), ...SAFE_CONFIG, "cat-file", "blob", before],
+    {
+      cwd: top,
+      signal,
+      stdout: "pipe",
+      stderr: "ignore",
+      env: { ...process.env, PATH: trustedPath() },
+    },
+  )
   const [code, diff] = await Promise.all([
     blob.exited,
     git(
@@ -360,6 +421,7 @@ async function countAgainstBlob(
       ],
       signal,
       blob.stdout,
+      config,
     ),
   ])
   if (code !== 0) throw new Error(`git cat-file ended with code ${code}.`)
@@ -385,6 +447,7 @@ async function countAll(
   rows: readonly Row[],
   memo: ChangesMemo,
   signal: AbortSignal,
+  config: Record<string, string>,
 ): Promise<Map<string, Count>> {
   const counts = new Map<string, Count>()
   const kept: ChangesMemo["counts"] = new Map()
@@ -420,7 +483,7 @@ async function countAll(
       try {
         count =
           before !== undefined
-            ? await countAgainstBlob(top, path, before, signal)
+            ? await countAgainstBlob(top, path, before, signal, config)
             : await countFile(full, info.size)
       } catch (error) {
         if (error instanceof ChangesTimeout) throw error
@@ -535,6 +598,7 @@ export async function readChanges(
     if (found.code > 1) ok(found, "merge-base")
     if (found.code === 0) mergeBase = found.out.trim()
   }
+  const config = await noFilters(top, signal)
   const diff = (rev: string) =>
     git(
       top,
@@ -547,9 +611,14 @@ export async function readChanges(
         "--no-renames",
         "--no-ext-diff",
         "--no-textconv",
+        // A dirty submodule takes a `git status` in it, with the config of
+        // the submodule, which runs its filters.
+        "--ignore-submodules=dirty",
         rev,
       ],
       signal,
+      undefined,
+      config,
     )
   const [againstHead, againstBase, others] = await Promise.all([
     diff(from),
@@ -588,6 +657,7 @@ export async function readChanges(
     shown.filter((row) => row.fresh === true),
     memo,
     signal,
+    config,
   )
   if (signal.aborted) throw new ChangesTimeout()
   const listOf = (view: { files: Row[]; more: number }) => ({
