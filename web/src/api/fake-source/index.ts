@@ -10,6 +10,7 @@
 // `modules` with one line, and its fixtures as files of `./fixtures`.
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
+import { acpAgentsModule } from "./acp-agents"
 import { attachmentsModule, seedFile } from "./attachments"
 import { asleep } from "./fixtures/asleep"
 import { cards } from "./fixtures/cards"
@@ -61,6 +62,8 @@ const modules: FakeModule[] = [
   searchModule,
   // The plan limits of the runner (more drivers issue 10).
   limitsModule,
+  // The ACP agents of the owner (more drivers issue 11).
+  acpAgentsModule,
 ]
 
 /** The fixture threads. */

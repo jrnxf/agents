@@ -17,6 +17,12 @@ export const providerInfoSchema = z.looseObject({
     .enum(["not_installed", "signed_out", "outdated", "unresponsive"])
     .optional()
     .catch(undefined),
+  /**
+   * True while the runner checks an ACP agent that has no result yet
+   * (spec 5.10). Such a provider is not ready. A client reads the list
+   * again until no provider is `checking`.
+   */
+  checking: z.boolean().optional(),
   models: z.array(
     z.looseObject({
       value: z.string(),
@@ -28,6 +34,18 @@ export const providerInfoSchema = z.looseObject({
   defaultModel: z.string(),
   modes: z.array(z.looseObject({ value: z.string(), label: z.string() })),
   defaultMode: z.string(),
+  /**
+   * The command of an ACP agent that the owner added (spec 5.10), for the
+   * Settings screen. `env` holds only the names of its variables: no
+   * answer of the runner gives a value back.
+   */
+  agent: z
+    .looseObject({
+      command: z.string(),
+      args: z.array(z.string()),
+      env: z.array(z.string()),
+    })
+    .optional(),
 })
 
 export type ProviderInfo = z.infer<typeof providerInfoSchema>

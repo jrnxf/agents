@@ -108,7 +108,19 @@ test("a turn hangs when Codex asks for an unknown method", async () => {
   }
 })
 
-test("Codex stays unavailable for 10m after a CLI update", async () => {
+/** Waits until the cache gives the answer of the probe that runs now. */
+async function untilReady(ready: boolean): Promise<void> {
+  for (let tries = 0; tries < 1_000; tries++) {
+    if ((await codexProvider()).provider.ready === ready) return
+    await Bun.sleep(10)
+  }
+  throw new Error(`Codex never answered ready: ${ready}.`)
+}
+
+// Bug: each read after the cache ended waited for a new probe (1-5s), so
+// Settings, which cuts its read at 2s, said "The runner did not answer." for
+// a healthy runner. A read gives the last answer while the probe runs.
+test("Codex keeps its last answer while it probes again after the cache ends", async () => {
   const dir = folder()
   const path = process.env.PATH
   const now = Date.now()
@@ -132,15 +144,19 @@ test("Codex stays unavailable for 10m after a CLI update", async () => {
         result: { rateLimits: { primary: null, secondary: null } },
       },
     ])
+    // A not-ready answer lasts 15s. Then a read gets it once more, at once.
     setSystemTime(new Date(now + 15_000))
-    expect((await codexProvider()).provider.ready).toBe(true)
+    expect((await codexProvider()).provider.ready).toBe(false)
+    await untilReady(true)
     makeFakeCodex(dir, [
       { method: "initialize", result: { userAgent: "codex/0.99.0" } },
     ])
+    // A ready answer lasts 10m.
     setSystemTime(new Date(now + 15_000 + 599_000))
     expect((await codexProvider()).provider.ready).toBe(true)
     setSystemTime(new Date(now + 15_000 + 600_000))
-    expect((await codexProvider()).provider.ready).toBe(false)
+    expect((await codexProvider()).provider.ready).toBe(true)
+    await untilReady(false)
   } finally {
     setSystemTime()
     if (path === undefined) delete process.env.PATH
