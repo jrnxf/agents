@@ -42,6 +42,7 @@ import {
 } from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
+import { openRunnerHubLine } from "./hub/line"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
@@ -374,15 +375,23 @@ async function main() {
     github: makeGithubClient(),
   })
   tools.bind(core)
+  // The line to the hub (hub copy issue 04). The socket serves its pairing.
+  const hub = openRunnerHubLine({ folder, core, name })
   let server: RunnerServer
   try {
-    server = startServer({ folder, core, name })
+    server = startServer({ folder, core, name, hub })
   } catch (error) {
     await tools.stop()
     await core.stop()
     throw error
   }
-  stopOn(server, tools, core, log)
+  hub.start()
+  const served = server
+  const stop = async () => {
+    await hub.stop()
+    await served.stop()
+  }
+  stopOn({ path: server.path, stop }, tools, core, log)
   console.log(`The runner serves ${server.path}.`)
 }
 

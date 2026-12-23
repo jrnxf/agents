@@ -15,6 +15,7 @@ import { loadAcpAgents } from "@/api/acp-agents"
 import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
+import { startPlanLimits } from "@/api/limits"
 import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
 import { chipAgents } from "@/api/new-thread-view"
 import {
@@ -87,7 +88,7 @@ import { ScheduleScreen } from "@/routes/schedule"
 import { SettingsScreen } from "@/routes/settings"
 import { PAIR_PATH, SignInPage } from "@/routes/sign-in"
 import { TicketsScreen } from "@/routes/tickets"
-import { UsageScreen, UsageSkeleton } from "@/routes/usage"
+import { UsageRoute, UsageSkeleton } from "@/routes/usage"
 
 // A page of the hub with no valid cookie shows the sign-in page in place of
 // its screen, at its own URL (sign-in spec 5.5). The shell reads no host, so
@@ -515,7 +516,12 @@ const threadRoute = createRoute({
 const usageRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/usage",
-  loader: hostLoader(() => queryClient.ensureQueryData(usageQuery)),
+  // The limits of this Mac and the provider list start with the screen, and
+  // the screen does not wait for them (more drivers issue 10).
+  loader: () => {
+    startPlanLimits(queryClient)
+    return hostLoader(() => queryClient.ensureQueryData(usageQuery))()
+  },
   pendingComponent: UsageSkeleton,
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
@@ -523,7 +529,8 @@ const usageRoute = createRoute({
       <ScreenError error={error} what="the usage" missing="No usage found." />
     </div>
   ),
-  component: hostScreen("Usage", UsageScreen),
+  // The shell shows the plan limits of this Mac (more drivers issue 10).
+  component: UsageRoute,
 })
 
 // T48 builds these three screens. Until then each one has its header and
