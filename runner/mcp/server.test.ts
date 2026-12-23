@@ -21,7 +21,10 @@ import { defineTool, ok } from "../tools/tool"
 import { makeTokenRegistry, type TokenRegistry } from "./registry"
 import { startToolServer, type ToolServer } from "./server"
 
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+import type {
+  PermissionResult,
+  SDKMessage,
+} from "@anthropic-ai/claude-agent-sdk"
 import type { Command } from "@jrnxf/agents/chat/protocol"
 
 import type { Driver, DriverSink, ToolServerAccess } from "../queue/types"
@@ -702,5 +705,77 @@ describe("the tool server", () => {
     for (const text of [...s.logs, ...bodies]) {
       expect(text.includes(token) || text.includes(other.token)).toBe(false)
     }
+  })
+
+  // Bug: the setting never goes past the plan mode that the owner set, so
+  // an approved ExitPlanMode changed nothing, and its card asked the owner
+  // a choice that the runner ignored. Claude Code takes a deny of
+  // ExitPlanMode as "keep planning".
+  test("ExitPlanMode in a thread that the owner set to plan gets a deny with no card", async () => {
+    const exit = { toolName: "ExitPlanMode", input: { plan: "Edit a file." } }
+    const sdk = fakeQuery([
+      {
+        messages: turn("plan", "plan"),
+        ask: { ...exit, at: 3, toolUseID: "exit-owner" },
+      },
+      {
+        messages: turn("default", "plan"),
+        ask: { ...exit, at: 3, toolUseID: "exit-agent" },
+      },
+    ])
+    const answers = new Map<string, PermissionResult | null>()
+    const s = setup(undefined, undefined, (sink, access, folder, settings) =>
+      makeClaudeDriver({
+        sink,
+        threadTools: access,
+        cwd: tmpdir(),
+        dataFolder: folder,
+        options: () => claudeThreadOptions(settings()),
+        ownerMode: () => settings().ownerMode ?? "",
+        query: ({ prompt, options }) => {
+          const canUseTool = options?.canUseTool
+          if (canUseTool === undefined) throw new Error("No canUseTool.")
+          return sdk.query({
+            prompt,
+            options: {
+              ...options,
+              canUseTool: async (name, input, ask) => {
+                const answer = await canUseTool(name, input, ask)
+                answers.set(ask.toolUseID, answer)
+                return answer
+              },
+            },
+          })
+        },
+      }),
+    )
+    const cards = (thread: string) =>
+      (s.runner.log(thread) ?? []).filter(
+        (entry) => entry.event.type === "approval",
+      )
+
+    const owned = await claudeThread(s, "plan")
+    await turnsEnd(s, owned, 1)
+    expect(cards(owned)).toEqual([])
+    const refused = answers.get("exit-owner")
+    expect(refused?.behavior).toBe("deny")
+    expect(refused?.behavior === "deny" ? refused.message : "").toContain(
+      "The owner set this thread to plan mode",
+    )
+    expect(s.runner.modeOf(owned)?.setting).toBe("plan")
+
+    // A plan that the agent took by itself still asks the owner.
+    const taken = await claudeThread(s, "default")
+    await waitFor(() => cards(taken).length > 0, "the approval card")
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread: taken,
+      type: "approval.answer",
+      approval: String(cards(taken)[0]?.event.id),
+      answer: "deny",
+    })
+    expect(receipt.state).toBe("accepted")
+    await turnsEnd(s, taken, 1)
+    expect(answers.get("exit-agent")?.behavior).toBe("deny")
   })
 })
