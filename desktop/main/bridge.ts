@@ -66,11 +66,16 @@ export const ALLOWED_DESTINATIONS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * How long the source has to start its answer once the request has gone
- * out: at once for a request with no body, at the flush of the body for
- * one with a body. A source that takes the request and then hangs must not
+ * How long the source has to start its answer once a request with no body
+ * has gone out. A source that takes the request and then hangs must not
  * hang the window: the bridge answers 504. The timer stops at the first
  * byte of the answer, so a stream stays open for as long as it runs.
+ *
+ * A request with a body gets the longer of this and `SEND_IDLE_TIMEOUT_MS`
+ * from the flush of the body, as nginx `proxy_read_timeout` (60s), which
+ * also starts once the request has gone out. The flush comes when the last
+ * bytes enter the socket buffers, not when the source reads them, so a slow
+ * source may still be reading the body when the timer starts.
  */
 export const ANSWER_TIMEOUT_MS = 10_000
 
@@ -80,7 +85,8 @@ export const ANSWER_TIMEOUT_MS = 10_000
  * operations"). Each write that the socket takes starts it again, so a slow
  * source that still reads keeps going. A source that never takes the
  * connection (a dropped SYN, a hang before the TLS handshake) or stops
- * reading gets 504 (sign-in issue 14).
+ * reading gets 504 (sign-in issue 14). After the flush of the body, the
+ * answer timer gets at least this much too.
  */
 export const SEND_IDLE_TIMEOUT_MS = 60_000
 
@@ -242,8 +248,11 @@ type RelayHooks = {
   timeoutMs: number
   /** How long one write of the request body may wait for the source. */
   sendIdleMs: number
-  /** The answer when the source starts none in time. */
-  timedOut(): Response
+  /**
+   * The answer when a timer fires: `send` when the source stopped taking
+   * the body, `answer` when it started no answer in time.
+   */
+  timedOut(stage: "send" | "answer", ms: number): Response
   /** The answer when the request fails before an answer. */
   failed(error: NodeJS.ErrnoException): Response
   /** An answer of the source in place of its own, or null to pass it on. */
@@ -291,17 +300,17 @@ function relay(
     // source, then the answer timer from the flush of the body until the
     // first byte of the answer. A slow upload that still moves does not
     // count. The answer clears it, so an SSE stream stays open.
-    const arm = (ms: number) => {
+    const arm = (stage: "send" | "answer", ms: number) => {
       clearTimeout(timer)
       if (closed || answered) return
       timer = setTimeout(() => {
-        resolve(hooks.timedOut())
+        resolve(hooks.timedOut(stage, ms))
         close()
       }, ms)
     }
     /** Waits for one write or the end, with the send timer. */
     const sent = async (write: (done: () => void) => void) => {
-      arm(hooks.sendIdleMs)
+      arm("send", hooks.sendIdleMs)
       await Promise.race([new Promise<void>(write), stopped])
       clearTimeout(timer)
     }
@@ -343,7 +352,7 @@ function relay(
     const body = chunks ?? request.body
     if (body === null) {
       upstream.end()
-      arm(hooks.timeoutMs)
+      arm("answer", hooks.timeoutMs)
       return
     }
     // Each write waits for its callback, when Node has handed the slice to
@@ -359,7 +368,9 @@ function relay(
       }
       if (closed) return
       await sent((done) => upstream.end(() => done()))
-      arm(hooks.timeoutMs)
+      // The last bytes are in the socket buffers, and the source may still
+      // be reading them: see ANSWER_TIMEOUT_MS.
+      arm("answer", Math.max(hooks.timeoutMs, hooks.sendIdleMs))
     }
     send().catch(() => {
       // The body of the window failed or was canceled.
@@ -389,8 +400,12 @@ function forward(
   return relay(request, upstream, {
     timeoutMs,
     sendIdleMs,
-    timedOut() {
-      console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
+    timedOut(stage, ms) {
+      console.warn(
+        stage === "send"
+          ? `[bridge] the runner stopped reading the body for ${ms}ms`
+          : `[bridge] the runner did not answer in ${ms}ms`,
+      )
       return problem(
         504,
         "runner_timeout",
@@ -770,8 +785,12 @@ export function hubBridge(options: {
       {
         timeoutMs,
         sendIdleMs,
-        timedOut() {
-          console.warn(`[hub] the hub did not answer in ${timeoutMs}ms`)
+        timedOut(stage, ms) {
+          console.warn(
+            stage === "send"
+              ? `[hub] the hub stopped reading the body for ${ms}ms`
+              : `[hub] the hub did not answer in ${ms}ms`,
+          )
           return problem(504, "hub_timeout", "The hub did not answer in time.")
         },
         failed(error) {
