@@ -8,7 +8,7 @@
 // read the state through `GET /v1/hub` on the real socket of a runner.
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { afterEach, expect, mock, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -74,6 +74,7 @@ async function pairedRunner() {
     runner: { id: core.id, name: "test mac" },
     fetch: fakeHub(),
     log: (message) => logs.push(message),
+    error: (message) => logs.push(message),
   })
   const server = startServer({ folder, core, name: "test mac", hub: pairing })
   cleanups.push(() => server.stop())
@@ -97,10 +98,10 @@ async function pairedRunner() {
   return { file: join(folder, HUB_FILE), logs, pairing, paired, call, pair }
 }
 
-const welcome = (hub?: string) => ({
+const welcome = (hub: string) => ({
   type: "welcome" as const,
   version: PROTOCOL_VERSION,
-  ...(hub === undefined ? {} : { hub }),
+  hub,
 })
 
 test("a runner obeys a hub with another id", async () => {
@@ -113,7 +114,7 @@ test("a runner obeys a hub with another id", async () => {
   })
 
   // The same name in another case, and with a space, is another hub.
-  for (const other of ["Hub-1", "hub-1 ", "hub-2", undefined]) {
+  for (const other of ["Hub-1", "hub-1 ", "hub-2"]) {
     expect(
       await checkWelcome(runner.pairing, runner.paired, welcome(other)),
     ).toBe(false)
@@ -214,9 +215,9 @@ test("a check throws when hub.json cannot be written", async () => {
   )
   expect(logs[1]).toStartWith("Pair this runner with the hub agents-hub again")
 
-  // The file still holds the credential, but the runner acts as refused:
-  // no caller gets the pairing to open a line with.
-  expect(readFileSync(runner.file, "utf8")).toContain("agr_")
+  // The runner deleted the file, and acts as refused: no caller gets the
+  // pairing to open a line with.
+  expect(existsSync(runner.file)).toBe(false)
   expect(await runner.pairing.line()).toBeNull()
   const answer = await runner.call("GET")
   expect(JSON.parse(answer)).toEqual({
@@ -225,6 +226,13 @@ test("a check throws when hub.json cannot be written", async () => {
     code: "hub_mismatch",
   })
   expect(answer).not.toContain("agr_")
+  // A restart reads the folder again and finds no credential to send.
+  const restarted = openHubPairing({
+    file: runner.file,
+    runner: { id: "runner-1", name: "test mac" },
+    log: () => {},
+  })
+  expect(await restarted.line()).toBeNull()
 
   // A new pairing clears the refusal.
   await runner.pair()
@@ -232,4 +240,30 @@ test("a check throws when hub.json cannot be written", async () => {
   expect(JSON.parse(await runner.call("GET"))).toMatchObject({
     state: "paired",
   })
+
+  // The delete fails too, as on a read-only volume: the credential stays
+  // on disk. The refusal holds in memory, and an error line says so.
+  const again = await runner.pairing.line()
+  if (again === null) throw new Error("The runner did not pair again.")
+  const failing = (message: string) => () =>
+    Promise.reject(Object.assign(new Error(message), { code: "EROFS" }))
+  mock.module("node:fs/promises", () => ({
+    ...real,
+    rename: failing("EROFS: read-only file system, rename"),
+    unlink: failing("EROFS: read-only file system, unlink"),
+  }))
+  try {
+    expect(await checkUpgrade(runner.pairing, again, 401, push)).toBe("stop")
+  } finally {
+    mock.module("node:fs/promises", () => real)
+  }
+  expect(readFileSync(runner.file, "utf8")).toContain(again.credential)
+  expect(await runner.pairing.line()).toBeNull()
+  expect(JSON.parse(await runner.call("GET"))).toMatchObject({
+    state: "refused",
+    code: "signin_required",
+  })
+  expect(runner.logs.filter((line) => line.startsWith("ERROR:"))).toEqual([
+    `ERROR: The runner could not delete ${runner.file} either: EROFS: read-only file system, unlink. The runner credential is still on disk, and the runner sends it to https://hub.example.com after a restart. Pair this runner with the hub agents-hub again, which replaces the credential, or remove this runner on the hub.`,
+  ])
 })

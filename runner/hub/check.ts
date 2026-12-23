@@ -45,11 +45,9 @@ export async function checkWelcome(
   welcome: LineWelcome,
   log: (message: string) => void = console.log,
 ): Promise<boolean> {
-  // No case fold and no trim: only the same id is the same hub. A welcome
-  // with no id fails too.
-  if (typeof welcome.hub === "string" && welcome.hub === paired.hub.id) {
-    return true
-  }
+  // No case fold and no trim: only the same id is the same hub. The line
+  // schema already refuses a welcome with no id.
+  if (welcome.hub === paired.hub.id) return true
   await record(pairing, paired, "hub_mismatch", log)
   return false
 }

@@ -125,6 +125,8 @@ export type HubPairingOptions = {
   runner: { id: string; name: string }
   fetch?: Fetch
   log?: (message: string) => void
+  /** An error line, on stderr by default. */
+  error?: (message: string) => void
   /** How long one request to the hub may take. */
   timeoutMs?: number
 }
@@ -260,21 +262,23 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
   const { file, runner } = options
   const send = options.fetch ?? fetch
   const log = options.log ?? ((message: string) => console.log(message))
+  const error = options.error ?? ((message: string) => console.error(message))
   const timeoutMs = options.timeoutMs ?? 10_000
   const read = () => readHubFile(file, log)
 
   // A refusal that `hub.json` could not record, by the credential that it
-  // refused. While the file still holds that credential, the runner acts as
-  // refused: `line()` gives null and `GET /v1/hub` says `refused`, so no
-  // caller sends the credential to that URL again. A restart reads the file
-  // and checks the hub again.
+  // refused. `refuse()` then deletes the file, so a restart finds no
+  // credential to send. While the file is gone, or still holds that
+  // credential because the delete failed too, the runner acts as refused:
+  // `line()` gives null and `GET /v1/hub` says `refused`, so no caller
+  // sends the credential to that URL again.
   let unrecorded: { credential: string; next: RefusedFile } | null = null
   async function current(): Promise<HubFile | null> {
     const found = await read()
     if (
       unrecorded !== null &&
-      isPaired(found) &&
-      found.credential === unrecorded.credential
+      (found === null ||
+        (isPaired(found) && found.credential === unrecorded.credential))
     ) {
       return unrecorded.next
     }
@@ -462,7 +466,25 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     // Before the write, so a write that fails still refuses the line.
     unrecorded = { credential, next }
-    await writeHubFile(file, next)
+    try {
+      await writeHubFile(file, next)
+    } catch (failure) {
+      // A file that keeps the credential opens a line again after a
+      // restart. A delete still works on a full disk.
+      await unlink(file).then(
+        () =>
+          log(
+            `The runner deleted ${file}, so no restart sends the credential. Pair this runner with the hub again.`,
+          ),
+        (failed: unknown) => {
+          if ((failed as NodeJS.ErrnoException).code === "ENOENT") return
+          error(
+            `ERROR: The runner could not delete ${file} either: ${textOf(failed)}. The runner credential is still on disk, and the runner sends it to ${old.url} after a restart. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`,
+          )
+        },
+      )
+      throw failure
+    }
     log(
       code === "hub_mismatch"
         ? `The server at ${old.url} is not the hub ${old.hub.name}. It got the credential of this runner with the upgrade of the line. The runner closed the line and stops its tries. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`
