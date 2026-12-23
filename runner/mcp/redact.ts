@@ -37,11 +37,19 @@ function tailOf(text: string, max: number): string {
 }
 
 // The fewest characters of a piece of the token that the sink marks at
-// the edge of a text. A stream never shows more than 5 raw characters of
-// the token in a row, so a client learns at most 30 of its 256 bits. A
-// plain word matches a piece of 6 by chance about once in 10^9 checks, so
-// a real word is almost never marked.
+// the edge of a text. A plain word matches a piece of 6 by chance about
+// once in 10^9 checks, so a real word is almost never marked. After a
+// mark, the sink drops each token character that follows it, up to the
+// next other character, so a client sees at most the 5 raw characters
+// before the first mark: 30 of the 256 bits of a token.
 const minPiece = 6
+
+// The leading run of token characters of a text.
+function leadOf(text: string): string {
+  let end = 0
+  while (end < text.length && tokenChar.test(text.charAt(end))) end += 1
+  return text.slice(0, end)
+}
 
 // The text with its longest end that is a piece of the token marked: the
 // start of a token that the end of a live text cut. `edge` is the run of
@@ -92,6 +100,11 @@ type Stream = {
   sent: number
   /** The run of token characters at the end of what went out. */
   edge: string
+  /**
+   * True when what went out ends with a mark: the token characters that
+   * follow it can be the rest of the token, so they are dropped.
+   */
+  marking: boolean
 }
 
 function streamKey(delta: DeltaEvent): string {
@@ -144,11 +157,18 @@ export function redactedSink(
     return safe === json ? value : (JSON.parse(safe) as T)
   }
 
+  // A held tail that goes out before the rest of its text: dropped whole
+  // after a mark, or with its end that is a piece of the token marked.
+  function tailAlone(stream: Stream): string {
+    return stream.marking ? "" : markEnd(stream.edge, stream.held, token)
+  }
+
   function out(turn: string, stream: Stream, text: string) {
     const { delta } = stream
     const at = delta.type === "command.delta" ? { at: stream.sent } : {}
     stream.sent += text.length
     stream.edge = tailOf(stream.edge + text, token.length - 1)
+    if (text !== "") stream.marking = text.endsWith(mark)
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
 
@@ -163,15 +183,21 @@ export function redactedSink(
     let stream = streams.get(key)
     if (stream === undefined || cut) {
       // The text of a cut starts where the output was cut.
-      stream = { delta, held: "", broken: cut, taken: 0, sent: 0, edge: "" }
+      stream = {
+        delta,
+        held: "",
+        broken: cut,
+        taken: 0,
+        sent: 0,
+        edge: "",
+        marking: false,
+      }
       streams.set(key, stream)
     }
     // A command delta that does not follow the last one keeps its offset,
     // and the tail before it goes out alone.
     if (delta.type === "command.delta" && delta.at !== stream.taken) {
-      if (stream.held !== "") {
-        out(turn, stream, markEnd(stream.edge, stream.held, token))
-      }
+      if (stream.held !== "") out(turn, stream, tailAlone(stream))
       stream.held = ""
       stream.broken = true
       stream.sent += delta.at - stream.taken
@@ -184,7 +210,9 @@ export function redactedSink(
     // text of token characters only, shorter than a token, waits
     // whole in the tail, so the check waits for more of it.
     if (stream.broken && tailOf(text, hold) !== text) {
-      text = markStart(stream.edge, text, token)
+      text = stream.marking
+        ? text.slice(leadOf(text).length)
+        : markStart(stream.edge, text, token)
       stream.broken = false
     }
     const tail = tailOf(text, hold)
@@ -207,7 +235,8 @@ export function redactedSink(
     for (const stream of turns.get(turn)?.values() ?? []) {
       if (step !== undefined && stream.delta.step !== step) continue
       if (stream.held === "") continue
-      out(turn, stream, markEnd(stream.edge, stream.held, token))
+      const text = tailAlone(stream)
+      if (text !== "") out(turn, stream, text)
       stream.held = ""
       stream.broken = true
     }

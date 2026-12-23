@@ -138,14 +138,15 @@ test("a token cut by a gap in a command reaches no client in either part", () =>
   const texts = record.calls.flatMap((call) =>
     call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
   )
-  expect(texts.join("")).toBe("curl -H 'Bearer [redacted][redacted]' x")
+  expect(texts.join("")).toBe("curl -H 'Bearer [redacted]' x")
 })
 
 // Bug: a short piece of a token after each break waited whole in the tail,
 // and the check at the next break saw only that piece. A break every few
-// characters sent the whole token raw, 5 characters at a time.
-test("a token split by a break every few characters shows no 6 in a row", () => {
-  for (const size of [1, 2, 3, 4, 5]) {
+// characters sent the whole token raw, 5 characters at a time. A break
+// after every character still showed 36 of its 43 characters between marks.
+test("a token split by a break every few characters shows 5 raw characters at most", () => {
+  for (const size of [1, 2, 3, 4, 5, 6, 7]) {
     const registry = makeTokenRegistry()
     const token = registry.issue("thread-a")
     const record = recordingSink()
@@ -179,10 +180,8 @@ test("a token split by a break every few characters shows no 6 in a row", () => 
         call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
       )
       .join("")
-    expect(shown.startsWith("Bearer ")).toBe(true)
-    expect(shown.endsWith(" x")).toBe(true)
-    for (let at = 0; at + 6 <= token.length; at++) {
-      expect(shown).not.toContain(token.slice(at, at + 6))
-    }
+    // The text around the token stays, and at most 5 raw characters of the
+    // token go out before the mark.
+    expect(shown).toMatch(/^Bearer [A-Za-z0-9_-]{0,5}\[redacted\] x$/)
   }
 })
