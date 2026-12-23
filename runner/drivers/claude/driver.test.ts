@@ -1243,6 +1243,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        dataFolder: "/home/user/data",
         options: () => options,
         query: fake.query,
         now: () => 0,
@@ -1276,6 +1277,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        dataFolder: "/home/user/data",
         options: () => ({}),
         query: fake.query,
         now: () => 0,
@@ -1316,6 +1318,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1364,6 +1367,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1402,6 +1406,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1445,6 +1450,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1482,6 +1488,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1512,6 +1519,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,

@@ -2846,6 +2846,7 @@ describe("the task turn", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
       })
@@ -2890,6 +2891,7 @@ describe("the task turn", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
       })
