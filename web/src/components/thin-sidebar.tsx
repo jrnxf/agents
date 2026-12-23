@@ -34,12 +34,10 @@ import {
   ChevronDownIcon,
   GitForkIcon,
   InboxIcon,
-  LaptopIcon,
   Maximize2Icon,
   Minimize2Icon,
   PanelLeftIcon,
   SearchIcon,
-  ServerIcon,
   Settings2Icon,
   SquarePenIcon,
 } from "lucide-react"
@@ -64,6 +62,7 @@ import {
   newThreadTo,
   type WorkspacePath,
 } from "@/components/nav"
+import { PlaceChip } from "@/components/place-chip"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
@@ -307,9 +306,6 @@ function ThinRow({
   const band = banded ? rowBand : null
   // The filter of a thin list: the row shows part 3 under its two lines.
   const owner = !banded && filtered ? (rowBand?.owner ?? null) : null
-  const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
-  const place =
-    thread.place === "mac" ? "Mac" : thread.place === "host" ? "Host" : "Remote"
   return (
     <div
       data-slot="thread-row"
@@ -352,13 +348,7 @@ function ThinRow({
       >
         <span className="flex h-4 min-w-0 items-center gap-2 text-xs leading-4">
           <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            <span
-              data-slot="row-place"
-              className="inline-flex h-4 shrink-0 items-center gap-0.75 rounded-xs bg-fg7 pr-1.25 pl-1 chip-size font-medium"
-            >
-              <PlaceIcon aria-hidden className="size-[11px]" />
-              {place}
-            </span>
+            <PlaceChip thread={thread} />
             <span
               data-slot="row-engine"
               title={engineOf(thread)}
