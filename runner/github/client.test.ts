@@ -3,12 +3,12 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { watch } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
@@ -31,6 +31,21 @@ afterEach(() => {
     rmSync(folder, { recursive: true, force: true })
   }
 })
+
+/**
+ * Waits for a file to exist, or for `cap` to abort. It polls, because
+ * fs.watch on macOS sometimes gives no event at all. The fake timers of the
+ * test also stop `Bun.sleep` and every clock, so the cap is a signal made
+ * before they start, and each poll sleeps on the real clock.
+ */
+async function appears(path: string, cap: AbortSignal): Promise<boolean> {
+  while (!existsSync(path)) {
+    if (cap.aborted) return false
+    Bun.sleepSync(5)
+    await scheduler.yield()
+  }
+  return true
+}
 
 function stateOf(pid: number): string {
   const ps = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)])
@@ -62,14 +77,28 @@ wait`,
   // Start the real process group, but only advance the deadline once the
   // shell has written both pids. Starting the script can outlast the limit.
   // Under 48 concurrent starts the fixture alone can take nearly 5s.
-  const events = watch(folder, { signal: AbortSignal.timeout(8_000) })
+  const readyCapMs = 8_000
+  const cap = AbortSignal.timeout(readyCapMs)
   jest.useFakeTimers()
   const outcome = client.read({ owner: "acme", name: "widgets" }, 1).then(
     () => "answered",
     (error: unknown) => (error instanceof GithubError ? error.kind : "other"),
   )
-  for await (const event of events) {
-    if (event.filename === "pids.ready") break
+  if (!(await appears(`${file}.ready`, cap))) {
+    // End the group through the limit, and keep any pids for the cleanup.
+    // A half-written file can give 0, and a kill of pid 0 hits this test.
+    const seen = existsSync(file) ? readFileSync(file, "utf8") : ""
+    leftovers.push(
+      ...seen
+        .split(/\s+/)
+        .map(Number)
+        .filter((pid) => pid > 0),
+    )
+    jest.advanceTimersByTime(limitMs)
+    await outcome
+    throw new Error(
+      `The gh fixture never wrote pids.ready in ${readyCapMs / 1_000}s`,
+    )
   }
   const pids = readFileSync(file, "utf8").trim().split(" ").map(Number)
   expect(pids).toHaveLength(2)

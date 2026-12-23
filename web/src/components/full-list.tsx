@@ -32,6 +32,7 @@ import {
 import * as React from "react"
 
 import { protocolClient } from "@/api/protocol-source"
+import { ShownText } from "@/components/shown-text"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { reducedMotion } from "@/hooks/use-media-query"
@@ -707,7 +708,12 @@ export function OwnerButtons({ commands }: { commands: RowCommands }) {
               disabled={off}
               onClick={() => run(action)}
             >
-              {action.label}
+              <ShownText
+                text={action.label}
+                parts={action.labelParts}
+                interactive={false}
+                filled={action.primary}
+              />
             </Button>
           ))}
         </div>
@@ -797,8 +803,15 @@ export function BandSide({
                 <OwnerMark who={owner.who} />
                 {owner.label}
               </span>
-              <span className="max-w-full truncate text-ui leading-4.25 text-soft-foreground">
-                {owner.text}
+              <span
+                data-slot="owner-text"
+                className="max-w-full truncate text-ui leading-4.25 text-soft-foreground"
+              >
+                <ShownText
+                  text={owner.text}
+                  parts={owner.textParts}
+                  interactive={false}
+                />
               </span>
             </div>
             <OwnerButtons commands={commands} />

@@ -1,6 +1,6 @@
 # The tail read and the history pages
 
-Status: not built.
+Status: built in PR 550.
 
 Wave 5. Spec: [thread protocol](../spec.md), sections 5.4, 5.13 and 5.14, and the owner's picks of 2026-12-21, second round (protocol question 7.3).
 

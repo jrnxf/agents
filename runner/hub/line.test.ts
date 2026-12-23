@@ -1,0 +1,368 @@
+// The paths of the line client of `line.ts` when the hub answers with a
+// bad or a refused `welcome`, and when a pairing or a leave comes during a
+// read or a probe. The bugs: a bad `welcome` leaves the line hanging, a
+// pairing in the read of `hub.json` opens a line with the credential of
+// before, a runner that left a hub still asks it for its id, and a stopped
+// line keeps its wake timer.
+//
+// A fake socket, a fake hub pairing with the rules of `pairing.ts`, and a
+// fake clock whose timers fire only when a test moves it.
+import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
+import { expect, test } from "bun:test"
+
+import {
+  openHubLine,
+  type Connect,
+  type LineCore,
+  type LineSocketEvents,
+} from "./line"
+
+import type { Timers } from "./liveness"
+import type { HubPairing, PairedFile } from "./pairing"
+
+type Pending = { at: number; run: () => void; every: number | null }
+
+function fakeClock() {
+  let mono = 0
+  let wall = Date.UTC(2026, 0, 1)
+  let id = 0
+  const pending = new Map<number, Pending>()
+  const add = (run: () => void, ms: number, every: number | null) => {
+    id++
+    pending.set(id, { at: mono + ms, run, every })
+    return id
+  }
+  const timers: Timers = {
+    now: () => wall,
+    setTimeout: (run, ms) => add(run, ms, null),
+    clearTimeout: (handle) => pending.delete(handle as number),
+    setInterval: (run, ms) => add(run, ms, ms),
+    clearInterval: (handle) => pending.delete(handle as number),
+    // Full jitter with a random of almost 1: each wait is just under its cap.
+    random: () => 1 - 1e-6,
+  }
+  return {
+    timers,
+    mono: () => mono,
+    /** The timers that the line holds. */
+    pending: () => pending.size,
+    async advance(ms: number) {
+      const end = mono + ms
+      while (true) {
+        let first: [number, Pending] | null = null
+        for (const entry of pending) {
+          if (
+            entry[1].at <= end &&
+            (first === null || entry[1].at < first[1].at)
+          ) {
+            first = entry
+          }
+        }
+        if (first === null) break
+        const [key, timer] = first
+        wall += timer.at - mono
+        mono = timer.at
+        if (timer.every === null) pending.delete(key)
+        else timer.at += timer.every
+        timer.run()
+        await settle()
+      }
+      wall += end - mono
+      mono = end
+      await settle()
+    },
+    /** The Mac sleeps: the wall clock moves, and no timer fires. */
+    sleep(ms: number) {
+      wall += ms
+    },
+  }
+}
+
+async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise((done) => setImmediate(done))
+}
+
+type FakeSocket = {
+  on: LineSocketEvents
+  at: number
+  authorization: string
+  closed: number | null
+}
+
+const PAIRED: PairedFile = {
+  url: "https://hub.example.com",
+  hub: { id: "hub-1", name: "Hub" },
+  credentialId: "credential-1",
+  credential: "agr_test",
+  pairedAt: 0,
+}
+
+/**
+ * A hub pairing with the rules of `pairing.ts`: a read gives the file as it
+ * was when the read began, and a refusal of a credential that the file no
+ * longer holds changes nothing.
+ */
+function fakePairing() {
+  let paired: PairedFile | null = PAIRED
+  let refusedCode: string | null = null
+  const refused: string[] = []
+  const askedIds: string[] = []
+  /** Each read waits for the next gate in the list, while one is left. */
+  const gates: Promise<void>[] = []
+  const pairing: HubPairing = {
+    state: async () => {
+      if (paired !== null) {
+        return {
+          state: "paired",
+          url: paired.url,
+          hub: paired.hub,
+          line: false,
+        }
+      }
+      return refusedCode === null
+        ? { state: "none" }
+        : { state: "refused", url: PAIRED.url, code: refusedCode }
+    },
+    pair: async () => {
+      paired = { ...PAIRED, credential: "agr_new" }
+      refusedCode = null
+      return pairing.state()
+    },
+    leave: async () => {
+      paired = null
+      refusedCode = null
+      return { state: "none" }
+    },
+    line: async () => {
+      const file = paired
+      await gates.shift()
+      return file
+    },
+    refuse: async (code, credential) => {
+      if (paired === null || paired.credential !== credential) {
+        return pairing.state()
+      }
+      refused.push(code)
+      refusedCode = code
+      paired = null
+      return pairing.state()
+    },
+    hubIdAt: async (url) => {
+      askedIds.push(url)
+      return null
+    },
+  }
+  return { pairing, refused, askedIds, gates }
+}
+
+const core: LineCore = {
+  id: "runner-1",
+  command: () => Promise.reject(new Error("no command in this test")),
+  state: () => null,
+  follow: () => null,
+  threads: () => [],
+  markSeen: () => null,
+  watch: () => () => {},
+  logAfter: () => null,
+}
+
+function startLine(
+  input: {
+    probe?: () => Promise<number | null>
+    gates?: Promise<void>[]
+  } = {},
+) {
+  const clock = fakeClock()
+  const sockets: FakeSocket[] = []
+  const connect: Connect = (_url, authorization, on) => {
+    const socket: FakeSocket = {
+      on,
+      at: clock.mono(),
+      authorization,
+      closed: null,
+    }
+    sockets.push(socket)
+    return {
+      send: () => {},
+      close: (code) => {
+        socket.closed = code
+      },
+      terminate: () => {},
+    }
+  }
+  const fake = fakePairing()
+  fake.gates.push(...(input.gates ?? []))
+  const line = openHubLine({
+    core,
+    pairing: fake.pairing,
+    name: "Mac",
+    folder: import.meta.dir,
+    connect,
+    probe: input.probe ?? (async () => null),
+    timers: clock.timers,
+    log: () => {},
+  })
+  line.start()
+  return { line, clock, sockets, ...fake }
+}
+
+function last(sockets: FakeSocket[]): FakeSocket {
+  const socket = sockets.at(-1)
+  if (socket === undefined) throw new Error("The line opened no socket.")
+  return socket
+}
+
+async function answer(socket: FakeSocket, frame: Record<string, unknown>) {
+  socket.on.open()
+  socket.on.message(JSON.stringify(frame))
+  await settle()
+}
+
+/** Moves the clock until the line opens a new socket. Gives the wait. */
+async function waitForConnect(
+  clock: ReturnType<typeof fakeClock>,
+  sockets: FakeSocket[],
+): Promise<number> {
+  const before = sockets.length
+  const from = clock.mono()
+  for (let ms = 0; ms <= 120_000 && sockets.length === before; ms += 500) {
+    await clock.advance(500)
+  }
+  if (sockets.length === before) {
+    throw new Error("The line did not connect again.")
+  }
+  return last(sockets).at - from
+}
+
+test("a welcome that fails its schema leaves the line hanging until the silence limit", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  const waits: number[] = []
+  for (let i = 0; i < 4; i++) {
+    // A hub id of another type: not an old hub, a bad frame.
+    await answer(last(sockets), {
+      type: "welcome",
+      version: PROTOCOL_VERSION,
+      hub: 123,
+    })
+    expect(last(sockets).closed).toBe(4400)
+    waits.push(await waitForConnect(clock, sockets))
+  }
+  // The backoff of a 4400 of the hub (hub copy spec 5.2), not a tight loop.
+  expect(waits).toEqual([999, 1_999, 3_999, 7_999])
+  await line.stop()
+})
+
+test("a pairing during the read of hub.json opens a line with the credential of before", async () => {
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  const { line, sockets } = startLine({
+    gates: [first.promise, second.promise],
+  })
+  await settle()
+  // The read of the start holds. The owner pairs again, and the line reads
+  // the new file.
+  await line.pair({ url: PAIRED.url, code: "123456" })
+  // The read of before ends first, with the file of before.
+  first.resolve()
+  await settle()
+  second.resolve()
+  await settle()
+  expect(sockets.map((socket) => socket.authorization)).toEqual([
+    "Bearer agr_new",
+  ])
+  await line.stop()
+})
+
+test("a runner that left a hub asks it for its id after a late 401", async () => {
+  const probe = Promise.withResolvers<number | null>()
+  const { line, sockets, askedIds, refused } = startLine({
+    probe: () => probe.promise,
+  })
+  await settle()
+  // The upgrade fails, and its probe holds open.
+  last(sockets).on.close(1006, false)
+  await settle()
+  await line.leave()
+  probe.resolve(401)
+  await settle()
+  expect(askedIds).toEqual([])
+  expect(refused).toEqual([])
+  expect(await line.state()).toEqual({ state: "none" })
+  await line.stop()
+})
+
+test("a line that a newer line replaced keeps its wake timer", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  await answer(last(sockets), {
+    type: "welcome",
+    version: PROTOCOL_VERSION,
+    hub: "hub-1",
+  })
+  last(sockets).on.close(4409, true)
+  await settle()
+  expect(clock.pending()).toBe(0)
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  expect(sockets).toHaveLength(1)
+  await line.stop()
+})
+
+test("a line that a welcome stopped connects again after a wake", async () => {
+  const cases = [
+    // A hub older than the hub id: the pairing and its credential stay.
+    {
+      frame: { type: "welcome", version: PROTOCOL_VERSION },
+      refused: [],
+      state: { state: "refused", url: PAIRED.url, code: "version_hub" },
+    },
+    // A version that this runner does not speak: the pairing stays.
+    {
+      frame: { type: "welcome", version: 0, hub: "hub-1" },
+      refused: [],
+      state: { state: "refused", url: PAIRED.url, code: "version_hub" },
+    },
+    // Another hub: the refusal drops the credential.
+    {
+      frame: { type: "welcome", version: PROTOCOL_VERSION, hub: "hub-2" },
+      refused: ["hub_mismatch"],
+      state: { state: "refused", url: PAIRED.url, code: "hub_mismatch" },
+    },
+  ] as const
+  for (const each of cases) {
+    const { line, clock, sockets, refused, pairing } = startLine()
+    await settle()
+    await answer(last(sockets), each.frame)
+    expect(last(sockets).closed).toBe(1000)
+    expect(refused).toEqual([...each.refused])
+    expect(await line.state()).toEqual(each.state)
+    if (each.refused.length === 0) {
+      expect(await pairing.line()).toEqual(PAIRED)
+    }
+    // The stop holds no timer, so a wake opens nothing.
+    expect(clock.pending()).toBe(0)
+    clock.sleep(10 * 60_000)
+    await clock.advance(5_000)
+    await clock.advance(120_000)
+    expect(sockets).toHaveLength(1)
+    await line.stop()
+  }
+})
+
+test("a foreign server with a bad version keeps the credential", async () => {
+  // Sign-in spec 5.8: the hub id before the version. The server got the
+  // credential with the upgrade, so the refusal must drop it.
+  const { line, sockets, refused, pairing } = startLine()
+  await settle()
+  await answer(last(sockets), { type: "welcome", version: 0, hub: "hub-2" })
+  expect(last(sockets).closed).toBe(1000)
+  expect(refused).toEqual(["hub_mismatch"])
+  expect(await pairing.line()).toBeNull()
+  expect(await line.state()).toEqual({
+    state: "refused",
+    url: PAIRED.url,
+    code: "hub_mismatch",
+  })
+  await line.stop()
+})

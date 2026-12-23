@@ -14,9 +14,10 @@ import {
   type PullRequestView,
   type SessionState,
   type SummaryCardAnswer,
+  type TextPart,
 } from "../protocol"
 import { formatDuration } from "./duration"
-import { openCardOf, type OpenCard } from "./open-card"
+import { openCardOf, partsAt, type OpenCard } from "./open-card"
 
 // --- The pull request view model --------------------------------------------
 // The shape is on the wire now: the summary of a thread carries it
@@ -123,6 +124,12 @@ export type OwnerAction = {
     | "merge"
     | "merge-when-green"
   label: string
+  /**
+   * The label in pieces, with each hidden character apart, for a place
+   * that draws it as a chip. Absent: the label as it is. A place that shows
+   * plain text only (a notification, an accessible name) reads `label`.
+   */
+  labelParts?: readonly TextPart[]
   primary: boolean
   command: OwnerCommand | null
   /** The pull request that the action names, for the merge and fix actions. */
@@ -144,6 +151,12 @@ export type OwnerLabel = {
     | "Done"
   /** One line of text. */
   text: string
+  /**
+   * The text in pieces, with each hidden character apart: the question of
+   * an approval that sends them. Absent: the text as it is. A question card
+   * sends no pieces yet. A place that shows plain text only reads `text`.
+   */
+  textParts?: readonly TextPart[]
   actions: OwnerAction[]
   case: OwnerCase
 }
@@ -325,16 +338,20 @@ function cardActions(card: OpenCard): OwnerAction[] {
   }
   // The first `allow_once` option is primary (spec 5.4).
   const primary = options.find((option) => option.kind === "allow_once")
-  return options.map((option) => ({
-    kind: "option",
-    label: option.label,
-    primary: option === primary,
-    command: {
-      type: "approval.answer",
-      approval: card.id,
-      answer: { option: option.id },
-    },
-  }))
+  return options.map((option, index) => {
+    const labelParts = partsAt(card.parts?.options, index, options.length)
+    return {
+      kind: "option",
+      label: option.label,
+      ...(labelParts === undefined ? {} : { labelParts }),
+      primary: option === primary,
+      command: {
+        type: "approval.answer",
+        approval: card.id,
+        answer: { option: option.id },
+      },
+    }
+  })
 }
 
 /** A row of the table that gives `you` and "Needs you". */
@@ -393,7 +410,9 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
   const ci = prs.find((pr) => pullRequestStatus(pr) === "running")
 
   if (state === "waiting" && card?.kind === "approval") {
-    return needsYou(card.question, cardActions(card), "approval")
+    const label = needsYou(card.question, cardActions(card), "approval")
+    const textParts = card.parts?.question
+    return textParts === undefined ? label : { ...label, textParts }
   }
   if (state === "waiting" && card?.kind === "question") {
     return needsYou(card.question, cardActions(card), "question")
