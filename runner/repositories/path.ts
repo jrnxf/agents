@@ -526,12 +526,13 @@ function climbs(path: string): boolean {
  * `core.hooksPath`, and each program that a command of the config names by
  * its path. A relative program word counts from each folder in `from`.
  * In the config of a git folder that no work tree uses (`unused`), git
- * reads a relative `core.hooksPath` and a relative program word in the work
- * tree that a later `git submodule update` makes, which can be any path of
- * the work tree, so a relative path with `..` is refused: it can lead out
- * of the work tree that the mark trusts. So is a command with `..` anywhere
- * (`cd ..; sh x`), which leaves that work tree before its words run. False
- * when git fails, or when a command holds a path that the rule cannot know.
+ * reads a relative `core.hooksPath` in the work tree that a later `git
+ * submodule update` makes, which can be any path of the work tree, so a
+ * relative path with `..` is refused: it can lead out of the work tree that
+ * the mark trusts. Each command is refused there too: a command can leave
+ * that work tree before its words run (`cd ..`, `cd ~`, `cd {.,}{.,}`), and
+ * git writes no command to the config of a submodule. False when git fails,
+ * or when a command holds a path that the rule cannot know.
  */
 function ownConfig(
   base: string,
@@ -544,12 +545,7 @@ function ownConfig(
   if (text === null) return false
   const named = configPaths(text, homedir())
   if (named.unsafe) return false
-  if (
-    unused &&
-    (named.up || [...named.hooks, ...named.programs].some(climbs))
-  ) {
-    return false
-  }
+  if (unused && (named.commands || named.hooks.some(climbs))) return false
   for (const file of named.files) {
     if (!ownFound(targetOf(base, file, check), check)) return false
   }
@@ -764,11 +760,14 @@ const NOT_FIRST = new Set(["Library", "Downloads"])
 /**
  * True when a mark on the real folder `real` trusts no more than the owner
  * meant (runner spec 5.11). A mark covers each folder below it, so the rule
- * refuses `/`, the home folder and each folder above it, and a folder that
- * holds the temp folder. It refuses a folder that another user owns or can
- * write (`ownFolder`, `aclWrite`), a folder with a file that Claude Code
- * or git loads that is not the owner's alone (`ownLoaded`, `ownGit`), and a
- * folder below one
+ * refuses `/`, the home folder and each folder above it. It refuses the
+ * temp folder, each folder that holds it and each folder in it, by their
+ * real paths (`/var` is a link to `/private/var` on macOS): a sandbox that
+ * lets an agent write the temp folder guards only a `.git` at its top, so
+ * the agent could write the git config of a repository below it. It
+ * refuses a folder that another user owns or can write (`ownFolder`,
+ * `aclWrite`), a folder with a file that Claude Code or git loads that is
+ * not the owner's alone (`ownLoaded`, `ownGit`), and a folder below one
  * that is not the owner's alone (`ownAbove`), so no folder in `/tmp` or
  * `/Users/Shared` holds a mark.
  * With `underHome`, for the first start, the folder must also be strictly
@@ -789,7 +788,15 @@ export function canHoldMark(
     if (NOT_FIRST.has(first) || first.startsWith(".")) return false
   }
   const temp = realFolder(tmpdir())
-  if (temp !== null && covers(real, temp)) return false
+  if (temp !== null && (covers(real, temp) || covers(temp, real))) {
+    return false
+  }
+  // The temp folders of the users of macOS, for a runner with no `TMPDIR`,
+  // whose `tmpdir()` is `/tmp`. The callers pass real paths (`list.ts`,
+  // `migrate.ts`), so `/var/folders` comes as `/private/var/folders`.
+  if (process.platform === "darwin" && covers("/private/var/folders", real)) {
+    return false
+  }
   const check = newCheck()
   return (
     ownFolder(real, check) &&

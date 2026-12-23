@@ -20,16 +20,15 @@ import { ownerTool, trustedPath } from "../system/tools"
  * when the config holds an `includeIf`, whose file git may take later, and
  * when an include path or `core.hooksPath` starts with `~name`, `%(` or
  * `:(`, which git expands or strips to a path that the rule does not know,
- * and when a command starts with `%(` or `:(`. `up` is true when a command
- * holds `..` once its quotes and backslashes are gone (`cd .\.`), so it can
- * leave the folder where git runs it.
+ * and when a command starts with `%(` or `:(`. `commands` is true when the
+ * config holds a command: a key whose value git runs.
  */
 export type ConfigPaths = {
   files: string[]
   hooks: string[]
   programs: string[]
   unsafe: boolean
-  up: boolean
+  commands: boolean
 }
 
 /**
@@ -141,7 +140,7 @@ function extWordsOf(command: string): string[] | null {
  * (`env -S/srv/x`, `ssh -F/srv/x`). A word with no `/` is a program that
  * the shell finds on the PATH, or a plain argument. False when a word holds
  * a path that the rule cannot know: a `$` or a backtick in a word with a
- * `/`, or a `~name`.
+ * `/`, or a `~name`, also after a `:` (`PATH=/a:~bob/bin`).
  */
 function addPrograms(
   words: string[],
@@ -168,7 +167,9 @@ function addPrograms(
       return false
     }
     for (const path of pathsOf(word)) {
-      if (!split && (/[$`]/.test(path) || /^~[^/]/.test(path))) return false
+      if (!split && (/[$`]/.test(path) || /(^|:)~[^/]/.test(path))) {
+        return false
+      }
       programs.add(expandHome(path, home))
     }
   }
@@ -243,7 +244,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
   const hooks = new Set<string>()
   const programs = new Set<string>()
   let unsafe = false
-  let up = false
+  let commands = false
   for (let at = 0; at + 1 < fields.length; at += 2) {
     const origin = fields[at] ?? ""
     const entry = fields[at + 1] ?? ""
@@ -298,7 +299,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
       if (/^[%:]\(/.test(value) || !addCommand(value, home, programs)) {
         unsafe = true
       }
-      if (value.replaceAll(/['"\\]/g, "").includes("..")) up = true
+      commands = true
     }
   }
   return {
@@ -306,7 +307,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     hooks: [...hooks],
     programs: [...programs],
     unsafe,
-    up,
+    commands,
   }
 }
 

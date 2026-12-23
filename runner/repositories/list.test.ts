@@ -425,7 +425,32 @@ describe("the trust mark", () => {
     const home = realpathSync(homedir())
     const shared = tempFolder("runner-trust-shared-")
     chmodSync(shared, 0o777)
-    for (const folder of ["/", home, dirname(home), "/tmp", tmpdir(), shared]) {
+    // A folder in the temp folder, which a sandbox lets an agent write. On
+    // macOS `tmpdir()` is a link path (`/var` is a link to `/private/var`).
+    const inTemp = mkdtempSync(join(tmpdir(), "runner-trust-in-temp-"))
+    cleanups.push(() => rmSync(inTemp, { recursive: true, force: true }))
+    // On macOS, a folder of `/var/folders` outside the temp folder of this
+    // run: the cache folder of the user, which a runner with no `TMPDIR`
+    // could take for any other folder.
+    const caches =
+      process.platform === "darwin"
+        ? [
+            Bun.spawnSync(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"])
+              .stdout.toString()
+              .trim(),
+          ]
+        : []
+    for (const folder of [
+      ...caches,
+      "/",
+      home,
+      dirname(home),
+      "/tmp",
+      tmpdir(),
+      shared,
+      inTemp,
+      realpathSync(inTemp),
+    ]) {
       const answer = await h.socket("/v1/repositories", {
         method: "POST",
         body: { folder, trust: true },
@@ -437,8 +462,8 @@ describe("the trust mark", () => {
     }
     expect(await list(h)).toEqual([])
 
-    // A folder of the owner outside the home folder, such as a repository
-    // on an external volume, stays allowed.
+    // The socket leaves out the rule of the first start: a folder of the
+    // owner in a dot folder of home, or on an external volume, stays allowed.
     const outside = tempFolder("runner-trust-volume-")
     expect((await trust(h, outside)).trusted).toBe(true)
   })
@@ -1295,8 +1320,13 @@ describe("the trust mark", () => {
     git(top, "config", "-f", oldConfig, "core.hooksPath", shared)
     opened(top, "a hooks folder that a submodule config names", shared, 0o777)
     git(top, "config", "-f", oldConfig, "--unset", "core.hooksPath")
-    git(top, "config", "-f", oldConfig, "core.fsmonitor", monitor)
+    const libConfig = join(modules, "lib", "config")
+    git(top, "config", "-f", libConfig, "core.fsmonitor", monitor)
     opened(top, "a monitor that a submodule config names", monitor, 0o777)
+    git(top, "config", "-f", libConfig, "--unset", "core.fsmonitor")
+    // A config that no work tree uses may hold no command at all.
+    git(top, "config", "-f", oldConfig, "core.fsmonitor", monitor)
+    expect(kind(top)).toBe("untrusted")
     git(top, "config", "-f", oldConfig, "--unset", "core.fsmonitor")
 
     // Bug: a `.git` in the folder of a submodule that is not there was not
@@ -1335,6 +1365,10 @@ describe("the trust mark", () => {
     )
     expect(kind(top)).toBe("untrusted")
     git(top, "config", "-f", oldConfig, "core.fsmonitor", "cd '.''.'; true")
+    expect(kind(top)).toBe("untrusted")
+    // Each command there, as braces make `..` with no `.` in sight.
+    const braces = 'set -- {.,}{.,}; cd "$1"; cd "$1"; true'
+    git(top, "config", "-f", oldConfig, "core.fsmonitor", braces)
     expect(kind(top)).toBe("untrusted")
     git(top, "config", "-f", oldConfig, "--unset", "core.fsmonitor")
 

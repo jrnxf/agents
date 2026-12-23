@@ -147,14 +147,14 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/Rewrite.sh",
     ],
     unsafe: false,
-    up: false,
+    commands: true,
   })
   expect(configPaths("", "/home/user")).toEqual({
     files: [],
     hooks: [],
     programs: [],
     unsafe: false,
-    up: false,
+    commands: false,
   })
 })
 
@@ -175,6 +175,7 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["core.pager", 'sh -c "`printf /srv/w/pager.sh`"'],
     ["core.editor", "~bob/bin/edit"],
     ["core.editor", "python3 ~bob"],
+    ["core.fsmonitor", "PATH=/a:~bob/bin x"],
     ["core.fsmonitor", "sh${IFS}monitor.sh"],
     ["core.fsmonitor", "/srv/w/mon\\\nitor.sh"],
     ["alias.st", "!$PWD/../st.sh"],
@@ -201,6 +202,7 @@ test("a command with a path that the shell makes is unsafe", () => {
     // starts with `.` and can make `..`.
     ["core.fsmonitor", "sh /tm?/w/monitor.sh"],
     ["core.fsmonitor", "sh /tm[p]/w/monitor.sh"],
+    ["core.fsmonitor", "sh /tm*/w/monitor.sh"],
     ["core.fsmonitor", "sh .{.,}/.{.,}/w/monitor.sh"],
     ["core.fsmonitor", "cd .?; sh w/monitor.sh"],
     ["core.fsmonitor", "cd .$E.; sh w/monitor.sh"],
@@ -221,22 +223,17 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(unsafe("credential.helper", '!f() { test "$1" = get; }; f')).toBe(
     false,
   )
-  // A command that can leave the folder where git runs it, once the shell
-  // removes its quotes and backslashes.
-  const up = (value: string) =>
-    configPaths(
-      ["file:.git/config", `core.fsmonitor\n${value}`, ""].join("\0"),
-      "/h",
-    ).up
-  for (const value of [
-    "cd ..; sh x",
-    "cd .\\.; sh x",
-    "cd '.''.'; sh x",
-    'cd "."."; sh x',
-  ]) {
-    expect({ value, up: up(value) }).toEqual({ value, up: true })
-  }
-  expect(up("sh vendor/x")).toBe(false)
+  // A config holds a command when a key that git runs has a value: an alias
+  // runs only with a `!`.
+  const commands = (key: string, value: string) =>
+    configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+      .commands
+  expect(commands("core.fsmonitor", 'set -- {.,}{.,}; cd "$1"; sh x')).toBe(
+    true,
+  )
+  expect(commands("alias.st", "!sh x")).toBe(true)
+  expect(commands("alias.st", "status")).toBe(false)
+  expect(commands("core.worktree", "../../../sub")).toBe(false)
 })
 
 // Bug: the rule did not read `hook.<name>.command` (git runs it as a hook)

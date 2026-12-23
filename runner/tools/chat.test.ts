@@ -543,7 +543,6 @@ test("a place that holds the home, temp or data folder shows a file of the owner
   mkdirSync(join(user, "T", "app"), { recursive: true })
   writeFileSync(join(vars, "secret"), "a file of another user")
   writeFileSync(join(user, "T", "draft"), "a temp file of another app")
-  writeFileSync(join(user, "T", "app", "page.html"), "<p>The page.</p>")
   writeFileSync(join(above, "beside"), "a file beside the data folder")
   const place = folder("place-")
   writeFileSync(join(place, "notes.txt"), "the notes")
@@ -577,12 +576,8 @@ test("a place that holds the home, temp or data folder shows a file of the owner
     await refused(vars, "secret")
     await refused(join(user, "T"), "draft")
     await refused(above, "beside")
-    // A folder in the temp folder is a folder of its own.
-    const app = await threadIn(s, join(user, "T", "app"))
-    expect(await show(s, app, { path: "page.html" })).toEqual({
-      error: null,
-      value: "Shown to the owner: page.html",
-    })
+    // No mark covers a folder in the temp folder (runner spec 5.11).
+    expect(await trust(s, join(user, "T", "app"))).toBe(false)
     await refused(user, "T/draft")
     if (process.platform === "darwin") {
       const thread = await threadIn(s, place)
@@ -644,15 +639,10 @@ test.if(process.platform === "darwin")(
       for (const folder of folders) {
         await noShowIn(s, folder, "any")
       }
-      // A folder inside the temp folder of this user is a folder of its own.
+      // No mark covers a folder in the temp folders of the users (runner spec 5.11).
       const app = mkdtempSync(join(temp, "chat-show-app-"))
       cleanups.push(() => rmSync(app, { recursive: true, force: true }))
-      writeFileSync(join(app, "page.html"), "<p>The page.</p>")
-      const thread = await threadIn(s, app)
-      expect(await show(s, thread, { path: "page.html" })).toEqual({
-        error: null,
-        value: "Shown to the owner: page.html",
-      })
+      expect(await trust(s, app)).toBe(false)
     } finally {
       mock.module("node:os", () => realOs)
     }
