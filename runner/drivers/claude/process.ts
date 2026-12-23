@@ -405,7 +405,7 @@ type Row = {
 
 async function processTable(): Promise<Row[]> {
   const ps = Bun.spawn(
-    ["ps", "-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="],
+    [systemTool("ps"), "-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="],
     {
       stdout: "pipe",
       stderr: "ignore",
