@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -136,7 +136,21 @@ ALTER TABLE threads ADD COLUMN state_name TEXT;
 ALTER TABLE threads ADD COLUMN state_since INTEGER;
 `
 
-// Version 9: the ACP agents of the owner (more drivers spec 5.10), and
+// Version 9: the runner switches of Settings (desktop shell spec 5.14): the
+// keep-awake and "resume a cut turn" on the settings row, and the override of
+// "resume a cut turn" for each repository. A repository with no row takes the
+// default of the settings row.
+const VERSION_9 = `
+ALTER TABLE settings ADD COLUMN keep_awake TEXT NOT NULL DEFAULT 'power'
+  CHECK (keep_awake IN ('off', 'power', 'battery'));
+ALTER TABLE settings ADD COLUMN resume_cut_turn INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE repository_settings (
+  repository TEXT PRIMARY KEY NOT NULL,
+  resume_cut_turn INTEGER NOT NULL
+) STRICT;
+`
+
+// Version 10: the ACP agents of the owner (more drivers spec 5.10), and
 // the receipts of the commands of the runner itself (`acp_agent.add` and
 // `acp_agent.remove`). A receipt keeps an HMAC of its command
 // (`./receipt-key.ts`), not the command: an add holds the environment of
@@ -144,7 +158,7 @@ ALTER TABLE threads ADD COLUMN state_since INTEGER;
 // hold the lists of the last session of the agent, as JSON text, or null
 // before one. `IF NOT EXISTS`: a dev store that ran this step under
 // another number before a renumber still opens.
-const VERSION_9 = `
+const VERSION_10 = `
 CREATE TABLE IF NOT EXISTS acp_agents (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL,
@@ -173,6 +187,7 @@ const STEPS = [
   VERSION_7,
   VERSION_8,
   VERSION_9,
+  VERSION_10,
 ]
 
 /**

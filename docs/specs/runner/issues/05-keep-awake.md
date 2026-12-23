@@ -2,7 +2,7 @@
 
 Status: built in PR 437.
 
-The Mac stays awake on power by default. Changing that from the app needs a runner settings path.
+The Mac stays awake on power by default. The owner changes that in Settings, through the runner settings path (tools spec section 5.11).
 
 Wave 2. Spec: [the runner](../spec.md), sections 5.6 and 6 (item 3).
 
