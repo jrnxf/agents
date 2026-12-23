@@ -1,5 +1,5 @@
 import { type ThreadEntry, type ThreadLog } from "@jrnxf/agents/chat/client"
-import { sessionEventSchema } from "@jrnxf/agents/chat/protocol"
+import { userMessageEventSchema } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 
@@ -8,7 +8,7 @@ import { ThreadLogContext } from "@/components/thread/thread-log-context"
 
 // A log as the stream gives it: an answer in turn 1, then a message with
 // three notes. The answer of seq 1 is out of the loaded range.
-const message = sessionEventSchema.parse({
+const message = userMessageEventSchema.parse({
   type: "user.message",
   text: "Look at these",
   notes: [
@@ -61,9 +61,7 @@ describe("the notes of the bubble", () => {
     const log = { entries } as unknown as ThreadLog
     const html = renderToStaticMarkup(
       <ThreadLogContext value={log}>
-        <NoteList
-          notes={message.type === "user.message" ? (message.notes ?? []) : []}
-        />
+        <NoteList notes={message.notes ?? []} />
       </ThreadLogContext>,
     )
     expect(html).toContain("Round the corner")
@@ -72,8 +70,7 @@ describe("the notes of the bubble", () => {
   })
 
   test("a note whose target is gone keeps its copy, and only a shown target can be clicked", () => {
-    const notes = message.type === "user.message" ? (message.notes ?? []) : []
-    const rows = bubbleNotes(notes, entries)
+    const rows = bubbleNotes(message.notes ?? [], entries)
     expect(
       rows.map((r) => [r.number, r.place, r.copy, r.target !== null]),
     ).toEqual([
