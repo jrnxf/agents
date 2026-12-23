@@ -208,7 +208,11 @@ async function makeDriver(
     agents,
   }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
-      return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
+      // The fake of a script starts no task turn: a task plays the start.
+      return makeFakeDriver({
+        sink,
+        script: ({ kind }) => script[kind === "resume" ? "resume" : "start"],
+      })
     }
     if (provider === "codex") {
       const path = codexPath()

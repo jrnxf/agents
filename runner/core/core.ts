@@ -414,6 +414,7 @@ export function startRunner(options: RunnerOptions): Runner {
     if (facts.seq === 0) return null
     const state = host.closed ? "failed" : host.state().state
     const turn = host.closed ? null : host.turn()
+    const tasks = host.tasks()
     return {
       id: host.thread,
       runner: id,
@@ -435,6 +436,7 @@ export function startRunner(options: RunnerOptions): Runner {
       lastCardAnswer: facts.lastCardAnswer,
       limit: facts.limit,
       archived: facts.archived,
+      ...(tasks.length === 0 ? {} : { tasks: [...tasks] }),
       ...pullRequestsOf(host.thread),
     }
   }
