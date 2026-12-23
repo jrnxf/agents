@@ -7,6 +7,8 @@
 // pairing is open, Copy link copies the link of the hub with the code after
 // `#`, and closing an open sheet ends the pairing (`DELETE
 // /v1/pairings/:id`), so a code that the owner no longer shows stops working.
+// A close or a reload of the tab ends it too, and so does the end time on the
+// clock of the browser, which can run ahead of the clock of the hub.
 import {
   deviceClientOf,
   pairingStateOf,
@@ -23,9 +25,11 @@ import {
   CLIENT_LABEL,
   createPairing,
   endPairing,
+  endPairingOnPageHide,
   readPairing,
   refreshAccess,
 } from "@/api/access"
+import { ApiRequestError } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import {
   Sheet,
@@ -199,6 +203,11 @@ function Outcome({
   )
 }
 
+/** A 404 on the read: the hub holds the pairing no more. */
+function isGone(error: unknown): boolean {
+  return error instanceof ApiRequestError && error.status === 404
+}
+
 /** Ends a pairing that the sheet no longer shows. It still ends at its time. */
 function endQuietly(id: string): void {
   endPairing(id).catch((error: unknown) => {
@@ -261,38 +270,59 @@ function PairingBody({ kind, active }: { kind: AccessKind; active: boolean }) {
     if (id !== null) endQuietly(id)
   }, [active])
 
+  // A close or a reload of the tab runs no cleanup of React, so the code
+  // would stay live until its end time.
+  React.useEffect(() => {
+    const onPageHide = () => {
+      const id = held.current
+      held.current = null
+      if (id !== null) endPairingOnPageHide(id)
+    }
+    window.addEventListener("pagehide", onPageHide)
+    return () => window.removeEventListener("pagehide", onPageHide)
+  }, [])
+
   const now = useNow()
   const open = phase.kind === "open" ? phase.pairing : null
-  const { data: status } = useQuery({
+  const { data: status, error } = useQuery({
     queryKey: ["access", "pairing", open?.id],
     queryFn: ({ signal }) =>
       open === null ? null : readPairing(open.id, signal),
     enabled: open !== null && active && open.expiresAt > now,
-    refetchInterval: PAIRING_POLL_MS,
+    refetchInterval: (query) =>
+      isGone(query.state.error) ? false : PAIRING_POLL_MS,
     refetchIntervalInBackground: true,
+    retry: (count, failure) => !isGone(failure) && count < 3,
     gcTime: 0,
   })
+  const gone = isGone(error)
 
   // The code shows only while the pairing is open: a redeem or the end
   // time takes it away.
   const read =
     open !== null && status != null && status.id === open.id ? status : null
   const state = read === null ? "open" : pairingStateOf(read.state)
+  // The hub says the pairing is no longer open.
+  const hubEnded = gone || state !== "open"
   const shown: Phase =
     open === null
       ? phase
       : state === "used" && read?.usedBy != null
         ? { kind: "used", by: read.usedBy }
-        : state === "ended" || state === "used" || open.expiresAt <= now
+        : hubEnded || open.expiresAt <= now
           ? { kind: "ended" }
           : phase
 
-  // A used or ended pairing needs no end, and the list reads the new row.
+  // A pairing that the hub used or ended needs no end, and after a redeem
+  // the list reads the new row. A pairing that ended only on the clock of
+  // the browser may still be open on the hub, so it ends there too.
   React.useEffect(() => {
     if (shown.kind === "open") return
+    const id = held.current
     held.current = null
+    if (id !== null && shown.kind === "ended" && !hubEnded) endQuietly(id)
     if (shown.kind === "used") refreshAccess(client, kind)
-  }, [client, kind, shown.kind])
+  }, [client, hubEnded, kind, shown.kind])
 
   const again = (
     <Button

@@ -23,6 +23,7 @@ import * as React from "react"
 import {
   CLIENT_LABEL,
   devicesQuery,
+  removalWarning,
   useRemoveDevice,
   useRenameDevice,
 } from "@/api/access"
@@ -98,14 +99,21 @@ function failed(what: string, error: unknown) {
   })
 }
 
+const REMOVAL_TEXT = {
+  last: "You will need the command line of the host to pair again.",
+  current:
+    "This device signs out, and needs a new pairing code to sign in again.",
+  other: "It can no longer reach the hub, and its open pages stop.",
+} as const
+
 function DeviceLine({
   row,
-  last,
+  rows,
   now,
 }: {
   row: DeviceRow
-  /** The only device of the hub. */
-  last: boolean
+  /** Each row of the list, for the warning of a removal. */
+  rows: readonly DeviceRow[]
   now: number
 }) {
   const client = deviceClientOf(row.client)
@@ -201,11 +209,7 @@ function DeviceLine({
               Remove {row.name}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {last
-                ? "You will need the command line of the host to pair again."
-                : row.current
-                  ? "This device signs out, and needs a new pairing code to sign in again."
-                  : "It can no longer reach the hub, and its open pages stop."}
+              {REMOVAL_TEXT[removalWarning(row, rows)]}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -294,29 +298,25 @@ function RenameDeviceDialog({
   )
 }
 
-/** Two rows in the shape of a device row, while the list loads. */
+/** One row in the shape of a device row, while the list loads. Most hubs
+ * list one device, so the list then takes no new space. */
 function DeviceRowsSkeleton() {
   return (
-    <>
-      {[0, 1].map((index) => (
-        <div
-          key={index}
-          aria-hidden
-          className="flex min-h-13 items-center gap-3 py-2 not-first:border-t"
-        >
-          <Skeleton className="size-4 shrink-0" />
-          <div className="flex min-w-0 grow flex-col gap-0.5">
-            <span className="flex h-5 items-center">
-              <Skeleton className="h-3 w-36" />
-            </span>
-            <span className="flex h-4.5 items-center">
-              <Skeleton className="h-2.5 w-56" />
-            </span>
-          </div>
-          <Skeleton className="size-7 shrink-0" />
-        </div>
-      ))}
-    </>
+    <div
+      aria-hidden
+      className="flex min-h-13 items-center gap-3 py-2 not-first:border-t"
+    >
+      <Skeleton className="size-4 shrink-0" />
+      <div className="flex min-w-0 grow flex-col gap-0.5">
+        <span className="flex h-5 items-center">
+          <Skeleton className="h-3 w-36" />
+        </span>
+        <span className="flex h-4.5 items-center">
+          <Skeleton className="h-2.5 w-56" />
+        </span>
+      </div>
+      <Skeleton className="size-7 shrink-0" />
+    </div>
   )
 }
 
@@ -348,7 +348,7 @@ function DeviceRows() {
   return (
     <>
       {rows.map((row) => (
-        <DeviceLine key={row.id} row={row} last={rows.length === 1} now={now} />
+        <DeviceLine key={row.id} row={row} rows={rows} now={now} />
       ))}
     </>
   )

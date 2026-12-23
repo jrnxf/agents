@@ -1,6 +1,7 @@
 import {
   expect,
   test,
+  type Browser,
   type BrowserContext,
   type Locator,
   type Page,
@@ -171,7 +172,18 @@ test("a typed code does not sign in the installed web app", async ({
 // redeem itself is proved above, but no other test proves the poll of the
 // sheet against a real redeem, the code after `#` in Copy link, and the end
 // of a code on a close.
-test("the pairing sheet shows Paired after a redeem on another device, and a close ends its code", async ({
+/** A new device that opens the link of an ended code gets the sign-in error. */
+async function expectCodeRefused(browser: Browser, code: string) {
+  const late = await browser.newContext({ baseURL })
+  const latePage = await late.newPage()
+  await latePage.goto(`/pair#${code}`)
+  await expect(latePage.locator('[data-slot="sign-in-error"]')).toHaveText(
+    "This code does not work. It may be used or ended. Ask for a new one.",
+  )
+  await late.close()
+}
+
+test("the pairing sheet shows Paired after a redeem on another device, and a close or the end time ends its code", async ({
   browser,
 }) => {
   const origin = new URL(baseURL).origin
@@ -182,6 +194,8 @@ test("the pairing sheet shows Paired after a redeem on another device, and a clo
   await owner.grantPermissions(["clipboard-read", "clipboard-write"])
   const page = await owner.newPage()
   const log = requestLog(page)
+  // A fake clock of the page only: the hub keeps the real time.
+  await page.clock.install()
   await page.goto("/settings")
   const pairButton = page
     .locator('[data-slot="pair-device"]')
@@ -217,21 +231,24 @@ test("the pairing sheet shows Paired after a redeem on another device, and a clo
   const second = (await shownCode.innerText()).replaceAll("-", "")
   expect(second).not.toBe(code)
   await page.keyboard.press("Escape")
-  await expect
-    .poll(() =>
-      log.filter(
-        (request) =>
-          request.method === "DELETE" &&
-          new URL(request.url).pathname.startsWith("/v1/pairings/"),
-      ),
+  const ends = () =>
+    log.filter(
+      (request) =>
+        request.method === "DELETE" &&
+        new URL(request.url).pathname.startsWith("/v1/pairings/"),
     )
-    .toHaveLength(1)
-  const late = await browser.newContext({ baseURL })
-  const latePage = await late.newPage()
-  await latePage.goto(`/pair#${second}`)
-  await expect(latePage.locator('[data-slot="sign-in-error"]')).toHaveText(
-    "This code does not work. It may be used or ended. Ask for a new one.",
-  )
-  await late.close()
+  await expect.poll(ends).toHaveLength(1)
+  await expectCodeRefused(browser, second)
+
+  // The clock of the browser runs ahead of the clock of the hub: the sheet
+  // shows the code as ended, so the hub must end it too.
+  await expect(sheet).toHaveCount(0)
+  await pairButton.click()
+  const third = (await shownCode.innerText()).replaceAll("-", "")
+  await page.clock.fastForward("10:30")
+  await expect(sheet.locator('[data-slot="pairing-ended"]')).toBeVisible()
+  await expect(shownCode).toHaveCount(0)
+  await expect.poll(ends).toHaveLength(2)
+  await expectCodeRefused(browser, third)
   await owner.close()
 })

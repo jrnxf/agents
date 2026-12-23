@@ -601,8 +601,26 @@ function PairedRunnerCard({ row, now }: { row: RunnerAccessRow; now: number }) {
  * cards above, so a late answer moves nothing that shows.
  */
 function PairedRunnerCards() {
-  const { data } = useQuery(runnersAccessQuery)
+  const { data, isError, refetch } = useQuery(runnersAccessQuery)
   const now = useNow()
+  if (data === undefined && isError) {
+    return (
+      <section
+        data-slot="paired-runners-failed"
+        className={cn(machineBox.card, "flex items-center gap-3 px-4 py-3")}
+      >
+        <p
+          role="alert"
+          className="grow text-xs leading-4.5 text-muted-foreground"
+        >
+          The paired machines did not load.
+        </p>
+        <Button variant="outline" size="sm" onClick={() => void refetch()}>
+          Try again
+        </Button>
+      </section>
+    )
+  }
   if (data === undefined) return null
   return (
     <>

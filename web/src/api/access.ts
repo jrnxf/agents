@@ -104,12 +104,30 @@ export function useRemoveRunner() {
   })
 }
 
-/** `POST /v1/pairings`: a new pairing, with its code and its link. */
+/**
+ * `POST /v1/pairings`: a new pairing, with its code and its link. The link
+ * must be `/pair` with the code in the fragment and no query, so the code
+ * never reaches a server through the address (sign-in spec section 4).
+ */
 export async function createPairing(
   kind: AccessKind,
   signal?: AbortSignal,
 ): Promise<Pairing> {
-  return pairingSchema.parse(await api.post("/v1/pairings", { kind }, signal))
+  const pairing = pairingSchema.parse(
+    await api.post("/v1/pairings", { kind }, signal),
+  )
+  if (!isPairingLink(pairing.link, pairing.code)) {
+    throw new Error("The hub gave a pairing link of another shape.")
+  }
+  return pairing
+}
+
+/** `https://<hub>/pair#<code>`: the code only in the fragment. */
+export function isPairingLink(link: string, code: string): boolean {
+  const url = new URL(link)
+  return (
+    url.pathname === "/pair" && url.search === "" && url.hash === `#${code}`
+  )
 }
 
 /** `GET /v1/pairings/:id`: open, used (and by whom) or ended. No code. */
@@ -123,6 +141,34 @@ export async function readPairing(
 /** `DELETE /v1/pairings/:id`: ends an open pairing. */
 export function endPairing(id: string): Promise<undefined> {
   return api.delete<undefined>(pairingPath(id))
+}
+
+/**
+ * Ends a pairing while the page goes away (a close or a reload of the tab).
+ * `keepalive` lets the request outlive the page. A beacon cannot say it
+ * carries JSON, which each state change of the service must.
+ */
+export function endPairingOnPageHide(id: string): void {
+  void fetch(pairingPath(id), {
+    method: "DELETE",
+    keepalive: true,
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+  }).catch(() => undefined)
+}
+
+/**
+ * The warning of a removal. `last`: the current device is the only one that
+ * is not expired, so after it no device can make a pairing, and only the
+ * command line of the host can pair again.
+ */
+export function removalWarning(
+  row: DeviceRow,
+  rows: readonly DeviceRow[],
+): "last" | "current" | "other" {
+  if (!row.current) return "other"
+  const others = rows.filter((each) => each.id !== row.id && !each.expired)
+  return others.length === 0 ? "last" : "current"
 }
 
 /** After a pairing is used, the lists read again to show the new row. */
