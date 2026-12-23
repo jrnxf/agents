@@ -148,20 +148,36 @@ export type NewPullRequest = {
 /** The number and the link of a pull request. */
 export type PullRequestRef = { number: number; url: string }
 
+/**
+ * The answer of a sign-in check: a sign-in, or `timeout` when `gh auth
+ * status` gave no answer in its time limit. A slow machine is not signed
+ * out, so the caller keeps what it knew and checks again soon.
+ */
+export type GithubSignInCheck = GithubSignIn | "timeout"
+
 export type GithubClient = {
   /**
    * The sign-in of `gh` for github.com. `missing`: no `gh` in the `PATH`.
-   * It never throws: a time-out or another failure reads as signed out.
+   * `timeout`: no answer in the time limit. It never throws: another
+   * failure reads as signed out.
    */
-  signIn(): Promise<GithubSignIn>
+  signIn(signal?: AbortSignal): Promise<GithubSignInCheck>
   /** One read of a pull request. It throws a `GithubError`. */
-  read(repository: Repository, number: number): Promise<PullRequestRead>
+  read(
+    repository: Repository,
+    number: number,
+    signal?: AbortSignal,
+  ): Promise<PullRequestRead>
   /**
    * The open pull request whose head is `branch` in the same repository,
    * or null. A branch that is the default branch of the repository gets
    * null. It throws a `GithubError`.
    */
-  find(repository: Repository, branch: string): Promise<FoundPullRequest | null>
+  find(
+    repository: Repository,
+    branch: string,
+    signal?: AbortSignal,
+  ): Promise<FoundPullRequest | null>
   /** The default branch of a repository. It throws a `GithubError`. */
   defaultBranch(repository: Repository): Promise<string>
   /**
@@ -181,7 +197,10 @@ export type GithubClient = {
     change: { title?: string; body?: string },
   ): Promise<void>
   /** The first merge method that the repository allows. */
-  mergeMethod(repository: Repository): Promise<MergeMethod>
+  mergeMethod(
+    repository: Repository,
+    signal?: AbortSignal,
+  ): Promise<MergeMethod>
   /**
    * Merges now, only while the head is `head` (`--match-head-commit`). It
    * throws a `GithubError`.
@@ -191,14 +210,23 @@ export type GithubClient = {
     number: number,
     head: string,
     method: MergeMethod,
+    signal?: AbortSignal,
   ): Promise<void>
   /**
    * Turns off GitHub auto-merge that is on for a pull request. The runner
    * never turns it on (spec 5.9).
    */
-  disableAuto(repository: Repository, number: number): Promise<void>
+  disableAuto(
+    repository: Repository,
+    number: number,
+    signal?: AbortSignal,
+  ): Promise<void>
   /** Marks a draft ready for review. It throws a `GithubError`. */
-  ready(repository: Repository, number: number): Promise<void>
+  ready(
+    repository: Repository,
+    number: number,
+    signal?: AbortSignal,
+  ): Promise<void>
   /**
    * The log of the failed steps of one failed check of a pull request, from
    * `gh run view --log-failed`: its last `LOG_TAIL_BYTES`, with `cut` true
@@ -533,6 +561,7 @@ export function makeGithubClient(
     query: string,
     fields: Record<string, string>,
     numbers: Record<string, number> = {},
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const args = ["api", "--hostname", HOST, "-f", `query=${query}`]
     for (const [key, value] of Object.entries(fields)) {
@@ -544,7 +573,7 @@ export function makeGithubClient(
       args.push("-F", `${key}=${value}`)
     }
     args.push("--", "graphql")
-    const done = await run(args)
+    const done = await run(args, "pipe", signal === undefined ? {} : { signal })
     if (done.code !== 0) throw new GithubError(failureOf(done))
     try {
       return JSON.parse(done.out) as unknown
@@ -564,7 +593,7 @@ export function makeGithubClient(
   }
 
   return {
-    async signIn() {
+    async signIn(signal) {
       // `--hostname`: with no host, a bad sign-in of any host fails the
       // command (`gh auth status --help`). `--active`: only the account
       // that `gh` uses. Its output holds a masked token, so it goes nowhere.
@@ -572,17 +601,21 @@ export function makeGithubClient(
         const done = await run(
           ["auth", "status", "--hostname", HOST, "--active"],
           "ignore",
+          signal === undefined ? {} : { signal },
         )
         return done.code === 0 ? "signed_in" : "signed_out"
       } catch (error) {
         if (error instanceof GithubError && error.kind === "missing") {
           return "missing"
         }
+        if (error instanceof GithubError && error.kind === "timeout") {
+          return "timeout"
+        }
         return "signed_out"
       }
     },
 
-    async read(repository, number) {
+    async read(repository, number, signal) {
       if (!Number.isSafeInteger(number) || number < 1) {
         throw new GithubError("not_found")
       }
@@ -590,19 +623,21 @@ export function makeGithubClient(
         READ_QUERY,
         { owner: repository.owner, name: repository.name },
         { number },
+        signal,
       )
       const read = readOf(answer)
       if (read === null) throw new GithubError("not_found")
       return read
     },
 
-    async find(repository, branch) {
+    async find(repository, branch, signal) {
       if (!isBranchName(branch)) return null
-      const answer = await graphql(FIND_QUERY, {
-        owner: repository.owner,
-        name: repository.name,
-        branch,
-      })
+      const answer = await graphql(
+        FIND_QUERY,
+        { owner: repository.owner, name: repository.name, branch },
+        {},
+        signal,
+      )
       return foundOf(answer, branch)
     },
 
@@ -693,7 +728,7 @@ export function makeGithubClient(
       })
     },
 
-    async mergeMethod(repository) {
+    async mergeMethod(repository, signal) {
       const result = await graphql(
         `
           query ($owner: String!, $name: String!) {
@@ -705,6 +740,8 @@ export function makeGithubClient(
           }
         `,
         { owner: repository.owner, name: repository.name },
+        {},
+        signal,
       )
       const settings = asNode(asNode(asNode(result)?.data)?.repository)
       if (settings?.squashMergeAllowed === true) return "squash"
@@ -713,32 +750,35 @@ export function makeGithubClient(
       throw new GithubError("failed", "GitHub gave no allowed merge method.")
     },
 
-    async merge(repository, number, head, method) {
+    async merge(repository, number, head, method, signal) {
       checkNumber(number)
-      await write([
-        "pr",
-        "merge",
-        String(number),
-        repoFlag(repository),
-        `--${method}`,
-        `--match-head-commit=${head}`,
-      ])
+      await write(
+        [
+          "pr",
+          "merge",
+          String(number),
+          repoFlag(repository),
+          `--${method}`,
+          `--match-head-commit=${head}`,
+        ],
+        signal === undefined ? {} : { signal },
+      )
     },
 
-    async disableAuto(repository, number) {
+    async disableAuto(repository, number, signal) {
       checkNumber(number)
-      await write([
-        "pr",
-        "merge",
-        String(number),
-        repoFlag(repository),
-        "--disable-auto",
-      ])
+      await write(
+        ["pr", "merge", String(number), repoFlag(repository), "--disable-auto"],
+        signal === undefined ? {} : { signal },
+      )
     },
 
-    async ready(repository, number) {
+    async ready(repository, number, signal) {
       checkNumber(number)
-      await write(["pr", "ready", String(number), repoFlag(repository)])
+      await write(
+        ["pr", "ready", String(number), repoFlag(repository)],
+        signal === undefined ? {} : { signal },
+      )
     },
 
     async failedLog(repository, number, check) {
