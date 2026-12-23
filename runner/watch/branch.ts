@@ -10,7 +10,7 @@ import {
   type Repository,
 } from "../github/client"
 import { runLimited } from "../github/limited"
-import { ownerTool } from "../system/tools"
+import { ownerTool, trustedPath } from "../system/tools"
 
 import type { ThreadPlace } from "@jrnxf/agents/chat/protocol"
 
@@ -29,6 +29,8 @@ async function git(folder: string, args: readonly string[]) {
       stderr: "ignore",
       env: {
         ...process.env,
+        // A program that git runs comes from a trusted folder too.
+        PATH: trustedPath(),
         // A read takes no lock of the index, so it never stops a git
         // command of the agent or of the owner.
         GIT_OPTIONAL_LOCKS: "0",

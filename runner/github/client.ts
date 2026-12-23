@@ -1,6 +1,6 @@
-import { ownerTool } from "../system/tools"
 // The GitHub client of the runner (tools for threads spec 5.1 and 5.9). It
-// runs the `gh` of the owner's shell `PATH` (`ownerTool`), and `gh` holds the
+// runs the `gh` of a trusted folder of the owner's shell `PATH`, with only
+// those folders on its `PATH` (`ownerTool`, `trustedPath`). `gh` holds the
 // owner's sign-in: the runner never reads a GitHub token (rule 7).
 //
 // Each call:
@@ -11,6 +11,8 @@ import { ownerTool } from "../system/tools"
 // - has a time limit, after which the process group of `gh` is killed;
 // - keeps the output of `gh auth status` out of each log: it holds a masked
 //   token line, so the check reads only the exit code.
+
+import { ownerTool, trustedPath } from "../system/tools"
 import {
   RunAborted,
   runLimited,
@@ -540,6 +542,8 @@ export function makeGithubClient(
         env: {
           ...process.env,
           ...options.env,
+          // A program that gh runs, such as git, comes from a trusted folder.
+          PATH: trustedPath(),
           // No prompt, no colour, no update check.
           GH_PROMPT_DISABLED: "1",
           GH_NO_UPDATE_NOTIFIER: "1",

@@ -8,7 +8,7 @@
 // thread queues the message (`can.send.whileBusy: "queue"`).
 import * as acp from "@agentclientprotocol/sdk"
 import { spawn, type ChildProcess } from "node:child_process"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { Readable, Writable } from "node:stream"
 
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
@@ -46,6 +46,25 @@ const stderrKeep = 4096
 
 /** The JSON-RPC code of an ACP agent that needs a sign-in. */
 const authRequired = -32_000
+
+/**
+ * The program of an ACP agent. An absolute path is the owner's own pick. A
+ * bare name comes from a trusted folder of the `PATH` (`findOwnerTool`). A
+ * relative path is refused: it would resolve against the thread folder,
+ * which the agent writes.
+ */
+export function agentCommand(
+  command: string,
+  path: string | undefined,
+): string {
+  if (isAbsolute(command)) return command
+  if (command.includes("/")) {
+    throw new Error(
+      `The command ${command} is a relative path. Give an absolute path or a name on the PATH.`,
+    )
+  }
+  return findOwnerTool(command, path) ?? join("/usr/bin", command)
+}
 
 /** The command of one ACP agent, as the owner names it (spec section 7.2). */
 export type AcpAgent = {
@@ -724,10 +743,7 @@ export function makeAcpDriver(
 
   function startProcess(turn: Turn): Proc {
     const env = { ...process.env, ...agent.env }
-    // A bare name comes from the safe folders of the PATH, not from one that
-    // an agent can write.
-    const command =
-      findOwnerTool(agent.command, env.PATH) ?? join("/usr/bin", agent.command)
+    const command = agentCommand(agent.command, env.PATH)
     const child = spawn(command, [...(agent.args ?? [])], {
       cwd: config.cwd,
       env,

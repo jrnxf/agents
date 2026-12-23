@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, sep } from "node:path"
 
-import { ownerTool } from "../system/tools"
+import { ownerTool, trustedPath } from "../system/tools"
 import { isBranchName, repositoryOfRemote, type Repository } from "./client"
 import {
   RunAborted,
@@ -94,6 +94,8 @@ async function git(
           GIT_OBJECT_DIRECTORY: undefined,
           GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
           ...more.env,
+          // ssh and a credential helper come from a trusted folder too.
+          PATH: trustedPath(),
           GIT_TERMINAL_PROMPT: "0",
           // The Git Credential Manager opens no window.
           GCM_INTERACTIVE: "never",

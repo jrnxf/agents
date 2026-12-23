@@ -24,7 +24,11 @@ import { spawn } from "node:child_process"
 import { homedir } from "node:os"
 import { Readable, Writable } from "node:stream"
 
-import { scrubSecrets, type AcpAgent } from "../drivers/acp/driver"
+import {
+  agentCommand,
+  scrubSecrets,
+  type AcpAgent,
+} from "../drivers/acp/driver"
 import { killGroup } from "../drivers/claude/process"
 
 import type {
@@ -67,9 +71,18 @@ export async function checkAcpAgent(
 ): Promise<AcpCheck> {
   const scrub = (text: string) => scrubSecrets(text, process.env, agent.env)
   const terminal = `Run \`${agent.command}\` in a terminal to see why.`
-  const child = spawn(agent.command, [...(agent.args ?? [])], {
+  const env = { ...process.env, ...agent.env }
+  // A bare name runs from a trusted folder of the `PATH` only, as in the
+  // driver: an agent can write the home folder.
+  let command: string
+  try {
+    command = agentCommand(agent.command, env.PATH)
+  } catch (error) {
+    return { ready: false, reason: messageOf(error) }
+  }
+  const child = spawn(command, [...(agent.args ?? [])], {
     cwd: homedir(),
-    env: { ...process.env, ...agent.env },
+    env,
     detached: true,
     stdio: ["pipe", "pipe", "pipe"],
   })

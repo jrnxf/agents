@@ -210,8 +210,7 @@ export async function waitForCodexModels(): Promise<void> {
   clearTimeout(timer)
 }
 
-export function codexProvider() {
-  const path = codexPath()
+export function codexProvider(path = codexPath()) {
   if (!path) {
     cached = undefined
     return unavailable(installCodex)

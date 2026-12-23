@@ -28,7 +28,7 @@ import { lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
-import { ownerTool } from "../system/tools"
+import { ownerTool, trustedPath } from "../system/tools"
 
 /** The time limit of one read, in ms. */
 export const CHANGES_LIMIT_MS = 2_000
@@ -122,6 +122,8 @@ async function git(
     stderr: "pipe",
     env: {
       ...process.env,
+      // A program that git runs comes from a trusted folder too.
+      PATH: trustedPath(),
       // A read takes no lock of the index, so it never stops a git command
       // of the agent or of the owner.
       GIT_OPTIONAL_LOCKS: "0",
@@ -318,6 +320,7 @@ async function countAgainstBlob(
     signal,
     stdout: "pipe",
     stderr: "ignore",
+    env: { ...process.env, PATH: trustedPath() },
   })
   const [code, diff] = await Promise.all([
     blob.exited,
