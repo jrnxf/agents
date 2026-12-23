@@ -110,6 +110,12 @@ export type Play = {
    * gave the rest of its answer before it read the interrupt.
    */
   lateStop?: boolean
+  /**
+   * Runs at each change of a model, a mode or an effort, before it counts.
+   * A rejection is a change that Claude Code refused, and a promise that
+   * never settles is a change that Claude Code never answers.
+   */
+  onChange?: (change: Record<string, unknown>) => void | Promise<void>
 }
 
 export type FakeCall = {
@@ -121,6 +127,8 @@ export type FakeCall = {
   played: number
   /** Each change of the model, the mode or the effort while it ran. */
   changes: Record<string, unknown>[]
+  /** The ids of the tasks that `stopTask` got. */
+  stoppedTasks: string[]
 }
 
 // The read-back of a user message that the driver wrote, in the shape of
@@ -186,6 +194,7 @@ export function fakeQuery(plays: Play[]) {
       interrupts: 0,
       played: 0,
       changes: [],
+      stoppedTasks: [],
     }
     let cancelAsk: (() => void) | null = null
     calls.push(call)
@@ -409,14 +418,20 @@ export function fakeQuery(plays: Play[]) {
         notify()
         return undefined
       },
+      stopTask: async (task: string) => {
+        call.stoppedTasks.push(task)
+      },
       setModel: async (model?: string) => {
+        await play.onChange?.({ model })
         call.changes.push({ model })
       },
       setPermissionMode: async (mode: string) => {
+        await play.onChange?.({ mode })
         call.changes.push({ mode })
         return { mode }
       },
       applyFlagSettings: async (settings: Record<string, unknown>) => {
+        await play.onChange?.(settings)
         call.changes.push(settings)
       },
     }) as unknown as Query

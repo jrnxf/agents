@@ -274,6 +274,8 @@ export function redactedSink(
       return sink.question(turn, clean(request))
     },
     saved: (data) => sink.saved(clean(data)),
+    begin: (turn, model) => sink.begin(turn, model),
+    tasks: (list) => sink.tasks(clean(list)),
     process: (turn, pid) => sink.process(turn, pid),
     exited: (turn, pid, end) => sink.exited(turn, pid, end),
     mode: (turn, mode) => sink.mode(turn, mode),
