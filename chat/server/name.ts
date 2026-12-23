@@ -32,10 +32,12 @@ export const MARK_STACK = /(?<=[\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]/u
 
 // A character that shows nothing: a format character (`\p{Cf}`: the
 // zero-width characters, the soft hyphen, the tag characters U+E0000 to
-// U+E007F and the bidi controls), or a Default_Ignorable_Code_Point (the
+// U+E007F and the bidi controls), a Default_Ignorable_Code_Point (the
 // variation selectors, the Hangul fillers and the unassigned code points
-// that a font draws as nothing).
-const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u
+// that a font draws as nothing), the braille blank (U+2800), which draws
+// as a space that no trim removes, or a lone surrogate (`\p{Cs}`), which a
+// font draws as nothing or as a box.
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800\p{Cs}]/u
 
 const UNPLAIN = new RegExp(
   `${BREAKING.source}|${INVISIBLE.source}|${MARK_STACK.source}|\\\\`,
