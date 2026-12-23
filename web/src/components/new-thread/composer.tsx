@@ -7,7 +7,11 @@ import { useNavigate } from "@tanstack/react-router"
 import * as React from "react"
 
 import { sizeLabel } from "@/api/attachments"
-import { repositoryMode, type StartAgent } from "@/api/new-thread-view"
+import {
+  openingAgent,
+  repositoryMode,
+  type StartAgent,
+} from "@/api/new-thread-view"
 import { runQuery, useModelPick, useStartRun } from "@/api/queries"
 import { PromptInputAttachment } from "@/components/ai/prompt-input"
 import { ComposerShell } from "@/components/chat/composer"
@@ -132,11 +136,7 @@ export function NewThreadComposer({
   // The agent of the box: the one of the URL, else the default of Settings,
   // else the first. A chip can put an agent here that takes no text.
   const [picked, setPicked] = React.useState<StartAgent | null>(null)
-  const agent =
-    picked ??
-    agents.find((a) => a.id === wantedAgent) ??
-    agents.find((a) => a.id === wanted.agent) ??
-    agents[0]
+  const agent = picked ?? openingAgent(agents, wantedAgent, wanted.agent)
 
   const [text, setText] = React.useState("")
   // The model and the effort that the owner picked in this box, for the

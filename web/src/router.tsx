@@ -17,7 +17,12 @@ import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { startPlanLimits } from "@/api/limits"
 import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
-import { chipAgents, repositoryMode, textAgents } from "@/api/new-thread-view"
+import {
+  chipAgents,
+  openingAgent,
+  repositoryMode,
+  textAgents,
+} from "@/api/new-thread-view"
 import {
   hasProtocolSource,
   isProtocolThread,
@@ -64,6 +69,7 @@ import { hostLoader, hostScreen } from "@/components/workspace/parts"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
 import { isPhoneNow, useIsPhone } from "@/hooks/use-media-query"
 import { shell, readsHost } from "@/lib/shell"
+import { useWantedDefaults } from "@/lib/thread-defaults"
 import {
   AgentScreen,
   AgentSkeleton,
@@ -130,10 +136,12 @@ const shellRoute = createRoute({
 // one that ran last comes first. Both load here, so the chips do not move.
 // An agent that picks its repository at each start sets the shape of the
 // composer with the repository of its last run, so its runs load here too.
-// The repository list does not hold the loader: the page waits for it under
-// the skeleton, 3s at most (useListWait).
+// The repository list does not hold the loader: when the composer opens on
+// such an agent, the page waits for it under the skeleton, 3s at most from
+// the start of the load (useListWait).
 const shapeWait = 3000
 const newThreadLoader = async () => {
+  const started = Date.now()
   const client = await protocolClient()
   if (client !== null) {
     const down = await Promise.all([
@@ -143,7 +151,7 @@ const newThreadLoader = async () => {
       () => false,
       () => true,
     )
-    return { client, down, pick: false }
+    return { client, down, texts: [], started }
   }
   const [agents] = await Promise.all([
     queryClient.ensureQueryData(agentsQuery),
@@ -163,7 +171,12 @@ const newThreadLoader = async () => {
       queryClient.prefetchQuery(recentQuery(agent.id)),
     ),
   )
-  return { client: null, down: false, pick: pick.length > 0 }
+  return {
+    client: null,
+    down: false,
+    texts: textAgents(agents.agents),
+    started,
+  }
 }
 
 type NewThreadData = Awaited<ReturnType<typeof newThreadLoader>>
@@ -178,12 +191,19 @@ function NewThreadPendingBody() {
 
 function NewThreadBody({
   agent,
-  data: { client, down, pick },
+  data: { client, down, texts, started },
 }: {
   agent: string | undefined
   data: NewThreadData
 }) {
-  const waiting = useListWait(pick)
+  // The composer takes its shape from the agent it opens on, so only that
+  // agent makes the page wait.
+  const wanted = useWantedDefaults()
+  const opening = openingAgent(texts, agent, wanted.agent)
+  const waiting = useListWait(
+    opening !== undefined && repositoryMode(opening).kind === "pick",
+    started,
+  )
   if (client !== null) {
     return (
       <ProtocolNewThreadPage
@@ -200,12 +220,13 @@ function NewThreadBody({
 }
 
 /**
- * True while the page waits for the repository list under the skeleton: an
- * agent picks its repository at each start, the list has not come, and 3s
- * have not passed. The first failure ends the wait, and the composer shows
- * it. This read asks no second time: the composer does that.
+ * True while the page waits for the repository list under the skeleton: the
+ * opening agent picks its repository at each start, the list has not come,
+ * and 3s have not passed since the load started. The first failure ends the
+ * wait, while the read of the loader goes on with its retries. This observer
+ * starts no read of its own: it joins the one of the loader.
  */
-function useListWait(pick: boolean): boolean {
+function useListWait(pick: boolean, started: number): boolean {
   const list = useQuery({
     ...repositoriesQuery,
     enabled: pick,
@@ -215,9 +236,12 @@ function useListWait(pick: boolean): boolean {
   const [late, setLate] = React.useState(false)
   React.useEffect(() => {
     if (!pick) return
-    const timer = setTimeout(() => setLate(true), shapeWait)
+    const timer = setTimeout(
+      () => setLate(true),
+      Math.max(0, started + shapeWait - Date.now()),
+    )
     return () => clearTimeout(timer)
-  }, [pick])
+  }, [pick, started])
   return pick && list.isPending && list.failureCount === 0 && !late
 }
 
