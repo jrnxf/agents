@@ -1,6 +1,6 @@
 # The Mac app keeps a hub credential and reaches the hub through the main process
 
-Status: built in PR 629.
+Status: built in PR 629. Open: whether an update of the app raises a Keychain prompt (spec 5.7). The check needs two packaged builds in a row and can open a prompt, so the owner runs it.
 
 Wave 4. Spec: [sign-in and pairing](../spec.md), section 5.7 ("Pair a hub" steps 2 to 4, "The window reaches the hub through the main process" and "Where the credential lives"), and "done when" item 4 (its renderer half) and item 9. The owner's pick: section 6.1.3.
 
