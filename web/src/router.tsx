@@ -203,17 +203,23 @@ function NewThreadBody({
 /**
  * True while the page waits for the repository list under the skeleton: an
  * agent picks its repository at each start, the list has not come, and 3s
- * have not passed. A failed list ends the wait, and the composer shows it.
+ * have not passed. The first failure ends the wait, and the composer shows
+ * it. This read asks no second time: the composer does that.
  */
 function useListWait(pick: boolean): boolean {
-  const list = useQuery({ ...repositoriesQuery, enabled: pick, retry: false })
+  const list = useQuery({
+    ...repositoriesQuery,
+    enabled: pick,
+    retry: false,
+    retryOnMount: false,
+  })
   const [late, setLate] = React.useState(false)
   React.useEffect(() => {
     if (!pick) return
     const timer = setTimeout(() => setLate(true), shapeWait)
     return () => clearTimeout(timer)
   }, [pick])
-  return pick && list.isPending && !late
+  return pick && list.isPending && list.failureCount === 0 && !late
 }
 
 /** `?agent=` of the new thread page: the agent that the form picks. */
