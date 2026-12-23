@@ -174,7 +174,11 @@ test("the provider list answers at once while the check of an agent hangs", () =
 
 test("a removed agent leaves no copy of its environment in the store folder", () => {
   const at = folder()
-  const secret = "sk-removed-secret-0123456789"
+  // About 13KB, so the value goes to overflow pages. A delete in the default
+  // `secure_delete` mode of Bun (FAST) clears a value in the page of its row,
+  // and leaves overflow pages that go to the free list as they were.
+  const prefix = "sk-removed-secret-"
+  const secret = (prefix + "x".repeat(200)).repeat(60)
   const agents = makeAcpAgents({
     rows: store(at).acpAgents,
     check: () => Promise.resolve({ ready: true }),
@@ -188,7 +192,7 @@ test("a removed agent leaves no copy of its environment in the store folder", ()
   }
   const inFolder = () =>
     readdirSync(at).filter((name) =>
-      readFileSync(join(at, name)).includes(secret),
+      readFileSync(join(at, name)).includes(prefix),
     )
   expect(inFolder()).not.toEqual([])
 
