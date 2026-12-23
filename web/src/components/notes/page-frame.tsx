@@ -20,7 +20,11 @@ import { flushSync } from "react-dom"
 import { AGENT_FRAME_SANDBOX } from "../../../../desktop/contract"
 import { NotePopover } from "./note-popover"
 import { pageAnchorOf, pickCopy, type PageRef } from "./page-anchor"
-import { PAGE_LAYER_PATH, pageDocument } from "./page-document"
+import {
+  PAGE_LAYER_PATH,
+  pageDocument,
+  type PageDocument,
+} from "./page-document"
 import {
   openPageChannel,
   type PageChannel,
@@ -47,7 +51,7 @@ export type PageFrameProps = {
 export function PageFrame(props: PageFrameProps): React.ReactElement {
   const threadId = useThreadActions()?.threadId
   // A new nonce for each new page.
-  const srcDoc = React.useMemo(
+  const frameDocument = React.useMemo(
     () =>
       pageDocument(props.html, new URL(PAGE_LAYER_PATH, location.origin).href),
     [props.html],
@@ -55,10 +59,10 @@ export function PageFrame(props: PageFrameProps): React.ReactElement {
   if (props.page === undefined || threadId === undefined) {
     return (
       <iframe
-        key={srcDoc}
+        key={frameDocument.srcdoc}
         className={cn("rounded-md border bg-background", props.className)}
         sandbox={AGENT_FRAME_SANDBOX}
-        srcDoc={srcDoc}
+        srcDoc={frameDocument.srcdoc}
         title={props.title}
       />
     )
@@ -67,8 +71,8 @@ export function PageFrame(props: PageFrameProps): React.ReactElement {
   // loads a second time loses its channel.
   return (
     <NotedPageFrame
-      key={srcDoc}
-      srcDoc={srcDoc}
+      key={frameDocument.srcdoc}
+      frameDocument={frameDocument}
       title={props.title}
       page={props.page}
       className={props.className}
@@ -78,13 +82,13 @@ export function PageFrame(props: PageFrameProps): React.ReactElement {
 }
 
 function NotedPageFrame({
-  srcDoc,
+  frameDocument,
   title,
   page,
   className,
   threadId,
 }: {
-  srcDoc: string
+  frameDocument: PageDocument
   title: string
   page: PageRef
   className?: string
@@ -107,6 +111,8 @@ function NotedPageFrame({
     if (element === null) return
     const opened = openPageChannel({
       frame: element,
+      // The key of this component is the document, so the nonce is fixed.
+      nonce: frameDocument.nonce,
       window,
       onReady: () => opened.send({ type: "pick-mode", on: pickingRef.current }),
       onPick: setPick,
@@ -116,7 +122,7 @@ function NotedPageFrame({
       opened.close()
       channel.current = null
     }
-  }, [])
+  }, [frameDocument.nonce])
 
   function changePicking(on: boolean) {
     pickingRef.current = on
@@ -179,7 +185,7 @@ function NotedPageFrame({
         ref={frame}
         className="min-h-0 w-full flex-1 bg-background"
         sandbox={AGENT_FRAME_SANDBOX}
-        srcDoc={srcDoc}
+        srcDoc={frameDocument.srcdoc}
         title={title}
       />
       {pick !== null && pickPoint !== null && open === null && (

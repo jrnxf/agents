@@ -19,7 +19,13 @@ import { expect, test, type Frame, type Page } from "@playwright/test"
 import { join } from "node:path"
 
 const baseURL = process.env.E2E_BASE_URL
-test.use({ baseURL, viewport: { width: 390, height: 844 } })
+// The trace keeps no DOM snapshots: the frame holds about 2 MB of HTML, and a
+// snapshot at each step made the test run past its 30s timeout.
+test.use({
+  baseURL,
+  viewport: { width: 390, height: 844 },
+  trace: { mode: "retain-on-failure", snapshots: false },
+})
 
 const HARNESS = "/__page-notes"
 const LAYER = "agents-page-layer"
@@ -79,17 +85,38 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   // The field of the note popover. It takes the focus as the popover opens:
   // a key before that reaches the element that had the focus.
   const comment = page.locator("textarea")
+  // After a note the app posts "reset", and the layer drops its pick and the
+  // selection. The message can come after the next step of the test starts,
+  // and then it clears the next pick. So the test waits until the layer has
+  // no selection and no picked box.
+  const layerReset = () =>
+    expect
+      .poll(() =>
+        frame.evaluate(() => {
+          const selection = Document.prototype.getSelection.call(document)
+          const picked = [...document.documentElement.children].some(
+            (element) =>
+              element instanceof HTMLElement &&
+              element.style.borderColor === "rgb(37, 99, 235)",
+          )
+          return (selection?.isCollapsed ?? true) && !picked
+        }),
+      )
+      .toBe(true)
 
-  // A script of the page asks the app to send, in each way it can. The last
-  // message is a pick, which the app shows: the app read each message by
-  // then.
+  // A script of the page asks the app to send, in each way it can. It signs
+  // each message with the nonce of the layer, as a script with that nonce
+  // could: the nonce is not what stops a send. The last message is a pick,
+  // which the app shows: the app read each message by then.
   await frame.evaluate((source) => {
+    const nonce = document.scripts[0]?.nonce ?? ""
     // oxlint-disable-next-line unicorn/consistent-function-scoping -- Playwright runs only this callback in the frame, so a helper outside it is not there.
     const post = (data: object) => parent.postMessage(data, "*")
-    post({ source, type: "send", text: "sent by the page" })
-    post({ source, type: "submit" })
+    post({ source, nonce, type: "send", text: "sent by the page" })
+    post({ source, nonce, type: "submit" })
     post({
       source,
+      nonce,
       type: "pick",
       send: true,
       submit: true,
@@ -121,6 +148,7 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   await page.keyboard.type("Is this all of May?")
   await page.keyboard.press("Enter")
   await expect(chips).toHaveCount(1)
+  await layerReset()
   await expect(chips.first()).toHaveAttribute("data-kind", "page")
   await expect(chips.first()).toContainText(
     'p[data-part="total"] | Here is the total of May: 1,204 orders.',
@@ -140,6 +168,7 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   await page.keyboard.type("Split by city")
   await page.keyboard.press("Enter")
   await expect(chips).toHaveCount(2)
+  await layerReset()
   await expect(chips.nth(1)).toContainText(
     "body > ul > li:nth-of-type(2) | South",
   )
@@ -152,6 +181,7 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   await page.keyboard.type("Ship it")
   await page.keyboard.press("ControlOrMeta+Enter")
   await expect(chips).toHaveCount(3)
+  await layerReset()
   await expect.poll(() => sends(page)).toBe(1)
 
   // A press in the clobbering form, with Pick on. The app stays responsive,
@@ -171,6 +201,7 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   await page.keyboard.type("Who holds the card?")
   await page.keyboard.press("Enter")
   await expect(chips).toHaveCount(4)
+  await layerReset()
   await expect(chips.nth(3)).toContainText("body > form > label | Card holder")
 
   // A text selection from the form to the list, with Pick off.
@@ -194,9 +225,10 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   await page.keyboard.type("Why here?")
   await page.keyboard.press("Enter")
   await expect(chips).toHaveCount(5)
+  await layerReset()
   await expect(chips.nth(4)).toContainText("body | Card holderNorth")
 
-  // A text pick in an element with 20k data attributes, then a scroll,
+  // A text pick in an element with 60k data attributes, then a scroll,
   // which sends the pick again with its new rect. The app stays responsive.
   const started = Date.now()
   await frame.evaluate(() => {

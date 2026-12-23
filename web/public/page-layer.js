@@ -7,7 +7,8 @@
 // switch of the app on (Shift adds more elements to the pick). It never
 // asks the app to send a message: a pick only adds a note to the tray.
 //
-// Messages to the app, each with `source: "agents-page-layer"`:
+// Messages to the app, each with `source: "agents-page-layer"` and the
+// `nonce` of this script, which the app checks (page-document.ts):
 //   { type: "ready" }   once, as the frame loads
 //   { type: "gone" }    the document leaves the frame (pagehide)
 //   { type: "pick", pick: { kind: "text", selector, tag, quote, prefix,
@@ -79,13 +80,21 @@ const DEPTH = 256
 const DATA_TRIES = 8
 const UNIQUE_TRIES = 32
 
+// The nonce of this script, read once as it runs, before the parser reaches
+// the page: no element of the page can clobber `currentScript` yet. Only
+// this script has the nonce, and the app drops a message without it.
+const NONCE = document.currentScript?.nonce ?? ""
 const post = (message) =>
-  parent.postMessage({ source: SOURCE, ...message }, "*")
+  parent.postMessage({ source: SOURCE, nonce: NONCE, ...message }, "*")
 
 post({ type: "ready" })
 
 let picking = false
-/** The picked elements of an element pick, the first one first. */
+/**
+ * The picked elements of an element pick, the first one first, as
+ * `{ element, selector }`. The selector is worked out once, as the element
+ * joins the pick: each one can read the whole document.
+ */
 let picked = []
 /**
  * The last pick sent, sent again with a new rect when the page scrolls:
@@ -198,26 +207,28 @@ let hovered = null
 let pickedBoxes = []
 const drawPicked = () => {
   for (const element of pickedBoxes) element.remove()
-  pickedBoxes = picked.map((target) => {
+  pickedBoxes = picked.map((entry) => {
     const element = box("#2563eb")
-    place(element, target)
+    place(element, entry.element)
     return element
   })
 }
 
 const elementPick = () => {
   const [first, ...rest] = picked
-  const label = textOf(first).replace(/\s+/g, " ").trim()
-  const more = rest.map(selectorOf).filter((s) => s.length <= SELECTOR)
+  const label = textOf(first.element).replace(/\s+/g, " ").trim()
+  const more = rest
+    .map((entry) => entry.selector)
+    .filter((s) => s.length <= SELECTOR)
   return {
     pick: {
       kind: "element",
-      selector: selectorOf(first),
-      tag: tagOf(first),
+      selector: first.selector,
+      tag: tagOf(first.element),
       label: label.slice(0, LABEL),
       ...(more.length > 0 ? { more } : {}),
     },
-    rect: () => rectOf(boxOf(first)),
+    rect: () => rectOf(boxOf(first.element)),
   }
 }
 
@@ -349,12 +360,13 @@ listen(
     const target = event.target
     if (!(target instanceof Element)) return
     if (target === root()) return
+    const join = () => ({ element: target, selector: selectorOf(target) })
     if (event.shiftKey && picked.length > 0) {
-      const at = picked.indexOf(target)
+      const at = picked.findIndex((entry) => entry.element === target)
       if (at > 0) picked.splice(at, 1)
-      else if (at === -1 && picked.length <= MORE) picked.push(target)
+      else if (at === -1 && picked.length <= MORE) picked.push(join())
     } else {
-      picked = [target]
+      picked = [join()]
     }
     drawPicked()
     send(elementPick())
@@ -380,8 +392,10 @@ const follow = () => {
 }
 addEventListener("scroll", follow, true)
 addEventListener("resize", follow)
-// The frame loads another document (a link, a meta refresh): the app closes
-// the channel at once, and does not wait for the next load.
+// The frame loads another document (a link, a meta refresh). The app closes
+// the channel when this message comes, which can be before the next load.
+// The next document has no nonce, so the app drops its messages also when
+// this one does not come.
 addEventListener("pagehide", () => post({ type: "gone" }))
 
 addEventListener("message", (event) => {

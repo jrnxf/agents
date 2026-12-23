@@ -2,18 +2,24 @@
 // spec 5.5 and rule 4, issue 07). A page that the agent wrote runs in the
 // frame, so each message from it is checked before the app reads it:
 //
-// - it comes from the window of this frame, with the opaque origin "null";
+// - it has the opaque origin "null";
 // - it fits the schema of a layer message, and the schema drops each key
 //   it does not know;
+// - it holds the nonce of the document of this frame (page-document.ts),
+//   which only the page layer of that document knows;
+// - it comes from the window of this frame, but for "gone";
 // - each field fits its cap.
 //
 // A message that fails a check is dropped. The source and the origin alone
 // are not enough: the window of a frame keeps its identity when the frame
-// loads another document. So the channel closes for good when the layer says
-// its document leaves ("gone", on pagehide), and when the frame loads a
-// second time, as the new document can delay its load for good. A pick only
-// ever adds a note to the tray: no message sends one, focuses Send or fills
-// the composer.
+// loads another document. The nonce is: the next document has none. So a
+// message of the next document never adds a note, also before its load.
+//
+// The channel closes for good when the layer says its document leaves
+// ("gone", on pagehide), and when the frame loads a second time. Chromium
+// can give the "gone" of a leaving document another source, so a "gone"
+// needs the nonce but not the source. A pick only ever adds a note to the
+// tray: no message sends one, focuses Send or fills the composer.
 
 import { NOTE_LIMITS } from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
@@ -65,15 +71,19 @@ const elementPick = z.object({
   rect,
 })
 
+// The fields of each layer message. The nonce of page-document.ts is 24
+// characters of base64.
+const signed = { source: z.literal(LAYER_SOURCE), nonce: z.string().max(64) }
+
 const layerMessage = z.discriminatedUnion("type", [
-  z.object({ source: z.literal(LAYER_SOURCE), type: z.literal("ready") }),
+  z.object({ ...signed, type: z.literal("ready") }),
   z.object({
-    source: z.literal(LAYER_SOURCE),
+    ...signed,
     type: z.literal("pick"),
     pick: z.discriminatedUnion("kind", [textPick, elementPick]),
   }),
-  z.object({ source: z.literal(LAYER_SOURCE), type: z.literal("clear") }),
-  z.object({ source: z.literal(LAYER_SOURCE), type: z.literal("gone") }),
+  z.object({ ...signed, type: z.literal("clear") }),
+  z.object({ ...signed, type: z.literal("gone") }),
 ])
 
 /** A pick of the page layer, after its check. */
@@ -112,17 +122,20 @@ export type PageChannel = {
 }
 
 /**
- * Opens the channel of one frame. `onReady` runs when the layer of the
- * frame says it is ready, `onPick` for each pick that passes the checks.
- * Open it before the frame loads its document.
+ * Opens the channel of one frame. `nonce` is the nonce of the document of
+ * the frame. `onReady` runs when the layer of the frame says it is ready,
+ * `onPick` for each pick that passes the checks. Open it before the frame
+ * loads its document.
  */
 export function openPageChannel({
   frame,
+  nonce,
   window: host,
   onReady,
   onPick,
 }: {
   frame: FrameLike
+  nonce: string
   window: WindowLike
   onReady?: () => void
   onPick: PickListener
@@ -142,11 +155,15 @@ export function openPageChannel({
 
   const onMessage = (event: MessageEvent) => {
     if (state === "closed") return
-    if (event.source === null || event.source !== frame.contentWindow) return
     if (event.origin !== "null") return
     const parsed = layerMessage.safeParse(event.data)
     if (!parsed.success) return
     const message = parsed.data
+    if (nonce === "" || message.nonce !== nonce) return
+    // The document of the layer leaves the frame. A "gone" only closes the
+    // channel, so the nonce is enough.
+    if (message.type === "gone") return lose()
+    if (event.source === null || event.source !== frame.contentWindow) return
     if (message.type === "ready") {
       // A second "ready" is a second document in the frame.
       if (state === "open") return lose()
@@ -154,8 +171,6 @@ export function openPageChannel({
       onReady?.()
       return
     }
-    // The document of the layer leaves the frame.
-    if (message.type === "gone") return lose()
     if (state !== "open") return
     onPick(message.type === "pick" ? message.pick : null)
   }

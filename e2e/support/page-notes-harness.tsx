@@ -29,10 +29,11 @@ export type HarnessState = { sends: number }
 const state: HarnessState = { sends: 0 }
 Object.assign(window, { harness: state })
 
-// Two elements with the same 20k data attributes. A layer that tries each
-// one as a selector reads the whole document for each, so a pick costs
-// seconds, and the app freezes with the frame.
-const wide = Array.from({ length: 20_000 }, (_, index) => `data-w${index}="w"`)
+// Two elements with the same 60k data attributes, about 1 MB of HTML each. A
+// layer that tries each one as a selector reads the whole document for
+// each, so a pick costs more than the 15s of an expect, and the app freezes
+// with the frame.
+const wide = Array.from({ length: 60_000 }, (_, index) => `data-w${index}="w"`)
 const wideDiv = `<div ${wide.join(" ")}>Wide</div>`
 
 // An agent page with an id, a stable data attribute and a plain path. It
