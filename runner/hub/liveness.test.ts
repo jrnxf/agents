@@ -3,7 +3,8 @@ import { PROTOCOL_VERSION, type RunnerHub } from "@jrnxf/agents/chat/protocol"
 // of `line.ts` with a fake socket, a fake hub pairing and a core with no
 // thread. A fake sleep moves the wall clock and fires no timer, as macOS
 // does while the Mac sleeps.
-import { expect, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
+import * as fs from "node:fs/promises"
 
 import {
   fetchProbe,
@@ -402,27 +403,32 @@ test("a slow command on one thread does not hold back a cancel on another", asyn
 })
 
 test("the runner sends a machine frame at once and each 60s", async () => {
-  const { line, clock, sockets } = startLine()
-  await settle()
-  const socket = last(sockets)
-  await welcome(socket)
-  const machines = () =>
-    socket.sent.filter((frame) => frame.type === "machine").length
-  // The free disk is a real read, so each frame waits for it.
-  const until = async (count: number) => {
-    for (let i = 0; i < 100 && machines() < count; i++) await settle()
+  // Each frame waits for the free disk. A real read can outlast any number
+  // of turns on a busy machine, so the read answers at once here, and each
+  // frame lands within the settle of the clock.
+  const real = { ...fs }
+  mock.module("node:fs/promises", () => ({
+    ...real,
+    statfs: async () => ({ bavail: 1_000, bsize: 4_096 }),
+  }))
+  try {
+    const { line, clock, sockets } = startLine()
+    await settle()
+    const socket = last(sockets)
+    await welcome(socket)
+    const machines = () =>
+      socket.sent.filter((frame) => frame.type === "machine").length
+    expect(machines()).toBe(1)
+    await clock.advance(30_000)
+    socket.on.message(JSON.stringify({ type: "pong" }))
+    await clock.advance(29_999)
+    expect(machines()).toBe(1)
+    await clock.advance(1)
+    expect(machines()).toBe(2)
+    await line.stop()
+  } finally {
+    mock.module("node:fs/promises", () => real)
   }
-  await until(1)
-  expect(machines()).toBe(1)
-  await clock.advance(30_000)
-  socket.on.message(JSON.stringify({ type: "pong" }))
-  await clock.advance(29_999)
-  await until(2)
-  expect(machines()).toBe(1)
-  await clock.advance(1)
-  await until(2)
-  expect(machines()).toBe(2)
-  await line.stop()
 })
 
 test("a foreign server with another version is refused as another hub", async () => {
