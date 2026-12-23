@@ -310,6 +310,16 @@ export function ModelPicker({
   onChange: (model: string) => void
 }) {
   const auto = value === AUTO
+  // The pick of the router, once it answers with a model of its own.
+  const picked = auto && !routing && routed !== null && !routed.fallback
+  // The name holds the text of the button, so a screen reader and voice
+  // control hear the model too (WCAG 2.5.3). While the router picks, the
+  // button shows a bar, and the name says Auto.
+  const shown = !auto
+    ? modelLabel(value)
+    : picked
+      ? modelLabel(routed.model)
+      : "Auto"
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -317,28 +327,15 @@ export function ModelPicker({
         render={
           <PromptInputButton
             size="pick"
-            aria-label="Model"
+            aria-label={`Model: ${shown}`}
             title={auto && routed !== null ? routed.reason : undefined}
           />
         }
       >
-        {auto ? (
-          routing ? (
-            <>
-              <SparklesIcon aria-hidden className="size-3.5" />
-              <Skeleton className="h-3 w-12" />
-            </>
-          ) : routed !== null && !routed.fallback ? (
-            <>
-              <SparklesIcon aria-hidden className="size-3.5" />
-              {modelLabel(routed.model)}
-            </>
-          ) : (
-            "Auto"
-          )
-        ) : (
-          modelLabel(value)
+        {auto && (routing || picked) && (
+          <SparklesIcon aria-hidden className="size-3.5" />
         )}
+        {auto && routing ? <Skeleton className="h-3 w-12" /> : shown}
         <Chevron />
       </DropdownMenuTrigger>
       <DropdownMenuContent side="bottom" align="end" className="w-56">
@@ -401,13 +398,16 @@ export function EffortPicker({
       </span>
     )
   }
+  const shown = value === null ? "Default" : effortName(value)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         data-slot="effort-picker"
-        render={<PromptInputButton size="pick" aria-label="Effort" />}
+        render={
+          <PromptInputButton size="pick" aria-label={`Effort: ${shown}`} />
+        }
       >
-        {value === null ? "Default" : effortName(value)}
+        {shown}
         <Chevron />
       </DropdownMenuTrigger>
       <DropdownMenuContent side="bottom" align="end" className="w-44">
