@@ -270,6 +270,8 @@ type Live = {
   mode: string | null
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
+  /** The process loaded the project and local settings of the folder. */
+  project: boolean
   input: Input<SDKUserMessage>
   abort: AbortController
   query: Query | null
@@ -901,8 +903,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   /**
    * Whether a task turn can run in the live query. It applies the options
    * that a live process can take. Only an unsafe run gives false: a mode
-   * that Claude Code refused or did not take in time, or a link in place of
-   * the folder of the copies. The folder check runs after the changes, as
+   * that Claude Code refused or did not take in time, a link in place of
+   * the folder of the copies, or a mark that the owner took back from a
+   * process that loaded the settings of the folder. The folder check runs after the changes, as
    * in `joins`, so a swap during them counts. A change that needs a new
    * process waits for the next message of the owner (see `liveOptions`).
    */
@@ -912,6 +915,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // A model or an effort that Claude Code refused is no risk: the turn
     // runs with the value before.
     await settles(change(q, () => live(q)))
+    // A process that loaded the hooks of the folder runs no turn of its own
+    // after the owner took the mark back (runner spec 5.11).
+    if (q.project && !config.projectSettings()) return false
     return filesFolder() === q.files
   }
 
@@ -1192,6 +1198,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     files: string | null,
   ): Options {
     const thread = q.options
+    q.project = config.projectSettings()
     // The tool server (tools for threads spec, section 5.4). `initialize`
     // sends the servers with their header over stdin: the default `argv`
     // puts the token on the command line, where each user of the Mac reads
@@ -1212,9 +1219,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3). A
       // thread with no folder loads the user settings only (spec 5.11).
-      settingSources: config.projectSettings()
-        ? ["user", "project", "local"]
-        : ["user"],
+      settingSources: q.project ? ["user", "project", "local"] : ["user"],
       includePartialMessages: true,
       // Claude Code reads back each user message as it takes it into a turn.
       extraArgs: { "replay-user-messages": null },
@@ -1545,6 +1550,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       bypass: options.mode === "bypassPermissions",
       mode: null,
       files: null,
+      project: false,
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),
       query: null,

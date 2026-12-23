@@ -1312,6 +1312,41 @@ describe("the Claude driver", () => {
     }
   })
 
+  // Bug: Claude Code started a task turn after the owner took the mark of
+  // the folder back. The process had loaded the hooks of the folder at its
+  // start, so another user who wrote them ran a command in a turn that no
+  // message of the owner started (runner spec 5.11).
+  test("a mark taken back ends the live query before a task turn", async () => {
+    const record = recordingSink()
+    let trusted = true
+    const fake = fakeQuery([{ messages: taskTurn, holdAt: taskTurnCall }])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => trusted,
+      dataFolder: "/home/user/data",
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    expect(fake.calls[0]?.options.settingSources).toEqual([
+      "user",
+      "project",
+      "local",
+    ])
+    trusted = false
+    fake.release()
+    const aborted = () =>
+      fake.calls[0]?.options.abortController?.signal.aborted === true
+    for (let i = 0; i < 200 && !aborted(); i += 1) await tick()
+    expect(aborted()).toBe(true)
+    expect(record.calls.some((c) => c.kind === "begin")).toBe(false)
+  })
+
   // Bug: an option change that needs a new process ended the live query
   // at once, while the thread was idle, with the background tasks of the
   // owner and no trace (review of PR 600). The change waits for the next
