@@ -157,6 +157,23 @@ export function ownedAlone(stat: Stats, root: boolean): boolean {
 }
 
 /**
+ * True when a folder that other users can write still keeps the entry
+ * `below` in it from them: root owns the folder, its sticky bit is set, and
+ * root owns `below` too. Then only root can rename or remove `below`, as in
+ * `/nix/store` (mode 1775, root:nixbld) or `/tmp`. With no entry (a missing
+ * path, or the folder itself as the end), another user can make one, so it
+ * does not count.
+ */
+export function stickyKeeps(folder: Stats, below: Stats | null): boolean {
+  return (
+    below !== null &&
+    folder.uid === 0 &&
+    (folder.mode & 0o1000) !== 0 &&
+    below.uid === 0
+  )
+}
+
+/**
  * True when the text of `ls` shows an ACL that lets a user other than
  * `owner` write a path. macOS (`/bin/ls -lde`): an `allow` entry with a
  * right of `ACL_WRITE` for any user or group but `user:<owner>`. Linux

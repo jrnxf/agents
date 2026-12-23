@@ -42,7 +42,7 @@ import { startServer } from "../server/server"
 import { openStore, STORE_FILE } from "../store/store"
 import { makeRepositories } from "./list"
 import { markableTempdir } from "./markable-temp"
-import { privateGroup } from "./owner"
+import { aclWrite, privateGroup } from "./owner"
 import { LOADED_LIMIT } from "./path"
 
 const cleanups: (() => void | Promise<void>)[] = []
@@ -926,6 +926,119 @@ describe("the trust mark", () => {
     chmodSync(other, 0o700)
     writeFileSync(pointer, kept)
     expect(treeTrusted()).toBe("trusted")
+  })
+
+  // Bug: the rule checked no repository above the mark, read only the first
+  // word of a command of the git config, did not check a folder that a link
+  // left with `..`, and did not follow the `commondir` of a plain `.git`. In
+  // each case git ran a program that another user could write, while the
+  // check said "trusted".
+  test("a repository above the mark, a command, a `..` or a commondir lets another user in", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    /** Opens `path` to each user for one check of `folder`, which must refuse. */
+    const opened = (
+      folder: string,
+      name: string,
+      path: string,
+      mode: number,
+    ) => {
+      expect({ name, kind: h.core.repositories.trusted(folder).kind }).toEqual({
+        name,
+        kind: "trusted",
+      })
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: h.core.repositories.trusted(folder).kind }).toEqual({
+        name,
+        kind: "untrusted",
+      })
+      chmodSync(path, before)
+    }
+    const away = tempFolder("runner-trust-away-")
+
+    // A mark on a folder inside a repository: git runs the config and the
+    // hooks of the repository above.
+    const outer = tempFolder("runner-trust-outer-")
+    git(outer, "init", "-q")
+    const sub = join(outer, "sub")
+    mkdirSync(sub)
+    await trust(h, sub)
+    const hook = join(outer, ".git", "hooks", "pre-commit")
+    writeFileSync(hook, "")
+    const outerMonitor = join(away, "outer-monitor.sh")
+    writeFileSync(outerMonitor, "")
+    git(outer, "config", "core.fsmonitor", outerMonitor)
+    opened(
+      sub,
+      "the config above the mark",
+      join(outer, ".git", "config"),
+      0o666,
+    )
+    opened(sub, "a hook above the mark", hook, 0o777)
+    opened(sub, "the monitor of the config above the mark", outerMonitor, 0o666)
+
+    // A script that a command runs, past the first word. A word that names a
+    // device runs nothing.
+    const folder = tempFolder("runner-trust-words-")
+    await trust(h, folder)
+    git(folder, "init", "-q")
+    const script = join(away, "fsmon.sh")
+    writeFileSync(script, "")
+    git(folder, "config", "core.fsmonitor", `sh ${script}`)
+    git(folder, "config", "core.sshCommand", "ssh -F /dev/null")
+    opened(folder, "a script that the monitor command runs", script, 0o666)
+
+    // A link that enters a folder and leaves it with `..` (`join` would
+    // take the `..` out of the text of the link).
+    const base = tempFolder("runner-trust-dots-")
+    const inside = join(base, "w", "d")
+    mkdirSync(inside, { recursive: true })
+    mkdirSync(join(base, "files"))
+    writeFileSync(join(base, "files", "s.json"), "{}")
+    symlinkSync(`${inside}/../../files/s.json`, join(folder, ".mcp.json"))
+    opened(
+      folder,
+      "a folder that the link leaves with ..",
+      join(base, "w"),
+      0o777,
+    )
+
+    // A plain `.git` folder with a `commondir` file: git runs the config and
+    // the hooks of the folder that it names.
+    const other = tempFolder("runner-trust-other-")
+    git(other, "init", "-q")
+    writeFileSync(join(folder, ".git", "commondir"), `${join(other, ".git")}\n`)
+    opened(
+      folder,
+      "the hooks of the commondir",
+      join(other, ".git", "hooks"),
+      0o777,
+    )
+  })
+
+  // Bug guard: the ACL read lists the paths in batches of 1,000, and a grant
+  // in a later batch must still count.
+  test("an ACL grant after the first batch of paths counts", () => {
+    const folder = tempFolder("runner-trust-batches-")
+    const paths = Array.from({ length: 1100 }, (_, at) =>
+      join(folder, `f${at}`),
+    )
+    for (const path of paths) writeFileSync(path, "")
+    const granted = paths[1050] ?? ""
+    const seen = () => paths.map((path) => ({ path, stat: statSync(path) }))
+    expect(aclWrite(seen())).toBe(false)
+    const run = (...args: string[]) =>
+      expect(spawnSync(args[0] ?? "", args.slice(1)).status).toBe(0)
+    if (process.platform === "darwin") {
+      run("/bin/chmod", "+a", "everyone allow write", granted)
+    } else {
+      const setfacl = Bun.which("setfacl")
+      if (setfacl === null) return
+      run(setfacl, "-m", "u:nobody:rw", granted)
+    }
+    expect(aclWrite(seen())).toBe(true)
   })
 
   test("a folder that the owner takes off the list comes back", async () => {

@@ -3,7 +3,9 @@
 // tool, so these cases run the rules that it cannot make.
 import { expect, test } from "bun:test"
 
-import { groupIsPrivate, lsGrantsWrite } from "./owner"
+import { groupIsPrivate, lsGrantsWrite, stickyKeeps } from "./owner"
+
+import type { Stats } from "node:fs"
 
 const PASSWD = [
   "root:x:0:0:root:/root:/bin/bash",
@@ -83,4 +85,34 @@ test("an ACL entry that lets another user write counts", () => {
   expect(
     lsGrantsWrite("drwxrwx--- 2 ada ada 4096 Dec 22 repo\n", "linux", "ada"),
   ).toBe(false)
+})
+
+// Bug: a home-manager link into `/nix/store` (mode 1775, root:nixbld) was
+// refused, and a home-manager `~/CLAUDE.md` refused each mark below home. A
+// root folder with the sticky bit keeps a root entry in it from other
+// users, and nothing else.
+test("a sticky root folder keeps only a root entry", () => {
+  const stat = (uid: number, mode: number) => ({ uid, mode }) as Stats
+  const store = stat(0, 0o41775)
+  const cases: [
+    name: string,
+    folder: Stats,
+    below: Stats | null,
+    ok: boolean,
+  ][] = [
+    ["a root entry in /nix/store", store, stat(0, 0o100444), true],
+    ["a root entry in /tmp", stat(0, 0o41777), stat(0, 0o40755), true],
+    ["an entry of another user", store, stat(1001, 0o100444), false],
+    ["no entry: a missing path", store, null, false],
+    ["no sticky bit", stat(0, 0o40775), stat(0, 0o100444), false],
+    [
+      "a sticky folder of another user",
+      stat(1001, 0o41777),
+      stat(0, 0o100444),
+      false,
+    ],
+  ]
+  for (const [name, folder, below, ok] of cases) {
+    expect({ name, ok: stickyKeeps(folder, below) }).toEqual({ name, ok })
+  }
 })
