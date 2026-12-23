@@ -50,6 +50,11 @@ function real(path: string): string | null {
   }
 }
 
+/** `path` for a text, with its real path after it when a link leads elsewhere. */
+export function shownPath(path: string, file = real(path)): string {
+  return file === null || file === path ? path : `${path} (real path ${file})`
+}
+
 /**
  * The real paths of the folders that an agent can write: the home folder,
  * the temp folders (with `/var/tmp`), `/Users/Shared`, `$XDG_RUNTIME_DIR`
@@ -184,18 +189,33 @@ export function findOwnerTool(
   if (skipped !== null && !told.has(skipped)) {
     told.add(skipped)
     console.warn(
-      `runner: ${name} was not found outside your home folder and the temp folders. The one at ${skipped} is in a folder that an agent can write, or others can write the file, so the runner does not run it.`,
+      `runner: ${refusedReason(name)} So the runner does not run the one at ${skipped}.`,
     )
   }
   return null
 }
 
 /**
- * `findOwnerTool`, with a path in /usr/bin that does not exist when it finds
- * none, so a start fails as for a missing program.
+ * Why no trusted program was found for `subject`, then where to install it.
+ * The first sentence holds for each case that `trustedFolder`, `trustedTool`
+ * and `findOwnerTool` refuse. `other` adds one more way out at the end.
+ */
+export function refusedReason(subject: string, other?: string): string {
+  const way = other === undefined ? "" : `, ${other}`
+  return `${subject} was not found on the PATH as a program that the runner trusts. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, outside your home folder and the temp folders, that you or root own and that other users cannot write, nor any folder above it, as a file that other users cannot write${way}.`
+}
+
+/** The error of `ownerTool` when no trusted program has the name. */
+export class MissingTool extends Error {}
+
+/**
+ * `findOwnerTool`, or a `MissingTool` with the reason when it finds none.
+ * No fallback path: one in /usr/bin could be the file that it refused.
  */
 export function ownerTool(name: string): string {
-  return findOwnerTool(name) ?? join("/usr/bin", name)
+  const found = findOwnerTool(name)
+  if (found === null) throw new MissingTool(refusedReason(`\`${name}\``))
+  return found
 }
 
 /**
@@ -273,7 +293,7 @@ function resolveScript(
   }
   if (depth > 0 && !trustedTool(found, out)) {
     throw new Error(
-      `${file} is in a folder that an agent can write, or others can write the file, so the runner does not run it.`,
+      `${shownPath(file, found)} is in a folder that the runner does not trust, such as your home folder, a temp folder or its data folder, or other users can write the file, so the runner does not run it.`,
     )
   }
   const line = shebang(found)
@@ -306,9 +326,7 @@ function resolveScript(
   }
   const named = isAbsolute(name) ? name : findOwnerTool(name, path)
   if (named === null) {
-    throw new Error(
-      `The interpreter ${name} of ${file} was not found outside your home folder and the temp folders, or other users can write it, so the runner does not run it.`,
-    )
+    throw new Error(refusedReason(`The interpreter ${name} of ${file}`))
   }
   return [...resolveScript(named, path, out, depth + 1), ...flags, found]
 }

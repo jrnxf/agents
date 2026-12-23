@@ -157,6 +157,8 @@ export function ComposerShell({
   const idle = stop
     ? cancel.pending || !cancel.can
     : disabled !== undefined || send.pending || !send.ready || empty
+  const hasPlus =
+    plus !== undefined || files !== undefined || Boolean(menuItems)
   const stopLabel = cancel?.label ?? "Cancel the run"
   const sendLabel = send.label ?? "Send"
 
@@ -236,9 +238,13 @@ export function ComposerShell({
           {/* The foot keeps 32px with the 28px buttons alone, so a 32px menu
               that shows later (the model of a run) moves nothing. When the
               two groups do not fit in one row (a phone), the options and
-              Send wrap to a second row and keep to the right. */}
+              Send wrap to a second row and keep to the right. The plus
+              button sits at the start of the first row of the tools, and a
+              tool that wraps takes the full width below it. So the plus
+              never sits alone on a row above its tools, and a label that
+              never shrinks ("No repository") still fits on its own row. */}
           <PromptInputFooter className="flex-wrap">
-            <PromptInputTools className="min-h-8 flex-wrap">
+            <PromptInputTools className="relative min-h-8">
               {files !== undefined && (
                 <input
                   ref={fileInput}
@@ -251,43 +257,61 @@ export function ComposerShell({
                   }}
                 />
               )}
-              {plus !== undefined ? (
-                <PromptInputButton
-                  ref={plusRef}
-                  aria-label="Add files and more"
-                  size="icon-md"
-                  aria-haspopup="dialog"
-                  data-slot="composer-plus"
-                  onClick={plus}
+              {hasPlus && (
+                <span
+                  className={cn(
+                    "flex h-8 shrink-0 items-center",
+                    Boolean(tools) && "absolute top-0 left-0",
+                  )}
                 >
-                  <PlusIcon />
-                </PromptInputButton>
-              ) : (
-                (files !== undefined || menuItems) && (
-                  <PromptInputActionMenu>
-                    <PromptInputActionMenuTrigger
+                  {plus !== undefined ? (
+                    <PromptInputButton
+                      ref={plusRef}
                       aria-label="Add files and more"
                       size="icon-md"
-                    />
-                    <PromptInputActionMenuContent>
-                      {files !== undefined && (
-                        <PromptInputActionMenuItem
-                          disabled={!takesFiles}
-                          onClick={() => fileInput.current?.click()}
-                        >
-                          <PaperclipIcon />
-                          Add files
-                          <span className="ml-auto text-xs text-muted-foreground">
-                            or drop, paste
-                          </span>
-                        </PromptInputActionMenuItem>
-                      )}
-                      {menuItems}
-                    </PromptInputActionMenuContent>
-                  </PromptInputActionMenu>
-                )
+                      aria-haspopup="dialog"
+                      data-slot="composer-plus"
+                      onClick={plus}
+                    >
+                      <PlusIcon />
+                    </PromptInputButton>
+                  ) : (
+                    <PromptInputActionMenu>
+                      <PromptInputActionMenuTrigger
+                        aria-label="Add files and more"
+                        size="icon-md"
+                      />
+                      <PromptInputActionMenuContent>
+                        {files !== undefined && (
+                          <PromptInputActionMenuItem
+                            disabled={!takesFiles}
+                            onClick={() => fileInput.current?.click()}
+                          >
+                            <PaperclipIcon />
+                            Add files
+                            <span className="ml-auto text-xs text-muted-foreground">
+                              or drop, paste
+                            </span>
+                          </PromptInputActionMenuItem>
+                        )}
+                        {menuItems}
+                      </PromptInputActionMenuContent>
+                    </PromptInputActionMenu>
+                  )}
+                </span>
               )}
-              {tools}
+              {tools && (
+                <div
+                  className={cn(
+                    "flex min-h-8 min-w-0 flex-wrap items-center gap-1",
+                    // The first tool starts after the 28px plus and its gap.
+                    // A row of tools that shows nothing still holds the plus.
+                    hasPlus && "min-w-7 [&>:first-child]:ml-8",
+                  )}
+                >
+                  {tools}
+                </div>
+              )}
             </PromptInputTools>
             <PromptInputTools className="ml-auto min-h-8 flex-wrap justify-end-safe">
               {options}

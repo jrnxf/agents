@@ -1,3 +1,4 @@
+import { Select as SelectPrimitive } from "@base-ui/react/select"
 import { modelLabel } from "@jrnxf/agents/chat/client"
 
 // The controls of a model pick (model pick spec 10): the model and effort
@@ -51,11 +52,13 @@ export function PickSelects({
           if (typeof model === "string") onChange({ ...value, model })
         }}
       >
-        {/* The name holds the shown value too (WCAG 2.5.3). */}
-        <SelectTrigger
-          aria-label={`Model: ${modelLabel(value.model)}`}
-          className="min-w-0 flex-1"
-        >
+        {/* Base UI Select.Label names the trigger, and the shown text is its
+            value: a screen reader says "Model, Opus 5.5", each word once. A
+            name that held the value too read it twice. The heading over the
+            selects shows the word, so the label stays hidden: the trigger
+            still takes its name, and the page reads no stray "Model". */}
+        <SelectPrimitive.Label className="hidden">Model</SelectPrimitive.Label>
+        <SelectTrigger className="min-w-0 flex-1">
           <SelectValue>{(id: string) => modelLabel(id)}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -77,10 +80,8 @@ export function PickSelects({
           if (level !== undefined) onChange({ ...value, effort: level })
         }}
       >
-        <SelectTrigger
-          aria-label={`Effort: ${value.effort}`}
-          className="w-28 flex-none"
-        >
+        <SelectPrimitive.Label className="hidden">Effort</SelectPrimitive.Label>
+        <SelectTrigger className="w-28 flex-none">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

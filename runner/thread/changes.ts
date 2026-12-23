@@ -10,7 +10,10 @@
 // (at most once in 500ms), at each turn end, at a change in the work tree,
 // `HEAD`, the index or a ref that matters (a file watcher, about 200ms
 // after the last change), and 5s after a read ends as a safety net. With
-// no reader open, no watcher or timer runs, and the list is cleared.
+// no reader open, no watcher or timer runs, and the list is cleared. A
+// folder in no repo gets one watcher of the folder itself, without
+// recursion: a `git init` in it starts the watchers of the new repo and a
+// read, with no reopen.
 //
 // The watcher is `fs.watch` of Node, as Bun gives it, in recursive mode: on
 // macOS one FSEvents stream covers the whole tree, with no handle per
@@ -29,6 +32,25 @@ import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
 import { ownerTool, trustedPath } from "../system/tools"
+
+/**
+ * The looks again for a `.git` folder that has no `HEAD` yet, one each
+ * `maxWaitMs` (`GIT_WAITS` × `maxWaitMs` in all). `git init` and `git
+ * clone` write `HEAD` within a few ms of `.git`, so only a slow copy of a
+ * `.git` folder waits longer. A look that fails (a time limit or a git
+ * fault) also looks again, on the same count. A later change of `.git`, tool
+ * result or turn end still finds it after that. Known limit: a file fixed in
+ * place inside `.git` after the last look (for example a broken `HEAD`)
+ * changes neither the inode nor the mtime of `.git`, so only a tool result,
+ * a turn end or a reopen finds that repo.
+ */
+const GIT_WAITS = 10
+
+/** The `.git` of a folder, as a key that changes with each new entry. */
+async function gitKey(folder: string) {
+  const info = await lstat(join(folder, ".git")).catch(() => null)
+  return info === null ? null : `${info.ino}:${info.mtimeMs}`
+}
 
 /** The time limit of one read, in ms. */
 export const CHANGES_LIMIT_MS = 2_000
@@ -679,6 +701,11 @@ export function makeChangesWatch(options: {
   let pendingGit = false
   let quiet: ReturnType<typeof setTimeout> | null = null
   let longest: ReturnType<typeof setTimeout> | null = null
+  /**
+   * The next check of `.git` in a folder in no repo: a look again, or an
+   * `lstat`. Apart from `quiet`, so `idle()` never waits for it.
+   */
+  let gitTimer: ReturnType<typeof setTimeout> | null = null
   /** The ignore checks that run now. */
   let settling = 0
 
@@ -703,6 +730,9 @@ export function makeChangesWatch(options: {
     }
     if (!active() || own !== generation) return
     safetyMs = timing.safetyMs
+    // A repo where the look found none (a `git init` in a folder above, or
+    // one that the folder watcher missed): start its watchers.
+    if (next !== null && !repoWatched) lookForRepo()
     const text = JSON.stringify(next)
     if (landed && text === shown) return
     landed = true
@@ -730,7 +760,9 @@ export function makeChangesWatch(options: {
       if (
         active() &&
         options.folder() !== undefined &&
-        (!landed || current !== null)
+        // A null list is a folder in no repo, which its watcher covers. Once
+        // a repo is found, a read that failed still gets the safety read.
+        (!landed || current !== null || repoWatched)
       ) {
         safety = setTimeout(request, safetyMs)
         safety.unref()
@@ -739,11 +771,12 @@ export function makeChangesWatch(options: {
   }
 
   function clearTimers() {
-    for (const timer of [quiet, longest, toolTimer, safety]) {
+    for (const timer of [quiet, longest, toolTimer, safety, gitTimer]) {
       if (timer !== null) clearTimeout(timer)
     }
     quiet = null
     longest = null
+    gitTimer = null
     toolTimer = null
     safety = null
     safetyMs = timing.safetyMs
@@ -831,12 +864,80 @@ export function makeChangesWatch(options: {
     )
   }
 
-  async function startWatchers() {
-    const own = ++generation
+  /** The watchers of a repo run, not only the watcher of a plain folder. */
+  let repoWatched = false
+  /** A look for the repo of the place runs, and one more may wait. */
+  let looking: Promise<void> | null = null
+  let lookAgain = false
+  /** The looks again for a `.git` that has no repo in it yet. */
+  let gitWaits = 0
+  /** The `.git` that the last look found with no repo in it, if any. */
+  let gitSeen: string | null = null
+  /** When the last `lstat` of `.git` after another change ran. */
+  let lastGitCheck = Number.NEGATIVE_INFINITY
+
+  /** The first reader opened the stream: a new watch session. */
+  function startWatchers() {
+    generation++
+    repoWatched = false
+    gitWaits = 0
+    gitSeen = null
+    lastGitCheck = Number.NEGATIVE_INFINITY
+    lookForRepo(true)
+  }
+
+  /**
+   * Looks for the repo of the place and starts its watchers. Never two
+   * looks at once: a look asked for while one runs runs after it, in the
+   * watch session of that time. `opening`: the look of `open`, which reads
+   * by itself.
+   */
+  function lookForRepo(opening = false) {
+    if (looking !== null) {
+      lookAgain = true
+      return
+    }
+    looking = (async () => {
+      let first = opening
+      do {
+        lookAgain = false
+        await watchPlace(generation, first)
+        first = false
+      } while (lookAgain && active() && !repoWatched)
+    })().finally(() => {
+      looking = null
+    })
+  }
+
+  async function watchPlace(own: number, opening: boolean) {
     const folder = options.folder()
-    if (folder === undefined) return
+    if (folder === undefined || repoWatched) return
     const place = await locate(folder).catch(() => undefined)
-    if (own !== generation || !active() || !place) return
+    if (own !== generation || !active() || repoWatched) return
+    // A folder in no repo: watch the folder itself, so a `git init` in it
+    // shows at once, as in the source control panel of an editor.
+    if (place === null) {
+      if (watchers.length === 0) watchFolder(folder, own)
+      await waitForHead(folder, own)
+      return
+    }
+    // A failed look (a time limit or a git fault) looks again, as above.
+    if (place === undefined) {
+      gitSeen = await gitKey(folder)
+      if (own !== generation || !active() || repoWatched) return
+      if (gitWaits++ >= GIT_WAITS) return
+      gitAfter(own, timing.maxWaitMs, () => lookForRepo())
+      return
+    }
+    for (const watcher of watchers) watcher.close()
+    watchers = []
+    repoWatched = true
+    // A look that waits is of no use now.
+    for (const timer of [gitTimer, quiet]) {
+      if (timer !== null) clearTimeout(timer)
+    }
+    gitTimer = null
+    quiet = null
     const { top, gitDir, commonDir } = place
     let refsWatched = false
     try {
@@ -887,6 +988,83 @@ export function makeChangesWatch(options: {
     memo.keepRefs = refsWatched
     memo.epoch++
     memo.refs = null
+    // A new watch restarts the one FSEvents stream of the process "since
+    // now", so a change made just before it can be lost: a read after the
+    // watchers start sees it.
+    if (!opening) request()
+  }
+
+  /**
+   * Watches a folder in no repo, without recursion: a new `.git` in it looks
+   * for the repo again, after the quiet time. A `git init` in a folder above
+   * it comes through the first read that finds a repo.
+   */
+  function watchFolder(folder: string, own: number) {
+    try {
+      const plain = watch(folder, (_event, name) => {
+        if (own !== generation || !active() || repoWatched) return
+        // Only a `.git` can make the folder a repo. Null: the platform gave
+        // no name.
+        if (name === null || String(name) === ".git") {
+          gitWaits = 0
+          lookAfter(own, timing.debounceMs)
+          return
+        }
+        // The `.git` event can be lost, when another watcher of the process
+        // opens or closes just then. Any other change checks `.git` with no
+        // spawn, at most once each `maxWaitMs`.
+        if (gitTimer !== null) return
+        const wait = lastGitCheck + timing.maxWaitMs - Date.now()
+        gitAfter(own, Math.max(0, wait), () => void checkGit(folder, own))
+      })
+      plain.on("error", ignoreError)
+      watchers.push(plain)
+    } catch {
+      // A folder that cannot be watched still gets the reads at each
+      // tool result and turn end.
+    }
+  }
+
+  /** A look for the repo after `ms`, in place of one that waits. */
+  function lookAfter(own: number, ms: number) {
+    if (quiet !== null) clearTimeout(quiet)
+    quiet = setTimeout(() => {
+      quiet = null
+      if (own === generation) lookForRepo()
+    }, ms)
+  }
+
+  /** A check of `.git` after `ms`, in place of one that waits. */
+  function gitAfter(own: number, ms: number, check: () => void) {
+    if (gitTimer !== null) clearTimeout(gitTimer)
+    gitTimer = setTimeout(() => {
+      gitTimer = null
+      if (own === generation) check()
+    }, ms)
+  }
+
+  /** Looks for the repo when `.git` is new or changed since the last look. */
+  async function checkGit(folder: string, own: number) {
+    lastGitCheck = Date.now()
+    const key = await gitKey(folder)
+    if (own !== generation || !active() || repoWatched) return
+    if (key === null || key === gitSeen) return
+    gitWaits = 0
+    lookForRepo()
+  }
+
+  /**
+   * A `.git` with no repo in it yet: its `HEAD` comes later, and the watch
+   * of the folder sees no write inside `.git`. Looks again each `maxWaitMs`,
+   * up to `GIT_WAITS` times.
+   */
+  async function waitForHead(folder: string, own: number) {
+    const key = await gitKey(folder)
+    if (own !== generation || !active() || repoWatched) return
+    gitSeen = key
+    if (key === null || gitWaits >= GIT_WAITS) return
+    gitWaits++
+    gitAfter(own, timing.maxWaitMs, () => lookForRepo())
   }
 
   return {

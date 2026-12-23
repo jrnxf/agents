@@ -250,6 +250,29 @@ test("a line with no frame for 45s stays open", async () => {
   await line.stop()
 })
 
+test("a server that pings and never welcomes is dropped and tried again", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  const socket = last(sockets)
+  socket.on.open()
+  // Frames each 10s, far past the 45s limit, and never a `welcome`.
+  for (let i = 0; i < 12; i++) {
+    await clock.advance(10_000)
+    if (socket.terminated) break
+    socket.on.message(
+      JSON.stringify(
+        i === 3
+          ? { type: "seen", thread: "thread-1", seq: 1 }
+          : { type: "ping" },
+      ),
+    )
+  }
+  expect(socket.terminated).toBe(true)
+  // The first wait of the backoff is under 1s, so the new try came already.
+  expect(sockets).toHaveLength(2)
+  await line.stop()
+})
+
 test("a wake waits for the backoff", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
@@ -454,7 +477,7 @@ test("a foreign server with another version is refused as another hub", async ()
   await line.stop()
 })
 
-test("a welcome with no hub id or a bad version stops the tries, and a hub id of another type closes the line", async () => {
+test("a welcome with no hub id or a bad version stops the tries", async () => {
   // Thread protocol spec 5.7: only a missing or empty id means an old hub.
   // Spec 5.10: the runner stops on a version that it does not speak.
   const old = startLine()
@@ -478,17 +501,6 @@ test("a welcome with no hub id or a bad version stops the tries, and a hub id of
   await settle()
   expect(last(version.sockets).closed).toBe(1000)
   await version.line.stop()
-
-  const bad = startLine()
-  await settle()
-  last(bad.sockets).on.open()
-  last(bad.sockets).on.message(
-    JSON.stringify({ type: "welcome", version: PROTOCOL_VERSION, hub: 123 }),
-  )
-  await settle()
-  expect(last(bad.sockets).closed).toBe(4400)
-  expect(bad.refused).toEqual([])
-  await bad.line.stop()
 })
 
 test("the probe of a refused upgrade follows no redirect", async () => {

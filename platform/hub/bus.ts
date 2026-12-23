@@ -21,7 +21,10 @@
 //   runner on. The reader sees the end of the body after the texts that
 //   its socket holds, and reads again from its last cursor.
 
-import type { IdleTimeoutServer } from "@jrnxf/agents/chat/server"
+import {
+  CLOSED_IDLE_SECONDS,
+  type IdleTimeoutServer,
+} from "@jrnxf/agents/chat/server"
 
 export type CopyBus = {
   /**
@@ -171,15 +174,6 @@ export function sseText(name: string, data: unknown, id?: string): string {
 }
 
 export const KEEPALIVE_TEXT = ": keepalive\n\n"
-
-/**
- * The idle timeout of the socket of a closed stream, in seconds. It is
- * shorter than the 60s of the hub server, because the body has ended: a
- * reader that stopped reading loses only its socket, and reads again from
- * its last cursor. The next request on a kept-alive socket gets the 60s of
- * the server again (measured on Bun 1.4.5).
- */
-export const CLOSED_IDLE_SECONDS = 10
 
 export type PullStream = {
   readonly response: Response

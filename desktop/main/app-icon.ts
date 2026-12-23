@@ -65,23 +65,33 @@ export function showAppIconAgain(): void {
   }
 }
 
+/**
+ * The icon that the copy in the data folder holds: the one that the start
+ * read, or the last write that went through. A failed write leaves it.
+ */
+let saved: AppIcon = DEFAULT_APP_ICON
+
 // The writes go one after another through one chain, so two quick changes
 // cannot land out of order. A crash mid-write leaves the old copy whole.
 let writes: Promise<void> = Promise.resolve()
 
+/**
+ * Writes the icon to the copy, unless the copy holds it. The check runs in
+ * the chain, after the writes before it: so a repeat call after a failed
+ * write writes again, also when it came while that write was out, and a
+ * call for the held icon after a call for another one still writes.
+ */
 function writeAppIcon(dataDir: string, icon: AppIcon): Promise<void> {
   const file = join(dataDir, FILE)
-  const write = writes.then(() => save(file, JSON.stringify({ icon })))
+  const write = writes.then(async () => {
+    if (icon === saved) return
+    await save(file, JSON.stringify({ icon }))
+    saved = icon
+  })
   // A failed write must not stop the next one.
   writes = write.catch(() => undefined)
   return write
 }
-
-/**
- * The icon of the copy in the data folder, as the last write asked for it.
- * Null after a failed write, so the next call writes again.
- */
-let saved: AppIcon | null = DEFAULT_APP_ICON
 
 async function setAppIcon(context: ShellContext, icon: unknown): Promise<void> {
   // The value comes from the window: only a name of the list may pick a
@@ -96,14 +106,7 @@ async function setAppIcon(context: ShellContext, icon: unknown): Promise<void> {
     if (context.hidden) current = icon
     else showIcon(icon)
   }
-  if (icon === saved) return
-  saved = icon
-  try {
-    await writeAppIcon(context.dataDir, icon)
-  } catch (error) {
-    if (saved === icon) saved = null
-    throw error
-  }
+  await writeAppIcon(context.dataDir, icon)
 }
 
 export const appIconFeature: Feature = {

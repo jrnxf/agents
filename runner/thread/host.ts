@@ -205,7 +205,9 @@ export type ThreadHost = {
    * holds a queue, and does not wait for the owner. The pause holds it, or
    * "Take new runs" has not reached it yet. A wait of a parent goes on.
    * A queued start that failed does not count: nothing starts it again
-   * until a turn starts or a new message joins the queue.
+   * until a turn starts, a new message joins the queue, "Take new runs"
+   * (a pause toggle) runs, or the runner starts again with new runs not
+   * paused. A start of the runner skips a thread that waits for the owner.
    */
   startsLater(): boolean
   /**
@@ -434,11 +436,12 @@ type Facts = {
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
   /**
-   * The time of the last `result` of a cut turn that waits for the owner
+   * The `seq` of the last `result` of a cut turn that waits for the owner
    * after a restart (an approval, no session, the limit or the setting),
-   * while no turn ran after it. Null otherwise.
+   * while no turn ran after it. Null otherwise. A seq, not a time: a clock
+   * step must not turn a new message into an old one.
    */
-  ownerWaitAt: number | null
+  ownerWaitSeq: number | null
   lastMessage?: Draft
   /**
    * Who sent the last message, when it was not the owner. A retry sends it
@@ -460,7 +463,7 @@ function emptyFacts(): Facts {
     summary: emptySummaryFold(),
     approvals: new Map(),
     questions: new Map(),
-    ownerWaitAt: null,
+    ownerWaitSeq: null,
   }
 }
 
@@ -506,10 +509,10 @@ function observe(facts: Facts, entry: Entry) {
       return
     case "run.start":
       facts.lastRunStart = event
-      facts.ownerWaitAt = null
+      facts.ownerWaitSeq = null
       return
     case "result":
-      if (OWNER_WAITS.has(event.subtype)) facts.ownerWaitAt = entry.at
+      if (OWNER_WAITS.has(event.subtype)) facts.ownerWaitSeq = entry.seq
       return
     case "user.message":
       facts.firstLine ??= firstLine(event.text)
@@ -899,14 +902,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     ...(options.titleOf === undefined ? {} : { titleOf: options.titleOf }),
     held: () => options.held?.() ?? false,
     ...(options.now === undefined ? {} : { now: options.now }),
+    logSeq: () => facts.seq,
   })
   let queueState: QueueState = {
     turn: null,
     queued: store.queue(thread)?.queued ?? [],
   }
   // The ids of the queue at a queued start that failed. Nothing starts it
-  // again until a turn starts or a new message joins the queue, so a wait of
-  // a parent does not hold for it, as Codex treats an errored agent as final.
+  // again until a turn starts, a new message joins the queue, "Take new
+  // runs" (a pause toggle) runs, or the runner starts again with new runs
+  // not paused (not for a thread that waits for the owner). So a wait of a
+  // parent does not hold for it, as Codex treats an errored agent as final.
   let failedIds: ReadonlySet<string> | null = null
   function markFailed(queue: QueueState) {
     failedIds = new Set(queue.queued.map((queued) => queued.id))
@@ -2072,10 +2078,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     ])
   }
 
+  // A message that joined after the wait has a log seq at or after it. A
+  // message that a runner saved before it kept the seq counts as older.
   function waitsForOwner(): boolean {
-    const since = facts.ownerWaitAt
+    const since = facts.ownerWaitSeq
     if (since === null) return false
-    return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
+    return queueState.queued.every((queued) => (queued.logSeq ?? 0) < since)
   }
 
   // The mark of a failed start stands while each queued message was in the
