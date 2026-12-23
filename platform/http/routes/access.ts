@@ -409,8 +409,8 @@ export function accessRoutes(
       },
     },
     {
-      // A runner removes itself with its own credential. The one path that a
-      // runner credential reaches besides the line (spec 5.10).
+      // A runner removes itself with its own credential. A runner path, as
+      // the line and the two file paths are (spec 5.10).
       method: "DELETE",
       path: "/v1/runners/current",
       runnerPath: true,

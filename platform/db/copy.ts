@@ -5,9 +5,9 @@
 // a copy is one transaction, with a row lock on the copy: a write that fails
 // half way leaves the copy as it was.
 //
-// 0082_thread_copies.sql has the tables. The gap fields wait for
-// `summaryFacts` (protocol spec 5.17, its issue 10): until then the hub
-// leaves them out, which means that the source does not say.
+// 0082_thread_copies.sql has the tables. Each batch of entries sets the gap
+// fields of its copy with `foldGaps` (platform/db/copy-reads.ts), the fold
+// of the runner, so the hub list shows the facts of the Mac list.
 
 import {
   COPY_REFUSAL,
@@ -20,6 +20,7 @@ import {
   type LineEntries,
   type LineState,
   type Log,
+  namedFiles,
   type Refusal,
 } from "@jrnxf/agents/chat/protocol"
 import {
@@ -34,12 +35,14 @@ import {
   sql,
 } from "drizzle-orm"
 
+import { entryOf, foldGaps } from "./copy-reads"
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
 import {
   threadCopies,
   threadCopyPurged,
   threadEntries,
+  threadFiles,
   threadSeen,
 } from "./schema"
 
@@ -228,12 +231,30 @@ export async function copyEntries(
     if (live === null || move.copy === null) return result
     if (!move.dropped && move.added.length === 0) return result
     if (move.dropped) await dropLog(tx, frame.thread)
+    const gaps = await foldGaps(db, tx, {
+      thread: frame.thread,
+      held: { log: live.logId, seq: live.seq },
+      log: move.copy.id,
+      added: move.added,
+      dropped: move.dropped,
+    })
     if (move.added.length > 0) {
       await run(
         tx
           .insert(threadEntries)
           .values(move.added.map((entry) => entryRow(frame.thread, entry))),
       )
+      // The files that the new entries name, for the sweep of `hub_files`
+      // (hub copy issue 10). The runner sends their bytes after the ack.
+      const files = namedFiles(move.added)
+      if (files.length > 0) {
+        await run(
+          tx
+            .insert(threadFiles)
+            .values(files.map((sha256) => ({ threadId: frame.thread, sha256 })))
+            .onConflictDoNothing(),
+        )
+      }
     }
     await lockChanges(tx)
     await run(
@@ -243,10 +264,10 @@ export async function copyEntries(
           logId: move.copy.id,
           seq: lastSeq(move.copy),
           change: nextChange,
-          // The `seq` of a state and the gap fields belong to the log that
-          // the hub dropped.
+          gaps,
+          // The `seq` of a state belongs to the log that the hub dropped.
           ...(move.dropped
-            ? { state: null, stateSeq: 0, stateSince: null, gaps: null }
+            ? { state: null, stateSeq: 0, stateSince: null }
             : {}),
         })
         .where(eq(threadCopies.threadId, frame.thread)),
@@ -560,9 +581,11 @@ async function viewOf(
   return { id: row.logId, entries }
 }
 
-// A reset or a gone: the entries and the seen mark belong to the old log.
+// A reset or a gone: the entries, the files that they name and the seen mark
+// belong to the old log.
 async function dropLog(tx: Orm, thread: string): Promise<void> {
   await run(tx.delete(threadEntries).where(eq(threadEntries.threadId, thread)))
+  await run(tx.delete(threadFiles).where(eq(threadFiles.threadId, thread)))
   await run(tx.delete(threadSeen).where(eq(threadSeen.threadId, thread)))
 }
 
@@ -608,15 +631,5 @@ function entryRow(
     type: event.type,
     event,
     extra: Object.keys(extra).length > 0 ? extra : null,
-  }
-}
-
-function entryOf(row: typeof threadEntries.$inferSelect): Entry {
-  return {
-    ...(row.extra as Record<string, unknown> | null),
-    seq: row.seq,
-    at: row.at,
-    ...(row.turn === null ? {} : { turn: row.turn }),
-    event: row.event as Entry["event"],
   }
 }

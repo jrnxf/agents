@@ -42,6 +42,7 @@ import {
 } from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
+import { openRunnerHubLine } from "./hub/line"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
@@ -207,6 +208,7 @@ async function makeDriver(
     settings,
     records,
     files,
+    agents,
   }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
       // The fake of a script starts no task turn: a task plays the start.
@@ -233,7 +235,7 @@ async function makeDriver(
         ...(data !== null && isCodexData(data) ? { data } : {}),
       })
     }
-    // An ACP agent of AGENTS_RUNNER_ACP_AGENTS (`drivers/acp/agents.ts`).
+    // An ACP agent that the owner added in Settings (`drivers/acp/agents.ts`).
     const acp = makeAcpAgentDriver({
       provider,
       thread,
@@ -242,6 +244,7 @@ async function makeDriver(
       data,
       settings,
       records,
+      agents,
       threadTools: () => tools.access(thread),
       bridge: bridgeCommand(),
     })
@@ -372,15 +375,23 @@ async function main() {
     github: makeGithubClient(),
   })
   tools.bind(core)
+  // The line to the hub (hub copy issue 04). The socket serves its pairing.
+  const hub = openRunnerHubLine({ folder, core, name })
   let server: RunnerServer
   try {
-    server = startServer({ folder, core, name })
+    server = startServer({ folder, core, name, hub })
   } catch (error) {
     await tools.stop()
     await core.stop()
     throw error
   }
-  stopOn(server, tools, core, log)
+  hub.start()
+  const served = server
+  const stop = async () => {
+    await hub.stop()
+    await served.stop()
+  }
+  stopOn({ path: server.path, stop }, tools, core, log)
   console.log(`The runner serves ${server.path}.`)
 }
 
