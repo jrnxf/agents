@@ -18,8 +18,8 @@ const patches = Object.entries(
 const lock = read("bun.lock")
 
 test("each patch is for the installed version and stays in the lock", () => {
-  // Delete this test with the last patch.
-  expect(patches.length).toBeGreaterThan(0)
+  // The scroller patch. Change the key here when you re-make the patch.
+  expect(patches.map(([key]) => key)).toContain("@shadcn/react@0.3.1")
   for (const [key, file] of patches) {
     const at = key.lastIndexOf("@")
     const { version } = manifest(
