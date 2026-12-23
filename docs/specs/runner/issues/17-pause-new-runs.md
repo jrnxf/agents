@@ -1,6 +1,6 @@
 # Pause new runs
 
-Status: built in its own PR. The toggle, the banner and the Machines card stay with the desktop shell (its section 5.13).
+Status: built in PR 656. The toggle, the banner and the Machines card stay with the desktop shell (its section 5.13).
 
 Wave 7. Spec: [the runner](../spec.md), rule 11, sections 5.14 and 5.16, and the reversible picks of the second round (item 11). Desktop shell: [the desktop shell](../../desktop-shell/spec.md), sections 5.13 and 5.24.
 
