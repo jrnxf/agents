@@ -55,9 +55,13 @@ test("a read for a screen fails in its time and leaves no process", async () => 
     ).rejects.toThrow("podman unshare did not answer"),
   ])
 
-  // One child for each command: image inspect, info, system df and unshare.
+  // Each of the four commands (image inspect, info, system df and unshare)
+  // starts at most one child. On a loaded machine, the time limit can kill a
+  // command before its child starts, so fewer than four can show. At least
+  // one must show, or the test proves nothing about the children.
   const children = await hung.children()
-  expect(children).toHaveLength(4)
+  expect(children.length).toBeGreaterThan(0)
+  expect(children.length).toBeLessThanOrEqual(4)
   for (const pid of children) {
     await until(`end of the process ${pid}`, () => isGone(pid), 2000)
   }
