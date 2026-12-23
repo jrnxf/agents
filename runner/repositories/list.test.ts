@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir, userInfo } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
 import {
@@ -1296,6 +1296,41 @@ describe("the trust mark", () => {
     git(top, "config", "-f", oldConfig, "--unset", "core.hooksPath")
     git(top, "config", "-f", oldConfig, "core.fsmonitor", monitor)
     opened(top, "a monitor that a submodule config names", monitor, 0o777)
+    git(top, "config", "-f", oldConfig, "--unset", "core.fsmonitor")
+
+    // Bug: a `.git` in the folder of a submodule that is not there was not
+    // checked, as git goes past it to the repository above, which the check
+    // read already. Another user could fill an empty `.git` folder later,
+    // or point a `.git` file elsewhere. A relative path in the config of
+    // such a submodule was read from its git folder, while git reads it in
+    // the work tree that `git submodule update` makes.
+    const old = join(top, "vendor", "old")
+    const oldGit = join(old, ".git")
+    mkdirSync(oldGit)
+    opened(
+      top,
+      "an empty .git folder in a submodule that is not there",
+      oldGit,
+      0o777,
+    )
+    rmSync(oldGit, { recursive: true })
+    writeFileSync(oldGit, `gitdir: ${join(top, ".git")}\n`, { mode: 0o644 })
+    opened(top, "a .git file in a submodule that is not there", oldGit, 0o666)
+    rmSync(oldGit)
+    git(top, "config", "-f", oldConfig, "core.hooksPath", relative(old, shared))
+    expect(kind(top)).toBe("untrusted")
+    git(top, "config", "-f", oldConfig, "core.hooksPath", ".husky/_")
+    expect(kind(top)).toBe("trusted")
+    git(top, "config", "-f", oldConfig, "--unset", "core.hooksPath")
+    git(
+      top,
+      "config",
+      "-f",
+      oldConfig,
+      "core.fsmonitor",
+      relative(old, monitor),
+    )
+    expect(kind(top)).toBe("untrusted")
     git(top, "config", "-f", oldConfig, "--unset", "core.fsmonitor")
 
     const other = tempFolder("runner-trust-sub-other-")

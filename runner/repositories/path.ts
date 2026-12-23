@@ -514,25 +514,36 @@ function ownSubmodules(
   return true
 }
 
+/** True when the path `path` is relative and can go up a folder (`..`). */
+function climbs(path: string): boolean {
+  return !path.startsWith("/") && path.includes("..")
+}
+
 /**
  * True when each file and folder that the config of the git folder `gitDir`
  * names, read with git in the folder `base`, is the owner's alone: each
  * config file that git reads, each included file, each entry below
  * `core.hooksPath`, and each program that a command of the config names by
  * its path. A relative program word counts from each folder in `from`.
- * False when git fails, or when a command holds a path that the rule
- * cannot know.
+ * In the config of a git folder that no work tree uses (`unused`), git
+ * reads a relative `core.hooksPath` and a relative program word in the work
+ * tree that a later `git submodule update` makes, which can be any path of
+ * the work tree, so a relative path with `..` is refused: it can lead out
+ * of the work tree that the mark trusts. False when git fails, or when a
+ * command holds a path that the rule cannot know.
  */
 function ownConfig(
   base: string,
   gitDir: string,
   from: ReadonlySet<string>,
   check: Check,
+  unused = false,
 ): boolean {
   const text = readConfig(base, gitDir)
   if (text === null) return false
   const named = configPaths(text, homedir())
   if (named.unsafe) return false
+  if (unused && [...named.hooks, ...named.programs].some(climbs)) return false
   for (const file of named.files) {
     if (!ownFound(targetOf(base, file, check), check)) return false
   }
@@ -545,6 +556,23 @@ function ownConfig(
     }
   }
   return true
+}
+
+/**
+ * True when each `.git` that git passes or takes from the real folder
+ * `real` up to the git folder `own` is the owner's alone (`ownSearch`),
+ * and a `.git` file that it takes leads to `own` (`ownPointer`).
+ */
+function ownWay(
+  real: string,
+  own: string,
+  bare: boolean,
+  check: Check,
+): boolean {
+  const taken = ownSearch(real, own, bare, check)
+  if (taken === false) return false
+  if (taken === null) return true
+  return ownPointer(taken.folder, taken.file, "gitdir: ", own, check)
 }
 
 /**
@@ -575,25 +603,23 @@ function ownGit(
   const repository = findRepository(real)
   if (repository === null) return false
   if (repository === "none") return ownSearch(real, null, false, check) === null
-  // A submodule that is not there finds the repository above it again.
-  if (modules.done.has(repository.gitDir)) return true
-  modules.done.add(repository.gitDir)
   const own = ownGitFolder(repository.gitDir, check)
+  const top =
+    repository.top === null ? null : ownGitFolder(repository.top, check)
+  if (own === null || (repository.top !== null && top === null)) return false
+  // A submodule that is not there finds a repository that the check read
+  // already, past each `.git` in its folder and the folders above it, which
+  // another user could fill later.
+  if (modules.done.has(repository.gitDir)) {
+    return ownWay(real, own, top === null, check)
+  }
+  modules.done.add(repository.gitDir)
   const common = ownGitFolder(repository.common, check)
-  if (own === null || common === null) return false
+  if (common === null) return false
   if (inside !== null && !inside.some((folder) => covers(folder, own))) {
     return false
   }
-  const top =
-    repository.top === null ? null : ownGitFolder(repository.top, check)
-  if (repository.top !== null && top === null) return false
-  const taken = ownSearch(real, own, top === null, check)
-  if (taken === false) return false
-  if (taken !== null) {
-    if (!ownPointer(taken.folder, taken.file, "gitdir: ", own, check)) {
-      return false
-    }
-  }
+  if (!ownWay(real, own, top === null, check)) return false
   const pointer = target(join(own, "commondir"), check)
   if (!ownFound(pointer, check)) return false
   if (pointer !== "missing" && pointer !== null) {
@@ -618,11 +644,13 @@ function ownGit(
   // runs in the folder of the agent, or at the root of the work tree (an
   // alias with `!`), so a relative word counts from both.
   const base = top ?? own
+  if (late(modules)) return false
   if (!ownConfig(base, repository.gitDir, new Set([real, base]), check)) {
     return false
   }
   modules.configured.add(own)
   if (top !== null) {
+    if (late(modules)) return false
     if (!ownSubmodules(top, repository.gitDir, own, common, check, modules)) {
       return false
     }
@@ -630,12 +658,12 @@ function ownGit(
   if (inside !== null) return true
   // The git folder of a submodule that no work tree uses now. Its work tree
   // will be in this one, whose files the mark trusts, so a relative word
-  // counts from here and from the git folder.
+  // with no `..` counts from here and from the git folder (`ownConfig`).
   for (let root = modules.pending.pop(); root !== undefined;) {
     if (!modules.configured.has(root)) {
       if (late(modules)) return false
       modules.configured.add(root)
-      if (!ownConfig(root, root, new Set([real, base, root]), check)) {
+      if (!ownConfig(root, root, new Set([real, base, root]), check, true)) {
         return false
       }
     }

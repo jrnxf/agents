@@ -20,7 +20,7 @@ import { ownerTool, trustedPath } from "../system/tools"
  * when the config holds an `includeIf`, whose file git may take later, and
  * when an include path or `core.hooksPath` starts with `~name`, `%(` or
  * `:(`, which git expands or strips to a path that the rule does not know,
- * and when a command starts with `%(`.
+ * and when a command starts with `%(` or `:(`.
  */
 export type ConfigPaths = {
   files: string[]
@@ -281,8 +281,8 @@ export function configPaths(text: string, home: string): ConfigPaths {
       (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
     ) {
       // Git runs `%(prefix)/bin/x` of a monitor or a key program from the
-      // folder of git itself.
-      if (value.startsWith("%(") || !addCommand(value, home, programs)) {
+      // folder of git itself, after it strips a leading `:(optional)`.
+      if (/^[%:]\(/.test(value) || !addCommand(value, home, programs)) {
         unsafe = true
       }
     }

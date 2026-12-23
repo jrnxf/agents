@@ -193,6 +193,7 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["core.hooksPath", ":(optional)~root/hooks"],
     ["include.path", ":(optional)more.cfg"],
     ["core.fsmonitor", "%(prefix)/bin/monitor"],
+    ["core.fsmonitor", ":(optional)%(prefix)/bin/monitor"],
     ["gpg.program", "%(prefix)/bin/gpg"],
   ]
   for (const [key, value] of cases) {
