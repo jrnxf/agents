@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -301,6 +301,16 @@ CREATE TABLE IF NOT EXISTS runner_receipts (
 ) STRICT;
 `
 
+// Version 12: "Pause new runs" (runner issue 17). A pause survives a
+// restart. To go back to version 11: `ALTER TABLE settings DROP COLUMN
+// paused; PRAGMA user_version = 11;`. A step runs by its place in STEPS. A
+// dev store from an earlier build of this branch that has `paused` at version
+// 10 or 11 fails at open with "duplicate column name: paused": delete it. A
+// store that an earlier build left at version 12 is correct.
+const VERSION_12 = `
+ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+`
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
 const STEPS = [
   VERSION_1,
@@ -314,6 +324,7 @@ const STEPS = [
   VERSION_9,
   VERSION_10,
   VERSION_11,
+  VERSION_12,
 ]
 
 /**
