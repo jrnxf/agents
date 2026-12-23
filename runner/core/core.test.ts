@@ -3440,3 +3440,166 @@ describe("the summary facts", () => {
     })
   })
 })
+
+describe("the slash menu rows of a driver", () => {
+  // Bug: a driver row with a name or a description that is not a string
+  // threw in the cleaner of the slash menu, and a name of one invisible
+  // character showed a blank `/` row that can pass for another command.
+  test("a bad row of a driver neither throws nor shows", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const bad = (row: Record<string, unknown>) => row as unknown as SlashCommand
+    driver(h).reportCommands([
+      bad({ name: 5, description: "A number name.", source: "agent" }),
+      bad({ name: undefined, description: "No name.", source: "agent" }),
+      bad({ name: "number-text", description: 7, source: "agent" }),
+      bad({
+        name: "object-hint",
+        description: "Kept.",
+        hint: {},
+        source: "agent",
+      }),
+      { name: "ㅤ", description: "A Hangul filler.", source: "agent" },
+      { name: "a⠀b", description: "A braille blank.", source: "agent" },
+      { name: "a\uD800", description: "A lone surrogate.", source: "agent" },
+      { name: "plain", description: "A command.", source: "agent" },
+    ])
+    expect(runner.state(h.thread)?.commands).toEqual([
+      { name: "object-hint", description: "Kept.", source: "agent" },
+      { name: "plain", description: "A command.", source: "agent" },
+    ])
+  })
+})
+
+describe("the value cap of an option", () => {
+  // Bug: the runner took a model or a mode of any length, and the state
+  // carries it whole to the hub, which closes a frame over 4 MB. A value
+  // over the cap is refused whole, never cut.
+  test("a model or mode value over 256 code points is refused whole", async () => {
+    // Each emoji is two UTF-16 units and one code point.
+    const atCap = "\u{1F600}".repeat(256)
+    const overCap = `${atCap}\u{1F600}`
+    const h = harness()
+    const runner = await h.start()
+    const tooLong = await runner.command({ ...create(h, "a"), model: overCap })
+    expect(tooLong.state).toBe("refused")
+    const modeTooLong = await runner.command({
+      ...create(h, "a"),
+      permissionMode: overCap,
+    })
+    expect(modeTooLong.state).toBe("refused")
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const set = (value: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "option.set",
+        option: "model",
+        value,
+      })
+    const model = () =>
+      runner.state(h.thread)?.options.find((o) => o.id === "model")?.value
+    expect((await set(overCap)).state).toBe("refused")
+    expect(model()).toBe("m")
+    expect((await set(atCap)).state).not.toBe("refused")
+    expect(model()).toBe(atCap)
+  })
+
+  // Bug: a value saved before the cap came back whole on a restart, in the
+  // state and in the settings that the driver reads.
+  test("a saved value over the cap reads as the default of the agent", async () => {
+    const overCap = "\u{1F600}".repeat(257)
+    const h = harness()
+    // The settings function that the runner hands the driver.
+    let read = null as
+      | Parameters<RunnerOptions["makeDriver"]>[0]["settings"]
+      | null
+    h.make = ({ sink, settings }) => {
+      read = settings
+      const fake = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(fake)
+      return fake
+    }
+    const runner = await h.start()
+    await runner.command(create(h, "first"))
+    await driver(h).held()
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "a ends")
+    await h.runner.stop()
+    // The store as a runner before the cap left it.
+    const side = new Database(join(h.folder, STORE_FILE))
+    const rows = side
+      .query("SELECT seq, body FROM entries WHERE thread = ?")
+      .all(h.thread) as { seq: number; body: string }[]
+    for (const row of rows) {
+      const entry = JSON.parse(row.body) as Entry
+      if (entry.event.type !== "thread.start") continue
+      const event = { ...entry.event, model: overCap, permissionMode: overCap }
+      side
+        .query("UPDATE entries SET body = ? WHERE thread = ? AND seq = ?")
+        .run(JSON.stringify({ ...entry, event }), h.thread, row.seq)
+    }
+    side.close()
+
+    const restarted = await h.start()
+    await restarted.ready
+    const value = (id: string) =>
+      restarted.state(h.thread)?.options.find((o) => o.id === id)?.value
+    expect(value("model")).toBe("")
+    expect(value("permissionMode")).toBe("")
+    await restarted.command(send(h, "second"))
+    await driver(h).held()
+    const settings = read?.()
+    expect(settings).toMatchObject({ model: "", permissionMode: "" })
+    // The Claude driver maps "" to no model and no mode, so Claude Code
+    // takes its own.
+    expect(
+      claudeThreadOptions(settings ?? { model: "x", permissionMode: "x" }),
+    ).toEqual({})
+    driver(h).release()
+    await waitFor(() => restarted.state(h.thread)?.state === "idle", "b ends")
+    // Bug: a saved thread.update over the cap came back whole too. The
+    // runner writes one row for each option, and the store then gets the
+    // long values, as a runner before the cap left them.
+    const option = (id: "model" | "permissionMode", value: string) =>
+      restarted.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "option.set",
+        option: id,
+        value,
+      })
+    expect((await option("model", "m2")).state).toBe("accepted")
+    expect((await option("permissionMode", "plan")).state).toBe("accepted")
+    await h.runner.stop()
+    const again = new Database(join(h.folder, STORE_FILE))
+    const updates = again
+      .query("SELECT seq, body FROM entries WHERE thread = ?")
+      .all(h.thread) as { seq: number; body: string }[]
+    let rewrote = 0
+    for (const row of updates) {
+      const entry = JSON.parse(row.body) as Entry
+      if (entry.event.type !== "thread.update") continue
+      const event = {
+        ...entry.event,
+        ...("model" in entry.event ? { model: overCap } : {}),
+        ...("permissionMode" in entry.event ? { permissionMode: overCap } : {}),
+      }
+      again
+        .query("UPDATE entries SET body = ? WHERE thread = ? AND seq = ?")
+        .run(JSON.stringify({ ...entry, event }), h.thread, row.seq)
+      rewrote += 1
+    }
+    again.close()
+    expect(rewrote).toBe(2)
+    const third = await h.start()
+    await third.ready
+    const now = (id: string) =>
+      third.state(h.thread)?.options.find((o) => o.id === id)?.value
+    expect(now("model")).toBe("")
+    expect(now("permissionMode")).toBe("")
+  })
+})

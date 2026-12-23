@@ -72,6 +72,7 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
+import { CHOICE_VALUE_MAX, cleanChoices, valueFits } from "./choices"
 import {
   cutEvent,
   cutFileName,
@@ -380,19 +381,27 @@ function ownerSeen(staged: readonly Entry[]): number {
 }
 
 /**
- * The choices of an option, with the value of the thread first when the
- * driver does not list it (a model that the owner named, or a mode of an
+ * The clean choices of an option (`cleanChoices`: the state goes to the hub,
+ * which closes a frame over 4 MB), with the value of the thread first when
+ * the driver does not list it (a model that the owner named, or a mode of an
  * older driver), so the choices always hold the value. Its name is the
- * value, as nothing else names it.
+ * value, as nothing else names it. A value over the cap stays out.
  */
 function withValue(
   choices: readonly DriverChoice[],
   value: string,
+  from: Parameters<typeof cleanChoices>[1],
 ): DriverChoice[] {
-  const listed = choices.map(({ value, label }) => ({ value, label }))
+  const listed = cleanChoices(choices, from)
   if (!listed.some((choice) => choice.value === value))
-    listed.unshift({ value, label: value })
+    listed.unshift(...cleanChoices([{ value, label: value }], from))
   return listed
+}
+
+/** A model or mode value over the cap: refused whole, never cut. */
+const tooLongRefusal: Refusal = {
+  code: HOST_REFUSAL.option,
+  message: `The value is longer than ${CHOICE_VALUE_MAX} code points.`,
 }
 
 /** The host stopped: after a failed step, a failed restart check, a delete or a close. */
@@ -492,7 +501,25 @@ function emptyFacts(): Facts {
   }
 }
 
-function observe(facts: Facts, entry: Entry) {
+const toldSavedValue = new Set<string>()
+
+/**
+ * A saved model or mode value as the thread takes it. A value over the cap,
+ * saved before the cap, reads as "" (the default of the agent), never cut.
+ * The runner logs it once for each thread.
+ */
+function savedValue(value: string, thread: string): string {
+  if (valueFits(value)) return value
+  if (!toldSavedValue.has(thread)) {
+    toldSavedValue.add(thread)
+    console.error(
+      `Thread ${thread}: a saved model or mode value is over the cap, so the thread takes the default of the agent.`,
+    )
+  }
+  return ""
+}
+
+function observe(facts: Facts, entry: Entry, thread: string) {
   const event = entry.event as
     | StoredEventBody
     | PrLinkEvent
@@ -515,23 +542,25 @@ function observe(facts: Facts, entry: Entry) {
       facts.title = event.title
       facts.parent = event.parent
       facts.settings = {
-        model: event.model,
+        model: savedValue(event.model, thread),
         ...(event.effort ? { effort: event.effort } : {}),
-        permissionMode: event.permissionMode,
+        permissionMode: savedValue(event.permissionMode, thread),
       }
-      facts.ownerMode = event.permissionMode
+      facts.ownerMode = facts.settings.permissionMode
       return
     case "thread.update":
       if (event.title !== undefined) facts.title = event.title
       if (event.archived !== undefined) facts.archived = event.archived
-      if (event.model !== undefined) facts.settings.model = event.model
+      if (event.model !== undefined)
+        facts.settings.model = savedValue(event.model, thread)
       if (event.model !== undefined || event.effort !== undefined) {
         if (event.effort) facts.settings.effort = event.effort
         else delete facts.settings.effort
       }
       if (event.permissionMode !== undefined) {
-        facts.settings.permissionMode = event.permissionMode
-        if (event.by !== "agent") facts.ownerMode = event.permissionMode
+        facts.settings.permissionMode = savedValue(event.permissionMode, thread)
+        if (event.by !== "agent")
+          facts.ownerMode = facts.settings.permissionMode
       }
       return
     case "run.start":
@@ -748,7 +777,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let agentMode: { turn: string; mode: string } | null = null
 
   const log = store.log(thread)
-  for (const entry of log?.entries ?? []) observe(facts, entry)
+  for (const entry of log?.entries ?? []) observe(facts, entry, thread)
   facts.seenSeq = store.seenSeq(thread) ?? 0
   /** The state name and the time it began (protocol 5.17). */
   let stateMark: StateMark | null = store.stateMark(thread)
@@ -1060,13 +1089,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           choices: withValue(
             driver?.modes.modes ?? [],
             facts.settings.permissionMode,
+            { agent: facts.provider, list: "mode" },
           ),
         },
         {
           id: "model",
           label: "Model",
           value: facts.settings.model,
-          choices: withValue(driver?.models ?? [], facts.settings.model),
+          choices: withValue(driver?.models ?? [], facts.settings.model, {
+            agent: facts.provider,
+            list: "model",
+          }),
         },
         ...(effort ? [effort] : []),
       ],
@@ -1179,7 +1212,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (error instanceof LinkHeld) throw error
       fail(error)
     }
-    for (const entry of staged) observe(facts, entry)
+    for (const entry of staged) observe(facts, entry, thread)
     if (seen !== undefined) facts.seenSeq = seen
     if (staged.some((entry) => entry.event.type === "tool.result")) {
       changes.toolResult()
@@ -1801,6 +1834,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
       case "option.set": {
+        if (!valueFits(command.value)) {
+          const receipt = refused(command, tooLongRefusal)
+          keepReceipt(command, receipt)
+          return receipt
+        }
         const modes = driver?.modes.modes ?? []
         const models = driver?.models ?? []
         // A model of the list, the default ("") among them, or any other
@@ -2011,6 +2049,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (files.length > 0 && driver.attachments !== true) {
       closed = true
       return refused(command, attachmentsRefusal)
+    }
+    if (
+      !valueFits(command.model) ||
+      (command.permissionMode !== undefined &&
+        !valueFits(command.permissionMode))
+    ) {
+      closed = true
+      return refused(command, tooLongRefusal)
     }
     const effort = effortFor(command.model, command.effort)?.value
     if (command.effort && command.effort !== effort) {
