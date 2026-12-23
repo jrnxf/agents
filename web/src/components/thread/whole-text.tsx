@@ -22,6 +22,17 @@ export type WholeText = {
   action: React.ReactNode
 }
 
+/** The part that the action shows whole. It names the action. */
+export type WholePart = "input" | "output" | "text"
+
+type ActionState = "none" | "show" | "busy" | "less" | "failed"
+
+/** Keeps the focus on the action row when one state takes the place of another. */
+type FocusKeep = {
+  onFocus: (event: React.FocusEvent<HTMLButtonElement>) => void
+  onBlur: (event: React.FocusEvent<HTMLButtonElement>) => void
+}
+
 /**
  * The whole texts of the files of one cut part. `files` is null when the
  * part has no cut, or a cut with no file: then there is no action. The ids
@@ -29,7 +40,7 @@ export type WholeText = {
  */
 export function useWholeText(
   files: readonly string[] | null,
-  label: string,
+  part: WholePart,
 ): WholeText {
   const actions = useThreadActions()
   // Open: the part shows its whole text. "Show less" goes back to the cut
@@ -54,31 +65,80 @@ export function useWholeText(
     staleTime: Infinity,
     retry: false,
   })
-  if (client === null || files === null) return { texts: null, action: null }
+  let state: ActionState = "busy"
+  if (client === null || files === null) state = "none"
+  else if (!open) state = "show"
+  else if (query.isSuccess) state = "less"
+  // A retry keeps the error status while it fetches: it shows the skeleton.
+  else if (query.isError && !query.isFetching) state = "failed"
+  // The show, busy and "Show less" states are one button, so the focus
+  // stays on it. The failure row has its own button: when it takes the
+  // place of the focused button, or gives its place back, the browser
+  // drops the focus to the page. Then the focus goes to the new button.
+  // A move of the focus to another control clears the record, so this
+  // never takes the focus from where the user put it.
+  const target = React.useRef<HTMLButtonElement | null>(null)
+  const focused = React.useRef<HTMLButtonElement | null>(null)
+  React.useLayoutEffect(() => {
+    const last = focused.current
+    if (last === null || last.isConnected) return
+    const active = document.activeElement
+    if (active !== null && active !== document.body) return
+    target.current?.focus()
+  })
+  const keep: FocusKeep = {
+    onFocus: (event) => {
+      focused.current = event.currentTarget
+    },
+    onBlur: (event) => {
+      // The record stays only when the window lost the focus. A move to
+      // another control, or a click on an empty part of the page, clears
+      // it. A button that leaves the page calls no onBlur: React DOM turns
+      // its events off during a commit, so the record stays for the effect.
+      if (
+        event.relatedTarget !== null ||
+        (event.currentTarget.isConnected && document.hasFocus())
+      )
+        focused.current = null
+    },
+  }
   // Each state keeps a row of the same height, so nothing under the part
   // moves when the text comes.
-  if (!open) {
+  if (state === "none") return { texts: null, action: null }
+  if (state === "show") {
     return {
       texts: null,
       action: (
-        <ActionRow slot="whole-text-show" onClick={() => setOpen(true)}>
-          {label}
+        <ActionRow
+          slot="whole-text-show"
+          buttonRef={target}
+          keep={keep}
+          onClick={() => setOpen(true)}
+        >
+          Show the whole {part}
         </ActionRow>
       ),
     }
   }
-  if (query.isSuccess) {
+  if (state === "less" && query.isSuccess) {
     return {
       texts: query.data,
       action: (
-        <ActionRow slot="whole-text-less" onClick={() => setOpen(false)}>
+        // Two parts can be open at once: the name tells their buttons
+        // apart, and it starts with the text on the button.
+        <ActionRow
+          slot="whole-text-less"
+          name={`Show less of the ${part}`}
+          buttonRef={target}
+          keep={keep}
+          onClick={() => setOpen(false)}
+        >
           Show less
         </ActionRow>
       ),
     }
   }
-  // A retry keeps the error status while it fetches: it shows the skeleton.
-  if (query.isError && !query.isFetching) {
+  if (state === "failed" && query.isError) {
     return {
       texts: null,
       action: (
@@ -88,12 +148,17 @@ export function useWholeText(
           className="flex h-6 items-center gap-2 text-xs text-destructive"
         >
           <span className="min-w-0 truncate">
-            The whole text did not load. {query.error.message}
+            The whole {part} did not load. {query.error.message}
           </span>
           <span className="text-foreground">
             <Button
+              ref={target}
               size="xs"
               variant="ghost"
+              // Two rows can fail at once: the name tells their buttons apart.
+              aria-label={`Retry the whole ${part}`}
+              onFocus={keep.onFocus}
+              onBlur={keep.onBlur}
               onClick={() => void query.refetch()}
             >
               Retry
@@ -103,32 +168,60 @@ export function useWholeText(
       ),
     }
   }
-  // A line of text in the place of the action, at its height.
+  // A line of text in the place of the action, at its height. It is the
+  // same button, busy, so the focus stays on it while the text loads.
   return {
     texts: null,
     action: (
-      <div
-        data-slot="whole-text-loading"
-        className="flex h-6 items-center px-2"
+      <ActionRow
+        slot="whole-text-loading"
+        name={`Loading the whole ${part}`}
+        busy
+        buttonRef={target}
+        keep={keep}
       >
-        <Skeleton className="h-3 w-48" />
-      </div>
+        <Skeleton render={<span />} className="-ml-px h-3 w-48" />
+      </ActionRow>
     ),
   }
 }
 
 function ActionRow({
   slot,
+  name,
+  busy = false,
+  buttonRef,
+  keep,
   onClick,
   children,
 }: {
   slot: string
-  onClick: () => void
+  /** The accessible name, when the text on the button is not enough. */
+  name?: string
+  /** Busy: the text loads, and a press does nothing. */
+  busy?: boolean
+  buttonRef: React.Ref<HTMLButtonElement>
+  keep: FocusKeep
+  onClick?: () => void
   children: React.ReactNode
 }) {
   return (
     <div className="flex h-6 items-center text-muted-foreground">
-      <Button data-slot={slot} size="xs" variant="ghost" onClick={onClick}>
+      <Button
+        ref={buttonRef}
+        data-slot={slot}
+        size="xs"
+        variant="ghost"
+        aria-label={name}
+        aria-busy={busy || undefined}
+        // Not aria-disabled: its style would dim the skeleton. A busy
+        // button shows no hover color and does not move on a press.
+        // oxlint-disable-next-line shadcn/no-restyle -- the ghost hover color is the color of the skeleton, so it would hide the skeleton under the pointer
+        className="aria-busy:hover:bg-transparent aria-busy:active:translate-y-0 dark:aria-busy:hover:bg-transparent"
+        onFocus={keep.onFocus}
+        onBlur={keep.onBlur}
+        onClick={onClick}
+      >
         {children}
       </Button>
     </div>
@@ -142,14 +235,8 @@ function ActionRow({
  * under the call.
  */
 export function ThreadCallDetail({ step: stored }: { step: StreamStep }) {
-  const output = useWholeText(
-    wholeFiles(stored, "output"),
-    "Show the whole output",
-  )
-  const input = useWholeText(
-    wholeFiles(stored, "input"),
-    "Show the whole input",
-  )
+  const output = useWholeText(wholeFiles(stored, "output"), "output")
+  const input = useWholeText(wholeFiles(stored, "input"), "input")
   let step = stored
   if (output.texts !== null) step = withWholeText(step, "output", output.texts)
   if (input.texts !== null) step = withWholeText(step, "input", input.texts)

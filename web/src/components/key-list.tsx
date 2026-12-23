@@ -29,7 +29,10 @@ const PLACES: { place: KeyPlace; label: string }[] = [
 /** The rows that this app binds: the shell has a menu key for some. */
 function rowsOf(place: KeyPlace): KeyRow[] {
   return (keyTable as readonly KeyRow[]).filter(
-    (row) => row.places.includes(place) && !(row.browserOnly === true && shell),
+    (row) =>
+      row.places.includes(place) &&
+      !(row.browserOnly === true && shell) &&
+      !(row.shellOnly === true && !shell),
   )
 }
 

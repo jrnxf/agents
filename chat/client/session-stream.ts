@@ -681,13 +681,34 @@ const firstRetryMs = 1_000
 // A thread of the runner must come back within seconds of a restart of the
 // runner (desktop shell spec 5.5), so the tries stay close.
 const maxRetryMs = 5_000
+// A stream that ends with no error this long after `live` is a rotation. It
+// is one keepalive gap of the hub (15s), so a hub that closes each stream at
+// once after `live` still shows "Reconnecting" and backs off.
+const rotationMinMs = 15_000
+
+/**
+ * The time source of `follow`. Tests pass their own. `now` must not jump
+ * when the system clock changes, as it times how long a stream lasted.
+ */
+export type FollowClock = {
+  now: () => number
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>
+}
+
+const realClock: FollowClock = { now: () => performance.now(), sleep }
 
 /**
  * Follows a session until `signal` aborts: it subscribes, and subscribes
  * again from the last cursor when the frames end. It stops after a
  * `SessionGoneError`, or when the frames end after a complete replay with
- * the state `ended`. After a `reset`, it subscribes again from the start at
- * once.
+ * the state `ended`. After a `reset` of a cursor, it subscribes again at
+ * once, but only when the try before it waited, so a host that resets each
+ * stream still gets a wait before every second try. A body that ends with
+ * no error at least 15s after `live` is a rotation: a hub ends a quiet
+ * stream at its age (thread protocol 5.4). The
+ * next try waits the first delay, but the connection stays `open`, so the
+ * page shows no "Reconnecting" for it. A try that then fails shows it. A
+ * shorter clean end shows it and backs off.
  */
 export async function follow<E extends { type: string }>(
   source: SessionSource<E>,
@@ -696,15 +717,21 @@ export async function follow<E extends { type: string }>(
     frame: (frame: SessionFrame) => void
     connection: (connection: Connection) => void
   },
+  clock: FollowClock = realClock,
 ): Promise<void> {
   let cursor: Cursor | null = null
   let delay = firstRetryMs
+  // The try before this one skipped its wait after a reset.
+  let skipped = false
   while (!signal.aborted) {
     // The state and the live mark of this subscription. A reset starts both
     // again, as the history after it is new.
     let state: SessionInfo["state"] | null = null
     let live = false
+    let liveAt = 0
     let reset = false
+    // The body ended with no error after `live`.
+    let clean = false
     const from: Cursor | null = cursor
     try {
       let first = true
@@ -715,14 +742,16 @@ export async function follow<E extends { type: string }>(
           on.connection("open")
         }
         // A host can send the clock and the state before a read that fails,
-        // so only an event or the live mark shows that the stream works.
-        if (frame.type === "event" || frame.type === "live") {
+        // so only an event shows at once that the stream works. The live
+        // mark shows it only when the stream then lasts (below).
+        if (frame.type === "event") {
           delay = firstRetryMs
-        }
-        if (frame.type === "event") cursor = frame.cursor
-        else if (frame.type === "session") state = frame.state
-        else if (frame.type === "live") live = true
-        else if (frame.type === "reset") {
+          cursor = frame.cursor
+        } else if (frame.type === "session") state = frame.state
+        else if (frame.type === "live") {
+          live = true
+          liveAt = clock.now()
+        } else if (frame.type === "reset") {
           cursor = null
           state = null
           live = false
@@ -738,6 +767,7 @@ export async function follow<E extends { type: string }>(
         on.connection("closed")
         return
       }
+      clean = true
     } catch (error) {
       if (signal.aborted) return
       if (error instanceof SessionGoneError) {
@@ -746,12 +776,21 @@ export async function follow<E extends { type: string }>(
       }
     }
     if (signal.aborted) return
-    on.connection("connecting")
-    // A reset of a cursor subscribes again from the start with no wait. A
-    // reset from the start itself waits, so a host that resets each time
-    // does not get a tight loop.
-    if (reset && from !== null) continue
-    await sleep(delay, signal)
+    // A stream that lasted a keepalive gap after `live` worked, so the next
+    // try waits the first delay.
+    const lasted = live && clock.now() - liveAt >= rotationMinMs
+    if (lasted) delay = firstRetryMs
+    if (!(clean && lasted)) on.connection("connecting")
+    // A reset of a cursor subscribes again at once, with no wait. A
+    // reset from the start itself waits, and so does a reset right after a
+    // skipped wait, so a host that resets each time does not get a tight
+    // loop.
+    if (reset && from !== null && !skipped) {
+      skipped = true
+      continue
+    }
+    skipped = false
+    await clock.sleep(delay, signal)
     delay = Math.min(delay * 2, maxRetryMs)
   }
 }

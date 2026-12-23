@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 
+import { causeId } from "../tools/ids"
 import { makeChildren } from "./children"
 
 import type { Command, Entry, ThreadSummary } from "@jrnxf/agents/chat/protocol"
@@ -40,26 +41,21 @@ function toolCall(toolName: string, at: number): Entry[] {
   ] as Entry[]
 }
 
-async function recovered(parentLog: Entry[]): Promise<Command[]> {
+/** A stored end of a turn of the child. */
+function result(seq: number, at: number, turn: string): Entry {
+  const event = { type: "result", status: "success", subtype: "success" }
+  return { seq, at, turn, event: { ...event, text: "Done." } } as Entry
+}
+
+async function recovered(
+  parentLog: Entry[],
+  childLog = [result(1, 10, "c1")],
+  startSeq = 1,
+): Promise<Command[]> {
   const sent: Command[] = []
   const children = makeChildren({
     threads: () => [summary(parent), summary(child, { parent, title: "Fix" })],
-    log: (thread) =>
-      thread === child
-        ? ([
-            {
-              seq: 1,
-              at: 10,
-              turn: "c1",
-              event: {
-                type: "result",
-                status: "success",
-                subtype: "success",
-                text: "Done.",
-              },
-            },
-          ] as Entry[])
-        : parentLog,
+    log: (thread) => (thread === child ? childLog : parentLog),
     command: (command) => {
       sent.push(command)
       return Promise.resolve({ command: command.id, state: "accepted" })
@@ -67,7 +63,7 @@ async function recovered(parentLog: Entry[]): Promise<Command[]> {
     hasReceipt: () => false,
     note: () => {},
   })
-  await children.recover(100)
+  await children.recover(new Map([[child, startSeq]]))
   return sent
 }
 
@@ -76,4 +72,17 @@ async function recovered(parentLog: Entry[]): Promise<Command[]> {
 test("a tool output that quotes a wait result swallows a lost notice", async () => {
   expect(await recovered(toolCall("Bash", 20))).toHaveLength(1)
   expect(await recovered(toolCall("mcp__thread__wait", 20))).toHaveLength(0)
+})
+
+// Bug: the start compared the time of a child result with the clock of the
+// start, so a clock that stepped back before the restart (NTP, a manual
+// change) hid the lost notice, and the parent never heard of the end.
+test("a clock that steps back before a start keeps the lost notice", async () => {
+  const hour = 3_600_000
+  const t = 1_767_225_600_000
+  // c1 ended before the crash. The clock then stepped back 1h, and c2 ended
+  // after this start, with its own notice.
+  const log = [result(1, t, "c1"), result(2, t - hour + 50, "c2")]
+  const sent = await recovered([], log, 1)
+  expect(sent.map((one) => one.id)).toEqual([causeId(`notice:${child}:c1`)])
 })

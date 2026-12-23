@@ -1,5 +1,10 @@
 import { type ListThread } from "@jrnxf/agents/chat/client"
-import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router"
+import {
+  Outlet,
+  useNavigate,
+  useRouter,
+  useRouterState,
+} from "@tanstack/react-router"
 import * as React from "react"
 
 import { type MenuCommand } from "../../../desktop/contract"
@@ -44,6 +49,7 @@ import {
 } from "@/components/ui/sheet"
 import { Toaster } from "@/components/ui/toast"
 import { UpdateRow } from "@/components/update-row"
+import { WindowCorner } from "@/components/window-bar"
 import {
   OpenGroupContext,
   QuotaMeta,
@@ -227,6 +233,7 @@ function layerOpen(): boolean {
 /** The command of a key press with a menu key of the table, or null. */
 function menuCommandOf(event: KeyboardEvent): MenuCommand | null {
   for (const row of keyTable as readonly KeyRow[]) {
+    if (row.shellOnly === true && !shell) continue
     if (row.menu !== undefined && matchesChord(event, row.chord)) {
       return row.menu
     }
@@ -265,6 +272,7 @@ function ShellBody() {
   const hub = useHasHub()
   const { state: startDialog } = useStartDialog()
   const navigate = useNavigate()
+  const router = useRouter()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   // The "Needs you" filter of the sidebar and of the sheet: one state, so
@@ -388,6 +396,12 @@ function ShellBody() {
           }
           return
         }
+        case "back":
+          router.history.back()
+          return
+        case "forward":
+          router.history.forward()
+          return
         case "key-list":
           setKeysOpen((on) => !on)
           return
@@ -395,6 +409,7 @@ function ShellBody() {
     },
     [
       navigate,
+      router,
       open.agent,
       open.thread,
       fullList,
@@ -598,6 +613,17 @@ function ShellBody() {
           <SidebarHiddenContext.Provider value={hiddenValue}>
             {/* The full list grows over the page from the left edge of this box. */}
             <div className="relative flex h-full min-w-0">
+              <WindowCorner
+                hidden={sidebar.hidden}
+                onToggle={() => {
+                  if (sidebar.hidden) {
+                    sidebar.set(false)
+                    return
+                  }
+                  fullList.shrink()
+                  sidebar.set(true)
+                }}
+              />
               <aside
                 data-slot="sidebar-aside"
                 className={cn(
@@ -612,18 +638,10 @@ function ShellBody() {
                     className="w-full"
                   />
                 ) : section ? (
-                  <SectionSidebar
-                    {...sectionProps}
-                    onHide={() => sidebar.set(true)}
-                    className="w-full"
-                  />
+                  <SectionSidebar {...sectionProps} className="w-full" />
                 ) : (
                   <ThinSidebar
                     {...sidebarProps}
-                    onHide={() => {
-                      fullList.shrink()
-                      sidebar.set(true)
-                    }}
                     fullList={fullList}
                     className="w-full"
                   />

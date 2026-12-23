@@ -703,7 +703,10 @@ export function startRunner(options: RunnerOptions): Runner {
     hasReceipt: (thread, one) =>
       store.receipts(thread).some((kept) => kept.command.id === one),
   })
-  const startedAt = (options.now ?? Date.now)()
+  // Take this before any host opens: open() writes restart results for cut
+  // turns and calls no onTurnEnded. The last seq of each log at this start:
+  // the recover counts a result at or before it, by log order, not by time.
+  const startSeqs = new Map(store.threads().map((row) => [row.id, row.lastSeq]))
   const ready = Promise.all(store.threads().map((row) => open(row.id))).then(
     () =>
       sweepShellRecords(records, { keep: named, booted: processes.bootedAt }),
@@ -801,7 +804,7 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   const recovered = ready.then(
-    () => (stopped ? undefined : children.recover(startedAt)),
+    () => (stopped ? undefined : children.recover(startSeqs)),
     () => undefined,
   )
 

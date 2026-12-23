@@ -1,19 +1,18 @@
 import { useCanGoBack, useRouter } from "@tanstack/react-router"
-import { ChevronLeftIcon, MenuIcon, PanelLeftIcon } from "lucide-react"
+import { ChevronLeftIcon, MenuIcon } from "lucide-react"
 // The pieces that every screen shares: the header, the label of a section,
 // the look of a row, and the message of a failed load.
 import * as React from "react"
 
 import { ApiRequestError } from "@/api/client"
 import { Button } from "@/components/ui/button"
-import { Kbd } from "@/components/ui/kbd"
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { HiddenSidebarBar } from "@/components/window-bar"
 import { useIsPhone } from "@/hooks/use-media-query"
-import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
 
 /**
@@ -51,8 +50,9 @@ export function useBack(): () => void {
 
 /**
  * The button that opens the sidebar sheet. It shows only below 768 px. On a
- * wide window with the sidebar hidden, the button that shows it takes its
- * place, after the traffic lights in the desktop shell. On the phone, each
+ * wide window with the sidebar hidden, the window bar takes its place: the
+ * lockup, Show the sidebar, back, forward and New thread, after the traffic
+ * lights in the desktop shell. On the phone, each
  * screen is above the home list, so back takes its place: the home list
  * opens the sheet from its more button.
  */
@@ -96,31 +96,7 @@ export function SidebarButton({ className }: { className?: string }) {
           </TooltipContent>
         </Tooltip>
       )}
-      {sidebar?.hidden === true && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Show the sidebar"
-                aria-keyshortcuts={keyAria(keyRow("sidebar").chord)}
-                data-slot="sidebar-show"
-                onClick={sidebar.show}
-                className={cn(
-                  "-ml-1.5 hidden shrink-0 md:inline-flex",
-                  className,
-                )}
-              />
-            }
-          >
-            <PanelLeftIcon />
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="start">
-            Show the sidebar <Kbd>{keyLabel(keyRow("sidebar").chord)}</Kbd>
-          </TooltipContent>
-        </Tooltip>
-      )}
+      {sidebar?.hidden === true && <HiddenSidebarBar />}
     </>
   )
 }
@@ -175,27 +151,18 @@ export function PageHeader({
   title,
   sub,
   toolbar,
-  thread = false,
   children,
 }: {
   title: React.ReactNode
   sub?: React.ReactNode
   /** Controls right after the title, as wide as the rest of the header. */
   toolbar?: React.ReactNode
-  /**
-   * The 52px header of the thread screens (round 12 of the mocks), so the
-   * New thread page and the thread view line up. Else 56px.
-   */
-  thread?: boolean
   children?: React.ReactNode
 }) {
   return (
-    <header
-      className={cn(
-        "flex shrink-0 items-center gap-3 border-b px-6",
-        thread ? "min-h-13" : "min-h-14",
-      )}
-    >
+    // 52px, as the top row of the sidebar, so the rules line up and the
+    // traffic lights sit on the center line with the sidebar hidden.
+    <header className="flex min-h-13 shrink-0 items-center gap-3 border-b px-6">
       <SidebarButton />
       <div className="flex min-w-0 items-baseline gap-3">
         <h3 className="shrink-0 text-[0.9375rem] font-medium tracking-[-0.005em]">
