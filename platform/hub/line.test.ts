@@ -153,6 +153,10 @@ function ownServer(options: Omit<LineServerOptions, "db">) {
   return { server: own, url: `ws://127.0.0.1:${own.port}${LINE_PATH}` }
 }
 
+// A close that does not come in 1s fails at once, not at the test timeout.
+const withinOneSecond = <T>(closed: Promise<T>) =>
+  Promise.race([closed, Bun.sleep(1000).then(() => "still open" as const)])
+
 async function seenRow(thread: string) {
   const rows = await db.query<{ seq: number }>(
     "SELECT seq FROM thread_seen WHERE thread_id = $1",
@@ -265,6 +269,24 @@ test("a runner that speaks only 3 gets a welcome", async () => {
   expect(newRunner.received).toEqual([])
 })
 
+// Bug: the welcome does not name the hub, so a runner that checks the id in
+// its hub.json refuses every line (sign-in spec 5.8).
+test("the welcome does not name the hub", async () => {
+  const credential = await signIn(db, { runner: "mac-hub-id" })
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-hub-id"),
+  })
+  const info = await fetch(`http://127.0.0.1:${server.port}/v1/info`)
+  const { id } = (await info.json()) as { id: string }
+  expect(await runner.next("welcome")).toEqual({
+    type: "welcome",
+    version: 2,
+    hub: id,
+  })
+  runner.close()
+})
+
 // Bug: a runner credential opens the line of another runner, so a stolen
 // credential of one Mac writes the threads of another (sign-in spec 5.8).
 test("a runner credential opens the line of another runner", async () => {
@@ -274,7 +296,7 @@ test("a runner credential opens the line of another runner", async () => {
     authorization: thief.authorization,
     hello: hello("mac-victim"),
   })
-  expect(await runner.closed).toEqual({
+  expect(await withinOneSecond(runner.closed)).toEqual({
     code: 4403,
     reason: "runner_mismatch",
   })
@@ -612,6 +634,66 @@ test("an entry at that is not a whole number closes the line", async () => {
     entries: [],
   })
   expect(line.isOpen("mac-at-fraction")).toBe(true)
+  runner.close()
+})
+
+// Bug: U+0000 in the name of a hello, in a log id, or in the turn or the
+// type of an entry closes the line with 1011 on each connect: Postgres
+// refuses the byte in a text column, and the runner loses the line for every
+// thread.
+test("U+0000 in a runner name, a log id or an entry closes the line", async () => {
+  const credential = await signIn(db, { runner: "mac-nul" })
+  const turnNul = threadOf("mac-nul", 1, 1)
+  const typeNul = threadOf("mac-nul", 1, 1)
+  const logNul = threadOf("mac-nul", 1, 1)
+  const good = threadOf("mac-nul", 1, 4)
+  const withSecond = (thread: FakeThread, change: object): FakeThread => ({
+    ...thread,
+    log: {
+      ...thread.log,
+      entries: thread.log.entries.map((entry) =>
+        entry.seq === 2 ? { ...entry, ...change } : entry,
+      ),
+    },
+  })
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-nul", { name: "Mac\u0000 nul" }),
+    threads: [
+      withSecond(turnNul, { turn: "turn\u0000-1" }),
+      withSecond(typeNul, { event: { type: "note\u0000" } }),
+      { ...logNul, log: { ...logNul.log, id: "log\u0000-1" } },
+      good,
+    ],
+  })
+  await runner.next(
+    "ack",
+    (ack) => ack.thread === good.summary.id && ack.seq === good.summary.seq,
+  )
+  expect(await readCopy(db, good.summary.id)).toEqual(good.log)
+  for (const bad of [turnNul, typeNul]) {
+    expect(await readCopy(db, bad.summary.id)).toEqual({
+      id: bad.log.id,
+      entries: [],
+    })
+  }
+  expect(await readCopy(db, logNul.summary.id)).toBeNull()
+  const [runnerRow] = await db.query<{ name: string }>(
+    "SELECT name FROM hub_runners WHERE id = 'mac-nul'",
+  )
+  expect(runnerRow?.name).toBe("Mac nul")
+  // A new log for a thread that the hub holds: the hub would drop the copy
+  // and write the new log id.
+  runner.send({
+    type: "entries",
+    thread: good.summary.id,
+    log: "log\u0000-2",
+    entries: good.log.entries.slice(0, 1),
+  })
+  runner.send({ type: "ping" })
+  await runner.next("pong")
+  expect(await readCopy(db, good.summary.id)).toEqual(good.log)
+  expect(line.isOpen("mac-nul")).toBe(true)
   runner.close()
 })
 

@@ -6,6 +6,7 @@ import { runsOnChoices } from "@jrnxf/agents/chat/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
+import { readsHub } from "@/api/access"
 import { useAcpAgentsAnswered } from "@/api/acp-agents"
 import { api } from "@/api/client"
 import {
@@ -15,6 +16,7 @@ import {
   useAppSettings,
 } from "@/api/new-thread-ports"
 import { readsMacRunner } from "@/api/runner-settings"
+import { DevicesGroup } from "@/components/access/devices-group"
 import { AcpAgentsSetting } from "@/components/acp-agents-setting"
 import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
@@ -363,6 +365,11 @@ function LowerGroups() {
         <ApprovalsSetting />
       </SettingsGroup>
       <ShortcutSetting />
+      {readsHub && (
+        <SettingsGroup label="Devices" data-slot="devices">
+          <DevicesGroup />
+        </SettingsGroup>
+      )}
       {readsHost && (
         <>
           <SettingsGroup label="New threads" data-slot="new-threads">
