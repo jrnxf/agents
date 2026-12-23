@@ -761,6 +761,11 @@ const namedRows: readonly {
       `\t${rest} d`,
     ],
   },
+  {
+    name: "PR 764 review: a cut drops the start of a window that a client got",
+    token: gridToken,
+    steps: [` pY1UpY${"q".repeat(42)}`, { end: "cut" }, "Yr!"],
+  },
 ]
 
 // The stored texts by name. Each one goes whole into a tool result, an
@@ -948,11 +953,29 @@ test("a delta break changes no live text: every split gives the text of one delt
   expect(failures).toEqual([])
 })
 
-// The saved state of a driver goes back to the agent on a resume, so a
-// wrong mark there would change what the agent reads. It keeps the
-// whole-token rule, as the command list does: a whole token is marked, and
-// a piece of 6 stays (decisions 4 and 6 of issue 13).
-test("the saved state and the command list mark a whole token and keep a piece", () => {
+// Bug: a cut drops the characters that wait, and the scan keeps them, or
+// forgets the ones that a client got. The text of the cut then shows a
+// window that the client can join, or gets a mark it does not need (review
+// of PR 764).
+test("the text of a cut completes a window that a client got, and only that one", () => {
+  // The client got " pY1U" of the first output and joins it with "Yr".
+  // Of the second output, it got only the space.
+  const cuts = [
+    { output: ` pY1UpY${"q".repeat(42)}`, cut: "Yr!", shown: "[redacted]!" },
+    { output: ` pY1UY${"q".repeat(42)}`, cut: "rztFn!", shown: "rztFn!" },
+  ]
+  for (const { output, cut, shown } of cuts) {
+    const steps: GridStep[] = [output, { end: "cut" }, cut]
+    expect(play(gridToken, steps, "tool.output").shown).toBe(shown)
+  }
+})
+
+// The saved state of a driver goes back to the agent on a resume, and the
+// agent runs a command by its name, so a wrong mark there would change what
+// the agent reads or runs. Both keep the whole-token rule: a whole token is
+// marked, and a piece of 6 stays (decisions 4 and 6 of issue 13). The text
+// of a command only shows, so it gets the window rule (review of PR 764).
+test("the saved state and a command name mark a whole token and keep a piece", () => {
   const registry = makeTokenRegistry()
   const record = recordingSink()
   const token = registry.issue("thread-a")
@@ -963,13 +986,18 @@ test("the saved state and the command list mark a whole token and keep a piece",
   })
   const text = `a ${token} b ${token.slice(0, 6)} c`
   sink.saved({ session: text })
-  sink.commands([{ name: "go", description: text, source: "agent" }])
+  sink.commands([
+    { name: text, description: text, hint: text, source: "agent" },
+  ])
   const shown = `a [redacted] b ${token.slice(0, 6)} c`
+  const marked = "a [redacted] b [redacted] c"
   expect(record.calls).toEqual([
     { kind: "saved", data: { session: shown } },
     {
       kind: "commands",
-      list: [{ name: "go", description: shown, source: "agent" }],
+      list: [
+        { name: shown, description: marked, hint: marked, source: "agent" },
+      ],
     },
   ])
 })

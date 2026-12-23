@@ -11,7 +11,9 @@
 // the scan saw. When the scan reads the last character of a window, the
 // window matches, so the scan marks it, and each character of the window
 // that still waits goes with the mark. A flush sends what waits raw, but it
-// keeps `ctx`, so the next character still completes its window.
+// keeps `ctx`, so the next character still completes its window. A cut drops
+// what waits (5 characters at most), and `ctx` keeps 10, so the 5 that a
+// client got before them still complete a window with the text of the cut.
 //
 // This file imports nothing, so the whole argument is in it.
 
@@ -23,12 +25,19 @@
  */
 export const minPiece = 6
 
-// The most characters that the scan keeps, and the most that wait.
+// The most characters that a window needs before its last one, and the most
+// that wait.
 const keep = minPiece - 1
+
+// The characters that `ctx` keeps: what waits, and the 5 before it.
+const seen = 2 * keep
 
 /** The state of the scan of one text. */
 export type Scan = {
-  /** The last 5 characters that came in, sent or not. */
+  /**
+   * The last 10 characters that came in, sent or not, less what a cut
+   * dropped.
+   */
   ctx: string
   /** The characters that did not go out yet: an end of `ctx`. */
   wait: string
@@ -79,14 +88,14 @@ export function tokenScan(token: string, mark: string) {
   function feed(scan: Scan, text: string): string {
     if (text === "") return ""
     const all = scan.ctx + text
-    if (!holds(all)) {
+    if (!holds(scan.ctx.slice(-keep) + text)) {
       // No window ends in this text, so nothing is marked. Only the longest
       // end that can still start a window waits. This gives the same result
       // as the loop below, faster.
       const piece = pieceAtEnd(all, keep)
       const joined = scan.wait + text
       const waits = Math.min(piece, joined.length)
-      scan.ctx = all.slice(-keep)
+      scan.ctx = all.slice(-seen)
       scan.piece = piece
       if (joined.length > waits) scan.marking = false
       scan.wait = joined.slice(joined.length - waits)
@@ -96,7 +105,8 @@ export function tokenScan(token: string, mark: string) {
     for (let at = 0; at < text.length; at++) {
       const char = text.charAt(at)
       const last = scan.ctx + char
-      if (last.length === minPiece && windows.has(last)) {
+      const run = last.slice(-minPiece)
+      if (run.length === minPiece && windows.has(run)) {
         // Each character of the window is marked. The ones that wait are in
         // the window, so they go with the mark.
         if (!scan.marking) out += mark
@@ -117,14 +127,15 @@ export function tokenScan(token: string, mark: string) {
         scan.piece = piece
         scan.wait = joined.slice(joined.length - waits)
       }
-      scan.ctx = last.slice(-keep)
+      scan.ctx = last.slice(-seen)
     }
     return out
   }
 
   /**
-   * Forgets the characters that wait, as a cut replaced the output: `ctx`
-   * loses them too, so it holds only what a client got.
+   * Forgets the characters that wait, as a cut replaced the output from
+   * them on: `ctx` loses them too, and keeps the characters before them
+   * that a client got.
    */
   function drop(scan: Scan) {
     scan.ctx = scan.ctx.slice(0, scan.ctx.length - scan.wait.length)

@@ -102,7 +102,8 @@ function eachString<T>(json: string, fix: (text: string) => string): T {
  * of a character, so a live text that comes in deltas waits for 5
  * characters at most, and a delta break changes nothing that a client
  * sees. A stored value (an event, an approval, a question, the result of a
- * turn and a task list) has the rule run on each string and key.
+ * turn, a task list and the text of a command) has the rule run on each
+ * string and key.
  *
  * A token of another thread stays as on main: the registry keeps only the
  * hash of each token (`access.redact`), so the sink can find only a whole
@@ -115,8 +116,9 @@ function eachString<T>(json: string, fix: (text: string) => string): T {
  * The limits: a token split into parts of 5 or fewer characters shows, as
  * another form of it does (base64, hex). A run of 6 token characters of a
  * plain text matches the token by chance about once in 1.8 billion checks,
- * and then it is marked too. The saved state of a driver keeps the
- * whole-token rule, so a resume never gets a wrong mark.
+ * and then it is marked too. The saved state of a driver and the name of a
+ * command keep the whole-token rule, so a resume or a command never gets a
+ * wrong mark.
  */
 export function redactedSink(
   sink: DriverSink,
@@ -147,8 +149,12 @@ export function redactedSink(
   function cleanStored<T>(value: T): T {
     const json = JSON.stringify(value)
     if (json === undefined) return value
-    if (others(json) === json && !scan.holds(json)) return value
-    return eachString(json, (text) => scan.whole(others(text)))
+    const other = others(json) !== json
+    if (!other && !scan.holds(json)) return value
+    return eachString(
+      json,
+      other ? (text) => scan.whole(others(text)) : scan.whole,
+    )
   }
 
   // Sends what waits in a stream: the held tail goes through the scan, and
@@ -183,7 +189,8 @@ export function redactedSink(
       streams.set(key, stream)
     } else if (cut) {
       // The text of a cut starts where the output was cut, and replaces it.
-      // What waits goes away, and the scan keeps only what a client got.
+      // What waits goes away. The scan keeps the characters before it that
+      // a client got, so the text of the cut still completes their window.
       stream.held = ""
       stream.taken = 0
       stream.sent = 0
@@ -252,6 +259,12 @@ export function redactedSink(
     exited: (turn, pid, end) => sink.exited(turn, pid, end),
     mode: (turn, mode) => sink.mode(turn, mode),
     modeChanged: (mode) => sink.modeChanged(mode),
-    commands: (list) => sink.commands(clean(list)),
+    commands: (list) =>
+      sink.commands(
+        list.map((command) => ({
+          ...cleanStored(command),
+          name: clean(command.name),
+        })),
+      ),
   }
 }
