@@ -99,6 +99,15 @@ export function hubFileRoutes(deps: { db: Db; store: HubFileStore }): Route[] {
           if (error instanceof HubFileRefused) {
             throw new HttpError(error.status, error.code, error.message)
           }
+          // The runner dropped the put: no fault of the hub, so no dump in
+          // the log. The store removed the temp file.
+          if (context.request.signal.aborted || isAbort(error)) {
+            throw new HttpError(
+              400,
+              "bad_request",
+              "The body ended before its Content-Length.",
+            )
+          }
           throw error
         }
       },
@@ -117,4 +126,8 @@ export function hubFileRoutes(deps: { db: Db; store: HubFileStore }): Route[] {
       },
     },
   ]
+}
+
+function isAbort(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError"
 }

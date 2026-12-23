@@ -9,13 +9,13 @@
 // A put reads and hashes the whole body before it answers, a held file too,
 // and both paths check the free disk first, so the answers do not say that
 // the hub holds a file. The time of a put can still say it: only a new file
-// writes and syncs a temp file. A runner learns that only of a hash that it
-// names, and each runner of a hub belongs to its one owner. The body streams
-// with no lock. Then the put takes a lock of its id for the
-// check, the rename and the row, so the sweep never deletes a file that a put
-// just kept, and a put never says "held" for a file that the sweep deletes.
-// The sweep skips an id that a put holds. The hub is one process, so the lock
-// lives here.
+// writes and syncs a temp file. A runner can name any hash in its own
+// entries, so the real limit is that a hub has one owner, and each of its
+// runners belongs to that owner. The body streams with no lock. Then the
+// put takes a lock of its id for the check, the rename and the row, so the
+// sweep never deletes a file that a put just kept, and a put never says
+// "held" for a file that the sweep deletes. The sweep skips an id that a put
+// holds. The hub is one process, so the lock lives here.
 
 import { fileLimits, isFileId } from "@jrnxf/agents/chat/protocol"
 import { imageTypeOf, MAGIC_BYTES } from "@jrnxf/agents/chat/server"
