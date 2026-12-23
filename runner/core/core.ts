@@ -393,6 +393,7 @@ export function startRunner(options: RunnerOptions): Runner {
     if (facts.seq === 0) return null
     const state = host.closed ? "failed" : host.state().state
     const turn = host.closed ? null : host.turn()
+    const tasks = host.tasks()
     return {
       id: host.thread,
       runner: id,
@@ -414,6 +415,7 @@ export function startRunner(options: RunnerOptions): Runner {
       lastCardAnswer: facts.lastCardAnswer,
       limit: facts.limit,
       archived: facts.archived,
+      ...(tasks.length === 0 ? {} : { tasks: [...tasks] }),
       ...pullRequestsOf(host.thread),
     }
   }
@@ -814,16 +816,24 @@ export function startRunner(options: RunnerOptions): Runner {
       const turn = turns.get(thread)
       if (turn === undefined || turn.id !== host.turn()) return null
       const ranks = modes.get(thread) ?? null
-      const current = modeOf(host)
+      // The narrowest of the mode that the turn started in, the mode that
+      // the owner set since, and the mode that the agent reports now: the
+      // agent can narrow its own mode in the turn (Claude Code enters plan
+      // mode by itself). None of them widens the others. As a caller, an
+      // unranked mode counts as the narrowest.
+      const agent = host.agentMode(turn.id)
+      const mode = [modeOf(host), ...(agent === null ? [] : [agent])].reduce(
+        (narrowest, one) =>
+          callerRank(ranks, one) < callerRank(ranks, narrowest)
+            ? one
+            : narrowest,
+        turn.mode,
+      )
       return {
         thread,
         turn: turn.id,
         signal: turn.abort.signal,
-        // As a caller, an unranked mode counts as the narrowest.
-        mode:
-          callerRank(ranks, current) < callerRank(ranks, turn.mode)
-            ? current
-            : turn.mode,
+        mode,
         modes: ranks,
         parent: host.facts().parent ?? null,
       }

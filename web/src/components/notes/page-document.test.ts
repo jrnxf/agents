@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 
 import { pageDocument } from "./page-document"
 
-const nonceOf = (document: string): string | undefined =>
-  /'nonce-([^']+)'/.exec(document)?.[1]
+const nonceOf = (document: { srcdoc: string }): string | undefined =>
+  /'nonce-([^']+)'/.exec(document.srcdoc)?.[1]
 
 // The bug: the nonce is fixed, so an agent page writes that nonce into a
 // `<script nonce>` of its own, and its script runs in the page frame.

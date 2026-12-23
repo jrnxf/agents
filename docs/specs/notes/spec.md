@@ -120,7 +120,7 @@ The build plan counts notes on diff lines in 5 of 6 products and a stated batch 
 | The driver | `runner/drivers/claude/driver.ts` | Sends the text and the notes block, at the start of a turn and in a steer |
 | The composer model | `chat/client/composer.ts`, `chat/client/drafts.ts` | Holds the notes of the draft. A draft with notes and no text can send |
 | The selection | `web/src/components/notes/` (new) | The "Add note" button, the note popover, the anchor of each kind |
-| The page layer | `web/public/notes-layer.js` (new, a build file of the app) | The script in a page frame that reports a text or an element pick |
+| The page layer | `web/public/page-layer.js` (new, a build file of the app) | The script in a page frame that reports a text or an element pick |
 | The tray and the bubble | `web/src/components/thread/thread-composer.tsx`, the message renderer | The chips before the send, and the list of notes after |
 
 ### 5.2 The note on the wire

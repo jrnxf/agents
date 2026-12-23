@@ -73,7 +73,7 @@ const done: ResultEvent = {
 
 type Script = (request: {
   turn: string
-  kind: "start" | "resume"
+  kind: "start" | "resume" | "task"
   text: string
 }) => FakeTurn
 
@@ -2775,6 +2775,188 @@ test("a create with an effort at the start of the runner is refused", async () =
     effort: "high",
   })
   expect(receipt.state).toBe("accepted")
+})
+
+describe("the task turn", () => {
+  // Bug: a message of the owner during a turn that the agent started by
+  // itself at the end of a task went into that turn, so two answers mixed
+  // in one turn (runner issue 16).
+  test("a message during a task turn waits in the queue until the task turn ends", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    driver(h).release()
+    await stateIs(h, "idle")
+
+    const task = await driver(h).task()
+    if (task === null) throw new Error("The queue took no task turn.")
+    expect(runner.threads()[0]).toMatchObject({ state: "running", turn: task })
+    const receipt = await runner.command(send(h, "b"))
+    expect(receipt.state).toBe("accepted")
+    const started = () =>
+      driver(h).requests.filter((r) => r.kind === "start").length
+    expect(started()).toBe(1)
+
+    await driver(h).held()
+    driver(h).release()
+    await waitFor(() => started() === 2, "the start of the message")
+    const log = await storedLog(h)
+    const start = log.find((e) => e.turn === task)
+    expect(start?.event).toMatchObject({ type: "run.start", origin: "task" })
+    const result = log.findIndex(
+      (e) => e.turn === task && e.event.type === "result",
+    )
+    const message = log.findIndex(
+      (e) => e.event.type === "user.message" && e.event.text === "b",
+    )
+    expect(result).toBeGreaterThan(0)
+    expect(message).toBeGreaterThan(result)
+  })
+
+  // Bug: a task ended while a turn of the owner ran, and its turn of
+  // Claude Code got a turn of the thread beside the one that ran (review of
+  // PR 600).
+  test("a task that ends during a turn of the owner gives its steps to that turn", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    expect(await driver(h).task()).toBeNull()
+    expect(runner.threads()[0]?.turn).toBe(startedTurn(h))
+    driver(h).release()
+    await stateIs(h, "idle")
+    const log = await storedLog(h)
+    const starts = log.filter((e) => e.event.type === "run.start")
+    expect(starts.some((e) => e.event.origin === "task")).toBe(false)
+  })
+
+  // Bug: option.set reached Claude Code only with the next message. A task
+  // turn after the change ran in the mode that the owner left, such as
+  // acceptEdits, with no card (review of PR 600).
+  test("a task turn takes the mode that the owner set last", async () => {
+    const h = harness()
+    const turns = load("task-turn")
+    const firstEnd = turns.findIndex((m) => m.type === "result")
+    const call = turns.findIndex(
+      (m, i) => i > firstEnd && m.type === "stream_event",
+    )
+    const sdk = fakeQuery([{ messages: turns, holdAt: call }])
+    h.make = ({ sink, settings }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        dataFolder: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+      })
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "Run sleep."),
+      provider: "claude",
+      model: "claude-opus-5-5",
+      permissionMode: "acceptEdits",
+    })
+    await sdk.held()
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "option.set",
+      option: "permissionMode",
+      value: "default",
+    })
+    // The mode reached Claude Code before the model call of the task turn.
+    expect(sdk.calls[0]?.changes).toContainEqual({ mode: "default" })
+    sdk.release()
+    await waitFor(
+      () => runner.threads()[0]?.state === "running",
+      "the task turn",
+    )
+    await stateIs(h, "idle")
+    expect(sdk.calls).toHaveLength(1)
+  })
+
+  // Bug: the run.start of a task turn named the model of the last run.start,
+  // so after a change from Opus to Sonnet the log said Opus while the live
+  // query ran Sonnet (review of PR 600).
+  test("the run.start of a task turn names the model of the live query", async () => {
+    const h = harness()
+    const turns = load("task-turn")
+    const firstEnd = turns.findIndex((m) => m.type === "result")
+    const call = turns.findIndex(
+      (m, i) => i > firstEnd && m.type === "stream_event",
+    )
+    const sdk = fakeQuery([{ messages: turns, holdAt: call }])
+    h.make = ({ sink, settings }) =>
+      makeClaudeDriver({
+        sink,
+        cwd: h.folder,
+        dataFolder: h.folder,
+        options: () => claudeThreadOptions(settings()),
+        query: sdk.query,
+      })
+    const runner = await h.start()
+    await runner.command({
+      ...create(h, "Run sleep."),
+      provider: "claude",
+      model: "claude-opus-5-5",
+    })
+    await sdk.held()
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "option.set",
+      option: "model",
+      value: "claude-sonnet-5-5",
+    })
+    sdk.release()
+    await waitFor(
+      () => runner.threads()[0]?.state === "running",
+      "the task turn",
+    )
+    await stateIs(h, "idle")
+    const log = await storedLog(h)
+    const start = log.find(
+      (e) => e.event.type === "run.start" && e.event.origin === "task",
+    )
+    expect(start?.event).toMatchObject({ model: "claude-sonnet-5-5" })
+  })
+
+  // Bug: the only stop was a cancel of the turn, which ends every task of
+  // the thread. A stop of one task must reach that task alone, and the
+  // summary must show which tasks live (runner issue 16).
+  test("a stop of one task ends that task alone, and the turn runs on", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const shell = {
+      id: "t1",
+      kind: "shell",
+      description: "sleep 3",
+      startedAt: 5,
+    }
+    driver(h).reportTasks([shell])
+    expect(runner.threads()[0]?.tasks).toEqual([shell])
+
+    const stop = (task: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "task.stop",
+        task,
+      })
+    // A task that ended already: no effect.
+    expect((await stop("t2")).state).toBe("accepted")
+    expect(driver(h).stoppedTasks).toEqual([])
+    expect((await stop("t1")).state).toBe("accepted")
+    expect(driver(h).stoppedTasks).toEqual(["t1"])
+    expect(driver(h).requests.some((r) => r.kind === "stop")).toBe(false)
+    expect(runner.threads()[0]?.state).toBe("running")
+
+    driver(h).reportTasks([])
+    expect(runner.threads()[0]).not.toHaveProperty("tasks")
+  })
 })
 
 describe("the summary facts", () => {
