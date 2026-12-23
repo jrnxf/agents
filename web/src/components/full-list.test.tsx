@@ -68,6 +68,15 @@ test("a thread row shows a hidden character as a chip that model text cannot fak
   const chips = html.match(/data-slot="hidden-char"/g) ?? []
   expect(chips).toHaveLength(2)
   expect(html).not.toContain("Allow ⟨U+202E⟩x")
+  // The name that a screen reader reads from a button: a chip by its label,
+  // with a space after it, so the label does not run into the next word.
+  const buttons = html.match(/<button[^>]*>.*?<\/button>/g) ?? []
+  const names = buttons.map((button) =>
+    button
+      .replaceAll(/<span[^>]*aria-label="([^"]*)"[^>]*>[^<]*<\/span>/g, "$1")
+      .replaceAll(/<[^>]+>/g, ""),
+  )
+  expect(names).toEqual(["Allow Hidden character U+202E x", "Deny ⟨U+202E⟩"])
   // The written escape stays plain text, with no chip.
-  expect(html).toContain(">Deny ⟨U+202E⟩</span></button>")
+  expect(buttons[1]).not.toContain('data-slot="hidden-char"')
 })

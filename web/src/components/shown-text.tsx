@@ -55,38 +55,48 @@ function HiddenChip({
   const name = codePointName(code)
   const label = `Hidden character ${name}`
   const className = cn(chipClass, filled ? chipTone.filled : chipTone.page)
+  // A screen reader reads the label of the chip and the text after it as
+  // one word ("U+202Etxt.exe") unless a space comes between them. The space
+  // is for the reader only, so the line keeps its look.
+  const gap = <span className="sr-only"> </span>
   if (!interactive) {
     return (
-      <span
-        data-slot="hidden-char"
-        role="img"
-        aria-label={label}
-        className={className}
-      >
-        {name}
-      </span>
+      <>
+        <span
+          data-slot="hidden-char"
+          role="img"
+          aria-label={label}
+          className={className}
+        >
+          {name}
+        </span>
+        {gap}
+      </>
     )
   }
   return (
-    <Popover>
-      <PopoverTrigger
-        data-slot="hidden-char"
-        aria-label={label}
-        openOnHover
-        delay={100}
-        closeDelay={150}
-        nativeButton={false}
-        // The look is the chip's own, on the element that the trigger
-        // renders, not a restyle of a shared trigger.
-        render={<span className={className} />}
-      >
-        {name}
-      </PopoverTrigger>
-      <PopoverContent fit side="top">
-        A hidden character, {name}. The text holds it, but it shows nothing or
-        changes how the text reads.
-      </PopoverContent>
-    </Popover>
+    <>
+      <Popover>
+        <PopoverTrigger
+          data-slot="hidden-char"
+          aria-label={label}
+          openOnHover
+          delay={100}
+          closeDelay={150}
+          nativeButton={false}
+          // The look is the chip's own, on the element that the trigger
+          // renders, not a restyle of a shared trigger.
+          render={<span className={className} />}
+        >
+          {name}
+        </PopoverTrigger>
+        <PopoverContent fit side="top">
+          A hidden character, {name}. The text holds it, but it shows nothing or
+          changes how the text reads.
+        </PopoverContent>
+      </Popover>
+      {gap}
+    </>
   )
 }
 
