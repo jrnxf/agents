@@ -21,6 +21,7 @@ import {
   closedToRead,
   MAX_CLOSED_READS,
   startWatch,
+  STOPPED,
   type Watch,
   type WatchedThread,
 } from "./watch"
@@ -464,20 +465,68 @@ test("a stop ends the gh calls that run", async () => {
   await waitFor(() => !reads().some(alive), "the stop ends the read of #1")
 })
 
-// Bug: a `gh auth status` that took too long read as signed out, and the
-// watch stopped all reads until the next sign-in check, 10m later.
-test("a slow sign-in check does not pause the watch until the next check", async () => {
+// Bug: a stop during a pull request command told the owner "The calling
+// turn ended.", but no turn had ended.
+test("a stop during a pull request command says that the runner stopped", async () => {
   const gh = makeFakeGh(tempFolder(), {
     auth: "signed_in",
     pulls: { [`${REPOSITORY}#1`]: openPull(1, "aaa") },
+    hang: [`${REPOSITORY}#1`],
   })
   const thread = crypto.randomUUID()
+  const watch = startWatch({
+    github: {
+      ...makeGithubClient({ gh: gh.path, env: gh.env, limitMs: 60_000 }),
+      signIn: async () => "signed_in",
+    },
+    store: storeWith([{ id: thread, number: 1 }]),
+    threads: () => [],
+    link: async () => false,
+    async mergeCancelled() {},
+    send: noFix,
+    changed() {},
+    pace: PACE,
+  })
+  watches.push(watch)
+
+  const reads = () =>
+    gh.calls().filter((call) => call.args.includes("number=1")).length
+  const before = reads()
+  const refusal = watch.command({
+    type: "pr.merge",
+    thread,
+    id: crypto.randomUUID(),
+    number: 1,
+    repository: REPOSITORY,
+    head: "a".repeat(40),
+    when: "green",
+  })
+  await waitFor(() => reads() > before, "the read of the command starts")
+  watch.stop()
+  expect(await refusal).toEqual({ code: "pr_failed", message: STOPPED })
+})
+
+// Bug: a `gh auth status` that took too long read as signed out, and the
+// watch stopped all reads until the next sign-in check, 10m later.
+test("a slow sign-in check keeps the watch on the sign-in it knew", async () => {
+  const state: FakeGhState = {
+    auth: "signed_in",
+    pulls: { [`${REPOSITORY}#1`]: openPull(1, "aaa") },
+  }
+  const gh = makeFakeGh(tempFolder(), state)
+  const thread = crypto.randomUUID()
   const store = storeWith([{ id: thread, number: 1 }])
+  // A slow first check, then signed in, then slow from then on.
   const answers: GithubSignInCheck[] = ["timeout", "signed_in"]
+  let checks = 0
+  let skew = 0
   const watch = startWatch({
     github: {
       ...makeGithubClient({ gh: gh.path, env: gh.env }),
-      signIn: async () => answers.shift() ?? "signed_in",
+      signIn: async () => {
+        checks += 1
+        return answers.shift() ?? "timeout"
+      },
     },
     store,
     threads: () => [
@@ -494,13 +543,23 @@ test("a slow sign-in check does not pause the watch until the next check", async
     async mergeCancelled() {},
     send: noFix,
     changed() {},
+    now: () => Date.now() + skew,
     pace: { ...PACE, signInRetry: 20 },
   })
   watches.push(watch)
 
+  // The retry comes soon, not at the sign-in pace.
   await waitFor(
     () => watch.pullRequests(thread)?.[0]?.head === "aaa",
     "the pull request is read after the second sign-in check",
+  )
+  // The next sign-in check is due, and gh is slow from then on.
+  skew = PACE.signIn
+  await waitFor(() => checks >= 4, "two slow sign-in checks end")
+  gh.set({ ...state, pulls: { [`${REPOSITORY}#1`]: openPull(1, "bbb") } })
+  await waitFor(
+    () => watch.pullRequests(thread)?.[0]?.head === "bbb",
+    "the pull request is read while gh is slow",
   )
   expect(watch.github()).toBe("signed_in")
 })

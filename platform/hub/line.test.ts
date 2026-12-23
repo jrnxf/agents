@@ -727,7 +727,10 @@ test("the runner that lost the race for a new thread gets watch", async () => {
     // The insert of runner B read no row, and waits on the insert of A.
     for (;;) {
       const [row] = await db.query<{ count: number }>(
-        "SELECT count(*)::int AS count FROM pg_locks WHERE NOT granted",
+        // Only a backend of this database: the test files share one server.
+        `SELECT count(*)::int AS count FROM pg_locks l
+         JOIN pg_stat_activity a ON a.pid = l.pid
+         WHERE NOT l.granted AND a.datname = current_database()`,
       )
       if ((row?.count ?? 0) > 0) break
       await Bun.sleep(10)
