@@ -389,7 +389,7 @@ type Question = {
 }
 
 /** The `result` subtypes of a cut turn that waits for the owner. */
-const OWNER_WAITS: ReadonlySet<string> = new Set([
+export const OWNER_WAITS: ReadonlySet<string> = new Set([
   RESTART_SUBTYPE.approval,
   RESTART_SUBTYPE.noSession,
   RESTART_SUBTYPE.limit,

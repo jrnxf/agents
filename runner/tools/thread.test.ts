@@ -768,3 +768,76 @@ describe("the child thread tools", () => {
     )
   })
 })
+
+describe("a wait for a thread with a queued message", () => {
+  // Bug: a held child read as idle, so the wait of its parent returned at
+  // once with no answer (review of PR 656). "Take new runs" starts the held
+  // threads one after another, so the second child is still held while the
+  // first one starts.
+  test("a wait for a child that the pause holds returns at once", async () => {
+    const s = setup()
+    const parent = await ownerThread(s, "default")
+    s.runner.changeSettings({ paused: true })
+    const [first, second] = await Promise.all(
+      ["Fix the login bug", "Fix the logout bug"].map(async (title) => {
+        const started = await call(s, parent, "start", { title, prompt: "Go." })
+        return (started.value as { thread: string }).thread
+      }),
+    )
+    if (first === undefined || second === undefined) throw new Error("No child")
+
+    const short = await call(s, parent, "wait", {
+      threads: [second],
+      timeoutSec: 1,
+    })
+    expect(short.value).toMatchObject({
+      timedOut: true,
+      threads: [
+        {
+          thread: second,
+          state: "idle",
+          reason: "New runs are paused on this Mac.",
+          answer: null,
+        },
+      ],
+    })
+
+    const waiting = call(s, parent, "wait", { threads: [second] })
+    s.runner.changeSettings({ paused: false })
+    await endTurn(s, first)
+    await endTurn(s, second)
+    expect((await waiting).value).toMatchObject({
+      timedOut: false,
+      threads: [{ thread: second, state: "idle", answer: "The answer." }],
+    })
+  })
+
+  // Bug: a queued message counts as a turn to come, but not for a turn that a
+  // restart cut while it asked the owner. The host keeps that queue until the
+  // owner acts, so the wait must not run to its time limit.
+  test("a wait for a child that a restart cut while it asked the owner never returns", async () => {
+    const clock = { t: 1_767_225_600_000 }
+    const a = setup({ clock })
+    const parent = await ownerThread(a, "default")
+    const child = await startChild(a, parent, { prompt: "Ask first." })
+    await waitFor(() => a.runner.state(child)?.state === "waiting", "the ask")
+    const sent = await call(a, parent, "send", { thread: child, text: "Also." })
+    expect(sent.error).toBeNull()
+    expect(a.runner.state(child)?.queued).toHaveLength(1)
+
+    const b = setup({ folder: killCopy(a.folder), clock })
+    await b.runner.recovered
+    // The restart cut the parent too. A new agent waits for the child.
+    const waiter = await ownerThread(b, "default")
+    expect(b.runner.state(child)).toMatchObject({ state: "idle" })
+    expect(b.runner.state(child)?.queued).toHaveLength(1)
+    const waited = await call(b, waiter, "wait", {
+      threads: [child],
+      timeoutSec: 2,
+    })
+    expect(waited.value).toMatchObject({
+      timedOut: false,
+      threads: [{ thread: child, state: "idle" }],
+    })
+  })
+})

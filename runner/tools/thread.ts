@@ -9,7 +9,7 @@
 
 import { z } from "zod"
 
-import { HostStopped } from "../thread/host"
+import { HostStopped, OWNER_WAITS } from "../thread/host"
 import { causeId } from "./ids"
 import {
   childLimit,
@@ -28,7 +28,9 @@ import { waitResult } from "./wait-result"
 
 import type {
   Command,
+  Entry,
   MessageFrom,
+  QueuedDraft,
   Receipt,
   ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
@@ -54,6 +56,27 @@ function find(
   thread: string,
 ): ThreadSummary | undefined {
   return summaries.find((one) => one.id === thread)
+}
+
+/**
+ * True when the last turn in the log was cut and waits for the owner, and no
+ * queued message came after the cut: the waitsForOwner of the host.
+ */
+function cutForOwner(
+  entries: readonly Entry[],
+  queued: readonly QueuedDraft[],
+): boolean {
+  for (const entry of entries.toReversed()) {
+    const event = entry.event as { type: string; subtype?: unknown }
+    if (event.type === "run.start") return false
+    if (event.type !== "result") continue
+    return (
+      typeof event.subtype === "string" &&
+      OWNER_WAITS.has(event.subtype) &&
+      queued.every((one) => (one.at ?? 0) <= entry.at)
+    )
+  }
+  return false
 }
 
 function receiptOf(receipt: Receipt) {
@@ -325,7 +348,7 @@ export const threadSend = defineTool({
 export const threadWait = defineTool({
   name: "wait",
   description:
-    "Waits until each thread is not running, or the time ends. A thread that waits for the owner counts as not running. Gives each thread's state and the final answer of its last turn. While you wait for a child, it sends you no notice.",
+    "Waits until each thread is not running, or the time ends. A thread that waits for the owner counts as not running. A thread with a queued message counts as running, also while new runs are paused: then its reason says so. Gives each thread's state and the final answer of its last turn. While you wait for a child, it sends you no notice.",
   input: z.object({
     threads: z.array(z.string()).min(1).max(MAX_WAIT_THREADS),
     timeoutSec: z
@@ -353,8 +376,19 @@ export const threadWait = defineTool({
     // Only a result that reaches the agent gives it the end of a child.
     let outcome: WaitOutcome = "lost"
     try {
+      // An idle thread with a queued message starts a turn later: the pause
+      // holds it, or "Take new runs" has not reached it yet. The wait goes
+      // on, as for a queued job (runner issue 17).
+      const queuedToRun = (id: string) => {
+        const now = runner.state(id)
+        if (now?.state !== "idle" || now.queued.length === 0) return false
+        return !cutForOwner(runner.log(id) ?? [], now.queued)
+      }
       const done = () =>
-        ids.every((id) => find(runner.threads(), id)?.state !== "running")
+        ids.every(
+          (id) =>
+            find(runner.threads(), id)?.state !== "running" && !queuedToRun(id),
+        )
       const ended = await new Promise<"done" | "time" | "aborted">(
         (resolve) => {
           const timer = setTimeout(() => finish("time"), timeoutSec * 1000)
@@ -382,10 +416,12 @@ export const threadWait = defineTool({
           const entries = runner.log(id) ?? []
           const turn = lastEndedTurn(entries)
           const answer = turn === null ? null : turnAnswer(entries, turn)
+          const reason = runner.state(id)?.reason
           return {
             thread: id,
             title: one?.title ?? null,
             state: one?.state ?? "gone",
+            ...(reason !== undefined && { reason }),
             answer:
               answer !== null && answer.length > WAIT_ANSWER_CHARS
                 ? `${answer.slice(0, WAIT_ANSWER_CHARS)}… (cut)`
