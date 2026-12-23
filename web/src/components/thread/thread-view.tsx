@@ -627,12 +627,49 @@ function RestoreScroll({ anchor }: { anchor: string }) {
   return null
 }
 
+/** Gives `AfterComposer` the scroll to the end of the conversation. */
+function EndScroll({
+  scrollRef,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
+  const { scrollToEnd } = useConversationScroller()
+  React.useLayoutEffect(() => {
+    scrollRef.current = () => scrollToEnd()
+    return () => {
+      scrollRef.current = null
+    }
+  }, [scrollRef, scrollToEnd])
+  return null
+}
+
+/**
+ * The composer comes after the turns in the tree, so its editor mounts in a
+ * layout effect after the first scroll of the conversation to its end. That
+ * scroll lands short by the height of the editor and its draft, and a resize
+ * scroll moves the view one frame later. This part comes after the composer,
+ * so its layout effect scrolls to the end again after the editor mounts, and
+ * before the first paint.
+ */
+function AfterComposer({
+  scrollRef,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
+  React.useLayoutEffect(() => {
+    scrollRef.current?.()
+  }, [scrollRef])
+  return null
+}
+
 function Turns({
   turns,
   threadId,
+  endScrollRef,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
+  endScrollRef: React.RefObject<(() => void) | null>
 }) {
   // Read once: the view opens where the owner left it.
   const [restore] = React.useState(() =>
@@ -696,7 +733,11 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
-      {restore !== undefined && <RestoreScroll anchor={restore} />}
+      {restore === undefined ? (
+        <EndScroll scrollRef={endScrollRef} />
+      ) : (
+        <RestoreScroll anchor={restore} />
+      )}
     </ConversationProvider>
   )
 }
@@ -729,6 +770,7 @@ export function ThreadView({
     [log, info, now, turns],
   )
   const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
+  const endScrollRef = React.useRef<(() => void) | null>(null)
 
   const start = threadStartOf(log.entries)
   const title = threadTitle(log.entries) ?? (log.live ? "New thread" : "")
@@ -806,7 +848,12 @@ export function ThreadView({
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">
                 {log.live ? (
-                  <Turns key={threadId} turns={turns} threadId={threadId} />
+                  <Turns
+                    key={threadId}
+                    turns={turns}
+                    threadId={threadId}
+                    endScrollRef={endScrollRef}
+                  />
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
                     <ThreadTurnsSkeleton />
@@ -815,6 +862,9 @@ export function ThreadView({
                 {slots.cards}
                 {slots.planLine}
                 {slots.composer}
+                {log.live && (
+                  <AfterComposer key={threadId} scrollRef={endScrollRef} />
+                )}
               </div>
               {!phone && panelOpen && slots.panel}
             </div>
