@@ -103,7 +103,18 @@ export function guardFolder(folder: string): string {
   try {
     real = realpathSync(folder)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === "ENOTDIR") {
+      throw new SocketError(
+        `The data folder ${folder}, or a folder on the way to it, is a file, not a folder. Move the file, or make that path a folder.`,
+      )
+    }
+    if (code === "ELOOP") {
+      throw new SocketError(
+        `The data folder ${folder}, or a folder on the way to it, is a link in a loop. Remove the link.`,
+      )
+    }
+    if (code !== "ENOENT") throw error
     throw new SocketError(
       `The data folder ${folder}, or a folder on the way to it, is a link to a path that does not exist. Remove the link, or make the folder that it names.`,
     )

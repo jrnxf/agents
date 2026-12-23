@@ -110,7 +110,11 @@ export function partsAt(
   index: number,
   length: number,
 ): readonly TextPart[] | undefined {
-  return Array.isArray(list) && list.length === length ? list[index] : undefined
+  if (!Array.isArray(list) || list.length !== length) return undefined
+  const parts = list[index]
+  // An empty item leaves its text as it is too: it would show an empty
+  // button for a label with text.
+  return parts !== undefined && parts.length > 0 ? parts : undefined
 }
 
 /**

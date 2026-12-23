@@ -485,8 +485,9 @@ test("a runner credential reads the copy", async () => {
   )
 })
 
-// Bug: an app of another protocol version reads the copy as if it spoke this
-// one, and shows wrong fields with no "update" words (protocol 5.10).
+// Bug: an app of another protocol version, or an old app that sends no
+// version, reads the copy as if it spoke this one, and shows wrong fields with
+// no "update" words (protocol 5.10).
 test("an app of an unknown protocol version reads the copy", async () => {
   const device = await signIn(db)
   const id = crypto.randomUUID()
@@ -506,14 +507,24 @@ test("an app of an unknown protocol version reads the copy", async () => {
     const bad = await send(method, path, device, body, {
       [PROTOCOL_VERSION_HEADER]: "one",
     })
+    // An app with no header speaks version 1 (protocol 5.10).
+    const none = await fetch(new URL(path, base), {
+      method,
+      headers: {
+        origin: base,
+        authorization: device.authorization,
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
     answers.push(
-      `${method} ${path}: ${await statusOf(newer)}, ${await statusOf(bad)}`,
+      `${method} ${path}: ${await statusOf(newer)}, ${await statusOf(bad)}, ${await statusOf(none)}`,
     )
   }
   expect(answers).toEqual(
     paths.map(
       ([method, path]) =>
-        `${method} ${path}: 400 version_server, 400 version_header`,
+        `${method} ${path}: 400 version_server, 400 version_header, 400 version_app`,
     ),
   )
 })
@@ -628,36 +639,43 @@ test("a stalled reader keeps the live text on", async () => {
   const line = await connect("mac-stall", [thread])
   const socket = await openStalled(`/v1/threads/${id}/events`, device)
   await line.next("watch", (watch) => watch.thread === id && watch.watched)
+  expect(await overflow(line, id)).toBe("unwatched")
+  socket.destroy()
+  line.close()
+})
 
-  // Deltas well past the queue of the stream and the buffers of the socket,
-  // 1 MiB at a time, until the hub lets go of the watch.
+/**
+ * Sends deltas of `thread` well past the queue of a stream and the buffers
+ * of its socket, 1 MiB at a time, until the hub lets go of the watch.
+ */
+async function overflow(
+  line: FakeLineRunner,
+  thread: string,
+): Promise<"unwatched" | "still watched"> {
   const text = "x".repeat(256 * 1024)
   const unwatched = () =>
     line.received.some(
       (frame) =>
-        frame.type === "watch" && frame.thread === id && !frame.watched,
+        frame.type === "watch" && frame.thread === thread && !frame.watched,
     )
   for (let sent = 0; sent < 64 && !unwatched(); sent++) {
     for (let index = 0; index < 4; index++) {
       line.send({
         type: "delta",
-        thread: id,
+        thread,
         turn: "turn-2",
         event: { type: "text.delta", step: 1, text, stored: false },
       })
     }
     await Bun.sleep(10)
   }
-  const stopped = await Promise.race([
+  return Promise.race([
     line
-      .next("watch", (watch) => watch.thread === id && !watch.watched)
+      .next("watch", (watch) => watch.thread === thread && !watch.watched)
       .then(() => "unwatched" as const),
     Bun.sleep(2000).then(() => "still watched" as const),
   ])
-  expect(stopped).toBe("unwatched")
-  socket.destroy()
-  line.close()
-})
+}
 
 // Bug: a bad query reads the whole copy, or fails with a 500.
 test("a bad cursor, tail or mark fails with a 500", async () => {
@@ -825,5 +843,30 @@ test("a tail and its history pages skip a turn", async () => {
   // The oldest page holds the entries before the first turn.
   expect(rest.entries.map((entry) => entry.seq)).toEqual([1, 2, 3, 4, 5])
   expect(rest).toMatchObject({ before: null, turns: 0 })
+  line.close()
+})
+
+// Bug: two phones that mark a thread read at the same time both send `seen`
+// to the Mac, so the Mac gets the same mark two times.
+test("two seen marks at once send seen two times", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-seen-race", 1, 3)
+  const id = thread.summary.id
+  const line = await connect("mac-seen-race", [thread])
+
+  const answers = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      send("PUT", `/v1/threads/${id}/seen`, device, { seq: 2 }),
+    ),
+  )
+  for (const answer of answers) expect(await answer.json()).toEqual({ seq: 2 })
+  // A later raise: the line keeps its order, so each `seen` of the marks
+  // above came before this one.
+  await send("PUT", `/v1/threads/${id}/seen`, device, { seq: 3 })
+  await line.next("seen", (seen) => seen.thread === id && seen.seq === 3)
+  const sent = line.received.filter(
+    (frame) => frame.type === "seen" && frame.thread === id && frame.seq === 2,
+  )
+  expect(sent).toHaveLength(1)
   line.close()
 })

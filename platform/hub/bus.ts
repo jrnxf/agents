@@ -172,6 +172,15 @@ export function sseText(name: string, data: unknown, id?: string): string {
 
 export const KEEPALIVE_TEXT = ": keepalive\n\n"
 
+/**
+ * The idle timeout of the socket of a closed stream, in seconds. It is
+ * shorter than the 60s of the hub server, because the body has ended: a
+ * reader that stopped reading loses only its socket, and reads again from
+ * its last cursor. The next request on a kept-alive socket gets the 60s of
+ * the server again (measured on Bun 1.4.5).
+ */
+export const CLOSED_IDLE_SECONDS = 10
+
 export type PullStream = {
   readonly response: Response
   /** Aborts when the stream closes, for any cause. */
@@ -212,6 +221,10 @@ export function pullStream(
     closed = true
     abort.abort()
     request.signal.removeEventListener("abort", close)
+    // The idle timeout comes back. A reader that never reads again holds
+    // the end of the body in its socket, and the socket would stay open
+    // for good with the timeout off.
+    server?.timeout(request, CLOSED_IDLE_SECONDS)
     // A generator that waits ends at the abort, and its `finally` runs
     // then. One that has not started never runs.
     void texts.return(undefined).catch(onError)

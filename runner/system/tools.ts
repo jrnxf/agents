@@ -307,7 +307,7 @@ function resolveScript(
   const named = isAbsolute(name) ? name : findOwnerTool(name, path)
   if (named === null) {
     throw new Error(
-      `The interpreter ${name} of ${file} was not found outside your home folder and the temp folders, so the runner does not run it.`,
+      `The interpreter ${name} of ${file} was not found outside your home folder and the temp folders, or other users can write it, so the runner does not run it.`,
     )
   }
   return [...resolveScript(named, path, out, depth + 1), ...flags, found]
