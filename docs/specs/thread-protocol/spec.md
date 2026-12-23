@@ -211,6 +211,15 @@ Each stream of the thread counts as a reader, the tail stream of a waiting row t
 
 A later view, such as the changes of the last turn, is one more optional field beside `branch`. An app that does not know a field ignores it (rule 7).
 
+#### The commands of the agent
+
+The `session` frame can carry `commands`: the commands and skills that the agent takes as `/name` at the start of a message, for the slash menu of the composer. Each row has `name`, `description`, an optional `hint` for the arguments, and `source`: `agent` (built in), `repository` (a file in `.claude/` of the folder), `user`, `plugin` or `skill`. The schema is `slashCommandSchema` in `chat/protocol/schema.ts`.
+
+- The driver gives the list (runner spec section 5.3). A new list replaces the one before. The runner keeps it in memory only, never in the log.
+- The field is left out until the driver gives a list. A new thread starts with the last list of its provider and folder, until its own driver gives one.
+- A pick puts `/name ` in the draft. The agent expands the command itself, so the app sends plain text.
+- An app that does not know the field ignores it (rule 7).
+
 ### 5.4 How an app reads a thread
 
 An app reads a thread from a source with one call, as today: `GET /v1/threads/:thread/events`, an SSE stream. The frames are the session frames of today: `clock`, `session`, each entry as an `event` frame with its cursor, `snapshot`, `live`, the deltas, and `reset`.

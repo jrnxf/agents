@@ -204,8 +204,11 @@ The spec adds what a driver gives back, through a sink that the thread host give
 - `saved(data)`: the data that the driver needs to resume the thread later. The thread host keeps it in the `driver` table.
 - `process(pid)`: the process group id of the agent process that the driver started. The thread host reads the start time of that process (`proc_pidinfo`, or `ps -o lstart=`). It keeps both in the `driver` table. The group stays kept after its turn ended, while it can still exist: a shell that the agent started in the background keeps Claude Code open (next list). The `process` call of the next process replaces it, and the thread host ends the group before, if it is still kept. A turn that runs in the live query of section 5.13 starts no process. A call that comes after its turn ended ends the group at once, when its leader still runs. When the leader exited, the thread host has no start time to check, and the driver ends the group at the end of the query.
 - `exited(pid, { at, gone })`: the agent process exited at `at`, and the driver ended what it left in its group. When `gone` is true, no process of the group ran at that end, so the group cannot exist any more: the thread host clears the process group from the `driver` table, and no later end and no restart check spans the time after it. When a process was left, the group stays kept, with `at` as the bound of its span (section 5.5).
+- `commands(list)`: the slash commands of the agent (thread protocol section 5.3). The thread host keeps the last list in memory and sends it in the `session` frame. The core keeps the last list of each provider and folder, so a new thread there shows it before its driver gives one. Neither list reaches the store.
 
 A driver also lists `modes`: the permission modes of its provider, with the default mode of the provider.
+
+The Claude driver gives `commands` from `initializationResult()` of each query and from each `commands_changed` message, with the skills and the commands of the terminal from the `init` message. It leaves out the commands of the terminal, which the SDK says a remote UI hides. The ACP driver gives them from `available_commands_update`.
 
 **The Claude driver** runs the Agent SDK:
 
