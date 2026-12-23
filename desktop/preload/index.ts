@@ -13,6 +13,7 @@ import { alertsCalls } from "./alerts"
 import { appIconCalls } from "./app-icon"
 import { externalCalls } from "./external"
 import { folderCalls } from "./folder"
+import { hubCalls } from "./hub"
 import { loginCalls } from "./login"
 import { menusCalls } from "./menus"
 import { runnerCalls } from "./runner"
@@ -35,6 +36,7 @@ const api: ShellApi = {
   ...shortcutCalls,
   ...trayCalls,
   ...appIconCalls,
+  ...hubCalls,
 }
 
 contextBridge.exposeInMainWorld(SHELL_GLOBAL, api)

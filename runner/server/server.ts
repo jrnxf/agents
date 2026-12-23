@@ -11,6 +11,7 @@ import {
   PROTOCOL_VERSION,
   readArchived,
   readRequestVersion,
+  readSearchQuery,
   refuseUnknownCommand,
   runnerHubPairSchema,
   runnerSettingsPatchSchema,
@@ -22,7 +23,7 @@ import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 
 import { AttachmentRefused, type RefusedCode } from "../attachments/store"
-import { HostStopped, type Runner } from "../core/core"
+import { HostStopped, SettingsInvalid, type Runner } from "../core/core"
 import {
   HUB_FILE,
   HubPairingError,
@@ -362,7 +363,7 @@ async function hubPath(
       return problem(
         400,
         "body_invalid",
-        "The body must be { url, code }, with an https URL.",
+        "The body must be { url, code }, with an https URL, or http on 127.0.0.0/8 or [::1], and no user name or password.",
       )
     }
     return Response.json(await hub.pair(body.data))
@@ -542,10 +543,14 @@ export function startServer(options: ServerOptions): RunnerServer {
           "The body is not a settings patch.",
         )
       }
-      const { autoFix } = patch.data
-      return Response.json(
-        core.changeSettings(autoFix === undefined ? {} : { autoFix }),
-      )
+      // The store reads only the fields it knows, so a field of a newer app
+      // changes nothing here (rule 7).
+      try {
+        return Response.json(core.changeSettings(patch.data))
+      } catch (error) {
+        if (!(error instanceof SettingsInvalid)) throw error
+        return problem(400, "settings_invalid", error.message)
+      }
     }
     if (
       (url.pathname === "/v1/threads" ||
@@ -566,6 +571,18 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       const source = core.followThreads(cursorOf(request, url), archived)
       return stream(request, source, listMessage)
+    }
+    if (url.pathname === "/v1/search" && method === "GET") {
+      // The search of log text (thread protocol 5.22).
+      const query = readSearchQuery(url.searchParams)
+      if (query === null) {
+        return problem(
+          400,
+          "query_invalid",
+          "q must have 3 to 200 characters and no control character, and archived must be exclude or only.",
+        )
+      }
+      return Response.json(core.search(query))
     }
     const attachment = attachmentPath(core, request, url)
     if (attachment !== null) return attachment
