@@ -36,14 +36,18 @@ const ticketReads = [
 
 // The shell of each page: the agent list of the palette and the start form,
 // the push setting, the host threads of the thin sidebar (readHostThreads of
-// chat/client/threads/host.ts) and the quota of its Workspace row (useQuota
-// of web/src/components/workspace).
+// chat/client/threads/host.ts), the hub source of the thread list (readInfo
+// and readThreads of chat/client/threads/wire.ts) and the quota of its
+// Workspace row (useQuota of web/src/components/workspace).
 const shellReads = [
   "/api/agents",
   "/api/push/key",
   "/api/threads/sidebar",
   // 5 + HOST_SETTLED_PAGE of the same file.
   "/api/threads?section=settled&limit=55",
+  // The default list of the hub sends no query.
+  "/v1/info",
+  "/v1/threads",
   // The quota of the Workspace row: usageQuery.
   "/api/usage",
 ]
