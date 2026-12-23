@@ -250,6 +250,29 @@ test("a line with no frame for 45s stays open", async () => {
   await line.stop()
 })
 
+test("a server that pings and never welcomes is dropped and tried again", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  const socket = last(sockets)
+  socket.on.open()
+  // Frames each 10s, far past the 45s limit, and never a `welcome`.
+  for (let i = 0; i < 12; i++) {
+    await clock.advance(10_000)
+    if (socket.terminated) break
+    socket.on.message(
+      JSON.stringify(
+        i === 3
+          ? { type: "seen", thread: "thread-1", seq: 1 }
+          : { type: "ping" },
+      ),
+    )
+  }
+  expect(socket.terminated).toBe(true)
+  // The first wait of the backoff is under 1s, so the new try came already.
+  expect(sockets).toHaveLength(2)
+  await line.stop()
+})
+
 test("a wake waits for the backoff", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
