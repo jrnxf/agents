@@ -879,3 +879,28 @@ test("a stalled reader's socket closes after an overflow", async () => {
   socket.destroy()
   expect(closed).toBe("closed")
 }, 60_000)
+
+// Bug: two phones that mark a thread read at the same time both send `seen`
+// to the Mac, so the Mac gets the same mark two times.
+test("two seen marks at once send seen two times", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-seen-race", 1, 3)
+  const id = thread.summary.id
+  const line = await connect("mac-seen-race", [thread])
+
+  const answers = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      send("PUT", `/v1/threads/${id}/seen`, device, { seq: 2 }),
+    ),
+  )
+  for (const answer of answers) expect(await answer.json()).toEqual({ seq: 2 })
+  // A later raise: the line keeps its order, so each `seen` of the marks
+  // above came before this one.
+  await send("PUT", `/v1/threads/${id}/seen`, device, { seq: 3 })
+  await line.next("seen", (seen) => seen.thread === id && seen.seq === 3)
+  const sent = line.received.filter(
+    (frame) => frame.type === "seen" && frame.thread === id && frame.seq === 2,
+  )
+  expect(sent).toHaveLength(1)
+  line.close()
+})
