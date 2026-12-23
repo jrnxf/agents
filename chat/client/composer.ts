@@ -18,6 +18,7 @@ import type {
   AttachmentCapability,
   AttachmentRef,
   Command,
+  DiffAnchor,
   Draft,
   Note,
   SendHow,
@@ -405,6 +406,28 @@ function entryName(entry: ThreadEntry | undefined): string {
   return "Message"
 }
 
+/** The mark of a side of a diff: − for the old file, + for the new. */
+function sideMark(side: DiffAnchor["side"]): string {
+  return side === "old" ? "−" : "+"
+}
+
+/**
+ * The lines of a diff anchor: `12` or `12-18` on the new side, `−12` or
+ * `−12-18` on the old side, or `−4 to +3` for a range from a line of the
+ * old file to a line of the new file. Removed line 2 and added line 2 are
+ * two lines, so they get two names, as GitHub shows L2 and R2. A plain
+ * number pair would read as a range back, as `4-3`.
+ */
+export function diffLineRange(on: DiffAnchor): string {
+  if (on.startSide !== undefined && on.startSide !== on.side) {
+    return `${sideMark(on.startSide)}${on.start} to ${sideMark(on.side)}${on.end}`
+  }
+  const mark = on.side === "old" ? sideMark("old") : ""
+  return on.start === on.end
+    ? `${mark}${on.start}`
+    : `${mark}${on.start}-${on.end}`
+}
+
 /**
  * Where a note points, in a few words (notes spec 5.7): `main.ts:12-18`,
  * "Answer, turn 3", `#pricing h2`. A text note names its turn by its place
@@ -425,11 +448,8 @@ export function notePlace(
       const name = entryName(entry)
       return index === -1 ? name : `${name}, turn ${index + 1}`
     }
-    case "diff": {
-      const lines =
-        on.start === on.end ? `${on.start}` : `${on.start}-${on.end}`
-      return `${baseName(on.file)}:${lines}`
-    }
+    case "diff":
+      return `${baseName(on.file)}:${diffLineRange(on)}`
     case "page":
       return on.selector
     case undefined:
