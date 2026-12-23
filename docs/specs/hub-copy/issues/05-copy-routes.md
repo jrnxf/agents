@@ -40,3 +40,10 @@ Changed: `platform/http/routes/threads.ts` (it holds the `/api/threads` routes o
 ## Dependencies
 
 Issues 02 and 03. Sign-in issue 04 (the proof). Sign-in issue 07 (the map of connections).
+
+## Follow-ups
+
+The security review of this issue left these for later:
+
+1. Measure the cost of the turn-start reads (`tail=` and `GET …/history`) on a long copy, and report it.
+2. A limit on the open streams of one credential. Today each stream holds one page of the copy and at most `LIVE_QUEUE_MAX_BYTES` of live frames, but a credential can open any number of streams.
