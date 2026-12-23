@@ -334,7 +334,10 @@ describe("the tool server", () => {
   // that started in the mode default. The runner keeps the mode of the
   // start, so a tool that changes something runs in plan mode. Measured on
   // 2026-12-23 with a real turn: Claude Code reports the new mode in a
-  // status message, before the tool result of EnterPlanMode.
+  // status message. With EnterPlanMode and the tool in one assistant
+  // message, Claude Code can call the tool server before the driver reads
+  // that message, so the play holds it back: only the hook before the call
+  // tells the mode.
   test("a Claude turn that entered plan mode by itself can call a tool that changes something", async () => {
     const [init, ...rest] = load("text")
     if (init === undefined) throw new Error("The recording is empty.")
@@ -346,8 +349,20 @@ describe("the tool server", () => {
       uuid: crypto.randomUUID(),
       session_id: init.session_id,
     } as SDKMessage
-    // The turn stands still in plan mode, as at the next tool call.
-    const sdk = fakeQuery([{ messages: [init, entered, ...rest], holdAt: 2 }])
+    // The hook of the call runs, then the turn stands still with the status
+    // message still in the queue.
+    const sdk = fakeQuery([
+      {
+        messages: [init, entered, ...rest],
+        hook: {
+          at: 1,
+          toolName: "mcp__thread__poke",
+          toolUseID: "toolu_poke",
+          permissionMode: "plan",
+        },
+        holdAt: 1,
+      },
+    ])
     const s = setup(undefined, undefined, (sink, access) =>
       makeClaudeDriver({
         sink,

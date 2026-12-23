@@ -90,6 +90,17 @@ export type Play = {
     /** The input of the tool call. It is `{}` when left out. */
     input?: Record<string, unknown>
   }
+  /**
+   * Run the PreToolUse hooks of the query before the message at `at`, and
+   * wait for them, as Claude Code does before a tool call. Each matcher is
+   * a regular expression of the tool name. It runs before a hold at `at`.
+   */
+  hook?: {
+    at: number
+    toolName: string
+    toolUseID: string
+    permissionMode: string
+  }
   /** The tasks that an interrupt while it stands still takes to stop it. */
   stopTasks?: number
   /**
@@ -268,6 +279,29 @@ export function fakeQuery(plays: Play[]) {
             yield aborted(play.messages)
             break
           }
+        }
+        const hook = play.hook
+        if (hook !== undefined && i === hook.at) {
+          for (const matcher of options.hooks?.PreToolUse ?? []) {
+            if (!new RegExp(matcher.matcher ?? "").test(hook.toolName)) continue
+            for (const callback of matcher.hooks) {
+              await callback(
+                {
+                  hook_event_name: "PreToolUse",
+                  session_id: "",
+                  transcript_path: "",
+                  cwd: "",
+                  permission_mode: hook.permissionMode,
+                  tool_name: hook.toolName,
+                  tool_input: {},
+                  tool_use_id: hook.toolUseID,
+                },
+                hook.toolUseID,
+                { signal: new AbortController().signal },
+              )
+            }
+          }
+          check()
         }
         if (i === play.holdAt) {
           holding = { release: () => ((released = true), notify()) }

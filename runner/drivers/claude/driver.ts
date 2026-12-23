@@ -47,6 +47,7 @@ import {
   query as sdkQuery,
   type CanUseTool,
   type EffortLevel,
+  type HookCallback,
   type Options,
   type PermissionMode,
   type PermissionResult,
@@ -74,6 +75,7 @@ import { lstatSync, mkdirSync } from "node:fs"
 import { claudeWindow, planLimits } from "../../limits"
 import { redactedSink } from "../../mcp/redact"
 import { AskRefused, stoppedResult } from "../../queue/types"
+import { callerRank } from "../../tools/modes"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
@@ -379,9 +381,20 @@ function startsOwnTurn(message: SDKMessage): boolean {
  */
 function permissionModeOf(message: SDKMessage): string | null {
   if (message.type !== "system") return null
-  if (message.subtype === "init") return message.permissionMode
-  if (message.subtype === "status") return message.permissionMode ?? null
-  return null
+  if (message.subtype !== "init" && message.subtype !== "status") return null
+  const mode: unknown = message.permissionMode
+  return typeof mode === "string" ? mode : null
+}
+
+/** The hook matcher of the runner tools: `mcp__thread__send` and the rest. */
+const TOOL_MATCHER = `^mcp__(${TOOL_SERVERS.join("|")})__`
+
+/** The narrower of two modes. A mode with no rank counts as the narrowest. */
+function narrowest(known: string | null, mode: string): string {
+  if (known === null) return mode
+  return callerRank(claudeModes, mode) < callerRank(claudeModes, known)
+    ? mode
+    : known
 }
 
 /** A message of a model call of the main agent. */
@@ -503,6 +516,27 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // The end of the last query. A new query waits for it, so two Claude Code
   // processes never write one session.
   let last: Promise<void> = Promise.resolve()
+
+  /** Keeps the mode of the query, and gives it to the turn that runs. */
+  function reportMode(q: Live, mode: string) {
+    q.mode = mode
+    if (q.turn !== null) sink.mode(q.turn.id, mode)
+  }
+
+  /**
+   * Gives the mode of each call of a runner tool before the call. Claude
+   * Code calls the tool server itself, while the status message of a new
+   * mode waits in the queue of the SDK, so a tool in the same assistant
+   * message as EnterPlanMode could run on the old mode. A hook goes over
+   * the control channel, and the call waits for its answer.
+   */
+  const modeHook =
+    (q: Live): HookCallback =>
+    async (input) => {
+      const mode: unknown = input.permission_mode
+      if (typeof mode === "string") reportMode(q, mode)
+      return {}
+    }
 
   const canUseTool =
     (q: Live): CanUseTool =>
@@ -912,6 +946,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // 15). Runner issue 16 may turn it on with a stop of each subagent.
       abortController: q.abort,
       canUseTool: canUseTool(q),
+      hooks: { PreToolUse: [{ matcher: TOOL_MATCHER, hooks: [modeHook(q)] }] },
       spawnClaudeCodeProcess: spawnInGroup(
         (group) => {
           q.groups.push(group)
@@ -1009,11 +1044,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       })
       q.query = running
       for await (const message of running) {
+        // A message only narrows the mode. It can come after a newer mode
+        // that a hook gave: the SDK queues each message, while it answers
+        // a hook at once. The hook before each thread tool widens it again.
         const mode = permissionModeOf(message)
-        if (mode !== null) {
-          q.mode = mode
-          if (q.turn !== null) sink.mode(q.turn.id, mode)
-        }
+        if (mode !== null) reportMode(q, narrowest(q.mode, mode))
         if (
           message.type === "system" &&
           message.subtype === "background_tasks_changed"
@@ -1108,9 +1143,12 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       q.options = { ...q.options, model: options.model }
     }
     if (options.mode !== q.options.mode) {
-      await running.setPermissionMode(options.mode ?? "default")
+      const asked = options.mode ?? "default"
+      // Claude Code answers with the mode now in effect, which is not
+      // always the one asked for (sdk.d.ts of 0.3.332).
+      const answer = await running.setPermissionMode(asked)
       q.options = { ...q.options, mode: options.mode }
-      q.mode = options.mode ?? "default"
+      reportMode(q, answer?.mode ?? asked)
     }
     if (options.effort !== q.options.effort) {
       await running.applyFlagSettings({ effortLevel: options.effort ?? null })
