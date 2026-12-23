@@ -404,11 +404,13 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 
 // The last part of the path, as the upload route takes a name: at most 255
 // characters, with `_` for each character that would break its line of text
-// or show nothing, and for each mark of a stack after the third
-// (`plainName`). The agent picks this name, so the owner must see all of it
-// as it is. A name of the owner keeps those characters.
+// or show nothing, for each mark of a stack after the third, and for each
+// `\` (`plainName`). The agent picks this name, so the owner must see all
+// of it as it is. A name of the owner keeps those characters. The host runs
+// on Linux, where `\` is a character of a name and not a separator, so the
+// path splits on `/` only, as the runner reads it.
 function shownName(raw: string): string {
-  const last = raw.split(/[/\\]/).findLast((part) => part !== "") ?? ""
+  const last = raw.split("/").findLast((part) => part !== "") ?? ""
   const clean = Array.from(plainName(last)).slice(0, 255)
   return clean.length === 0 ? "file" : clean.join("")
 }

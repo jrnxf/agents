@@ -397,19 +397,21 @@ describe("a shown file", () => {
   test("a file that the agent shows cannot put a line break, a bidi control, a hidden character or a stack of marks in its name", async () => {
     // Bug: the name of a shown file kept U+2028 and U+202E, so the chat
     // showed a second line, or `txt.exe` as `exe.txt`. It kept a zero-width
-    // space and a tag character, which show nothing, and a stack of marks,
-    // which draws over the text next to it.
+    // space, a tag character, a braille blank and a lone surrogate, which
+    // show nothing, and a stack of marks, which draws over the text next to
+    // it. It cut the name at a `\`, which Linux keeps in a name, so
+    // `a\..` showed as `..`.
     const service = createAttachments({ db, store, registry })
     const run = await newRun("imager")
 
     const shown = await service.show(run, {
-      name: "/home/user/no\u200Btes\u{E0041}\u2028second line\u202Etxt.e\u0301\u0301\u0301\u0301xe",
+      name: "/home/user/a\\no\u200Btes\u{E0041}\u2028second line\u202Etxt\u2800\uD800.e\u0301\u0301\u0301\u0301xe",
       bytes: utf8("The notes."),
       toolUseId: "toolu_show",
       caption: null,
     })
 
-    const plain = "no_tes__second line_txt.e\u0301\u0301\u0301_xe"
+    const plain = "a_no_tes__second line_txt__.e\u0301\u0301\u0301_xe"
     expect(shown.name).toBe(plain)
     expect((await getAttachment(db, shown.id))?.name).toBe(plain)
   })
