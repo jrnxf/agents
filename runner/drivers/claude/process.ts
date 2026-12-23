@@ -537,7 +537,7 @@ async function markHolders(
   try {
     const found = await Promise.race([
       process.platform === "linux"
-        ? procHolders(stop.signal)
+        ? procHolders(mark.ino, stop.signal)
         : lsofHolders(path, stop.signal),
       cap,
     ])
@@ -560,8 +560,15 @@ async function markHolders(
  * The holders of `markFd` from /proc on Linux. A stat of
  * `/proc/<pid>/fd/<n>` gives the open file, also when it was removed. The
  * fd folder of a process of another user cannot be read, so it is skipped.
+ * It reads `/proc/<pid>/fdinfo/<n>` first, which never touches the open
+ * file: a stat of a file on a dead network mount can hang. Only
+ * a descriptor with the inode of the mark (`ino`), or with no inode in its
+ * fdinfo, takes the stat.
  */
-async function procHolders(signal: AbortSignal): Promise<Holder[]> {
+async function procHolders(
+  ino: number,
+  signal: AbortSignal,
+): Promise<Holder[]> {
   const uid = process.getuid?.()
   const holders: Holder[] = []
   for (const name of await readdir("/proc")) {
@@ -571,6 +578,10 @@ async function procHolders(signal: AbortSignal): Promise<Holder[]> {
       if (uid !== undefined && (await stat(`/proc/${name}`)).uid !== uid) {
         continue
       }
+      // It throws when the descriptor is closed.
+      const info = await Bun.file(`/proc/${name}/fdinfo/${markFd}`).text()
+      const found = /^ino:\s*(\d+)$/m.exec(info)?.[1]
+      if (found !== undefined && Number(found) !== ino) continue
       const file = await stat(`/proc/${name}/fd/${markFd}`)
       holders.push({
         pid: Number(name),
