@@ -296,9 +296,7 @@ export function Composer({
         ? hasSkills
           ? "Steer the agent. Type / for a skill."
           : "Steer the agent."
-        : run.workspace === null
-          ? "Ask for more."
-          : "Ask for more. It goes on in the same workspace."
+        : "Ask for more."
   const label =
     mode === "note"
       ? "Note for your answer"
