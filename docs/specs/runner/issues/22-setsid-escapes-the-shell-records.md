@@ -1,6 +1,6 @@
 # A process that calls setsid() escapes the shell records
 
-Status: not built. A follow-up of issue 20 (PR 582).
+Status: built in PR 665. A follow-up of issue 20 (PR 582).
 
 The live check of issue 20 found a background process that outlives its turn, a cancel and a thread delete. Spec: [the runner](../spec.md), sections 5.3 ("Its background shells") and 5.5. Code: the shell script of `CLAUDE_CODE_SHELL` in the Claude driver, and the end of a process group in the thread host (issue 06).
 
