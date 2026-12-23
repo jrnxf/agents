@@ -4,7 +4,11 @@ import { resolve, sep } from "node:path"
 import { checkCredential } from "../access/credential"
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
 import { createCanceller } from "../controls/cancel"
-import { createHubFileStore, type HubFileStore } from "../hub/files"
+import {
+  createHubFileStore,
+  HUB_FILE_REQUEST_BYTES,
+  type HubFileStore,
+} from "../hub/files"
 import { createLineServer, type Line, type LineServer } from "../hub/line"
 import { createRunMemory } from "../profile/run"
 import { remember } from "../remember"
@@ -565,11 +569,16 @@ export function startServer(options: ServerOptions): HttpServer {
   const server = Bun.serve<Line>({
     port: options.port ?? config.listenPort,
     hostname: options.hostname ?? config.listenHost,
-    // A hard cap for every route, before a handler reads the body: the upload
-    // route takes a file of 25 MiB and its headers. Every other route keeps
-    // its own cap inside: 64 KiB through readBody, and 68 KiB for the set
-    // route of the agent store (interactive session spec 8).
-    maxRequestBodySize: MAX_UPLOAD_REQUEST_BYTES,
+    // A hard cap for every route, before a handler reads the body: the put
+    // of a hub file takes a file of 50 MiB (hub copy spec 5.10), and the
+    // upload of a host run one of 25 MiB. Every other route keeps its own cap
+    // inside: the guard refuses a declared body over 1 MiB, readBody reads
+    // 64 KiB, the set route of the agent store 68 KiB (interactive session
+    // spec 8), and each byte route checks its Content-Length first.
+    maxRequestBodySize: Math.max(
+      MAX_UPLOAD_REQUEST_BYTES,
+      HUB_FILE_REQUEST_BYTES,
+    ),
     // The seconds that a quiet request stays open. A route can wait 15 s for
     // Podman (the storage read of the Machine screen), and the default of 10 s
     // cuts that request before its answer.

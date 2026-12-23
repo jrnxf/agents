@@ -6,9 +6,13 @@
 // file: the store takes only a checked id, and an upload goes to a temp file
 // with a random name, then to its id once its hash and its size are checked.
 //
-// A put and the sweep of one id take a lock of that id, so the sweep never
-// deletes a file that a put just kept, and a put never says "held" for a file
-// that the sweep deletes. The hub is one process, so the lock lives here.
+// A put reads and hashes the whole body before it answers, a held file too,
+// so a runner never learns that the hub holds a file without its bytes. The
+// body streams with no lock. Then the put takes a lock of its id for the
+// check, the rename and the row, so the sweep never deletes a file that a put
+// just kept, and a put never says "held" for a file that the sweep deletes.
+// The sweep skips an id that a put holds. The hub is one process, so the lock
+// lives here.
 
 import { fileLimits, isFileId } from "@jrnxf/agents/chat/protocol"
 import { imageTypeOf, MAGIC_BYTES } from "@jrnxf/agents/chat/server"
@@ -44,14 +48,22 @@ export const HUB_FILE_SWEEP_MS = 24 * 60 * 60 * 1000
 const GIB = 1024 ** 3
 const MIB = 1024 * 1024
 
+/**
+ * The cap of the server on the body of a put: the largest file and room to
+ * spare. The server takes the larger of this and the cap of the upload of a
+ * host run.
+ */
+export const HUB_FILE_REQUEST_BYTES = fileLimits.fileBytes + MIB
+
 /** Why the store refused bytes, with the HTTP status of the answer. */
 export class HubFileRefused extends Error {
   constructor(
-    readonly status: 400 | 413 | 507,
+    readonly status: 400 | 413 | 503 | 507,
     readonly code:
       | "bad_request"
       | "hash_mismatch"
       | "payload_too_large"
+      | "unavailable"
       | "insufficient_storage",
     message: string,
   ) {
@@ -71,12 +83,12 @@ export type HubFilePut = {
 
 export type HubFileStore = {
   /**
-   * Stores the bytes of `sha256`. When the hub holds the file already, it
-   * reads no byte, writes no file and moves the time of the last put:
-   * `written` false. Else it streams the body to a temp file and hashes it
-   * as it reads, and refuses bytes over a limit, a body that does not fit
-   * its length and bytes of another hash with `HubFileRefused`: no file and
-   * no row of them stays. Then the file, then the row.
+   * Stores the bytes of `sha256`. It hashes the whole body as it reads, and
+   * refuses an empty file, bytes over a limit, a body that does not fit its
+   * length and bytes of another hash with `HubFileRefused`: no file and no
+   * row of them stays. When the hub holds the file already, it writes no
+   * file and moves the time of the last put: `written` false. Else it
+   * streams the body to a temp file, then renames it, then writes the row.
    */
   put(input: HubFilePut): Promise<{ row: HubFileRow; written: boolean }>
   /**
@@ -87,7 +99,8 @@ export type HubFileStore = {
   /**
    * Deletes each file that no entry and no waiting or sent command names
    * and whose last put is older than 24h, then each file with no row and
-   * each temp file of no put in flight. Gives the counts.
+   * each temp file of no put in flight. It skips an id that a put holds:
+   * the next sweep takes it. Gives the counts.
    */
   sweep(now: Date): Promise<{ files: number; strays: number }>
 }
@@ -124,7 +137,10 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
     return made
   }
 
-  /** Runs `work` alone for `id`: one put or one sweep step at a time. */
+  /**
+   * Runs `work` alone for `id`: one put step or one sweep step at a time. A
+   * step holds the lock for a few reads and writes, never for a body.
+   */
   function locked<T>(id: string, work: () => Promise<T>): Promise<T> {
     const before = locks.get(id) ?? Promise.resolve()
     const next = before.then(work, work)
@@ -134,6 +150,11 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
       if (locks.get(id) === tail) locks.delete(id)
     })
     return next
+  }
+
+  /** Runs `work` for `id` when no step holds it, else gives null. */
+  function tryLocked<T>(id: string, work: () => Promise<T>): Promise<T | null> {
+    return locks.has(id) ? Promise.resolve(null) : locked(id, work)
   }
 
   function pathOf(id: string): string {
@@ -155,6 +176,9 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
     if (!isFileId(sha256)) {
       throw new HubFileRefused(400, "bad_request", "The id is not 64 hex.")
     }
+    if (length === 0) {
+      throw new HubFileRefused(400, "bad_request", "The file is empty.")
+    }
     if (length > fileLimits.fileBytes) {
       throw new HubFileRefused(
         413,
@@ -162,31 +186,44 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
         `A file can be at most ${fileLimits.fileBytes / MIB} MiB.`,
       )
     }
-    return locked(sha256, async () => {
-      const known = await held(sha256)
-      if (known !== null && (await touchHubFile(db, sha256))) {
-        return { row: known, written: false }
-      }
-      await folders()
-      const disk = await diskOf(dir)
-      if (disk !== null && disk.freeBytes - length < minFreeBytes) {
+    // A hint with no lock: a held file needs no temp file. The lock below
+    // checks again.
+    if ((await held(sha256)) !== null) {
+      checkHash(await writeBody(input.body, null, length), sha256)
+      return locked(sha256, async () => {
+        const known = await held(sha256)
+        if (known !== null && (await touchHubFile(db, sha256))) {
+          return { row: known, written: false }
+        }
+        // The sweep took the file between the hint and the lock. The bytes
+        // are gone, so a new put sends them again.
         throw new HubFileRefused(
-          507,
-          "insufficient_storage",
-          `The disk of the hub would fall under ${deps.minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`,
+          503,
+          "unavailable",
+          "The hub let go of this file meanwhile. Put it again.",
         )
-      }
-      const temp = randomUUID()
-      const tempPath = join(tempDir, temp)
-      inFlight.add(temp)
-      try {
-        const written = await writeBody(input.body, tempPath, length)
-        if (written.sha256 !== sha256) {
-          throw new HubFileRefused(
-            400,
-            "hash_mismatch",
-            "The bytes do not have the SHA-256 of the path.",
-          )
+      })
+    }
+    await folders()
+    const disk = await diskOf(dir)
+    if (disk !== null && disk.freeBytes - length < minFreeBytes) {
+      throw new HubFileRefused(
+        507,
+        "insufficient_storage",
+        `The disk of the hub would fall under ${deps.minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`,
+      )
+    }
+    const temp = randomUUID()
+    const tempPath = join(tempDir, temp)
+    inFlight.add(temp)
+    try {
+      const written = await writeBody(input.body, tempPath, length)
+      checkHash(written, sha256)
+      return await locked(sha256, async () => {
+        // Another put of the same bytes came first.
+        const known = await held(sha256)
+        if (known !== null && (await touchHubFile(db, sha256))) {
+          return { row: known, written: false }
         }
         await rename(tempPath, pathOf(sha256))
         await syncFolder(dir)
@@ -197,11 +234,11 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
           name: input.name ?? null,
         })
         return { row, written: true }
-      } finally {
-        inFlight.delete(temp)
-        await rm(tempPath, { force: true })
-      }
-    })
+      })
+    } finally {
+      inFlight.delete(temp)
+      await rm(tempPath, { force: true })
+    }
   }
 
   async function sweep(now: Date) {
@@ -213,24 +250,25 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
     let files = 0
     for (const id of await unnamedHubFiles(db, before)) {
       if (commanded.has(id)) continue
-      const deleted = await locked(id, async () => {
+      const deleted = await tryLocked(id, async () => {
         if (!(await deleteUnnamedHubFile(db, id, before))) return false
         await rm(pathOf(id), { force: true })
         return true
       })
-      if (deleted) files += 1
+      if (deleted === true) files += 1
     }
     // A file with no row: a crash between the rename and the row. Each check
-    // takes the lock of its id, so a put in flight finishes first.
+    // takes the lock of its id, so it never runs between the rename and the
+    // row of a put.
     let strays = 0
     for (const name of await namesIn(dir)) {
       if (!isFileId(name)) continue
-      const removed = await locked(name, async () => {
+      const removed = await tryLocked(name, async () => {
         if ((await getHubFile(db, name)) !== null) return false
         await rm(pathOf(name), { force: true })
         return true
       })
-      if (removed) strays += 1
+      if (removed === true) strays += 1
     }
     for (const name of await namesIn(tempDir)) {
       if (inFlight.has(name)) continue
@@ -256,18 +294,30 @@ const emptyBody: AsyncIterable<Uint8Array> = {
   async *[Symbol.asyncIterator]() {},
 }
 
+/** Refuses bytes whose hash is not the id of the path. */
+function checkHash(written: { sha256: string }, sha256: string): void {
+  if (written.sha256 !== sha256) {
+    throw new HubFileRefused(
+      400,
+      "hash_mismatch",
+      "The bytes do not have the SHA-256 of the path.",
+    )
+  }
+}
+
 /**
- * Writes the body to `temp` with mode 0600, and hashes it as it reads. It
- * stops at the length, and at the limit of an image once the first bytes
- * show one, before it writes the chunk that passes the limit.
+ * Writes the body to `temp` with mode 0600, or to no file with null, and
+ * hashes it as it reads. It stops at the length, and at the limit of an image
+ * once the first bytes show one, before it writes the chunk that passes the
+ * limit.
  */
 async function writeBody(
   body: ReadableStream<Uint8Array> | null,
-  temp: string,
+  temp: string | null,
   length: number,
 ): Promise<{ sha256: string; mediaType: string }> {
   const hasher = new Bun.CryptoHasher("sha256")
-  const handle = await open(temp, "wx", 0o600)
+  const handle = temp === null ? null : await open(temp, "wx", 0o600)
   let count = 0
   let head: Uint8Array = new Uint8Array(0)
   let image: string | null | undefined
@@ -296,13 +346,13 @@ async function writeBody(
         if (head.byteLength >= MAGIC_BYTES || count === length) checkImage()
       }
       hasher.update(chunk)
-      await writeAll(handle, chunk)
+      if (handle !== null) await writeAll(handle, chunk)
     }
     // The bytes reach the disk before the rename gives them their id, so a
     // crash never leaves a short file under an id.
-    await handle.datasync()
+    await handle?.datasync()
   } finally {
-    await handle.close()
+    await handle?.close()
   }
   if (count < length) {
     throw new HubFileRefused(

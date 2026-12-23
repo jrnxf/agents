@@ -66,7 +66,7 @@ export type FileSenderOptions = {
   retry?: { firstMs: number; maxMs: number }
 }
 
-type Outcome = "sent" | "dropped" | "retry" | "pause"
+type Outcome = "sent" | "dropped" | "retry" | "later" | "pause"
 
 export function createFileSender(options: FileSenderOptions): FileSender {
   const { store } = options
@@ -110,6 +110,9 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       } else if (outcome === "pause") {
         paused = true
       } else {
+        // A file that a proxy refuses goes to the end, so it holds back no
+        // other file. It keeps its hold.
+        if (outcome === "later") queue.push(queue.shift() ?? id)
         failures += 1
         await wait(Math.min(retry.maxMs, retry.firstMs * 2 ** (failures - 1)))
       }
@@ -160,11 +163,18 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       log(`The hub refused the files of this runner: ${response.status}.`)
       return "pause"
     }
-    // A refusal that a new try gives again: other bytes than the id, over a
-    // limit, or no entry on the hub names the file any more.
-    if ([400, 409, 413].includes(response.status)) {
-      log(`The hub refused the file ${id}: ${code ?? response.status}.`)
+    // A refusal of the hub that a new try gives again: other bytes than the
+    // id, over a limit, or no entry on the hub names the file any more. The
+    // hub names each one with a code.
+    if ([400, 409, 413].includes(response.status) && code !== undefined) {
+      log(`The hub refused the file ${id}: ${code}.`)
       return "dropped"
+    }
+    // The same status with no code of the hub: a proxy in front of it, whose
+    // cap may change. The file stays, and goes after the others.
+    if ([400, 409, 413].includes(response.status)) {
+      log(`A proxy refused the file ${id}: ${response.status}.`)
+      return "later"
     }
     return "retry"
   }

@@ -148,3 +148,35 @@ test("the runner keeps no bytes from the hub that do not fit their id", async ()
   ).toEqual({ kind: "ready" })
   expect(await files.open(id)).not.toBeNull()
 })
+
+test("a refusal of a proxy in front of the hub keeps the file", async () => {
+  const files = openFiles()
+  const big = await files.put(bytesOf("the large file"), "a.txt")
+  const small = await files.put(bytesOf("the small file"), "b.txt")
+  let smallSent = false
+  // The next try of the large file, after the small file went.
+  const triedAgain = Promise.withResolvers<void>()
+  const sender = createFileSender({
+    store: files,
+    hub: () => hub,
+    log: () => {},
+    retry: { firstMs: 1, maxMs: 1 },
+    fetch: async (url) => {
+      if (url.endsWith(small.id)) {
+        smallSent = true
+        return new Response("{}", { status: 201 })
+      }
+      if (smallSent) triedAgain.resolve()
+      // The empty 413 of a proxy cap, with no code of the hub.
+      return new Response("", { status: 413 })
+    },
+  })
+  sender.acked([
+    entryNaming(1, big.id, big.bytes),
+    entryNaming(2, small.id, small.bytes),
+  ])
+  // The refused file holds back no other file, and it stays for a new try.
+  await triedAgain.promise
+  await sender.stop()
+  expect(files.held(HUB_OWNER)).toEqual([big.id])
+})

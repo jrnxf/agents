@@ -5,7 +5,7 @@
 // of the mailbox that name a file.
 
 import { namedFiles } from "@jrnxf/agents/chat/protocol"
-import { and, eq, exists, inArray, isNull, lt, not } from "drizzle-orm"
+import { and, eq, exists, inArray, isNull, lt, not, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import { hubFiles, mailboxCommands, threadCopies, threadFiles } from "./schema"
@@ -129,10 +129,27 @@ export async function unnamedHubFiles(db: Db, before: Date): Promise<string[]> {
   return rows.map((row) => row.sha256)
 }
 
+// A waiting or sent command whose text holds the id. A second guard to the
+// read of the commands at the start of the sweep, for a command that came
+// after it. The id is 64 hex, so it holds no pattern character.
+const commanded = (db: Db, sha256: string) =>
+  exists(
+    db.orm
+      .select({ id: mailboxCommands.id })
+      .from(mailboxCommands)
+      .where(
+        and(
+          inArray(mailboxCommands.state, ["waiting", "sent"]),
+          sql`${mailboxCommands.command}::text LIKE ${`%${sha256}%`}`,
+        ),
+      ),
+  )
+
 /**
- * Deletes the row of a file when no entry names it and its last put came
- * before `before`, in one statement, so an entry or a put that came after
- * the read of the sweep keeps it. True when it deleted the row.
+ * Deletes the row of a file when no entry and no waiting or sent command
+ * names it and its last put came before `before`, in one statement, so an
+ * entry, a command or a put that came after the read of the sweep keeps it.
+ * True when it deleted the row.
  */
 export async function deleteUnnamedHubFile(
   db: Db,
@@ -147,6 +164,7 @@ export async function deleteUnnamedHubFile(
           eq(hubFiles.sha256, sha256),
           lt(hubFiles.lastPutAt, before),
           not(named(db)),
+          not(commanded(db, sha256)),
         ),
       )
       .returning({ sha256: hubFiles.sha256 }),

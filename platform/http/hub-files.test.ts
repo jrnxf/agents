@@ -11,7 +11,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { copyEntries, copyGone, copyIndex } from "../db/copy"
-import { getHubFile } from "../db/hub-files"
+import { deleteUnnamedHubFile, getHubFile } from "../db/hub-files"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import {
@@ -96,6 +96,17 @@ afterAll(async () => {
 
 const hashOf = (bytes: Uint8Array | string) =>
   new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+
+const bytesOf = (text: string) => new TextEncoder().encode(text)
+
+/** A body of one chunk. */
+const streamOf = (text: string) =>
+  new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytesOf(text))
+      controller.close()
+    },
+  })
 
 const pathOf = (sha256: string) => `/v1/runner/files/${sha256}`
 
@@ -261,9 +272,13 @@ test("the hub keeps only bytes that have the hash and the size of their path", a
   const image = new Uint8Array(11 * 1024 * 1024)
   image.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   const imageSha = hashOf(image)
+  // Over the 26 MiB cap of the upload of a host run, under the 50 MiB limit.
+  const large = new Uint8Array(30 * 1024 * 1024).fill(7)
+  const largeSha = hashOf(large)
   await threadNaming("mac-a", [
     { sha256, bytes: bytes.length },
     { sha256: imageSha, bytes: image.byteLength },
+    { sha256: largeSha, bytes: large.byteLength },
   ])
 
   // A file that no entry of this runner names.
@@ -278,17 +293,26 @@ test("the hub keeps only bytes that have the hash and the size of their path", a
   for (const id of [sha256, imageSha]) {
     expect(await getHubFile(db, id)).toBeNull()
   }
+  // A body shorter than its Content-Length.
+  await expect(
+    store.put({ sha256, length: bytes.length + 1, body: streamOf(bytes) }),
+  ).rejects.toMatchObject({ code: "bad_request" })
   const folder = join(dataDir, HUB_FILES_FOLDER)
   expect(await readdir(folder)).not.toContain(sha256)
   expect(await readdir(join(folder, "tmp"))).toEqual([])
 
-  // The right bytes, then the same bytes again: no second write.
+  // The right bytes, then the same bytes again: no second write. A held
+  // file still takes only its own bytes, so a runner cannot learn that the
+  // hub holds a file without them.
   expect((await put(macA, sha256, bytes)).status).toBe(201)
   expect((await put(macA, sha256, bytes)).status).toBe(200)
+  const held = await put(macA, sha256, "other bytes")
+  expect([held.status, await codeOf(held)]).toEqual([400, "hash_mismatch"])
   expect(await getHubFile(db, sha256)).toMatchObject({
     sha256,
     bytes: bytes.length,
   })
+  expect((await put(macA, largeSha, large)).status).toBe(201)
 })
 
 test("the sweep deletes only an old file that nothing names", async () => {
@@ -333,4 +357,38 @@ test("the sweep deletes only an old file that nothing names", async () => {
   }
   expect(left).not.toContain(gone.sha256)
   expect(await getHubFile(db, gone.sha256)).toBeNull()
+  // The delete checks again in its own statement: an entry or a command
+  // that came after the read of the sweep keeps the file.
+  for (const file of [entry, waiting]) {
+    expect(await deleteUnnamedHubFile(db, file.sha256, later)).toBe(false)
+  }
+  // The entries of a gone copy name nothing: the runner cannot put it again.
+  const late = await put(macA, gone.sha256, gone.bytes)
+  expect([late.status, await codeOf(late)]).toEqual([409, "file_unnamed"])
+
+  // A put whose body trickles holds no lock: the sweep and another put of
+  // the same id end meanwhile.
+  const trickle = Promise.withResolvers<void>()
+  const slow = store.put({
+    sha256: gone.sha256,
+    length: gone.bytes.length,
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytesOf(gone.bytes.slice(0, 3)))
+        void trickle.promise.then(() => controller.error(new Error("gone")))
+      },
+    }),
+  })
+  expect(await store.sweep(later)).toEqual({ files: 0, strays: 0 })
+  expect(
+    (
+      await store.put({
+        sha256: gone.sha256,
+        length: gone.bytes.length,
+        body: streamOf(gone.bytes),
+      })
+    ).written,
+  ).toBe(true)
+  trickle.resolve()
+  await expect(slow).rejects.toThrow("gone")
 })
