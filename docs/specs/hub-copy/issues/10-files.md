@@ -1,6 +1,6 @@
 # Files on the hub
 
-Status: not built.
+Status: in review as a pull request (branch `feat/hub-copy-files`). The runner half is built as functions that the line client of issue 04 calls (see "What the build changed").
 
 Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.10, rule 3, and the owner's pick 6.1.5.
 
@@ -13,13 +13,17 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.10, rule 3, 
 5. The limits of the runner store: an image up to 10 MiB, another file up to 50 MiB.
 6. A daily sweep deletes each file that no entry and no waiting command names.
 
-## Blocked
+## What the build changed
 
-Blocked until [runner issue 09](../../runner/issues/09-attachment-store.md) lands. It builds `POST /v1/attachments` and `GET /v1/attachments/:id` on the runner. It also builds the store that items 2 and 4 use: `put` with `expect`, `open` and `hold`.
-
-The blocked half is the runner side: item 2 (the runner reads a device file before it accepts the command) and item 4 (the runner sends the files that its entries name). Until runner issue 09 lands, the runner stores no attachment, so neither has a file to move.
-
-The hub half is not blocked. Items 1, 3, 5 and 6 build and test with the fake runner of issue 03: the store, the two runner paths and the sweep.
+- **A name table, `thread_files`** (migration 0086): one row for each file that an entry of a copy names, written in the same transaction as the entries by `copyEntries`. A reset, a drop and `gone` delete the rows of the thread with its entries. The sweep and the put read this table. A daily scan of the JSON of `thread_entries` would grow with no bound, because the copy has no prune.
+- **One walk finds the files**, `namedFileRefs` of `chat/protocol/files.ts`. It reads three shapes, not event types: an attachment reference (`{ id, kind, bytes }`), the `file` of a cut string and the `attachment` of a page note. An event type of a later version names its files with no change. The hub (the name table, the read check, the sweep) and the runner (the sender, the fetch) use it.
+- **`hub_files.last_put_at`** (migration 0086): each put moves it, a repeat put too. The sweep deletes a file only when its last put is older than 24h. So a device upload (issue 11) that comes just before its command is safe.
+- **A put of a file that no entry of the runner names answers 409 `file_unnamed`.** The runner sends a file only after the batch that names it is acked, so this costs a good runner nothing. It keeps a runner credential from filling the disk with bytes that no thread holds.
+- **The sweep keeps the files of sent commands too**, not only waiting ones. A sent command goes back to waiting after a drop of the line (spec 5.8), and the runner must still read its files then. A refused command keeps no file.
+- **A put and the sweep of one id take a lock of that id** in the hub process. So the sweep never deletes a file that a put just answered 200 for. The hub is one process (spec 5.1).
+- **A put keeps `SANDBOX_MIN_FREE_DISK_GB` free** and answers 507 below it, as the device upload of the host does.
+- **The runner half is functions, not a change to `runner/hub/line.ts`.** The line client (issue 04) and the mailbox of the runner (issue 07) are not built. `runner/hub/files.ts` gives them `createFileSender` (the line calls `acked` after each ack, `resume` when a line opens, and `forget` on `DELETE /v1/hub`) and `fetchCommandFiles` (the mailbox calls it before it accepts a command). Issue 04 wires them.
+- **The queue of the sender is the holds of the owner `hub`** in the attachment store of runner issue 09, so it needs no new runner store version. After a restart, the files that were left go in the order of their ids: `attachment_refs` keeps no insert order. Each one was acked before any new batch, so the files of earlier batches still go first.
 
 ## Why
 
@@ -46,15 +50,17 @@ Checks:
 
 ## Tests
 
-1. "a file with a wrong hash is stored"
-2. "a large file holds back the next batch"
-3. "the sweep deletes a file that a waiting command names"
-4. "a runner reads a file that a command of another runner names"
+1. "the hub keeps only bytes that have the hash and the size of their path" (`platform/http/hub-files.test.ts`)
+2. "a file that the hub did not get goes again after a restart" (`runner/hub/files.test.ts`): the acks return while a put waits, and the queue outlives the runner.
+3. "the sweep deletes only an old file that nothing names" (`platform/http/hub-files.test.ts`)
+4. "a runner reads only a file that a command of its own names" (`platform/http/hub-files.test.ts`), with the 403 of a device credential.
+5. "the runner keeps no bytes from the hub that do not fit their id" (`runner/hub/files.test.ts`)
+6. The route walk of sign-in issue 04 lists the runner paths (`platform/http/sign-in.test.ts`).
 
 ## Files
 
-New: `platform/http/routes/hub-files.ts`, `platform/hub/files.ts` (the store and the sweep, which issue 11 writes to too), `runner/hub/files.ts`. Changed: `platform/http/router.ts`, `runner/hub/line.ts`.
+New: `platform/http/routes/hub-files.ts`, `platform/hub/files.ts` (the store and the sweep, which issue 11 writes to too), `platform/db/hub-files.ts`, `platform/db/migrations/0086_thread_files.sql`, `chat/protocol/files.ts`, `runner/hub/files.ts`. Changed: `platform/http/router.ts`, `platform/db/copy.ts`, `platform/db/schema.ts`, `platform/http/server.ts`, `platform/main.ts`, the attachment store of the runner (`held`). Issue 04 changes `runner/hub/line.ts`.
 
 ## Dependencies
 
-Issues 02, 03, 04 and 11 (the device upload that item 2 serves). Sign-in issue 04 (the mark of the runner paths). The runner half waits for [runner issue 09](../../runner/issues/09-attachment-store.md) (see Blocked).
+Issues 02, 03, 04 and 11 (the device upload that item 2 serves). Sign-in issue 04 (the mark of the runner paths). [Runner issue 09](../../runner/issues/09-attachment-store.md) (built in PR 556) gives the store of the runner half.

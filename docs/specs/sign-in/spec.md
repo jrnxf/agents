@@ -296,7 +296,7 @@ The hub checks the proof on each peer, loopback too. The reverse proxy connects 
 | `DELETE /v1/devices/:id` | Removes a device. `current` names the device that asks: that is sign out |
 | `GET /v1/runners/access` | The paired runners: runner id, name, paired, last use, last address, line open |
 | `DELETE /v1/runners/:id/access` | Removes a runner |
-| `DELETE /v1/runners/current` | A runner removes itself, with its own credential. The one path that a runner credential reaches besides the line |
+| `DELETE /v1/runners/current` | A runner removes itself, with its own credential. A runner credential reaches this path, the line and the two file paths of the hub copy spec (`/v1/runner/files/:sha256`), and no other |
 
 The schemas of these paths join `chat/protocol` as an addition (protocol rule 7), in a file of their own, `chat/protocol/access.ts`. So each app uses one client code.
 

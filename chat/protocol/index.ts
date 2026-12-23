@@ -39,3 +39,6 @@ export * from "./seen"
 
 // Thread protocol issue 10: the summary facts.
 export * from "./summary-facts"
+
+// Hub copy issue 10: the files of a thread.
+export * from "./files"

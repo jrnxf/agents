@@ -4,6 +4,7 @@ import { resolve, sep } from "node:path"
 import { checkCredential } from "../access/credential"
 import { MAX_UPLOAD_REQUEST_BYTES } from "../attachments/limits"
 import { createCanceller } from "../controls/cancel"
+import { createHubFileStore, type HubFileStore } from "../hub/files"
 import { createLineServer, type Line, type LineServer } from "../hub/line"
 import { createRunMemory } from "../profile/run"
 import { remember } from "../remember"
@@ -34,6 +35,7 @@ import { credentialRoutes } from "./routes/credentials"
 import { eventRoutes } from "./routes/events"
 import { findingRoutes } from "./routes/findings"
 import { hookRoutes } from "./routes/hooks"
+import { hubFileRoutes } from "./routes/hub-files"
 import { infoRoutes } from "./routes/info"
 import { machineRoutes } from "./routes/machine"
 import { modelPickRoutes } from "./routes/model-pick"
@@ -125,6 +127,10 @@ export type ServerDeps = {
   // The line server of the hub (hub copy spec 5.2). With none, the server
   // makes its own.
   line?: LineServer
+  // The files on the hub (hub copy spec 5.10). The sweep of the service
+  // shares the store, and so its lock of each id. With none, the server
+  // makes its own in the data folder.
+  hubFiles?: HubFileStore
 }
 
 export type ServerOptions = {
@@ -269,6 +275,9 @@ export function defaultRoutes(
     }),
     ...infoRoutes(deps, config.publicOrigin),
     ...(deps.line?.routes ?? []),
+    ...(deps.hubFiles === undefined
+      ? []
+      : hubFileRoutes({ db: deps.db, store: deps.hubFiles })),
     ...accessRoutes(deps, config.publicOrigin),
   ]
 }
@@ -436,8 +445,15 @@ export function startServer(options: ServerOptions): HttpServer {
   const staticRoot = resolve(options.staticDir ?? defaultStaticDir)
   const liveBuffer = createLiveBuffer(deps.executor)
   const line = deps.line ?? createLineServer({ db: deps.db })
+  const hubFiles =
+    deps.hubFiles ??
+    createHubFileStore({
+      db: deps.db,
+      dataDir: config.dataDir,
+      minFreeDiskGb: config.sandbox.minFreeDiskGb,
+    })
   const router = new Router([
-    ...defaultRoutes({ ...deps, line }, config, {
+    ...defaultRoutes({ ...deps, line, hubFiles }, config, {
       liveBuffer,
       keepaliveMs: options.sse?.keepaliveMs ?? defaultKeepaliveMs,
     }),

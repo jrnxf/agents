@@ -298,6 +298,10 @@ The owner can attach images and other files to the messages of a run. The servic
 
 The values are in `platform/attachments/limits.ts`. The page checks them first, and the service checks them again.
 
+### The files of the hub copy
+
+A paired runner sends the files that its threads name, and a device puts the files of a command for a runner ([hub copy spec](specs/hub-copy/spec.md), section 5.10). The service keeps them in `DATA_DIR/hub-files/<sha256>`, with mode 0600, and a put in flight in `DATA_DIR/hub-files/tmp`. One image can be 10 MiB, and one other file 50 MiB. A put keeps `SANDBOX_MIN_FREE_DISK_GB` free. A daily sweep deletes each file that no thread and no waiting or sent command names, 24h after its last put. There is no setting.
+
 - An upload fails with 507 when the unsent uploads would pass 1 GiB, or when the disk of the data folder would fall under `SANDBOX_MIN_FREE_DISK_GB`. At 0, the second check is off.
 - The model proxy refuses a request over 32 MiB. A thread with many images can reach it. Its run then fails with a reason, and the owner starts a new thread.
 
@@ -386,7 +390,7 @@ Back up three things, and keep the copies on another machine. A copy on the same
 
 - The database. It holds the agents' runs, transcripts, stores, budgets and phone subscriptions.
 - The env file. It holds every secret. Keep its copy encrypted, for example in a password manager.
-- The data folder (`DATA_DIR`). It holds the files of the Claude CLI, the working folder of each agent and the uploaded attachments.
+- The data folder (`DATA_DIR`). It holds the files of the Claude CLI, the working folder of each agent, the uploaded attachments and the files of the hub copy.
 
 Dump the database in the custom format of `pg_dump`. The service can keep running. Run it as the `postgres` account over the local socket, so no password goes on the command line.
 

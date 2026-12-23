@@ -191,7 +191,7 @@ function credentialProof(
       403,
       ACCESS_REFUSAL.credentialKind,
       checked.kind === "runner"
-        ? "A runner credential holds the line of its runner, and nothing else."
+        ? "A runner credential holds the line and the files of its runner, and nothing else."
         : "This path takes a runner credential.",
     )
   }
