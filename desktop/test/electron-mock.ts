@@ -173,6 +173,8 @@ class FakeNativeTheme extends Emitter {
 }
 const nativeTheme = new FakeNativeTheme()
 
+const INSTALLED = ["vscode", "vscode-insiders", "cursor", "zed"]
+
 export const electron = {
   windows: [] as FakeWindow[],
   dock,
@@ -197,10 +199,16 @@ export const electron = {
   trays: [] as FakeTray[],
   /** Each policy of `app.setActivationPolicy`, in order. */
   policies: [] as string[],
+  /**
+   * The schemes that an installed app opens, for
+   * `app.getApplicationInfoForProtocol`: each editor of "Open in" by default.
+   */
+  installed: new Set(INSTALLED),
   reset() {
     electron.windows.length = 0
     electron.trays.length = 0
     electron.policies.length = 0
+    electron.installed = new Set(INSTALLED)
     dock.badge = ""
     dock.menu = null
     dock.icon = null
@@ -232,6 +240,20 @@ const app = Object.assign(new Emitter(), {
   focus: () => undefined,
   quit: () => undefined,
   getLoginItemSettings: () => ({ openAtLogin: false }),
+  async getApplicationInfoForProtocol(url: string) {
+    const scheme = url.replace(/:\/\/$/, "")
+    if (!electron.installed.has(scheme)) throw new Error("No app opens it")
+    const icon = {
+      isEmpty: () => false,
+      resize: () => icon,
+      toDataURL: () => `data:image/png;base64,${scheme}`,
+    }
+    return {
+      name: `App of ${scheme}`,
+      path: `/Applications/${scheme}.app`,
+      icon,
+    }
+  },
   setLoginItemSettings: () => undefined,
   dock,
   commandLine: { hasSwitch: () => false, appendSwitch: () => undefined },
