@@ -1086,3 +1086,33 @@ test("the token carried out in keys of 6 characters is marked in each key", () =
   expect(Object.keys(pieces)).toHaveLength(7)
   expect(Object.keys(pieces).filter((piece) => out.includes(piece))).toEqual([])
 })
+
+// Bug: without ~ in the token class, the held tail of a live delta stops at
+// the last ~ of another thread's token, so redact never sees the 43
+// characters together and the token goes out whole.
+test("another thread's token in two live deltas never reaches a client", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const other = registry.issue("thread-b")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const text = (part: string): DeltaEvent => ({
+    type: "text.delta",
+    step: 1,
+    text: part,
+    stored: false,
+  })
+  sink.live("turn-1", text(`see ${other.slice(0, 30)}`))
+  sink.live("turn-1", text(`${other.slice(30)} end`))
+  sink.ended("turn-1", { result: stoppedResult(success) })
+  const shown = record.calls
+    .flatMap((call) =>
+      call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
+    )
+    .join("")
+  expect(shown).toBe("see [redacted] end")
+})
