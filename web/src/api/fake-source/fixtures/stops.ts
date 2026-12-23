@@ -95,7 +95,6 @@ export const stops: FakeFixture = {
   // wait to be pushed.
   gaps: (now) => ({
     stateSince: now - ago(9, 10),
-    latestEvent: "At 390px the column shows only minutes.",
     pullRequests: [
       {
         number: 214,

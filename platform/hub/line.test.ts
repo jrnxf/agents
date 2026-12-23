@@ -543,6 +543,40 @@ test("a state seq too large for the hub closes the line", async () => {
   runner.close()
 })
 
+// Bug: one state with a `since` that the bigint column cannot hold closes
+// the line with 1011, and the runner loses the line for every thread.
+test("a state since that is not a whole number closes the line", async () => {
+  const credential = await signIn(db, { runner: "mac-since-bad" })
+  const thread = threadOf("mac-since-bad", 1, 2)
+  const id = thread.summary.id
+  const runner = await connectFakeRunner(url, {
+    authorization: credential.authorization,
+    hello: hello("mac-since-bad"),
+    threads: [thread],
+  })
+  await runner.next("ack", (ack) => ack.seq === thread.summary.seq)
+  const state = (seq: number, since: number) => ({
+    type: "state",
+    thread: id,
+    seq,
+    since,
+    state: {
+      state: "idle",
+      can: { send: false, cancel: false, approvals: false, attachments: false },
+      options: [],
+      queued: [],
+    },
+  })
+  runner.send(state(1, 1.5))
+  runner.send(state(1, 1e21))
+  runner.send(state(2, 1_700_000_000_000))
+  runner.send({ type: "ping" })
+  await runner.next("pong")
+  expect(await stateSeqRow(id)).toBe(2)
+  expect(line.isOpen("mac-since-bad")).toBe(true)
+  runner.close()
+})
+
 // Bug: one entry with an `at` that is not a whole number closes the line
 // with 1011 on each connect, and the runner loses the line for every
 // thread.

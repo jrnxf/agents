@@ -26,6 +26,7 @@ import {
 import { watch, type FSWatcher } from "node:fs"
 import { lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { scheduler } from "node:timers/promises"
 
 /** The time limit of one read, in ms. */
 export const CHANGES_LIMIT_MS = 2_000
@@ -620,7 +621,10 @@ export type ChangesWatch = {
   stop(): void
   /** The watchers that run now, for the tests. */
   readonly watching: number
-  /** Resolves when no read runs. For the tests. */
+  /**
+   * Resolves when no read runs and no change waits for one: no debounce
+   * and no ignore check. For the tests.
+   */
   idle(): Promise<void>
 }
 
@@ -670,6 +674,8 @@ export function makeChangesWatch(options: {
   let pendingGit = false
   let quiet: ReturnType<typeof setTimeout> | null = null
   let longest: ReturnType<typeof setTimeout> | null = null
+  /** The ignore checks that run now. */
+  let settling = 0
 
   function active() {
     return !stopped && readers > 0
@@ -754,6 +760,15 @@ export function makeChangesWatch(options: {
 
   /** The changes since the last read start one, unless git ignores each path. */
   async function settle(top: string) {
+    settling++
+    try {
+      await settleOnce(top)
+    } finally {
+      settling--
+    }
+  }
+
+  async function settleOnce(top: string) {
     if (quiet !== null) clearTimeout(quiet)
     if (longest !== null) clearTimeout(longest)
     quiet = null
@@ -910,7 +925,10 @@ export function makeChangesWatch(options: {
       return watchers.length
     },
     async idle() {
-      while (reading !== null) await reading
+      while (reading !== null || quiet !== null || settling > 0) {
+        if (reading !== null) await reading
+        else await scheduler.wait(5)
+      }
     },
   }
 }

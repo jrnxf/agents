@@ -1,6 +1,8 @@
 // The map of Codex app-server notifications to the events of a turn (more
 // drivers spec, section 5.4). It reads with loose schemas, and it skips a
 // kind that it does not know, with one log line per kind (rule 4).
+
+import { TOOL_SERVERS, type ToolServerName } from "../../tools/tool"
 import {
   agentMessageItem,
   commandItem,
@@ -33,6 +35,23 @@ type Step = {
   toolUseId: string
   startedAt: number
 }
+
+/**
+ * The Codex name of a server of the tools for threads. Codex merges a
+ * `config` entry into the owner's own `[mcp_servers.<name>]` of the same
+ * name, so a plain `pr` met an owner's stdio `pr` and Codex 0.167.1 refused
+ * `thread/start` ("url is not supported for stdio"). T3 Code names its one
+ * server after the product too (`t3-code`). The prefix stays
+ * out of the stored events: a tool call reads as `mcp__thread__start`, as
+ * it does for Claude.
+ */
+export function codexServerName(name: ToolServerName): string {
+  return `agents_${name}`
+}
+
+const runnerServers = new Map<string, string>(
+  TOOL_SERVERS.map((name) => [codexServerName(name), name]),
+)
 
 /** The notifications of a turn, each with the turn id it names. */
 export const turnMethods = new Set([
@@ -185,7 +204,7 @@ function toolOf(
       if (!one.success) return null
       const { server, tool, result, error, status } = one.data
       return {
-        name: `mcp__${server}__${tool}`,
+        name: `mcp__${runnerServers.get(server) ?? server}__${tool}`,
         input: asObject(one.data.arguments),
         output:
           error?.message ??

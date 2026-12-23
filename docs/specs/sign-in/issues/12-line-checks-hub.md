@@ -1,6 +1,6 @@
 # The checks of the line on the hub
 
-Status: not built.
+Status: built in PR 622.
 
 Wave "Later". Spec: [sign-in and pairing](../spec.md), sections 5.8 ("The line") and 5.12, and "done when" item 5 (its runner half).
 
@@ -39,7 +39,7 @@ Checks:
 
 ## Files
 
-New: `platform/access/line.ts`. Changed: `platform/access/connections.ts`. Hub copy issue 03 calls these checks from the line server.
+New: `platform/access/line.ts`. Changed: the two default seams of `platform/hub/line.ts`, which hub copy issue 03 made. `platform/access/connections.ts` does not change.
 
 ## Dependencies
 
