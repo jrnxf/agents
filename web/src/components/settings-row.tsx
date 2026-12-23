@@ -113,8 +113,9 @@ export function ChoiceControl<T extends string>({
           value={choice.value}
           data-choice={choice.value}
           {...(choice.title === undefined ? {} : { title: choice.title })}
-          // The item is a native <button>, so Base UI must not add the
-          // button role and key handling of a <span>.
+          // The item is a native <button>. With nativeButton, Base UI drops
+          // its key handling for a non-native button, adds type="button",
+          // and puts the id on the button.
           nativeButton
           // 24px items in a 2px frame: 28px, as the buttons and selects of
           // the rows.
