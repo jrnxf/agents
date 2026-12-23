@@ -6,11 +6,7 @@ import {
   noAcpAgentsPath,
   type AcpAgentsPath,
 } from "@jrnxf/agents/chat/client"
-import {
-  useQuery,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query"
+import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
 
 import { readsMacRunner, runnerRequest } from "./runner-settings"
 import { fakeSource, toBridge } from "./thread-sources"
@@ -50,25 +46,64 @@ export function whileChecking(
     : false
 }
 
+/** The agents of the runner of this Mac, the oldest first. */
+export const acpAgentsQuery = queryOptions({
+  queryKey: acpAgentsKey,
+  queryFn: () => appAcpAgentsPath.list(),
+  refetchInterval: (query) => whileChecking(query.state.data),
+  // A first read that failed, with its retries, shows the error row with
+  // "Try again". A new read on mount would hide it again for its retries.
+  retryOnMount: false,
+})
+
 /**
- * The agents of the runner of this Mac, the oldest first. The first data
- * comes from the list of the new thread screen when it has one, so the rows
- * show with no skeleton.
+ * How long the loader of Settings waits for the agents. It is under the
+ * pending time of the router (150ms), so the pending screen never shows: a
+ * quick answer opens Settings with its rows in one paint, and a slow one does
+ * not keep the window blank on a cold start.
  */
+const LOAD_WAIT_MS = 100
+
+/**
+ * The first read of the agents, for the loader of Settings. The list of the
+ * new thread screen holds the agents too, so a move from there reads
+ * nothing. A failed read does not stop the screen: the group shows the
+ * error.
+ */
+export async function loadAcpAgents(client: QueryClient): Promise<void> {
+  if (!readsMacRunner) return
+  const providers = client.getQueryState<ProviderInfo[]>(providersKey)
+  if (
+    client.getQueryData(acpAgentsKey) === undefined &&
+    providers?.data !== undefined
+  ) {
+    client.setQueryData(
+      acpAgentsKey,
+      providers.data.filter((provider) => provider.kind === "acp"),
+      { updatedAt: providers.dataUpdatedAt },
+    )
+  }
+  const read = client.ensureQueryData(acpAgentsQuery).catch(() => undefined)
+  await Promise.race([
+    read,
+    new Promise((resolve) => setTimeout(resolve, LOAD_WAIT_MS)),
+  ])
+}
+
+/** The agents of the runner of this Mac, the oldest first. */
 export function useAcpAgents() {
-  const client = useQueryClient()
-  return useQuery({
-    queryKey: acpAgentsKey,
-    queryFn: () => appAcpAgentsPath.list(),
-    enabled: readsMacRunner,
-    initialData: () =>
-      client
-        .getQueryData<ProviderInfo[]>(providersKey)
-        ?.filter((provider) => provider.kind === "acp"),
-    initialDataUpdatedAt: () =>
-      client.getQueryState(providersKey)?.dataUpdatedAt,
-    refetchInterval: (query) => whileChecking(query.state.data),
-  })
+  return useQuery({ ...acpAgentsQuery, enabled: readsMacRunner })
+}
+
+/**
+ * True once the list of agents answered, with the agents or an error, or
+ * when the app has no runner. Until then Settings holds back the groups from
+ * Providers down: the number of rows is not known, and rows that came later
+ * would push the groups under them down.
+ */
+export function useAcpAgentsAnswered(): boolean {
+  const { data, error } = useAcpAgents()
+  return !readsMacRunner || data !== undefined || error !== null
 }
 
 /**

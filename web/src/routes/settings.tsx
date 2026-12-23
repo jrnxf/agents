@@ -6,6 +6,7 @@ import { runsOnChoices } from "@jrnxf/agents/chat/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
+import { useAcpAgentsAnswered } from "@/api/acp-agents"
 import { api } from "@/api/client"
 import {
   HOST_SPEAKS,
@@ -317,6 +318,7 @@ function SignOutSetting() {
 
 /** The Settings screen. */
 export function SettingsScreen() {
+  const agentsAnswered = useAcpAgentsAnswered()
   return (
     <div data-screen="settings" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Settings" />
@@ -329,37 +331,51 @@ export function SettingsScreen() {
           {shell && <OpenAtLoginSetting api={shell} />}
         </SettingsGroup>
         <MacSettings />
-        {readsMacRunner && (
-          <SettingsGroup label="Providers" data-slot="providers">
-            <AcpAgentsSetting />
-          </SettingsGroup>
-        )}
-        <SettingsGroup label="Notifications" data-slot="notifications">
-          {shell && <MacAlertSettings />}
-          {readsHost ? (
-            <NotificationsSetting />
-          ) : (
-            <PairHubLine className="py-3 not-first:border-t" />
-          )}
-        </SettingsGroup>
-        <SettingsGroup label="Approvals" data-slot="approvals">
-          <ApprovalsSetting />
-        </SettingsGroup>
-        <ShortcutSetting />
-        {readsHost && (
-          <>
-            <SettingsGroup label="New threads" data-slot="new-threads">
-              <ThreadDefaultsSetting />
-            </SettingsGroup>
-            <SettingsGroup label="Repositories" data-slot="repositories">
-              <RepositoryMarksSetting />
-            </SettingsGroup>
-            <SettingsGroup label="This device" data-slot="this-device">
-              <SignOutSetting />
-            </SettingsGroup>
-          </>
-        )}
+        {agentsAnswered && <LowerGroups />}
       </WorkspaceColumn>
     </div>
+  )
+}
+
+/**
+ * The groups from Providers down. The number of agent rows is not known
+ * until the list answers, so they wait for it, and no row pushes a group
+ * down. The loader waits for the list a moment (`loadAcpAgents`), so a quick
+ * answer shows the whole screen in one paint.
+ */
+function LowerGroups() {
+  return (
+    <>
+      {readsMacRunner && (
+        <SettingsGroup label="Providers" data-slot="providers">
+          <AcpAgentsSetting />
+        </SettingsGroup>
+      )}
+      <SettingsGroup label="Notifications" data-slot="notifications">
+        {shell && <MacAlertSettings />}
+        {readsHost ? (
+          <NotificationsSetting />
+        ) : (
+          <PairHubLine className="py-3 not-first:border-t" />
+        )}
+      </SettingsGroup>
+      <SettingsGroup label="Approvals" data-slot="approvals">
+        <ApprovalsSetting />
+      </SettingsGroup>
+      <ShortcutSetting />
+      {readsHost && (
+        <>
+          <SettingsGroup label="New threads" data-slot="new-threads">
+            <ThreadDefaultsSetting />
+          </SettingsGroup>
+          <SettingsGroup label="Repositories" data-slot="repositories">
+            <RepositoryMarksSetting />
+          </SettingsGroup>
+          <SettingsGroup label="This device" data-slot="this-device">
+            <SignOutSetting />
+          </SettingsGroup>
+        </>
+      )}
+    </>
   )
 }

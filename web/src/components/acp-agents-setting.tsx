@@ -35,11 +35,9 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
-import { recall, remember } from "@/lib/remember"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
 
@@ -54,12 +52,6 @@ const ARGS_NOTE = [
   "One for each line.",
   "Put keys in the environment, not here.",
 ]
-
-/**
- * The shape of the rows of the last visit, for the skeleton: the number of
- * environment names of each agent.
- */
-const AGENT_ROWS = "settings-acp-agent-rows"
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "The runner did not answer."
@@ -338,48 +330,6 @@ function AddAgentRow() {
   )
 }
 
-/**
- * The place of one agent row while the list loads, in the shape of a ready
- * row: the name, the state, the command and one line for each name of the
- * environment.
- */
-function AgentRowSkeleton({ env }: { env: number }) {
-  return (
-    <div
-      aria-hidden
-      data-slot="acp-agent-skeleton"
-      className="flex min-h-13 flex-wrap items-center gap-x-4 gap-y-2 py-2 not-first:border-t"
-    >
-      <div className="flex min-w-0 grow basis-48 flex-col gap-0.5">
-        <span className="flex h-5 items-center">
-          <Skeleton className="h-4 w-28" />
-        </span>
-        <span className="flex flex-col">
-          <SkeletonLine>
-            <Skeleton className="h-3 w-12" />
-          </SkeletonLine>
-          <span className="mt-0.5 flex flex-col">
-            <SkeletonLine>
-              <Skeleton className="h-3 w-40" />
-            </SkeletonLine>
-            {Array.from({ length: env }, (_, i) => (
-              <SkeletonLine key={i}>
-                <Skeleton className="h-3 w-32" />
-              </SkeletonLine>
-            ))}
-          </span>
-        </span>
-      </div>
-      <Skeleton className="h-7 w-19.5" />
-    </div>
-  )
-}
-
-/** One line of text of the row (`leading-4.5`), as a skeleton. */
-function SkeletonLine({ children }: { children: React.ReactNode }) {
-  return <span className="flex h-4.5 items-center">{children}</span>
-}
-
 /** A list that did not load: the error, and a way to read it again. */
 function AgentsErrorRow({
   error,
@@ -408,38 +358,25 @@ function AgentsErrorRow({
   )
 }
 
-/** The rows of the Providers group. */
+/**
+ * The rows of the Providers group. Settings shows the group once the list
+ * answered (`useAcpAgentsAnswered`), so the rows never push the groups under
+ * them down.
+ */
 export function AcpAgentsSetting() {
   const { data, error, isFetching, refetch } = useAcpAgents()
-  React.useEffect(() => {
-    if (data !== undefined) {
-      remember(
-        AGENT_ROWS,
-        data.map((provider) => provider.agent?.env.length ?? 0),
-      )
-    }
-  }, [data])
-  let rows: React.ReactNode
-  if (data !== undefined) {
-    rows = data.map((provider) => (
-      <AgentRow key={provider.id} provider={provider} />
-    ))
-  } else if (error !== null) {
-    rows = (
-      <AgentsErrorRow
-        error={error}
-        retrying={isFetching}
-        onRetry={() => void refetch()}
-      />
-    )
-  } else {
-    // A first visit has no agents yet, so no row holds a place.
-    const shape = recall<number[]>(AGENT_ROWS) ?? []
-    rows = shape.map((env, i) => <AgentRowSkeleton key={i} env={env} />)
-  }
   return (
     <>
-      {rows}
+      {data?.map((provider) => (
+        <AgentRow key={provider.id} provider={provider} />
+      ))}
+      {data === undefined && error !== null && (
+        <AgentsErrorRow
+          error={error}
+          retrying={isFetching}
+          onRetry={() => void refetch()}
+        />
+      )}
       <AddAgentRow />
     </>
   )

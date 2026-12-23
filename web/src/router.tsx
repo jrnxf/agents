@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-router"
 import * as React from "react"
 
+import { loadAcpAgents } from "@/api/acp-agents"
 import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
@@ -638,10 +639,12 @@ const machineRoute = createRoute({
   component: MachinesScreen,
 })
 
-// The settings live in this browser, so the page has nothing to load.
+// The settings live in this browser. The loader waits a moment for the ACP
+// agents of the runner, and never long enough for a pending screen.
 const settingsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/settings",
+  loader: () => loadAcpAgents(queryClient),
   component: SettingsScreen,
 })
 
