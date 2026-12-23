@@ -44,6 +44,11 @@ export type Quota = {
   atCeiling: boolean
   /** "41% of week". */
   label: string
+  /**
+   * The text beside the bar, when the label is too wide for the Workspace
+   * row: "41%". The row has room for the bar and "100%" only.
+   */
+  barLabel?: string
   /** "Weekly quota: 41% used. It resets Thu 09:00." */
   title: string
 }
@@ -64,6 +69,8 @@ export function quotaOf(usage: UsageResponse | undefined): Quota | null {
     percent,
     atCeiling: window.utilization >= usage.plan.ceiling,
     label: `${percent}% of week`,
+    // "41% of week" beside the bar passes the edge of the Workspace row.
+    barLabel: `${percent}%`,
     title: `Weekly quota: ${percent}% used.${resets}`,
   }
 }

@@ -13,6 +13,11 @@ import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { repositoryKey, type GithubClient } from "../github/client"
 import { providerModes } from "../providers"
+import {
+  makeAcpAgents,
+  type AcpAgents,
+  type CheckAcpAgent,
+} from "../providers/acp"
 import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
@@ -72,7 +77,12 @@ export type RunnerOptions = {
    * (runner spec 5.9).
    */
   makeDriver: (
-    input: Parameters<MakeDriver>[0] & { records: string; files: string },
+    input: Parameters<MakeDriver>[0] & {
+      records: string
+      files: string
+      /** The ACP agents of the owner (more drivers spec 5.10). */
+      agents: AcpAgents
+    },
   ) => Driver
   /**
    * Runs before the core takes a `thread.create`. The Codex provider waits
@@ -110,6 +120,8 @@ export type RunnerOptions = {
    * timer: the sweep at the start still runs.
    */
   sweepMs?: number
+  /** The check of an ACP agent. A test passes a fake one. */
+  checkAcpAgent?: CheckAcpAgent
 }
 
 export type Runner = {
@@ -176,6 +188,16 @@ export type Runner = {
   ): Promise<ApprovalReply>
   /** Calls the listener after each change of the list. Gives back the stop. */
   watch(listener: () => void): () => void
+  /**
+   * The id of the log of a thread and its entries after `after`, at most
+   * `limit` (hub copy spec 5.6). Null for a thread that the store lacks, or
+   * for an `after` past the end of the log.
+   */
+  logAfter(
+    thread: string,
+    after: number,
+    limit: number,
+  ): { id: string; entries: Entry[] } | null
   /** The waits, the notices and the chains of the child threads. */
   readonly children: Children
   /** The pull requests for the `pr` tools, or null with no GitHub client. */
@@ -184,6 +206,8 @@ export type Runner = {
   readonly shows: ShowAccess
   /** The attachment store: the bytes and their rows (runner spec 5.9). */
   readonly attachments: AttachmentStore
+  /** The ACP agents of the owner, and their commands (spec 5.10). */
+  readonly acpAgents: AcpAgents
   /**
    * Resolves when the runner sent each notice that a crash lost (build
    * plan, gap 15), after `ready`.
@@ -313,6 +337,13 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     store: attachments,
   })
+  // More drivers issue 11: each agent gets its check at the start.
+  const acpAgents = makeAcpAgents({
+    rows: store.acpAgents,
+    now: clock,
+    ...(options.checkAcpAgent ? { check: options.checkAcpAgent } : {}),
+  })
+  acpAgents.checkAll()
   /**
    * The host of each thread. A host whose restart check failed stays here,
    * stopped, so each command of its thread rejects with `HostStopped` until
@@ -460,12 +491,15 @@ export function startRunner(options: RunnerOptions): Runner {
           ...input,
           records,
           files: copies.folder(thread),
+          agents: acpAgents,
         })
         modes.set(thread, providerModes(input.provider, driver.modes))
         models.set(thread, driver.models)
         return driver
       },
       processes,
+      held: () => store.settings().paused,
+      now: clock,
       onChange() {
         countTurns()
         if (hosts.get(thread) === host) show(thread)
@@ -529,6 +563,25 @@ export function startRunner(options: RunnerOptions): Runner {
       if (group !== undefined) groups.add(group)
     }
     return groups
+  }
+
+  /**
+   * "Pause new runs" changed (runner spec 5.14). Each thread shows it in its
+   * state. At "Take new runs", each thread with a waiting message starts
+   * it, the oldest message first, across threads: each start waits for the
+   * one before it.
+   */
+  async function pauseChanged() {
+    const order = [...hosts.values()]
+      .filter((host) => !host.closed && !host.deleting && !host.waitsForOwner())
+      .map((host) => ({ host, since: host.waitingSince() ?? Infinity }))
+      .toSorted((a, b) => a.since - b.since)
+    for (const { host } of order) {
+      if (stopped) return
+      // A host that stops or fails meanwhile keeps its queue for the next
+      // start, and the others go on.
+      await host.pauseChanged().catch(() => undefined)
+    }
   }
 
   /** Links a pull request: the `pr.link` entry and the row in one step. */
@@ -713,6 +766,15 @@ export function startRunner(options: RunnerOptions): Runner {
     () => undefined,
   )
 
+  // A stop during "Take new runs" leaves the rest of the queue in idle
+  // threads, and the recover of a host starts no queued message. So a start
+  // with new runs not paused runs the same pass once (runner issue 17). A
+  // thread whose cut turn waits for the owner keeps its queue, as before.
+  void ready.then(
+    () => (stopped || store.settings().paused ? undefined : pauseChanged()),
+    () => undefined,
+  )
+
   function modeOfThread(thread: string): ThreadMode | null {
     const host = hosts.get(thread)
     if (host === undefined || host.deleting) return null
@@ -762,6 +824,7 @@ export function startRunner(options: RunnerOptions): Runner {
     pulls,
     shows,
     attachments,
+    acpAgents,
     command,
     threads: (filter) => list.summaries(filter),
     followThreads: (cursor, filter) => list.follow(cursor, filter),
@@ -805,8 +868,10 @@ export function startRunner(options: RunnerOptions): Runner {
     githubChecked: () => watch?.checked ?? Promise.resolve(),
     settings: () => store.settings(),
     changeSettings(patch) {
+      const was = store.settings().paused
       const next = store.changeSettings(keyedSettingsPatch(patch))
       keepAwake.setSetting?.(next.keepAwake)
+      if (next.paused !== was && !stopped) void pauseChanged()
       return next
     },
     caller(thread) {
@@ -851,6 +916,23 @@ export function startRunner(options: RunnerOptions): Runner {
       }
       return host.ask(turn, request)
     },
+    // The log id of a thread never changes after its create, so one read
+    // of the rows serves each later call.
+    logAfter: (() => {
+      const logIds = new Map<string, string>()
+      return (thread: string, after: number, limit: number) => {
+        if (stopped) return null
+        if (!logIds.has(thread)) {
+          for (const row of store.threads()) logIds.set(row.id, row.logId)
+        }
+        const log = logIds.get(thread)
+        if (log === undefined) return null
+        const read = store.readAfter(thread, { log, seq: after }, limit)
+        return read?.kind === "entries"
+          ? { id: log, entries: read.entries }
+          : null
+      }
+    })(),
     watch(listener) {
       watchers.add(listener)
       return () => {

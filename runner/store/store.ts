@@ -23,8 +23,10 @@ import { drizzle } from "drizzle-orm/bun-sqlite"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 
+import { acpAgentRows, type AcpAgentRows } from "./acp-agents"
 import { attachmentRows, type AttachmentRows } from "./attachments"
 import { migrate } from "./migrate"
+import { receiptKey } from "./receipt-key"
 import { run } from "./run"
 import {
   attachmentRefs,
@@ -124,6 +126,8 @@ export type StoredSettings = {
   resumeCutTurn: boolean
   /** The overrides of each repository, by its `owner/name`. */
   repositories: Record<string, { resumeCutTurn: boolean }>
+  /** "Pause new runs" (runner spec 5.14). */
+  paused: boolean
 }
 
 /** The state name of a thread, and the time in ms that it got it. */
@@ -321,6 +325,8 @@ export type Store = {
   search(query: SearchQuery): SearchAnswer
   /** The rows of the attachment store (runner spec 5.16). */
   readonly attachments: AttachmentRows
+  /** The ACP agents of the owner (more drivers spec 5.10). */
+  readonly acpAgents: AcpAgentRows
   close(): void
 }
 
@@ -555,6 +561,10 @@ function openLocked(file: string): Database {
     client.exec("PRAGMA synchronous = FULL")
     client.exec("PRAGMA fullfsync = ON")
     client.exec("PRAGMA checkpoint_fullfsync = ON")
+    // A delete zeroes the old bytes, so a removed agent leaves no copy of
+    // its environment in a free page (more drivers issue 11). The default
+    // of Bun, FAST, skips a page that goes to the free list.
+    client.exec("PRAGMA secure_delete = ON")
     // The write at open takes the lock now, not at the first command.
     client.exec("BEGIN EXCLUSIVE")
     client.exec("COMMIT")
@@ -640,8 +650,11 @@ export function openStore(options: StoreOptions): Store {
   }
 
   let id: string
+  let key: Uint8Array
   try {
     id = runnerRow(orm, now)
+    // Under the store lock: no other runner writes the key at the same time.
+    key = receiptKey(options.folder)
   } catch (error) {
     client.close(true)
     throw error
@@ -689,6 +702,7 @@ export function openStore(options: StoreOptions): Store {
           autoFix: settings.autoFix,
           keepAwake: settings.keepAwake,
           resumeCutTurn: settings.resumeCutTurn,
+          paused: settings.paused,
         })
         .from(settings)
         .where(eq(settings.key, 1))
@@ -705,6 +719,7 @@ export function openStore(options: StoreOptions): Store {
       autoFix: row?.autoFix ?? false,
       keepAwake: row?.keepAwake ?? "power",
       resumeCutTurn: row?.resumeCutTurn ?? true,
+      paused: row?.paused ?? false,
       repositories: Object.fromEntries(
         overrides.map((o) => [
           o.repository,
@@ -961,6 +976,21 @@ export function openStore(options: StoreOptions): Store {
   return {
     runnerId: () => id,
     attachments: files,
+    acpAgents: acpAgentRows(orm, {
+      receiptKey: key,
+      checkpoint: () => {
+        const [row] = run(() =>
+          orm.all<{ busy: number }>(sql`PRAGMA wal_checkpoint(TRUNCATE)`),
+        )
+        // A reader held the WAL, so it can keep a copy until the next
+        // checkpoint. The line names no value.
+        if (row?.busy !== 0) {
+          console.warn(
+            "The checkpoint after an agent remove did not end: a reader held the store.",
+          )
+        }
+      },
+    }),
     now,
 
     lane(thread) {
@@ -1207,11 +1237,12 @@ export function openStore(options: StoreOptions): Store {
     settings: readSettings,
 
     changeSettings(patch) {
-      const { autoFix, keepAwake, resumeCutTurn } = patch
+      const { autoFix, keepAwake, resumeCutTurn, paused } = patch
       const row = {
         ...(autoFix === undefined ? {} : { autoFix }),
         ...(keepAwake === undefined ? {} : { keepAwake }),
         ...(resumeCutTurn === undefined ? {} : { resumeCutTurn }),
+        ...(paused === undefined ? {} : { paused }),
       }
       orm.transaction(
         (tx) => {

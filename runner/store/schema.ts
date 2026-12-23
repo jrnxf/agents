@@ -207,6 +207,8 @@ export const settings = sqliteTable("settings", {
   resumeCutTurn: integer("resume_cut_turn", { mode: "boolean" })
     .notNull()
     .default(true),
+  /** "Pause new runs": no new turn starts (runner spec 5.14). */
+  paused: integer("paused", { mode: "boolean" }).notNull().default(false),
 })
 
 /**
@@ -248,4 +250,47 @@ export const searchRows = sqliteTable("search_rows", {
  */
 export const searchTrash = sqliteTable("search_trash", {
   key: integer("key").primaryKey(),
+})
+
+// More drivers issue 11: the ACP agents of the owner (spec 5.10).
+/**
+ * Each ACP agent that the owner added in Settings. The shape is the `cmd`
+ * and the `args` of an entry of the ACP registry, so the registry can come
+ * later with no change here (spec 7.2).
+ */
+export const acpAgents = sqliteTable("acp_agents", {
+  /** The id of the `acp_agent.add` command: the provider id of its threads. */
+  id: text("id").primaryKey(),
+  /** The name that the owner reads, as "Gemini CLI". */
+  name: text("name").notNull(),
+  command: text("command").notNull(),
+  /** The arguments, as a JSON array of strings. */
+  args: text("args").notNull(),
+  /**
+   * The environment, as a JSON object of strings. Plain text, as Zed keeps
+   * `env` in its settings file (spec section 6, pick 15). It never leaves
+   * the runner.
+   */
+  env: text("env").notNull(),
+  /** When the owner added it, in ms. */
+  addedAt: integer("added_at").notNull(),
+  /** The modes of the last session (`DriverChoice[]`), as JSON text. */
+  modes: text("modes"),
+  /** The models of the last session (`DriverChoice[]`), as JSON text. */
+  models: text("models"),
+})
+
+/**
+ * The receipt of each command of the runner itself (`acp_agent.add` and
+ * `acp_agent.remove`), so a retry has one effect (protocol rule 6).
+ */
+export const runnerReceipts = sqliteTable("runner_receipts", {
+  command: text("command").primaryKey(),
+  /**
+   * The HMAC of the command, as canonical JSON, under the key of
+   * `./receipt-key.ts`, to refuse a reused id.
+   */
+  digest: text("digest").notNull(),
+  /** The receipt, as JSON text. */
+  receipt: text("receipt").notNull(),
 })

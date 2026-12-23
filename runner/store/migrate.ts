@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 12
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -274,6 +274,43 @@ CREATE TRIGGER search_rows_update AFTER UPDATE ON search_rows BEGIN
 END;
 `
 
+// Version 11: the ACP agents of the owner (more drivers spec 5.10), and
+// the receipts of the commands of the runner itself (`acp_agent.add` and
+// `acp_agent.remove`). A receipt keeps an HMAC of its command
+// (`./receipt-key.ts`), not the command: an add holds the environment of
+// the agent, and a remove must leave no copy of it. `modes` and `models`
+// hold the lists of the last session of the agent, as JSON text, or null
+// before one. A step runs by its place in STEPS, so a dev store from an
+// earlier build of this branch skipped each step of main that took the
+// number of this one. Delete such a store: it opens, but it is broken.
+const VERSION_11 = `
+CREATE TABLE IF NOT EXISTS acp_agents (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  command TEXT NOT NULL,
+  args TEXT NOT NULL,
+  env TEXT NOT NULL,
+  added_at INTEGER NOT NULL,
+  modes TEXT,
+  models TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS runner_receipts (
+  command TEXT PRIMARY KEY NOT NULL,
+  digest TEXT NOT NULL,
+  receipt TEXT NOT NULL
+) STRICT;
+`
+
+// Version 12: "Pause new runs" (runner issue 17). A pause survives a
+// restart. To go back to version 11: `ALTER TABLE settings DROP COLUMN
+// paused; PRAGMA user_version = 11;`. A step runs by its place in STEPS. A
+// dev store from an earlier build of this branch that has `paused` at version
+// 10 or 11 fails at open with "duplicate column name: paused": delete it. A
+// store that an earlier build left at version 12 is correct.
+const VERSION_12 = `
+ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+`
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
 const STEPS = [
   VERSION_1,
@@ -286,6 +323,8 @@ const STEPS = [
   VERSION_8,
   VERSION_9,
   VERSION_10,
+  VERSION_11,
+  VERSION_12,
 ]
 
 /**
