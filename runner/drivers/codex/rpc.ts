@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 
+import { scriptCommand } from "../../system/tools"
 import { killGroup } from "../claude/process"
 import { incoming, response } from "./schema"
 
@@ -25,7 +26,10 @@ export function startCodex(
 ) {
   // The detached leader owns this group. Signal it no later than the exit
   // of the leader, while a child that it left can still hold the group id.
-  const child = spawn(path, ["app-server"], {
+  // A codex from npm is a script, and its interpreter must come from a
+  // trusted folder too (`scriptCommand`).
+  const [program = "", ...head] = scriptCommand(path)
+  const child = spawn(program, [...head, "app-server"], {
     cwd: options.cwd,
     detached: true,
     stdio: ["pipe", "pipe", "ignore"],
