@@ -618,12 +618,25 @@ function topMessage(view: HTMLElement): string | null {
  * does not take the focus (spec 5.9). It runs before the first paint, after
  * the items are in place.
  */
-function RestoreScroll({ anchor }: { anchor: string }) {
+function RestoreScroll({
+  anchor,
+  scrollRef,
+}: {
+  anchor: string
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
   React.useLayoutEffect(() => {
+    if (scrollToMessage(anchor, { align: "start" })) return
     // A message that is gone (a log that the runner cut) opens at the end.
-    if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
-  }, [anchor, scrollToMessage, scrollToEnd])
+    // At the mount of the turns, `AfterComposer` scrolls to the end again
+    // after the editor mounts.
+    scrollToEnd()
+    scrollRef.current = () => scrollToEnd()
+    return () => {
+      scrollRef.current = null
+    }
+  }, [anchor, scrollRef, scrollToMessage, scrollToEnd])
   return null
 }
 
@@ -755,9 +768,13 @@ function Turns({
         </ConversationContent>
       </Conversation>
       {jump !== undefined ? (
-        <RestoreScroll key={jump.key} anchor={jump.turn} />
+        <RestoreScroll
+          key={jump.key}
+          anchor={jump.turn}
+          scrollRef={endScrollRef}
+        />
       ) : restore !== undefined ? (
-        <RestoreScroll anchor={restore} />
+        <RestoreScroll anchor={restore} scrollRef={endScrollRef} />
       ) : (
         <EndScroll scrollRef={endScrollRef} />
       )}
@@ -898,9 +915,7 @@ export function ThreadView({
                 {slots.cards}
                 {slots.planLine}
                 {slots.composer}
-                {log.live && (
-                  <AfterComposer key={threadId} scrollRef={endScrollRef} />
-                )}
+                {log.live && <AfterComposer scrollRef={endScrollRef} />}
               </div>
               {!phone && panelOpen && slots.panel}
             </div>
