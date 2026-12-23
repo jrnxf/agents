@@ -86,13 +86,40 @@ function fakeHubs() {
         versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
       }),
   })
+  // A hub whose /v1/info answer pads the JSON past 64 KB, with no size in
+  // its header (a stream). It sends any other request on to the hub.
+  const huge = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname !== "/v1/info") {
+        return fetch(`http://127.0.0.1:${hub.port}${url.pathname}`, request)
+      }
+      const info = await (
+        await fetch(`http://127.0.0.1:${hub.port}/v1/info`)
+      ).text()
+      const body = new TextEncoder().encode(info + " ".repeat(65 * 1024))
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(body)
+            controller.close()
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      )
+    },
+  })
   cleanups.push(
     () => hub.stop(true),
     () => runner.stop(true),
+    () => huge.stop(true),
   )
   const hosts: Record<string, string> = {
     "hub.example.com": `http://127.0.0.1:${hub.port}`,
     "runner.example.com": `http://127.0.0.1:${runner.port}`,
+    "huge.example.com": `http://127.0.0.1:${huge.port}`,
   }
   const state = { down: false }
   const send: Fetch = (input, init) => {
@@ -141,6 +168,20 @@ function runnerWith(send: Fetch) {
 }
 
 const modeOf = (path: string) => statSync(path).mode & 0o777
+
+test("the runner reads a /v1/info answer of any size", async () => {
+  // The owner types the URL, so it can name any server.
+  const hubs = fakeHubs()
+  const runner = runnerWith(hubs.send)
+  hubs.codes.add("K7M29QXAP4TB")
+  const refused = await runner.call("PUT", {
+    url: "https://huge.example.com",
+    code: "K7M29QXAP4TB",
+  })
+  const answer = (await refused.json()) as { code: string }
+  expect([refused.status, answer.code]).toEqual([400, "not_a_hub"])
+  expect(hubs.redeems).toHaveLength(0)
+})
 
 test("hub.json is readable by other users", async () => {
   const hubs = fakeHubs()

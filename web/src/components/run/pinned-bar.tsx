@@ -353,24 +353,31 @@ export function useFollowToTarget(key: string | null): void {
  * Gives the transcript room at its end for the pinned bar that lies over it,
  * so the last message stays in reach. It sets --conversation-bar
  * (ConversationContent) on the run view while the box of the bar is in the
- * page: while the bar shows, and while it waits hidden for the end
- * (useLeftAtEnd).
+ * page and `atEnd` (useLeftAtEnd) is true: the bar shows at the end, or waits
+ * hidden for it. A bar that shows only away from the end lies over the
+ * transcript with no room, as it is gone when the view reaches the end. A
+ * room that came with that bar made the transcript taller while the view was
+ * away from the end, and a fling that reached the end in one frame stepped
+ * back by the height of the bar when the bar went.
  */
-export function useBarRoom(): React.RefCallback<HTMLDivElement> {
-  return React.useCallback((box: HTMLDivElement | null) => {
-    if (box === null) return
-    const host = box.closest<HTMLElement>("[data-slot=run-view]")
-    if (host === null) return
-    const set = () =>
-      host.style.setProperty("--conversation-bar", `${box.offsetHeight}px`)
-    set()
-    const observer = new ResizeObserver(set)
-    observer.observe(box)
-    return () => {
-      observer.disconnect()
-      host.style.removeProperty("--conversation-bar")
-    }
-  }, [])
+export function useBarRoom(atEnd: boolean): React.RefCallback<HTMLDivElement> {
+  return React.useCallback(
+    (box: HTMLDivElement | null) => {
+      if (box === null || !atEnd) return
+      const host = box.closest<HTMLElement>("[data-slot=run-view]")
+      if (host === null) return
+      const set = () =>
+        host.style.setProperty("--conversation-bar", `${box.offsetHeight}px`)
+      set()
+      const observer = new ResizeObserver(set)
+      observer.observe(box)
+      return () => {
+        observer.disconnect()
+        host.style.removeProperty("--conversation-bar")
+      }
+    },
+    [atEnd],
+  )
 }
 
 /**

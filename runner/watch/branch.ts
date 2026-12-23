@@ -10,6 +10,7 @@ import {
   type Repository,
 } from "../github/client"
 import { runLimited } from "../github/limited"
+import { ownerTool, trustedPath } from "../system/tools"
 
 import type { ThreadPlace } from "@jrnxf/agents/chat/protocol"
 
@@ -21,13 +22,15 @@ export type PlaceBranch = { repository: Repository; branch: string }
 /** Runs git in a folder. Null when it fails, times out or cannot start. */
 async function git(folder: string, args: readonly string[]) {
   try {
-    const done = await runLimited(["git", ...args], {
+    const done = await runLimited([ownerTool("git"), ...args], {
       limitMs: GIT_LIMIT_MS,
       cwd: folder,
       output: "pipe",
       stderr: "ignore",
       env: {
         ...process.env,
+        // A program that git runs comes from a trusted folder too.
+        PATH: trustedPath(),
         // A read takes no lock of the index, so it never stops a git
         // command of the agent or of the owner.
         GIT_OPTIONAL_LOCKS: "0",

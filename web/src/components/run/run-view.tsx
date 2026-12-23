@@ -502,7 +502,7 @@ function RunViewInner({
   const leftAtEnd = useLeftAtEnd(anchors)
   usePillClear(anchors)
   useFollowToTarget(pinned?.anchorId ?? null)
-  const barRoom = useBarRoom()
+  const barRoom = useBarRoom(leftAtEnd)
 
   const live = state === "running" || state === "waiting"
   const queued = state === "queued"

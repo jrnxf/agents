@@ -2,6 +2,8 @@
 // `caffeinate -i -w <pid of the runner>`, on let-go it stops that process.
 // It holds at most one such process. With `-w`, caffeinate ends by itself
 // when the runner ends, also after a crash.
+import { systemTool } from "../system/tools"
+
 import type { Decision } from "./decide"
 
 /** A process that the holder started. A Bun `Subprocess` fits. */
@@ -23,9 +25,11 @@ export function caffeinateArgv(pid: number): string[] {
   return ["caffeinate", "-i", "-w", String(pid)]
 }
 
-/** The real process starter. */
-export const spawnChild: Start = (argv) =>
-  Bun.spawn(argv, { stdio: ["ignore", "ignore", "ignore"] })
+/** The real process starter. The program comes from the system folders. */
+export const spawnChild: Start = ([name = "", ...args]) =>
+  Bun.spawn([systemTool(name), ...args], {
+    stdio: ["ignore", "ignore", "ignore"],
+  })
 
 /** A caffeinate that ends sooner than this after its start waits this long before the next start. */
 const RESTART_MS = 1000
