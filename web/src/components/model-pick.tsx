@@ -51,7 +51,11 @@ export function PickSelects({
           if (typeof model === "string") onChange({ ...value, model })
         }}
       >
-        <SelectTrigger aria-label="Model" className="min-w-0 flex-1">
+        {/* The name holds the shown value too (WCAG 2.5.3). */}
+        <SelectTrigger
+          aria-label={`Model: ${modelLabel(value.model)}`}
+          className="min-w-0 flex-1"
+        >
           <SelectValue>{(id: string) => modelLabel(id)}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -73,7 +77,10 @@ export function PickSelects({
           if (level !== undefined) onChange({ ...value, effort: level })
         }}
       >
-        <SelectTrigger aria-label="Effort" className="w-28 flex-none">
+        <SelectTrigger
+          aria-label={`Effort: ${value.effort}`}
+          className="w-28 flex-none"
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
