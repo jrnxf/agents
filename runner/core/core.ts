@@ -50,6 +50,7 @@ import type {
   SearchAnswer,
   SearchQuery,
   RunnerSettingsPatch,
+  SlashCommand,
   ThreadPlace,
   ThreadState,
   ThreadSummary,
@@ -288,6 +289,11 @@ function refuseLargeMessage(command: Command): Receipt | null {
   }
 }
 
+/** The key of the list of slash commands of one provider in one folder. */
+function commandKey(provider: string, folder: string | undefined): string {
+  return JSON.stringify([provider, folder ?? null])
+}
+
 function modeOf(host: ThreadHost) {
   return (
     host.state().options.find((option) => option.id === "permissionMode")
@@ -372,10 +378,18 @@ export function startRunner(options: RunnerOptions): Runner {
    * the next start of the runner.
    */
   const hosts = new Map<string, ThreadHost>()
+  /** The threads whose queue starts now after a failed step opened them. */
+  const reopenStarts = new Set<string>()
   /** The modes of the driver of each thread, with their rank. */
   const modes = new Map<string, DriverModes>()
   /** The models of the driver of each thread. */
   const models = new Map<string, readonly DriverChoice[]>()
+  /**
+   * The last slash commands of each provider and folder, in memory only. A
+   * Claude thread has no agent before its first turn, so a new thread shows
+   * the list of the last thread of the same provider in the same folder.
+   */
+  const commandLists = new Map<string, readonly SlashCommand[]>()
   /** The listeners of `watch`. */
   const watchers = new Set<() => void>()
   const turns = new Map<
@@ -521,6 +535,12 @@ export function startRunner(options: RunnerOptions): Runner {
       },
       processes,
       held: () => store.settings().paused,
+      commandCache: {
+        get: (provider, folder) =>
+          commandLists.get(commandKey(provider, folder)),
+        set: (provider, folder, list) =>
+          commandLists.set(commandKey(provider, folder), list),
+      },
       now: clock,
       onChange() {
         countTurns()
@@ -543,11 +563,26 @@ export function startRunner(options: RunnerOptions): Runner {
         // crash, once the agent of the failed host stopped. A failed create
         // left no thread to start. A failure inside the restart check
         // leaves the thread stopped until the next start of the runner.
+        // The new host starts its queue, as at a start of the runner. A
+        // failure inside that start opens the thread with no start, so a
+        // step that keeps failing cannot loop.
         if (recovering) return
-        void agentStopped.then(() => {
+        const start = !reopenStarts.has(thread)
+        void agentStopped.then(async () => {
           if (stopped) return
           if (!store.threads().some((row) => row.id === thread)) return
-          void open(thread, { resume })
+          await open(thread, { resume })
+          const again = hosts.get(thread)
+          if (!start || stopped || store.settings().paused) return
+          if (again === undefined || again.closed || again.deleting) return
+          reopenStarts.add(thread)
+          try {
+            await again.pauseChanged()
+          } catch {
+            // The failed start opened the thread again, with no start.
+          } finally {
+            reopenStarts.delete(thread)
+          }
         })
       },
     })
@@ -686,7 +721,10 @@ export function startRunner(options: RunnerOptions): Runner {
     hasReceipt: (thread, one) =>
       store.receipts(thread).some((kept) => kept.command.id === one),
   })
-  const startedAt = (options.now ?? Date.now)()
+  // Take this before any host opens: open() writes restart results for cut
+  // turns and calls no onTurnEnded. The last seq of each log at this start:
+  // the recover counts a result at or before it, by log order, not by time.
+  const startSeqs = new Map(store.threads().map((row) => [row.id, row.lastSeq]))
   const ready = Promise.all(store.threads().map((row) => open(row.id))).then(
     () =>
       sweepShellRecords(records, { keep: named, booted: processes.bootedAt }),
@@ -784,7 +822,7 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   const recovered = ready.then(
-    () => (stopped ? undefined : children.recover(startedAt)),
+    () => (stopped ? undefined : children.recover(startSeqs)),
     () => undefined,
   )
 

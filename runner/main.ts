@@ -256,6 +256,7 @@ async function makeDriver(
     return makeClaudeDriver({
       sink,
       cwd: place.folder ?? homedir(),
+      ...(place.folder === undefined ? {} : { folder: place.folder }),
       records,
       files,
       dataFolder: given,

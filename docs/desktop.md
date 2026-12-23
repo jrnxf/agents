@@ -2,11 +2,12 @@
 
 The Mac app is a window for the threads of your own Mac. It holds the web UI and a small program, the runner. The runner owns the threads and runs the agents. The app starts the runner and keeps it running.
 
-The name of the app is a placeholder. The app, its bundle id, its link scheme and the launch agent all use `agents` until the final name is chosen. A rename changes `desktop/identity.ts`, `LINK_SCHEME` in `chat/protocol/link-scheme.ts` and the label list of `runner/launchd/plist.ts`. This page then changes with them.
+The app shows the name tiller. Its bundle id, its link scheme, the launch agent and its data folder still use `agents`, until the move of the tiller identifiers spec (`docs/specs/tiller-identifiers/`). That move changes `desktop/identity.ts`, `LINK_SCHEME` in `chat/protocol/link-scheme.ts` and the label list of `runner/launchd/plist.ts`. This page then changes with them.
 
 | Name today | Where it shows |
 |---|---|
-| `Agents` | The `.app` folder, the menu and the Dock |
+| `tiller` | The `.app` folder, the menu and the Dock |
+| `Agents` | The data folder of the window, in `~/Library/Application Support` |
 | `com.github.jrnxf.agents` | The bundle id |
 | `agents://` | The link scheme |
 | `com.github.jrnxf.agents.runner` | The label of the launch agent |
@@ -22,7 +23,7 @@ bun install --frozen-lockfile
 bun run desktop:package --sign adhoc
 ```
 
-The build takes about 100s on a cold cache. It also downloads the Electron binary on the first run (about 100 MB). The app lands in `build/desktop/Agents-darwin-arm64/Agents.app`. On an Intel Mac the folder ends in `x64`. The command prints the exact path.
+The build takes about 100s on a cold cache. It also downloads the Electron binary on the first run (about 100 MB). The app lands in `build/desktop/tiller-darwin-arm64/tiller.app`. On an Intel Mac the folder ends in `x64`. The command prints the exact path.
 
 The `--sign adhoc` flag adds a free ad-hoc signature. It is not a Developer ID signature, and Apple does not notarize it. Use it for an app that you install. The signature stops at your Mac: a copy on another Mac gets the warning of the next section.
 
@@ -37,7 +38,7 @@ This build takes about 8s. It has no runner binary, so the app cannot start a ru
 Check the signature of a full build:
 
 ```sh
-codesign --verify --deep --strict build/desktop/Agents-darwin-arm64/Agents.app
+codesign --verify --deep --strict build/desktop/tiller-darwin-arm64/tiller.app
 ```
 
 No output and exit code 0 mean that the signature holds.
@@ -47,7 +48,7 @@ No output and exit code 0 mean that the signature holds.
 Quit the app if it is open. Then copy the package. `ditto` keeps the signature intact.
 
 ```sh
-ditto build/desktop/Agents-darwin-arm64/Agents.app /Applications/Agents.app
+ditto build/desktop/tiller-darwin-arm64/tiller.app /Applications/tiller.app
 ```
 
 The app has no installer. To update it, build again and copy it again. The next start of the app also updates the runner, but only after no turn runs.
@@ -57,10 +58,10 @@ The app has no installer. To update it, build again and copy it again. The next 
 You build the package on your own Mac, so it has no download mark. macOS may still ask once before it opens an ad-hoc signed app, and again after a rebuild with a new signature. If it asks:
 
 1. Open Finder and go to Applications.
-2. Right-click Agents and choose Open.
+2. Right-click tiller and choose Open.
 3. Choose Open in the dialog.
 
-If you move the app to another Mac with a download, AirDrop or a chat message, macOS blocks it with a warning. The same steps open it. Or run `xattr -dr com.apple.quarantine /Applications/Agents.app` once.
+If you move the app to another Mac with a download, AirDrop or a chat message, macOS blocks it with a warning. The same steps open it. Or run `xattr -dr com.apple.quarantine /Applications/tiller.app` once.
 
 At the first start the app installs the runner (next section). Then it shows the window.
 
@@ -127,7 +128,7 @@ The app remembers the removal. At the next start it does not install the runner 
 1. In Settings, turn off Open the app at login if you turned it on. An ad-hoc signed app may fail to change this item without an error, so also look in System Settings, under General and Login Items.
 2. Remove the runner, as in the last section.
 3. Quit the app.
-4. Move `/Applications/Agents.app` to the Trash.
+4. Move `/Applications/tiller.app` to the Trash.
 
 These steps leave your threads and logs in place. To delete them too, run the next command. It deletes every thread of this Mac and cannot be undone.
 

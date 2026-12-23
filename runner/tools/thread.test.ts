@@ -2,6 +2,7 @@
 // the fake driver (tools for threads spec, section 5.6). Each test speaks
 // HTTP to the tool server as Claude Code does, with the id of the tool call
 // in `_meta`, and waits on a state, not on time.
+import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -486,43 +487,61 @@ describe("the child thread tools", () => {
       from: { kind: "thread", thread: caller },
     })
   })
-  // Bug: the ranks of two providers do not compare, so a Claude agent in
-  // acceptEdits sends work to a Codex thread in Full Access with no ask.
-  test("a Claude agent sends work to a wider Codex thread with no approval", async () => {
+  // Bug: the ranks of two providers do not compare, or Codex Default ranks
+  // with Accept edits or with Auto. Then a Claude agent in acceptEdits sends
+  // work to a Codex thread that runs shell commands with no prompt, or a
+  // sandboxed Codex Default thread sends work to an unsandboxed Claude Auto
+  // thread, with no ask.
+  test("a send between Claude and Codex threads asks when the target can do more than the caller", async () => {
     const s = setup()
     const caller = await ownerThread(s, "acceptEdits", "Go.", "claude")
-    const same = await ownerThread(s, "auto", "Go.", "codex")
+    const sandboxed = await ownerThread(s, "auto", "Go.", "codex")
+    const narrow = await ownerThread(s, "read-only", "Go.", "codex")
+    const auto = await ownerThread(s, "auto", "Go.", "codex")
     const wide = await ownerThread(s, "full-access", "Go.", "codex")
-    for (const target of [same, wide]) {
+    const claudeAuto = await ownerThread(s, "auto", "Go.", "claude")
+    for (const target of [narrow, auto, wide, claudeAuto]) {
       await s.drivers.get(target)?.held()
       s.drivers.get(target)?.release()
       await waitFor(() => s.runner.caller(target) === null, "the turn ends")
     }
 
-    // Default (auto) has the rank of acceptEdits, so the send needs no ask.
-    const sent = await call(s, caller, "send", { thread: same, text: "Edit." })
+    // Read Only has the rank of Plan, so the send needs no ask.
+    const sent = await call(s, caller, "send", {
+      thread: narrow,
+      text: "Read.",
+    })
     expect(sent.error).toBeNull()
     await waitFor(
-      () => fromThreads(s.runner.log(same)).length === 1,
+      () => fromThreads(s.runner.log(narrow)).length === 1,
       "the message",
     )
 
-    const denied = call(s, caller, "send", { thread: wide, text: "Push." })
-    const card = () =>
-      (s.runner.log(caller) ?? []).find(
-        (entry) => entry.event.type === "approval",
-      )
-    await waitFor(() => card() !== undefined, "the approval card")
-    const receipt = await s.runner.command({
-      id: crypto.randomUUID(),
-      thread: caller,
-      type: "approval.answer",
-      approval: String(card()?.event.id),
-      answer: "deny",
-    })
-    expect(receipt.state).toBe("accepted")
-    expect((await denied).error).toContain("Nothing was sent")
-    expect(fromThreads(s.runner.log(wide))).toHaveLength(0)
+    // Default runs commands with no prompt, Full Access is wider still, and
+    // Claude Auto has no sandbox: each send waits for the owner's card.
+    for (const [from, target] of [
+      [caller, auto],
+      [caller, wide],
+      [sandboxed, claudeAuto],
+    ] as const) {
+      const cards = () =>
+        (s.runner.log(from) ?? []).filter(
+          (entry) => entry.event.type === "approval",
+        )
+      const asked = cards().length
+      const denied = call(s, from, "send", { thread: target, text: "Run." })
+      await waitFor(() => cards().length > asked, "the approval card")
+      const receipt = await s.runner.command({
+        id: crypto.randomUUID(),
+        thread: from,
+        type: "approval.answer",
+        approval: String(cards()[asked]?.event.id),
+        answer: "deny",
+      })
+      expect(receipt.state).toBe("accepted")
+      expect((await denied).error).toContain("Nothing was sent")
+      expect(fromThreads(s.runner.log(target))).toHaveLength(0)
+    }
   })
 
   // Bug: an unranked mode counted as the widest for the caller too, so a
@@ -1017,6 +1036,99 @@ describe("a wait for a thread with a queued message", () => {
     await waitFor(() => tries.get(second) === 1, "the start of the held child")
     ends(second, 1)
     expect((await taken).value).toMatchObject({ timedOut: false })
+  })
+
+  // Bug: a failed step opens the thread again with a new host, which lost
+  // the mark of a failed start and started no queued message, so a wait for
+  // the child held to its time limit (follow-up of PR 699). The new host
+  // starts its queue, as at a start of the runner. Each part fails a store
+  // step through a trigger and checks one outcome of that start.
+  test("a host that opens again after a failed step starts its queue", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "thread-tools-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    const crash = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ]
+    const arm = crypto.randomUUID()
+    // The runner locks its store, so the triggers go in before it starts.
+    openStore({ folder }).close()
+    const db = new Database(join(folder, STORE_FILE))
+    db.exec(
+      `CREATE TRIGGER crash BEFORE INSERT ON receipts WHEN NEW.command IN ('${crash.join("', '")}') BEGIN SELECT RAISE(ABORT, 'crash'); END`,
+    )
+    // After the arm command, no entry of its thread writes.
+    db.exec(
+      `CREATE TRIGGER jam BEFORE INSERT ON entries WHEN EXISTS (SELECT 1 FROM receipts WHERE command = '${arm}' AND thread = NEW.thread) BEGIN SELECT RAISE(ABORT, 'jam'); END`,
+    )
+    db.close()
+    const s = setup({ folder })
+    const parent = await ownerThread(s, "default")
+    // The agents and the starts of each thread, across its hosts.
+    const opens = new Map<string, number>()
+    const starts = new Map<string, number>()
+    const refused = new Set<string>()
+    const keep = s.drivers.set.bind(s.drivers)
+    s.drivers.set = (thread, driver) => {
+      opens.set(thread, (opens.get(thread) ?? 0) + 1)
+      const start = driver.start.bind(driver)
+      driver.start = (...args) => {
+        starts.set(thread, (starts.get(thread) ?? 0) + 1)
+        if (!refused.has(thread)) return start(...args)
+        return Promise.reject(new Error("The agent is gone."))
+      }
+      return keep(thread, driver)
+    }
+    // A child whose queued message failed to start at the end of its turn.
+    const failedStart = async (title: string) => {
+      const child = await startChild(s, parent, { title })
+      await call(s, parent, "send", { thread: child, text: "Also." })
+      refused.add(child)
+      await endTurn(s, child)
+      expect(s.runner.startsLater(child)).toBe(false)
+      return child
+    }
+    const rename = (thread: string, id = crypto.randomUUID()) =>
+      s.runner.command({ id, thread, type: "thread.update", title: "Renamed" })
+
+    // The agent is back: the new host starts the queued message.
+    const healed = await failedStart("Fix the CSS")
+    refused.delete(healed)
+    await expect(rename(healed, crash[0])).rejects.toThrow("crash")
+    await waitFor(() => s.runner.caller(healed) !== null, "the queued turn")
+    expect(s.runner.state(healed)?.queued).toHaveLength(0)
+    // The same again on the same thread: the first start cleared its mark.
+    await call(s, parent, "send", { thread: healed, text: "And this." })
+    refused.add(healed)
+    await endTurn(s, healed)
+    refused.delete(healed)
+    await expect(rename(healed, crash[2])).rejects.toThrow("crash")
+    await waitFor(
+      () => s.runner.caller(healed) !== null,
+      "the second queued turn",
+    )
+
+    // The agent is still gone: the start fails again, and the wait returns.
+    const gone = await failedStart("Fix the docs")
+    await expect(rename(gone, crash[1])).rejects.toThrow("crash")
+    await waitFor(() => starts.get(gone) === 3, "the start of the new host")
+    expect(s.runner.caller(gone)).toBeNull()
+    expect(s.runner.startsLater(gone)).toBe(false)
+    const waited = await call(s, parent, "wait", { threads: [gone] })
+    expect(waited.value).toMatchObject({ timedOut: false })
+
+    // No entry writes: the start of the new host fails at its commit, and
+    // the thread opens once more with no start, not in a loop.
+    const jammed = await failedStart("Fix the logout bug")
+    refused.delete(jammed)
+    expect((await rename(jammed, arm)).state).toBe("accepted")
+    await expect(rename(jammed)).rejects.toThrow("jam")
+    await waitFor(
+      () => opens.get(jammed) === 3 && s.runner.state(jammed)?.state === "idle",
+      "the last host",
+    )
+    expect(starts.get(jammed)).toBe(3)
   })
 
   // Bug: a queued message counts as a turn to come, but not for a turn that a

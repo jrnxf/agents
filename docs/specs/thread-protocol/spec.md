@@ -95,7 +95,7 @@ A turn of a runner thread is a segment, as a run of a host chat is today. Its fi
 The new events:
 
 - `thread.start`: the first entry. It holds the title, the runner, the place (the repository, the branch and the folder), the provider, the model, the permission mode and, for a child thread, its parent.
-- `thread.update`: a change of the title, the model, the permission mode or the archived mark. It holds only the fields that changed.
+- `thread.update`: a change of the title, the model, the permission mode or the archived mark. It holds only the fields that changed. `by: "agent"` marks a permission mode that the agent took by itself (Claude Code enters plan mode). A change with no `by` comes from the owner.
 - `question`: the agent asks the owner one to four questions, and its turn waits (question 7.6). It holds an `id`, the `step` and `toolUseId` of the call, `questions` and the state `pending`. Each question has the shape of the Agent SDK's AskUserQuestion input: `question`, `header`, `options` (2 to 4, each with `label`, `description` and an optional `preview`) and `multiSelect`.
 - `question.update`: the question closed. Its state is `answered`, `skipped` or `cancelled` (the turn ended first). An answered one holds `answers`, one reply for each question in order: `{ labels }` for the picked options, `{ text }` for the owner's own text, or `{ skipped: true }` for a question that the owner skipped. A reply holds exactly one of these fields. A skip and a cancel hold `answers: null`. So a reader of the log shows the card in its last state, and `replayQuestions` gives that state. A reader that meets a close state it does not know shows the card as closed, not as pending.
 
@@ -202,6 +202,7 @@ When the runner reads:
 - After a tool result, at most once each 500ms.
 - At each turn end.
 - When a file of the work tree changes, or `HEAD`, the index, `packed-refs` or the ref of the current branch or of a base, about 200ms after the last change. A change to a path that git ignores does not count. In a linked worktree, the refs and `packed-refs` are in the shared git folder, and the runner watches them there. So a `reset --soft`, an `update-ref` or a fetch that moves the base reads at once.
+- When the watch of another thread of the runner closes watchers: its last reader leaves, its host stops while a reader is open (a thread delete or a failed check), or the watcher of a folder in no repo gives way to the watchers of a new repo. On macOS a close restarts the file events of the whole process, and an event in flight can be lost. The closes of one moment give one read.
 - As a safety net, 5s after a read ends. A timeout doubles the very next wait, up to 60s. A successful read resets the wait to 5s.
 
 The runner watches and reads only while at least one reader is open. When the last reader leaves, it clears the list, so a new reader never sees an old one: it gets `"reading"` first. A read has a limit of 2s and never overlaps another read. It counts the lines of new files a few at a time, within its budget, and keeps the counts of a file while its size and time stay the same. A failed read keeps the last list. A new `session` frame goes out only when the lists changed.
@@ -209,6 +210,15 @@ The runner watches and reads only while at least one reader is open. When the la
 Each stream of the thread counts as a reader, the tail stream of a waiting row too (section 5.4). The runner cannot tell a stream that shows the panel from one that does not: `tail=` is also how a phone opens a thread.
 
 A later view, such as the changes of the last turn, is one more optional field beside `branch`. An app that does not know a field ignores it (rule 7).
+
+#### The commands of the agent
+
+The `session` frame can carry `commands`: the commands and skills that the agent takes as `/name` at the start of a message, for the slash menu of the composer. Each row has `name`, `description`, an optional `hint` for the arguments, and `source`: `agent` (built in), `repository` (a file in `.claude/` of the folder), `user`, `plugin` or `skill`. The schema is `slashCommandSchema` in `chat/protocol/schema.ts`.
+
+- The driver gives the list (runner spec section 5.3). A new list replaces the one before. The runner keeps it in memory only, never in the log.
+- The field is left out until the driver gives a list. A new thread starts with the last list of its provider and folder, until its own driver gives one.
+- A pick puts `/name ` in the draft. The agent expands the command itself, so the app sends plain text.
+- An app that does not know the field ignores it (rule 7).
 
 ### 5.4 How an app reads a thread
 
@@ -220,6 +230,7 @@ An app reads a thread from a source with one call, as today: `GET /v1/threads/:t
 - No cursor: the whole log, then live.
 - `tail=<n>`: the log from the start of the turn that is `n` turns before the last one, then live. The source sends one new frame first, `gap`, with the cursor before the first entry that it sends.
 - `GET /v1/threads/:thread/history?before=<cursor>&turns=<n>` gives older entries as JSON, a page of whole turns, and the cursor for the page before it.
+- A source may end a stream with no frame, at a point with no frame to send. The app then reads again from its last cursor and shows no notice for it. A hub ends each stream of its copy at the first quiet tick (15s with no frame) after 10 minutes plus a random part of up to 2 minutes, so a reader that never reads does not hold its socket for good.
 
 The tail exists because a full replay of a long thread is large (section 2). A phone opens a thread at its end.
 
@@ -321,6 +332,7 @@ These rules are pure functions in `chat/protocol`, and one contract test proves 
   - `reset`: `{ type }`, no `id:`. The cursor is not one of this source (for a runner, one of an earlier start). The app drops its list, and the whole list follows.
   - `info`: `{ type }`, no `id:`. What `GET /v1/info` says changed (a runner sends it when its GitHub sign-in changes, tools for threads spec 5.9). The app reads `GET /v1/info` again. It is not a change of the list, so a reader that connects later gets no `info` frame: it reads the info first. An app of today skips it (rule 7).
 - With no cursor, the stream gives each thread, then `live`. With a cursor (`after=` or `Last-Event-ID`), it gives the changes after it, then `live`.
+- A hub ends a quiet list stream at its age, as a stream of a thread (section 5.4). The app reads again from its last cursor.
 - A summary holds the id, the runner, the title, the state name, a "needs you" mark, the place, the provider, the model, the parent, the times of the first and the last entry, the last `seq`, the archived mark and, from the watch of a runner, the pull requests of the thread.
 - The hub adds whether the line of the owner is open, and how many commands wait in the mailbox.
 - The schema is `threadSummarySchema` in `chat/protocol/thread.ts` (the owner's decision 7, 2026-12-20). Its fields: `id`, `runner`, `title` (optional: a runner gives the first line of the first `user.message` when the log holds no title, and leaves it out when that line has no words), `state` (the state names of section 5.3), `needsYou`, `place`, `provider`, `model`, `parent` (optional), `firstAt` and `lastAt` (the `at` of the first and the last entry, null for a log with no entry), `seq` (0 for a log with no entry) and `archived`. The hub adds `owner` (the same object as in the state of section 5.3, with `open` and the optional `name` of the runner) and `mailboxWaiting` (the count of the commands that wait in the mailbox). A runner leaves the two out. The second round adds six optional fields: `seenSeq`, `stateSince`, `latestEvent`, `lastResult`, `lastCardAnswer` and `limit` (section 5.17).
@@ -401,6 +413,7 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `pairing_invalid` | 400 | The code is not a code of an open pairing of that kind. One code for a wrong, used and ended code |
   | `pairing_limit` | 429 | Too many failed redeems in the last minute |
   | `runner_mismatch` | 403 | The runner id of `hello` is not the id of the credential |
+  | `stream_limit` | 429 | Hub only: the credential holds 16 streams of the copy already. `Retry-After` gives the seconds to wait, 5 to 10. The app tries again with its backoff |
 
 - The sign-in codes are `ACCESS_REFUSAL` in `chat/protocol/access.ts`. A reader that does not know one still reads the `{ code, message }` of the error.
 - The paths of sign-in and pairing (sign-in spec 5.5 to 5.8 and 5.10) are additions to this protocol. Their bodies and answers are the schemas of `chat/protocol/access.ts`: the pairings, `POST /v1/pair/redeem`, the access list of the hub (`/v1/devices` and `/v1/runners/access`), and `GET`, `PUT` and `DELETE /v1/hub` on the socket of a runner. Only the answer of a redeem holds a credential, and a browser gets that credential in its cookie, not in the body. The access lists and their rows, the state of a pairing and the hub state of a runner are plain objects: a parse drops each field that the schema does not name, so a secret that a hub puts in a row by mistake stays out of the state of the app. The real guard is what the hub sends. A dropped field is an ignored field, so this fits rule 7. Each URL of a hub that a credential goes to in these schemas is `https:`, or `http:` on a loopback address (127.0.0.0/8 or `[::1]`, never `localhost`) only, with no user name or password (sign-in spec 5.8). The `link` of a pairing follows the rule of `allowsOrigin` instead (sign-in spec 5.8), so it alone may use `http://localhost`, and it too has no user name or password.

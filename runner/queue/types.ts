@@ -18,6 +18,7 @@ import type {
   ResultEvent,
   RunCancelEvent,
   RunStartEvent,
+  SlashCommand,
   SteerEvent,
   StoredEventBody,
   UserMessageEvent,
@@ -251,6 +252,19 @@ export type DriverSink = {
    * wrapper of a sink must pass it on, so it is not optional.
    */
   mode(turn: string, mode: string): void
+  /**
+   * The main agent changed its own mode (Claude Code reports it in a status
+   * message after EnterPlanMode and an approved ExitPlanMode). The thread
+   * setting follows it, so the mode pick and the next turn agree with the
+   * agent. A subagent never calls it. Not optional, as `mode`.
+   */
+  modeChanged(mode: string): void
+  /**
+   * The commands and skills that the agent takes as `/name` now, for the
+   * slash menu. Each list replaces the one before. Not in the store. A
+   * driver whose agent lists none never calls it. Not optional, as `mode`.
+   */
+  commands(list: readonly SlashCommand[]): void
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */

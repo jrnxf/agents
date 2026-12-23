@@ -11,6 +11,7 @@ import {
 } from "../protocol"
 import {
   follow,
+  type FollowClock,
   initialSessionView,
   parseSseFrame,
   reduceSessionView,
@@ -454,4 +455,110 @@ describe("follow", () => {
     expect(calls).toEqual([null, "1"])
     expect(connections.at(-1)).toBe("closed")
   })
+
+  // Bug: the thread view shows "Reconnecting" each 10 to 12 minutes, when
+  // the hub ends a quiet stream at its age.
+  test("a stream that ends after live subscribes again with no reconnect notice", async () => {
+    const clock = testClock()
+    const calls: (Cursor | null)[] = []
+    const source: SessionSource = {
+      async *subscribe(from) {
+        calls.push(from)
+        if (calls.length === 1) {
+          yield { type: "event", cursor: "1", event: runStart }
+          yield { type: "live" }
+          clock.at += 15_000
+          return
+        }
+        throw new SessionGoneError()
+      },
+    }
+    const connections: string[] = []
+    await follow(
+      source,
+      new AbortController().signal,
+      {
+        frame: () => undefined,
+        connection: (state) => connections.push(state),
+      },
+      clock,
+    )
+    expect(calls).toEqual([null, "1"])
+    expect(connections).toEqual(["open", "not_found"])
+  })
+
+  // Bug: a hub that closes each stream at once after live gets one request a
+  // second for good, and the page shows nothing. A stream that lasts a
+  // keepalive gap then starts the wait again from 1s.
+  test("a stream that ends at once after live shows the reconnect notice and backs off", async () => {
+    const clock = testClock()
+    let calls = 0
+    const source: SessionSource = {
+      async *subscribe() {
+        calls += 1
+        if (calls > 3) throw new SessionGoneError()
+        yield { type: "live" }
+        if (calls === 3) clock.at += 15_000
+      },
+    }
+    const connections: string[] = []
+    await follow(
+      source,
+      new AbortController().signal,
+      {
+        frame: () => undefined,
+        connection: (state) => connections.push(state),
+      },
+      clock,
+    )
+    expect(connections).toEqual([
+      "open",
+      "connecting",
+      "open",
+      "connecting",
+      "open",
+      "not_found",
+    ])
+    expect(clock.sleeps).toEqual([1_000, 2_000, 1_000])
+  })
+
+  // Bug: a host that sends a reset at the start of each stream gets
+  // requests from the page at network speed for good.
+  test("a host that resets each stream gets a wait before every second try", async () => {
+    const clock = testClock()
+    let calls = 0
+    const source: SessionSource = {
+      async *subscribe() {
+        calls += 1
+        if (calls > 5) throw new SessionGoneError()
+        yield { type: "reset" }
+        yield { type: "event", cursor: "1", event: runStart }
+        yield { type: "end", state: "succeeded" }
+      },
+    }
+    await follow(
+      source,
+      new AbortController().signal,
+      { frame: () => undefined, connection: () => undefined },
+      clock,
+    )
+    // The first try is from the start, so it waits. Then a try from the
+    // cursor skips the wait one time, and the next one waits again. Each
+    // event sets the wait back to the first delay.
+    expect(calls).toBe(6)
+    expect(clock.sleeps).toEqual([1_000, 1_000, 1_000])
+  })
 })
+
+/** A clock that moves only when the test moves it, and never waits. */
+function testClock(): FollowClock & { at: number; sleeps: number[] } {
+  const clock = {
+    at: 0,
+    sleeps: [] as number[],
+    now: () => clock.at,
+    sleep: async (ms: number) => {
+      clock.sleeps.push(ms)
+    },
+  }
+  return clock
+}

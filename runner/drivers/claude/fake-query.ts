@@ -434,6 +434,8 @@ export function fakeQuery(plays: Play[]) {
         await play.onChange?.(settings)
         call.changes.push(settings)
       },
+      // A recording holds no control answer: the play lists no command.
+      initializationResult: async () => ({ commands: [] }),
     }) as unknown as Query
   }
 

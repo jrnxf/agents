@@ -269,7 +269,9 @@ function DiffDialog({
           >
             {count}
           </span>
-          <DialogPrimitive.Close render={<Button size="sm" />}>
+          <DialogPrimitive.Close
+            render={<Button size={phone ? "touch" : "sm"} />}
+          >
             Done
           </DialogPrimitive.Close>
         </div>

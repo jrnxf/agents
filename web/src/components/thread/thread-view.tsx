@@ -938,19 +938,30 @@ function Turns({
     // Chromium. A press on the view itself, not on a part inside it, may be
     // on its scrollbar or in its side margin. The target, not the place of
     // the press: an overlay scrollbar (macOS) has no width. So the press
-    // only arms the cancel, and a scroll that moves the message at the top
-    // of the press before the press ends cancels the jump. A press in the
-    // margin does not move it, and the jump still comes. A page that lands
-    // during the press scrolls too, but the scroller keeps that message in
-    // its place. A scroll moves both edges of the message. An image that
-    // loads in it moves only one: the browser holds a part of the message
-    // in place, so the edge on the other side of the image stays. With no
-    // message at the press, any scroll cancels.
-    let pressed: { at: ({ id: string } & Edges) | null } | null = null
-    const onPointer = (event: PointerEvent) => {
-      if (event.target === event.currentTarget) {
-        pressed = { at: topMessageAt(view) }
+    // only arms the cancel. A scroll before the press ends cancels the jump
+    // when the scroll alone moved the message at the top: both of its edges
+    // moved by the scroll, to the pixel. A press in the margin does not
+    // scroll, and the jump still comes. The content can move under the
+    // press too, and then the message moves by more or less than the scroll:
+    // a page that lands above it moves it down with no scroll at the top of
+    // the view (the browser keeps no place at scroll offset 0), and the
+    // scroller or the browser then scrolls to keep the place. An image that
+    // loads in it moves only one edge. Such a scroll does not cancel, and the
+    // next scroll compares with the place after it. With no message at the
+    // press, any scroll cancels.
+    let pressed: ({ id: string | null; scrollTop: number } & Edges) | null =
+      null
+    const place = () => {
+      const at = topMessageAt(view)
+      return {
+        id: at?.id ?? null,
+        top: at?.top ?? 0,
+        bottom: at?.bottom ?? 0,
+        scrollTop: view.scrollTop,
       }
+    }
+    const onPointer = (event: PointerEvent) => {
+      if (event.target === event.currentTarget) pressed = place()
     }
     const onRelease = () => {
       pressed = null
@@ -963,16 +974,19 @@ function Turns({
     }
     const onScroll = () => {
       if (pressed === null) return
-      const at = pressed.at
-      const now = at === null ? null : messageEdges(view, at.id)
+      const at = pressed
+      const now = at.id === null ? null : messageEdges(view, at.id)
+      const by = view.scrollTop - at.scrollTop
       if (
-        at === null ||
         now === null ||
-        (Math.abs(now.top - at.top) >= 1 &&
-          Math.abs(now.bottom - at.bottom) >= 1)
+        (Math.abs(by) >= 1 &&
+          Math.abs(now.top - (at.top - by)) < 1 &&
+          Math.abs(now.bottom - (at.bottom - by)) < 1)
       ) {
         restored()
+        return
       }
+      pressed = { ...now, id: at.id, scrollTop: view.scrollTop }
     }
     view.addEventListener("wheel", restored, { passive: true })
     view.addEventListener("touchmove", restored, { passive: true })

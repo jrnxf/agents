@@ -37,6 +37,7 @@ import {
   type Refusal,
   type ResultEvent,
   type RunStartEvent,
+  type SlashCommand,
   type StoredEventBody,
   type ThreadPlace,
   type ThreadStartEvent,
@@ -82,6 +83,7 @@ import {
   type CutPart,
 } from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
+import { cleanCommands } from "./slash-commands"
 import { trackOpen } from "./snapshot"
 
 import type { AttachmentCopies } from "../attachments/copies"
@@ -293,6 +295,22 @@ export type HostOptions = {
    * message that would start one waits in the queue.
    */
   held?: () => boolean
+  /**
+   * The last slash commands of each provider and folder, kept by the core
+   * in memory. A new host shows them until its own driver gives a list, so
+   * a thread has a menu before its first turn starts the agent.
+   */
+  commandCache?: {
+    get(
+      provider: string,
+      folder: string | undefined,
+    ): readonly SlashCommand[] | undefined
+    set(
+      provider: string,
+      folder: string | undefined,
+      list: readonly SlashCommand[],
+    ): void
+  }
   /** The clock of the waiting messages. */
   now?: () => number
   /**
@@ -426,6 +444,12 @@ type Facts = {
   seenSeq: number
   settings: ThreadSettings
   /**
+   * The mode that the owner set last: the one of `thread.start`, or of a
+   * `thread.update` that the agent did not write. A mode that the agent
+   * reports never takes the setting past it.
+   */
+  ownerMode: string
+  /**
    * The fold of the log for the summary (protocol 5.17). Its `ends` hold
    * the fold of each turn with an entry: its `result`, its stop, its deny
    * and its limit, by the shared fold of the thread view and the owner
@@ -460,6 +484,7 @@ function emptyFacts(): Facts {
     seq: 0,
     seenSeq: 0,
     settings: { model: "", permissionMode: "" },
+    ownerMode: "",
     summary: emptySummaryFold(),
     approvals: new Map(),
     questions: new Map(),
@@ -494,6 +519,7 @@ function observe(facts: Facts, entry: Entry) {
         ...(event.effort ? { effort: event.effort } : {}),
         permissionMode: event.permissionMode,
       }
+      facts.ownerMode = event.permissionMode
       return
     case "thread.update":
       if (event.title !== undefined) facts.title = event.title
@@ -505,6 +531,7 @@ function observe(facts: Facts, entry: Entry) {
       }
       if (event.permissionMode !== undefined) {
         facts.settings.permissionMode = event.permissionMode
+        if (event.by !== "agent") facts.ownerMode = event.permissionMode
       }
       return
     case "run.start":
@@ -715,6 +742,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let recovering = false
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
+  /** The last slash commands of the driver. Not in the store. */
+  let commands: readonly SlashCommand[] | null = null
   /** The mode that the agent reported last, and the turn it ran in. */
   let agentMode: { turn: string; mode: string } | null = null
 
@@ -799,6 +828,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // tool call of the same turn.
       if (closed) return
       agentMode = { turn, mode }
+    },
+    modeChanged(mode) {
+      if (closed) return
+      void serial(async () => followAgentMode(mode)).catch(() => undefined)
+    },
+    commands(list) {
+      if (closed) return
+      commands = cleanCommands(list)
+      options.commandCache?.set(facts.provider, facts.place.folder, commands)
+      options.onChange?.()
     },
   }
 
@@ -1033,6 +1072,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       ],
       queued: queueState.queued,
       ...changesField(),
+      ...commandsField(),
     }
   }
 
@@ -1054,6 +1094,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function changesField(): Pick<ThreadState, "changes"> {
     const now = changes.current()
     return now === null ? {} : { changes: now }
+  }
+
+  function commandsField(): Pick<ThreadState, "commands"> {
+    const list =
+      commands ?? options.commandCache?.get(facts.provider, facts.place.folder)
+    return list === undefined ? {} : { commands: [...list] }
   }
 
   /**
@@ -1856,6 +1902,53 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
     }
+  }
+
+  /**
+   * The setting follows a mode that the main agent took by itself: Claude
+   * Code enters plan mode with EnterPlanMode. The change goes through the
+   * log, as a change of the owner does, so the mode pick and the next turn
+   * read it. It never goes past the mode that the owner set: a wider mode
+   * takes the mode of the owner, and with a ranked mode of the owner the
+   * agent goes back to it. With no
+   * mode of the owner that the driver ranks (Claude decides is ""), the
+   * setting follows only the narrowest mode, plan, and any other report
+   * takes it back to the mode of the owner. The runner sends no mode for
+   * it, so the agent keeps the mode it took until its next process. A
+   * caller in an unranked mode counts as the narrowest, so a ranked mode
+   * there would widen the gate.
+   *
+   * When the agent leaves the narrower mode that it took (an approved
+   * ExitPlanMode), the thread goes back to the mode of the owner: the mode
+   * before plan. Claude Code does the same in one process (`prePlanMode` of
+   * claude 2.1.332). But a turn with no task ends its process, and a new
+   * process that starts in plan leaves it for `default`.
+   */
+  async function followAgentMode(reported: string) {
+    if (closed || deleting || driver === null) return
+    const ranks = driver.modes.ranks
+    // A mode that the driver does not rank is no choice of the pick.
+    if (!Object.hasOwn(ranks, reported)) return
+    const rank = (one: string) => ranks[one] ?? 0
+    const owner = facts.ownerMode
+    const setting = facts.settings.permissionMode
+    const bounded = Object.hasOwn(ranks, owner)
+    const leaves = setting !== owner && rank(reported) > rank(setting)
+    let mode = reported
+    if (!bounded) mode = rank(reported) === 0 ? reported : owner
+    else if (leaves || rank(reported) > rank(owner)) mode = owner
+    if (mode !== setting) {
+      const event: ThreadUpdateEvent = {
+        type: "thread.update",
+        permissionMode: mode,
+        by: "agent",
+      }
+      commit({}, [append(undefined, event)])
+    }
+    // An unranked mode has no mode to send: the driver would send its
+    // default mode for it.
+    if (mode !== reported && Object.hasOwn(ranks, mode))
+      await driver.optionsChanged?.().catch(() => undefined)
   }
 
   function writeUpdate(

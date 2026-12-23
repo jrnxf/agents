@@ -102,6 +102,7 @@ import type {
   SessionInfo,
   SessionOption,
   SessionState,
+  SlashCommand,
   TextAnchor,
   ThreadFrom,
   UserMessageEvent,
@@ -993,6 +994,17 @@ export const placeChangesSchema = z.looseObject({
     .optional(),
 })
 
+export const slashCommandSchema = z.looseObject({
+  name: z.string(),
+  description: z.string(),
+  hint: z.string().optional(),
+  source: z
+    .string()
+    .pipe(
+      z.enum(["agent", "repository", "user", "plugin", "skill"]).catch("user"),
+    ),
+})
+
 export const sessionInfoSchema = z.looseObject({
   state: sessionStateSchema,
   reason: z.string().optional(),
@@ -1000,6 +1012,7 @@ export const sessionInfoSchema = z.looseObject({
   options: z.array(sessionOptionSchema),
   queued: z.array(queuedDraftSchema),
   changes: z.union([placeChangesSchema, z.literal("reading")]).optional(),
+  commands: z.array(slashCommandSchema).optional(),
 })
 
 export const openBlockSchema = z.looseObject({
@@ -1125,6 +1138,12 @@ export const threadUpdateEventSchema = z.looseObject({
   effort: z.string().optional(),
   permissionMode: z.string().optional(),
   archived: z.boolean().optional(),
+  /**
+   * `agent` when the agent changed its own mode (Claude Code enters and
+   * leaves plan mode by itself), and absent for a change of the owner.
+   * Any other value reads as the owner too.
+   */
+  by: z.string().optional(),
 })
 export type ThreadUpdateEvent = z.infer<typeof threadUpdateEventSchema>
 
@@ -1413,6 +1432,7 @@ export type SchemaProofs = [
   Expect<Proof<PlaceFileList, typeof placeFileListSchema>>,
   Expect<Proof<PlaceChanges, typeof placeChangesSchema>>,
   Expect<Proof<SessionInfo, typeof sessionInfoSchema>>,
+  Expect<Proof<SlashCommand, typeof slashCommandSchema>>,
   Expect<Proof<OpenBlock, typeof openBlockSchema>>,
   Expect<Proof<OpenToolOutput, typeof openToolOutputSchema>>,
   Expect<Proof<OpenState, typeof openStateSchema>>,

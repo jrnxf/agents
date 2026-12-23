@@ -15,11 +15,11 @@ const FILE = "window.json"
 export const FIRST_SIZE = { width: 1512, height: 945 } as const
 export const LEAST_SIZE = { width: 960, height: 600 } as const
 
-// The traffic lights sit in the top row of the thin sidebar, which is 44
-// points tall (web/src/index.css starts its title after them). They are 12
-// points tall, so a top of 16 puts their center on the center line of that
-// row.
-export const TRAFFIC_LIGHTS = { x: 16, y: 16 } as const
+// The traffic lights sit in the top row of the thin sidebar, which is 52
+// points tall, as each screen header (web/src/index.css starts its lockup
+// after them). They are 12 points tall, so a top of 20 puts their center on
+// the center line of that row.
+export const TRAFFIC_LIGHTS = { x: 16, y: 20 } as const
 
 /** The last size and place of the window, or null. */
 export function readBounds(dataDir: string): Rectangle | null {

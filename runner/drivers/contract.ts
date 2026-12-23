@@ -17,6 +17,7 @@ import {
   storedEventBodySchema,
   type DeltaEvent,
   type Draft,
+  type SlashCommand,
   type StoredEventBody,
   type ThreadTask,
 } from "@jrnxf/agents/chat/protocol"
@@ -119,6 +120,8 @@ export type SinkCall =
   | { kind: "saved"; data: DriverData }
   | { kind: "process"; turn: string; pid: number }
   | { kind: "mode"; turn: string; mode: string }
+  | { kind: "modeChanged"; mode: string }
+  | { kind: "commands"; list: readonly SlashCommand[] }
   | {
       kind: "exited"
       turn: string
@@ -173,6 +176,8 @@ export function recordingSink(
     },
     tasks: (list) => calls.push({ kind: "tasks", list }),
     mode: (turn, mode) => calls.push({ kind: "mode", turn, mode }),
+    modeChanged: (mode) => calls.push({ kind: "modeChanged", mode }),
+    commands: (list) => calls.push({ kind: "commands", list }),
   }
   return {
     sink,

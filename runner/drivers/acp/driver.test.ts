@@ -335,6 +335,54 @@ test("an ACP agent that cannot load a session loses its context between two turn
   }
 })
 
+// The slash menu: an ACP agent sends its commands after `session/new`, out
+// of any turn, and again when they change. The risk: the list never reaches
+// the menu, or an empty list leaves the old commands in it.
+test("the commands of an ACP agent reach the sink, and an empty list clears them", async () => {
+  const record = recordingSink()
+  const commands = (availableCommands: unknown[]) =>
+    update({ sessionUpdate: "available_commands_update", availableCommands })
+  const { driver } = make(
+    [
+      ...boot().slice(0, 1),
+      {
+        method: "session/new",
+        result: { sessionId: session },
+        after: [
+          commands([
+            { name: "init", description: "Write AGENTS.md.", input: null },
+            {
+              name: "review",
+              description: "Review the changes.",
+              input: { hint: " [branch] " },
+            },
+          ]),
+        ],
+      },
+      prompt([commands([]), say("Done.")]),
+    ],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Go."))
+  await record.ended("turn-1")
+  expect(
+    record.calls.flatMap((call) =>
+      call.kind === "commands" ? [call.list] : [],
+    ),
+  ).toEqual([
+    [
+      { name: "init", description: "Write AGENTS.md.", source: "agent" },
+      {
+        name: "review",
+        description: "Review the changes.",
+        hint: "[branch]",
+        source: "agent",
+      },
+    ],
+    [],
+  ])
+})
+
 // Bug: the agent (OpenCode 1.18) starts a call with no input and gives the
 // input and the path in an update, so the step shows no path.
 test("an ACP tool call whose input comes in a later update shows no path", async () => {

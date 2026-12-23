@@ -52,7 +52,8 @@ import {
 import * as React from "react"
 
 import { ChildMark } from "./child-mark"
-import { holdLive, type LiveHold, type LiveWant } from "./live-hold"
+import { holdLive, type LiveHold } from "./live-hold"
+import { liveWant, sameWords } from "./live-want"
 import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
@@ -407,28 +408,6 @@ function SystemLine({ line }: { line: ThreadLine }) {
 }
 
 /**
- * What the live row of the turn wants to show now: the call that runs or
- * "Thinking", no row while a text streams in its place, or the end once the
- * turn ended or a card waits.
- */
-function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
-  if (!turn.running || turn.waiting) {
-    return { key: "end", value: null, kind: "end" }
-  }
-  const row = turn.liveStep
-  return row === null
-    ? { key: "blank", value: null, kind: "blank" }
-    : { key: row.key, value: row, kind: "label" }
-}
-
-/** Whether two rows say the same words: the clock of the turn aside. */
-function sameWords(a: LiveRow | null, b: LiveRow | null): boolean {
-  return a === null || b === null
-    ? a === b
-    : a.verb === b.verb && a.argument === b.argument
-}
-
-/**
  * The live row by the hold rule of `holdLive`, or null for no row. A timer
  * draws the row again when the state that waits can show. The state changes
  * only when the row changes or a new state waits, so a tick of the clock of
@@ -453,8 +432,25 @@ function useLiveRow(turn: ThreadTurn): LiveRow | null {
     )
     return () => clearTimeout(timer)
   }, [wakeAt])
+  // A label stamps its time at render, and paints a frame or more later, so
+  // its hold counted short: 541-552ms on a busy host. The frame that paints
+  // it stamps it again, so the hold counts from the paint.
+  const { key: shownKey, kind: shownKind } = state.shown
+  React.useLayoutEffect(() => {
+    if (shownKind !== "label") return
+    const frame = requestAnimationFrame(() => {
+      const at = Date.now()
+      setPrev((p) =>
+        p === null || p.shown.key !== shownKey || at <= p.shown.since
+          ? p
+          : { ...p, shown: { ...p.shown, since: at } },
+      )
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [shownKey, shownKind])
   const { key, value } = state.shown
   if (key === want.key) return want.value
+  if (key === want.keep?.key) return want.keep.value
   // A label that holds keeps the clock of the turn going while the next
   // label waits.
   if (value === null || want.value === null) return value
@@ -819,7 +815,7 @@ function ReplyText({
         : textFiles(entries, source.seq),
     [entries, source],
   )
-  const whole = useWholeText(files, "Show the whole text")
+  const whole = useWholeText(files, "text")
   const wholeText =
     files === null || whole.texts === null
       ? undefined

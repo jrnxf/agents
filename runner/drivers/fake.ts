@@ -19,6 +19,7 @@ import type {
   DeltaEvent,
   Draft,
   ResultEvent,
+  SlashCommand,
   StoredEventBody,
   ThreadTask,
 } from "@jrnxf/agents/chat/protocol"
@@ -76,6 +77,8 @@ export type FakeDriver = Driver & {
   task(): Promise<string | null>
   /** Reports the list of the live tasks to the sink. */
   reportTasks(list: readonly ThreadTask[]): void
+  /** Reports the list of the slash commands to the sink. */
+  reportCommands(list: readonly SlashCommand[]): void
   /** The ids of the tasks that `stopTask` got, in order. */
   readonly stoppedTasks: readonly string[]
 }
@@ -263,6 +266,9 @@ export function makeFakeDriver(options: {
     },
     reportTasks(list) {
       sink.tasks(list)
+    },
+    reportCommands(list) {
+      sink.commands(list)
     },
     get stoppedTasks() {
       return stoppedTasks

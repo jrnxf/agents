@@ -10,6 +10,10 @@ import {
   findingGrid,
   findingList,
 } from "@/components/known-issues"
+import {
+  COMPOSER_BOX,
+  type ComposerBox,
+} from "@/components/new-thread/composer"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
@@ -31,6 +35,17 @@ import { ticketsBody, ticketsWidth } from "@/routes/tickets"
 /** Gives the skeleton the height that the section had at this width on the last visit. */
 function keepTicketsHeight(el: HTMLElement | null) {
   const box = recall<TicketsBox>(TICKETS_BOX)
+  if (el && box && box.width === el.clientWidth) {
+    el.style.minHeight = `${box.height}px`
+  }
+}
+
+/**
+ * Gives the box of the new thread composer the height that the real one had
+ * at rest at this width on the last visit. Its repository can wrap the foot.
+ */
+function keepComposerHeight(el: HTMLElement | null) {
+  const box = recall<ComposerBox>(COMPOSER_BOX)
   if (el && box && box.width === el.clientWidth) {
     el.style.minHeight = `${box.height}px`
   }
@@ -203,16 +218,22 @@ export function NewThreadSkeleton() {
       aria-busy
       className="flex h-full min-h-0 flex-col"
     >
-      <PageHeader title="New thread" thread />
+      <PageHeader title="New thread" />
       <div className="flex min-h-0 flex-1 flex-col items-center overflow-hidden px-6 pt-6 pb-16">
         <div className={newThreadColumn}>
           <NewThreadHero />
-          {/* The placeholder with no repository picked yet. */}
-          <ComposerSkeleton
-            placeholder="Ask an agent to do something"
-            tools={NEW_THREAD_TOOLS}
-            options={NEW_THREAD_OPTIONS}
-          />
+          {/* The placeholder of an agent that takes text. The box grows to
+              the remembered height, with its foot at the bottom. */}
+          <div
+            ref={keepComposerHeight}
+            className="flex flex-col *:grow *:justify-between"
+          >
+            <ComposerSkeleton
+              placeholder="Ask an agent to do something"
+              tools={NEW_THREAD_TOOLS}
+              options={NEW_THREAD_OPTIONS}
+            />
+          </div>
           <div className="flex justify-center gap-2">
             {["w-28", "w-32", "w-24"].map((width) => (
               <div

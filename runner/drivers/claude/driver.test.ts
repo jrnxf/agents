@@ -45,6 +45,7 @@ import {
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 import { isReadBack } from "./input"
+import { denyLaterRun, readCheckoutDeny } from "./later-run"
 
 import type {
   ApprovalReply,
@@ -1127,6 +1128,8 @@ describe("the Claude driver", () => {
           deny: [
             `Edit(/${dataFolder}/**)`,
             `Edit(/${join(realpathSync(home), "real", "agents")}/**)`,
+            ...denyLaterRun(),
+            ...(await readCheckoutDeny(home)),
           ],
         },
       })
@@ -1774,9 +1777,73 @@ describe("the deny rules of a data folder behind a link", () => {
       await record.ended("turn-1")
       expect(fake.calls[0]?.options?.settings).toEqual({
         permissions: {
-          deny: [`Edit(/${dataFolder}/**)`, `Edit(/${real}/**)`],
+          deny: [
+            `Edit(/${dataFolder}/**)`,
+            `Edit(/${real}/**)`,
+            ...denyLaterRun(),
+            ...(await readCheckoutDeny(root)),
+          ],
         },
       })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+// Bug: a driver that drops the checkout rules lets a thread redirect its
+// worktree's .git file to a git folder of its own, whose `core.fsmonitor`
+// runs at the next `git status`.
+describe("the deny rules of the checkout of the thread", () => {
+  test("name the .git file of a linked worktree", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "claude-tree-")))
+    try {
+      const main = join(root, "main")
+      const tree = join(root, "tree")
+      mkdirSync(main)
+      for (const args of [
+        ["init", "-q"],
+        ["commit", "-q", "--allow-empty", "-m", "first"],
+        ["worktree", "add", "-q", tree],
+      ]) {
+        const done = Bun.spawnSync(
+          [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            ...args,
+          ],
+          {
+            cwd: main,
+            env: {
+              ...process.env,
+              GIT_CONFIG_GLOBAL: "/dev/null",
+              GIT_CONFIG_NOSYSTEM: "1",
+            },
+          },
+        )
+        expect(done.exitCode).toBe(0)
+      }
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: load("text") }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: tree,
+        options: () => ({ mode: "bypassPermissions" }),
+        query: fake.query,
+        now: () => 0,
+        files: join(root, "data", "threads", "t1", "files"),
+        dataFolder: join(root, "data"),
+        realDataFolder: join(root, "data"),
+      })
+      await driver.start("turn-1", { id: "d1", text: "Say hi." })
+      await record.ended("turn-1")
+      const settings = fake.calls[0]?.options?.settings
+      const deny =
+        typeof settings === "object" ? settings.permissions?.deny : undefined
+      expect(deny).toContain(`Edit(/${tree}/.git)`)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
