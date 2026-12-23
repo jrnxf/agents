@@ -32,6 +32,44 @@ test("a Codex command with bidi controls reads as another command", () => {
   )
 })
 
+// Bug: model text that writes an escape, such as "⟨U+202E⟩", draws a
+// chip, so the owner thinks the command hides a character that it does not.
+test("a Codex command that writes an escape draws a hidden character", () => {
+  const asked = approvalAsk(
+    method,
+    {
+      turnId: "t1",
+      itemId: "c1",
+      command: "echo ⟨U+202E⟩ ‹U+200B› ⧼U+2060⟩ x\u202Ey",
+    },
+    lookup,
+  )
+  if (asked === null || !("ask" in asked)) throw new Error("No card.")
+  const parts = asked.ask.parts?.question ?? []
+
+  // The one real hidden character is the one chip, and the written ones
+  // stay text.
+  expect(parts.filter((part) => typeof part !== "string")).toEqual([
+    { hidden: 0x202e },
+  ])
+  expect(parts.join("")).toContain("echo ⟨U+202E⟩ ‹U+200B› ⧼U+2060⟩ x")
+})
+
+// Bug: an older app, which reads only the text, shows a written escape
+// with a lookalike bracket as a real one, or loses the real one.
+test("an older app shows a written Codex escape as a hidden character", () => {
+  const asked = approvalAsk(
+    method,
+    { turnId: "t1", itemId: "c1", command: "echo ‹U+200B› ⧼U+2060⟩ x\u202Ey" },
+    lookup,
+  )
+  if (asked === null || !("ask" in asked)) throw new Error("No card.")
+
+  expect(asked.ask.question).toBe(
+    "Codex wants to run `echo ⟨U+2039⟩U+200B› ⟨U+29FC⟩U+2060⟩ x⟨U+202E⟩y`.",
+  )
+})
+
 // Bug: an approval of a kind that the card does not know shows as a
 // command, so "Allow" approves an action that the owner never saw.
 test("a Codex approval of an unknown kind shows as a command", () => {

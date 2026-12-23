@@ -8,6 +8,7 @@ import type {
   ApprovalEvent,
   ApprovalField,
   ApprovalOption,
+  ApprovalParts,
   ApprovalPullRequest,
   ApprovalUpdateEvent,
   ChangeSummary,
@@ -39,6 +40,8 @@ export type OpenApprovalCard = {
   pullRequest?: ApprovalPullRequest | null
   /** The size of the changes of the card. */
   changes?: ChangeSummary | null
+  /** The texts in pieces, with each hidden character apart. */
+  parts?: ApprovalParts
 }
 
 /**
@@ -117,6 +120,7 @@ export function openCardOf(entries: readonly OpenCardEntry[]): OpenCard | null {
         fields: Array.isArray(event.fields) ? event.fields : [],
         pullRequest: event.pullRequest ?? null,
         changes: event.changes ?? null,
+        ...(event.parts === undefined ? {} : { parts: event.parts }),
       })
     } else if (isApprovalUpdateEvent(event)) {
       open.delete(event.id)

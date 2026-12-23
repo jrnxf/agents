@@ -16,6 +16,7 @@ import type {
   ApprovalField,
   ApprovalOption,
   ApprovalOptionKind,
+  ApprovalParts,
   ApprovalPullRequest,
   ApprovalRequestEvent,
   ApprovalState,
@@ -69,6 +70,7 @@ import type {
   StoredEvent,
   StoredEventBody,
   TextDeltaEvent,
+  TextPart,
   ThinkingDeltaEvent,
   TokenCounts,
   ToolInputEvent,
@@ -492,6 +494,20 @@ export const runCancelEventSchema = z.looseObject({
   cause: z.string().optional(),
 })
 
+export const textPartSchema = z.union([
+  z.string(),
+  z.looseObject({ hidden: z.number().int().min(0).max(0x10ffff) }),
+])
+
+const textPartsSchema = z.array(textPartSchema)
+
+export const approvalPartsSchema = z.looseObject({
+  question: textPartsSchema.optional(),
+  effect: textPartsSchema.optional(),
+  fields: z.array(textPartsSchema).optional(),
+  options: z.array(textPartsSchema).optional(),
+})
+
 export const approvalEventSchema = z.looseObject({
   type: z.literal("approval"),
   id: z.string(),
@@ -509,6 +525,7 @@ export const approvalEventSchema = z.looseObject({
   calls: z.number(),
   state: z.literal("pending"),
   options: z.array(approvalOptionSchema).optional(),
+  parts: approvalPartsSchema.optional(),
 })
 
 export const approvalUpdateEventSchema = z.looseObject({
@@ -1319,6 +1336,8 @@ export type SchemaProofs = [
   Expect<Proof<SteerNowEvent, typeof steerNowEventSchema>>,
   Expect<Proof<NoteEvent, typeof noteEventSchema>>,
   Expect<Proof<RunCancelEvent, typeof runCancelEventSchema>>,
+  Expect<Proof<TextPart, typeof textPartSchema>>,
+  Expect<Proof<ApprovalParts, typeof approvalPartsSchema>>,
   Expect<Proof<ApprovalEvent, typeof approvalEventSchema>>,
   Expect<Proof<ApprovalUpdateEvent, typeof approvalUpdateEventSchema>>,
   Expect<Proof<QuestionState, typeof questionStateSchema>>,

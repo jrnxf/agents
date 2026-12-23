@@ -29,6 +29,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
+import type { TextPart } from "@jrnxf/agents/chat/protocol"
+
 import type { ProtocolClient } from "@/api/protocol-client"
 
 /** The frame of a card, as round 12 draws it: a hairline box, 12 by 14. */
@@ -161,6 +163,70 @@ export function ChildCard({
 /** The answer of `approval.answer`: one of the two of today, or an option. */
 type ApprovalAnswer = "approve" | "deny" | { option: string }
 
+/** A code point as the card names it: `U+202E`. */
+function codePointName(code: number) {
+  return `U+${code.toString(16).toUpperCase().padStart(4, "0")}`
+}
+
+/**
+ * A hidden character as a chip: its code point in a bordered pill, drawn by
+ * the app and not by the text, so model text cannot make one. VS Code
+ * (1.63 and later) does the same in its editor: it highlights each
+ * invisible character, with a hover that explains it. The chip is inline
+ * with a line height of 1, so it does not change the height of the line.
+ */
+function HiddenChip({ code }: { code: number }) {
+  const name = codePointName(code)
+  return (
+    <span
+      data-slot="hidden-char"
+      role="img"
+      aria-label={`Hidden character ${name}`}
+      title={`A hidden character, ${name}. The text holds it, but it shows nothing or changes how the text reads.`}
+      // oxlint-disable-next-line shadcn/no-arbitrary-values -- the chip sits in text of 12 to 13.5px, so it takes a size relative to that text
+      className="mx-px rounded-sm border border-attn/50 bg-attn-soft px-1 font-mono text-[0.8em] leading-none font-medium text-attn"
+    >
+      {name}
+    </span>
+  )
+}
+
+/**
+ * A text of a card: its pieces, with each hidden character as a chip, when
+ * the event sends them, or else its text as it is. An older runner sends
+ * no pieces, and its text holds each escape as text, such as `⟨U+202E⟩`.
+ */
+function ShownText({
+  text,
+  parts,
+}: {
+  text: string
+  parts: readonly TextPart[] | undefined
+}) {
+  if (!Array.isArray(parts)) return text
+  return parts.map((part, index) =>
+    typeof part === "string" ? (
+      // The pieces of one text never move, so their place is their key.
+      <React.Fragment key={index}>{part}</React.Fragment>
+    ) : (
+      <HiddenChip key={index} code={part.hidden} />
+    ),
+  )
+}
+
+/**
+ * The pieces of the item at `index` of a list of pieces, when the list
+ * matches the list of texts by its length. A list that does not match
+ * leaves each text as it is.
+ */
+function partsAt(
+  list: readonly (readonly TextPart[])[] | undefined,
+  index: number,
+  length: number,
+): readonly TextPart[] | undefined {
+  return Array.isArray(list) && list.length === length ? list[index] : undefined
+}
+
 /** "3 files · +120 −14". */
 function changesText(changes: {
   files: number
@@ -219,7 +285,10 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
         <React.Fragment key={`${index}:${field.label}`}>
           <dt className="text-muted-foreground">{field.label}</dt>
           <dd className="max-h-40 min-w-0 overflow-y-auto wrap-break-word whitespace-pre-wrap text-foreground">
-            {field.value}
+            <ShownText
+              text={field.value}
+              parts={partsAt(card.parts?.fields, index, fields.length)}
+            />
           </dd>
         </React.Fragment>
       ))}
@@ -231,6 +300,8 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
 type AnswerButton = {
   key: string
   label: string
+  /** The label in pieces, with each hidden character apart. */
+  labelParts?: readonly TextPart[]
   answer: ApprovalAnswer
   primary: boolean
 }
@@ -247,13 +318,18 @@ export function approvalButtons(card: OpenApprovalCard): AnswerButton[] {
       { key: "deny", label: "Deny", answer: "deny", primary: false },
     ]
   }
-  const lead = card.options.find((option) => option.kind === "allow_once")
-  return card.options.map((option) => ({
-    key: `option:${option.id}`,
-    label: option.label,
-    answer: { option: option.id },
-    primary: option === lead,
-  }))
+  const { options } = card
+  const lead = options.find((option) => option.kind === "allow_once")
+  return options.map((option, index) => {
+    const labelParts = partsAt(card.parts?.options, index, options.length)
+    return {
+      key: `option:${option.id}`,
+      label: option.label,
+      ...(labelParts === undefined ? {} : { labelParts }),
+      answer: { option: option.id },
+      primary: option === lead,
+    }
+  })
 }
 
 /** The note field that opens from a card. */
@@ -327,10 +403,14 @@ export function ApprovalCardView({
           </code>
         </span>
       </CardHead>
-      {question !== "" && <CardText>{question}</CardText>}
+      {question !== "" && (
+        <CardText>
+          <ShownText text={question} parts={card.parts?.question} />
+        </CardText>
+      )}
       {effect !== "" && (
         <CardText className="max-h-40 overflow-y-auto text-ui text-muted-foreground">
-          {effect}
+          <ShownText text={effect} parts={card.parts?.effect} />
         </CardText>
       )}
       <ApprovalFacts card={card} />
@@ -358,7 +438,7 @@ export function ApprovalCardView({
             {pending === button.key && (
               <Spinner aria-label="Sending" className="size-3.5" />
             )}
-            {button.label}
+            <ShownText text={button.label} parts={button.labelParts} />
           </Button>
         ))}
         {!noteOpen && (
