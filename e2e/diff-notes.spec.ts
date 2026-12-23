@@ -116,3 +116,46 @@ test("a tap on a diff row of a phone picks it and takes a note", async ({
     notes: ["src/server/routes.ts:10-11 Name the handlers"],
   })
 })
+
+// Value score: 65. The room below the last rows is code that measures the
+// page, so only a real browser runs it. A close and then a new pick once took
+// the room away at the next scroll, and the last rows stayed under the sheet.
+test("the last rows rise above the sheet after a close and a new pick", async ({
+  page,
+}) => {
+  await openHarness(page)
+  const row = (line: number) =>
+    page.locator('[data-slot="code-block-line"]', {
+      hasText: `route${line} = handler`,
+    })
+  const sheet = page.locator('[data-slot="diff-sheet"]')
+  const title = sheet.locator('[data-slot="drawer-title"]')
+  const rows = page.locator('[data-slot="harness-dialog"] pre')
+  // A scroll sends its event before the next frame.
+  const frame = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    )
+
+  await row(58).getByText("handler(58)").tap()
+  await expect(title).toHaveText("Line 58")
+  await rows.evaluate((element) => {
+    element.scrollTop = element.scrollHeight
+  })
+  await frame()
+  await sheet.getByRole("button", { name: "Drop the pick" }).tap()
+  await expect(sheet).toBeHidden()
+  await row(57).getByText("handler(57)").tap()
+  await expect(title).toHaveText("Line 57")
+  await rows.evaluate((element) => {
+    element.scrollTop -= 300
+  })
+  await frame()
+  await rows.evaluate((element) => {
+    element.scrollTop = element.scrollHeight
+  })
+  await expect.poll(() => gapAbove(row(60), sheet)).toBeGreaterThan(0)
+})

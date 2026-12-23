@@ -58,16 +58,30 @@ export type DiffSheetProps = {
 }
 
 export function DiffSheet(props: DiffSheetProps) {
-  // The sheet shows the last pick while it slides out.
+  // While the sheet slides out, it shows the last pick and the last step.
   const [shown, setShown] = React.useState(props.pick)
+  const [composing, setComposing] = React.useState(props.composing)
   const [text, setText] = React.useState("")
+  // A step of the pick from the sheet keeps the draft. A new pick, by a tap
+  // on another row or after a drop, starts with an empty field.
+  const [stepped, setStepped] = React.useState(false)
+  const [dropped, setDropped] = React.useState(props.pick === null)
   if (props.pick !== null && props.pick !== shown) {
-    // A draft belongs to its lines: a new pick starts with an empty field.
-    if (props.pick.id !== shown?.id) setText("")
+    if (dropped || (!stepped && props.pick.id !== shown?.id)) setText("")
     setShown(props.pick)
+    if (stepped) setStepped(false)
+    if (dropped) setDropped(false)
   }
-  // A drop of the pick drops its draft too.
-  if (props.pick === null && text !== "") setText("")
+  if (props.pick === null && !dropped) setDropped(true)
+  if (props.open && props.composing !== composing) {
+    setComposing(props.composing)
+  }
+  function step(move: () => void) {
+    return () => {
+      setStepped(true)
+      move()
+    }
+  }
   return (
     <Drawer
       open={props.open}
@@ -86,6 +100,10 @@ export function DiffSheet(props: DiffSheetProps) {
         {shown !== null && (
           <DiffSheetContent
             {...props}
+            composing={props.open ? props.composing : composing}
+            onUp={step(props.onUp)}
+            onDown={step(props.onDown)}
+            onNext={step(props.onNext)}
             pick={shown}
             text={text}
             setText={setText}
@@ -248,6 +266,9 @@ export function keepAboveSheet(
   if (high < start + 8) scroller.scrollTop -= start + 48 - high
 }
 
+/** The shrink of the room of a closed sheet, by the box that scrolls the rows. */
+const shrinking = new WeakMap<HTMLElement, () => void>()
+
 /**
  * Gives the last rows room to rise above the sheet: the box that scrolls the
  * rows gets a bottom padding of the height of the sheet and the gap that
@@ -260,14 +281,16 @@ export function roomForSheet(row: HTMLElement, sheet: HTMLElement) {
   for (let at = row.parentElement; at !== null; at = at.parentElement) {
     const { overflowY } = getComputedStyle(at)
     if (overflowY !== "auto" && overflowY !== "scroll") continue
-    // The room of the last sheet may still be there: its padding is not the
-    // padding of the box.
+    // The room of the last sheet may still shrink: this sheet takes it over,
+    // and the padding of the box is the one from before that room.
+    shrinking.get(at)?.()
     const before = at.dataset.sheetRoom ?? at.style.paddingBottom
     at.style.paddingBottom = room()
     // A box that grows with the rows, as a box that scrolls them sideways
     // does, does not scroll them up: the box that does is further out.
     if (at.scrollHeight <= at.clientHeight) {
       at.style.paddingBottom = before
+      delete at.dataset.sheetRoom
       continue
     }
     const scroller = at
@@ -278,13 +301,22 @@ export function roomForSheet(row: HTMLElement, sheet: HTMLElement) {
     observer.observe(sheet)
     return () => {
       observer.disconnect()
-      let held = scroller.style.paddingBottom
+      const stop = () => {
+        scroller.removeEventListener("scroll", shrink)
+        shrinking.delete(scroller)
+      }
       const end = () => {
-        scroller.removeEventListener("scroll", onScroll)
+        stop()
+        scroller.style.paddingBottom = before
         delete scroller.dataset.sheetRoom
       }
-      // The room keeps only the part below the rows in view.
-      const shrink = () => {
+      // The room keeps only the part below the rows in view. With the rows
+      // gone, as after an unmount, the room goes at once.
+      function shrink() {
+        if (!row.isConnected) {
+          end()
+          return
+        }
         const top = scroller.scrollTop
         scroller.style.paddingBottom = before
         const over = top + scroller.clientHeight - scroller.scrollHeight
@@ -293,16 +325,11 @@ export function roomForSheet(row: HTMLElement, sheet: HTMLElement) {
           return
         }
         const own = Number.parseFloat(getComputedStyle(scroller).paddingBottom)
-        held = `${(own || 0) + over}px`
-        scroller.style.paddingBottom = held
+        scroller.style.paddingBottom = `${(own || 0) + over}px`
         scroller.scrollTop = top
       }
-      function onScroll() {
-        // A new sheet took the room, and it shrinks it in its turn.
-        if (scroller.style.paddingBottom === held) shrink()
-        else scroller.removeEventListener("scroll", onScroll)
-      }
-      scroller.addEventListener("scroll", onScroll, { passive: true })
+      shrinking.set(scroller, stop)
+      scroller.addEventListener("scroll", shrink, { passive: true })
       shrink()
     }
   }
