@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
 
-import { paletteGroups, type PaletteAction } from "./palette-view"
+import {
+  paletteGroups,
+  type PaletteAction,
+  type PaletteLogSearch,
+} from "./palette-view"
 
 import type { ListThread } from "@jrnxf/agents/chat/client"
 
@@ -38,6 +42,7 @@ function groups(
   query: string,
   threads: ListThread[] = [],
   actions: PaletteAction[] = ["full-list", "needs-you"],
+  logSearch?: PaletteLogSearch,
 ) {
   return paletteGroups({
     query,
@@ -46,6 +51,7 @@ function groups(
     needsCount: 0,
     actions: new Set(actions),
     now: 2 * DAY,
+    ...(logSearch === undefined ? {} : { logSearch }),
   })
 }
 
@@ -108,5 +114,91 @@ describe("palette", () => {
     expect(found?.items.map((item) => [item.label, item.hint])).toEqual([
       ["Old fix", "Ended 2d"],
     ])
+  })
+
+  test("the text hits come last, once for each thread, from a little before the match", () => {
+    const byTitle = thread("t", "Rebase the agent branch", "main")
+    const byText = thread("x", "Fix the login form", "fix/login")
+    const hit = (id: string, seq: number, snippet: string) => ({
+      source: "runner",
+      thread: id,
+      seq,
+      snippet,
+    })
+    const found = groups("agent", [byTitle, byText], [], {
+      state: "done",
+      words: "agent",
+      search: {
+        hits: [
+          hit("t", 4, "Rebase the agent branch"),
+          hit(
+            "x",
+            9,
+            "We spoke of many things first, and then of the agent that sends mail.",
+          ),
+          // A thread that the list does not hold: no title to show.
+          hit("gone", 2, "an agent of a thread that the list lacks"),
+        ],
+        more: true,
+      },
+    })
+    expect(found.map((group) => group.value)).toEqual([
+      "Go to",
+      "Threads",
+      "Agents",
+      "Messages",
+    ])
+    const messages = found.find((group) => group.value === "Messages")
+    expect(
+      messages?.items.map((item) =>
+        item.kind === "hit"
+          ? [item.thread.summary.id, item.seq, item.label]
+          : [],
+      ),
+    ).toEqual([["x", 9, "…first, and then of the agent that sends mail."]])
+    expect(messages?.refine).toBe(true)
+  })
+
+  test("while the search of new words runs, Enter cannot open a hit of the last words that the new ones do not find", () => {
+    const flaky = thread("f", "Fix the flaky upload", "fix/upload")
+    const login = thread("l", "Fix the login form", "fix/login")
+    const other = thread("t", "Ship the export", "export")
+    const last: PaletteLogSearch = {
+      state: "done",
+      words: "test",
+      search: {
+        hits: [
+          { source: "runner", thread: "f", seq: 3, snippet: "The test fails." },
+          { source: "runner", thread: "l", seq: 5, snippet: "A TESZ test." },
+          { source: "runner", thread: "t", seq: 7, snippet: "Run the test." },
+        ],
+        more: true,
+      },
+    }
+    function messages(query: string) {
+      const found = groups(query, [flaky, login, other], [], last)
+      const group = found.find((one) => one.value === "Messages")
+      return {
+        // The first item of the list is the one that Enter opens.
+        first: found[0]?.items[0]?.value,
+        hits: group?.items.map((item) => item.value),
+        pending: group?.pending,
+        refine: group?.refine,
+      }
+    }
+    // The snippet holds "tesz", in another case.
+    expect(messages("tesz")).toEqual({
+      first: "hit:runner:l",
+      hits: ["hit:runner:l"],
+      pending: false,
+      refine: false,
+    })
+    // No hit holds "tez": skeleton rows, not a hit and not "No match.".
+    expect(messages("tez")).toEqual({
+      first: undefined,
+      hits: [],
+      pending: true,
+      refine: false,
+    })
   })
 })
