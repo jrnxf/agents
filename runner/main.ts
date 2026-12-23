@@ -189,6 +189,7 @@ async function embeddedCli(): Promise<{
 
 async function makeDriver(
   tools: ToolServer,
+  given: string,
   folder: string,
 ): Promise<RunnerOptions["makeDriver"]> {
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
@@ -249,7 +250,8 @@ async function makeDriver(
       cwd: place.folder ?? homedir(),
       records,
       files,
-      dataFolder: folder,
+      dataFolder: given,
+      realDataFolder: folder,
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),
@@ -339,7 +341,9 @@ async function main() {
   const folder = guardFolder(dataFolder())
   // A data folder that the deny rule of a Claude thread cannot pin stops
   // the start with a clear line, before any thread runs (runner spec 5.9).
-  denyWrite(folder)
+  // The rule names the path as given and the real path: the Write tool may
+  // match a rule only by the path that it gets.
+  denyWrite(dataFolder(), folder)
   // The tool server listens before the core starts: the restart rule can
   // resume a cut turn at once, and its driver needs the URL. Until `bind`,
   // each token gets 401.
@@ -349,7 +353,7 @@ async function main() {
     tools: threadTools,
     instructions: toolInstructions,
   })
-  const driver = await makeDriver(tools, folder)
+  const driver = await makeDriver(tools, dataFolder(), folder)
   const name = await runnerName()
   const core: Runner = startRunner({
     folder,
