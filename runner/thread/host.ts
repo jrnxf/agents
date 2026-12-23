@@ -43,14 +43,15 @@ import {
   type ThreadState,
   type ThreadUpdateEvent,
   type UserMessageEvent,
-  emptyTurnEnds,
+  emptySummaryFold,
   firstLine,
   isDeviceFrom,
   lastTurnFailed,
-  noteTurnEntry,
   notesProblem,
   raiseSeen,
-  type ThreadTurnEnds,
+  summaryFacts,
+  type SummaryFacts,
+  type SummaryFold,
 } from "@jrnxf/agents/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
@@ -100,7 +101,7 @@ import type {
   TurnOutcome,
 } from "../queue/types"
 import type { Repositories } from "../repositories/list"
-import type { AgentProcess, StepWrite, Store } from "../store/store"
+import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
 
@@ -306,7 +307,12 @@ export type ThreadFacts = {
   seq: number
   /** The seen mark (protocol 5.16): the last `seq` that the owner saw. */
   seenSeq: number
-}
+  /**
+   * The time in ms that the state got its name, by the runner clock
+   * (protocol 5.17). A restart that keeps the name keeps the time.
+   */
+  stateSince: number
+} & SummaryFacts
 
 /**
  * The `seq` of the last message of the owner in a step: no `from`, or the
@@ -380,11 +386,12 @@ type Facts = {
   seenSeq: number
   settings: ThreadSettings
   /**
-   * The fold of each turn with an entry in the log: its `result`, its stop,
-   * its deny and its limit, by the shared fold of the thread view and the
-   * owner label.
+   * The fold of the log for the summary (protocol 5.17). Its `ends` hold
+   * the fold of each turn with an entry: its `result`, its stop, its deny
+   * and its limit, by the shared fold of the thread view and the owner
+   * label.
    */
-  ends: ThreadTurnEnds
+  summary: SummaryFold
   approvals: Map<string, Approval>
   questions: Map<string, Question>
   lastRunStart?: RunStartEvent
@@ -406,7 +413,7 @@ function emptyFacts(): Facts {
     seq: 0,
     seenSeq: 0,
     settings: { model: "", permissionMode: "" },
-    ends: emptyTurnEnds(),
+    summary: emptySummaryFold(),
     approvals: new Map(),
     questions: new Map(),
   }
@@ -420,7 +427,7 @@ function observe(facts: Facts, entry: Entry) {
     | ThreadUpdateEvent
     | UserMessageEvent
   const { turn } = entry
-  noteTurnEntry(facts.ends, entry)
+  summaryFacts(facts.summary, entry)
   facts.firstAt ??= entry.at
   // A link by branch is the runner's own find, not work of the thread, so
   // an idle thread keeps its place in the sidebar and its age.
@@ -505,17 +512,17 @@ function titleOf(facts: Facts): { title?: string } {
 
 /** The turn has an entry in the log. */
 function hasTurn(facts: Facts, turn: string): boolean {
-  return facts.ends.turns.has(turn)
+  return facts.summary.ends.turns.has(turn)
 }
 
 /** The turn has a `result`. */
 function hasEnded(facts: Facts, turn: string): boolean {
-  return facts.ends.turns.get(turn)?.result != null
+  return facts.summary.ends.turns.get(turn)?.result != null
 }
 
 /** The turn has a `run.cancel`. */
 function wasCancelled(facts: Facts, turn: string): boolean {
-  return facts.ends.turns.get(turn)?.cancelled === true
+  return facts.summary.ends.turns.get(turn)?.cancelled === true
 }
 
 function refused(command: Command, reason: Refusal): Receipt {
@@ -706,6 +713,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry)
   facts.seenSeq = store.seenSeq(thread) ?? 0
+  /** The state name and the time it began (protocol 5.17). */
+  let stateMark: StateMark | null = store.stateMark(thread)
+  /** The store holds `stateMark`: a new thread has no row until its create. */
+  let markStored = stateMark !== null
+  /**
+   * The restart rule ran. Until then the queue has no turn, so the name is
+   * not yet known: a turn cut by a restart reads idle before its resume.
+   */
+  let settled = log === null
   for (const one of store.receipts(thread)) kept.set(one.command.id, one)
   const saved = store.driver(thread)
 
@@ -932,23 +948,47 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     for (const reader of readers) reader(frame)
   }
 
-  function state(): ThreadState {
-    const effort = effortFor(facts.settings.model)
+  function stateName(): ThreadState["state"] {
+    // A stopped host shows as failed until a new host takes the thread.
+    if (closed) return "failed"
     const turn = queueState.turn
     const waiting = [
       ...facts.approvals.values(),
       ...facts.questions.values(),
     ].some((wait) => wait.state === "open" && wait.turn === turn)
+    if (turn !== null) return waiting ? "waiting" : "running"
+    return unavailable !== undefined || lastTurnFailed(facts.summary.ends)
+      ? "failed"
+      : "idle"
+  }
+
+  /**
+   * The time that the state got its name now, by the runner clock. A new
+   * name starts a new time, and the store keeps it beside the name, so a
+   * restart that keeps the name keeps the time (protocol 5.17). Not an
+   * entry: it writes outside the lane, as the seen mark does.
+   */
+  function stateSince(): number {
+    if (!settled && stateMark !== null) return stateMark.since
+    const name = stateName()
+    if (stateMark?.name !== name) {
+      stateMark = { name, since: store.now() }
+      markStored = false
+    }
+    if (!markStored && !closed && !deleting) {
+      markStored = store.setStateMark(thread, stateMark)
+    }
+    return stateMark.since
+  }
+
+  function state(): ThreadState {
+    const effort = effortFor(facts.settings.model)
+    const turn = queueState.turn
+    const name = stateName()
+    stateSince()
     return {
       ...(unavailable !== undefined && { reason: unavailable }),
-      state:
-        turn !== null
-          ? waiting
-            ? "waiting"
-            : "running"
-          : unavailable !== undefined || lastTurnFailed(facts.ends)
-            ? "failed"
-            : "idle",
+      state: name,
       can: {
         send: { whileBusy: "queue", interrupt: true },
         cancel: turn !== null,
@@ -2021,6 +2061,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           throw error
         } finally {
           recovering = false
+          settled = true
         }
       }),
     create: (command) => serial(() => create(command)),
@@ -2039,6 +2080,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       lastAt: facts.lastAt,
       seq: facts.seq,
       seenSeq: facts.seenSeq,
+      stateSince: stateSince(),
+      ...facts.summary.facts,
     }),
     // Not a job of the lane: the mark is not an entry, and a write needs
     // no turn (protocol 5.16). The store calls are sync, so no commit runs

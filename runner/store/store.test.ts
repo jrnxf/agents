@@ -292,6 +292,8 @@ describe("the store", () => {
     side.exec("DROP TABLE pull_requests")
     side.exec("DROP TABLE repositories")
     side.exec("ALTER TABLE threads DROP COLUMN seen_seq")
+    side.exec("ALTER TABLE threads DROP COLUMN state_name")
+    side.exec("ALTER TABLE threads DROP COLUMN state_since")
     side.exec("DROP TABLE attachments")
     side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
@@ -301,6 +303,7 @@ describe("the store", () => {
     const again = store(at)
     expect(again.threads().map((t) => t.id)).toEqual([THREAD])
     expect(again.seenSeq(THREAD)).toBe(0)
+    expect(again.stateMark(THREAD)).toBeNull()
     expect(again.log(THREAD)?.entries.map((e) => e.event.type)).toEqual([
       "thread.start",
     ])

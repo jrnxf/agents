@@ -10,7 +10,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -129,10 +129,19 @@ const VERSION_7 = `
 ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 `
 
-// Version 8: the `repositories` table of the trust mark (runner spec 5.11
+// Version 8: the age of the state of each thread (protocol 5.17, the
+// summary facts). The host sets both columns at its first load. The four
+// facts of the log are not columns: the host folds them from the log, which
+// it reads at load in any case.
+const VERSION_8 = `
+ALTER TABLE threads ADD COLUMN state_name TEXT;
+ALTER TABLE threads ADD COLUMN state_since INTEGER;
+`
+
+// Version 9: the `repositories` table of the trust mark (runner spec 5.11
 // and 5.16), and the marks of the first start of this round.
-const VERSION_8_TABLE = `
-CREATE TABLE repositories (
+const VERSION_9_TABLE = `
+CREATE TABLE IF NOT EXISTS repositories (
   id TEXT PRIMARY KEY NOT NULL,
   folder TEXT NOT NULL UNIQUE,
   repository TEXT,
@@ -150,7 +159,7 @@ CREATE TABLE repositories (
  * that does not hold the temp folder (`canHoldMark`): a mark covers each
  * folder below it, so a mark on a shared folder such as `/tmp` would trust
  * a folder that another user makes there. A folder that is gone gets no
- * row. The step runs once, when the store reaches version 8, so it never
+ * row. The step runs once, when the store reaches version 9, so it never
  * marks a folder again.
  */
 function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
@@ -200,7 +209,8 @@ const STEPS: Step[][] = [
   [VERSION_5],
   [VERSION_6],
   [VERSION_7],
-  [VERSION_8_TABLE, markFirstFolders],
+  [VERSION_8],
+  [VERSION_9_TABLE, markFirstFolders],
 ]
 
 /**
