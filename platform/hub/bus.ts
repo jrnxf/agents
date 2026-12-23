@@ -209,9 +209,10 @@ export function pullStream(
   ) => AsyncGenerator<string, void>,
   onError: (error: unknown) => void,
 ): PullStream {
-  // A stream is quiet between frames, so the 10s default of a request is too
-  // short. The timeout stays on: with it off, a reader that never takes a
-  // byte again would hold its socket for good.
+  // The stream sets its own deadline, and does not lean on the idle timeout
+  // that the server sets for each request (60s today). The timeout stays on:
+  // with it off, a reader that never takes a byte again would hold its
+  // socket for good.
   server?.timeout(request, LIVE_IDLE_SECONDS)
   const abort = new AbortController()
   const closers: (() => void)[] = []

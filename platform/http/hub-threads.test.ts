@@ -961,7 +961,7 @@ async function holdWhenFree(
   path: string,
   as: SignedIn,
 ): Promise<AbortController> {
-  for (;;) {
+  for (let tries = 0; tries < 200; tries += 1) {
     const abort = new AbortController()
     const response = await fetch(new URL(path, base), {
       headers: {
@@ -976,6 +976,7 @@ async function holdWhenFree(
     await response.body?.cancel()
     await Bun.sleep(10)
   }
+  throw new Error(`${path} got no free place after 200 tries`)
 }
 
 // Bug: one device, or a stolen credential, opens streams with no bound and

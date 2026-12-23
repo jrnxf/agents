@@ -11,6 +11,7 @@ import {
 } from "../protocol"
 import {
   follow,
+  type FollowClock,
   initialSessionView,
   parseSseFrame,
   reduceSessionView,
@@ -458,6 +459,7 @@ describe("follow", () => {
   // Bug: the thread view shows "Reconnecting" each 10 to 12 minutes, when
   // the hub ends a quiet stream at its age.
   test("a stream that ends after live subscribes again with no reconnect notice", async () => {
+    const clock = testClock()
     const calls: (Cursor | null)[] = []
     const source: SessionSource = {
       async *subscribe(from) {
@@ -465,17 +467,70 @@ describe("follow", () => {
         if (calls.length === 1) {
           yield { type: "event", cursor: "1", event: runStart }
           yield { type: "live" }
+          clock.at += 15_000
           return
         }
         throw new SessionGoneError()
       },
     }
     const connections: string[] = []
-    await follow(source, new AbortController().signal, {
-      frame: () => undefined,
-      connection: (state) => connections.push(state),
-    })
+    await follow(
+      source,
+      new AbortController().signal,
+      {
+        frame: () => undefined,
+        connection: (state) => connections.push(state),
+      },
+      clock,
+    )
     expect(calls).toEqual([null, "1"])
     expect(connections).toEqual(["open", "not_found"])
   })
+
+  // Bug: a hub that closes each stream at once after live gets one request a
+  // second for good, and the page shows nothing.
+  test("a stream that ends at once after live shows the reconnect notice and backs off", async () => {
+    const clock = testClock()
+    let calls = 0
+    const source: SessionSource = {
+      async *subscribe() {
+        calls += 1
+        if (calls > 3) throw new SessionGoneError()
+        yield { type: "live" }
+      },
+    }
+    const connections: string[] = []
+    await follow(
+      source,
+      new AbortController().signal,
+      {
+        frame: () => undefined,
+        connection: (state) => connections.push(state),
+      },
+      clock,
+    )
+    expect(connections).toEqual([
+      "open",
+      "connecting",
+      "open",
+      "connecting",
+      "open",
+      "connecting",
+      "not_found",
+    ])
+    expect(clock.sleeps).toEqual([1_000, 2_000, 4_000])
+  })
 })
+
+/** A clock that moves only when the test moves it, and never waits. */
+function testClock(): FollowClock & { at: number; sleeps: number[] } {
+  const clock = {
+    at: 0,
+    sleeps: [] as number[],
+    now: () => clock.at,
+    sleep: async (ms: number) => {
+      clock.sleeps.push(ms)
+    },
+  }
+  return clock
+}

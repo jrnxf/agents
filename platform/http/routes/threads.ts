@@ -862,11 +862,14 @@ function entryText(log: string, entry: Entry): string {
  * removal of its credential ends it at once (sign-in spec 5.10). It takes
  * a place in `held`, the count of the copy streams of each credential, and
  * gives it back when it closes, for any cause. A credential that holds
- * `COPY_STREAMS_MAX` gets 429 and no stream.
+ * `COPY_STREAMS_MAX` gets 429 and no stream. A request with no credential
+ * counts under the key `null`. These routes take only a device credential
+ * today, so none comes. A `null` key never equals the string id of a
+ * credential, so it cannot take the places of a real one.
  */
 function open(
   context: RouteContext,
-  held: Map<string, number>,
+  held: Map<string | null, number>,
   what: string,
   frames: (
     signal: AbortSignal,
@@ -874,8 +877,8 @@ function open(
   ) => AsyncGenerator<string, void>,
 ): Response {
   const { credentialId } = context
-  const count = credentialId === null ? 0 : (held.get(credentialId) ?? 0)
-  if (credentialId !== null && count >= COPY_STREAMS_MAX) {
+  const count = held.get(credentialId) ?? 0
+  if (count >= COPY_STREAMS_MAX) {
     const seconds =
       COPY_RETRY_AFTER_MIN_SECONDS +
       Math.floor(Math.random() * (COPY_RETRY_AFTER_SPREAD_SECONDS + 1))
@@ -896,13 +899,13 @@ function open(
     frames,
     logError(what),
   )
+  held.set(credentialId, count + 1)
+  stream.onClose(() => {
+    const left = (held.get(credentialId) ?? 1) - 1
+    if (left > 0) held.set(credentialId, left)
+    else held.delete(credentialId)
+  })
   if (credentialId !== null) {
-    held.set(credentialId, count + 1)
-    stream.onClose(() => {
-      const left = (held.get(credentialId) ?? 1) - 1
-      if (left > 0) held.set(credentialId, left)
-      else held.delete(credentialId)
-    })
     stream.onClose(connections.join(credentialId, () => stream.close()))
   }
   return stream.response
@@ -928,7 +931,7 @@ function copyRoutes(
   const keepaliveMs = deps.keepaliveMs ?? COPY_KEEPALIVE_MS
   const maxAgeMs = deps.maxAgeMs ?? defaultMaxAgeMs
   /** The open copy streams of each credential of this server. */
-  const held = new Map<string, number>()
+  const held = new Map<string | null, number>()
 
   async function summariesOf(
     rows: readonly CopyListRow[],
