@@ -102,7 +102,7 @@ function within(pick: Pick | null, index: number): boolean {
   )
 }
 
-/** "Line 2", "Line 2, removed", "Lines 2-3" or "Lines −4 to +3". */
+/** "Line 2", "Line −2", "Lines 2-3", "Lines −2-3" or "Lines −4 to +3". */
 function rangeName(
   lines: readonly DiffLine[],
   lo: number,
@@ -110,7 +110,8 @@ function rangeName(
   anchor: DiffAnchor,
 ): string {
   if (lo !== hi) return `Lines ${diffLineRange(anchor)}`
-  return `Line ${anchor.end}${lines[lo]?.kind === "removed" ? ", removed" : ""}`
+  // One line takes the form of a range: "−" marks a line of the old file.
+  return `Line ${lines[lo]?.kind === "removed" ? "−" : ""}${anchor.end}`
 }
 
 /** The next line of a file from `from`, one step in `step`, or `from`. */
