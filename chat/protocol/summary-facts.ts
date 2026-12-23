@@ -18,6 +18,7 @@ import {
   type LatestEvent,
   type LimitStop,
 } from "./thread"
+import { LINE_MARK } from "./title"
 
 import type {
   ApprovalEvent,
@@ -98,12 +99,90 @@ export function emptySummaryFold(): SummaryFold {
  * surrogates. Leading blank lines and spaces do not count.
  */
 export function oneLine(text: string, max = LATEST_TEXT_MAX): string {
-  const line = (text.trimStart().split(/\r\n|\r|\n/, 1)[0] ?? "").trimEnd()
+  return cutLine(firstLineOf(text), max)
+}
+
+/** The first line of a text. Leading blank lines and spaces do not count. */
+function firstLineOf(text: string): string {
+  return (text.trimStart().split(/\r\n|\r|\n/, 1)[0] ?? "").trimEnd()
+}
+
+/** A line cut to `max` code units, with `…`, between two characters. */
+function cutLine(line: string, max: number): string {
   if (line.length <= max) return line
   let end = max - 1
   const last = line.charCodeAt(end - 1)
   if (last >= 0xd800 && last <= 0xdbff) end -= 1
   return `${line.slice(0, end)}…`
+}
+
+// --- Plain text --------------------------------------------------------------
+
+/** A code span: a run of backticks, its text, and the same run again. */
+const CODE_SPAN = /(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g
+
+/** The place of a code span while the marks around it go. */
+const HELD_SPAN = /\uE000(\d+)\uE001/g
+
+/**
+ * A link or an image: `[text](url)`. The text may hold one level of
+ * brackets, and the url one level of parentheses, with an optional title.
+ */
+const LINK =
+  /!?\[((?:[^[\]]|\[[^[\]]*\])*)\]\((?:[^()\s]|\([^()\s]*\))*(?:\s+"[^"]*")?\)/g
+
+/** Bold and italic at once: `***text***`. */
+const STRONG_EMPHASIS = /\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*/g
+
+/** Bold with stars: `**text**`, with no space inside the marks. */
+const STRONG = /\*\*(?=\S)(.+?)(?<=\S)\*\*/g
+
+/**
+ * Bold with underscores, at the edges of words: `__text__`. A name such as
+ * `__init__` or `__init__.py` is no bold, so it keeps its marks.
+ */
+const UNDERSCORE_STRONG =
+  /(?<=^|\s)__(?=\S)(.+?)(?<=\S)__(?=$|\s|[,;:!?)]|\.(?:\s|$))/g
+
+/** A strike: `~~text~~`. */
+const STRIKE = /~~(?=\S)(.+?)(?<=\S)~~/g
+
+/** The first line of a code fence. */
+const FENCE = /^(```|~~~)/
+
+/**
+ * A line without its inline markdown marks, as the message list of a chat
+ * app shows a preview (spec 5.17): the mark of a heading, a list or a quote,
+ * links, bold, strikes and code spans. The text of a code span stays as it
+ * came, and a mark with no pair stays, so `2 ** 3` keeps its stars.
+ */
+export function plainLine(line: string): string {
+  const spans: string[] = []
+  const held = line
+    .replace(LINE_MARK, "")
+    .replace(CODE_SPAN, (_whole, _ticks: string, text: string) => {
+      // A space at each end pads a code span (CommonMark).
+      const padded =
+        text.length > 2 && text.startsWith(" ") && text.endsWith(" ")
+      spans.push(padded ? text.slice(1, -1) : text)
+      return `\uE000${spans.length - 1}\uE001`
+    })
+  return held
+    .replace(LINK, "$1")
+    .replace(STRONG_EMPHASIS, "$1")
+    .replace(STRONG, "$1")
+    .replace(UNDERSCORE_STRONG, (whole, text: string) =>
+      // One word in underscores is a name (`__init__`), not bold.
+      /\s/.test(text) ? text : whole,
+    )
+    .replace(STRIKE, "$1")
+    .replace(HELD_SPAN, (whole, at: string) => spans[Number(at)] ?? whole)
+    .trim()
+}
+
+/** The text of a latest event: the first line, plain, then cut. */
+function latestText(text: string): string {
+  return cutLine(plainLine(firstLineOf(text)), LATEST_TEXT_MAX)
 }
 
 // --- The argument of a tool --------------------------------------------------
@@ -180,13 +259,16 @@ function latestOf(event: { type: string }): LatestEvent | null {
     case "user.message":
       return {
         kind: "message",
-        text: oneLine((event as UserMessageEvent).text),
+        text: latestText((event as UserMessageEvent).text),
       }
     case "step.end": {
       const { kind, text } = event as StepEndEvent
-      return kind === "text" && text !== undefined && text.trim() !== ""
-        ? { kind: "text", text: oneLine(text) }
-        : null
+      if (kind !== "text" || text === undefined) return null
+      // A reply that opens with code has no words to show: the row keeps
+      // its last event, or the line of the result.
+      if (FENCE.test(firstLineOf(text))) return null
+      const line = latestText(text)
+      return line === "" ? null : { kind: "text", text: line }
     }
     case "tool.input": {
       const { toolName, input } = event as ToolInputEvent
@@ -208,7 +290,7 @@ function latestOf(event: { type: string }): LatestEvent | null {
       const first = (event as QuestionEvent).questions[0]
       return first === undefined
         ? null
-        : { kind: "question", text: oneLine(first.question) }
+        : { kind: "question", text: latestText(first.question) }
     }
     case "result": {
       const { status, subtype } = event as ResultEvent
