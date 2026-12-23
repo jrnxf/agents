@@ -58,6 +58,7 @@ import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
 import { ChildCard } from "./thread-cards"
+import { ThreadFiles } from "./thread-files"
 import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
 import { useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
@@ -861,19 +862,28 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
           // A message has no id of its own, and the messages never reorder.
           key={index}
         >
-          <div
-            data-slot="thread-message"
-            // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
-            className="mb-1 max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
-          >
-            <ThreadMessage text={message.text} />
-            {message.notes !== undefined && (
-              <NoteList
-                notes={message.notes}
-                className={message.text === "" ? undefined : "mt-2"}
-              />
+          {message.attachments !== undefined &&
+            message.attachments.length > 0 && (
+              <ThreadFiles files={message.attachments} />
             )}
-          </div>
+          {/* A message of files alone shows no empty bubble. */}
+          {(message.text !== "" ||
+            message.notes !== undefined ||
+            (message.attachments?.length ?? 0) === 0) && (
+            <div
+              data-slot="thread-message"
+              // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+              className="mb-1 max-w-[84%] self-end rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap"
+            >
+              <ThreadMessage text={message.text} />
+              {message.notes !== undefined && (
+                <NoteList
+                  notes={message.notes}
+                  className={message.text === "" ? undefined : "mt-2"}
+                />
+              )}
+            </div>
+          )}
           <TakenLine draft={message.draftId} />
         </React.Fragment>
       ))}

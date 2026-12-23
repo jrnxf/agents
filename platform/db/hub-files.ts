@@ -86,6 +86,23 @@ export async function runnerNamesFile(
 }
 
 /**
+ * True when an entry of a live copy of any runner names the file: a file
+ * that the Mac sends, so a device that reads it before it comes gets
+ * `file_pending` (issue 11).
+ */
+export async function entryNamesFile(db: Db, sha256: string): Promise<boolean> {
+  const rows = await run(
+    db.orm
+      .select({ sha256: threadFiles.sha256 })
+      .from(threadFiles)
+      .innerJoin(threadCopies, eq(threadCopies.threadId, threadFiles.threadId))
+      .where(and(eq(threadFiles.sha256, sha256), isNull(threadCopies.goneAt)))
+      .limit(1),
+  )
+  return rows.length > 0
+}
+
+/**
  * The files that the waiting and sent commands of the mailbox name: of one
  * runner, or of each runner with null. A refused command waits for no file.
  */

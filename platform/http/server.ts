@@ -33,7 +33,7 @@ import {
 } from "./router"
 import { accessRoutes } from "./routes/access"
 import { agentRoutes } from "./routes/agents"
-import { attachmentRoutes } from "./routes/attachments"
+import { attachmentRoutes, hubAttachmentRoutes } from "./routes/attachments"
 import { controlRoutes } from "./routes/controls"
 import { credentialRoutes } from "./routes/credentials"
 import { eventRoutes } from "./routes/events"
@@ -281,7 +281,10 @@ export function defaultRoutes(
     ...(deps.line?.routes ?? []),
     ...(deps.hubFiles === undefined
       ? []
-      : hubFileRoutes({ db: deps.db, store: deps.hubFiles })),
+      : [
+          ...hubFileRoutes({ db: deps.db, store: deps.hubFiles }),
+          ...hubAttachmentRoutes({ db: deps.db, store: deps.hubFiles }),
+        ]),
     ...accessRoutes(deps, config.publicOrigin),
   ]
 }

@@ -168,6 +168,11 @@ test("a route with no public mark answers a request with no credential", async (
     "GET /v1/test/line",
     "PUT /v1/runner/files/:sha256",
   ])
+  // The file paths of a device (hub copy issue 11) are in the walk above, so
+  // each answered 401 with no credential.
+  const names = routeTable().map((row) => row.name)
+  expect(names).toContain("POST /v1/attachments")
+  expect(names).toContain("GET /v1/attachments/:id")
 
   // A path or a method with no route tells nothing without a credential.
   for (const [method, path] of [
