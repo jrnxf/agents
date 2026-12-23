@@ -88,7 +88,7 @@ export const WATCH_PACE: WatchPace = {
 
 /** The refusal of a command that a stop of the runner cut short. */
 export const STOPPED =
-  "The runner stopped during this command, so it can have run or not. Refresh the pull request before you try again."
+  "The runner stopped during this command, and the command may or may not have run. Refresh the pull request before you try again."
 
 export type WatchOptions = {
   github: GithubClient
