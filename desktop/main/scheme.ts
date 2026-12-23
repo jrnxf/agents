@@ -5,14 +5,16 @@
 import { readFile, stat } from "node:fs/promises"
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
+import { HUB_BRIDGE_PATH } from "../contract"
+
 /** The scheme and the host of the app origin. */
 export const APP_SCHEME = "app"
 const APP_HOST = "app"
 
-// The policy of each answer outside /runner/. `frame-src 'none'` still lets
-// a `srcdoc` frame load (the agent HTML part): the hidden Electron check
-// proves it. The hub origin joins `connect-src` and `img-src` when a hub is
-// paired (spec section 5.4).
+// The policy of each answer outside /runner/ and /hub/. `frame-src 'none'`
+// still lets a `srcdoc` frame load (the agent HTML part): the hidden
+// Electron check proves it. The window reads the hub through app://app/hub/
+// (sign-in spec 5.7), so no hub origin joins `connect-src` or `img-src`.
 //
 // `style-src` allows inline styles, as the service policy does
 // (platform/http/server.ts): react-zoom-pan-pinch, of the agent diagram, adds
@@ -65,6 +67,7 @@ export type Target =
   | { kind: "index" }
   | { kind: "api" }
   | { kind: "runner" }
+  | { kind: "hub" }
   | { kind: "missing" }
 
 function inside(dir: string, path: string): boolean {
@@ -93,6 +96,7 @@ export async function targetOf(
   if (path.includes("\0") || path.includes("\\")) return { kind: "missing" }
   if (path === "/runner" || path.startsWith("/runner/"))
     return { kind: "runner" }
+  if (isHubPath(path)) return { kind: "hub" }
   if (path === "/api" || path.startsWith("/api/")) return { kind: "api" }
 
   const file = resolve(root, `.${path}`)
@@ -126,14 +130,20 @@ async function file(path: string): Promise<Response> {
   return new Response(await readFile(path), { headers: headers(type) })
 }
 
+/** A decoded path under /hub/. */
+function isHubPath(path: string): boolean {
+  return path === HUB_BRIDGE_PATH || path.startsWith(`${HUB_BRIDGE_PATH}/`)
+}
+
 /**
  * The handler of `protocol.handle('app', …)`. `root` is the web build
- * folder. `runner` takes the paths under `/runner/` (the bridge, bridge.ts).
- * With none, they answer 404.
+ * folder. `runner` takes the paths under `/runner/` and `hub` the paths
+ * under `/hub/` (the bridges, bridge.ts). With none, they answer 404.
  */
 export function appScheme(
   root: string,
   runner?: (request: Request) => Promise<Response>,
+  hub?: (request: Request) => Promise<Response>,
 ) {
   const base = resolve(root)
   return async (request: Request): Promise<Response> => {
@@ -158,6 +168,8 @@ export function appScheme(
         )
       case "runner":
         return runner ? runner(request) : notFound()
+      case "hub":
+        return hub ? hub(request) : notFound()
       case "missing":
         return notFound()
     }
@@ -174,15 +186,26 @@ export function isAppUrl(raw: string): boolean {
   }
 }
 
+/** The decoded path of a URL of the app origin, or null for another URL. */
+function appPathOf(raw: string): string | null {
+  if (!isAppUrl(raw)) return null
+  const { pathname } = new URL(raw)
+  try {
+    return decodeURIComponent(pathname)
+  } catch {
+    // A path that does not decode names no file and no bridge path.
+    return pathname
+  }
+}
+
 /** True for a URL under app://app/runner/. */
 export function isRunnerUrl(raw: string): boolean {
-  if (!isAppUrl(raw)) return false
-  const { pathname } = new URL(raw)
-  let path = pathname
-  try {
-    path = decodeURIComponent(pathname)
-  } catch {
-    // A path that does not decode names no file and no runner path.
-  }
-  return path === "/runner" || path.startsWith("/runner/")
+  const path = appPathOf(raw)
+  return path !== null && (path === "/runner" || path.startsWith("/runner/"))
+}
+
+/** True for a URL under app://app/hub/. */
+export function isHubUrl(raw: string): boolean {
+  const path = appPathOf(raw)
+  return path !== null && isHubPath(path)
 }

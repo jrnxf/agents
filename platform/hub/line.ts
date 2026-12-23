@@ -30,9 +30,10 @@ import {
   type VersionRange,
 } from "@jrnxf/agents/chat/protocol"
 
-import { connections } from "../access/connections"
+import { connections as openConnections } from "../access/connections"
 import { refreshCredentialUse } from "../access/credential"
 import { joinLine, lineCheck } from "../access/line"
+import { hubIdReader } from "../db/access"
 import {
   copyEntries,
   copyGone,
@@ -171,7 +172,7 @@ export type JoinConnections = (
   close: () => void,
 ) => () => void
 
-export const defaultConnections: JoinConnections = joinLine(connections)
+export const defaultConnections: JoinConnections = joinLine(openConnections)
 
 /** What the hub sends to the app streams of a watched thread. */
 export type LiveFrame = LineDelta | LineSnapshot
@@ -256,6 +257,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
   const log =
     options.log ?? ((message: string) => console.warn(`line: ${message}`))
   const now = options.now ?? (() => new Date())
+  // The id of the hub, which `welcome` names (sign-in spec 5.8).
+  const hubIdOf = hubIdReader(db)
 
   // Each socket that is open, welcomed or not.
   const sockets = new Set<Line>()
@@ -337,8 +340,11 @@ export function createLineServer(options: LineServerOptions): LineServer {
       closeLine(line, LINE_CLOSE.versionRunner)
       return
     }
+    const hub = await hubIdOf()
+    if (line.closed) return
     const at = now()
-    const name = Array.from(frame.name)
+    // `hub_runners.name` is a text column, which refuses U+0000.
+    const name = Array.from(frame.name.replaceAll("\u0000", ""))
       .slice(0, RUNNER_NAME_MAX_LENGTH)
       .join("")
     // The hello passed its checks, so the timer stops before the write. A
@@ -352,7 +358,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
     lines.set(frame.runner, line)
     line.runner = frame.runner
     line.heardAt = at.getTime()
-    send(line, { type: "welcome", version })
+    send(line, { type: "welcome", version, hub })
     ready(frame.runner)
   }
 
@@ -366,7 +372,11 @@ export function createLineServer(options: LineServerOptions): LineServer {
       const result = await copyIndex(db, runner, item)
       if (line.closed) return
       if (result.kind === "refused") {
-        logOnce(line, `index:${item.thread}`, result.reason.message)
+        logOnce(
+          line,
+          `index:${item.thread}:${result.reason.code}`,
+          result.reason.message,
+        )
         continue
       }
       owners.set(item.thread, runner)
@@ -438,7 +448,11 @@ export function createLineServer(options: LineServerOptions): LineServer {
       case "entries": {
         const result = await copyEntries(db, runner, each)
         if (result.kind === "refused") {
-          logOnce(line, `entries:${each.thread}`, result.reason.message)
+          logOnce(
+            line,
+            `entries:${each.thread}:${result.reason.code}`,
+            result.reason.message,
+          )
           return
         }
         for (const reply of result.reply) send(line, reply)
@@ -447,14 +461,22 @@ export function createLineServer(options: LineServerOptions): LineServer {
       case "state": {
         const result = await copyState(db, runner, each)
         if (result.kind === "refused") {
-          logOnce(line, `state:${each.thread}`, result.reason.message)
+          logOnce(
+            line,
+            `state:${each.thread}:${result.reason.code}`,
+            result.reason.message,
+          )
         }
         return
       }
       case "gone": {
         const result = await copyGone(db, runner, each.thread, now())
         if (result.kind === "refused") {
-          logOnce(line, `gone:${each.thread}`, result.reason.message)
+          logOnce(
+            line,
+            `gone:${each.thread}:${result.reason.code}`,
+            result.reason.message,
+          )
           return
         }
         // A later frame of the thread is of a thread that the runner no

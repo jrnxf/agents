@@ -7,6 +7,7 @@ import { usePlanLimits } from "@/api/limits"
 import { quotaOfLimits } from "@/api/limits-view"
 import { useUsage } from "@/api/queries"
 import { quotaOf, type Quota } from "@/api/workspace-view"
+import { useHubRefusedDevice } from "@/app/thread-list"
 import { PageHeader } from "@/components/page"
 import { useMinute } from "@/hooks/use-minute"
 import { readsHost } from "@/lib/shell"
@@ -22,14 +23,24 @@ export function hostLoader<Args extends unknown[], Result>(
   return (...args) => (readsHost ? load(...args) : undefined)
 }
 
-/** The line of a host screen in the shell: no hub, so no data. */
+/** The words of a screen whose hub refused this device (sign-in spec 5.11). */
+export const HUB_REMOVED_LINE =
+  "This device was removed from the hub. Pair again."
+
+/**
+ * The line of a host screen in the shell, in place of its data: no hub yet,
+ * or a hub that refused this device. The runner threads stay either way.
+ */
 export function PairHubLine({ className }: { className?: string }) {
+  const removed = useHubRefusedDevice()
   return (
     <p
       data-slot="pair-hub"
+      data-state={removed ? "removed" : "none"}
+      role={removed ? "alert" : undefined}
       className={cn("text-ui leading-5 text-muted-foreground", className)}
     >
-      Pair a hub to see this.
+      {removed ? HUB_REMOVED_LINE : "Pair a hub to see this."}
     </p>
   )
 }

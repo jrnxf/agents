@@ -275,7 +275,7 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 | Direction | Frame | Meaning |
 |---|---|---|
 | Runner to hub | `hello` | The version, and the id and the name of the runner. Optional: `versions: { min, max }`, each version that the runner speaks (section 5.10) |
-| Hub to runner | `welcome` | The version |
+| Hub to runner | `welcome` | The version, and `hub`: the id of the hub, as `GET /v1/info` gives it |
 | Runner to hub | `index` | For each thread: its log id, its last `seq` and its summary |
 | Hub to runner | `want` | A thread, and the `seq` that the copy holds |
 | Runner to hub | `entries` | The entries of one thread after that `seq`, in order. At most 500, and at most 1 MB |
@@ -289,6 +289,10 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 | Runner to hub | `machine` | The numbers of the Mac, each 60s: `{ turns, cpu, memory: { used, total }, disk: { free } }` (hub copy spec 5.12). The hub keeps the last one |
 | Both | `seen` | The seen mark of a thread grew on this side (section 5.16) |
 | Both | `ping`, `pong` | The line is alive |
+
+The `hub` of `welcome` is required. The runner checks it against the id in its `hub.json`, and closes a line to another hub with `hub_mismatch` (sign-in spec 5.8).
+
+A required field breaks rule 7, and this one is a deliberate exception. It came with no new protocol version, for two reasons. An older reader is safe: the schema is a loose object, so a reader that does not know `hub` skips it, and no line client read the old `welcome` then (hub copy issue 04 was not built). The case that remains is a new runner and an older hub that was not deployed again: that hub sends a `welcome` with no `hub`. So a runner that gets a `welcome` with no `hub` closes the line, stops its tries and says "Update the hub", the same as for a `welcome` with a version that it does not speak (hub copy spec 5.4).
 
 The rules of the copy:
 
@@ -567,7 +571,8 @@ The owner picked six flat fields that the source works out (section 6, the picks
 - Each text value is one line, with no line break, and at most 160 characters (UTF-16 code units, the `length` of a string). The source cuts a longer value between two characters and adds `…`. A kind has at most two text values, and a code unit is at most 3 bytes in UTF-8. So the field is about 360 bytes for plain text, and at most about 1 KB.
 - `toolArgument` moves from `chat/client/steps.ts` to `chat/protocol`, with `stepArgument`: the field of a built-in tool (the command of Bash, the path of Read, the pattern of Grep, the subagent and the task of Agent), else `toolArgument`. The runner and the step lines both read `stepArgument`, so a row names the argument of its step.
 - A reader maps a kind that it does not know to absent. The row then shows the title, as with no field (rule 7). The schema keeps such a value as it came, so a hub that stores the summary keeps it. A later round can add a kind.
-- The app shows a text value as plain text: it drops the inline markdown marks (headings, bold, code spans, links), as the message list of a chat app shows a preview. The source sends the text as it came.
+- A text value is plain text, as the message list of a chat app shows a preview. The source takes the first line of words, outside any code block, and drops its inline markdown marks before the cut (`plainLine`): the mark of a heading, a list or a quote, links, bold, strikes and the backticks of a code span. The text of a code span stays as it came. A mark with no pair stays (`2 ** 3`), and a word in double underscores is a name (`__init__`), not bold. The source reads at most the first 2048 characters of that line.
+- A text step of code alone gives no `latestEvent`: it has no words to show. The row keeps its last event, or the line of the `result`. A message or a question of code alone gives an empty `text`.
 - The app words each kind with the function that words its step lines (`chat/client`). The push of the hub uses the same function. So a change of words needs no new runner, and a row and its thread view never differ.
 
 ### 5.18 The "needs you" mark
