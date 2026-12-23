@@ -41,9 +41,12 @@ const OUTPUT_TAIL_BYTES = 65_536
  * Config of each call. It wins over each file of the folder:
  * - no hook runs (`pre-push`, `reference-transaction`, `pre-auto-gc`);
  * - no file system monitor runs;
- * - no `gc` or `maintenance` runs after a fetch.
+ * - no `gc` or `maintenance` runs after a fetch;
+ * - no missing object is fetched from a promisor remote, as a fetch runs
+ *   the `uploadpack` or `core.sshCommand` of the config.
  */
 export const SAFE_CONFIG = [
+  "--no-lazy-fetch",
   "-c",
   "core.hooksPath=/dev/null",
   "-c",
@@ -53,6 +56,18 @@ export const SAFE_CONFIG = [
   "-c",
   "gc.auto=0",
 ]
+
+/**
+ * The environment keys that turn off each trace2 target. Git reads a
+ * target from the global and system config too, and appends each call to
+ * that file, so a config line could make git write to any file of the
+ * owner. A key of the environment wins over the config.
+ */
+export const NO_TRACE = {
+  GIT_TRACE2: "0",
+  GIT_TRACE2_EVENT: "0",
+  GIT_TRACE2_PERF: "0",
+}
 
 const MISSING_OBJECTS =
   "The commit of this branch is not in this folder's own objects."
@@ -76,33 +91,31 @@ async function git(
   const limitMs = more.limitMs ?? LOCAL_LIMIT_MS
   let done: LimitedRun
   try {
-    done = await runLimited(
-      [ownerTool("git"), "--no-lazy-fetch", ...SAFE_CONFIG, ...args],
-      {
-        limitMs,
-        cwd: folder,
-        output: "pipe",
-        tailBytes: OUTPUT_TAIL_BYTES,
-        ...(more.signal === undefined ? {} : { signal: more.signal }),
-        env: {
-          ...process.env,
-          // A runner started from another checkout must not inherit its
-          // repository or object store.
-          GIT_DIR: undefined,
-          GIT_COMMON_DIR: undefined,
-          GIT_WORK_TREE: undefined,
-          GIT_OBJECT_DIRECTORY: undefined,
-          GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-          ...more.env,
-          // ssh and a credential helper come from a trusted folder too.
-          PATH: trustedPath(),
-          GIT_TERMINAL_PROMPT: "0",
-          // The Git Credential Manager opens no window.
-          GCM_INTERACTIVE: "never",
-          LC_ALL: "C",
-        },
+    done = await runLimited([ownerTool("git"), ...SAFE_CONFIG, ...args], {
+      limitMs,
+      cwd: folder,
+      output: "pipe",
+      tailBytes: OUTPUT_TAIL_BYTES,
+      ...(more.signal === undefined ? {} : { signal: more.signal }),
+      env: {
+        ...process.env,
+        // A runner started from another checkout must not inherit its
+        // repository or object store.
+        GIT_DIR: undefined,
+        GIT_COMMON_DIR: undefined,
+        GIT_WORK_TREE: undefined,
+        GIT_OBJECT_DIRECTORY: undefined,
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+        ...more.env,
+        // ssh and a credential helper come from a trusted folder too.
+        PATH: trustedPath(),
+        GIT_TERMINAL_PROMPT: "0",
+        // The Git Credential Manager opens no window.
+        GCM_INTERACTIVE: "never",
+        LC_ALL: "C",
+        ...NO_TRACE,
       },
-    )
+    })
   } catch (error) {
     if (error instanceof TimeLimitReached) {
       throw new GitError(`git took more than ${limitMs / 1000}s and stopped.`)

@@ -31,7 +31,7 @@ import { lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
-import { SAFE_CONFIG } from "../github/git"
+import { NO_TRACE, SAFE_CONFIG } from "../github/git"
 import { ownerTool, trustedPath } from "../system/tools"
 
 /**
@@ -128,9 +128,10 @@ export function newChangesMemo(): ChangesMemo {
 /**
  * Runs git, and gives its output. A code that is not 0 is for the caller.
  * It throws when git cannot start, and `ChangesTimeout` when `signal`
- * aborts. Each call takes `SAFE_CONFIG`, so no hook and no file system
- * monitor of the config of the place runs. A call that reads files of the
- * work tree takes `noFilters` too, as `config`.
+ * aborts. Each call takes `SAFE_CONFIG`, so no hook, file system monitor
+ * or lazy fetch of the config of the place runs, and `NO_TRACE`, so git
+ * writes no trace file. A call that reads files of the work tree takes
+ * `noFilters` too, as `config`.
  */
 async function git(
   cwd: string,
@@ -154,6 +155,7 @@ async function git(
       // of the agent or of the owner.
       GIT_OPTIONAL_LOCKS: "0",
       LC_ALL: "C",
+      ...NO_TRACE,
       ...config,
     },
   })
@@ -211,7 +213,8 @@ async function noFilters(
   if (found.code === 1) return {}
   const names = new Set<string>()
   for (const key of ok(found, "config").split("\n")) {
-    const name = /^filter\.(.+)\.(?:clean|smudge|process)$/s.exec(key)?.[1]
+    // The name can be empty: `[filter ""]`, which `filter=` names.
+    const name = /^filter\.(.*)\.(?:clean|smudge|process)$/s.exec(key)?.[1]
     if (name !== undefined) names.add(name)
   }
   // Keys that the environment of the runner holds already stay first.
@@ -402,7 +405,7 @@ async function countAgainstBlob(
       signal,
       stdout: "pipe",
       stderr: "ignore",
-      env: { ...process.env, PATH: trustedPath() },
+      env: { ...process.env, PATH: trustedPath(), ...NO_TRACE },
     },
   )
   const [code, diff] = await Promise.all([

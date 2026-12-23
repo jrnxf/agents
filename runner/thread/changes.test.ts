@@ -1,9 +1,17 @@
 // The tests of the changes of a place (thread protocol spec 5.3): each one
 // reads a git repository of its own in a temp folder.
 import { afterEach, describe, expect, jest, test } from "bun:test"
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
-import { mkdirSync, watch, type FSWatcher } from "node:fs"
-import { chmodSync, readdirSync } from "node:fs"
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  unlinkSync,
+  watch,
+  writeFileSync,
+  type FSWatcher,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
@@ -701,13 +709,22 @@ describe("the commands of the place", () => {
     // A driver in the owner's global config, which an agent can write too.
     const home = mkdtempSync(join(tmpdir(), "runner-home-"))
     folders.push(home)
+    // A driver with an empty name, which `.gitignore filter=` names.
     writeFileSync(
       join(home, "gitconfig"),
-      `[filter "g"]\n\tclean = ${script("global", "cat\n")}\n\trequired = true\n`,
+      [
+        `[filter "g"]\n\tclean = ${script("global", "cat\n")}\n\trequired = true`,
+        `[filter ""]\n\tclean = ${script("empty", "cat\n")}\n\trequired = true`,
+        // Each git call writes a trace to these files.
+        `[trace2]\n\tnormalTarget = ${join(marks, "normal")}`,
+        `\teventTarget = ${join(marks, "event")}`,
+        `\tperfTarget = ${join(marks, "perf")}\n`,
+      ].join("\n"),
     )
+    writeFileSync(join(folder, ".gitignore"), "ignored/\nmore/\n")
     writeFileSync(
       join(folder, ".gitattributes"),
-      "*.txt filter=x=y\na.txt filter=g\n",
+      "*.txt filter=x=y\na.txt filter=g\n.gitignore filter=\n",
     )
 
     const global = process.env.GIT_CONFIG_GLOBAL
@@ -725,9 +742,33 @@ describe("the commands of the place", () => {
     )
     // The submodule is out: its only change is in its work tree.
     expect(changes?.uncommitted.files).toEqual([
-      { path: ".gitattributes", added: 2, removed: 0, new: true },
+      { path: ".gitattributes", added: 3, removed: 0, new: true },
+      { path: ".gitignore", added: 1, removed: 0 },
       { path: "a.txt", added: 1, removed: 0 },
       { path: "b.txt", added: 1, removed: 0 },
     ])
+  })
+
+  // The bug: a read of a partial clone fetches a missing object, and the
+  // fetch runs the upload-pack command of the config of the place.
+  test("a read fetches no missing object", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const fetch = join(marks, "fetch.sh")
+    writeFileSync(fetch, `#!/bin/sh\ntouch '${join(marks, "fetch")}'\nexit 1\n`)
+    chmodSync(fetch, 0o755)
+    const blob = git(folder, "rev-parse", "HEAD:a.txt")
+    unlinkSync(join(folder, ".git/objects", blob.slice(0, 2), blob.slice(2)))
+    git(folder, "config", "extensions.partialClone", "origin")
+    git(folder, "config", "remote.origin.promisor", "true")
+    // A local promisor remote, so the test needs no network.
+    git(folder, "config", "remote.origin.url", `file://${marks}`)
+    git(folder, "config", "remote.origin.uploadpack", fetch)
+    writeFileSync(join(folder, "a.txt"), "one\ntwo\nthree\n")
+
+    // The old blob is gone, so git cannot count the change.
+    await expect(readChanges(folder)).rejects.toThrow()
+    expect(readdirSync(marks)).toEqual(["fetch.sh"])
   })
 })
