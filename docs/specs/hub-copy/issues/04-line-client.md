@@ -61,3 +61,5 @@ New: `runner/hub/line.ts`, `runner/hub/liveness.ts`. Changed: `runner/main.ts` (
 ## Dependencies
 
 Issues 01, 02 and 03. Sign-in issues 09 (`hub.json`) and 13 (the check of the hub id).
+
+The hub must send its id as `hub` in `welcome` first (the welcome hub id follow-up of sign-in issue 12). Until then the check of sign-in issue 13 refuses each line.

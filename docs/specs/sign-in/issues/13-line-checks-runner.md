@@ -1,6 +1,6 @@
 # The runner checks the hub of the line
 
-Status: not built.
+Status: built in PR 633.
 
 Wave "Later". Spec: [sign-in and pairing](../spec.md), section 5.8 ("The runner checks the hub too" and "A refused line"), decision 6.2 item 11, and "done when" item 7.
 
