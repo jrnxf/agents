@@ -934,6 +934,33 @@ describe("the Claude driver", () => {
     },
   )
 
+  // Bug: a Claude Code that failed as it started showed "Prompt <id> got no
+  // answer from Claude Code." first, and the cause after it, cut at the
+  // end of the line. The cause can hold the password of a proxy URL.
+  test("a Claude Code that fails as it starts shows its cause first, with no password", async () => {
+    const cause =
+      'Claude Code returned an error result: Invalid proxy URL in HTTPS_PROXY: "http://user:fixture-secret@proxy.example.com:99999" cannot be parsed as a URL.'
+    const record = recordingSink()
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => true,
+      dataFolder: "/home/user/data",
+      options: () => ({}),
+      query() {
+        throw new Error(cause)
+      },
+    })
+    await driver.start("turn-1", { id: "d1", text: "Go." })
+    const { result } = await record.ended("turn-1")
+    // The thread view shows the first line of the first error.
+    expect(result.errors[0]).toBe(
+      cause.replace("user:fixture-secret@", "user:[redacted]@"),
+    )
+    expect(result.errors[1]).toContain("d1")
+    expect(JSON.stringify(result)).not.toContain("fixture-secret")
+  })
+
   // Built by hand from task_updated onward to model a resumed query
   // that starts with the notice.
   const recordedNotice = load("notice-prompt")

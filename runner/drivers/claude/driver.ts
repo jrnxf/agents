@@ -81,6 +81,7 @@ import { redactedSink } from "../../mcp/redact"
 import { AskRefused, stoppedResult } from "../../queue/types"
 import { callerRank } from "../../tools/modes"
 import { TOOL_SERVERS } from "../../tools/tool"
+import { scrubSecrets } from "../scrub"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { makeCommandList } from "./commands"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
@@ -376,13 +377,23 @@ function withoutSeq(event: StoredEvent): StoredEventBody {
   return body
 }
 
-function firstLine(error: unknown): string {
+/**
+ * The first line of a failure of Claude Code or the SDK, with no secret:
+ * the owner reads it in the thread and can share it. Claude Code repeats
+ * a bad setting as it is, such as the proxy URL with its password in
+ * `Invalid proxy URL in HTTPS_PROXY: "…"` (claude 2.1.332).
+ */
+function causeOf(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
-  return text.split("\n")[0] ?? text
+  return scrubSecrets(text.split("\n")[0] ?? text, process.env)
 }
 
 /** The result of a turn that ended with no result from Claude Code. */
-function endResult(subtype: string, error: string): ResultEvent {
+function endResult(
+  subtype: string,
+  error: string,
+  ...more: string[]
+): ResultEvent {
   return {
     type: "result",
     status: "error",
@@ -400,7 +411,7 @@ function endResult(subtype: string, error: string): ResultEvent {
     },
     text: null,
     structuredOutput: null,
-    errors: [error],
+    errors: [error, ...more],
   }
 }
 
@@ -1137,20 +1148,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // The turn fails and names each message that Claude Code never read.
+  // A failure of Claude Code comes first: the thread shows the first error,
+  // and Claude Code, the Agent SDK and Codex CLI each lead with the cause.
   function unanswered(turn: Turn, failure: unknown) {
     const missing = Array.from(turn.unread, ([uuid, id]) =>
       uuid === turn.prompt ? `Prompt ${id}` : `Steer ${id}`,
     )
-    const detail =
-      failure === null || turn.live.abort.signal.aborted
-        ? ""
-        : ` ${firstLine(failure)}`
+    const unread = `${missing.join(", ")} got no answer from Claude Code.`
     finish(
       turn,
-      endResult(
-        "driver_failed",
-        `${missing.join(", ")} got no answer from Claude Code.${detail}`,
-      ),
+      failure === null || turn.live.abort.signal.aborted
+        ? endResult("driver_failed", unread)
+        : endResult("driver_failed", causeOf(failure), unread),
     )
     // A Claude Code that did not read a message is stuck: the next message
     // starts a new one.
@@ -1181,7 +1190,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           "driver_failed",
           failure === null
             ? "The Claude Code process ended with no result."
-            : firstLine(failure),
+            : causeOf(failure),
         ),
       )
     }
@@ -1255,6 +1264,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // thread with no folder loads the user settings only (spec 5.11).
       settingSources: q.project ? ["user", "project", "local"] : ["user"],
       includePartialMessages: true,
+      // Claude Code writes the cause of a failed start into an error result,
+      // which the SDK throws, and not only into stderr, which the spawn below
+      // leaves on the runner log (`CLAUDE_CODE_STARTUP_FAILURE_RESULTS` of
+      // `SDKResultError.startup_failure_reason`, SDK 0.3.332). A set `env`
+      // replaces the env of the process, and the SDK default is
+      // `process.env` (`Options.env`), so this keeps the env of the runner.
+      // The spawn adds its own keys on top of it.
+      env: { ...process.env, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1" },
       // Claude Code reads back each user message as it takes it into a turn.
       extraArgs: { "replay-user-messages": null },
       // No perTaskStopAffordance: with it, an interrupt spares background
