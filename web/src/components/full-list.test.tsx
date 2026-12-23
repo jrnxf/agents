@@ -1,0 +1,73 @@
+import {
+  bandOf,
+  openCardOf,
+  type ListThread,
+  type OpenCardEntry,
+  type ThreadRow,
+} from "@jrnxf/agents/chat/client"
+import { expect, test } from "bun:test"
+import { renderToStaticMarkup } from "react-dom/server"
+
+import { BandSide } from "./full-list"
+
+// The bug: a thread row showed a hidden character of an option label as the
+// text `⟨U+202E⟩`, so model text could write the same words in a label and
+// pass them off as a hidden character.
+test("a thread row shows a hidden character as a chip that model text cannot fake", () => {
+  const event = {
+    type: "approval",
+    id: "a1",
+    toolName: "Bash",
+    question: "Codex wants to run `ls ⟨U+202E⟩x`.",
+    effect: "",
+    fields: [],
+    calls: 1,
+    state: "pending",
+    options: [
+      { id: "allow", label: "Allow ⟨U+202E⟩x", kind: "allow_once" },
+      { id: "deny", label: "Deny ⟨U+202E⟩", kind: "reject_once" },
+    ],
+    parts: {
+      question: ["Codex wants to run `ls ", { hidden: 0x202e }, "x`."],
+      // Model text that writes the escape is a string piece.
+      options: [["Allow ", { hidden: 0x202e }, "x"], ["Deny ⟨U+202E⟩"]],
+    },
+  } as unknown as OpenCardEntry["event"]
+  const now = Date.UTC(2026, 11, 20, 12)
+  const summary: ThreadRow = {
+    id: "00000000-0000-4000-8000-000000000001",
+    runner: "runner-1",
+    title: "Fix the login form",
+    state: "waiting",
+    needsYou: true,
+    place: { repository: "acme/web", branch: "fix/login" },
+    provider: "codex",
+    model: "gpt-5",
+    firstAt: now - 60_000,
+    lastAt: now - 60_000,
+    seq: 1,
+    archived: false,
+  }
+  const thread: ListThread = {
+    source: "runner",
+    sourceKind: "runner",
+    place: "mac",
+    summary,
+  }
+  const band = bandOf({
+    summary,
+    seenSeq: 0,
+    openCard: openCardOf([{ seq: 1, event }]),
+    now,
+  })
+  const html = renderToStaticMarkup(
+    <BandSide thread={thread} band={band} onOpen={() => {}} />,
+  )
+
+  // The question and the first label each draw one chip.
+  const chips = html.match(/data-slot="hidden-char"/g) ?? []
+  expect(chips).toHaveLength(2)
+  expect(html).not.toContain("Allow ⟨U+202E⟩x")
+  // The written escape stays plain text, with no chip.
+  expect(html).toContain(">Deny ⟨U+202E⟩</button>")
+})
