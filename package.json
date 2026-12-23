@@ -101,7 +101,7 @@
     "lint": "oxlint --max-warnings 574 --report-unused-disable-directives-severity=error --disable-nested-config",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
-    "test": "bun test --pass-with-no-tests",
+    "test": "bun test --isolate --pass-with-no-tests",
     "test:e2e": "bunx --bun playwright test",
     "sandbox:build": "bun platform/cli.ts sandbox build",
     "runner:build": "bun scripts/build-runner.ts",
