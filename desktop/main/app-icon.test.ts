@@ -1,0 +1,64 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { installElectron } from "../test/electron-mock"
+import { type ShellContext } from "./feature"
+
+// app-icon.ts imports `electron`: the fake comes first.
+const electron = installElectron()
+// The Dock tiles live in desktop/assets/dock.
+electron.appPath = join(import.meta.dir, "..")
+const { appIconFeature, readAppIcon } = await import("./app-icon")
+
+const folders: string[] = []
+afterEach(() => {
+  electron.reset()
+  electron.appPath = join(import.meta.dir, "..")
+  for (const folder of folders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+function context(): ShellContext {
+  const dataDir = mkdtempSync(join(tmpdir(), "app-icon-"))
+  folders.push(dataDir)
+  return { window: () => null, dataDir, hidden: true }
+}
+
+async function setAppIcon(shell: ShellContext, icon: unknown): Promise<void> {
+  const handler = appIconFeature.handlers?.setAppIcon
+  if (handler === undefined) throw new Error("No setAppIcon handler.")
+  await handler(shell, icon)
+}
+
+function tile(icon: string): Buffer {
+  return readFileSync(
+    join(import.meta.dir, "..", "assets", "dock", `${icon}.png`),
+  )
+}
+
+// The bug: the window is not trusted, and the name picks a file. A value
+// that is not one of the three icons must not reach the Dock or the copy
+// that the next start reads.
+test("an icon that is not in the list changes neither the Dock nor the copy", async () => {
+  const shell = context()
+  for (const icon of ["../../tray", "Dark-on-green", "", 1, null, {}]) {
+    await setAppIcon(shell, icon)
+  }
+  expect(electron.dock.icon).toBeNull()
+  expect(readAppIcon(shell.dataDir)).toBe("dark-on-green")
+})
+
+// The bug: macOS puts the icon of the bundle back at each start, so the
+// owner's pick is gone after a restart.
+test("the saved icon goes on the Dock again at the next start", async () => {
+  const shell = context()
+  await setAppIcon(shell, "white-on-dark")
+  // Another data folder moves the Dock on, so only the copy holds the pick.
+  await setAppIcon(context(), "green-on-dark")
+  electron.reset()
+  appIconFeature.start?.(shell)
+  expect(electron.dock.icon?.buffer).toEqual(tile("white-on-dark"))
+})
