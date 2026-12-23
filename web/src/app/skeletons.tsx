@@ -207,7 +207,7 @@ export function NewThreadSkeleton() {
       <div className="flex min-h-0 flex-1 flex-col items-center overflow-hidden px-6 pt-6 pb-16">
         <div className={newThreadColumn}>
           <NewThreadHero />
-          {/* The placeholder with no repository picked yet. */}
+          {/* The placeholder of an agent that takes text. */}
           <ComposerSkeleton
             placeholder="Ask an agent to do something"
             tools={NEW_THREAD_TOOLS}

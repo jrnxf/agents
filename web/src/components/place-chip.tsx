@@ -9,9 +9,11 @@ import { cn } from "@/lib/utils"
 
 // The same classes as the file names of chat/server/name.ts. A control
 // character, a line or paragraph separator or a bidi control can make a
-// second line or turn `mac.exe` around, so it goes. A character that shows
-// nothing stays (a zero-width joiner holds an emoji together), but a name
-// of only such characters counts as blank.
+// second line or turn `mac.exe` around, so it goes. A tab or a break between
+// two words leaves one space: also NEL, FS, GS, RS and US (bidi class B or
+// S), which `\s` misses. A character that shows nothing stays (a zero-width joiner
+// holds an emoji together), but a name of only such characters counts as
+// blank.
 const BREAKS = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu
 const SHOWS_NOTHING = /[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800\p{Cs}]/gu
 
@@ -21,9 +23,9 @@ const SHOWS_NOTHING = /[\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800\p{Cs}]/gu
  */
 export function remoteName(thread: ListThread): string | null {
   if (thread.place !== "remote") return null
-  // A tab or a line break between two words leaves one space.
   const name = (thread.summary.owner?.name ?? "")
-    .replace(BREAKS, (c) => (/\s/.test(c) ? " " : ""))
+    // oxlint-disable-next-line no-control-regex -- NEL, FS, GS, RS and US are breaks
+    .replace(BREAKS, (c) => (/[\s\u0085\u001C-\u001F]/.test(c) ? " " : ""))
     .replace(/\s+/g, " ")
     .trim()
   return name.replace(SHOWS_NOTHING, "") === "" ? null : name
