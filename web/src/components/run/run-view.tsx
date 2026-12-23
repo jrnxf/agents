@@ -21,11 +21,14 @@ import { liveThinking, useRowHold } from "./end-hold"
 import { causeOf } from "./failure-view"
 import { HoldBlock } from "./hold-block"
 import {
+  overlayHeight,
   PinnedBar,
+  pillLift,
   useBarRoom,
   useFollowToTarget,
   useAnchors,
   useLeftView,
+  usePillClear,
   type PinnedTarget,
 } from "./pinned-bar"
 import { endsWithMark, ReplyActions, RunEnd } from "./reply-actions"
@@ -72,6 +75,7 @@ import { ReviewProvider, useReview } from "@/components/review/review-state"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Collapsible } from "@/components/ui/collapsible"
 import { ClockOffsetContext } from "@/hooks/use-elapsed-ms"
+import { scrollMotion } from "@/hooks/use-media-query"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
 
@@ -494,6 +498,7 @@ function RunViewInner({
   // the frame of the transcript.
   const { anchors, register } = useAnchors()
   const leftView = useLeftView(anchors)
+  usePillClear(anchors)
   useFollowToTarget(pinned?.anchorId ?? null)
   const barRoom = useBarRoom()
 
@@ -559,11 +564,10 @@ function RunViewInner({
           requestAnimationFrame(() =>
             scrollToMessage(pinned.itemId, {
               align: "end",
-              behavior: "smooth",
-              // The queue of the composer lies over the end of the view,
-              // so the buttons land above it, not under it.
-              scrollMargin:
-                overlayHeight(anchors, pinned) - belowAnchor(anchors, pinned),
+              // The browser scrolls smooth even when the owner asks for
+              // less motion, so the jump asks for it only then.
+              behavior: scrollMotion(),
+              scrollMargin: jumpMargin(anchors, pinned),
             }),
           )
         }}
@@ -774,11 +778,16 @@ function SendFailure({
 }
 
 /**
- * How far the end of the item is below the buttons of the target. A turn
- * can hold more than one card, and its end can be far below the buttons.
- * A jump to the end of the item minus this lands on the buttons.
+ * The scroll margin of the jump to the buttons of the target, with the end
+ * of the item at the end of the view. A turn can hold more than one card,
+ * and its end can be far below the buttons, so the margin takes back that
+ * part. The queue of the composer lies over the end of the view, so the
+ * buttons land above it, and above the "Latest" pill over the queue when
+ * the pill lies over their columns. A short view holds less than the queue
+ * and the buttons: then the top of the buttons stays at the top of the
+ * view, as a jump past it hid them under the header.
  */
-function belowAnchor(
+function jumpMargin(
   anchors: ReadonlyMap<string, HTMLElement>,
   pinned: PinnedTarget,
 ): number {
@@ -786,28 +795,31 @@ function belowAnchor(
   const item = anchor?.closest(
     `[data-message-id="${CSS.escape(pinned.itemId)}"]`,
   )
-  if (anchor === undefined || item == null) return 0
-  return Math.max(
-    0,
-    item.getBoundingClientRect().bottom - anchor.getBoundingClientRect().bottom,
+  const viewport = anchor?.closest<HTMLElement>(
+    "[data-slot=message-scroller-viewport]",
   )
-}
-
-/**
- * The height of the queue of the composer over the end of the transcript
- * (--conversation-overlay, which the queue sets on a box above the
- * transcript), or 0 with no queue.
- */
-function overlayHeight(
-  anchors: ReadonlyMap<string, HTMLElement>,
-  pinned: PinnedTarget,
-): number {
-  const anchor = anchors.get(pinned.anchorId)
-  if (anchor === undefined) return 0
-  const value = getComputedStyle(anchor).getPropertyValue(
-    "--conversation-overlay",
-  )
-  return Number.parseFloat(value) || 0
+  if (anchor === undefined || item == null || viewport == null) return 0
+  const box = anchor.getBoundingClientRect()
+  const below = Math.max(0, item.getBoundingClientRect().bottom - box.bottom)
+  // The scroller puts the end of the item this far above the end of the
+  // view: the padding at the end of its content (the box of its spacer),
+  // plus the margin. @shadcn/react 0.3.1 owns the data-message-scroller-spacer
+  // attribute and reads the padding from the parent of the spacer, so a new
+  // version of the scroller can move it.
+  const content = viewport.querySelector(
+    "[data-message-scroller-spacer]",
+  )?.parentElement
+  const padding =
+    content == null
+      ? 0
+      : Number.parseFloat(getComputedStyle(content).paddingBottom) || 0
+  const overlay = overlayHeight(anchor)
+  const view = viewport.getBoundingClientRect()
+  const bottom =
+    view.top + viewport.clientTop + viewport.clientHeight - padding - overlay
+  const lift = pillLift(viewport, anchor, bottom)
+  const room = viewport.clientHeight - padding - box.height
+  return Math.min(overlay + lift, room) - below
 }
 
 /** The run screen: the header, the transcript and the steer composer. */

@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -127,11 +127,21 @@ const VERSION_7 = `
 ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 `
 
-// Version 8: an index of the turn starts of each log (thread protocol 5.13
-// and 5.14). The tail read and the history pages find the first entry of
-// each turn from it, and read no body.
+// Version 8: the age of the state of each thread (protocol 5.17, the
+// summary facts). The host sets both columns at its first load. The four
+// facts of the log are not columns: the host folds them from the log, which
+// it reads at load in any case.
 const VERSION_8 = `
-CREATE INDEX entries_turn ON entries (thread, turn, seq);
+ALTER TABLE threads ADD COLUMN state_name TEXT;
+ALTER TABLE threads ADD COLUMN state_since INTEGER;
+`
+
+// Version 9: an index of the turn starts of each log (thread protocol 5.13
+// and 5.14). The tail read and the history pages find the first entry of
+// each turn from it, and read no body. IF NOT EXISTS: a dev store may hold
+// the index from when this step was number 8.
+const VERSION_9 = `
+CREATE INDEX IF NOT EXISTS entries_turn ON entries (thread, turn, seq);
 `
 
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
@@ -144,6 +154,7 @@ const STEPS = [
   VERSION_6,
   VERSION_7,
   VERSION_8,
+  VERSION_9,
 ]
 
 /**

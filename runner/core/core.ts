@@ -376,6 +376,11 @@ export function startRunner(options: RunnerOptions): Runner {
       lastAt: facts.lastAt,
       seq: facts.seq,
       seenSeq: facts.seenSeq,
+      stateSince: facts.stateSince,
+      latestEvent: facts.latestEvent,
+      lastResult: facts.lastResult,
+      lastCardAnswer: facts.lastCardAnswer,
+      limit: facts.limit,
       archived: facts.archived,
       ...pullRequestsOf(host.thread),
     }

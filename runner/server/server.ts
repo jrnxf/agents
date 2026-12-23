@@ -15,6 +15,7 @@ import {
   readRequestVersion,
   readTail,
   refuseUnknownCommand,
+  runnerHubPairSchema,
   runnerSettingsPatchSchema,
   seenBodySchema,
   type SourceInfo,
@@ -25,6 +26,12 @@ import { join } from "node:path"
 
 import { AttachmentRefused, type RefusedCode } from "../attachments/store"
 import { HostStopped, type Runner } from "../core/core"
+import {
+  HUB_FILE,
+  HubPairingError,
+  openHubPairing,
+  type HubPairing,
+} from "../hub/pairing"
 import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
@@ -47,6 +54,11 @@ export type ServerOptions = {
   core: Runner
   /** The name of the runner: the computer name of the Mac. */
   name: string
+  /**
+   * The hub pairing of the `/v1/hub` paths. By default `hub.json` in the
+   * data folder, with the id and the name of this runner.
+   */
+  hub?: HubPairing
 }
 
 export type RunnerServer = {
@@ -332,6 +344,44 @@ function attachmentPath(
   return null
 }
 
+// Sign-in issue 09: the hub pairing of the runner (sign-in spec 5.8). Only
+// this socket serves these paths, never the hub: they live in the `handle`
+// of the Unix server, and the runner binds no other listener for them. The
+// line to the hub (hub copy spec) must never pass a request to them.
+async function hubPath(
+  hub: HubPairing,
+  request: Request,
+  url: URL,
+): Promise<Response | null> {
+  if (url.pathname !== "/v1/hub") return null
+  try {
+    if (request.method === "GET") return Response.json(await hub.state())
+    if (request.method === "DELETE") return Response.json(await hub.leave())
+    if (request.method !== "PUT") return null
+    const body = runnerHubPairSchema.safeParse(
+      await request.json().catch(() => null),
+    )
+    if (!body.success) {
+      return problem(
+        400,
+        "body_invalid",
+        "The body must be { url, code }, with an https URL.",
+      )
+    }
+    return Response.json(await hub.pair(body.data))
+  } catch (error) {
+    if (error instanceof HubPairingError) {
+      return problem(error.status, error.code, error.message)
+    }
+    // A data folder that the runner cannot read or write.
+    return problem(
+      500,
+      "runner_failed",
+      error instanceof Error ? error.message : String(error),
+    )
+  }
+}
+
 export function startServer(options: ServerOptions): RunnerServer {
   const { folder, core } = options
   const path = join(folder, SOCKET_FILE)
@@ -342,6 +392,12 @@ export function startServer(options: ServerOptions): RunnerServer {
   }
   guardFolder(folder)
   clearPath(path)
+  const hub =
+    options.hub ??
+    openHubPairing({
+      file: join(folder, HUB_FILE),
+      runner: { id: core.id, name: options.name },
+    })
 
   const info: SourceInfo = {
     kind: "runner",
@@ -544,6 +600,8 @@ export function startServer(options: ServerOptions): RunnerServer {
     }
     const attachment = attachmentPath(core, request, url)
     if (attachment !== null) return attachment
+    const paired = await hubPath(hub, request, url)
+    if (paired !== null) return paired
     const match = THREAD_PATH.exec(url.pathname)
     if (match !== null) {
       let thread: string

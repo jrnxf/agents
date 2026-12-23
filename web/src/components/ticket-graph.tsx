@@ -53,6 +53,7 @@ import {
   useWidth,
 } from "@/components/tickets-card"
 import { buttonVariants } from "@/components/ui/button"
+import { reducedMotion } from "@/hooks/use-media-query"
 import { useMinute } from "@/hooks/use-minute"
 import { useNow } from "@/hooks/use-now"
 import { remember } from "@/lib/remember"
@@ -505,9 +506,6 @@ const SHRINK_MS = 200
 const FADE_MS = 150
 /** How far the note of the face moves left, to make room for the close button. */
 const NOTE_SHIFT = 22
-
-const reducedMotion = () =>
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches
 
 /** The box of a rect in the keyframes of the dialog. The translate of its centering is off. */
 const frame = (r: DOMRect) => ({

@@ -26,6 +26,7 @@ import {
   GONE_KEEP_MS,
   readCopy,
   readPurgedChange,
+  takeRunnerSeen,
 } from "./copy"
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
@@ -185,6 +186,54 @@ test("an old state frame replaces a newer state", async () => {
     [thread],
   )
   expect(row).toEqual({ state: info("idle"), state_seq: 5 })
+})
+
+// Thread protocol issue 10: the age of a state is the runner's, so the hub
+// shows the same age as the Mac, also when a frame comes late.
+test("the copy keeps the since of a state frame, not the time it came", async () => {
+  const thread = crypto.randomUUID()
+  await copied(thread, logOf("log-1", 2))
+  const frame = (since?: number): LineState => ({
+    type: "state",
+    thread,
+    seq: 2,
+    state: {
+      state: "waiting",
+      can: { send: false, cancel: false, approvals: false, attachments: false },
+      options: [],
+      queued: [],
+    },
+    ...(since === undefined ? {} : { since }),
+  })
+  const since = async () => {
+    const [row] = await db.query<{ state_since: string | null }>(
+      "SELECT state_since FROM thread_copies WHERE thread_id = $1",
+      [thread],
+    )
+    return row?.state_since == null ? null : Number(row.state_since)
+  }
+
+  expect(await copyState(db, mac, frame())).toEqual({ kind: "stored" })
+  expect(await since()).toBeNull()
+  // The same state again, with the time of the runner: the copy takes it.
+  expect(await copyState(db, mac, frame(1_700_000_000_000))).toEqual({
+    kind: "stored",
+  })
+  expect(await since()).toBe(1_700_000_000_000)
+})
+
+// Bug: on a race for a new thread, the line of another runner writes the
+// seen mark of a thread that it does not own.
+test("a runner writes the seen mark of a copy of another runner", async () => {
+  const thread = crypto.randomUUID()
+  await copied(thread, logOf("log-1", 3))
+  expect(await takeRunnerSeen(db, "mac-other", thread, 2)).toMatchObject({
+    kind: "refused",
+  })
+  expect(await takeRunnerSeen(db, mac, thread, 2)).toEqual({
+    kind: "held",
+    seq: 2,
+  })
 })
 
 test("a list reader misses a copy change that commits after a later one", async () => {

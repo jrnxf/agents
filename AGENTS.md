@@ -8,6 +8,7 @@
 - Sandbox image: before you add a tool to `sandbox/Containerfile`, apply the test in `docs/decisions/0006-base-image-contents.md`. A tool that one repository needs at its own version goes in that repository's `.agents/Containerfile`.
 - Product behavior: follow what most comparable products do (for example, Claude Code sends a queued message after a cancel). The current app's behavior is not a reason, because the owner does not use it.
 - Never give the owner a phone task (a manual phone or Safari pass). Run the check yourself, or say that no automated check exists.
+- Stable ids: when you touch a command or a panel, give it a stable logical id in code if it has none, in the form of the ids in `web/src/lib/keys.ts` (`new-thread`). No app code may depend on a DOM selector of another part (`docs/decisions/0017-mod-code-stays-out-of-the-page.md`).
 
 ## Pre-commit
 

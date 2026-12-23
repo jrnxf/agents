@@ -10,6 +10,7 @@ import {
   MessageScrollerViewport,
   useMessageScroller,
 } from "@/components/ui/message-scroller"
+import { useScrollMotion } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 /**
@@ -242,23 +243,28 @@ export function ConversationItem({
 /**
  * The "Latest" pill. It sits in the fade at the bottom of the view while the
  * view is away from the end. It hides while the pinned bar of a run shows,
- * so one control shows above the composer at a time, at every width. It sits
- * above the queue of the composer (--conversation-overlay), which lies over
- * the end of the transcript.
+ * so one control shows above the composer at a time, at every width. It
+ * also hides while it lies over the buttons of a step (usePillClear of the
+ * run view). It hides with its box kept, so the run view can measure it. It
+ * sits above the queue of the composer (--conversation-overlay), which lies
+ * over the end of the transcript. Under reduced motion it jumps to the end
+ * at once, as the scroller scrolls smooth by default.
  */
 export function ConversationScrollButton({
   className,
   ...props
 }: React.ComponentProps<typeof MessageScrollerButton>) {
+  const behavior = useScrollMotion()
   return (
     <MessageScrollerButton
+      behavior={behavior}
       variant="outline"
       size="sm"
       className={cn(
         // A pill with a solid face and a word, as it sits over the fade.
         // oxlint-disable-next-line shadcn/no-restyle -- the stock button has no pill, and this part runs on the stock ui
         "h-8 gap-1.5 rounded-full px-3 text-xs shadow-sm data-[direction=end]:bottom-[calc(0.75rem+var(--conversation-overlay,0px))] dark:bg-background dark:hover:bg-muted",
-        "in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:hidden",
+        "in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:invisible in-[[data-slot=run-view][data-pill-over-buttons]]:invisible",
         className,
       )}
       {...props}

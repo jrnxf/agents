@@ -26,6 +26,14 @@ export const threads = sqliteTable("threads", {
    * none. It only grows, and it is never past `last_seq`.
    */
   seenSeq: integer("seen_seq").notNull().default(0),
+  /**
+   * The state name of the thread (protocol 5.17) when `state_since` was
+   * set, so a restart that keeps the name keeps the time. Null for a row
+   * from before version 8, until the host sets it.
+   */
+  stateName: text("state_name"),
+  /** The time in ms that the state got `state_name`, by the runner clock. */
+  stateSince: integer("state_since"),
 })
 
 /** Each entry of each log. */
@@ -40,7 +48,7 @@ export const entries = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.thread, t.seq] }),
-    // The turn starts of a log (schema version 8).
+    // The turn starts of a log (schema version 9).
     index("entries_turn").on(t.thread, t.turn, t.seq),
   ],
 )

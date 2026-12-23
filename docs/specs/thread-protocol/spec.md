@@ -536,7 +536,7 @@ The owner picked six flat fields that the source works out (section 6, the picks
 - Null means that the log holds none. A missing field means that the source does not say. A reader treats a missing field as today: the fallback of desktop shell spec section 5.24.
 - An unfamiliar `answer` reads as absent, as the values of the pull request view do (section 5.8).
 - One pure function in `chat/protocol`, `summaryFacts(facts, entry)`, folds each new entry into the four facts of the log: `latestEvent`, `lastResult`, `lastCardAnswer` and `limit`. The runner and the hub copy both run it, so the phone list and the Mac list agree. The function moves from the reducers of `chat/client` that the screens use now. The runner imports only `chat/protocol`.
-- `stateSince` is not folded from entries. The runner sets it from the state change, on its own clock, when the state name changes. It keeps it in its own column, `state_since` on the `threads` row, so a restart that keeps the state name keeps the time. The `state` frame of the line carries it as `since`, so the hub shows the time of the runner and not the time that the frame came.
+- `stateSince` is not folded from entries. The runner sets it from the state change, on its own clock, when the state name changes. It keeps it in its own columns, `state_name` and `state_since` on the `threads` row, so a restart that keeps the state name keeps the time. The runner needs the stored name: the state is not an entry, so at a restart only the stored name tells whether the name changed. Until the restart rule ran, the runner gives the stored time: before it, a turn that the restart cut reads idle. A host that stopped shows `failed`, with the time that it stopped. The `state` frame of the line carries it as `since`, so the hub shows the time of the runner and not the time that the frame came. The hub refuses a `since` that is not a safe whole number (`copy_entry_time_invalid`) and keeps the line open, as for the `at` of an entry.
 - Five fields add about 300 bytes to a summary. `latestEvent` adds about 360 bytes for plain text, and at most about 1 KB. So the six fields add at most about 1.3 KB. A summary goes out again only when a field changes (`runner/core/list.ts`).
 - The worktree fields (`worktree: { changed, ahead, removed }`) are the runner spec second round (its section 5.15).
 
@@ -556,14 +556,17 @@ The owner picked six flat fields that the source works out (section 6, the picks
   |---|---|---|
   | `message` | `user.message` | `text`: its first line |
   | `text` | `step.end` with text | `text`: the first line of the text |
-  | `tool` | `tool.input` | `tool`: the tool name. `arg`: its main argument (`toolArgument`), or null |
-  | `approval` | `approval` | `tool`: the tool of the card. `arg`: its main argument, or null |
+  | `tool` | `tool.input` | `tool`: the tool name. `arg`: the argument of its step line (`stepArgument`), or null |
+  | `approval` | `approval` | `tool`: the tool of the card. `arg`: the argument of its step line, or null |
   | `question` | `question` | `text`: the first question |
   | `result` | `result` | `status` and `subtype` of the `result` |
 
+- A `result` with the status `success` gives the `text` kind of the last text step of its turn since the `result` before it, when it has one: the start of the last reply of the agent. So a done row reads "Done 1h · Fixed the login test", as the thread lists of ChatGPT, Claude and Codex and the preview of each chat app show the last reply. "Done" is the state label only. A `result` with another status, or with no text step before it, gives the `result` kind, so a failed or a cut turn keeps the line of its end.
+
 - Each text value is one line, with no line break, and at most 160 characters (UTF-16 code units, the `length` of a string). The source cuts a longer value between two characters and adds `…`. A kind has at most two text values, and a code unit is at most 3 bytes in UTF-8. So the field is about 360 bytes for plain text, and at most about 1 KB.
-- `toolArgument` moves from `chat/client/steps.ts` to `chat/protocol`, so the runner and the step lines pick the same argument.
-- A reader maps a kind that it does not know to absent. The row then shows the title, as with no field (rule 7). A later round can add a kind.
+- `toolArgument` moves from `chat/client/steps.ts` to `chat/protocol`, with `stepArgument`: the field of a built-in tool (the command of Bash, the path of Read, the pattern of Grep, the subagent and the task of Agent), else `toolArgument`. The runner and the step lines both read `stepArgument`, so a row names the argument of its step.
+- A reader maps a kind that it does not know to absent. The row then shows the title, as with no field (rule 7). The schema keeps such a value as it came, so a hub that stores the summary keeps it. A later round can add a kind.
+- The app shows a text value as plain text: it drops the inline markdown marks (headings, bold, code spans, links), as the message list of a chat app shows a preview. The source sends the text as it came.
 - The app words each kind with the function that words its step lines (`chat/client`). The push of the hub uses the same function. So a change of words needs no new runner, and a row and its thread view never differ.
 
 ### 5.18 The "needs you" mark
@@ -630,7 +633,7 @@ Reversible: a new path. A reader that does not know it never calls it, and the i
 - **The hub copy spec.** Its section 5.6 fills the four facts of the log with `summaryFacts` from `chat/protocol`, not from `chat/client`. It puts `seenSeq` from its own `thread_seen` row, and `stateSince` from the `since` of the `state` frame. Its push words `latestEvent` by its kind, with the same function as the app (section 5.17). Its section 5.5 serves the tail read and the history pages from an index on the `turn` column, which finds the turn starts of section 5.13. The line carries the `seen` frame of section 5.16. Its push keys on `needsYou` by the rule of section 5.18, not on the state `failed`. Its list takes `archived`. The file of each `cut` goes to the hub as the files of a message do (hub copy issue 10). Each one is a change to an issue that is not built yet.
 - **The notes spec.** Its cap of 512 KB for the notes of one message follows the entry limit (its own rule): the whole `user.message` fits in 64 KiB (section 5.15).
 - **The desktop shell spec and the thread screens spec.** Each gap of their sections 5.24 and 5.14 that names the protocol spec for these parts closes when its issue lands. The rows read `needsYou` through `ownerOf`, which does not change for a screen.
-- **The runner spec.** The store gets `seen_seq` and `state_since` on `threads`, and the FTS table. The size limit needs its file store (runner spec section 5.9).
+- **The runner spec.** The store gets `seen_seq`, `state_name` and `state_since` on `threads`, and the FTS table. `state_name` holds the name that `state_since` belongs to (section 5.17). The size limit needs its file store (runner spec section 5.9).
 
 ### 5.24 Done when, second round
 

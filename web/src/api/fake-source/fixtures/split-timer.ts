@@ -187,7 +187,6 @@ export const splitTimer: FakeFixture = {
   // The turn runs since its message. The fix is on the disk, not committed.
   gaps: (now) => ({
     stateSince: now - ago(1, 10),
-    latestEvent: "Bash: bun test split-timer",
     pullRequests: [],
     uncommitted: { files: 2, added: 41, removed: 6 },
     toPush: null,
