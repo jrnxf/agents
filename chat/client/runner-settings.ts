@@ -16,6 +16,7 @@ export const DEFAULT_RUNNER_SETTINGS = {
   autoFix: false,
   keepAwake: "power",
   resumeCutTurn: true,
+  paused: false,
   repositories: {},
 } as const satisfies Required<RunnerSettings>
 
@@ -41,6 +42,7 @@ export function applySettingsPatch(
     autoFix: patch.autoFix ?? settings.autoFix,
     keepAwake: patch.keepAwake ?? settings.keepAwake,
     resumeCutTurn: patch.resumeCutTurn ?? settings.resumeCutTurn,
+    paused: patch.paused ?? settings.paused,
     repositories,
   }
 }
