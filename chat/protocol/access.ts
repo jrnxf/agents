@@ -11,8 +11,10 @@
 // real guard is what the hub and the runner send. Dropping a field is how a
 // reader ignores it (rule 7), so a newer optional field breaks no reader.
 //
-// Each URL of a hub is `https:`, or `http:` on a loopback address
-// (127.0.0.0/8 or `[::1]`). A credential goes to that URL as a bearer.
+// Each URL of a hub that a credential goes to as a bearer is `https:`, or
+// `http:` on a loopback address (127.0.0.0/8 or `[::1]`, never `localhost`).
+// The link of a pairing follows the rule of `PUBLIC_ORIGIN` instead, so it
+// alone may use `http://localhost`.
 //
 // A delete path of the hub answers 204 with no body.
 import { z } from "zod"
@@ -146,25 +148,25 @@ const hubLink = z.string().refine(
  * can name both `127.0.0.1` and `[::1]`, so a second process on `[::1]` at
  * the port of a hub on `127.0.0.1` would get the credential.
  */
-const hubUrl = z
-  .string()
-  .refine(
-    (value) => {
-      const url = parsedUrl(value)
-      if (url === null || url.username !== "" || url.password !== "") {
-        return false
-      }
-      return (
-        url.protocol === "https:" ||
-        (url.protocol === "http:" && isLoopbackAddress(url.hostname))
-      )
-    },
-    {
-      message:
-        "A hub URL is https, or http on 127.0.0.0/8 or [::1], with no user name or password",
-    },
-  )
-  .transform((value) => new URL(value).origin)
+const hubUrl = z.string().transform((value, ctx) => {
+  const url = parsedUrl(value)
+  if (
+    url !== null &&
+    url.username === "" &&
+    url.password === "" &&
+    (url.protocol === "https:" ||
+      (url.protocol === "http:" && isLoopbackAddress(url.hostname)))
+  ) {
+    return url.origin
+  }
+  ctx.issues.push({
+    code: "custom",
+    input: value,
+    message:
+      "A hub URL is https, or http on 127.0.0.0/8 or [::1], with no user name or password",
+  })
+  return z.NEVER
+})
 
 // --- The pairings -------------------------------------------------------------
 

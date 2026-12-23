@@ -362,7 +362,7 @@ async function hubPath(
       return problem(
         400,
         "body_invalid",
-        "The body must be { url, code }, with an https URL, or http on 127.0.0.1 or [::1].",
+        "The body must be { url, code }, with an https URL, or http on 127.0.0.0/8 or [::1], and no user name or password.",
       )
     }
     return Response.json(await hub.pair(body.data))
