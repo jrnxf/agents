@@ -66,6 +66,7 @@ import {
 } from "@/components/nav"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
+import { ShownText } from "@/components/shown-text"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
 import { reducedMotion, useIsPhone } from "@/hooks/use-media-query"
@@ -209,7 +210,11 @@ function OwnerLine({ owner }: { owner: OwnerLabel }) {
       title={owner.text}
       className="truncate text-xs leading-4 text-soft-foreground"
     >
-      {owner.text}
+      <ShownText
+        text={owner.text}
+        parts={owner.textParts}
+        interactive={false}
+      />
     </span>
   )
 }

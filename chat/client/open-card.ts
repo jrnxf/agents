@@ -14,6 +14,7 @@ import type {
   ChangeSummary,
   Entry,
   QuestionItem,
+  TextPart,
 } from "../protocol"
 
 /** An approval that has no `approval.update` yet. */
@@ -96,6 +97,20 @@ function partsOf(raw: unknown): { parts?: ApprovalParts } {
     ...(options === undefined ? {} : { options }),
   }
   return Object.keys(parts).length === 0 ? {} : { parts }
+}
+
+/**
+ * The pieces of the item at `index` of a list of pieces (the label of an
+ * option, the value of a field), when the list matches the list of texts by
+ * its length. A list that does not match leaves each text as it is. The
+ * card, the owner label and the rows read the pieces through this one rule.
+ */
+export function partsAt(
+  list: readonly (readonly TextPart[])[] | undefined,
+  index: number,
+  length: number,
+): readonly TextPart[] | undefined {
+  return Array.isArray(list) && list.length === length ? list[index] : undefined
 }
 
 /**
