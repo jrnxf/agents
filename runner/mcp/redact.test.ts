@@ -152,6 +152,35 @@ test("a piece of the token at an edge or a cut of a stored event is marked", () 
   ])
 })
 
+// Bug: the sink ran the redact on the JSON text of a value. A token that
+// starts with n, wrapped after its first character, puts `\n` and the rest
+// of the token in the JSON. The redact took that for a whole token and
+// wrote `\[redacted]`, which is not JSON, so the event threw in the sink.
+test("a token wrapped after its first character does not break an event", () => {
+  const token = `n${"Q7x".repeat(14)}`
+  const record = recordingSink()
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+  })
+  const output = `token: ${token.slice(0, 1)}\n${token.slice(1)}\nnext ${token}`
+  sink.event("turn-1", {
+    type: "tool.result",
+    step: 1,
+    toolUseId: "u1",
+    isError: false,
+    output,
+  })
+  const stored = record.calls.flatMap((call) =>
+    call.kind === "event" && call.event.type === "tool.result"
+      ? [call.event.output]
+      : [],
+  )
+  // The event goes out, and the whole token in it is marked.
+  expect(stored).toHaveLength(1)
+  expect(stored[0]).toEndWith("\nnext [redacted]")
+})
+
 // Bug: a command delta jumps past a gap in the middle of a token. The sink
 // sends the start of the token that it held back, and the delta after the
 // gap starts with the rest. Neither part holds the whole token, so both went

@@ -121,9 +121,25 @@ function streamKey(delta: DeltaEvent): string {
   }
 }
 
+// The value with `fix` run on each string and each key of it. A replace
+// in the JSON text can match across an escape: a token that starts with
+// n, after a line break, puts `\n` and the rest of the token there, and
+// the replace would break the JSON.
+function eachString<T>(json: string, fix: (text: string) => string): T {
+  return JSON.parse(json, (_key, item: unknown) => {
+    if (typeof item === "string") return fix(item)
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return item
+    }
+    return Object.fromEntries(
+      Object.entries(item).map(([key, inner]) => [fix(key), inner]),
+    )
+  }) as T
+}
+
 /**
  * A sink that removes the tokens from each value before the runner gets
- * it. A token is base64url, so a replace inside JSON keeps the JSON valid.
+ * it. The redact runs on each string of a value, so the JSON stays valid.
  * With no access, it is the sink itself.
  *
  * A live delta is a part of a text, so a token can come in two deltas, and
@@ -153,11 +169,12 @@ export function redactedSink(
   // The live texts of each turn, by stream key.
   const turns = new Map<string, Map<string, Stream>>()
 
+  // A whole token in a string is in its JSON as it is, as JSON escapes no
+  // token character. So a JSON with no match holds no token.
   function clean<T>(value: T): T {
     const json = JSON.stringify(value)
-    if (json === undefined) return value
-    const safe = redact(json)
-    return safe === json ? value : (JSON.parse(safe) as T)
+    if (json === undefined || redact(json) === json) return value
+    return eachString(json, redact)
   }
 
   // Each run of minPiece characters of the token: a string with none of
@@ -198,13 +215,8 @@ export function redactedSink(
   function cleanStored<T>(value: T): T {
     const json = JSON.stringify(value)
     if (json === undefined) return value
-    const safe = redact(json)
-    if (!pieces.some((piece) => safe.includes(piece))) {
-      return safe === json ? value : (JSON.parse(safe) as T)
-    }
-    return JSON.parse(safe, (_key, item: unknown) =>
-      typeof item === "string" ? markCuts(item) : item,
-    ) as T
+    if (!pieces.some((piece) => json.includes(piece))) return clean(value)
+    return eachString(json, (text) => markCuts(redact(text)))
   }
 
   // A held tail that goes out before the rest of its text: dropped whole
