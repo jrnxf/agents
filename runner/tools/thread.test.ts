@@ -1026,7 +1026,11 @@ describe("a wait for a thread with a queued message", () => {
   test("a host that opens again after a failed step starts its queue", async () => {
     const folder = mkdtempSync(join(tmpdir(), "thread-tools-"))
     cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
-    const crash = [crypto.randomUUID(), crypto.randomUUID()]
+    const crash = [
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+    ]
     const arm = crypto.randomUUID()
     // The runner locks its store, so the triggers go in before it starts.
     openStore({ folder }).close()
@@ -1074,6 +1078,16 @@ describe("a wait for a thread with a queued message", () => {
     await expect(rename(healed, crash[0])).rejects.toThrow("crash")
     await waitFor(() => s.runner.caller(healed) !== null, "the queued turn")
     expect(s.runner.state(healed)?.queued).toHaveLength(0)
+    // The same again on the same thread: the first start cleared its mark.
+    await call(s, parent, "send", { thread: healed, text: "And this." })
+    refused.add(healed)
+    await endTurn(s, healed)
+    refused.delete(healed)
+    await expect(rename(healed, crash[2])).rejects.toThrow("crash")
+    await waitFor(
+      () => s.runner.caller(healed) !== null,
+      "the second queued turn",
+    )
 
     // The agent is still gone: the start fails again, and the wait returns.
     const gone = await failedStart("Fix the docs")
