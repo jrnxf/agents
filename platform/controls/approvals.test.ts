@@ -462,24 +462,36 @@ function setup(scripts: FakeStep[][]): Setup {
 
 const manual = { kind: "manual" } as const
 
-async function waitFor(
-  check: () => boolean | Promise<boolean>,
+// Ends under the 5s limit of a test, so a stuck wait names what it waited for
+// and the last value it saw. The slowest test of this file on CI took 0.4s.
+async function waitFor<T>(
+  read: () => Promise<T>,
+  done: (value: T) => boolean,
   what: string,
-  timeoutMs = 15_000,
-): Promise<void> {
+  timeoutMs = 3_000,
+): Promise<T> {
   const start = Date.now()
-  while (!(await check())) {
-    if (Date.now() - start > timeoutMs) throw new Error(`Timed out: ${what}`)
+  let last = await read()
+  while (!done(last)) {
+    const waited = Date.now() - start
+    if (waited > timeoutMs) {
+      const seen = JSON.stringify(last)?.slice(0, 500)
+      throw new Error(
+        `Timed out after ${waited}ms: ${what}. Last seen: ${seen}`,
+      )
+    }
     await new Promise((resolve) => setTimeout(resolve, 10))
+    last = await read()
   }
+  return last
 }
 
 async function settled(runId: string, state: string): Promise<RunRecord> {
-  let run: RunRecord | null = null
-  await waitFor(async () => {
-    run = await getRun(db, runId)
-    return run?.state === state
-  }, `the run ${runId} in ${state}`)
+  const run = await waitFor(
+    () => getRun(db, runId),
+    (seen) => seen?.state === state,
+    `the run ${runId} in ${state}`,
+  )
   if (run === null) throw new Error("No run.")
   return run
 }
@@ -826,7 +838,8 @@ describe("several ask calls in one turn", () => {
     }
     // The resume defers the new call, and the run waits again.
     await waitFor(
-      async () => (await listApprovals(db, run.id)).length === 3,
+      () => listApprovals(db, run.id),
+      (seen) => seen.length === 3,
       "the new approval",
     )
     await settled(run.id, "waiting")
