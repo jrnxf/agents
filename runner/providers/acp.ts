@@ -108,7 +108,7 @@ export async function checkAcpAgent(
       if (error.code === "ENOENT") {
         resolve({
           ready: false,
-          reason: `The command \`${agent.command}\` was not found outside your home folder and the temp folders. Install ${agent.name} in a folder such as /usr/local/bin or /opt/homebrew/bin, or give the full path of its command there.`,
+          reason: `The command \`${agent.command}\` was not found when the runner started it. Install ${agent.name} in a folder such as /usr/local/bin or /opt/homebrew/bin, or give the full path of its command there.`,
         })
       } else if (error.code === "EACCES") {
         resolve({
