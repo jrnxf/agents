@@ -13,6 +13,7 @@
 // costs one unused read and no more.
 
 import { chainTip, listChain } from "../db/chains"
+import { namesARepository } from "../db/repository-marks"
 import { getRun } from "../db/runs"
 import { uuidPattern } from "./routes/runs"
 
@@ -35,19 +36,38 @@ const ticketReads = [
 
 // The shell of each page: the agent list of the palette and the start form,
 // the push setting, the host threads of the thin sidebar (readHostThreads of
-// chat/client/threads/host.ts), the repository marks of its groups and the
-// quota of its Workspace row (useQuota of web/src/components/workspace).
+// chat/client/threads/host.ts) and the quota of its Workspace row (useQuota
+// of web/src/components/workspace).
 const shellReads = [
   "/api/agents",
   "/api/push/key",
   "/api/threads/sidebar",
   // 5 + HOST_SETTLED_PAGE of the same file.
   "/api/threads?section=settled&limit=55",
-  // The marks of the repositories: repositoryMarksQuery.
-  "/api/repository-marks",
   // The quota of the Workspace row: usageQuery.
   "/api/usage",
 ]
+
+// The marks of the repositories: repositoryMarksQuery. The Workspace screens
+// always read them, for the count of the Repositories row of their sidebar
+// (RepositoriesMeta of web/src/components/workspace/section-sidebar.tsx).
+// Another page reads them only for the mark of a repository that a thread
+// names, so they are no read of its first render while no thread names one.
+// The check counts any run that ever named a repository, also one the
+// sidebar no longer shows. A miss there costs an unused preload, never a
+// late read.
+const marksRead = "/api/repository-marks"
+// The first segment of each Workspace screen, with the old links of
+// /agents and /machines.
+const workspaceScreens = new Set([
+  "agents",
+  "overview",
+  "machines",
+  "machine",
+  "usage",
+  "repositories",
+  "settings",
+])
 
 // The first page of the thread feed with the default display of
 // web/src/hooks/use-feed-display.ts.
@@ -76,17 +96,21 @@ export async function pageReads(
   })
   // The phone approval page has no shell and loads its own data.
   if (first === "approve") return []
-  // The run profile page of a repository: profileQuery of
-  // web/src/api/queries.ts.
-  if (first === "repositories" && second !== undefined && rest.length === 1) {
-    const name = encodeURIComponent(rest[0] ?? "")
-    return [
-      `/api/repositories/${encodeURIComponent(second)}/${name}/profile`,
-      ...shellReads,
-    ]
-  }
-  const page = await readsOf(deps, first, second, rest.length)
-  return [...new Set([...page, ...shellReads])]
+  const marks =
+    first !== undefined && workspaceScreens.has(first)
+      ? true
+      : namesARepository(deps.db)
+  const [page, named] = await Promise.all([
+    // The run profile page of a repository: profileQuery of
+    // web/src/api/queries.ts.
+    first === "repositories" && second !== undefined && rest.length === 1
+      ? [
+          `/api/repositories/${encodeURIComponent(second)}/${encodeURIComponent(rest[0] ?? "")}/profile`,
+        ]
+      : readsOf(deps, first, second, rest.length),
+    marks,
+  ])
+  return [...new Set([...page, ...shellReads, ...(named ? [marksRead] : [])])]
 }
 
 async function readsOf(
