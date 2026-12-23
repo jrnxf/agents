@@ -61,7 +61,7 @@ export default defineConfig({
   server: {
     // `/dev/sign-in` of the fake service sets the session cookie for the
     // host of this dev server (scripts/fake-service.ts).
-    proxy: { "/api": service, "/dev": local },
+    proxy: { "/api": service, "/v1": service, "/dev": local },
   },
   build: {
     outDir: "dist",
