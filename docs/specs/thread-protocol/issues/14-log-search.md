@@ -2,7 +2,7 @@
 
 Status: built in the pull request of the branch `feat/protocol-log-search`.
 
-Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new path, and the index is a cache that the runner can drop and build again. A runner of version 7 refuses a store of version 8, so a step back first runs `DROP TABLE search_index; DROP TABLE search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA user_version = 7;` on the store.
+Wave 6. Spec: [thread protocol](../spec.md), section 5.22. Reversible: a new path, and the index is a cache that the runner can drop and build again. A runner of version 8 refuses a store of version 9, so a step back first runs `DROP TABLE search_index; DROP TABLE search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA user_version = 8;` on the store.
 
 ## What
 
@@ -86,7 +86,7 @@ Changed: `chat/protocol/index.ts`, `runner/store/migrate.ts`, `runner/store/sche
 
 The store version of the index is the next free step of `runner/store/migrate.ts` when this lands. Other open branches claim versions too, so the step renumbers at the merge.
 
-To step back to a runner of version 7, run this on the store first: `DROP TABLE search_index; DROP TABLE search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA user_version = 7;`.
+To step back to a runner of version 8, run this on the store first: `DROP TABLE search_index; DROP TABLE search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA user_version = 8;`.
 
 ## Dependencies
 

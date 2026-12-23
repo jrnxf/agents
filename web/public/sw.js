@@ -40,7 +40,7 @@ self.addEventListener("push", (event) => {
   const title =
     typeof payload.title === "string" && payload.title !== ""
       ? payload.title
-      : "Agents"
+      : "tiller"
   const body = typeof payload.body === "string" ? payload.body : ""
   const url = typeof payload.url === "string" ? payload.url : "/"
   event.waitUntil(

@@ -112,6 +112,15 @@ function Line({ bar, className }: { bar: string; className?: string }) {
 }
 
 /**
+ * The left group of the composer foot as bars, near the real widths: the
+ * add button, the agent picker and the repository label.
+ */
+const SKELETON_TOOLS = ["w-7 rounded-md", "w-29 rounded-md", "w-28 rounded-md"]
+
+/** The right group: the model and effort pickers. Send follows them. */
+const SKELETON_OPTIONS = ["w-22 rounded-md", "w-20 rounded-md"]
+
+/**
  * The new thread page while the agents load: the hero, the box of the
  * composer with its foot, and one row of chips.
  */
@@ -126,22 +135,31 @@ export function NewThreadSkeleton() {
       <div className="flex min-h-0 flex-1 flex-col items-center overflow-hidden px-6 pt-6 pb-16">
         <div className={newThreadColumn}>
           <NewThreadHero />
-          <div className="flex min-h-27 flex-col justify-between rounded-xl border bg-card p-2.5">
-            <Line bar="h-3 w-48" className="px-1" />
-            <div className="flex items-center gap-2">
-              {["w-24", "w-28"].map((width) => (
-                <div
-                  key={width}
-                  className={cn("h-7 overflow-hidden rounded-md", width)}
-                >
+          {/* The box of the composer at its size: the 48px text field, then
+              the foot. As in the composer, the right group wraps to a second
+              row when the two groups do not fit (a phone), so the page does
+              not move when the composer comes. */}
+          <div className="flex flex-col rounded-xl border bg-card">
+            <div className="h-12 px-4 pt-4">
+              <Line bar="h-3 w-48" />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 pt-1.5 pb-2.5">
+              <div className="flex h-8 items-center gap-1">
+                {SKELETON_TOOLS.map((bar) => (
+                  <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
+                    <Skeleton className="size-full" />
+                  </div>
+                ))}
+              </div>
+              <div className="ml-auto flex h-8 items-center gap-1">
+                {SKELETON_OPTIONS.map((bar) => (
+                  <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
+                    <Skeleton className="size-full" />
+                  </div>
+                ))}
+                <div className="ml-1 size-7 overflow-hidden rounded-full">
                   <Skeleton className="size-full" />
                 </div>
-              ))}
-              <div className="ml-auto h-7 w-16 overflow-hidden rounded-md">
-                <Skeleton className="size-full" />
-              </div>
-              <div className="size-7 overflow-hidden rounded-full">
-                <Skeleton className="size-full" />
               </div>
             </div>
           </div>

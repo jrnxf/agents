@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -151,7 +151,16 @@ const VERSION_7 = `
 ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 `
 
-// Version 8: the log search (thread protocol 5.22). `search_rows` holds the
+// Version 8: the age of the state of each thread (protocol 5.17, the
+// summary facts). The host sets both columns at its first load. The four
+// facts of the log are not columns: the host folds them from the log, which
+// it reads at load in any case.
+const VERSION_8 = `
+ALTER TABLE threads ADD COLUMN state_name TEXT;
+ALTER TABLE threads ADD COLUMN state_since INTEGER;
+`
+
+// Version 9: the log search (thread protocol 5.22). `search_rows` holds the
 // text of each entry with text to find, with the id `(key << 32) | seq` and
 // the key of the thread in `search_threads`. The FTS5 table reads its text
 // from `search_rows` (external content), and the triggers keep the two in
@@ -159,10 +168,10 @@ ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 // fills `search_rows` from the entries that the store holds already, with
 // the same text as `searchText` and `titleText` of chat/protocol/search.ts.
 // It needs SQLite 3.34.0 for the trigram tokenizer, and no later feature.
-// To go back to version 7: `DROP TABLE search_index; DROP TABLE
+// To go back to version 8: `DROP TABLE search_index; DROP TABLE
 // search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA
-// user_version = 7;`.
-const VERSION_8 = `
+// user_version = 8;`.
+const VERSION_9 = `
 CREATE TABLE search_threads (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   thread TEXT NOT NULL UNIQUE,
@@ -248,6 +257,7 @@ const STEPS = [
   VERSION_6,
   VERSION_7,
   VERSION_8,
+  VERSION_9,
 ]
 
 /**

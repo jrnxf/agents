@@ -303,6 +303,8 @@ describe("the store", () => {
     side.exec("DROP TABLE runner")
     side.exec("DROP TABLE pull_requests")
     side.exec("ALTER TABLE threads DROP COLUMN seen_seq")
+    side.exec("ALTER TABLE threads DROP COLUMN state_name")
+    side.exec("ALTER TABLE threads DROP COLUMN state_since")
     side.exec("DROP TABLE attachments")
     side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
@@ -316,6 +318,7 @@ describe("the store", () => {
     const again = store(at)
     expect(again.threads().map((t) => t.id)).toEqual([THREAD])
     expect(again.seenSeq(THREAD)).toBe(0)
+    expect(again.stateMark(THREAD)).toBeNull()
     expect(again.log(THREAD)?.entries.map((e) => e.event.type)).toEqual([
       "thread.start",
     ])
@@ -630,13 +633,13 @@ describe("the store", () => {
       })
       lane.commit()
       open.pop()?.close()
-      // The store as a runner of version 7 left it: no search tables.
+      // The store as a runner of version 8 left it: no search tables.
       const side = new Database(join(at, STORE_FILE))
       side.exec("DROP TABLE search_index")
       side.exec("DROP TABLE search_rows")
       side.exec("DROP TABLE search_trash")
       side.exec("DROP TABLE search_threads")
-      side.exec("PRAGMA user_version = 7")
+      side.exec("PRAGMA user_version = 8")
       side.close()
 
       const again = store(at)

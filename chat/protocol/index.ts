@@ -37,5 +37,8 @@ export * from "./access"
 // Thread protocol issue 09: the seen mark.
 export * from "./seen"
 
+// Thread protocol issue 10: the summary facts.
+export * from "./summary-facts"
+
 // Thread protocol issue 14: the search of log text.
 export * from "./search"

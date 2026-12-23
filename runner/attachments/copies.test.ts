@@ -38,7 +38,9 @@ afterEach(() => {
     }
   }
   if (errors.length > 0) throw errors[0]
-})
+  // A detach of the disk image of the HFS+ test takes over 5s on a loaded
+  // Mac, as its test may.
+}, 60_000)
 
 function setup(parent = tmpdir()) {
   const folder = mkdtempSync(join(parent, "runner-copies-"))
