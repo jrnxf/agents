@@ -128,10 +128,10 @@ function until<T>(
 }
 
 // The bug: "the composer limit line stays empty for 30s after the runner
-// comes back" (PR 609, re-check 4). The first read answered 503 and does not
+// comes back" (PR 609). The first read answered 503 and does not
 // retry, so only the read of the shell fills the line. A window that shows
 // reads at once. A hidden window reads when it shows, not before.
-test("the composer limit line fills when the runner returns", async () => {
+test("a read again waits while the window is hidden, and reads when it shows", async () => {
   const client = new QueryClient()
   // As the app: the provider of TanStack Query mounts the client, which then
   // hears when the window shows.
