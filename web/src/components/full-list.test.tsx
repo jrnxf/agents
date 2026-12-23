@@ -9,6 +9,7 @@ import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 
 import { BandSide } from "./full-list"
+import { ShownText } from "./shown-text"
 
 // The bug: a thread row showed a hidden character of an option label as the
 // text `⟨U+202E⟩`, so model text could write the same words in a label and
@@ -68,6 +69,32 @@ test("a thread row shows a hidden character as a chip that model text cannot fak
   const chips = html.match(/data-slot="hidden-char"/g) ?? []
   expect(chips).toHaveLength(2)
   expect(html).not.toContain("Allow ⟨U+202E⟩x")
+  // The name that a screen reader reads from a button: a chip by its label,
+  // with a space after it, so the label does not run into the next word.
+  const buttons = html.match(/<button[^>]*>.*?<\/button>/g) ?? []
+  const names = buttons.map((button) =>
+    button
+      .replaceAll(/<span[^>]*aria-label="([^"]*)"[^>]*>[^<]*<\/span>/g, "$1")
+      .replaceAll(/<[^>]+>/g, ""),
+  )
+  expect(names).toEqual(["Allow Hidden character U+202E x", "Deny ⟨U+202E⟩"])
   // The written escape stays plain text, with no chip.
-  expect(html).toContain(">Deny ⟨U+202E⟩</span></button>")
+  expect(buttons[1]).not.toContain('data-slot="hidden-char"')
+})
+
+// The bug: a text piece that held a raw hidden character passed the check
+// of its shape, so every row drew the character raw, and `txt.exe` could
+// read as `exe.txt`. Only the runner's splitter kept such a piece out.
+test("a text piece with a raw hidden character shows the text form instead", () => {
+  const row = (text: string, parts: unknown[]) =>
+    renderToStaticMarkup(<ShownText text={text} parts={parts} />)
+
+  const raw = row("ls ⟨U+202E⟩txt.exe", ["ls \u202Etxt.exe"])
+  expect(raw).not.toContain("\u202E")
+  expect(raw).toContain("ls ⟨U+202E⟩txt.exe")
+  expect(row("a⟨U+200B⟩b", ["a\u200Bb"])).toBe("a⟨U+200B⟩b")
+
+  // A newline and a tab stay text in a piece of lines, so its chips stay.
+  const lines = row("a\n\tb⟨U+202E⟩", ["a\n\tb", { hidden: 0x202e }])
+  expect(lines).toContain('data-slot="hidden-char"')
 })

@@ -3,7 +3,11 @@
 // of the event, so the app draws the chip and model text cannot fake one.
 // The approval card, the rows of the list and the phone cards share it, so
 // a chip looks the same in each place.
-import { textPartSchema, type TextPart } from "@jrnxf/agents/chat/protocol"
+import {
+  holdsHidden,
+  textPartSchema,
+  type TextPart,
+} from "@jrnxf/agents/chat/protocol"
 import * as React from "react"
 
 import {
@@ -55,45 +59,67 @@ function HiddenChip({
   const name = codePointName(code)
   const label = `Hidden character ${name}`
   const className = cn(chipClass, filled ? chipTone.filled : chipTone.page)
+  // A screen reader reads the label of the chip and the text after it as
+  // one word ("U+202Etxt.exe") unless a space comes between them. The space
+  // is for the reader only, so the line keeps its look. The relative box
+  // keeps the hidden space inside a line that cuts its end, so it cannot
+  // widen the scroll area of the list.
+  const gap = (
+    <span className="relative">
+      <span className="sr-only"> </span>
+    </span>
+  )
   if (!interactive) {
     return (
-      <span
-        data-slot="hidden-char"
-        role="img"
-        aria-label={label}
-        className={className}
-      >
-        {name}
-      </span>
+      <>
+        <span
+          data-slot="hidden-char"
+          role="img"
+          aria-label={label}
+          className={className}
+        >
+          {name}
+        </span>
+        {gap}
+      </>
     )
   }
   return (
-    <Popover>
-      <PopoverTrigger
-        data-slot="hidden-char"
-        aria-label={label}
-        openOnHover
-        delay={100}
-        closeDelay={150}
-        nativeButton={false}
-        // The look is the chip's own, on the element that the trigger
-        // renders, not a restyle of a shared trigger.
-        render={<span className={className} />}
-      >
-        {name}
-      </PopoverTrigger>
-      <PopoverContent fit side="top">
-        A hidden character, {name}. The text holds it, but it shows nothing or
-        changes how the text reads.
-      </PopoverContent>
-    </Popover>
+    <>
+      <Popover>
+        <PopoverTrigger
+          data-slot="hidden-char"
+          aria-label={label}
+          openOnHover
+          delay={100}
+          closeDelay={150}
+          nativeButton={false}
+          // The look is the chip's own, on the element that the trigger
+          // renders, not a restyle of a shared trigger.
+          render={<span className={className} />}
+        >
+          {name}
+        </PopoverTrigger>
+        <PopoverContent fit side="top">
+          A hidden character, {name}. The text holds it, but it shows nothing or
+          changes how the text reads.
+        </PopoverContent>
+      </Popover>
+      {gap}
+    </>
   )
 }
 
-/** A piece that the card can draw: text, or a hidden character. */
+/**
+ * A piece that the card can draw: text with no hidden character in it, or a
+ * hidden character. A text piece that holds one would draw it raw, so the
+ * list shows the text form, with its escapes, instead.
+ */
 function drawable(part: unknown): part is TextPart {
-  // The one rule of the protocol, so the card and the schema cannot drift.
-  return textPartSchema.safeParse(part).success
+  // The rules of the protocol, so the card, the schema and the runner's
+  // splitter cannot drift.
+  if (!textPartSchema.safeParse(part).success) return false
+  return typeof part !== "string" || !holdsHidden(part)
 }
 
 /**
