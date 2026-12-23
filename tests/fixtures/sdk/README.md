@@ -27,10 +27,11 @@ Each `.jsonl` file is a message stream of the Claude Agent SDK, one message per 
 | `notice-prompt`     | Bash in the background, then a prompt sent at its notice turn.      |
 | `attachments`       | Read of a PDF copy. One message with a PNG block and a PDF path line. |
 | `live-query`        | A server in the background, fetched in a second turn, then stopped. |
+| `task-turn`         | Bash in the background, then the turn that Claude Code starts at its end. |
 
 `live-run` comes from no scenario. It joins the message shapes of `notes-plan`, `thinking` and `sandbox-builtins`, and adds `model.spend` lines, which the fake runner plays as lines of the service.
 
-`steer-late`, `steer-tool`, `notice-prompt`, `attachments` and `live-query` are streams of one query in streaming input mode, as the runner's Claude driver runs a turn. Claude Code reads back each user message (`--replay-user-messages`), so they hold the read-backs, with the uuid that the script gave each message.
+`steer-late`, `steer-tool`, `notice-prompt`, `attachments`, `live-query` and `task-turn` are streams of one query in streaming input mode, as the runner's Claude driver runs a turn. Claude Code reads back each user message (`--replay-user-messages`), so they hold the read-backs, with the uuid that the script gave each message.
 
 `attachments` has no stream events: a delta of the Read input holds a part of the path, which the scrubber cannot find. Its data folder is under `Application Support`, so the path of the copy holds a space.
 

@@ -14,6 +14,7 @@ import type {
   QuestionReply,
   QueuedDraft,
   Receipt,
+  ThreadTask,
   ResultEvent,
   RunCancelEvent,
   RunStartEvent,
@@ -123,6 +124,21 @@ export type Driver = {
    * the runner.
    */
   endTasks(): Promise<void>
+  /**
+   * Stop one task in the background, by its id in the list of `tasks` of
+   * the sink (runner spec 5.13). The process and the other tasks live on.
+   * A driver with no tasks leaves it out.
+   */
+  stopTask?(task: string): Promise<void>
+  /**
+   * The owner changed an option of the thread (`option.set`). A driver
+   * whose agent process lives after a turn gives it the new options now, so
+   * a turn that the agent starts by itself never runs in the options
+   * before (runner spec 5.13). It never ends the process or its tasks: a
+   * change that needs a new process waits for the next message. It
+   * resolves when the agent took them, or after a grace time.
+   */
+  optionsChanged?(): Promise<void>
 }
 
 /**
@@ -214,6 +230,20 @@ export type DriverSink = {
    */
   exited(turn: string, pid: number, end: { at: number; gone: boolean }): void
   /**
+   * The agent started a turn by itself, as Claude Code does at the end of
+   * a task in the background (runner spec 5.13). The driver makes the id.
+   * It resolves true when the queue took the turn as the one that runs,
+   * and false when it did not: another turn runs, or the host stopped.
+   * `model` is the model that the agent runs the turn on, when the driver
+   * knows it: the owner can change it after the last `run.start`.
+   */
+  begin(turn: string, model?: string): Promise<boolean>
+  /**
+   * The live tasks of the agent in the background, the whole list, which
+   * replaces the last one (runner spec 5.13). It lives in memory only.
+   */
+  tasks(list: readonly ThreadTask[]): void
+  /**
    * The permission mode that the agent runs in now, as the agent reports
    * it. Claude Code changes its own mode in a turn (EnterPlanMode and an
    * approved ExitPlanMode), so the mode that the turn started in can be
@@ -287,7 +317,8 @@ export function stoppedResult(result: ResultEvent): ResultEvent {
 
 /**
  * The events that the queue writes. The driver writes the rest of a turn.
- * The `run.start` is the one that the runner writes for a resumed turn.
+ * The `run.start` is the one that the runner writes for a resumed turn, or
+ * for a turn that the agent started by itself.
  */
 export type QueueEvent =
   | (UserMessageEvent & { command: string })
@@ -380,4 +411,12 @@ export type ThreadQueue = {
     note: string,
     from: ResumeFrom,
   ): Promise<Step>
+  /**
+   * Take a turn that the driver started by itself (runner spec 5.13), in
+   * the serial lane of the queue, as `resume` does with no driver call.
+   * The step holds the first entry of the turn: a `run.start` with
+   * `origin: "task"`. A turn that runs refuses it: the step holds no entry,
+   * and `taken` is false.
+   */
+  task(turn: string, from: ResumeFrom): Promise<Step & { taken: boolean }>
 }
