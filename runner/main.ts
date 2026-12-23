@@ -190,6 +190,8 @@ async function embeddedCli(): Promise<{
 
 async function makeDriver(
   tools: ToolServer,
+  given: string,
+  folder: string,
 ): Promise<RunnerOptions["makeDriver"]> {
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
@@ -206,9 +208,14 @@ async function makeDriver(
     settings,
     records,
     files,
+    agents,
   }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
-      return makeFakeDriver({ sink, script: ({ kind }) => script[kind] })
+      // The fake of a script starts no task turn: a task plays the start.
+      return makeFakeDriver({
+        sink,
+        script: ({ kind }) => script[kind === "resume" ? "resume" : "start"],
+      })
     }
     if (provider === "codex") {
       const path = codexPath()
@@ -228,7 +235,7 @@ async function makeDriver(
         ...(data !== null && isCodexData(data) ? { data } : {}),
       })
     }
-    // An ACP agent of AGENTS_RUNNER_ACP_AGENTS (`drivers/acp/agents.ts`).
+    // An ACP agent that the owner added in Settings (`drivers/acp/agents.ts`).
     const acp = makeAcpAgentDriver({
       provider,
       thread,
@@ -237,6 +244,7 @@ async function makeDriver(
       data,
       settings,
       records,
+      agents,
       threadTools: () => tools.access(thread),
       bridge: bridgeCommand(),
     })
@@ -249,7 +257,8 @@ async function makeDriver(
       cwd: place.folder ?? homedir(),
       records,
       files,
-      dataFolder: dataFolder(),
+      dataFolder: given,
+      realDataFolder: folder,
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),
@@ -327,14 +336,21 @@ async function main() {
   } else {
     process.env.PATH = path
   }
-  const folder = dataFolder()
   // Private before the store opens in it: `mode` does not change a folder
-  // that exists, so the guard sets 0700 on one that is wider.
-  mkdirSync(folder, { recursive: true, mode: 0o700 })
-  guardFolder(folder)
+  // that exists, so the guard sets 0700 on one that is wider. From here on
+  // the runner uses only the real path that the guard gives.
+  try {
+    mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
+  } catch (error) {
+    // A file or a link to nothing at the path: the guard names the cause.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+  }
+  const folder = guardFolder(dataFolder())
   // A data folder that the deny rule of a Claude thread cannot pin stops
   // the start with a clear line, before any thread runs (runner spec 5.9).
-  denyWrite(folder)
+  // The rule names the path as given and the real path: the Write tool may
+  // match a rule only by the path that it gets.
+  denyWrite(dataFolder(), folder)
   // The tool server listens before the core starts: the restart rule can
   // resume a cut turn at once, and its driver needs the URL. Until `bind`,
   // each token gets 401.
@@ -344,7 +360,7 @@ async function main() {
     tools: threadTools,
     instructions: toolInstructions,
   })
-  const driver = await makeDriver(tools)
+  const driver = await makeDriver(tools, dataFolder(), folder)
   const name = await runnerName()
   const core: Runner = startRunner({
     folder,

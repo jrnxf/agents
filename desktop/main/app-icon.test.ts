@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -12,6 +12,10 @@ const electron = installElectron()
 electron.appPath = join(import.meta.dir, "..")
 const { appIconFeature, readAppIcon } = await import("./app-icon")
 
+// Each test file shares one fake. The shell tests start each feature, so
+// they leave a Dock icon set, and the first test here then sees it.
+beforeEach(() => electron.reset())
+
 const folders: string[] = []
 afterEach(() => {
   electron.reset()
@@ -21,10 +25,11 @@ afterEach(() => {
   }
 })
 
+// Not hidden: the hidden check leaves the Dock alone.
 function context(): ShellContext {
   const dataDir = mkdtempSync(join(tmpdir(), "app-icon-"))
   folders.push(dataDir)
-  return { window: () => null, dataDir, hidden: true }
+  return { window: () => null, dataDir, hidden: false }
 }
 
 async function setAppIcon(shell: ShellContext, icon: unknown): Promise<void> {

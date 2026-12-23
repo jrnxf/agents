@@ -11,5 +11,9 @@
     }
   },
   "files": [],
-  "include": ["./src", "./vite.config.ts"]
+  "include": [
+    "./src",
+    "./vite.config.ts",
+    "../e2e/support/page-notes-harness.tsx"
+  ]
 }

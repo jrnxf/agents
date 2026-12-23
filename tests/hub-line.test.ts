@@ -230,6 +230,7 @@ async function pairingFor(
     refuse: async () => {
       throw new Error("The hub refused the line in this test.")
     },
+    hubIdAt: async () => null,
   }
 }
 

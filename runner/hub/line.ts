@@ -597,9 +597,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (line.welcomed) return
     // The hub id first: a foreign server must not keep the credential as a
     // hub of another version would.
+    // The frame passed the schema of `welcome`, with its hub id, so the
+    // check gives "go" or "stop" (a hub with no id stops in `frame`).
     let ok: boolean
     try {
-      ok = await checkWelcome(pairing, line.paired, frame, log)
+      ok = (await checkWelcome(pairing, line.paired, frame, log)) === "go"
     } catch (error) {
       log(`The runner stopped the line: ${textOf(error)}`)
       ok = false
@@ -882,6 +884,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     },
     line: () => pairing.line(),
     refuse: (code, credential) => pairing.refuse(code, credential),
+    hubIdAt: (url) => pairing.hubIdAt(url),
     start() {
       if (running) return
       running = true

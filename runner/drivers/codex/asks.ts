@@ -3,15 +3,18 @@
 // `codex app-server generate-ts`, Codex CLI 0.167.1. Each answer that the
 // owner did not give is a decline or a cancel, never an accept.
 import { questionItemsSchema } from "@jrnxf/agents/chat/protocol"
+import { MARK_STACK } from "@jrnxf/agents/chat/server"
 import { z } from "zod"
 
 import { innerCommand } from "./map"
 
 import type {
   ApprovalOption,
+  ApprovalParts,
   JsonObject,
   QuestionItem,
   QuestionReply,
+  TextPart,
 } from "@jrnxf/agents/chat/protocol"
 
 import type {
@@ -173,65 +176,184 @@ const fileChanges = z.looseObject({
 // the tag characters), the line and paragraph separators, lone surrogates,
 // and each Default_Ignorable_Code_Point (the variation selectors, the
 // Hangul fillers, the combining grapheme joiner, and the unassigned code
-// points that a font draws as nothing). The mark that opens an escape is
-// in the set too, with the brackets that look like it, so each "⟨" in the
-// shown text starts an escape. A non-spacing mark after three others in a
-// row is escaped as well, so a stack of marks cannot draw over the text
-// next to it. Pointed Hebrew, Hindi and vowelled Arabic use up to three.
-const hidden =
-  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}\u27E8\u2329\u3008\u276C\u27EA\uFE64]|(?<=[\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]/gu
+// points that a font draws as nothing). A non-spacing mark after three
+// others in a row is hidden as well, so a stack of marks cannot draw over
+// the text next to it (`MARK_STACK`). Pointed Hebrew, Hindi and vowelled
+// Arabic use up to three.
+const hidden = new RegExp(
+  `[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Default_Ignorable_Code_Point}]|${MARK_STACK.source}`,
+  "gu",
+)
 
-/** The escape of one character, such as `⟨U+202E⟩`. */
-function escapeOf(char: string): string {
-  const code = (char.codePointAt(0) ?? 0).toString(16).toUpperCase()
-  return `⟨U+${code.padStart(4, "0")}⟩`
+// The mark that opens a text escape, and the brackets that look like it.
+// The text form escapes each one, so in an older app model text cannot
+// pass off its own words as an escape. A newer app draws a hidden
+// character as a chip, which no text can make, so there these stay text.
+// The list cannot hold every lookalike (an ASCII "<" is one): the chip is
+// the fix, and the list only narrows what an older app can be shown.
+const opener =
+  /[\u27E8\u2329\u3008\u276C\u27EA\uFE64\u2039\u29FC\u276E\u2989\u2991\uFF1C\u1438\u02C2\u16B2]/u
+
+/**
+ * Model text in pieces: each hidden character apart, as a chip of its
+ * code point. With `lines`, a newline and a tab stay text.
+ */
+function partsOf(text: string, lines = false): TextPart[] {
+  const parts: TextPart[] = []
+  let from = 0
+  for (const found of text.matchAll(hidden)) {
+    const char = found[0]
+    if (lines && (char === "\n" || char === "\t")) continue
+    if (found.index > from) parts.push(text.slice(from, found.index))
+    parts.push({ hidden: char.codePointAt(0) ?? 0 })
+    from = found.index + char.length
+  }
+  if (from < text.length) parts.push(text.slice(from))
+  return parts
+}
+
+/** The text escape of one code point, such as `⟨U+202E⟩`. */
+function escapeOf(code: number): string {
+  return `⟨U+${code.toString(16).toUpperCase().padStart(4, "0")}⟩`
+}
+
+/** One character of a string piece in the text form. */
+function charText(char: string): string {
+  return opener.test(char) ? escapeOf(char.codePointAt(0) ?? 0) : char
+}
+
+/** One piece in the text form. */
+function pieceText(part: TextPart): string {
+  if (typeof part !== "string") return escapeOf(part.hidden)
+  return opener.test(part) ? Array.from(part, charText).join("") : part
 }
 
 /**
- * Model text as the owner can read it: each character that shows nothing
- * or reorders the text shows as an escape such as `⟨U+202E⟩`, so the text
- * cannot hide or reorder what it says. A literal "⟨" is escaped too, so
- * the text cannot pass off its own words as an escape. With `lines`, a
- * newline and a tab stay; else they show as escapes as well.
+ * The text form of the pieces, for an older app and for a log line: each
+ * chip as an escape such as `⟨U+202E⟩`, and each mark that opens an
+ * escape as an escape too.
  */
-export function visible(text: string, lines = false): string {
-  return text.replace(hidden, (char) =>
-    lines && (char === "\n" || char === "\t") ? char : escapeOf(char),
-  )
+function textOf(parts: readonly TextPart[]): string {
+  return parts.map(pieceText).join("")
+}
+
+/** True when the text form of the pieces differs from their plain text. */
+function escaped(parts: readonly TextPart[]): boolean {
+  return parts.some((part) => typeof part !== "string" || opener.test(part))
+}
+
+/** The pieces after one another, with the runs of text joined. */
+function join(...items: (string | readonly TextPart[])[]): TextPart[] {
+  const parts: TextPart[] = []
+  for (const part of items.flatMap((item) =>
+    typeof item === "string" ? [item] : item,
+  )) {
+    const last = parts.at(-1)
+    if (typeof part === "string" && typeof last === "string") {
+      parts[parts.length - 1] = last + part
+    } else if (part !== "") parts.push(part)
+  }
+  return parts
 }
 
 const CUT = " (cut)"
 
 /**
- * The text, cut at `max` characters with a mark. The cut never splits a
- * surrogate pair or an escape.
+ * The pieces, cut so that their text form holds at most `max` characters
+ * with a mark. The cut never splits a chip, an escape or a surrogate pair.
  */
-export function capped(text: string, max: number): string {
-  if (text.length <= max) return text
-  let kept = text.slice(0, max - CUT.length)
-  const last = kept.charCodeAt(kept.length - 1)
-  if (last >= 0xd800 && last <= 0xdbff) kept = kept.slice(0, -1)
-  const open = kept.lastIndexOf("⟨")
-  if (open > kept.lastIndexOf("⟩")) kept = kept.slice(0, open)
-  return kept + CUT
+function capped(parts: readonly TextPart[], max: number): TextPart[] {
+  if (textOf(parts).length <= max) return [...parts]
+  const room = max - CUT.length
+  const kept: TextPart[] = []
+  let used = 0
+  for (const part of parts) {
+    if (typeof part !== "string") {
+      const size = escapeOf(part.hidden).length
+      if (used + size > room) break
+      kept.push(part)
+      used += size
+      continue
+    }
+    let text = ""
+    for (const char of part) {
+      const size = charText(char).length
+      if (used + size > room) break
+      text += char
+      used += size
+    }
+    if (text !== "") kept.push(text)
+    if (text !== part) break
+  }
+  return join(kept, CUT)
 }
 
 /** The longest line of an effect, and of a value in a title or a label. */
 export const EFFECT_MAX = 2000
 const SHORT_MAX = 200
 
-const line = (text: string) => capped(visible(text, true), EFFECT_MAX)
-// A path, a folder or a host never needs a newline, so it shows one as an
-// escape: a newline there cannot push the next line of the effect away.
-const flat = (text: string) => capped(visible(text), EFFECT_MAX)
-const short = (text: string) => capped(visible(text), SHORT_MAX)
+const line = (text: string) => capped(partsOf(text, true), EFFECT_MAX)
+// A path, a folder or a host never needs a newline, so it shows one as a
+// chip: a newline there cannot push the next line of the effect away.
+const flat = (text: string) => capped(partsOf(text), EFFECT_MAX)
+const short = (text: string) => capped(partsOf(text), SHORT_MAX)
+
+/** The lines of an effect, with a newline between two. */
+function lines(items: (readonly TextPart[] | null)[]): TextPart[] {
+  return join(
+    ...items
+      .filter((item) => item !== null)
+      .flatMap((item, index) => (index === 0 ? [item] : ["\n", item])),
+  )
+}
+
+/** The texts of a card, in pieces. */
+type ShownTexts = {
+  question: TextPart[]
+  effect: TextPart[]
+  fields: { label: string; value: TextPart[] }[]
+  /** The label of the session answer, or null when the card has none. */
+  session: TextPart[] | null
+}
+
+/**
+ * The texts of a card for the event: each text in its text form, and the
+ * pieces when a text holds a chip or an escape. An older app reads the
+ * text form, and a newer one draws the pieces.
+ */
+function shown({ question, effect, fields, session }: ShownTexts) {
+  const options = approvalOptions(session === null ? null : textOf(session))
+  const optionParts = options.map((option) =>
+    option.kind === "allow_always" && session !== null
+      ? session
+      : [option.label],
+  )
+  const values = fields.map((field) => field.value)
+  const pieces = [question, effect, ...values, ...optionParts]
+  return {
+    question: textOf(question),
+    effect: textOf(effect),
+    fields: fields.map(({ label, value }) => ({ label, value: textOf(value) })),
+    options,
+    ...(pieces.some(escaped)
+      ? {
+          parts: {
+            question,
+            effect,
+            fields: values,
+            options: optionParts,
+          } satisfies ApprovalParts,
+        }
+      : {}),
+  }
+}
 
 /** The kinds of a command approval that the card shows. */
 const commandKinds = new Set(["command", "humanCommand"])
 
 /** The line for a command approval of a kind that the card cannot show. */
 export function unknownKindLine(kind: string) {
-  return `Codex asked to approve an action of the kind "${short(kind)}", which this app cannot show. The runner declined it.`
+  return `Codex asked to approve an action of the kind "${textOf(short(kind))}", which this app cannot show. The runner declined it.`
 }
 
 /** The facts of a card: Codex's reason, apart from the title. */
@@ -242,7 +364,7 @@ function whyField(reason: string | null | undefined) {
 
 /** The facts of a card that offers a session grant. */
 function sessionFields(reason: string | null | undefined) {
-  return [...whyField(reason), { label: "Session", value: SESSION_LINE }]
+  return [...whyField(reason), { label: "Session", value: [SESSION_LINE] }]
 }
 
 /** A request that the card shows, or one that the runner declines. */
@@ -273,12 +395,18 @@ export function approvalAsk(
         : null
     if (kind === "writeStdin") {
       const sent = one.data.stdin ?? command
-      const effect = [
-        cwd ? flat(`In ${cwd}`) : null,
-        sent === null
-          ? "Codex did not show the input."
-          : capped(`Input: ${visible(sent)}`, EFFECT_MAX),
-      ]
+      const texts = shown({
+        question: ["Codex wants to send input to a running command."],
+        effect: lines([
+          cwd ? flat(`In ${cwd}`) : null,
+          sent === null
+            ? ["Codex did not show the input."]
+            : capped(join("Input: ", partsOf(sent)), EFFECT_MAX),
+        ]),
+        fields: whyField(reason),
+        // Codex names no session grant for input.
+        session: null,
+      })
       return {
         turnId,
         ask: {
@@ -290,13 +418,9 @@ export function approvalAsk(
             ...(cwd ? { cwd } : {}),
           },
           reason: null,
-          question: "Codex wants to send input to a running command.",
-          effect: effect.filter((one) => one !== null).join("\n"),
-          fields: whyField(reason),
+          ...texts,
           body: null,
           calls: 1,
-          // Codex names no session grant for input.
-          options: approvalOptions(null),
         },
       }
     }
@@ -309,15 +433,32 @@ export function approvalAsk(
       ...(cwd ? { cwd } : {}),
       ...(host === null ? {} : { host }),
     }
-    const effect = [
-      cwd ? flat(`In ${cwd}`) : null,
-      command === null ? null : line(`$ ${command}`),
-      networkApprovalContext
-        ? flat(
-            `Network access to ${networkApprovalContext.host} (${networkApprovalContext.protocol})`,
-          )
-        : null,
-    ]
+    const texts = shown({
+      question:
+        command !== null
+          ? join("Codex wants to run `", short(command), "`.")
+          : host !== null
+            ? join("Codex wants network access to `", short(host), "`.")
+            : ["Codex wants to run a command."],
+      effect: lines([
+        cwd ? flat(`In ${cwd}`) : null,
+        command === null ? null : line(`$ ${command}`),
+        networkApprovalContext
+          ? flat(
+              `Network access to ${networkApprovalContext.host} (${networkApprovalContext.protocol})`,
+            )
+          : null,
+      ]),
+      fields: sessionFields(reason),
+      session:
+        host === null
+          ? ["Allow this command for the rest of the session"]
+          : join(
+              "Allow network access to `",
+              short(host),
+              "` for the rest of the session",
+            ),
+    })
     return {
       turnId,
       ask: {
@@ -326,21 +467,9 @@ export function approvalAsk(
         toolUseId: itemId,
         input,
         reason: null,
-        question:
-          command !== null
-            ? `Codex wants to run \`${short(command)}\`.`
-            : host !== null
-              ? `Codex wants network access to \`${short(host)}\`.`
-              : "Codex wants to run a command.",
-        effect: effect.filter((one) => one !== null).join("\n"),
-        fields: sessionFields(reason),
+        ...texts,
         body: null,
         calls: 1,
-        options: approvalOptions(
-          host === null
-            ? "Allow this command for the rest of the session"
-            : `Allow network access to \`${short(host)}\` for the rest of the session`,
-        ),
       },
     }
   }
@@ -355,12 +484,27 @@ export function approvalAsk(
       ? parsed.data.changes.map(({ path, kind }) => ({ path, kind: kind.type }))
       : []
     const only = changes.length === 1 ? changes[0] : undefined
-    const effect = [
-      ...(changes.length === 0
-        ? ["Codex did not name the files."]
-        : changes.map(({ path, kind }) => flat(`${kind} ${path}`))),
-      ...(grantRoot ? [flat(`Write access to ${grantRoot}`)] : []),
-    ]
+    const texts = shown({
+      question: only
+        ? join("Codex wants to change `", short(only.path), "`.")
+        : changes.length > 1
+          ? [`Codex wants to change ${changes.length} files.`]
+          : ["Codex wants to change files."],
+      effect: lines([
+        ...(changes.length === 0
+          ? [["Codex did not name the files."]]
+          : changes.map(({ path, kind }) => flat(`${kind} ${path}`))),
+        grantRoot ? flat(`Write access to ${grantRoot}`) : null,
+      ]),
+      fields: sessionFields(reason),
+      session: grantRoot
+        ? join(
+            "Allow writes under `",
+            short(grantRoot),
+            "` for the rest of the session",
+          )
+        : ["Allow changes to these files for the rest of the session"],
+    })
     return {
       turnId,
       ask: {
@@ -369,20 +513,9 @@ export function approvalAsk(
         toolUseId: itemId,
         input: { changes, ...(grantRoot ? { grantRoot } : {}) },
         reason: null,
-        question: only
-          ? `Codex wants to change \`${short(only.path)}\`.`
-          : changes.length > 1
-            ? `Codex wants to change ${changes.length} files.`
-            : "Codex wants to change files.",
-        effect: effect.join("\n"),
-        fields: sessionFields(reason),
+        ...texts,
         body: null,
         calls: 1,
-        options: approvalOptions(
-          grantRoot
-            ? `Allow writes under \`${short(grantRoot)}\` for the rest of the session`
-            : "Allow changes to these files for the rest of the session",
-        ),
       },
     }
   }
