@@ -52,6 +52,7 @@ import type {
   SearchAnswer,
   SearchQuery,
   RunnerSettingsPatch,
+  SlashCommand,
   ThreadPlace,
   ThreadState,
   ThreadSummary,
@@ -295,6 +296,11 @@ function refuseLargeMessage(command: Command): Receipt | null {
   }
 }
 
+/** The key of the list of slash commands of one provider in one folder. */
+function commandKey(provider: string, folder: string | undefined): string {
+  return JSON.stringify([provider, folder ?? null])
+}
+
 function modeOf(host: ThreadHost) {
   return (
     host.state().options.find((option) => option.id === "permissionMode")
@@ -393,6 +399,12 @@ export function startRunner(options: RunnerOptions): Runner {
   const modes = new Map<string, DriverModes>()
   /** The models of the driver of each thread. */
   const models = new Map<string, readonly DriverChoice[]>()
+  /**
+   * The last slash commands of each provider and folder, in memory only. A
+   * Claude thread has no agent before its first turn, so a new thread shows
+   * the list of the last thread of the same provider in the same folder.
+   */
+  const commandLists = new Map<string, readonly SlashCommand[]>()
   /** The listeners of `watch`. */
   const watchers = new Set<() => void>()
   const turns = new Map<
@@ -585,6 +597,12 @@ export function startRunner(options: RunnerOptions): Runner {
       },
       processes,
       held: () => store.settings().paused,
+      commandCache: {
+        get: (provider, folder) =>
+          commandLists.get(commandKey(provider, folder)),
+        set: (provider, folder, list) =>
+          commandLists.set(commandKey(provider, folder), list),
+      },
       now: clock,
       onChange() {
         countTurns()

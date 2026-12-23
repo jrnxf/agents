@@ -37,6 +37,7 @@ import {
   type Refusal,
   type ResultEvent,
   type RunStartEvent,
+  type SlashCommand,
   type StoredEventBody,
   type ThreadPlace,
   type ThreadStartEvent,
@@ -83,6 +84,7 @@ import {
   type CutPart,
 } from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
+import { cleanCommands } from "./slash-commands"
 import { trackOpen } from "./snapshot"
 
 import type { AttachmentCopies } from "../attachments/copies"
@@ -314,6 +316,22 @@ export type HostOptions = {
    * message that would start one waits in the queue.
    */
   held?: () => boolean
+  /**
+   * The last slash commands of each provider and folder, kept by the core
+   * in memory. A new host shows them until its own driver gives a list, so
+   * a thread has a menu before its first turn starts the agent.
+   */
+  commandCache?: {
+    get(
+      provider: string,
+      folder: string | undefined,
+    ): readonly SlashCommand[] | undefined
+    set(
+      provider: string,
+      folder: string | undefined,
+      list: readonly SlashCommand[],
+    ): void
+  }
   /** The clock of the waiting messages. */
   now?: () => number
   /**
@@ -793,6 +811,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let recovering = false
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
+  /** The last slash commands of the driver. Not in the store. */
+  let commands: readonly SlashCommand[] | null = null
   /** The mode that the agent reported last, and the turn it ran in. */
   let agentMode: { turn: string; mode: string } | null = null
 
@@ -881,6 +901,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     modeChanged(mode) {
       if (closed) return
       void serial(async () => followAgentMode(mode)).catch(() => undefined)
+    },
+    commands(list) {
+      if (closed) return
+      commands = cleanCommands(list)
+      options.commandCache?.set(facts.provider, facts.place.folder, commands)
+      options.onChange?.()
     },
   }
 
@@ -1139,6 +1165,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       ],
       queued: queueState.queued,
       ...changesField(),
+      ...commandsField(),
     }
   }
 
@@ -1160,6 +1187,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function changesField(): Pick<ThreadState, "changes"> {
     const now = changes.current()
     return now === null ? {} : { changes: now }
+  }
+
+  function commandsField(): Pick<ThreadState, "commands"> {
+    const list =
+      commands ?? options.commandCache?.get(facts.provider, facts.place.folder)
+    return list === undefined ? {} : { commands: [...list] }
   }
 
   /**

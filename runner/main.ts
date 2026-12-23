@@ -262,6 +262,7 @@ async function makeDriver(
       // A folder loads them only while a mark covers it.
       cwd: place.folder ?? homedir(),
       projectSettings: trusted,
+      ...(place.folder === undefined ? {} : { folder: place.folder }),
       records,
       files,
       dataFolder: given,

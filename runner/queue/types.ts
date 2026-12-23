@@ -18,6 +18,7 @@ import type {
   ResultEvent,
   RunCancelEvent,
   RunStartEvent,
+  SlashCommand,
   SteerEvent,
   StoredEventBody,
   ThreadTask,
@@ -259,6 +260,12 @@ export type DriverSink = {
    * agent. A subagent never calls it. Not optional, as `mode`.
    */
   modeChanged(mode: string): void
+  /**
+   * The commands and skills that the agent takes as `/name` now, for the
+   * slash menu. Each list replaces the one before. Not in the store. A
+   * driver whose agent lists none never calls it. Not optional, as `mode`.
+   */
+  commands(list: readonly SlashCommand[]): void
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */

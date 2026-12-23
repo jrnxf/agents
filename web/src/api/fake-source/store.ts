@@ -104,6 +104,41 @@ export function runnerState(
       ...(effort ? [effort] : []),
     ],
     queued: [],
+    // A short slash menu with each source, as the Claude driver gives it.
+    commands: [
+      {
+        name: "clear",
+        description: "Start a new conversation",
+        source: "agent",
+      },
+      {
+        name: "compact",
+        description: "Summarize the conversation so far",
+        hint: "[instructions]",
+        source: "agent",
+      },
+      {
+        name: "review",
+        description: "Review the changes of this branch",
+        source: "repository",
+      },
+      {
+        name: "release-notes",
+        description: "Write the notes of a release",
+        hint: "<version>",
+        source: "user",
+      },
+      {
+        name: "docs:check",
+        description: "Check the links of the docs",
+        source: "plugin",
+      },
+      {
+        name: "frontend-design",
+        description: "Design a page that does not look generic",
+        source: "skill",
+      },
+    ],
   }
 }
 

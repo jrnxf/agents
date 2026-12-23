@@ -589,6 +589,22 @@ export function makeAcpDriver(
       }
       return
     }
+    // The commands of the agent, for the slash menu. Not an event: the map
+    // skips it (more drivers spec 5.4).
+    if (update.sessionUpdate === "available_commands_update") {
+      sink.commands(
+        update.availableCommands.map((command) => {
+          const hint = command.input?.hint.trim() ?? ""
+          return {
+            name: command.name,
+            description: command.description,
+            ...(hint === "" ? {} : { hint }),
+            source: "agent" as const,
+          }
+        }),
+      )
+      return
+    }
     // `session/load` replays the history of the session as updates: only
     // the updates of a prompt belong to a turn.
     const turn = turnOn(p)
