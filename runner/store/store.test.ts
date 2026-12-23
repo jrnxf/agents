@@ -546,16 +546,32 @@ describe("the store", () => {
         trash: 1,
         keys: [{ thread: OTHER }],
       })
-      store(at)
-      await Bun.sleep(200)
-      open.pop()?.close()
-      expect(left()).toEqual({
+      // The store holds its file alone, so read the tables between opens.
+      // Each open goes on with the removal, one batch for each 0ms timer.
+      // Timers of the same delay fire in the order they were set, so ten
+      // turns of a 0ms timer give the removal ten batches at any load. Poll
+      // until the trash is empty, with a deadline.
+      const deadline = Date.now() + 15_000
+      let opens = 0
+      let after = left()
+      while (after.trash > 0 && Date.now() < deadline) {
+        store(at)
+        opens += 1
+        for (let turn = 0; turn < 10; turn++) {
+          await new Promise((done) => setTimeout(done, 0))
+        }
+        open.pop()?.close()
+        after = left()
+      }
+      expect(after).toEqual({
         rows: 1,
         matched: 1,
         trash: 0,
         keys: [{ thread: OTHER }],
       })
-    })
+      // A removal that stops after one batch needs three opens.
+      expect(opens).toBe(1)
+    }, 20_000)
 
     test("a thread with two matches gives one hit, at its better entry", () => {
       const made = store(folder())

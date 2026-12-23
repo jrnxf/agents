@@ -243,7 +243,11 @@ export function paletteGroups(input: {
   const logSearch = input.logSearch ?? { state: "off" }
   // An answer of other words: the search of the query waits or runs. Only
   // a hit whose text or title holds the query stays, so Enter does not open
-  // a thread that the query does not find.
+  // a thread that the query does not find. The snippet has its white space
+  // made into single spaces, and the index keeps it, so this test can drop a
+  // hit that the index finds (a query with two spaces, or a line break). That
+  // lasts one search round trip at most: the answer for the query replaces
+  // the old one, and a hit of the current words is never tested.
   const query = input.query.trim().toLowerCase()
   const stale =
     logSearch.state === "done" && logSearch.words.toLowerCase() !== query

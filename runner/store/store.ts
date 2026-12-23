@@ -415,6 +415,10 @@ function trashSearchRows(tx: Tx, thread: string): boolean {
 
 /** The count of rows that one call of `pruneSearchRows` removes at most. */
 const PRUNE_BATCH = 100
+/** The count of failed batches in a row after which the removal stops. */
+const PRUNE_TRIES = 5
+/** The pause before a failed batch runs again. */
+const PRUNE_RETRY_MS = 1000
 
 /**
  * Removes at most `PRUNE_BATCH` rows of one deleted thread from the log
@@ -636,19 +640,31 @@ export function openStore(options: StoreOptions): Store {
   // The removal of the search rows of deleted threads: one batch for each
   // turn of the event loop, so a delete of a long thread does not hold the
   // runner. A store that closes with rows left goes on at the next open.
+  // A failed batch (a busy store, for example) tries again after a pause, up
+  // to PRUNE_TRIES times in a row. After that the removal waits for the next
+  // delete or open.
   let pruneTimer: ReturnType<typeof setTimeout> | null = null
+  let pruneFails = 0
   let closed = false
-  function prune(): void {
+  function prune(delay = 0): void {
     if (pruneTimer !== null || closed) return
     pruneTimer = setTimeout(() => {
       pruneTimer = null
       if (closed) return
       try {
-        if (pruneSearchRows(orm)) prune()
+        const more = pruneSearchRows(orm)
+        pruneFails = 0
+        if (more) prune()
       } catch (error) {
+        pruneFails += 1
+        if (pruneFails < PRUNE_TRIES) {
+          prune(PRUNE_RETRY_MS)
+          return
+        }
+        pruneFails = 0
         console.error("The removal of old search rows failed.", error)
       }
-    }, 0)
+    }, delay)
   }
   prune()
 
