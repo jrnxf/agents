@@ -92,9 +92,11 @@ function inside(path: string, folder: string): boolean {
  * such as `/Library/Caches` or `/dev/shm`, an agent can make a folder of its
  * own, and a link from the home folder can point there.
  *
- * It does not check group write, on purpose. Homebrew makes `/opt/homebrew`
- * and its `bin`, `Cellar`, `Caskroom` and `opt` folders mode 775, owned by
- * the runner user and the admin group. Measured on one Mac on 2026-12-23: a
+ * It does not check group write, on purpose, nor the owner of a tool file
+ * (`trustedTool`): a file that another local user owns is trusted, the same
+ * kind of gap. Homebrew makes the `bin`, `Cellar`, `Caskroom` and `opt`
+ * folders of `/opt/homebrew` mode 775 (`/opt/homebrew` itself is 755), owned
+ * by the runner user and the admin group. Measured on one Mac on 2026-12-23: a
  * group check refused 7 of the 9 owner tools found there (gh, codex, claude,
  * bun, git-lfs, opencode, docker), and git fell back to the one of the
  * system. On a Mac with no Homebrew, it refuses each link in `/usr/local/bin`
