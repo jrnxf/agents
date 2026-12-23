@@ -20,9 +20,11 @@ import { ownerTool, trustedPath } from "../system/tools"
  * when the config holds an `includeIf`, whose file git may take later, and
  * when an include path or `core.hooksPath` starts with `~name`, `%(` or
  * `:(`, which git expands or strips to a path that the rule does not know,
- * and when a command starts with `%(` or `:(`. `commands` is true when the
- * config holds a command: a key whose value git runs, or an `ext::` address,
- * whose words git runs.
+ * when a command starts with `%(` or `:(`, and when the base of an
+ * `insteadOf` is the start of `ext::`, which makes an `ext::` address from
+ * the rest of a remote address. `commands` is true when the config holds a
+ * command: a key whose value git runs, or an `ext::` address, whose words
+ * git runs.
  */
 export type ConfigPaths = {
   files: string[]
@@ -264,6 +266,14 @@ export function configPaths(text: string, home: string): ConfigPaths {
       : URL_KEY.test(key) && value.startsWith(EXT)
         ? value
         : null
+    // A base that is the start of `ext::` (`ext`, `e`, an empty one) makes
+    // an `ext::` address from the rest of the address of a remote, which may
+    // be in another file, so the rule does not know its words.
+    if (base !== undefined && EXT.startsWith(base) && base !== EXT) {
+      unsafe = true
+      commands = true
+      continue
+    }
     if (ext !== null) {
       const words = extWordsOf(ext.slice(EXT.length))
       if (words === null || !addPrograms(words, home, programs)) unsafe = true

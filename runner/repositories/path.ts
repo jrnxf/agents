@@ -85,17 +85,38 @@ function newCheck(): Check {
 }
 
 /**
- * True when the real path `path` is in the temp folder, or on macOS in
+ * True when the path `path` is in the temp folder, or on macOS in
  * `/private/var/folders`, the temp folders of the users (for a runner with
  * no `TMPDIR`, whose `tmpdir()` is `/tmp`). A sandbox that lets an agent
  * write the temp folder guards only a `.git` at its top, so the agent can
  * write each git folder, config, hook and program there, and git then runs
- * it outside the sandbox. The callers pass real paths, so `/var/folders`
- * comes as `/private/var/folders`.
+ * it outside the sandbox. It compares the paths as the disk spells them
+ * (`spelled`): the macOS disk takes a name in another case, with a long s
+ * or in another Unicode form, and `/var/folders` is `/private/var/folders`.
  */
 function inTemp(path: string, check: Check): boolean {
-  if (check.temp !== null && covers(check.temp, path)) return true
-  return process.platform === "darwin" && covers("/private/var/folders", path)
+  const real = spelled(path)
+  if (check.temp !== null && covers(check.temp, real)) return true
+  return process.platform === "darwin" && covers("/private/var/folders", real)
+}
+
+/**
+ * The absolute path `path` as the disk spells it: the real path of its
+ * deepest folder that exists, with the names below it that are missing.
+ */
+function spelled(path: string): string {
+  const missing: string[] = []
+  let head = path
+  for (;;) {
+    try {
+      return join(realpathSync.native(head), ...missing)
+    } catch {
+      const up = dirname(head)
+      if (up === head) return path
+      missing.unshift(basename(head))
+      head = up
+    }
+  }
 }
 
 /**
@@ -792,7 +813,7 @@ const NOT_FIRST = new Set(["Library", "Downloads"])
  * meant (runner spec 5.11). A mark covers each folder below it, so the rule
  * refuses `/`, the home folder and each folder above it. It refuses the
  * temp folder, each folder that holds it and each folder in it (`inTemp`),
- * by their real paths (`/var` is a link to `/private/var` on macOS): a
+ * as the disk spells them (`/var` is a link to `/private/var` on macOS): a
  * sandbox that lets an agent write the temp folder guards only a `.git` at
  * its top, so the agent could write the git config of a repository below
  * it. It

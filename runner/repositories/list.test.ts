@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir, userInfo } from "node:os"
-import { dirname, join, relative } from "node:path"
+import { basename, dirname, join, relative } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
 import {
@@ -43,7 +43,7 @@ import { openStore, STORE_FILE } from "../store/store"
 import { FolderTooWide, makeRepositories } from "./list"
 import { markableTempdir } from "./markable-temp"
 import { aclWrite, privateGroup } from "./owner"
-import { LOADED_LIMIT } from "./path"
+import { canHoldMark, LOADED_LIMIT } from "./path"
 
 const cleanups: (() => void | Promise<void>)[] = []
 
@@ -1492,6 +1492,55 @@ describe("the trust mark", () => {
       }
     },
   )
+
+  // Bug: the temp folder rule compared the text of the paths. The macOS disk
+  // takes a name in another case, with a long s or in another Unicode form,
+  // so a git folder in the temp folder, named so, kept the mark.
+  const spellings: [string, (name: string) => string][] = [
+    ["upper case", (name) => name.toUpperCase()],
+    ["a long s", (name) => name.replace("s", "ſ")],
+    ["another Unicode form", (name) => name.normalize("NFD")],
+  ]
+  test.skipIf(process.platform !== "darwin").each(spellings)(
+    "a git folder in the temp folder, in %s, lets a sandboxed agent in",
+    (_, spell) => {
+      const temp = tempFolder("runner-trust-temp-é-")
+      const other = join(dirname(temp), spell(basename(temp)))
+      expect(other).not.toBe(temp)
+      const folder = tempFolder("runner-trust-work-")
+      run(folder, "init", "-q", `--separate-git-dir=${join(other, "git")}`)
+      const store = openStore({ folder: tempFolder("runner-trust-store-") })
+      cleanups.push(() => store.close())
+      const repositories = makeRepositories(store)
+      store.putRepository({ folder, repository: null, trust: true })
+      expect(repositories.trusted(folder).kind).toBe("trusted")
+      const before = process.env.TMPDIR
+      process.env.TMPDIR = temp
+      try {
+        expect(repositories.trusted(folder).kind).toBe("untrusted")
+      } finally {
+        if (before === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = before
+      }
+    },
+  )
+
+  // A mark on a folder that holds the temp folder covers each git folder in
+  // it, which a sandboxed agent can write.
+  test("a folder that holds the temp folder holds no mark", () => {
+    const outer = tempFolder("runner-trust-outer-")
+    const temp = join(outer, "temp")
+    mkdirSync(temp)
+    expect(canHoldMark(outer, { underHome: false })).toBe(true)
+    const before = process.env.TMPDIR
+    process.env.TMPDIR = temp
+    try {
+      expect(canHoldMark(outer, { underHome: false })).toBe(false)
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = before
+    }
+  })
 
   // Bug: the check of the mark ran the first git on the PATH, so a git that
   // an agent put in a folder that it can write ran as the runner, outside

@@ -235,6 +235,9 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(commands("alias.st", "status")).toBe(false)
   expect(commands("remote.origin.url", "ext::sh x")).toBe(true)
   expect(commands("url.ext::sh x.insteadOf", "lib")).toBe(true)
+  // A base that is the start of `ext::` makes an address from two parts.
+  expect(commands("url.ext.insteadOf", "QQ")).toBe(true)
+  expect(unsafe("url.e.pushInsteadOf", "QQ")).toBe(true)
   expect(commands("core.worktree", "../../../sub")).toBe(false)
 })
 
