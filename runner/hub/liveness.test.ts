@@ -384,12 +384,13 @@ test("a hub that closes each line at once after welcome gets the growing wait", 
   await refuseUpgrade(sockets)
   const waits = [await waitForConnect(clock, sockets)]
   // Each line lives just under the 5s of the reset.
-  for (const [ms, code] of [
+  const lines: [ms: number, code: number][] = [
     [0, 1001],
     [0, 1000],
     [4_999, 1001],
     [4_999, 1000],
-  ]) {
+  ]
+  for (const [ms, code] of lines) {
     await openFor(clock, sockets, ms, code)
     waits.push(await waitForConnect(clock, sockets))
   }
