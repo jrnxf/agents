@@ -184,8 +184,9 @@ export function redactedSink(
   )
 
   // A cut line next to a run of token characters: an ellipsis, maybe with
-  // space and a bracket between, as the cut of a size limit writes it.
-  const cutAfter = /^\s*[[(]?\s*(?:…|\.\.\.)/
+  // space and a bracket between, as the cut of a size limit writes it, or
+  // the " (cut)" that a Codex approval or question puts after a cut text.
+  const cutAfter = /^\s*[[(]?\s*(?:…|\.\.\.|cut\))/
   const cutBefore = /(?:…|\.\.\.)\s*[\])]?\s*$/
 
   // The text with each piece of the token marked that touches an edge of
@@ -207,11 +208,11 @@ export function redactedSink(
     })
   }
 
-  // A stored event with the tokens removed, and each piece of the token at
-  // an edge or a cut of its strings marked. The redact finds only a whole
-  // token, and a stored text can hold a piece: a tool result that a size
-  // limit cut through the token, or the end of an output whose start went
-  // out live.
+  // A stored event, an approval or a question with the tokens removed, and
+  // each piece of the token at an edge or a cut of its strings marked. The
+  // redact finds only a whole token, and a stored text can hold a piece: a
+  // tool result that a size limit cut through the token, the end of an
+  // output whose start went out live, or a title that a card cut.
   function cleanStored<T>(value: T): T {
     const json = JSON.stringify(value)
     if (json === undefined) return value
@@ -338,11 +339,11 @@ export function redactedSink(
     },
     approval(turn, request) {
       flush(turn)
-      return sink.approval(turn, clean(request))
+      return sink.approval(turn, cleanStored(request))
     },
     question(turn, request) {
       flush(turn)
-      return sink.question(turn, clean(request))
+      return sink.question(turn, cleanStored(request))
     },
     saved: (data) => sink.saved(clean(data)),
     begin: (turn, model) => sink.begin(turn, model),
