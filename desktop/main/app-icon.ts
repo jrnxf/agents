@@ -18,9 +18,9 @@ import { save } from "./save"
 
 const FILE = "app-icon.json"
 
-export const DEFAULT_APP_ICON: AppIcon = "dark-on-green"
+const DEFAULT_APP_ICON: AppIcon = "dark-on-green"
 
-export function isAppIcon(value: unknown): value is AppIcon {
+function isAppIcon(value: unknown): value is AppIcon {
   return APP_ICONS.some((icon) => icon === value)
 }
 
@@ -77,6 +77,12 @@ function writeAppIcon(dataDir: string, icon: AppIcon): Promise<void> {
   return write
 }
 
+/**
+ * The icon of the copy in the data folder, as the last write asked for it.
+ * Null after a failed write, so the next call writes again.
+ */
+let saved: AppIcon | null = DEFAULT_APP_ICON
+
 async function setAppIcon(context: ShellContext, icon: unknown): Promise<void> {
   // The value comes from the window: only a name of the list may pick a
   // file. Anything else changes nothing.
@@ -84,8 +90,20 @@ async function setAppIcon(context: ShellContext, icon: unknown): Promise<void> {
     console.warn("[app-icon] ignored an icon that is not in the list.")
     return
   }
-  showIcon(icon)
-  await writeAppIcon(context.dataDir, icon)
+  // The window sends its icon at each load, so most calls change nothing.
+  if (icon !== current) {
+    // The hidden check must not change the Dock of the Mac it runs on.
+    if (context.hidden) current = icon
+    else showIcon(icon)
+  }
+  if (icon === saved) return
+  saved = icon
+  try {
+    await writeAppIcon(context.dataDir, icon)
+  } catch (error) {
+    if (saved === icon) saved = null
+    throw error
+  }
 }
 
 export const appIconFeature: Feature = {
@@ -93,6 +111,7 @@ export const appIconFeature: Feature = {
   handlers: { setAppIcon },
   start(context) {
     current = readAppIcon(context.dataDir)
-    showAppIconAgain()
+    saved = current
+    if (!context.hidden) showAppIconAgain()
   },
 }
