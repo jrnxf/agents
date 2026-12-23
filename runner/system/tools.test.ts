@@ -72,6 +72,9 @@ test("an ACP agent found only in a home folder of the PATH does not run", async 
     expect(existsSync(ran)).toBe(false)
     expect(check).toMatchObject({ ready: false })
     expect(check.ready ? "" : check.reason).toContain("was not found")
+    expect(() =>
+      agentCommand("no-such-agent-for-the-runner", "/usr/bin:/bin"),
+    ).toThrow("was not found")
   } finally {
     process.env.PATH = path
     rmSync(folder, { recursive: true, force: true })

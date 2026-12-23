@@ -703,13 +703,34 @@ function keyScrolls(event: KeyboardEvent): boolean {
 
 /** The id of the first message that shows at the top of the view. */
 function topMessage(view: HTMLElement): string | null {
+  return topMessageAt(view)?.id ?? null
+}
+
+/**
+ * The first message that shows at the top of the view, and its offset from
+ * the top of the view.
+ */
+function topMessageAt(
+  view: HTMLElement,
+): { id: string; offset: number } | null {
   const top = view.getBoundingClientRect().top
   for (const item of view.querySelectorAll<HTMLElement>("[data-message-id]")) {
-    if (item.getBoundingClientRect().bottom > top + 1) {
-      return item.dataset.messageId ?? null
+    const box = item.getBoundingClientRect()
+    if (box.bottom > top + 1) {
+      const id = item.dataset.messageId
+      return id === undefined ? null : { id, offset: box.top - top }
     }
   }
   return null
+}
+
+/** The offset of a message from the top of the view, or null when it is gone. */
+function messageOffset(view: HTMLElement, id: string): number | null {
+  const item = view.querySelector<HTMLElement>(
+    `[data-message-id="${CSS.escape(id)}"]`,
+  )
+  if (item === null) return null
+  return item.getBoundingClientRect().top - view.getBoundingClientRect().top
 }
 
 /**
@@ -915,26 +936,42 @@ function Turns({
     // Chromium. A press on the view itself, not on a part inside it, may be
     // on its scrollbar or in its side margin. The target, not the place of
     // the press: an overlay scrollbar (macOS) has no width. So the press
-    // only arms the cancel, and a scroll before the press ends cancels the
-    // jump. A press in the margin does not scroll, and the jump still comes.
-    let pressed = false
+    // only arms the cancel, and a scroll that moves the message at the top
+    // of the press before the press ends cancels the jump. A press in the
+    // margin does not move it, and the jump still comes. A page that lands
+    // during the press scrolls too, but the scroller keeps that message in
+    // its place. With no message at the press, any scroll cancels.
+    let pressed: { at: { id: string; offset: number } | null } | null = null
     const onPointer = (event: PointerEvent) => {
-      if (event.target === event.currentTarget) pressed = true
+      if (event.target === event.currentTarget) {
+        pressed = { at: topMessageAt(view) }
+      }
     }
     const onRelease = () => {
-      pressed = false
+      pressed = null
     }
     const onScroll = () => {
-      if (pressed) restored()
+      if (pressed === null) return
+      const offset =
+        pressed.at === null ? null : messageOffset(view, pressed.at.id)
+      if (
+        pressed.at === null ||
+        offset === null ||
+        Math.abs(offset - pressed.at.offset) >= 1
+      ) {
+        restored()
+      }
     }
     view.addEventListener("wheel", restored, { passive: true })
     view.addEventListener("touchmove", restored, { passive: true })
     view.addEventListener("keydown", onKey)
     view.addEventListener("pointerdown", onPointer)
     view.addEventListener("scroll", onScroll, { passive: true })
-    // The press can end outside the view.
+    // The press can end outside the view, or out of the window with no
+    // pointerup.
     window.addEventListener("pointerup", onRelease, true)
     window.addEventListener("pointercancel", onRelease, true)
+    window.addEventListener("blur", onRelease)
     return () => {
       view.removeEventListener("wheel", restored)
       view.removeEventListener("touchmove", restored)
@@ -943,6 +980,7 @@ function Turns({
       view.removeEventListener("scroll", onScroll)
       window.removeEventListener("pointerup", onRelease, true)
       window.removeEventListener("pointercancel", onRelease, true)
+      window.removeEventListener("blur", onRelease)
     }
   }, [restoring, restored])
   // The place of each scroll, kept when the view closes: the element is out

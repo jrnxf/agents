@@ -353,8 +353,8 @@ async function main() {
   try {
     mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
   } catch (error) {
-    // A file, a link to nothing or a link loop, at the path or on the way to
-    // it: the guard names the cause.
+    // A file, a link to nothing, a link loop or too long a chain of links, at
+    // the path or on the way to it: the guard names the cause.
     const code = (error as NodeJS.ErrnoException).code
     const named = ["EEXIST", "ENOENT", "ENOTDIR", "ELOOP"]
     if (code === undefined || !named.includes(code)) throw error

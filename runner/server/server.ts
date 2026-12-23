@@ -114,7 +114,7 @@ export function guardFolder(folder: string): string {
     }
     if (code === "ELOOP") {
       throw new SocketError(
-        `The data folder ${folder}, or a folder on the way to it, is a link in a loop. Remove the link.`,
+        `The data folder ${folder}, or a folder on the way to it, is a link in a loop, or the start of too many links in a row. Remove the loop, or point the link straight at the folder.`,
       )
     }
     if (code !== "ENOENT") throw error
