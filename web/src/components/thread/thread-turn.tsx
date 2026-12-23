@@ -64,6 +64,8 @@ import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
 import { NoteTarget } from "@/components/notes/add-note-button"
+import { stepDiff } from "@/components/notes/diff-card"
+import { StepDiff, type StepToggle } from "@/components/notes/step-diff"
 import {
   shownPieces,
   useSourceMap,
@@ -116,6 +118,7 @@ function StepRow({
   ms,
   live = false,
   source,
+  toggle,
 }: {
   verb: string
   argument: string
@@ -126,27 +129,51 @@ function StepRow({
    * step, for a text note on a thought. Unset when they have no place.
    */
   source?: ShownPiece[]
+  /** A step that wrote a file: the row opens its diff (notes issue 05). */
+  toggle?: StepToggle
 }) {
   const Icon = verbIcons[verb] ?? WrenchIcon
+  const Row = toggle === undefined ? "div" : "button"
   return (
-    <div
+    <Row
       data-slot="thread-step"
       data-live={live || undefined}
+      {...(toggle !== undefined && {
+        type: "button",
+        "aria-expanded": toggle.open,
+        "aria-controls": toggle.controls,
+        onClick: toggle.onToggle,
+      })}
       className={cn(
         "grid items-center gap-2 rounded-lg px-2 text-ui",
         live
           ? // The line height of the reply, so the row and its first line swap in place.
             "h-[22px] grid-cols-[minmax(0,1fr)_auto]"
           : "h-[30px] grid-cols-[20px_minmax(0,1fr)_auto]",
+        toggle !== undefined &&
+          "group/step w-full cursor-pointer outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-muted",
       )}
     >
-      {!live && (
-        <Icon
-          aria-hidden
-          className="size-3.5 justify-self-center text-muted-foreground"
-        />
-      )}
-      <span className="min-w-0 truncate text-muted-foreground">
+      {!live &&
+        (toggle === undefined ? (
+          <Icon
+            aria-hidden
+            className="size-3.5 justify-self-center text-muted-foreground"
+          />
+        ) : (
+          // The icon gives way to a chevron on hover and while the diff is open.
+          <span className="relative flex size-3.5 justify-self-center">
+            <Icon
+              aria-hidden
+              className="size-3.5 text-muted-foreground transition-opacity group-hover/step:opacity-0 group-aria-expanded/step:opacity-0"
+            />
+            <ChevronRightIcon
+              aria-hidden
+              className="absolute inset-0 size-3.5 text-muted-foreground opacity-0 transition group-hover/step:opacity-100 group-aria-expanded/step:rotate-90 group-aria-expanded/step:opacity-100 motion-reduce:transition-none"
+            />
+          </span>
+        ))}
+      <span className="min-w-0 truncate text-left text-muted-foreground">
         {live ? (
           <Shimmer
             as="b"
@@ -184,7 +211,8 @@ function StepRow({
           </span>
         )}
       </span>
-      <span className="meta-size whitespace-nowrap text-muted-foreground num">
+      <span className="flex items-center gap-2.5 meta-size whitespace-nowrap text-muted-foreground num">
+        {toggle?.counts}
         {live
           ? formatLiveDuration(ms)
           : // Tenths under 1s, as round 12 ("0.1s"). Whole seconds from 1s.
@@ -192,7 +220,7 @@ function StepRow({
             ? formatStepDuration(ms)
             : formatDuration(ms / 1000)}
       </span>
-    </div>
+    </Row>
   )
 }
 
@@ -271,6 +299,17 @@ function Fold({
             const row = (
               <StepRow verb={step.verb} argument={step.argument} ms={step.ms} />
             )
+            const diff = stepDiff(step.step)
+            if (diff !== null) {
+              return (
+                <StepDiff
+                  key={step.step.step}
+                  step={step.step}
+                  diff={diff}
+                  row={(toggle) => React.cloneElement(row, { toggle })}
+                />
+              )
+            }
             const thought =
               step.step.kind === "thinking" && entries !== undefined
                 ? thoughtSource(entries, turn, step.step.step, step.argument)
