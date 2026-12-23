@@ -12,7 +12,7 @@ import {
   type Repository,
 } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, mock, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -1170,7 +1170,8 @@ describe("the trust mark", () => {
 
     // A FIFO `.git` below a `.git` folder that is not a repository yet.
     // Git 2.54 refuses a FIFO `.git`, and git 2.47 goes past it and finds
-    // no repository: a git of the older kind on the PATH does the same here.
+    // no repository: a git of the older kind, as the owner's git, does the
+    // same here.
     const outer = tempFolder("runner-trust-past-fifo-")
     mkdirSync(join(outer, ".git"))
     const sub = join(outer, "sub")
@@ -1189,13 +1190,17 @@ describe("the trust mark", () => {
       ].join("\n"),
       { mode: 0o755 },
     )
-    const path = process.env.PATH
-    process.env.PATH = `${bin}:${path ?? ""}`
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      ownerTool: (name: string) =>
+        name === "git" ? join(bin, "git") : tools.ownerTool(name),
+    }))
     try {
       await trust(h, sub)
       opened(sub, "a .git folder past a FIFO .git", join(outer, ".git"), 0o777)
     } finally {
-      process.env.PATH = path
+      mock.module("../system/tools", () => tools)
     }
   })
 
@@ -1267,6 +1272,30 @@ describe("the trust mark", () => {
       0o666,
     )
     opened(top, "the index", join(top, ".git", "index"), 0o666)
+  })
+
+  // Bug: the check of the mark ran the first git on the PATH, so a git that
+  // an agent put in a folder that it can write ran as the runner, outside
+  // the sandbox (runner/system/tools.ts).
+  test("the check of a mark runs a git that an agent put on the PATH", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-path-git-")
+    await trust(h, folder)
+    const bin = tempFolder("runner-trust-agent-bin-")
+    const ran = join(bin, "ran")
+    writeFileSync(
+      join(bin, "git"),
+      ["#!/bin/sh", `echo x > "${ran}"`, `exec /usr/bin/false`, ""].join("\n"),
+      { mode: 0o755 },
+    )
+    const path = process.env.PATH
+    process.env.PATH = `${bin}:${path ?? ""}`
+    try {
+      expect(h.core.repositories.trusted(folder).kind).toBe("trusted")
+    } finally {
+      process.env.PATH = path
+    }
+    expect(existsSync(ran)).toBe(false)
   })
 
   // Bug guard: the ACL read lists the paths in batches of 1,000, and a grant

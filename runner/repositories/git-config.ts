@@ -8,6 +8,8 @@
 // the text of `git config` is pure, so a test reads fixed text.
 import { spawnSync } from "node:child_process"
 
+import { ownerTool, trustedPath } from "../system/tools"
+
 /**
  * The paths of the config of one repository, as git names them: each one is
  * absolute, or relative to the folder where git runs. A relative path keeps
@@ -288,12 +290,13 @@ export function configPaths(text: string, home: string): ConfigPaths {
 }
 
 /**
- * The environment of each git call of the rule: no system or global config,
- * which belong to the owner and not to the repository, and no prompt.
+ * The environment of each git call of the rule: the trusted folders of the
+ * `PATH` (`trustedPath`), no system or global config, which belong to the
+ * owner and not to the repository, and no prompt.
  */
 function gitEnv(more: Record<string, string> = {}): Record<string, string> {
   return {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    PATH: trustedPath(),
     HOME: process.env.HOME ?? "",
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -305,7 +308,9 @@ function gitEnv(more: Record<string, string> = {}): Record<string, string> {
 
 /**
  * The output of one git call in the folder `folder`, or its error when git
- * fails or runs too long.
+ * fails or runs too long. The git is the owner's (`ownerTool`), as for each
+ * other git call of the runner: one that an agent put on the `PATH` would
+ * run as the runner.
  */
 function git(
   folder: string,
@@ -313,14 +318,18 @@ function git(
   more: Record<string, string> = {},
 ): { ok: true; out: string } | { ok: false; err: string } {
   try {
-    const run = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], {
-      cwd: folder,
-      encoding: "utf8",
-      env: gitEnv(more),
-      // A FIFO at a config path blocks the read. A check that waits longer
-      // fails closed.
-      timeout: 2_000,
-    })
+    const run = spawnSync(
+      ownerTool("git"),
+      ["-c", "core.fsmonitor=false", ...args],
+      {
+        cwd: folder,
+        encoding: "utf8",
+        env: gitEnv(more),
+        // A FIFO at a config path blocks the read. A check that waits longer
+        // fails closed.
+        timeout: 2_000,
+      },
+    )
     if (run.status === 0) return { ok: true, out: run.stdout }
     return { ok: false, err: run.stderr ?? "" }
   } catch {
