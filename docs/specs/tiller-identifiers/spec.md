@@ -1,6 +1,6 @@
 # Spec: the tiller identifiers
 
-Status: draft. The owner picked the install path on 2026-12-23: the config folder, with the app installed from the release file (section 4). The other questions of section 9 stay open. The issue files are in `issues/`.
+Status: draft. The owner answered every question of section 9 on 2026-12-23. The issue files are in `issues/`.
 Date: 2026-12-22.
 
 Decision [0016](../../decisions/0016-the-app-is-named-tiller.md) names the app tiller. A separate change does the visible brand. This spec plans the rename of each identifier, the move of the running install on the owner's Mac, and the move off npm. It ships no code. The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -237,12 +237,13 @@ Pick: keep. Element kept `mx_` through two renames (section 3). In the window th
 
 Pick: change. Codex uses the name to attribute the requests and in the Compliance Logs (section 2.3), so it must name the product. The docs ask for the app version in `version`. That is a separate flaw, with its own commit. Who: agent, issue 02.
 
-### 5.8 The lint rules and the `.agents/` folder
+### 5.8 The lint rules, the `.agents/` folder and the environment variables
 
 | Name | Pick | Reason | Who does this |
 |---|---|---|---|
 | The plugin `agents/*` and `scripts/lint/agents-plugin.ts` | Rename to `tiller/*` and `scripts/lint/tiller-plugin.ts` | AGENTS.md calls them "the rules of this repository", so the prefix names the repository. Lint fails on a disable comment that matches no rule, so a missed rename cannot pass. No product checked renamed a lint plugin. Where: `.oxlintrc.json:4, 125-128`, the disable comments of 10 files, `AGENTS.md` | Agent, issue 02 |
 | The `.agents/` folder | Rename to `.tiller/` (the owner's pick, 2026-12-23) | The folder names the product. The service reads `.tiller/Containerfile` and `.tiller/profile.jsonc` in each repository with a profile. For the `0.2.x` releases it also reads `.agents/` when `.tiller/` does not exist, the same rule as the `agents` bin alias (section 5.2), so each repository can move in its own PR. `v0.3.0-pre.1` drops the fallback. Codex reads `.agents/skills` (section 2.3), so a repository that wants Codex skills keeps `.agents/skills` for Codex only, and tiller reads none of it | Agent, issue 02 |
+| The environment variables `AGENTS_*` (24 names) | Rename to `TILLER_*` (the owner's pick, 2026-12-23) | The names show in the owner's shells, the deploy vault and the docs, so they name the product. For the `0.2.x` releases each reader takes `TILLER_X` first, then `AGENTS_X`, the same rule as the bin alias (section 5.2). `v0.3.0-pre.1` drops the old names. Test-only names (`AGENTS_LAUNCHD_TEST`, `AGENTS_LIVE_*`) rename with no fallback | Agent, issue 02. Owner: the deploy vault and the shells (step 10) |
 | `AGENTS.md` | Keep | The file name of agent instructions that many tools read. It is not the product name | Nobody |
 
 ## 6. Names that stay
@@ -252,7 +253,6 @@ Pick: change. Codex uses the name to attribute the requests and in the Complianc
 | "Agents", the screen and the plural of agent | `web/src/components/nav.ts`, `platform/notify/budget-push.ts:141, 147` | Not the product name |
 | The `agents/` folder of a project | `docs/agents.md`, the examples, the loader | The folder of the agents of a project. The owner's layout keeps `agents/` as the subfolder name |
 | The `localStorage` keys | Section 5.6 | Section 5.6 |
-| The environment variables `AGENTS_*` (21 names) | `.env.example`, `platform/cli.ts`, `desktop/main/`, the tests | `AGENTS_URL` and `AGENTS_RUNS_TOKEN_FILE` live in the owner's shells and the deploy vault. A rename needs a host plan of its own. Question 3 of section 9 |
 | The Podman labels `agents.*`, the image tag `agents-sandbox:2` and the slice `agents.slice` | `platform/sandbox/` | The sweeper removes a container by its `agents.instance` label (`docs/host.md:261`). A new label leaves each running container to a hand cleanup. They never show to a person |
 
 ## 7. The migration plan
@@ -270,13 +270,15 @@ In this order. Steps 1 and 2 are done.
 | 7 | Open the PR of the owner's private project, and run its checks: drop the pin, install tiller on the host from the release file of step 6, and point the folder setting at the project's `agents/` (section 4.3). `agents` becomes `tiller` in its scripts and deploy | Agent |
 | 8 | Check that no run is live, then merge the PR of step 7. The host deploys. The `agents` alias keeps the service unit working | Owner |
 | 9 | Change the `ExecStart` of the host's service unit to `tiller`, through the deploy vault and tooling, and deploy | Owner |
-| 10 | Move the install on the owner's Mac (issue 04): stop the old app and the old job, move the two folders, open `tiller.app`, remove the old app | Agent, with the owner's go. Owner: the alert grant |
-| 11 | Move `.agents/` to `.tiller/` in this repository and in the private project, each in its own PR (section 5.8) | Agent |
-| 12 | Deprecate `@jrnxf/agents` on npm (section 4.4). Remove the trusted publisher on npmjs.com | Owner |
-| 13 | Delete the GitHub environment `npm` of this repository | Owner, or an agent with the owner's word |
-| 14 | File the notes about the old project under its new repository path, and the notes of this repository under `jrnxf/tiller`. The notes tool files them by repository path, so notes about the old project now load in sessions of this repository | Owner's word, then an agent |
-| 15 | Update the owner's installed copy of the `agents-runs` skill to `tiller-runs` | Agent, through the owner's dotfiles |
-| 16 | Remove the `agents` bin alias, once step 9 is done | Agent: a later issue |
+| 10 | Rename the `AGENTS_*` keys to `TILLER_*` in the deploy vault and in the owner's shells, and deploy. The `0.2.x` releases read both names, so this step can come before or after step 8 | Owner |
+| 11 | Move the install on the owner's Mac (issue 04): stop the old app and the old job, move the two folders, open `tiller.app`, remove the old app | Agent, with the owner's go. Owner: the alert grant |
+| 12 | Move `.agents/` to `.tiller/` in this repository and in the private project, each in its own PR (section 5.8) | Agent |
+| 13 | Deprecate `@jrnxf/agents` on npm (section 4.4). Remove the trusted publisher on npmjs.com | Owner |
+| 14 | Delete the GitHub environment `npm` of this repository | Owner, or an agent with the owner's word |
+| 15 | File the notes about the old project under its new repository path, and the notes of this repository under `jrnxf/tiller`. The notes tool files them by repository path, so notes about the old project now load in sessions of this repository | Agent. The owner gave the word on 2026-12-23 |
+| 16 | Update the owner's installed copy of the `agents-runs` skill to `tiller-runs` | Agent, through the owner's dotfiles |
+| 17 | Remove the `agents` bin alias and the `.agents/` and `AGENTS_*` fallback reads in `v0.3.0-pre.1`, once steps 9 and 10 are done | Agent: a later issue |
+| 18 | Archive the old project on GitHub, so its tags stay read-only | An agent, with the owner's word at this step |
 
 ### 7.1 The running install on the owner's Mac
 
@@ -310,7 +312,7 @@ Pick: keep the tags, and start the tiller releases at `0.2.0-pre.1`. A tag of th
 
 The owner only:
 
-1. Answer the open questions of section 9.
+1. Rename the `AGENTS_*` keys to `TILLER_*` in the deploy vault and the shells, and deploy (step 10).
 2. Merge the PRs of issues 01 to 03, and the PR of the private project.
 3. Tag `v0.2.0-pre.1`.
 4. Change the host's service unit to `tiller` through the deploy vault, and run the deploy.
@@ -323,16 +325,18 @@ An agent:
 1. The PRs of issues 01, 02 and 03.
 2. The PR of the private project, with its checks.
 3. Issue 04 on the Mac, after the go.
-4. The refile of the notes, after the owner's word, and the update of the installed skill.
-5. The later removal of the `agents` alias.
+4. The refile of the notes (step 15, the owner gave the word on 2026-12-23), and the update of the installed skill.
+5. The later removal of the `agents` alias and of the `.agents/` and `AGENTS_*` fallback reads (step 17).
+6. The archive of the old project (step 18).
 
-## 9. Open questions for the owner
+## 9. The owner's answers
 
 1. **The install path.** Answered on 2026-12-23: the config folder (`~/.config/tiller`, or `$XDG_CONFIG_HOME/tiller`, on macOS and Linux), with the app installed from the release file (section 4.2). The project folder is `.tiller/` (section 5.8).
-2. **The bundle id.** `com.github.jrnxf.tiller` (picked: it keeps the namespace of the current id and ties it to the GitHub account of the repository), or an id under a domain of the owner's.
-3. **The environment variables.** Keep `AGENTS_*` (picked for this spec), or a later rename to `TILLER_*` with a plan for the deploy vault.
-4. **The `registry.json` items.** With no npm, the shadcn CLI cannot install `@jrnxf/agents` for an app that adds a chat item. Issue 01 checks whether the CLI takes a tarball URL in `dependencies`. If not, the items drop the entry and the docs say to install the package first.
-5. **The old project.** Archive the old project so its tags stay read-only, or leave it as it is.
+2. **The bundle id.** Answered on 2026-12-23: `com.github.jrnxf.tiller`. It keeps the namespace of the current id and ties it to the GitHub account of the repository.
+3. **The environment variables.** Answered on 2026-12-23: rename `AGENTS_*` to `TILLER_*` now, with a read of the old names for the `0.2.x` releases (section 5.8).
+4. **The `registry.json` items.** Answered on 2026-12-23: with no npm, the shadcn CLI cannot install `@jrnxf/agents` for an app that adds a chat item. Issue 01 checks whether the CLI takes a tarball URL in `dependencies`. If not, the items drop the entry and the docs say to install the package first.
+5. **The old project.** Answered on 2026-12-23: archive it on GitHub, so its tags stay read-only. The archive waits for step 18 of section 7.
+6. **The notes of the old project.** Answered on 2026-12-23: an agent moves them in the notes store (step 15 of section 7).
 
 ## 10. The issues
 
