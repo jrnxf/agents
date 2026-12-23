@@ -19,7 +19,6 @@ import {
   type IndexThread,
   LINE_CLOSE,
   type LineMachine,
-  lineWelcomeSchema,
   type Log,
   MAX_BATCH_ENTRIES,
   nextBatch,
@@ -271,6 +270,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
   /** Counts each new pairing and each leave, so a line of before knows it is stale. */
   let pairings = 0
   let wait: unknown = null
+  /** A try of `open()` runs: it awaits the read of `hub.json` or `GET /v1/info`. */
+  let opening = false
+  /** `open()` was called while a try ran. */
+  let reopen = false
   let stopWake: (() => void) | null = null
   let cpu = cpuSample()
   /**
@@ -333,7 +336,30 @@ export function openHubLine(options: HubLineOptions): HubLine {
     stopWake = null
   }
 
+  /**
+   * One try at a time. No socket is open while a try reads `hub.json` and
+   * asks the URL for its id, so a wake in that wait would start a second
+   * try: a second request, and a second step of the backoff. A call in a
+   * try runs again after it only when the try left nothing in motion (a
+   * pairing of now made it stale): no line and no wait for the next try.
+   */
   async function open(): Promise<void> {
+    if (opening) {
+      reopen = true
+      return
+    }
+    opening = true
+    try {
+      await tryOpen()
+    } finally {
+      opening = false
+    }
+    if (!reopen) return
+    reopen = false
+    if (current === null && wait === null) await open()
+  }
+
+  async function tryOpen(): Promise<void> {
     if (!running || halt !== null || replaced || current !== null) return
     // The count before the read: a pairing or a leave in the read makes the
     // file of this read stale, and the `open()` of that change connects.
@@ -577,54 +603,24 @@ export function openHubLine(options: HubLineOptions): HubLine {
       // A `welcome` that fails its schema:
       // - no hub id, or an empty one: a hub older than this runner (thread
       //   protocol spec 5.7). The tries stop.
-      // - a hub id, so the version fails the version rule: `welcome` checks
-      //   the id before the version, so a server with another id never
-      //   keeps the credential (sign-in spec 5.8).
-      // - a hub id of another type and a bad version: a version that this
-      //   runner does not speak (spec 5.10). The tries stop.
-      // - else a bad frame: the line closes at once and connects again with
-      //   the backoff, as for the 4400 of the hub (hub copy spec 5.2). Else
-      //   the line would wait for a `welcome` that does not come.
-      const field = (name: string): unknown =>
-        typeof value === "object" && value !== null && name in value
-          ? (value as Record<string, unknown>)[name]
-          : undefined
-      const hub = field("hub")
-      const version = field("version")
-      if (type === "welcome" && (hub === undefined || hub === "")) {
-        close(line, 1000, "version_hub")
-        stopTries(
-          "version_hub",
-          "The hub is older than this runner. Update the hub.",
-        )
-        return
-      }
-      if (type === "welcome" && typeof hub === "string") {
-        await welcome(line, value)
-        return
-      }
-      if (
-        type === "welcome" &&
-        !lineWelcomeSchema.shape.version.safeParse(version).success
-      ) {
-        close(line, 1000, "version_hub")
-        stopTries(
-          "version_hub",
-          "The hub sent a version that this runner does not speak. Update the hub.",
-        )
-        return
-      }
+      // - else it names a hub id, of any type: `welcome` checks the id before
+      //   the version, so a server with another id never keeps the
+      //   credential (sign-in spec 5.8), and the right hub of another
+      //   version stops with `version_hub`.
       if (type === "welcome") {
-        log(
-          "The hub sent a welcome frame that fails its schema. The runner closes the line and connects again.",
-        )
-        close(
-          line,
-          LINE_CLOSE.frameInvalid.code,
-          LINE_CLOSE.frameInvalid.reason,
-        )
-        backoff.closed(timers.now())
-        schedule()
+        const hub =
+          typeof value === "object" && value !== null && "hub" in value
+            ? value.hub
+            : undefined
+        if (hub === undefined || hub === "") {
+          close(line, 1000, "version_hub")
+          stopTries(
+            "version_hub",
+            "The hub is older than this runner. Update the hub.",
+          )
+          return
+        }
+        await welcome(line, value)
         return
       }
       logOnce(
@@ -730,13 +726,15 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (next === "other") {
       // Not a `welcome` that the check reads: a bad frame. Hub copy spec 5.2,
       // the 4400 row: "Connects again with the backoff".
+      // Keep it: it stops a welcome with the right id and version that
+      // fails its schema.
       close(line, LINE_CLOSE.frameInvalid.code, LINE_CLOSE.frameInvalid.reason)
       backoff.closed(timers.now())
       schedule()
       return
     }
     if (next === "stop") {
-      if (typeof hub === "string" && hub !== line.paired.hub.id) {
+      if (hub !== undefined && hub !== "" && hub !== line.paired.hub.id) {
         // Another hub id. `check.ts` tried to record the refusal and logged
         // the result. The halt does not count on that record: a refusal that
         // the pairing could not keep still stops the line.

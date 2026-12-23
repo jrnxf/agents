@@ -1,6 +1,10 @@
 // The checks of the runner on its line to the hub (sign-in spec 5.8, issue
 // 13). The line client of the hub copy spec (hub copy issue 04) calls them.
 //
+// - Before each connect, `GET /v1/info` of the URL, which carries no
+//   credential, must name the id of the hub in `hub.json`. Another id stops
+//   the tries with `hub_mismatch` before the credential leaves the Mac. No
+//   id (no answer, a redirect, or not a hub) tries again with the backoff.
 // - `welcome` must name the id of the hub in `hub.json`, exactly. Else the
 //   runner closes the line and reports `refused` with `hub_mismatch`: a URL
 //   that now points to another server cannot feed it commands.
@@ -56,14 +60,13 @@ const CLOSE_SIGNIN_REQUIRED = 4401
  * Checks the first frame of the hub, as it came, against the pairing that
  * the line opened with. It gives "stop" for three cases, in this order:
  * - no hub id, or an empty one: an old hub. The pairing stays.
- * - another hub id, whatever version the frame names: `GET /v1/hub`
- *   reports `hub_mismatch`, and the credential goes.
+ * - another hub id, of any type and whatever version the frame names:
+ *   `GET /v1/hub` reports `hub_mismatch`, and the credential goes.
  * - a version that fails the version rule of `lineWelcomeSchema`: a version
  *   that this runner does not speak (thread protocol spec 5.10). The
  *   pairing stays, and the caller says "Update the hub".
  *
- * A `welcome` that fails its schema for another cause, such as a hub id of
- * another type, is a bad frame: "other".
+ * A frame that is not a `welcome` is for the line client: "other".
  *
  * The caller treats a rejected promise of any check here as a stop: it
  * closes the line and makes no more tries.
@@ -77,7 +80,7 @@ export async function checkWelcome(
   if (typeof frame !== "object" || frame === null) return "other"
   if (!("type" in frame) || frame.type !== "welcome") return "other"
   // Only a missing or empty id means a hub from before the field. An id of
-  // another type is a bad frame: the schema below refuses it.
+  // another type is another id: `hub.json` holds a string.
   const hub = "hub" in frame ? frame.hub : undefined
   if (hub === undefined || hub === "") {
     // Its id is not known, so the pairing and its credential stay: the
@@ -90,7 +93,7 @@ export async function checkWelcome(
   // The hub id before the version (sign-in spec 5.8): a server with another
   // id must not keep the credential, whatever version it names. No case
   // fold and no trim: only the same id is the same hub.
-  if (typeof hub === "string" && hub !== paired.hub.id) {
+  if (hub !== paired.hub.id) {
     await record(pairing, paired, "hub_mismatch", log)
     return "stop"
   }

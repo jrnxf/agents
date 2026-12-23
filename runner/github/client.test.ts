@@ -32,16 +32,19 @@ afterEach(() => {
   }
 })
 
+/** The wait of each poll of `appears`, on the real clock. */
+const POLL_MS = 5
+
 /**
- * Waits for a file to exist, or for `cap` to abort. It polls, because
+ * Waits for a file to exist, for at most `polls` polls. It polls, because
  * fs.watch on macOS sometimes gives no event at all. The fake timers of the
- * test also stop `Bun.sleep` and every clock, so the cap is a signal made
- * before they start, and each poll sleeps on the real clock.
+ * test also stop `Bun.sleep` and every clock, so the cap is a count of
+ * polls, and each poll sleeps on the real clock.
  */
-async function appears(path: string, cap: AbortSignal): Promise<boolean> {
-  while (!existsSync(path)) {
-    if (cap.aborted) return false
-    Bun.sleepSync(5)
+async function appears(path: string, polls: number): Promise<boolean> {
+  for (let poll = 0; !existsSync(path); poll++) {
+    if (poll >= polls) return false
+    Bun.sleepSync(POLL_MS)
     await scheduler.yield()
   }
   return true
@@ -77,14 +80,13 @@ wait`,
   // Start the real process group, but only advance the deadline once the
   // shell has written both pids. Starting the script can outlast the limit.
   // Under 48 concurrent starts the fixture alone can take nearly 5s.
-  const readyCapMs = 8_000
-  const cap = AbortSignal.timeout(readyCapMs)
+  const readyPolls = 8_000 / POLL_MS
   jest.useFakeTimers()
   const outcome = client.read({ owner: "acme", name: "widgets" }, 1).then(
     () => "answered",
     (error: unknown) => (error instanceof GithubError ? error.kind : "other"),
   )
-  if (!(await appears(`${file}.ready`, cap))) {
+  if (!(await appears(`${file}.ready`, readyPolls))) {
     // End the group through the limit, and keep any pids for the cleanup.
     // A half-written file can give 0, and a kill of pid 0 hits this test.
     const seen = existsSync(file) ? readFileSync(file, "utf8") : ""
@@ -97,7 +99,7 @@ wait`,
     jest.advanceTimersByTime(limitMs)
     await outcome
     throw new Error(
-      `The gh fixture never wrote pids.ready in ${readyCapMs / 1_000}s`,
+      `The gh fixture never wrote pids.ready in ${readyPolls} polls of ${POLL_MS}ms`,
     )
   }
   const pids = readFileSync(file, "utf8").trim().split(" ").map(Number)
