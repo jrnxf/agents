@@ -1840,6 +1840,7 @@ describe("the deny rules of a data folder behind a link", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: root,
+        projectSettings: () => true,
         options: () => ({ mode: "bypassPermissions" }),
         query: fake.query,
         now: () => 0,
