@@ -120,8 +120,10 @@ export const windowStorage: StoragePort = {
 }
 
 let list: ThreadList | null = null
-/** The count of `syncHubSource` calls, so a late answer cannot win. */
+/** The count of `syncHubSource` calls. */
 let hubAsks = 0
+/** The newest call whose answer set the sources, so an older one cannot. */
+let hubAnswered = 0
 
 /**
  * The page came over HTTP/2 or later, from its navigation entry. An empty
@@ -172,8 +174,10 @@ export function appThreadList(): ThreadList {
 export async function syncHubSource(): Promise<void> {
   if (shell === undefined || list === null) return
   const threads = list
-  // `getHub` can answer late. Only the newest call may set the sources, so
-  // an older "unpaired" answer cannot remove the hub after a pairing.
+  // `getHub` can answer late. The newest answer that came back sets the
+  // sources, so an older "unpaired" answer cannot remove the hub after a
+  // pairing. A newer call that fails does not count, so it does not drop
+  // the answer of an older call.
   const ask = ++hubAsks
   let hub: HubState | undefined
   try {
@@ -182,7 +186,8 @@ export async function syncHubSource(): Promise<void> {
   } catch {
     return
   }
-  if (ask !== hubAsks) return
+  if (ask < hubAnswered) return
+  hubAnswered = ask
   const paired = hub?.state === "paired"
   const sources = threadSources(window.location.origin, {
     dev: import.meta.env.DEV,
