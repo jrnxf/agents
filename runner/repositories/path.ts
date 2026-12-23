@@ -12,7 +12,12 @@ import {
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join, sep } from "node:path"
 
-import { configPaths, findRepository, readConfig } from "./git-config"
+import {
+  configPaths,
+  findRepository,
+  readConfig,
+  submodulePaths,
+} from "./git-config"
 import { aclWrite, ownedAlone, stickyKeeps, type Seen } from "./owner"
 
 /**
@@ -385,6 +390,88 @@ function ownPointer(
   return found.path === to && ownFound(found, check)
 }
 
+/** The longest time that the check of the submodules of a repository takes. */
+const SUBMODULE_MS = 2_000
+
+/** The git folders that one check went into, and when its submodules end. */
+type Modules = { done: Set<string>; until: number }
+
+/**
+ * True when the folder `folder` of the git folders of the submodules
+ * (`<common>/modules`), if it exists, is the owner's alone with each entry
+ * below it, but the objects of each git folder: a later `git submodule
+ * update` takes the git folder that is there, with its config and hooks.
+ * The objects run nothing, and a clone holds thousands (`LOADED_LIMIT`). A
+ * folder with no `HEAD` is a part of a name with a `/` (`vendor/lib`).
+ */
+function ownModules(
+  folder: string,
+  check: Check,
+  walked: Set<string> = new Set(),
+): boolean {
+  const found = target(folder, check)
+  if (found === "missing") return true
+  if (found === null || !ownFound(found, check)) return false
+  if (!found.stat.isDirectory() || walked.has(found.path)) return true
+  const root = found.path
+  walked.add(root)
+  const head = target(join(root, "HEAD"), check)
+  if (head === null) return false
+  if (head !== "missing") {
+    const objects = join(root, "objects")
+    const modules = join(root, "modules")
+    return (
+      ownTree(root, check, new Set([objects, modules])) &&
+      ownIfThere(objects, check) &&
+      ownModules(modules, check, walked)
+    )
+  }
+  let dir
+  try {
+    dir = opendirSync(root)
+  } catch {
+    return false
+  }
+  try {
+    for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+      check.left -= 1
+      if (check.left < 0) return false
+      if (!ownModules(join(root, entry.name), check, walked)) return false
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    dir.closeSync()
+  }
+}
+
+/**
+ * True when each submodule in the index of the work tree `top` that is
+ * there is the owner's alone: its git setup (`ownGit`), as a `git status`
+ * in the work tree runs the monitor of each one, and each folder from it up
+ * to the root, which the search of git checks (`ownSearch`): another user
+ * who could write one could swap in a repository of their own. False when
+ * the check runs past its time.
+ */
+function ownSubmodules(
+  top: string,
+  gitDir: string,
+  check: Check,
+  modules: Modules,
+): boolean {
+  const paths = submodulePaths(top, gitDir)
+  if (paths === null) return false
+  for (const path of paths) {
+    if (Date.now() > modules.until) return false
+    const found = targetOf(top, path, check)
+    if (found === null) return false
+    if (found === "missing" || !found.stat.isDirectory()) continue
+    if (!ownGit(found.path, check, modules)) return false
+  }
+  return true
+}
+
 /**
  * True when the git setup of the repository that git finds from the real
  * folder `real` is the owner's alone (`findRepository`). Git looks in the
@@ -394,17 +481,26 @@ function ownPointer(
  * checks the root of the work tree and its `.git`, the git folder and the
  * common one, each file that points git to them (the `.git` file and
  * `commondir`, with each link that their text passes, and `gitdir`), the
- * config, the worktree config and each hook, and each file and folder
- * that the config names: each config file that git reads, each included
- * file, each entry below `core.hooksPath`, and each program that a command
- * of the config names by its path. A `git status` runs `core.fsmonitor` of
- * the config, and a commit of the agent runs the hooks. False when git
- * fails, or when a command holds a path that the rule cannot know.
+ * config, the worktree config, the index and each hook, the git
+ * folders of the submodules (`ownModules`), each submodule that is there
+ * (`ownSubmodules`), and each file and folder that the config names: each
+ * config file that git reads, each included file, each entry below
+ * `core.hooksPath`, and each program that a command of the config names by
+ * its path. A `git status` runs `core.fsmonitor` of the config, and a
+ * commit of the agent runs the hooks. False when git fails, or when a
+ * command holds a path that the rule cannot know.
  */
-function ownGit(real: string, check: Check): boolean {
+function ownGit(
+  real: string,
+  check: Check,
+  modules: Modules = { done: new Set(), until: Date.now() + SUBMODULE_MS },
+): boolean {
   const repository = findRepository(real)
   if (repository === null) return false
   if (repository === "none") return ownSearch(real, null, false, check) === null
+  // A submodule that is not there finds the repository above it again.
+  if (modules.done.has(repository.gitDir)) return true
+  modules.done.add(repository.gitDir)
   const own = ownGitFolder(repository.gitDir, check)
   const common = ownGitFolder(repository.common, check)
   if (own === null || common === null) return false
@@ -423,11 +519,12 @@ function ownGit(real: string, check: Check): boolean {
   if (pointer !== "missing" && pointer !== null) {
     if (!ownPointer(own, pointer, "", common, check)) return false
   }
-  for (const name of ["gitdir", "config.worktree"]) {
+  for (const name of ["gitdir", "config.worktree", "index"]) {
     if (!ownIfThere(join(own, name), check)) return false
   }
   if (!ownIfThere(join(common, "config"), check)) return false
   if (!ownFoundTree(target(join(common, "hooks"), check), check)) return false
+  if (!ownModules(join(common, "modules"), check)) return false
   // Git runs the hooks, and reads a relative `core.hooksPath`, at the root
   // of the work tree, or in the git folder of a bare repository.
   const base = top ?? own
@@ -448,7 +545,7 @@ function ownGit(real: string, check: Check): boolean {
       if (!ownProgram(from, program, check)) return false
     }
   }
-  return true
+  return top === null || ownSubmodules(top, repository.gitDir, check, modules)
 }
 
 /** The memory files that Claude Code loads from a folder and each one above it. */

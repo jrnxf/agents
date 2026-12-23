@@ -158,7 +158,9 @@ test("each config file, included file, hooks folder and program of a config coun
 
 // Bug: a command could name a path that the rule did not read as one: the
 // shell expands a `$`, a backtick, a `~name` and `$IFS`, and joins two lines
-// at a backslash, so git ran a script that another user could write.
+// at a backslash, so git ran a script that another user could write. Git
+// also expands `~name/` and `%(prefix)/` in an include path and in
+// `core.hooksPath`, where the rule checked a relative path that is not there.
 test("a command with a path that the shell makes is unsafe", () => {
   const unsafe = (key: string, value: string) =>
     configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
@@ -180,6 +182,11 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["includeIf.onbranch:main.path", "/srv/w/branch.cfg"],
     ["includeIf.hasconfig:remote.*.url:https://example.com/**.path", "r.cfg"],
     ["includeIf.gitdir:~/work/.path", "/srv/w/work.cfg"],
+    // A path that git expands from the home of a user or its own folder.
+    ["include.path", "~bob/more.cfg"],
+    ["include.path", "%(prefix)/etc/more.cfg"],
+    ["core.hooksPath", "~bob/hooks"],
+    ["core.hooksPath", "%(prefix)/hooks"],
   ]
   for (const [key, value] of cases) {
     expect({ key, value, unsafe: unsafe(key ?? "", value ?? "") }).toEqual({
@@ -192,6 +199,8 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(unsafe("core.pager", "less $LESSOPTS")).toBe(false)
   expect(unsafe("core.editor", "~/bin/edit")).toBe(false)
   expect(unsafe("alias.st", "status $1")).toBe(false)
+  expect(unsafe("include.path", "~/more.cfg")).toBe(false)
+  expect(unsafe("core.hooksPath", "~/hooks")).toBe(false)
 })
 
 // Bug: the rule did not read `hook.<name>.command` (git runs it as a hook)

@@ -15,7 +15,9 @@ import { spawnSync } from "node:child_process"
  * target of the link. `unsafe` is true when a command holds a word whose
  * path the rule cannot know before the shell runs it: a `$`, a `$(`, a
  * backtick, a `~name`, a `${IFS}` or a backslash at the end of a line,
- * and when the config holds an `includeIf`, whose file git may take later.
+ * when the config holds an `includeIf`, whose file git may take later, and
+ * when an include path or `core.hooksPath` starts with `~name` or `%(`,
+ * which git expands to a folder that the rule does not know.
  */
 export type ConfigPaths = {
   files: string[]
@@ -196,6 +198,15 @@ function expandHome(value: string, home: string): string {
   return value.startsWith("~/") ? `${home}/${value.slice(2)}` : value
 }
 
+/**
+ * True when git reads a path value of the config as the rule does: git also
+ * expands `~name/` (the home folder of a user) and `%(prefix)/` (the
+ * folder of git itself), which the rule does not.
+ */
+function knownPath(value: string): boolean {
+  return !/^~(?!\/)/.test(value) && !value.startsWith("%(")
+}
+
 /** The folder part of a path, with no `..` removed. */
 function folderOf(path: string): string {
   const at = path.lastIndexOf("/")
@@ -246,6 +257,13 @@ export function configPaths(text: string, home: string): ConfigPaths {
     // through a link) can differ at the agent's git call, so the rule cannot
     // know that the file stays out.
     if (/^includeif\..+\.path$/.test(key)) {
+      unsafe = true
+      continue
+    }
+    if (
+      (key === "include.path" || key === "core.hookspath") &&
+      !knownPath(value)
+    ) {
       unsafe = true
       continue
     }
@@ -352,6 +370,23 @@ export function findRepository(folder: string): Repository | "none" | null {
   if (!top.ok) return null
   const path = top.out.replace(/\n$/, "")
   return path === "" ? null : { top: path, gitDir, common }
+}
+
+/**
+ * The paths of the submodules in the index of the repository whose git
+ * folder is `gitDir`, relative to the root of its work tree `top`, or null
+ * when git fails. A `git status` goes into each one that is there and runs
+ * the monitor of its own config.
+ */
+export function submodulePaths(top: string, gitDir: string): string[] | null {
+  const run = git(top, ["ls-files", "--stage", "-z"], { GIT_DIR: gitDir })
+  if (!run.ok) return null
+  const paths = new Set<string>()
+  for (const line of run.out.split("\0")) {
+    const tab = line.indexOf("\t")
+    if (line.startsWith("160000 ") && tab > 0) paths.add(line.slice(tab + 1))
+  }
+  return [...paths]
 }
 
 /**

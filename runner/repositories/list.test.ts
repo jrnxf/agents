@@ -1199,6 +1199,76 @@ describe("the trust mark", () => {
     }
   })
 
+  // Bug: the rule did not check submodules. A `git status` in the work tree
+  // runs the monitor of each submodule from its own config, so a config that
+  // another user could write, or a folder above a submodule where they could
+  // swap in a repository, ran their code. A later `git submodule update`
+  // takes a git folder of `.git/modules` that is there. The index names
+  // the submodules.
+  test("a submodule, its git folder or the index lets another user in", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(
+        spawnSync("git", [
+          "-C",
+          cwd,
+          "-c",
+          "protocol.file.allow=always",
+          ...args,
+        ]).status,
+      ).toBe(0)
+    const kind = (folder: string) => h.core.repositories.trusted(folder).kind
+    /** Opens `path` to each user for one check of `folder`, which must refuse. */
+    const opened = (
+      folder: string,
+      name: string,
+      path: string,
+      mode: number,
+    ) => {
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, before)
+    }
+
+    const source = tempFolder("runner-trust-sub-source-")
+    git(source, "init", "-q")
+    git(
+      source,
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "first",
+    )
+    const top = tempFolder("runner-trust-sub-top-")
+    git(top, "init", "-q")
+    git(top, "submodule", "add", "-q", source, "vendor/lib")
+    git(top, "submodule", "add", "-q", source, "vendor/old")
+    git(top, "submodule", "deinit", "-q", "-f", "vendor/old")
+    await trust(h, top)
+    const modules = join(top, ".git", "modules", "vendor")
+    opened(
+      top,
+      "the config of a submodule",
+      join(modules, "lib", "config"),
+      0o666,
+    )
+    opened(top, "a folder above a submodule", join(top, "vendor"), 0o777)
+    opened(
+      top,
+      "the git folder of a submodule that is not there",
+      join(modules, "old", "config"),
+      0o666,
+    )
+    opened(top, "the index", join(top, ".git", "index"), 0o666)
+  })
+
   // Bug guard: the ACL read lists the paths in batches of 1,000, and a grant
   // in a later batch must still count.
   test("an ACL grant after the first batch of paths counts", () => {
