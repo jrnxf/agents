@@ -27,6 +27,7 @@ import {
   useBarRoom,
   useFollowToTarget,
   useAnchors,
+  useLeftAtEnd,
   useLeftView,
   usePillClear,
   type PinnedTarget,
@@ -498,6 +499,7 @@ function RunViewInner({
   // the frame of the transcript.
   const { anchors, register } = useAnchors()
   const leftView = useLeftView(anchors)
+  const leftAtEnd = useLeftAtEnd(anchors)
   usePillClear(anchors)
   useFollowToTarget(pinned?.anchorId ?? null)
   const barRoom = useBarRoom()
@@ -518,8 +520,12 @@ function RunViewInner({
   // composer holds its place then, inert: to let it go for that frame grew
   // the transcript, and the browser clamped its scroll to the top.
   const ending = goesOn && !view.ended
-  const showBar = pinned !== null && leftView
   const composer = live || goesOn || queued
+  // Over the composer, the bar lies over the end of the transcript and
+  // holds a room there. When it shows at the end, it stays in the page
+  // hidden while its buttons are in view, so its room stays (useLeftAtEnd).
+  const waitsHidden = composer && leftAtEnd && !leftView
+  const showBar = pinned !== null && (leftView || waitsHidden)
   // A phone shows the actions of an ended run at the bottom. The approval
   // screen of a phone has no start dialog.
   const link = state === "succeeded" ? resultLink(run.resultUrl) : null
@@ -552,6 +558,7 @@ function RunViewInner({
     showBar && pinned ? (
       <PinnedBar
         target={pinned}
+        hidden={waitsHidden}
         onJump={() => {
           // The owner can close the timeline that holds the buttons.
           // The find of the browser opens a closed panel with this
@@ -644,11 +651,20 @@ function RunViewInner({
                   // queue of the composer (--conversation-overlay) or the
                   // field. In the flow, the queue that lies over the
                   // transcript covered it.
+                  // The key starts the slide in of the bar when it comes out
+                  // of hiding.
                   <div
                     ref={barRoom}
-                    className="pointer-events-none absolute inset-x-4 bottom-[calc(100%-0.25rem+var(--conversation-overlay,0px))] md:inset-x-5"
+                    inert={waitsHidden}
+                    className={cn(
+                      "pointer-events-none absolute inset-x-4 bottom-[calc(100%-0.25rem+var(--conversation-overlay,0px))] md:inset-x-5",
+                      waitsHidden && "invisible",
+                    )}
                   >
-                    <div className="pointer-events-auto mx-auto w-full max-w-3xl">
+                    <div
+                      key={waitsHidden ? "hidden" : "shown"}
+                      className="pointer-events-auto mx-auto w-full max-w-3xl"
+                    >
                       {bar}
                     </div>
                   </div>
