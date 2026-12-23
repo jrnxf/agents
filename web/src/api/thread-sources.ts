@@ -196,9 +196,9 @@ export async function syncHubSource(): Promise<void> {
   } finally {
     hubOut -= 1
   }
-  if (hubOut > 0 || hubLatest === null || hubLatest.ask <= hubApplied) return
-  hubApplied = hubLatest.ask
-  const hub = hubLatest.hub
+  const latest = hubLatest
+  if (hubOut > 0 || latest === null || latest.ask <= hubApplied) return
+  const hub = latest.hub
   const paired = hub?.state === "paired"
   const sources = threadSources(window.location.origin, {
     dev: import.meta.env.DEV,
@@ -217,4 +217,7 @@ export async function syncHubSource(): Promise<void> {
     threads.setSources(sources.filter((source) => source.kind !== "hub"))
   }
   threads.setSources(sources)
+  // Only an answer that set the sources counts as applied. If a step above
+  // throws, the next call applies the answer again.
+  hubApplied = latest.ask
 }

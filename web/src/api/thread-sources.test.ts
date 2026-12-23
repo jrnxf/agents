@@ -1,14 +1,10 @@
 import { expect, mock, test } from "bun:test"
 
 import * as shellModule from "../lib/shell"
-import {
-  appThreadList,
-  FAKE_BASE,
-  syncHubSource,
-  threadSources,
-} from "./thread-sources"
+import { FAKE_BASE, threadSources } from "./thread-sources"
 
 import type { HubState } from "../../../desktop/contract"
+import type * as ThreadSources from "./thread-sources"
 
 const origin = "https://agents.example.com"
 
@@ -94,6 +90,12 @@ test("a failed newer hub check keeps the older answer, and an older answer canno
     fetch: fetchStub,
   })
   mock.module("../lib/shell", () => ({ ...realShell, shell: shellApi }))
+  // A copy of its own, so the list and the counters of this test stay out of
+  // the module that the other test files import.
+  const specifier = "./thread-sources?hub-test"
+  const { appThreadList, syncHubSource } = (await import(
+    specifier
+  )) as typeof ThreadSources
   try {
     const kinds = () =>
       appThreadList()
@@ -127,6 +129,8 @@ test("a failed newer hub check keeps the older answer, and an older answer canno
     await older
     expect(kinds()).toEqual(["runner", "hub"])
   } finally {
+    // The list stops reading, so no read of it outlives the test.
+    appThreadList().setSources([])
     mock.module("../lib/shell", () => realShell)
     Object.assign(globalThis, { fetch: realFetch })
     Reflect.deleteProperty(globalThis, "window")
