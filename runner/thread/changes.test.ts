@@ -693,6 +693,8 @@ describe("the commands of the place", () => {
       inner,
       "inner",
     )
+    writeFileSync(join(folder, "req.txt"), "one\n")
+    git(folder, "add", "req.txt")
     git(folder, "commit", "-q", "-m", "submodule")
     // Out of the index, so its count is against the old blob.
     git(folder, "rm", "-q", "--cached", "b.txt")
@@ -705,6 +707,9 @@ describe("the commands of the place", () => {
     // Git splits a `-c` option at the first `=`, so this name escapes one.
     git(folder, "config", "filter.x=y.clean", script("clean", "cat\n"))
     git(folder, "config", "filter.x=y.required", "true")
+    // A driver with no command that must run: git fails the diff.
+    git(folder, "config", "filter.req.required", "true")
+    writeFileSync(join(folder, "req.txt"), "one\ntwo\n")
     git(folder, "config", "core.fsmonitor", script("monitor", ""))
     // A driver in the owner's global config, which an agent can write too.
     const home = mkdtempSync(join(tmpdir(), "runner-home-"))
@@ -724,7 +729,7 @@ describe("the commands of the place", () => {
     writeFileSync(join(folder, ".gitignore"), "ignored/\nmore/\n")
     writeFileSync(
       join(folder, ".gitattributes"),
-      "*.txt filter=x=y\na.txt filter=g\n.gitignore filter=\n",
+      "*.txt filter=x=y\na.txt filter=g\n.gitignore filter=\nreq.txt filter=req\n",
     )
 
     const global = process.env.GIT_CONFIG_GLOBAL
@@ -742,10 +747,11 @@ describe("the commands of the place", () => {
     )
     // The submodule is out: its only change is in its work tree.
     expect(changes?.uncommitted.files).toEqual([
-      { path: ".gitattributes", added: 3, removed: 0, new: true },
+      { path: ".gitattributes", added: 4, removed: 0, new: true },
       { path: ".gitignore", added: 1, removed: 0 },
       { path: "a.txt", added: 1, removed: 0 },
       { path: "b.txt", added: 1, removed: 0 },
+      { path: "req.txt", added: 1, removed: 0 },
     ])
   })
 

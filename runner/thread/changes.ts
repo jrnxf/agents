@@ -130,7 +130,7 @@ export function newChangesMemo(): ChangesMemo {
  * It throws when git cannot start, and `ChangesTimeout` when `signal`
  * aborts. Each call takes `SAFE_CONFIG`, so no hook, file system monitor
  * or lazy fetch of the config of the place runs, and `NO_TRACE`, so git
- * writes no trace file. A call that reads files of the work tree takes
+ * writes no trace2 file. A call that reads files of the work tree takes
  * `noFilters` too, as `config`.
  */
 async function git(
@@ -151,8 +151,7 @@ async function git(
       ...process.env,
       // A program that git runs comes from a trusted folder too.
       PATH: trustedPath(),
-      // A read takes no lock of the index, so it never stops a git command
-      // of the agent or of the owner.
+      // Git skips its optional write of the index after a refresh.
       GIT_OPTIONAL_LOCKS: "0",
       LC_ALL: "C",
       ...NO_TRACE,
@@ -182,6 +181,9 @@ function ok(run: { code: number; out: string }, what: string): string {
 /** The keys of a filter driver that turn it off. */
 const FILTER_OFF = { clean: "", smudge: "", process: "", required: "false" }
 
+/** A config key of a filter driver, with the name of the driver. */
+const DRIVER_KEY = /^filter\.(.*)\.(?:clean|smudge|process|required)$/s
+
 /**
  * The config that turns off each filter driver of the place, as the
  * `GIT_CONFIG_COUNT` keys of the environment of git. A diff of the work
@@ -205,7 +207,7 @@ async function noFilters(
       "config",
       "--name-only",
       "--get-regexp",
-      String.raw`^filter\..*\.(clean|smudge|process)$`,
+      String.raw`^filter\..*\.(clean|smudge|process|required)$`,
     ],
     signal,
   )
@@ -214,7 +216,7 @@ async function noFilters(
   const names = new Set<string>()
   for (const key of ok(found, "config").split("\n")) {
     // The name can be empty: `[filter ""]`, which `filter=` names.
-    const name = /^filter\.(.*)\.(?:clean|smudge|process)$/s.exec(key)?.[1]
+    const name = DRIVER_KEY.exec(key)?.[1]
     if (name !== undefined) names.add(name)
   }
   // Keys that the environment of the runner holds already stay first.

@@ -22,7 +22,7 @@ export type PlaceBranch = { repository: Repository; branch: string }
 
 /**
  * Runs git in a folder, with no hook, file system monitor or lazy fetch of
- * its config (`SAFE_CONFIG`) and no trace file (`NO_TRACE`). Null when it
+ * its config (`SAFE_CONFIG`) and no trace2 file (`NO_TRACE`). Null when it
  * fails, times out or cannot start.
  */
 async function git(folder: string, args: readonly string[]) {
