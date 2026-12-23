@@ -6,7 +6,7 @@ import {
   OWNER_TABLE_CASES,
 } from "../owner-label.fixtures"
 import { bandOf } from "./band"
-import { gapSummary, NOW, summary } from "./summaries.fixtures"
+import { gapSummary, lastResult, NOW, summary } from "./summaries.fixtures"
 
 import type { SessionState } from "../../protocol"
 
@@ -57,7 +57,14 @@ function summaryOf(input: OwnerInput) {
   return summary({
     state: input.state,
     seq: input.lastSeq ?? 0,
-    ...(input.lastResult === undefined ? {} : { lastResult: input.lastResult }),
+    ...(input.lastResult === undefined
+      ? {}
+      : {
+          lastResult:
+            input.lastResult === null
+              ? null
+              : { turn: "turn-1", at: NOW, ...input.lastResult },
+        }),
     ...(input.limit === undefined ? {} : { limit: input.limit }),
     ...(input.lastCardAnswer === undefined
       ? {}
@@ -125,11 +132,7 @@ test("a cut turn that waits gives Needs you with no Retry, also in the state fai
     const band = bandOf({
       summary: gapSummary({
         state,
-        lastResult: {
-          status: "error",
-          subtype: "runner_restart_limit",
-          cancelled: false,
-        },
+        lastResult: lastResult("error", "runner_restart_limit"),
       }),
       seenSeq: 0,
       now: NOW,
