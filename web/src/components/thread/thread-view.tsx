@@ -911,23 +911,38 @@ function Turns({
     const onKey = (event: KeyboardEvent) => {
       if (keyScrolls(event)) restored()
     }
-    // A press on the view itself, not on a part inside it, is on its
-    // scrollbar: Chromium takes a drag of the thumb as a scroll of the
-    // owner. The target, not the place of the press: an overlay scrollbar
-    // (macOS) has no width. A press in the side margin of the view also
-    // lands here, and it keeps the place too.
+    // A drag of the scrollbar thumb is a scroll of the owner, as in
+    // Chromium. A press on the view itself, not on a part inside it, may be
+    // on its scrollbar or in its side margin. The target, not the place of
+    // the press: an overlay scrollbar (macOS) has no width. So the press
+    // only arms the cancel, and a scroll before the press ends cancels the
+    // jump. A press in the margin does not scroll, and the jump still comes.
+    let pressed = false
     const onPointer = (event: PointerEvent) => {
-      if (event.target === event.currentTarget) restored()
+      if (event.target === event.currentTarget) pressed = true
+    }
+    const onRelease = () => {
+      pressed = false
+    }
+    const onScroll = () => {
+      if (pressed) restored()
     }
     view.addEventListener("wheel", restored, { passive: true })
     view.addEventListener("touchmove", restored, { passive: true })
     view.addEventListener("keydown", onKey)
     view.addEventListener("pointerdown", onPointer)
+    view.addEventListener("scroll", onScroll, { passive: true })
+    // The press can end outside the view.
+    window.addEventListener("pointerup", onRelease, true)
+    window.addEventListener("pointercancel", onRelease, true)
     return () => {
       view.removeEventListener("wheel", restored)
       view.removeEventListener("touchmove", restored)
       view.removeEventListener("keydown", onKey)
       view.removeEventListener("pointerdown", onPointer)
+      view.removeEventListener("scroll", onScroll)
+      window.removeEventListener("pointerup", onRelease, true)
+      window.removeEventListener("pointercancel", onRelease, true)
     }
   }, [restoring, restored])
   // The place of each scroll, kept when the view closes: the element is out
