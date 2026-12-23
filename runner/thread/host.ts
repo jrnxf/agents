@@ -201,6 +201,14 @@ export type ThreadHost = {
    */
   waitsForOwner(): boolean
   /**
+   * A queued message starts a turn later: the host is open, runs no turn,
+   * holds a queue, and does not wait for the owner. The pause holds it, or
+   * "Take new runs" has not reached it yet. A wait of a parent goes on.
+   * A queued start that failed does not count: nothing starts it again
+   * until a turn starts or a new message joins the queue.
+   */
+  startsLater(): boolean
+  /**
    * The live tasks of the agent in the background, from the last list of
    * the driver (runner spec 5.13). Empty after the host stopped.
    */
@@ -896,6 +904,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     turn: null,
     queued: store.queue(thread)?.queued ?? [],
   }
+  // The ids of the queue at a queued start that failed. Nothing starts it
+  // again until a turn starts or a new message joins the queue, so a wait of
+  // a parent does not hold for it, as Codex treats an errored agent as final.
+  let failedIds: ReadonlySet<string> | null = null
+  function markFailed(queue: QueueState) {
+    failedIds = new Set(queue.queued.map((queued) => queued.id))
+  }
 
   // One job at a time, in the order of the calls (rule 3). A job that
   // throws does not stop the jobs after it, unless it staged entries: then
@@ -1118,6 +1133,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       changes.toolResult()
     }
     if (step.queue) queueState = step.queue
+    if (queueState.turn !== null) failedIds = null
     for (const entry of staged) emit({ type: "entry", entry })
     for (const frame of after) emit(frame)
     emit({ type: "state", state: state() })
@@ -1316,6 +1332,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
+    if (step.error !== undefined) markFailed(step.state)
     staged.push(...step.entries)
     commit(
       {
@@ -1526,6 +1543,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     holds: readonly string[] = [],
   ): Promise<Receipt> {
     const taken = await queue.take(queued)
+    if (taken.error !== undefined) markFailed(taken.state)
     // The receipt names the command that the owner sent.
     const receipt = { ...taken.receipt, command: command.id }
     kept.set(command.id, { command, receipt })
@@ -2060,6 +2078,24 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
   }
 
+  // The mark of a failed start stands while each queued message was in the
+  // queue at the failure. So the late result of a stopped turn and a remove
+  // keep it, and a new message ends it. A turn start clears it in commit.
+  function startFailed(failed: ReadonlySet<string> | null): boolean {
+    return failed !== null && queueState.queued.every((q) => failed.has(q.id))
+  }
+
+  function startsLater(): boolean {
+    return (
+      !closed &&
+      !deleting &&
+      queueState.turn === null &&
+      queueState.queued.length > 0 &&
+      !startFailed(failedIds) &&
+      !waitsForOwner()
+    )
+  }
+
   return {
     thread,
     command: (command) => serial(() => run(command)),
@@ -2100,11 +2136,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           commit({ queue: step.state }, step.entries)
           return
         }
+        // A failed start writes no entry, so it comes only here.
+        if (step.error !== undefined) markFailed(queueState)
         emit({ type: "state", state: state() })
         options.onChange?.()
       }),
     waitingSince: () => queue.waitingSince(),
     waitsForOwner,
+    startsLater,
     tasks: () => tasks,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),

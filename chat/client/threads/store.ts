@@ -893,7 +893,11 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
 
   async function readHost(config: SourceConfig, signal?: AbortSignal) {
     const rows = await readHostThreads(fetch, config.baseUrl, signal)
-    if (signal?.aborted) return
+    // The source left the list, or now reads another address, while the
+    // read was out: its answer is stale, so it changes nothing.
+    const held = states.get(config.key)
+    if (signal?.aborted || held === undefined) return
+    if (!sameConfig(held.config, config)) return
     replaceList(config.key, rows)
     setState(config.key, { connection: "open", loaded: true, problem: null })
     changed()

@@ -36,8 +36,10 @@ import { join } from "node:path"
 
 import {
   checkClose,
+  checkInfo,
   checkUpgrade,
   checkWelcome,
+  type InfoNext,
   type WelcomeNext,
 } from "./check"
 import {
@@ -75,8 +77,16 @@ const PROBE_TIMEOUT_MS = 10_000
  * - `version_runner`: the hub closed with 4426. "Update the runner."
  * - `version_hub`: `welcome` named a version that the runner does not speak,
  *   or no hub id. "Update the hub."
+ * - `hub_mismatch`: `GET /v1/info`, `welcome` or the server of a 401
+ *   named another hub id. The line stops here whatever `pairing.ts` could
+ *   record, so a refusal that the pairing lost still holds until a new
+ *   pairing.
  */
-export type LineHalt = "runner_mismatch" | "version_runner" | "version_hub"
+export type LineHalt =
+  | "runner_mismatch"
+  | "version_runner"
+  | "version_hub"
+  | "hub_mismatch"
 
 /** What the line needs of the runner core. */
 export type LineCore = Pick<
@@ -310,11 +320,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
     }, backoff.next(timers.random()))
   }
 
-  function stopTries(why: LineHalt, message: string): void {
+  function stopTries(why: LineHalt, message?: string): void {
     halt = why
     clearWait()
     endWake()
-    log(message)
+    if (message !== undefined) log(message)
   }
 
   /** No tries until a new pairing: no wake timer either. `open()` starts it again. */
@@ -352,6 +362,40 @@ export function openHubLine(options: HubLineOptions): HubLine {
       return
     }
     stopWake ??= watchWake(timers, wake)
+    // The hub id before the credential: `GET /v1/info` carries none. The
+    // `welcome` check still runs after the upgrade.
+    const outdated = () =>
+      !running ||
+      halt !== null ||
+      replaced ||
+      current !== null ||
+      count !== pairings
+    let id: string | null
+    try {
+      id = await pairing.hubIdAt(paired.url)
+    } catch {
+      id = null
+    }
+    if (outdated()) return
+    let info: InfoNext
+    try {
+      info = await checkInfo(pairing, paired, id, log)
+    } catch (error) {
+      // As in `closed`: a check that throws stops the line.
+      if (outdated()) return
+      endWake()
+      log(`The runner stopped the line: ${textOf(error)}`)
+      return
+    }
+    if (outdated()) return
+    if (info === "stop") {
+      stopTries("hub_mismatch")
+      return
+    }
+    if (info === "retry") {
+      schedule()
+      return
+    }
     const line: Connection = {
       socket: null,
       pairing: count,
@@ -455,6 +499,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
         if (status !== null) {
           const next = await checkUpgrade(pairing, line.paired, status, log)
           if (stale()) return
+          if (next === "mismatch") {
+            stopTries("hub_mismatch")
+            return
+          }
           if (next === "stop") {
             endWake()
             return
@@ -689,10 +737,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
     }
     if (next === "stop") {
       if (typeof hub === "string" && hub !== line.paired.hub.id) {
-        // Another hub id. `check.ts` recorded the refusal, so
-        // `pairing.line()` gives null.
+        // Another hub id. `check.ts` tried to record the refusal and logged
+        // the result. The halt does not count on that record: a refusal that
+        // the pairing could not keep still stops the line.
         close(line, 1000, "hub_mismatch")
-        endWake()
+        stopTries("hub_mismatch")
         return
       }
       // The right hub with a version that this runner does not speak

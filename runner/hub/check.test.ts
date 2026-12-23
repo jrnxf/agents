@@ -208,7 +208,9 @@ test("a 401 from another server says that the hub removed this Mac", async () =>
   // credential, so it answers 401.
   runner.hub.id = "hub-2"
   runner.hub.infoAuth.length = 0
-  expect(await checkUpgrade(runner.pairing, runner.paired, 401)).toBe("stop")
+  expect(await checkUpgrade(runner.pairing, runner.paired, 401)).toBe(
+    "mismatch",
+  )
   const answer = await runner.call("GET")
   expect(JSON.parse(answer)).toEqual({
     state: "refused",
@@ -353,6 +355,6 @@ test("a check throws when hub.json cannot be written", async () => {
     code: "signin_required",
   })
   expect(runner.logs.filter((line) => line.startsWith("ERROR:"))).toEqual([
-    `ERROR: The runner could not delete ${runner.file} either: EROFS: read-only file system, unlink. The runner credential is still on disk, and the runner sends it to https://hub.example.com after a restart. Pair this runner with the hub agents-hub again, which replaces the credential, or remove this runner on the hub.`,
+    `ERROR: The runner could not delete ${runner.file} either: EROFS: read-only file system, unlink. The runner credential is still on disk. After a restart the runner sends it only to a server at https://hub.example.com that names the hub agents-hub. Pair this runner with the hub agents-hub again, which replaces the credential, or remove this runner on the hub.`,
   ])
 })

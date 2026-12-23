@@ -114,6 +114,8 @@ export type ToolRunner = {
   state(thread: string): ThreadState | null
   /** The whole log of a thread, archived ones too, or null. */
   log(thread: string): Entry[] | null
+  /** A queued message of the thread starts a turn later (ThreadHost). */
+  startsLater(thread: string): boolean
   /**
    * Does one command in process. Only this path may carry `from`: the app
    * socket refuses it (tools for threads spec 5.8).

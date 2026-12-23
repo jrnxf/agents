@@ -102,7 +102,11 @@ const PAIRED: PairedFile = {
  * was when the read began, and a refusal of a credential that the file no
  * longer holds changes nothing.
  */
-function fakePairing() {
+function fakePairing(
+  input: { refuseFails?: boolean; info?: string | null } = {},
+) {
+  /** The hub id that `GET /v1/info` of the URL names. */
+  let info = input.info === undefined ? PAIRED.hub.id : input.info
   let paired: PairedFile | null = PAIRED
   let refusedCode: string | null = null
   const refused: string[] = []
@@ -143,16 +147,22 @@ function fakePairing() {
         return pairing.state()
       }
       refused.push(code)
+      // The write and the delete of `hub.json` both failed, and the pairing
+      // kept no record of the refusal: the file still holds the credential.
+      if (input.refuseFails === true) throw new Error("EPERM: hub.json")
       refusedCode = code
       paired = null
       return pairing.state()
     },
     hubIdAt: async (url) => {
       askedIds.push(url)
-      return null
+      return info
     },
   }
-  return { pairing, refused, askedIds, gates }
+  const setInfo = (id: string | null) => {
+    info = id
+  }
+  return { pairing, refused, askedIds, gates, setInfo }
 }
 
 const core: LineCore = {
@@ -170,6 +180,8 @@ function startLine(
   input: {
     probe?: () => Promise<number | null>
     gates?: Promise<void>[]
+    refuseFails?: boolean
+    info?: string | null
   } = {},
 ) {
   const clock = fakeClock()
@@ -190,7 +202,10 @@ function startLine(
       terminate: () => {},
     }
   }
-  const fake = fakePairing()
+  const fake = fakePairing({
+    refuseFails: input.refuseFails,
+    info: input.info,
+  })
   fake.gates.push(...(input.gates ?? []))
   const line = openHubLine({
     core,
@@ -280,13 +295,15 @@ test("a runner that left a hub asks it for its id after a late 401", async () =>
     probe: () => probe.promise,
   })
   await settle()
+  // The ask of `GET /v1/info` before the first connect.
+  const asked = askedIds.length
   // The upgrade fails, and its probe holds open.
   last(sockets).on.close(1006, false)
   await settle()
   await line.leave()
   probe.resolve(401)
   await settle()
-  expect(askedIds).toEqual([])
+  expect(askedIds).toHaveLength(asked)
   expect(refused).toEqual([])
   expect(await line.state()).toEqual({ state: "none" })
   await line.stop()
@@ -364,5 +381,113 @@ test("a foreign server with a bad version keeps the credential", async () => {
     url: PAIRED.url,
     code: "hub_mismatch",
   })
+  await line.stop()
+})
+
+test("a foreign hub id whose refusal hub.json could not keep leaves the line paired", async () => {
+  const { line, clock, sockets, pairing } = startLine({ refuseFails: true })
+  await settle()
+  await answer(last(sockets), {
+    type: "welcome",
+    version: PROTOCOL_VERSION,
+    hub: "hub-2",
+  })
+  expect(last(sockets).closed).toBe(1000)
+  // The file still holds the credential, but the line stops all the same.
+  expect(await pairing.line()).toEqual(PAIRED)
+  expect(await line.state()).toEqual({
+    state: "refused",
+    url: PAIRED.url,
+    code: "hub_mismatch",
+  })
+  expect(clock.pending()).toBe(0)
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  await clock.advance(120_000)
+  expect(sockets).toHaveLength(1)
+  // A new pairing clears the halt.
+  await line.pair({ url: PAIRED.url, code: "123456" })
+  await settle()
+  expect(sockets.map((socket) => socket.authorization)).toEqual([
+    "Bearer agr_test",
+    "Bearer agr_new",
+  ])
+  await line.stop()
+})
+
+test("a restart sends the credential that hub.json could not drop to the foreign server again", async () => {
+  // A start of the runner: the file still holds the credential after a
+  // refusal that it could not record, and the URL names another hub.
+  const { line, clock, sockets, refused } = startLine({
+    refuseFails: true,
+    info: "hub-2",
+  })
+  await settle()
+  expect(sockets).toHaveLength(0)
+  expect(refused).toEqual(["hub_mismatch"])
+  expect(await line.state()).toEqual({
+    state: "refused",
+    url: PAIRED.url,
+    code: "hub_mismatch",
+  })
+  expect(clock.pending()).toBe(0)
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  await clock.advance(120_000)
+  expect(sockets).toHaveLength(0)
+  await line.stop()
+})
+
+test("a URL that names no hub gets the credential with each try", async () => {
+  // No answer, a redirect, or a server that is not a hub.
+  const { line, clock, sockets, askedIds, refused, setInfo } = startLine({
+    info: null,
+  })
+  await settle()
+  expect(sockets).toHaveLength(0)
+  expect(askedIds).toHaveLength(1)
+  // The backoff of the line: 999ms, then 1999ms, with no connect.
+  await clock.advance(999)
+  expect(askedIds).toHaveLength(2)
+  await clock.advance(1_999)
+  expect(askedIds).toHaveLength(3)
+  expect(sockets).toHaveLength(0)
+  expect(refused).toEqual([])
+  // The hub answers again: the line connects at the next try.
+  setInfo(PAIRED.hub.id)
+  await clock.advance(3_999)
+  expect(sockets.map((socket) => socket.authorization)).toEqual([
+    "Bearer agr_test",
+  ])
+  await line.stop()
+})
+
+test("a 401 from another hub whose refusal hub.json could not keep leaves the line paired", async () => {
+  const { line, clock, sockets, askedIds, refused, setInfo } = startLine({
+    refuseFails: true,
+    probe: async () => 401,
+  })
+  await settle()
+  // `GET /v1/info` named the hub, so the line connected.
+  expect(sockets).toHaveLength(1)
+  // DNS changed between that request and the upgrade: the other server
+  // answers 401, and now names its own id.
+  setInfo("hub-2")
+  last(sockets).on.close(1006, false)
+  await settle()
+  expect(refused).toEqual(["hub_mismatch"])
+  expect(await line.state()).toEqual({
+    state: "refused",
+    url: PAIRED.url,
+    code: "hub_mismatch",
+  })
+  expect(clock.pending()).toBe(0)
+  const asked = askedIds.length
+  clock.sleep(10 * 60_000)
+  await clock.advance(5_000)
+  await clock.advance(120_000)
+  expect(sockets).toHaveLength(1)
+  // No later try asks the URL again.
+  expect(askedIds).toHaveLength(asked)
   await line.stop()
 })

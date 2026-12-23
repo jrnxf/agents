@@ -14,6 +14,8 @@ export type WaitedThread = {
   thread: string
   title: string | null
   state: string
+  /** Why the thread does not run, when it has a reason. */
+  reason?: string
   answer: string | null
 }
 
