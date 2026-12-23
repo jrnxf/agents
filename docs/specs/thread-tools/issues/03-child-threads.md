@@ -53,7 +53,7 @@ From the review of PR 522, each one failed first on the PR head, or (marked) fai
 11. "the target agent reads a sent message as the owner's words"
 12. "a stopped wait swallows the end of a child that it covered"
 13. "a turn starts and sends past its limits"
-14. "a tool output that quotes a wait result swallows a lost notice" and "a clock that steps back before a start keeps the lost notice" (`runner/core/children.test.ts`)
+14. "a tool output that quotes a wait result swallows a lost notice", "a clock that steps back before a start keeps the lost notice", and "an older wait hides the lost notice after a clock step back" (`runner/core/children.test.ts`)
 15. "a retry of a notice reads as the owner's words" (also marked: it fails without `lastFrom`)
 16. "a delete of a parent leaves its children running" (marked)
 17. The core tests "a message sent during a resumed turn starts a second turn" and "turn.retry leaves failed" check `summary.turn` (marked)
