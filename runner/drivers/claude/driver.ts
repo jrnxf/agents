@@ -640,7 +640,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         return {
           behavior: "deny",
           message:
-            "The owner set this thread to plan mode, so stay in plan mode. The owner can change the mode to leave it.",
+            "The owner set this thread to plan mode, so stay in plan mode. Give your plan as text and end your turn. Do not call ExitPlanMode again: the owner changes the mode to leave plan.",
           toolUseID: options.toolUseID,
         }
       }

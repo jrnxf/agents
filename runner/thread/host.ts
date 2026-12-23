@@ -2151,6 +2151,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       place,
       sink,
       data: null,
+      // `ownerMode` stays "" until `thread.start` commits below. A tool call
+      // before that gets the approval card, never the plan deny.
       settings: () => ({ ...facts.settings, ownerMode: facts.ownerMode }),
       trusted: folderTrusted,
     })
