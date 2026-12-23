@@ -40,6 +40,7 @@ test("a cold load of each page reads only what its Link header names", async ({
 
   const paths = [
     "/",
+    "/threads/new",
     "/agents",
     "/runs",
     `/runs/${run.id}`,

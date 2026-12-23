@@ -96,10 +96,11 @@ async function readsOf(
   extra: number,
 ): Promise<string[]> {
   if (extra > 0) return []
-  // The new thread page: the schedule and the newest runs of each agent of
-  // a chip (chipAgents of web/src/api/new-thread-view.ts), an agent that can
-  // start by hand with no text.
-  if (first === undefined) {
+  // The new thread page, at / and at /threads/new (the phone): the schedule
+  // and the newest runs of each agent of a chip (chipAgents of
+  // web/src/api/new-thread-view.ts), an agent that can start by hand with no
+  // text. "new" is no run id: as one, it got a preload that returns 404.
+  if (first === undefined || (first === "threads" && second === "new")) {
     return [
       "/api/schedule",
       ...deps.registry
