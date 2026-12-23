@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -18,6 +18,7 @@ import {
   makeFakeCodex,
   openTurnsOf,
   receivedBy,
+  tempsOf,
   type FakeCodexStep,
 } from "./fake-app-server"
 import { codexServerName } from "./map"
@@ -778,6 +779,57 @@ test("a Codex CLI with no sign-in fails the turn with the line to sign in", asyn
   const exit = record.calls.findIndex((call) => call.kind === "exited")
   expect(exit).toBeGreaterThan(-1)
   expect(exit).toBeLessThan(end)
+})
+
+// Bug: a Codex thread in the auto mode can write the shared temp folders,
+// `$TMPDIR` and `/tmp`, so it can plant a git config or a hook outside its
+// folder, which git then runs outside the sandbox.
+test("a Codex thread can write the shared temp folder", async () => {
+  let mode = "read-only"
+  const record = recordingSink()
+  const { driver, clock, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      startTurn("t2", answer("t2", "Hi again.")),
+    ],
+    record.sink,
+    { options: () => ({ model: "", mode }) },
+  )
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  // Codex makes its `TMPDIR` writable, so the process gets a folder of its
+  // own that no other user and no other thread can write.
+  const [temp = null] = tempsOf(dir)
+  expect(temp).not.toBeNull()
+  const own = temp ?? ""
+  expect(own.startsWith(join(tmpdir(), "tiller-codex-"))).toBe(true)
+  expect(statSync(own).mode & 0o777).toBe(0o700)
+  const params = (method: string) =>
+    receivedBy(dir)
+      .filter((one) => one.method === method)
+      .map((one) => one.params as Record<string, unknown>)
+  expect(params("thread/start")[0]?.config).toMatchObject({
+    "sandbox_workspace_write.exclude_slash_tmp": true,
+    "sandbox_workspace_write.exclude_tmpdir_env_var": false,
+  })
+  // A change to the auto mode in a running thread sends the same policy.
+  mode = "auto"
+  await driver.start("turn-2", draft("d2", "Say hi again."))
+  await record.ended("turn-2")
+  expect(params("turn/start")[1]?.sandboxPolicy).toMatchObject({
+    type: "workspaceWrite",
+    excludeTmpdirEnvVar: false,
+    excludeSlashTmp: true,
+  })
+  // The folder goes with the process.
+  clock.advance(120_000)
+  const deadline = Date.now() + 5_000
+  while (!record.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > deadline) throw new Error("No exit.")
+    await Bun.sleep(10)
+  }
+  expect(existsSync(own)).toBe(false)
 })
 
 // Bug: the driver gives Codex the token of another thread, or a token that
