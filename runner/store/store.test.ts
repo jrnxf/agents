@@ -313,6 +313,8 @@ describe("the store", () => {
     side.exec("DROP TABLE search_trash")
     side.exec("DROP TABLE search_threads")
     side.exec("DROP TABLE repository_settings")
+    side.exec("DROP TABLE acp_agents")
+    side.exec("DROP TABLE runner_receipts")
     side.exec("PRAGMA user_version = 1")
     side.close()
 
@@ -688,13 +690,15 @@ describe("the store", () => {
       lane.commit()
       open.pop()?.close()
       // The store as a runner of version 9 left it: no search tables, and
-      // no paused column of version 11.
+      // none of the later steps.
       const side = new Database(join(at, STORE_FILE))
       side.exec("ALTER TABLE settings DROP COLUMN paused")
       side.exec("DROP TABLE search_index")
       side.exec("DROP TABLE search_rows")
       side.exec("DROP TABLE search_trash")
       side.exec("DROP TABLE search_threads")
+      side.exec("DROP TABLE acp_agents")
+      side.exec("DROP TABLE runner_receipts")
       side.exec("PRAGMA user_version = 9")
       side.close()
 

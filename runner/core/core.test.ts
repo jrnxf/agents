@@ -3251,6 +3251,8 @@ describe("the summary facts", () => {
       "search_rows",
       "search_trash",
       "search_threads",
+      "acp_agents",
+      "runner_receipts",
     ]) {
       side.exec(`DROP TABLE ${table}`)
     }

@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -274,20 +274,47 @@ CREATE TRIGGER search_rows_update AFTER UPDATE ON search_rows BEGIN
 END;
 `
 
+// Version 11: the ACP agents of the owner (more drivers spec 5.10), and
+// the receipts of the commands of the runner itself (`acp_agent.add` and
+// `acp_agent.remove`). A receipt keeps an HMAC of its command
+// (`./receipt-key.ts`), not the command: an add holds the environment of
+// the agent, and a remove must leave no copy of it. `modes` and `models`
+// hold the lists of the last session of the agent, as JSON text, or null
+// before one. A step runs by its place in STEPS, so a dev store from an
+// earlier build of this branch skipped each step of main that took the
+// number of this one. Delete such a store: it opens, but it is broken.
+const VERSION_11 = `
+CREATE TABLE IF NOT EXISTS acp_agents (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  command TEXT NOT NULL,
+  args TEXT NOT NULL,
+  env TEXT NOT NULL,
+  added_at INTEGER NOT NULL,
+  modes TEXT,
+  models TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS runner_receipts (
+  command TEXT PRIMARY KEY NOT NULL,
+  digest TEXT NOT NULL,
+  receipt TEXT NOT NULL
+) STRICT;
+`
+
 /**
  * A step runs as SQL text, or as a function when it must read the schema
  * first.
  */
 type Step = string | ((client: Database, orm: BunSQLiteDatabase) => void)
 
-// Version 11: "Pause new runs" (runner issue 17). A pause survives a
-// restart. To go back to version 10: `ALTER TABLE settings DROP COLUMN
-// paused; PRAGMA user_version = 10;`. SQLite has no ADD COLUMN IF NOT
+// Version 12: "Pause new runs" (runner issue 17). A pause survives a
+// restart. To go back to version 11: `ALTER TABLE settings DROP COLUMN
+// paused; PRAGMA user_version = 11;`. SQLite has no ADD COLUMN IF NOT
 // EXISTS, so the step reads the columns first and adds none that is there.
-// A dev store that ran this step as version 10 then opens, but it skipped
-// the search step of version 10: set `PRAGMA user_version = 9` on it, and
-// both steps run again.
-const VERSION_11: Step = (client, orm) => {
+// A step runs by its place in STEPS, so a dev store from an earlier build
+// of this branch, where this step was 10 or 11, skipped each step of main
+// that took that number. Delete such a store: it opens, but it is broken.
+const VERSION_12: Step = (client, orm) => {
   const columns = run(() =>
     orm.all<{ name: string }>(sql`PRAGMA table_info(settings)`),
   )
@@ -310,6 +337,7 @@ const STEPS: Step[] = [
   VERSION_9,
   VERSION_10,
   VERSION_11,
+  VERSION_12,
 ]
 
 /**

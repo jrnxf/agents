@@ -5,6 +5,10 @@
 // with a policy of its own, a fresh nonce for each document, and only the
 // page layer gets that nonce. A script must pass both policies: the layer
 // file runs, and an inline script or another file of the page does not.
+//
+// The layer also puts the nonce in each message, and the channel drops a
+// message without it (page-messages.ts). No other window knows the nonce:
+// a frame inside the page, another tab, or the next document of the frame.
 
 /** The path of the page layer file in the web build (`web/public`). */
 export const PAGE_LAYER_PATH = "/page-layer.js"
@@ -18,19 +22,28 @@ function newNonce(): string {
   return btoa(String.fromCharCode(...bytes))
 }
 
+/** The document of one page frame. */
+export type PageDocument = {
+  /** The `srcdoc` of the frame. */
+  srcdoc: string
+  /** The nonce of the layer, which the channel of the frame checks. */
+  nonce: string
+}
+
 /**
- * The `srcdoc` of a page frame: the policy, the page layer, then the HTML of
+ * The document of a page frame: the policy, the page layer, then the HTML of
  * the agent page as it is. `layerUrl` is the layer file on the app origin.
  * Each call makes a new nonce, so two frames never share one.
  */
-export function pageDocument(html: string, layerUrl: string): string {
+export function pageDocument(html: string, layerUrl: string): PageDocument {
   const nonce = newNonce()
   // The doctype keeps the page out of quirks mode: the doctype of the page
   // comes after the head has started, and the parser drops it.
-  return [
+  const srcdoc = [
     "<!doctype html>",
     `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'">`,
     `<script nonce="${nonce}" src="${encodeURI(layerUrl)}"></script>`,
     html,
   ].join("")
+  return { srcdoc, nonce }
 }
