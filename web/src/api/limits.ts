@@ -22,10 +22,10 @@ export const planLimitsQuery = queryOptions({
   // process and each Claude turn moves them, so read again as the host
   // usage does.
   refetchInterval: 30_000,
-  // A first read that failed, with its retries, shows the error line. A new
-  // read on mount would show the skeleton again for its retries. The next
-  // read is the one of the interval.
-  retryOnMount: false,
+  // The runner is on this Mac, so a failed read does not pass with a second
+  // try a second later. The app default (two retries, 1s and 2s apart) held
+  // the error line back about 3s more. The read of the interval is the retry.
+  retry: false,
 })
 
 /**
@@ -55,13 +55,17 @@ export type PlanLimitsRead = {
  * does. With no runner, or a runner with no such path, the list is empty.
  */
 export function usePlanLimitsRead(): PlanLimitsRead {
-  const { data, isError } = useQuery({
+  const { data, isError, errorUpdatedAt } = useQuery({
     ...planLimitsQuery,
     enabled: readsMacRunner,
   })
   if (!readsMacRunner) return { limits: NO_LIMITS, failed: false }
   if (data !== undefined) return { limits: data, failed: false }
-  return isError
+  // A new read of a query with no data sets its status back to pending, so
+  // `isError` is false while the interval or the loader reads again. The
+  // time of the last error stays, so the error line does not turn into the
+  // skeleton every 30s.
+  return isError || errorUpdatedAt > 0
     ? { limits: NO_LIMITS, failed: true }
     : { limits: undefined, failed: false }
 }
