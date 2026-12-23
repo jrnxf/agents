@@ -14,6 +14,7 @@ Spec: [the tiller identifiers](../spec.md), sections 5.1, 5.2, 5.7 and 5.8.
 6. The lint plugin becomes `scripts/lint/tiller-plugin.ts` with the prefix `tiller/`. Change `.oxlintrc.json`, the disable comments of 10 files, `scripts/lint/agents-plugin.test.ts` and `AGENTS.md`.
 7. The version becomes `0.2.0-pre.1` in `package.json` and the examples.
 8. The project folder `.agents/` becomes `.tiller/`. The service reads `.tiller/Containerfile` and `.tiller/profile.jsonc`, and for the `0.2.x` releases also `.agents/` when `.tiller/` does not exist (spec section 5.8). `v0.3.0-pre.1` drops the fallback. Update `AGENTS.md`, `docs/decisions/0006-base-image-contents.md` and the docs that name the folder.
+9. The environment variables `AGENTS_*` become `TILLER_*` in `platform/config.ts`, `platform/cli.ts`, `desktop/main/`, `.env.example`, the docs and the tests. Each reader takes the new name first, then the old one, for the `0.2.x` releases. `v0.3.0-pre.1` drops the old names. `docs/host.md` names the vault step (spec step 10).
 
 ## Why
 
@@ -21,7 +22,7 @@ The name that a machine reads must match the name of the app (decision 0016). Th
 
 ## Acceptance check
 
-- A search for `@jrnxf/agents`, `agents-source`, `agents/chat-wall`, `name: "agents"` and `.agents/` finds hits only in the older specs and decisions, and in the `.agents/` fallback read of item 8.
+- A search for `@jrnxf/agents`, `agents-source`, `agents/chat-wall`, `name: "agents"`, `.agents/` and `AGENTS_` finds hits only in the older specs and decisions, and in the fallback reads of items 8 and 9.
 - `bunx tiller --help` and `bunx agents --help` in a copy of the starter both print the help, which names `tiller`.
 - `bun install --frozen-lockfile` passes, and `bun.lock` keeps its libc fields.
 - `bun preflight` and `bun run test:desktop` pass.
