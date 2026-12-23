@@ -712,6 +712,7 @@ export function OwnerButtons({ commands }: { commands: RowCommands }) {
                 text={action.label}
                 parts={action.labelParts}
                 interactive={false}
+                filled={action.primary}
               />
             </Button>
           ))}

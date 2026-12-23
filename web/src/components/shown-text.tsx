@@ -11,6 +11,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { cn } from "@/lib/utils"
 
 /** A code point as the card names it: `U+202E`. */
 function codePointName(code: number) {
@@ -22,7 +23,15 @@ function codePointName(code: number) {
 // its focus with no shift.
 const chipClass =
   // oxlint-disable-next-line shadcn/no-arbitrary-values -- the chip sits in text of 12 to 13.5px, so it takes a size relative to that text
-  "mx-px rounded-sm border border-attn/50 bg-attn-soft px-1 font-mono text-[0.8em] leading-none font-medium text-attn outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+  "mx-px rounded-sm border px-1 font-mono text-[0.8em] leading-none font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+
+// The colors of a chip: the attention tone on the page, or the color of the
+// text on a filled control. The attention tone on the fill of a primary
+// button reads at a low contrast in both themes.
+const chipTone = {
+  page: "border-attn/50 bg-attn-soft text-attn",
+  filled: "border-current/45 bg-transparent text-current",
+}
 
 /**
  * A hidden character as a chip: its code point in a bordered pill, drawn by
@@ -37,19 +46,22 @@ const chipClass =
 function HiddenChip({
   code,
   interactive,
+  filled,
 }: {
   code: number
   interactive: boolean
+  filled: boolean
 }) {
   const name = codePointName(code)
   const label = `Hidden character ${name}`
+  const className = cn(chipClass, filled ? chipTone.filled : chipTone.page)
   if (!interactive) {
     return (
       <span
         data-slot="hidden-char"
         role="img"
         aria-label={label}
-        className={chipClass}
+        className={className}
       >
         {name}
       </span>
@@ -66,7 +78,7 @@ function HiddenChip({
         nativeButton={false}
         // The look is the chip's own, on the element that the trigger
         // renders, not a restyle of a shared trigger.
-        render={<span className={chipClass} />}
+        render={<span className={className} />}
       >
         {name}
       </PopoverTrigger>
@@ -89,12 +101,14 @@ function drawable(part: unknown): part is TextPart {
  * chip, when the event sends them, or else its text as it is. An older
  * runner sends no pieces, and its text holds each escape as text, such as
  * `⟨U+202E⟩`. A list with a piece that the card cannot draw shows the text
- * too.
+ * too. The pieces sit in one span, so the gap of a flex parent (a button)
+ * does not come between them.
  */
 export function ShownText({
   text,
   parts,
   interactive = true,
+  filled = false,
 }: {
   text: string
   parts: readonly unknown[] | undefined
@@ -103,14 +117,25 @@ export function ShownText({
    * and the control takes the focus.
    */
   interactive?: boolean
+  /** True on a filled control, as a primary button: the chip takes its text color. */
+  filled?: boolean
 }) {
   if (!Array.isArray(parts) || !parts.every(drawable)) return text
-  return parts.map((part, index) =>
-    typeof part === "string" ? (
-      // The pieces of one text never move, so their place is their key.
-      <React.Fragment key={index}>{part}</React.Fragment>
-    ) : (
-      <HiddenChip key={index} code={part.hidden} interactive={interactive} />
-    ),
+  return (
+    <span data-slot="shown-text">
+      {parts.map((part, index) =>
+        typeof part === "string" ? (
+          // The pieces of one text never move, so their place is their key.
+          <React.Fragment key={index}>{part}</React.Fragment>
+        ) : (
+          <HiddenChip
+            key={index}
+            code={part.hidden}
+            interactive={interactive}
+            filled={filled}
+          />
+        ),
+      )}
+    </span>
   )
 }

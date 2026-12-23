@@ -69,5 +69,5 @@ test("a thread row shows a hidden character as a chip that model text cannot fak
   expect(chips).toHaveLength(2)
   expect(html).not.toContain("Allow ⟨U+202E⟩x")
   // The written escape stays plain text, with no chip.
-  expect(html).toContain(">Deny ⟨U+202E⟩</button>")
+  expect(html).toContain(">Deny ⟨U+202E⟩</span></button>")
 })

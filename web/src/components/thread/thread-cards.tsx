@@ -380,6 +380,7 @@ export function ApprovalCardView({
               text={button.label}
               parts={button.labelParts}
               interactive={false}
+              filled={button.primary}
             />
           </Button>
         ))}
