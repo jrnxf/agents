@@ -373,13 +373,23 @@ The owner decided where the bytes live and the first limits on 2026-12-21 (secti
 **The upload: `POST /v1/attachments?name=<name>`.**
 
 - The body is the raw bytes. `Content-Length` is required: with none, the answer is 411. An empty body answers 400, as on the host. The runner does not read the `Content-Type` of the request.
-- `name` is required: 1 to 255 characters, with no `/` and no control character, line separator or bidi control (`nameBreaksLine` of `chat/server/name.ts`: `\p{Cc}`, which covers NUL, plus U+2028, U+2029, U+202A to U+202E and U+2066 to U+2069), as the host checks (`platform/http/routes/attachments.ts`). Otherwise the answer is 400 `name_invalid`.
+- `name` is required: 1 to 255 characters, with no `/` or `\` (`nameHasSeparator`) and no control character, line separator or bidi control (`nameBreaksLine`), as the host checks (`platform/http/routes/attachments.ts`). Otherwise the answer is 400 `name_invalid`. The name rule below says why.
 - A `Content-Length` over 50 MiB answers 413 `file_too_large` before the runner reads the body.
 - The runner writes the body to a temp file in `attachments/` and hashes it as it reads. Then it finds the kind from the first bytes, as `chat/server/sniff.ts` does: PNG, JPEG, GIF or WebP with a size is an image, and each other file is a file. An SVG is a file, because it can hold a script.
 - An image over 10 MiB answers 413 `image_too_large`, and the temp file goes.
 - Then the runner renames the temp file to its hash, syncs the `attachments/` folder, and writes the row. A crash then leaves a file with no row, which the sweep removes, and never a row with no file. When the hash exists, it removes the temp file and writes nothing, unless the stored file is gone or has a size that is not the size of its row: then the new bytes take its place. The same bytes always give the same id.
 - The answer is 201 with `{attachment}`: the reference, plus `mediaType`, and `width` and `height` for an image. The host route answers the same shape, and `upload` of `web/src/api/protocol-client.ts` reads it. The `name` of the answer is the name of this upload, so two uploads of the same bytes keep their own names.
 - An upload works while "Pause new runs" is on.
+
+**The name rule.** A name shows as one line of text, in the UI and in the prompt of the agent. So a name of the owner may hold any character, except one that breaks the line or changes its order:
+
+- A control character (`\p{Cc}`, which covers NUL and the line breaks), U+2028 or U+2029.
+- A bidi control (each `Bidi_Control` character: U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069). These can turn `txt.exe` into `exe.txt`.
+- A `/` or a `\`. The host and the runner refuse the same names, so a file goes from one to the other with its name.
+
+A character that shows nothing stays in a name of the owner: a zero-width space, a tag character (U+E0000 to U+E007F), a variation selector. An emoji such as a family needs the zero-width joiner, and the owner named the file. A name that an agent picks is not the owner's, so the owner must see all of it as it is. When an agent shows a file, its name gets `_` for each character that the upload refuses, each character that shows nothing (`\p{Cf}` and `Default_Ignorable_Code_Point`), and each combining mark after three in a row (`plainName` of `chat/server/name.ts`). Pointed Hebrew, Hindi and vowelled Arabic use up to three marks on one letter. The Codex driver escapes the same marks in the text of an ask (`MARK_STACK`).
+
+Comparable tools do the same. GitHub warns when a file holds bidirectional Unicode text (GitHub changelog, 2021-10-31). VS Code renders the bidi characters by default since version 1.62 (October 2021), and highlights each uncommon invisible character by default since version 1.63 (November 2021). Neither drops a character that the author wrote. Each one shows it.
 
 The route follows the host route (`platform/http/routes/attachments.ts`), so the composer of the web app needs no second upload code. The host limits differ from the runner limits. The owner took the limits of T3 Code for the runner (section 2).
 
