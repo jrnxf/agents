@@ -155,10 +155,9 @@ const newThreadLoader = async () => {
     ...chips,
     ...textAgents(agents.agents).filter((agent) => !chipIds.has(agent.id)),
   ].filter((agent) => repositoryMode(agent).kind === "pick")
-  // Started, not awaited. A failure shows in the composer, which asks again.
-  if (pick.length > 0) {
-    void queryClient.prefetchQuery({ ...repositoriesQuery, retry: false })
-  }
+  // Started, not awaited. It retries as the composer would, and the composer
+  // joins the read in flight, so a failed list costs no extra read.
+  if (pick.length > 0) void queryClient.prefetchQuery(repositoriesQuery)
   await Promise.all(
     [...chips, ...pick.filter((agent) => !chipIds.has(agent.id))].map((agent) =>
       queryClient.prefetchQuery(recentQuery(agent.id)),
