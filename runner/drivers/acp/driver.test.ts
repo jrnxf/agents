@@ -439,6 +439,64 @@ test("a changed ACP tool output sends no cut, so the client keeps its first line
   expect(result).toMatchObject({ output: "line 1\nline 3" })
 })
 
+// Bug: an ACP tool prints the start of the thread token, then changes its
+// output to hold the whole token. The changed output goes out only in the
+// result, so the start that the sink held back went out raw with it.
+test("a token prefix in one ACP update and the whole token in a changed update reaches no client", async () => {
+  const registry = makeTokenRegistry()
+  const token = registry.issue("thread-a")
+  const record = recordingSink()
+  const run = (status: string, text?: string) =>
+    update({
+      sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update",
+      toolCallId: "call-4",
+      status,
+      ...(status === "pending"
+        ? { title: "env", kind: "execute", rawInput: { command: "env" } }
+        : {}),
+      ...(text === undefined
+        ? {}
+        : { content: [{ type: "content", content: { type: "text", text } }] }),
+    })
+  const { driver } = make(
+    [
+      ...boot(),
+      prompt([
+        run("pending"),
+        run("in_progress", `Authorization: Bearer ${token.slice(0, 30)}`),
+        run("in_progress", `[1/1] Authorization: Bearer ${token}\n`),
+        run("completed"),
+      ]),
+    ],
+    record.sink,
+    {
+      threadTools: {
+        urls: {
+          thread: "http://127.0.0.1:9/mcp/thread",
+          pr: "http://127.0.0.1:9/mcp/pr",
+          chat: "http://127.0.0.1:9/mcp/chat",
+        },
+        token,
+        redact: registry.redact,
+      },
+    },
+  )
+  await driver.start("turn-1", draft("d1", "Print the env."))
+  await record.ended("turn-1")
+
+  const result = record
+    .eventsOf("turn-1")
+    .find((one) => one.type === "tool.result")
+  expect(result).toMatchObject({
+    output: "[1/1] Authorization: Bearer [redacted]\n",
+  })
+  // No part of the token: each run of 10 of its characters.
+  const all = JSON.stringify(record.calls)
+  for (let at = 0; at + 10 <= token.length; at += 1) {
+    expect(all).not.toContain(token.slice(at, at + 10))
+  }
+})
+
 // Bug: Approve on the card picks the allow-always option of an agent that
 // offers no allow-once, so the agent keeps a rule that the owner never saw.
 test("Approve on an ACP agent with only allow-always makes a permanent rule", async () => {

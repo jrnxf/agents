@@ -107,3 +107,36 @@ test("the held tail of a cut tool output adds to it", () => {
   }
   expect(shown).toBe("new output abc")
 })
+
+// Bug: a command delta jumps past a gap in the middle of a token. The sink
+// sends the start of the token that it held back, and the delta after the
+// gap starts with the rest. Neither part holds the whole token, so both went
+// out raw.
+test("a token cut by a gap in a command reaches no client in either part", () => {
+  const registry = makeTokenRegistry()
+  const token = registry.issue("thread-a")
+  const record = recordingSink()
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const command = (at: number, text: string): DeltaEvent => ({
+    type: "command.delta",
+    step: 1,
+    toolUseId: "u1",
+    at,
+    text,
+    stored: false,
+  })
+  const start = `curl -H 'Bearer ${token.slice(0, 20)}`
+  sink.live("turn-1", command(0, start))
+  sink.live("turn-1", command(start.length + 3, token.slice(23, 30)))
+  sink.live("turn-1", command(start.length + 10, `${token.slice(30)}' x`))
+  sink.ended("turn-1", { result: stoppedResult(success) })
+  // Each part of the token is marked, and the rest of the text stays.
+  const texts = record.calls.flatMap((call) =>
+    call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
+  )
+  expect(texts.join("")).toBe("curl -H 'Bearer [redacted][redacted]' x")
+})
