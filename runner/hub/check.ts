@@ -35,6 +35,9 @@ const CLOSE_SIGNIN_REQUIRED = 4401
  * Checks the hub id of `welcome` against the pairing that the line opened
  * with. Returns true when the line may go on. On false the caller closes the
  * line and makes no more tries: `GET /v1/hub` reports `hub_mismatch`.
+ *
+ * The caller treats a rejected promise of any check here as a stop: it
+ * closes the line and makes no more tries.
  */
 export async function checkWelcome(
   pairing: HubPairing,
@@ -108,5 +111,10 @@ async function record(
     log(
       `The runner stopped the line (${code}), but could not record it in hub.json: ${text}`,
     )
+    if (code === "hub_mismatch") {
+      log(
+        `Pair this runner with the hub ${paired.hub.name} again, which replaces the credential, or remove this runner on the hub.`,
+      )
+    }
   }
 }
