@@ -1542,6 +1542,53 @@ describe("the trust mark", () => {
     }
   })
 
+  // Bug: the rule took the real path of the temp folder, which macOS does
+  // not give for a folder with no read bit. A sandboxed agent that ran
+  // `chmod 0300` on its temp folder turned the rule off, and git ran a
+  // monitor from a git folder there.
+  const tempNames: [string, (temp: string) => string][] = [
+    ["as the disk spells it", (temp) => temp],
+    [
+      "in upper case",
+      (temp) => join(dirname(temp), basename(temp).toUpperCase()),
+    ],
+  ]
+  test.skipIf(process.platform !== "darwin").each(tempNames)(
+    "a temp folder with no read bit, named %s, still counts",
+    (_, name) => {
+      const temp = tempFolder("runner-trust-temp-")
+      const folder = tempFolder("runner-trust-work-")
+      run(folder, "init", "-q", `--separate-git-dir=${join(temp, "git")}`)
+      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      const before = process.env.TMPDIR
+      process.env.TMPDIR = name(temp)
+      chmodSync(temp, 0o300)
+      try {
+        expect(canHoldMark(folder, { underHome: false })).toBe(false)
+      } finally {
+        chmodSync(temp, 0o700)
+        if (before === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = before
+      }
+    },
+  )
+
+  // When the check cannot read the temp folder, it cannot tell what is in
+  // it, so it refuses the mark.
+  test("a temp folder that the check cannot read refuses each mark", () => {
+    const folder = tempFolder("runner-trust-work-")
+    run(folder, "init", "-q")
+    expect(canHoldMark(folder, { underHome: false })).toBe(true)
+    const before = process.env.TMPDIR
+    process.env.TMPDIR = join(tempFolder("runner-trust-temp-"), "gone")
+    try {
+      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = before
+    }
+  })
+
   // Bug: the check of the mark ran the first git on the PATH, so a git that
   // an agent put in a folder that it can write ran as the runner, outside
   // the sandbox (runner/system/tools.ts).

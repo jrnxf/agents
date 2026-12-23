@@ -10,7 +10,7 @@ import {
   type Stats,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { basename, dirname, isAbsolute, join, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
 
 import {
   configPaths,
@@ -66,21 +66,37 @@ const MAX_HOPS = 40
  * The state of one check: each path that it read, for the ACL read
  * (`aclWrite`), how many entries it may still read (`LOADED_LIMIT`), and
  * each real folder that it found the owner's alone with each folder above,
- * and the real path of the temp folder.
+ * and the temp folder as the disk spells it, with its device and inode, or
+ * null for them when the check cannot read them.
  */
 type Check = {
   seen: Seen[]
   left: number
   chains: Set<string>
-  temp: string | null
+  temp: string
+  tempId: Id | null
 }
+
+/** The device and the inode of a folder, which name it in each spelling. */
+type Id = { dev: bigint; ino: bigint }
 
 function newCheck(): Check {
   return {
     seen: [],
     left: LOADED_LIMIT,
     chains: new Set(),
-    temp: realFolder(tmpdir()),
+    temp: spelled(resolve(tmpdir())),
+    tempId: idOf(resolve(tmpdir())),
+  }
+}
+
+/** The device and the inode of the path `path`, or null. */
+function idOf(path: string): Id | null {
+  try {
+    const stats = statSync(path, { bigint: true })
+    return { dev: stats.dev, ino: stats.ino }
+  } catch {
+    return null
   }
 }
 
@@ -93,11 +109,36 @@ function newCheck(): Check {
  * it outside the sandbox. It compares the paths as the disk spells them
  * (`spelled`): the macOS disk takes a name in another case, with a long s
  * or in another Unicode form, and `/var/folders` is `/private/var/folders`.
+ * macOS gives no real path for a folder with no read bit, so the check also
+ * finds the temp folder by its device and inode in each folder above the
+ * path. When it cannot read them, the path counts as in the temp folder.
  */
 function inTemp(path: string, check: Check): boolean {
+  if (check.tempId === null) return true
   const real = spelled(path)
-  if (check.temp !== null && covers(check.temp, real)) return true
-  return process.platform === "darwin" && covers("/private/var/folders", real)
+  if (covers(check.temp, real)) return true
+  if (process.platform === "darwin" && covers("/private/var/folders", real)) {
+    return true
+  }
+  return holdsId(real, check.tempId)
+}
+
+/**
+ * True when the absolute path `real` or a folder above it has the device
+ * and inode `id`, or when a folder on the way cannot be read. A missing
+ * name at the end (`spelled`) is not a folder yet, so the walk goes past it.
+ */
+function holdsId(real: string, id: Id): boolean {
+  for (let at = real; ; at = dirname(at)) {
+    try {
+      const stats = statSync(at, { bigint: true })
+      if (stats.dev === id.dev && stats.ino === id.ino) return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== "ENOENT" && code !== "ENOTDIR") return true
+    }
+    if (dirname(at) === at) return false
+  }
 }
 
 /**
@@ -841,7 +882,7 @@ export function canHoldMark(
   }
   const check = newCheck()
   // The callers pass real paths (`list.ts`, `migrate.ts`).
-  if (check.temp !== null && covers(real, check.temp)) return false
+  if (covers(real, check.temp)) return false
   if (inTemp(real, check)) return false
   return (
     ownFolder(real, check) &&
