@@ -67,6 +67,7 @@ test("a runner pairs with a hub URL that is not https", () => {
     "http://[::ffff:127.0.0.1]",
     "javascript:alert(1)",
     "ftp://127.0.0.1",
+    "https://user:secret@hub.example.com",
   ]) {
     expect(runnerHubPairSchema.safeParse({ url, code }).success).toBe(false)
   }

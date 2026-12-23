@@ -334,7 +334,7 @@ describe("loadConfig", () => {
 
   // A browser drops the Secure `__Host-` cookie of the sign-in on such an
   // origin, so no device could sign in.
-  test("accepts an http origin on a host that is not loopback", () => {
+  test("refuses an http origin on a host that is not loopback", () => {
     const error = failure({ ...base, PUBLIC_ORIGIN: "http://example.com:8080" })
     expect(error.variables).toEqual(["PUBLIC_ORIGIN"])
     expect(error.message).toContain("https")

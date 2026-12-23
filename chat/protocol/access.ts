@@ -71,10 +71,10 @@ const time = z.number()
 /**
  * True for the host of a parsed URL that names this computer: 127.0.0.0/8,
  * `[::1]` or `localhost`. The URL parser lowercases the host and writes an
- * IPv4 address in its dotted form (`127.1` is `127.0.0.1`), so the check
- * reads the parsed host, never the raw text. A trailing dot, a subdomain
- * such as `localhost.example.com` and another form of an IPv6 address do
- * not count.
+ * IPv4 address in its dotted form (`127.1.` is `127.0.0.1`), so the check
+ * reads the parsed host, never the raw text. `localhost.` with its trailing
+ * dot, a subdomain such as `localhost.example.com` and another form of an
+ * IPv6 address do not count.
  */
 function isLoopbackHost(hostname: string): boolean {
   return (
@@ -88,8 +88,10 @@ function isLoopbackHost(hostname: string): boolean {
  * True when a URL may carry a credential or a `Secure` cookie: `https:`, or
  * `http:` on a loopback host. Traffic to a loopback host never leaves the
  * computer, and Chromium treats such an origin as secure, so it keeps a
- * `Secure` cookie there. On any other `http:` host, a browser drops the
- * `__Host-` cookie of the sign-in, and the network can read the credential. Parsed with `new URL`, so userinfo such as
+ * `Secure` cookie there. Safari does not, so a browser sign-in on loopback
+ * `http:` works in Chromium only. On any other `http:` host, every browser
+ * drops the `__Host-` cookie of the sign-in, and the network can read the
+ * credential. Parsed with `new URL`, so userinfo such as
  * `http://localhost@evil.example` names the host `evil.example`.
  */
 export function allowsOrigin(value: string | URL): boolean {
@@ -105,11 +107,21 @@ export function allowsOrigin(value: string | URL): boolean {
 
 /**
  * The URL of a hub: `https:`, or `http:` on a loopback host only. The line
- * and each request carry a credential.
+ * and each request carry a credential. No user name or password, as for
+ * `PUBLIC_ORIGIN`.
  */
-const hubUrl = z.url({ protocol: /^https?$/ }).refine(allowsOrigin, {
-  message: "A hub URL is https, or http on a loopback host",
-})
+const hubUrl = z
+  .url({ protocol: /^https?$/ })
+  .refine(allowsOrigin, {
+    message: "A hub URL is https, or http on a loopback host",
+  })
+  .refine(
+    (value) => {
+      const url = new URL(value)
+      return url.username === "" && url.password === ""
+    },
+    { message: "A hub URL has no user name or password" },
+  )
 
 // --- The pairings -------------------------------------------------------------
 
