@@ -24,7 +24,7 @@ The phone and the browser read each Mac thread from the hub while the Mac sleeps
 - A new entry reaches an open stream within 2s. ("Done when" item 5, its second half.)
 - The list of a copied thread holds the same gap fields as the list of the runner for the same log. A test compares them.
 - A runner credential gets 403 `credential_kind` on each of these paths.
-- A new read on a cold page load is listed in `platform/http/page-reads.ts`.
+- A new read on a cold page load is listed in `platform/http/page-reads.ts`. Moved to issue 06: no page reads these routes until the hub source exists.
 - `bun preflight` passes.
 
 ## Tests
