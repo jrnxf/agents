@@ -226,7 +226,7 @@ function realFolder(path: string): string {
   let at = resolve(path)
   for (;;) {
     try {
-      return join(realpathSync(at), ...rest)
+      return join(realpathSync.native(at), ...rest)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
       // A loop of links, a folder the shell cannot read, or a file on the
@@ -426,7 +426,9 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
     if (named === binPath) return
     try {
       // A plist of an older shell names the path as given, through a link.
-      if (join(realpathSync(dirname(named)), basename(named)) === binPath)
+      if (
+        join(realpathSync.native(dirname(named)), basename(named)) === binPath
+      )
         return
     } catch {
       // Its folder is gone: it is not this binary.
