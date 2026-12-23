@@ -487,6 +487,50 @@ describe("the tool server", () => {
     await turnsEnd(s, thread, 3)
   })
 
+  // Bug: in a Claude decides thread, a plan round trip in one process left
+  // the driver on `default` while the setting went back to "". The next
+  // message of the owner then needed a new process, and the live query
+  // ended with its background tasks.
+  test("a plan round trip in a Claude decides thread keeps its live query and tasks", async () => {
+    const live = load("live-query")
+    const readBack = live.findIndex(
+      (m) => m.type === "user" && "isReplay" in m && m.isReplay === true,
+    )
+    const end = live.findIndex((m) => m.type === "result")
+    const status = (permissionMode: string) =>
+      ({
+        type: "system",
+        subtype: "status",
+        status: null,
+        permissionMode,
+        uuid: crypto.randomUUID(),
+        session_id: live[0]?.session_id,
+      }) as SDKMessage
+    const sdk = fakeQuery([
+      {
+        messages: [
+          ...live.slice(0, readBack + 1),
+          status("plan"),
+          ...live.slice(readBack + 1, end),
+          status("default"),
+          ...live.slice(end),
+        ],
+      },
+    ])
+    const s = claudeSetup(sdk)
+    const thread = await claudeThread(s, "")
+    await turnsEnd(s, thread, 1)
+    expect(s.runner.modeOf(thread)?.setting).toBe("")
+
+    await send(s, thread)
+    await turnsEnd(s, thread, 2)
+    // The second message of the owner went into the same process.
+    expect(sdk.calls).toHaveLength(1)
+    expect(sdk.calls[0]?.prompts).toHaveLength(2)
+    expect(sdk.calls[0]?.stoppedTasks).toEqual([])
+    expect(sdk.calls[0]?.changes).toEqual([])
+  })
+
   /** Waits for the `result` of turn `count` of the thread. */
   async function turnsEnd(s: Setup, thread: string, count: number) {
     const results = () =>

@@ -1335,7 +1335,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           isClaudeMode(mode) &&
           mode !== q.options.mode
         ) {
-          q.options = { ...q.options, mode }
+          // A process that started with no mode and leaves the plan mode
+          // that it took goes back to no mode, as the setting does. So the
+          // next message of the owner joins it, and its tasks live on.
+          const { mode: plan, ...rest } = q.options
+          q.options =
+            plan === "plan" && options.mode === undefined
+              ? rest
+              : { ...q.options, mode }
           sink.modeChanged(mode)
         }
         if (
