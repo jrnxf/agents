@@ -536,6 +536,9 @@ function questionResult(
   }
 }
 
+/** True once the runner logged a failed read of the slash commands. */
+let commandsFailed = false
+
 export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const { threadTools } = config
   // Scrub before the sink can persist SDK text, including tool inputs,
@@ -1334,7 +1337,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       running
         .initializationResult()
         .then((result) => commandList.rows(result.commands))
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          if (commandsFailed) return
+          commandsFailed = true
+          console.error("The slash menu could not read the commands.", error)
+        })
       for await (const message of running) {
         // A message only narrows the mode. It can come after a newer mode
         // that a hook gave: the SDK queues each message, while it answers

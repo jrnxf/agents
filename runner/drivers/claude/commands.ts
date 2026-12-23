@@ -7,6 +7,8 @@
 import { lstatSync } from "node:fs"
 import { join } from "node:path"
 
+import { COMMAND_TEXT_MAX } from "../../thread/slash-commands"
+
 import type { SlashCommand as SdkCommand } from "@anthropic-ai/claude-agent-sdk"
 import type { SlashCommand } from "@jrnxf/agents/chat/protocol"
 
@@ -16,12 +18,6 @@ export type CommandTags = {
   /** The commands of the terminal. The SDK says a remote UI hides them. */
   terminal: readonly string[]
 }
-
-/**
- * The longest description that a row keeps. The state carries the whole
- * list at each change, and a skill can have a long description.
- */
-export const COMMAND_DESCRIPTION_MAX = 200
 
 /**
  * True when the path is a plain file in the folder, by `lstat`: a symlink
@@ -78,10 +74,19 @@ function sourceOf(
   return "user"
 }
 
+/**
+ * The description on one line, with "…" when it is longer than the cap of
+ * the cleaner (`COMMAND_TEXT_MAX`, in code points), so the cleaner keeps it
+ * whole.
+ */
 function shortened(text: string): string {
   const line = text.replace(/\s+/g, " ").trim()
-  if (line.length <= COMMAND_DESCRIPTION_MAX) return line
-  return `${line.slice(0, COMMAND_DESCRIPTION_MAX - 1).trimEnd()}…`
+  const points = [...line]
+  if (points.length <= COMMAND_TEXT_MAX) return line
+  return `${points
+    .slice(0, COMMAND_TEXT_MAX - 1)
+    .join("")
+    .trimEnd()}…`
 }
 
 /**

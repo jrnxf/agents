@@ -5,8 +5,12 @@
 // command file with a 5 MB description) must not reach it.
 import type { SlashCommand } from "@jrnxf/agents/chat/protocol"
 
-/** The longest name, in code points. */
-export const COMMAND_NAME_MAX = 64
+/**
+ * The longest name, in code points. A longer name is left out, not cut: a
+ * cut name is a `/name` that the agent does not know. The longest real name
+ * seen, a prompt of an MCP server, is 58.
+ */
+export const COMMAND_NAME_MAX = 128
 /** The longest hint and description, in code points. */
 export const COMMAND_TEXT_MAX = 200
 /** The most rows that a list keeps. */
@@ -17,10 +21,40 @@ export const COMMAND_ROWS_MAX = 500
  */
 export const COMMAND_LIST_BYTES_MAX = 64 * 1024
 
-/** A name with no space and no control character, as `/name` needs. */
-const NAME = /^[^\s\p{Cc}]+$/u
+/**
+ * A name with no space, no control character and no format character, as
+ * `/name` needs. A format character (U+200B, U+200F, U+202E) hides in a name
+ * that looks like another one.
+ */
+const NAME = /^[^\s\p{Cc}\p{Cf}]+$/u
+
+const SOURCES: readonly unknown[] = [
+  "agent",
+  "repository",
+  "user",
+  "plugin",
+  "skill",
+] satisfies SlashCommand["source"][]
 
 let warned = false
+
+/** True when the text has more than `max` code points. */
+function longer(text: string, max: number): boolean {
+  let count = 0
+  for (const _ of text) {
+    count += 1
+    if (count > max) return true
+  }
+  return false
+}
+
+/**
+ * The source as the protocol knows it. A driver that gives another value, a
+ * number or none gets "user", as the hub schema reads it.
+ */
+function sourceOf(value: unknown): SlashCommand["source"] {
+  return SOURCES.includes(value) ? (value as SlashCommand["source"]) : "user"
+}
 
 /** The first `max` code points of the text. */
 function cut(text: string, max: number): string {
@@ -36,9 +70,10 @@ function cut(text: string, max: number): string {
 
 /**
  * The list of a driver as the state keeps it: each text cut, the rows with
- * a name that `/name` cannot hold left out, each name once (a built-in row
- * first), and at most `COMMAND_ROWS_MAX` rows and `COMMAND_LIST_BYTES_MAX`
- * bytes. The runner logs once when a cap leaves rows out.
+ * a name that `/name` cannot hold or that is too long left out, an unknown
+ * source read as "user", each name once (a built-in row first), and at most
+ * `COMMAND_ROWS_MAX` rows and `COMMAND_LIST_BYTES_MAX` bytes. The runner
+ * logs once per process when a cap leaves rows out.
  */
 export function cleanCommands(list: readonly SlashCommand[]): SlashCommand[] {
   const ordered = [
@@ -50,15 +85,15 @@ export function cleanCommands(list: readonly SlashCommand[]): SlashCommand[] {
   let bytes = 2
   let capped = false
   for (const row of ordered) {
-    if (!NAME.test(row.name)) continue
-    const name = cut(row.name, COMMAND_NAME_MAX)
+    const { name } = row
+    if (!NAME.test(name) || longer(name, COMMAND_NAME_MAX)) continue
     if (names.has(name)) continue
     const hint = row.hint === undefined ? "" : cut(row.hint, COMMAND_TEXT_MAX)
     const clean: SlashCommand = {
       name,
       description: cut(row.description, COMMAND_TEXT_MAX),
       ...(hint === "" ? {} : { hint }),
-      source: row.source,
+      source: sourceOf(row.source),
     }
     const size = Buffer.byteLength(JSON.stringify(clean)) + 1
     if (
