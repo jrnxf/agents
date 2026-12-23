@@ -50,6 +50,15 @@ export type SseOptions = {
   onError?: (error: unknown) => void
 }
 
+/**
+ * The idle timeout of the socket of a closed stream, in seconds. The same
+ * value and reason as `CLOSED_IDLE_SECONDS` in platform/hub/bus.ts: the body
+ * has ended, so a client that stopped reading loses only its socket, and
+ * reads again from its Last-Event-ID. The chat package does not import the
+ * platform, so it keeps its own copy.
+ */
+export const CLOSED_IDLE_SECONDS = 10
+
 export function sseResponse(
   request: Request,
   options: SseOptions,
@@ -77,6 +86,10 @@ export function sseResponse(
     if (closed) return
     closed = true
     clearInterval(keepalive)
+    // The idle timeout comes back. A client that never reads again holds the
+    // end of the body in its socket, and the socket would stay open for good
+    // with the timeout off.
+    options.server?.timeout(request, CLOSED_IDLE_SECONDS)
     for (const callback of closers.splice(0)) {
       try {
         callback()
