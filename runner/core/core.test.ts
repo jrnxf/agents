@@ -1479,6 +1479,8 @@ describe("the thread host", () => {
       const first = drivers[0]
       if (first === undefined) throw new Error("No driver.")
       await first.held()
+      const running = host.facts().stateSince
+      await new Promise((resolve) => setTimeout(resolve, 5))
       await host.command(send({ thread }, "b"))
       armed = true
       first.release()
@@ -1505,6 +1507,8 @@ describe("the thread host", () => {
       )
       expect(ends).toEqual([])
       expect(host.closed).toBe(true)
+      // Bug: the stopped host showed failed with the age of the running state.
+      expect(host.facts().stateSince).toBeGreaterThan(running)
     } finally {
       await host.close()
       store.close()
@@ -2766,4 +2770,88 @@ test("a create with an effort at the start of the runner is refused", async () =
     effort: "high",
   })
   expect(receipt.state).toBe("accepted")
+})
+
+describe("the summary facts", () => {
+  const row = (h: Harness) => h.runner.threads().find((t) => t.id === h.thread)
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+  // Bug: the age of a state was the time that the runner started, so each
+  // restart made each row "Done 0s".
+  test("a restart of the runner resets the age of a state", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    let runner = await h.start()
+    await runner.command(create(h, "a"))
+    await stateIs(h, "failed")
+    const since = row(h)?.stateSince ?? 0
+    expect(since).toBeGreaterThan(0)
+
+    await tick()
+    runner = await h.start()
+    await runner.ready
+    await stateIs(h, "failed")
+    expect(row(h)?.stateSince).toBe(since)
+
+    // A new state name starts a new age.
+    await tick()
+    h.script = holdTurn
+    await runner.command(send(h, "b"))
+    await driver(h).held()
+    await stateIs(h, "running")
+    expect(row(h)?.stateSince ?? 0).toBeGreaterThan(since)
+  })
+
+  // Bug: the host read the state before the restart rule resumed the cut
+  // turn, so a running row read "Running 0s" after each restart.
+  test("a restart during a turn resets the age of a running state", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await stateIs(h, "running")
+    const since = row(h)?.stateSince ?? 0
+    expect(since).toBeGreaterThan(0)
+
+    await tick()
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    await stateIs(h, "running")
+    expect(row(h)?.stateSince).toBe(since)
+  })
+
+  // Bug: a thread of an older runner had none of the facts of its log, so
+  // its row could not show a failed turn or a limit with no stream.
+  test("a thread from before the migration has no facts", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    await (await h.start()).command(create(h, "a"))
+    await stateIs(h, "failed")
+    await h.runner.stop()
+    // The store as the runner before the summary facts left it: version 7.
+    const side = new Database(join(h.folder, STORE_FILE))
+    side.exec("ALTER TABLE threads DROP COLUMN state_name")
+    side.exec("ALTER TABLE threads DROP COLUMN state_since")
+    side.exec("PRAGMA user_version = 7")
+    side.close()
+
+    const runner = await h.start()
+    await runner.ready
+    await stateIs(h, "failed")
+    expect(row(h)).toMatchObject({
+      latestEvent: {
+        kind: "result",
+        status: "error",
+        subtype: "error_during_execution",
+      },
+      lastResult: {
+        turn: expect.any(String),
+        status: "error",
+        subtype: "error_during_execution",
+        at: expect.any(Number),
+      },
+      lastCardAnswer: null,
+      limit: null,
+      stateSince: expect.any(Number),
+    })
+  })
 })

@@ -450,27 +450,26 @@ test("a refused show keeps no file in the store", async () => {
 // the temp folder of the user on macOS (`getconf DARWIN_USER_TEMP_DIR`) is
 // `<vars>/user/T`.
 test("a place that holds the home, temp or data folder shows a file of the owner", async () => {
+  // Outside `/var/folders`, which macOS guards as a whole.
+  const base = mkdtempSync("/tmp/chat-show-")
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }))
+  const folder = (prefix: string) => mkdtempSync(join(base, prefix))
   // The folder that holds the data folder of the runner, and no other.
-  const above = tempFolder("chat-show-above-")
+  const above = folder("above-")
   const s = setup(join(above, "data"))
-  const parent = tempFolder("chat-show-parent-")
+  const parent = folder("parent-")
   const owner = { home: join(parent, "owner"), getconf: true }
   mkdirSync(owner.home)
   writeFileSync(join(parent, "hosts"), "a file of the Mac")
-  // The folder of the user as macOS makes it: its temp folder `T`, its
-  // caches in `C`, and more in `0` and `X`.
-  const vars = tempFolder("chat-show-vars-")
+  // The folder of the user with its temp folder `T`, as macOS makes it.
+  const vars = folder("vars-")
   const user = join(vars, "user")
-  for (const name of ["T/app", "C", "X"]) {
-    mkdirSync(join(user, name), { recursive: true })
-  }
+  mkdirSync(join(user, "T", "app"), { recursive: true })
   writeFileSync(join(vars, "secret"), "a file of another user")
   writeFileSync(join(user, "T", "draft"), "a temp file of another app")
   writeFileSync(join(user, "T", "app", "page.html"), "<p>The page.</p>")
-  writeFileSync(join(user, "C", "cookies"), "a cache of the owner")
-  writeFileSync(join(user, "X", "clone"), "a code clone")
   writeFileSync(join(above, "beside"), "a file beside the data folder")
-  const place = tempFolder("chat-show-place-")
+  const place = folder("place-")
   writeFileSync(join(place, "notes.txt"), "the notes")
 
   const realOs = { ...os }
@@ -513,9 +512,13 @@ test("a place that holds the home, temp or data folder shows a file of the owner
       error: null,
       value: "Shown to the owner: page.html",
     })
+    await refused(user, "T/draft")
     if (process.platform === "darwin") {
-      await refused(join(user, "C"), "cookies")
-      await refused(join(user, "X"), "clone")
+      const thread = await threadIn(s, place)
+      expect(await show(s, thread, { path: "notes.txt" })).toEqual({
+        error: null,
+        value: "Shown to the owner: notes.txt",
+      })
       // With no temp folder of the user, no folder counts.
       owner.getconf = false
       await refused(place, "notes.txt")
@@ -533,9 +536,11 @@ test("a place that holds the home, temp or data folder shows a file of the owner
 // Bug: the guard took the temp folder from `tmpdir()`, which reads TMPDIR.
 // A runner started over ssh or from a bare shell has none, so `tmpdir()`
 // is `/tmp`, and a place at `/private/var` held the temp folders and caches
-// of each user of the Mac.
+// of each user of the Mac. Then the guard covered only the folder of this
+// user, so the folders of other users in `/var/folders` and the data volume
+// passed.
 test.if(process.platform === "darwin")(
-  "a runner with no TMPDIR shows a file of the folder of the user",
+  "a runner with no TMPDIR shows a file of the folders of the users",
   async () => {
     const bare = mkdtempSync("/tmp/chat-show-")
     cleanups.push(() => rmSync(bare, { recursive: true, force: true }))
@@ -555,7 +560,18 @@ test.if(process.platform === "darwin")(
             .trim(),
         ),
       )
-      for (const folder of ["/private/var", join(user, "C")]) {
+      const others = readdirSync("/private/var/folders")
+        .map((name) => join("/private/var/folders", name))
+        .filter((folder) => folder !== dirname(user))
+      expect(others.length).toBeGreaterThan(0)
+      const folders = [
+        "/private/var",
+        join(user, "C"),
+        ...others,
+        "/System/Volumes",
+        "/System/Volumes/Data",
+      ]
+      for (const folder of folders) {
         const thread = await threadIn(s, folder)
         expect(await show(s, thread, { path: "any" })).toEqual({
           error: NO_FOLDER,
