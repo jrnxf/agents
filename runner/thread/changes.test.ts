@@ -58,15 +58,29 @@ function repository(): string {
 
 // macOS can send a file event late: up to about 5s was seen on a busy machine.
 const EVENT_MS = 10_000
-// The edit test makes up to 8 waits of EVENT_MS: the barrier, the edit, and
-// 3 rounds of a barrier and the ignored event. A slow event then fails with
-// the name of its wait, not with the limit of the test.
-const EVENT_TEST_MS = 9 * EVENT_MS
+// The barrier only proves that the file events of the process flow. When
+// fseventsd is busy, the one stream of the process can take 10s or more to
+// start again after a watcher opens, and the events before that are lost.
+// A checked event keeps EVENT_MS.
+const ALIVE_MS = 30_000
+// Each test fails with the name of its slowest wait, not with its own limit.
+// The edit test waits for up to 4 barriers and 4 events. The 20s are for the
+// 3s wait for the watchers, the 300ms step of each barrier and the idle()
+// waits.
+const EDIT_TEST_MS = 4 * (ALIVE_MS + EVENT_MS) + 20_000
+// One barrier and one checked event.
+const CHANGE_TEST_MS = ALIVE_MS + EVENT_MS + 20_000
 
-async function waitFor(check: () => boolean, what: string, ms = 3_000) {
+async function waitFor(
+  check: () => boolean,
+  what: string | (() => string),
+  ms = 3_000,
+) {
   const deadline = Date.now() + ms
   while (!check()) {
-    if (Date.now() > deadline) throw new Error(`Timed out: ${what}`)
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out: ${typeof what === "string" ? what : what()}`)
+    }
     await Bun.sleep(5)
   }
 }
@@ -318,13 +332,19 @@ describe("the watch", () => {
    */
   function eventsOf(folder: string) {
     const seen: string[] = []
+    // The time of each entry of `seen`.
+    const times: number[] = []
     own.push(
       watch(folder, { recursive: true }, (_event, name) => {
-        if (name !== null) seen.push(String(name))
+        if (name === null) return
+        seen.push(String(name))
+        times.push(Date.now())
       }),
     )
     return {
       seen,
+      /** The place and the time of a change, for `why`. */
+      mark: () => ({ from: seen.length, at: Date.now() }),
       /**
        * Makes a new folder each 300ms until its event comes. Then the stream
        * is alive, and the events of the repository setup, which macOS can
@@ -332,7 +352,7 @@ describe("the watch", () => {
        * with no event of the edit.
        */
       alive: async (name: string) => {
-        const deadline = Date.now() + EVENT_MS
+        const deadline = Date.now() + ALIVE_MS
         for (let n = 1; ; n++) {
           const dir = `${name}-${n}`
           mkdirSync(join(folder, dir))
@@ -341,11 +361,33 @@ describe("the watch", () => {
           if (seen.includes(dir)) return
           if (Date.now() > deadline) {
             throw new Error(
-              `Timed out: ${name}. The own watcher of the test got no event in ${EVENT_MS}ms, so the file events of the process stopped, not the watch.`,
+              `Timed out: ${name}. The test's own watcher got no event in ${ALIVE_MS}ms: the file events came late or stopped (on macOS, mostly from fseventsd load).`,
             )
           }
         }
       },
+      /**
+       * Says why a checked change did not show. The test's own watcher saw
+       * one of `paths` after the mark: the watch missed it, or reacted or
+       * read too late, and the delay tells which is likely. Or it saw none:
+       * the file events stalled.
+       */
+      why:
+        (what: string, paths: string[], mark: { from: number; at: number }) =>
+        () => {
+          for (let i = mark.from; i < seen.length; i++) {
+            const path = seen[i]
+            const time = times[i]
+            if (
+              path !== undefined &&
+              time !== undefined &&
+              paths.includes(path)
+            ) {
+              return `${what}. The test's own watcher saw ${path} ${time - mark.at}ms after the change, so the watch missed it, or reacted or read too late.`
+            }
+          }
+          return `${what}. The test's own watcher saw no ${paths.join(" or ")} either, so the file events stalled.`
+        },
     }
   }
 
@@ -383,7 +425,7 @@ describe("the watch", () => {
         writeFileSync(join(folder, file), "x\n")
         await waitFor(
           () => events.seen.includes(file),
-          "the ignored event",
+          "the ignored event. The test's own watcher got no event of it, so the file events stalled",
           EVENT_MS,
         )
         // It waits out the debounce and the ignore check.
@@ -398,11 +440,11 @@ describe("the watch", () => {
         }
       }
     },
-    EVENT_TEST_MS,
+    EDIT_TEST_MS,
   )
 
   test(
-    "a commit reads again through the index",
+    "a commit reads again through the index or the branch ref",
     async () => {
       const folder = repository()
       writeFileSync(join(folder, "a.txt"), "edited\n")
@@ -416,15 +458,22 @@ describe("the watch", () => {
       // index or a ref can empty the list after the commit.
       await w.watch.idle()
 
+      // The commit writes the index and moves refs/heads/main. Either
+      // event reads the list again.
+      const mark = events.mark()
       git(folder, "commit", "-q", "-am", "edit")
 
       await waitFor(
         () => w.paths().length === 0,
-        "the list after the commit",
+        events.why(
+          "the list after the commit",
+          [".git/index", ".git/refs/heads/main"],
+          mark,
+        ),
         EVENT_MS,
       )
     },
-    EVENT_TEST_MS,
+    CHANGE_TEST_MS,
   )
 
   test(
@@ -444,15 +493,20 @@ describe("the watch", () => {
       expect(w.paths()).toEqual([])
 
       // It moves the branch ref only: no file of the tree, no index.
+      const mark = events.mark()
       git(folder, "reset", "-q", "--soft", "HEAD~1")
 
       await waitFor(
         () => w.paths().includes("c.txt"),
-        "the list after the reset",
+        events.why(
+          "the list after the reset",
+          [".git/refs/heads/feature"],
+          mark,
+        ),
         EVENT_MS,
       )
     },
-    EVENT_TEST_MS,
+    CHANGE_TEST_MS,
   )
 
   test("the last reader that leaves closes the watchers", async () => {
