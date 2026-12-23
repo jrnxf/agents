@@ -921,11 +921,11 @@ export function makeChangesWatch(options: {
       await waitForHead(folder, own)
       return
     }
-    // The look failed (a time limit or a git fault): look again, as for a
-    // `.git` with no `HEAD` yet.
+    // A failed look (a time limit or a git fault) looks again, as above.
     if (place === undefined) {
-      if (gitWaits >= GIT_WAITS) return
-      gitWaits++
+      gitSeen = await gitKey(folder)
+      if (own !== generation || !active() || repoWatched) return
+      if (gitWaits++ >= GIT_WAITS) return
       gitAfter(own, timing.maxWaitMs, () => lookForRepo())
       return
     }
