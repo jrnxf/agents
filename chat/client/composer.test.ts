@@ -7,12 +7,14 @@ import {
   fileDraft,
   largeDraft,
   modePick,
+  notePlace,
   outgoingLanded,
   retryOutgoing,
   sendCommand,
   type Outgoing,
 } from "./composer"
 
+import type { DiffAnchor } from "../protocol"
 import type { SessionInfo } from "../protocol"
 
 function session(mode: string): SessionInfo {
@@ -124,4 +126,34 @@ test("a long draft is refused with no way to send it", () => {
   expect(messageFits(sent)).toBe(true)
   // A thread that takes no files cannot take the words as a file.
   expect(largeDraft(draft, false)?.asFile).toBe(false)
+})
+
+// Bug: a note on removed line 2 and a note on added line 2 both showed
+// `sum.ts:2` in the tray and the bubble, so the owner could not tell them
+// apart (notes issue 05). GitHub names them L2 and R2.
+describe("the place of a diff note", () => {
+  function place(on: Pick<DiffAnchor, "side" | "start" | "end">): string {
+    return notePlace(
+      {
+        id: "n1",
+        text: "",
+        on: {
+          kind: "diff",
+          file: "src/sum.ts",
+          source: { seq: 9 },
+          lines: "-  return a - b",
+          ...on,
+        },
+      },
+      { entries: [], turns: [] },
+    )
+  }
+
+  test("a removed line and an added line with one number get one place", () => {
+    const removed = place({ side: "old", start: 2, end: 2 })
+    const added = place({ side: "new", start: 2, end: 2 })
+    expect(removed).toBe("sum.ts:−2")
+    expect(added).toBe("sum.ts:2")
+    expect(place({ side: "old", start: 12, end: 18 })).toBe("sum.ts:−12-18")
+  })
 })
