@@ -74,6 +74,7 @@ import { lstatSync, mkdirSync } from "node:fs"
 import { claudeWindow, planLimits } from "../../limits"
 import { redactedSink } from "../../mcp/redact"
 import { AskRefused, stoppedResult } from "../../queue/types"
+import { TOOL_SERVERS } from "../../tools/tool"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
 import {
@@ -82,6 +83,7 @@ import {
   spawnInGroup,
   type SpawnedGroup,
 } from "./process"
+import { quietExpectedShadow, THREAD_TOOL_RULES } from "./shadow-warning"
 
 import type {
   ApprovalAsk,
@@ -911,22 +913,19 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       ...(tools === undefined
         ? {}
         : {
-            mcpServers: {
-              thread: {
-                type: "http",
-                url: tools.urls.thread,
-                headers,
-                timeout,
-              },
-              pr: { type: "http", url: tools.urls.pr, headers, timeout },
-              chat: { type: "http", url: tools.urls.chat, headers, timeout },
-            },
+            // One server for each name of TOOL_SERVERS, the same list that
+            // THREAD_TOOL_RULES pre-approves.
+            mcpServers: Object.fromEntries(
+              TOOL_SERVERS.map((name) => [
+                name,
+                { type: "http", url: tools.urls[name], headers, timeout },
+              ]),
+            ),
             mcpServersDelivery: "initialize",
-            // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED is expected for
-            // mcp__thread__*, mcp__pr__* and mcp__chat__*. The pr.merge
-            // handler is the only merge gate. chat.show checks its path
-            // itself (runner spec 5.10).
-            allowedTools: ["mcp__thread__*", "mcp__pr__*", "mcp__chat__*"],
+            // The tools check the mode and ask the owner themselves, and
+            // chat.show checks its path itself (runner spec 5.10). See
+            // shadow-warning.ts for the warning that the SDK gives here.
+            allowedTools: [...THREAD_TOOL_RULES],
           }),
     }
   }
@@ -983,6 +982,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       await config.beforeQuery?.()
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
+      quietExpectedShadow()
       const running = query({
         prompt: q.input.iterable,
         options: queryOptions(q, session?.sessionId ?? null, files),
