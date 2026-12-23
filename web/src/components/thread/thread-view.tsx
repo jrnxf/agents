@@ -26,12 +26,14 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
+import { ThreadComposerSkeleton } from "./composer-frame"
 import {
   PanelPlaceContext,
   ThreadViewProvider,
   usePanelOpen,
 } from "./thread-context"
 import { ThreadLogContext } from "./thread-log-context"
+import { ThreadPanelSkeleton } from "./thread-panel"
 import {
   MoreButton,
   PhoneHeader,
@@ -145,7 +147,7 @@ function PillShape({ children }: { children: React.ReactNode }) {
       className="relative overflow-hidden border-transparent text-transparent [&_svg]:text-transparent"
     >
       {children}
-      <Skeleton className="absolute inset-0" />
+      <Skeleton render={<span />} className="absolute inset-0" />
     </Pill>
   )
 }
@@ -153,6 +155,52 @@ function PillShape({ children }: { children: React.ReactNode }) {
 /** The largest unit of a duration: "4m", "12s", "2h". */
 function shortAge(ms: number): string {
   return formatDuration(Math.floor(ms / 1000)).split(" ")[0] ?? "0s"
+}
+
+/**
+ * The dashed ring of "Working". Its turn starts at the start of the
+ * document clock, so it keeps its angle, with no jump, when the top bar of
+ * the skeleton gives way to the loaded one.
+ */
+function WorkingRing() {
+  const ref = React.useRef<HTMLSpanElement>(null)
+  React.useLayoutEffect(() => {
+    const ring = ref.current
+    // A test DOM can have no Web Animations.
+    if (ring === null || !("getAnimations" in ring)) return
+    for (const animation of ring.getAnimations()) animation.startTime = 0
+  }, [])
+  return (
+    <span
+      ref={ref}
+      aria-hidden
+      className="size-2.5 animate-spin-slow rounded-full border border-dashed border-current motion-reduce:animate-none"
+    />
+  )
+}
+
+/**
+ * The time of "Working", in a slot as wide as "00m" (23.2px). That holds
+ * every value from "0s" to "99d": "59s" is 19.4px, "23h" 20.0px and "99d"
+ * 20.2px. With no slot, the pill moves at each change of width. The time
+ * sits at the end of the slot, so the space before the outline stays even.
+ * Null holds the slot with a skeleton while the time comes with the log.
+ */
+function TimeSlot({ ms }: { ms: number | null }) {
+  return (
+    <span className="inline-grid meta-size num">
+      <span aria-hidden className="invisible col-start-1 row-start-1">
+        00m
+      </span>
+      {ms === null ? (
+        <Skeleton render={<span />} className="col-start-1 row-start-1" />
+      ) : (
+        <span className="col-start-1 row-start-1 justify-self-end">
+          {shortAge(ms)}
+        </span>
+      )}
+    </span>
+  )
 }
 
 function StatePill({
@@ -167,24 +215,9 @@ function StatePill({
     case "working":
       return (
         <Pill data-slot="thread-state" className="text-live">
-          <span
-            aria-hidden
-            className="size-2.5 animate-spin-slow rounded-full border border-dashed border-current motion-reduce:animate-none"
-          />
+          <WorkingRing />
           Working
-          {status.ms !== null ? (
-            <span className="meta-size num">{shortAge(status.ms)}</span>
-          ) : (
-            timePending && (
-              <span
-                aria-hidden
-                className="relative meta-size text-transparent num"
-              >
-                00s
-                <Skeleton className="absolute inset-0" />
-              </span>
-            )
-          )}
+          {(status.ms !== null || timePending) && <TimeSlot ms={status.ms} />}
         </Pill>
       )
     case "approval":
@@ -394,22 +427,24 @@ function Shape({ className }: { className: string }) {
   )
 }
 
-/** The shape of three turns while the replay of the log loads. */
+/**
+ * The shape of three turns while the replay of the log loads. The gutter
+ * and the column are those of `ConversationContent`, so each turn comes in
+ * at the edges of its shape.
+ */
 export function ThreadTurnsSkeleton() {
   return (
-    <div
-      data-slot="thread-skeleton"
-      aria-hidden
-      className={cn("mx-auto flex w-full flex-col justify-end px-7", COLUMN)}
-    >
-      {[0, 1, 2].map((turn) => (
-        <div key={turn} className="flex flex-col gap-3">
-          <Shape className="h-9 w-3/5 self-end rounded-xl" />
-          <Shape className="h-[30px] w-44 rounded-lg" />
-          <Skeleton className="h-4 w-4/5" />
-          <Skeleton className="h-4 w-2/3" />
-        </div>
-      ))}
+    <div data-slot="thread-skeleton" aria-hidden className="px-4 md:px-5">
+      <div className={cn("mx-auto flex w-full flex-col justify-end", COLUMN)}>
+        {[0, 1, 2].map((turn) => (
+          <div key={turn} className="flex flex-col gap-3">
+            <Shape className="h-9 w-3/5 self-end rounded-xl" />
+            <Shape className="h-[30px] w-44 rounded-lg" />
+            <Skeleton className="h-4 w-4/5" />
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
@@ -497,6 +532,7 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
         <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
           <ThreadTurnsSkeleton />
         </div>
+        <ThreadComposerSkeleton />
       </div>
     )
   }
@@ -528,8 +564,14 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
           panel={{ open: panelOpen, toggle: togglePanel }}
         />
       )}
-      <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
-        <ThreadTurnsSkeleton />
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+            <ThreadTurnsSkeleton />
+          </div>
+          <ThreadComposerSkeleton />
+        </div>
+        {panelOpen && <ThreadPanelSkeleton />}
       </div>
     </div>
   )

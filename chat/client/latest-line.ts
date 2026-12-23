@@ -1,29 +1,13 @@
 // The words of the latest event of a summary (protocol spec 5.17). The
 // source sends a kind and its values, and the app words it with the words
 // of the step lines of the thread view, so a row and its thread never
-// differ, and a change of words needs no new runner.
+// differ, and a change of words needs no new runner. The source makes the
+// text of a message, a reply or a question plain (`latestText` of
+// `chat/protocol/summary-facts.ts`), so a change to the plain-text rules
+// needs a new runner.
 import { knownLatestEvent, type SummaryLatestEvent } from "../protocol"
-import { BOLD_MARK, LINE_MARK } from "../protocol/title"
 import { cutTurnLine } from "./owner-label"
 import { commandLine } from "./steps"
-
-/** A link or an image of markdown: `[text](url)` or `![text](url)`. */
-const LINK_MARK = /!?\[([^\]]*)\]\([^)]*\)/g
-
-/**
- * A line of text without its inline markdown marks, as the message list of
- * a chat app shows a preview: the marks of `firstLine`, code spans, links
- * and strikes.
- */
-function plainLine(text: string): string {
-  return text
-    .replace(LINE_MARK, "")
-    .replace(LINK_MARK, "$1")
-    .replace(BOLD_MARK, "")
-    .replace(/`+/g, "")
-    .replace(/~~/g, "")
-    .trim()
-}
 
 /** The line of a call: the tool, then its argument as the step line shows it. */
 function callLine(tool: string, arg: string | null): string {
@@ -53,7 +37,7 @@ export function latestLineOf(
     case "message":
     case "text":
     case "question":
-      return plainLine(latest.text)
+      return latest.text
     case "tool":
       return callLine(latest.tool, latest.arg)
     case "approval":
