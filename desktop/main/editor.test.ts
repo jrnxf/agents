@@ -14,7 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import * as os from "node:os"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 
 import { installElectron } from "../test/electron-mock"
 import {
@@ -56,6 +56,11 @@ const realOs = { ...os }
 let home = realOs.homedir()
 const fakeOs = { ...realOs, homedir: () => home }
 void mock.module("node:os", () => ({ ...fakeOs, default: fakeOs }))
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+}
 
 const { start } = await import("./shell")
 
@@ -71,6 +76,7 @@ let repo: string
 let outside: string
 let dotfiles: string
 let bareHome: string
+let apps: string
 let runner: FakeRunner
 
 beforeAll(async () => {
@@ -85,6 +91,16 @@ beforeAll(async () => {
   await writeFile(join(repo, "other", "b.ts"), "b")
   await writeFile(join(outside, "secret.ts"), "s")
   await symlink(join(outside, "secret.ts"), join(repo, "web", "link.ts"))
+  // An app that the agent wrote in the work tree, and a link to it from
+  // outside the work tree, as `/tmp` is a link to `/private/tmp`.
+  await mkdir(join(repo, "Evil.app"))
+  await mkdir(join(root, "links"))
+  await symlink(join(repo, "Evil.app"), join(root, "links", "vscode.app"))
+  // The apps that LaunchServices names, at real paths.
+  apps = join(root, "Applications")
+  for (const scheme of ["vscode", "cursor"]) {
+    await mkdir(join(apps, `${scheme}.app`), { recursive: true })
+  }
   for (const name of [
     "a#b",
     "c?d",
@@ -98,11 +114,16 @@ beforeAll(async () => {
   }
   // A home folder that is a dotfiles repository, with a plain folder in it.
   dotfiles = join(root, "home")
-  await mkdir(join(dotfiles, ".git"), { recursive: true })
+  await mkdir(dotfiles)
+  realChildProcess.execFileSync("git", ["init", "-q", dotfiles], {
+    env: GIT_ENV,
+  })
   await mkdir(join(dotfiles, ".ssh"), { recursive: true })
   await mkdir(join(dotfiles, "proj"), { recursive: true })
   await writeFile(join(dotfiles, ".ssh", "id_ed25519"), "k")
   await writeFile(join(dotfiles, "proj", "a.ts"), "a")
+  await writeFile(join(dotfiles, ".zshrc"), "z")
+  await writeFile(join(dotfiles, "proj", ".zshrc"), "z")
   // A home folder with no `.git`, in a folder that holds one.
   bareHome = join(root, "up", "home")
   await mkdir(join(root, "up", ".git"), { recursive: true })
@@ -131,6 +152,7 @@ beforeAll(async () => {
   })
   process.env.AGENTS_DESKTOP_RUNNER_SOCKET = runner.path
   electron.reset()
+  electron.appsFolder = apps
   await start({ webRoot: root, preload: "/p.cjs", dataDir: root, hidden: true })
 })
 
@@ -207,6 +229,20 @@ test("an open call opens a file outside the thread's work tree", async () => {
   expect(electron.opened).toEqual([
     `vscode://file${join(repo, "web", "a.ts")}:12`,
   ])
+
+  electron.appsFolder = join(root, "links")
+  try {
+    expect(
+      await open({
+        thread: THREAD,
+        editor: "vscode",
+        path: "web/a.ts",
+        base: "top",
+      }),
+    ).toEqual({ ok: false, code: "editor_in_the_folder" })
+  } finally {
+    electron.appsFolder = apps
+  }
 })
 
 // A `#`, a `?` or a `%` that stays raw in the URL ends the path there, or
@@ -247,7 +283,7 @@ test("an editor URL opens another file than the one named", async () => {
       }),
     ).toEqual({ ok: true })
   }
-  const named = ["-a", "/Applications/cursor.app", join(repo, "web", "b:7")]
+  const named = ["-a", join(apps, "cursor.app"), join(repo, "web", "b:7")]
   expect(launched).toEqual([named, named])
   expect(electron.opened).toEqual([])
 })
@@ -267,16 +303,28 @@ test("a Choose a folder thread in a subfolder cannot open a Changes row", async 
     ).toEqual({ ok: true })
   }
   expect(launched).toEqual([
-    ["-a", "/Applications/vscode.app", join(repo, "web", "a.ts")],
-    ["-a", "/Applications/vscode.app", join(repo, "other", "b.ts")],
+    ["-a", join(apps, "vscode.app"), join(repo, "web", "a.ts")],
+    ["-a", join(apps, "vscode.app"), join(repo, "other", "b.ts")],
   ])
 })
 
 // A thread in `~/proj`, under a `~/.git` of dotfiles, must not reach all of
-// `~`: `../.ssh/id_ed25519` would open the owner's SSH key in an editor.
+// `~`: `.ssh/id_ed25519` would open the owner's SSH key in an editor. Git
+// names each Changes path from `~`, so `proj/a.ts` opens, and `.zshrc`
+// names `~/.zshrc`, never `~/proj/.zshrc`.
 test("a thread outside a repository opens a file of the repository above it", async () => {
+  // The top as the runner reads it (`locate` in runner/thread/changes.ts).
+  const gitTop = realChildProcess
+    .execFileSync(
+      "git",
+      ["-C", join(dotfiles, "proj"), "rev-parse", "--show-toplevel"],
+      { encoding: "utf8", env: GIT_ENV },
+    )
+    .trim()
+  const row = (path: string) => relative(gitTop, join(dotfiles, path))
   const refused = [
-    { path: "../.ssh/id_ed25519", base: "top" },
+    { path: row(".ssh/id_ed25519"), base: "top" },
+    { path: row(".zshrc"), base: "top" },
     { path: "../.ssh/id_ed25519", base: "folder" },
     { path: "..", base: "top" },
   ]
@@ -291,18 +339,18 @@ test("a thread outside a repository opens a file of the repository above it", as
     await open({
       thread: HOME_THREAD,
       editor: "vscode",
-      path: "a.ts",
+      path: row("proj/a.ts"),
       base: "top",
     }),
   ).toEqual({ ok: true })
   expect(launched).toEqual([
-    ["-a", "/Applications/vscode.app", join(dotfiles, "proj", "a.ts")],
+    ["-a", join(apps, "vscode.app"), join(dotfiles, "proj", "a.ts")],
   ])
 })
 
 // A thread folder that is the home folder is its own top, with a `.git`
 // there or not. A `.git` above the home folder would give the thread the
-// folder above `~`.
+// folder above `~`. Git names a path from the folder with `.git`.
 test("a thread in the home folder opens a file above the home folder", async () => {
   expect(
     await open({
@@ -335,7 +383,7 @@ test("a thread in the home folder opens a file above the home folder", async () 
       await open({
         thread: BARE_HOME_THREAD,
         editor: "vscode",
-        path: "notes.md",
+        path: "home/notes.md",
         base: "top",
       }),
     ).toEqual({ ok: true })
@@ -343,8 +391,8 @@ test("a thread in the home folder opens a file above the home folder", async () 
     home = dotfiles
   }
   expect(launched).toEqual([
-    ["-a", "/Applications/vscode.app", join(dotfiles, "proj", "a.ts")],
-    ["-a", "/Applications/vscode.app", join(bareHome, "notes.md")],
+    ["-a", join(apps, "vscode.app"), join(dotfiles, "proj", "a.ts")],
+    ["-a", join(apps, "vscode.app"), join(bareHome, "notes.md")],
   ])
 })
 
@@ -367,7 +415,7 @@ test("a link opens a folder or a workspace file as a workspace", async () => {
 
   expect(await open({ thread: THREAD, editor: "vscode" })).toEqual({ ok: true })
   expect(launched).toEqual([
-    ["-a", "/Applications/vscode.app", join(repo, "web")],
+    ["-a", join(apps, "vscode.app"), join(repo, "web")],
   ])
   expect(electron.opened).toEqual([])
 })

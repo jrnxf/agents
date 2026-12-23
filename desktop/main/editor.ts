@@ -206,13 +206,17 @@ async function folderOf(thread: string): Promise<string | Refusal> {
  * without a repository: a "Choose a folder" thread has none, and its
  * Changes paths start at the git top too.
  *
- * So a thread in `~/proj` under a `~/.git` of dotfiles gets `~/proj`, not
- * all of `~`. A thread folder that is the home folder, with a `.git` there,
- * gets the home folder as its top: the thread works in all of `~`. A
- * folder with no `.git` up from it is its own top. It runs no git: a
- * repository can set a program in its config.
+ * topOf gives two folders. `git` is the folder that holds the `.git`, or
+ * the thread folder when there is none. Git names each Changes path from
+ * there, so `base: "top"` reads a path from `git`. `top` is the folder
+ * that the real path must stay inside. A thread in `~/proj` under a
+ * `~/.git` of dotfiles gets `git` `~` and `top` `~/proj`: the row
+ * `proj/a.ts` opens, and the row `.zshrc` (`~/.zshrc`) opens nothing. A
+ * thread folder that is the home folder, with a `.git` there, gets the
+ * home folder as its top. It runs no git: a repository can set a program
+ * in its config.
  */
-async function topOf(folder: string): Promise<string> {
+async function topOf(folder: string): Promise<{ git: string; top: string }> {
   let home = homedir()
   try {
     home = await realpath(home)
@@ -226,8 +230,8 @@ async function topOf(folder: string): Promise<string> {
     } catch {
       found = false
     }
-    if (found) return inside(dir, home) ? folder : dir
-    if (dirname(dir) === dir) return folder
+    if (found) return { git: dir, top: inside(dir, home) ? folder : dir }
+    if (dirname(dir) === dir) return { git: folder, top: folder }
   }
 }
 
@@ -281,10 +285,10 @@ export async function openInEditor(raw: unknown): Promise<OpenInEditorResult> {
   } catch {
     return refuse("folder_gone")
   }
-  const top = await topOf(realFolder)
+  const { git, top } = await topOf(realFolder)
   let target = realFolder
   if (request.path !== undefined) {
-    const base = request.base === "top" ? top : realFolder
+    const base = request.base === "top" ? git : realFolder
     const asked = isAbsolute(request.path)
       ? request.path
       : join(base, request.path)
@@ -315,16 +319,24 @@ export async function openInEditor(raw: unknown): Promise<OpenInEditorResult> {
     return { ok: true }
   }
   const found = await appOf(editor.scheme)
-  // An app inside the top is a file that the agent can write.
-  if (found === null || !isAbsolute(found.path) || inside(top, found.path)) {
+  if (found === null || !isAbsolute(found.path)) {
     return refuse("editor_missing")
   }
+  let appPath: string
+  try {
+    appPath = await realpath(found.path)
+  } catch {
+    return refuse("editor_missing")
+  }
+  // An app inside the top is a file that the agent can write. The check
+  // reads the real path: `/tmp` is a link to `/private/tmp`.
+  if (inside(top, appPath)) return refuse("editor_in_the_folder")
   // VS Code reads each part between two `:` that is a number as the line
   // (`/web/b:7:3` reads as `/web/b` at line 7, `parseLineAndColumnAware`),
   // so a path with a `:` opens with no line.
   const line = target.includes(":") ? undefined : request.line
   try {
-    if (line === undefined) await launch(found.path, target)
+    if (line === undefined) await launch(appPath, target)
     else {
       await shell.openExternal(editorUrl(editor.scheme, target, line))
     }

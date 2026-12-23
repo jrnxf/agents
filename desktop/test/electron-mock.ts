@@ -204,11 +204,14 @@ export const electron = {
    * `app.getApplicationInfoForProtocol`: each editor of "Open in" by default.
    */
   installed: new Set(INSTALLED),
+  /** The folder of the app of each scheme: `<folder>/<scheme>.app`. */
+  appsFolder: "/Applications",
   reset() {
     electron.windows.length = 0
     electron.trays.length = 0
     electron.policies.length = 0
     electron.installed = new Set(INSTALLED)
+    electron.appsFolder = "/Applications"
     dock.badge = ""
     dock.menu = null
     dock.icon = null
@@ -250,7 +253,7 @@ const app = Object.assign(new Emitter(), {
     }
     return {
       name: `App of ${scheme}`,
-      path: `/Applications/${scheme}.app`,
+      path: `${electron.appsFolder}/${scheme}.app`,
       icon,
     }
   },

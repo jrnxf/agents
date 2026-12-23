@@ -59,6 +59,8 @@ const REFUSALS: Record<string, string> = {
   not_a_file: "Only a file opens here, not a folder.",
   workspace_file: "A workspace file opens only from the editor.",
   editor_missing: "The app is not installed now.",
+  editor_in_the_folder:
+    "The app is inside the folder of the thread. Move the app to /Applications.",
 }
 
 export type OpenTarget = Omit<OpenInEditorRequest, "thread" | "editor">
