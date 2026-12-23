@@ -37,6 +37,7 @@ import {
   type Refusal,
   type ResultEvent,
   type RunStartEvent,
+  type SlashCommand,
   type StoredEventBody,
   type ThreadPlace,
   type ThreadStartEvent,
@@ -60,10 +61,11 @@ import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"
 import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
-import { AskRefused, stoppedResult } from "../queue/types"
+import { AskRefused, StartRefused, stoppedResult } from "../queue/types"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
+  RESTART_RESULT,
   RESTART_SUBTYPE,
   restartResult,
   restartRule,
@@ -71,6 +73,7 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
+import { CHOICE_VALUE_MAX, cleanChoices, valueFits } from "./choices"
 import {
   cutEvent,
   cutFileName,
@@ -82,6 +85,7 @@ import {
   type CutPart,
 } from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
+import { cleanCommands } from "./slash-commands"
 import { trackOpen } from "./snapshot"
 
 import type { AttachmentCopies } from "../attachments/copies"
@@ -101,6 +105,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
+import type { Repositories } from "../repositories/list"
 import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
@@ -110,6 +115,11 @@ export type ThreadSettings = {
   model: string
   permissionMode: string
   effort?: string
+  /**
+   * The mode that the owner set last. It differs from `permissionMode`
+   * when the agent took plan mode by itself.
+   */
+  ownerMode?: string
 }
 
 /** Makes the driver of a thread, for the provider that the thread names. */
@@ -121,6 +131,13 @@ export type MakeDriver = (input: {
   /** The saved data of the driver, or null for a new thread. */
   data: DriverData | null
   settings: () => ThreadSettings
+  /**
+   * True when a trust mark covers the folder of the place now. False for a
+   * place with no folder, which runs in the home folder (runner spec 5.11).
+   * A driver reads it at each session start, so it loads the settings of a
+   * folder only while the folder has a mark.
+   */
+  trusted: () => boolean
 }) => Driver
 
 /** What a reader of the thread gets, in the order of the changes. */
@@ -257,6 +274,13 @@ export type ThreadHost = {
    * when the turn stopped and the lane is empty.
    */
   close(): Promise<void>
+  /**
+   * Ends the tasks that the agent runs in the background: their process
+   * outlives the end of a turn (runner issue 15). The core calls it when
+   * the owner takes back the mark of the thread's folder, so no session
+   * runs on with the hooks that it read at its start.
+   */
+  endTasks(): Promise<void>
   readonly closed: boolean
   /**
    * A `thread.delete` stops the host. The thread is not failed, so the list
@@ -270,6 +294,11 @@ export type HostOptions = {
     command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
   ) => Promise<Refusal | null>
   store: Store
+  /**
+   * The trust rule (runner spec 5.11). `thread.create` in a folder that it
+   * does not trust is refused before any write.
+   */
+  repositories: Pick<Repositories, "trusted" | "note">
   thread: string
   makeDriver: MakeDriver
   processes: ProcessTable
@@ -293,6 +322,22 @@ export type HostOptions = {
    * message that would start one waits in the queue.
    */
   held?: () => boolean
+  /**
+   * The last slash commands of each provider and folder, kept by the core
+   * in memory. A new host shows them until its own driver gives a list, so
+   * a thread has a menu before its first turn starts the agent.
+   */
+  commandCache?: {
+    get(
+      provider: string,
+      folder: string | undefined,
+    ): readonly SlashCommand[] | undefined
+    set(
+      provider: string,
+      folder: string | undefined,
+      list: readonly SlashCommand[],
+    ): void
+  }
   /** The clock of the waiting messages. */
   now?: () => number
   /**
@@ -362,19 +407,27 @@ function ownerSeen(staged: readonly Entry[]): number {
 }
 
 /**
- * The choices of an option, with the value of the thread first when the
- * driver does not list it (a model that the owner named, or a mode of an
+ * The clean choices of an option (`cleanChoices`: the state goes to the hub,
+ * which closes a frame over 4 MB), with the value of the thread first when
+ * the driver does not list it (a model that the owner named, or a mode of an
  * older driver), so the choices always hold the value. Its name is the
- * value, as nothing else names it.
+ * value, as nothing else names it. A value over the cap stays out.
  */
 function withValue(
   choices: readonly DriverChoice[],
   value: string,
+  from: Parameters<typeof cleanChoices>[1],
 ): DriverChoice[] {
-  const listed = choices.map(({ value, label }) => ({ value, label }))
+  const listed = cleanChoices(choices, from)
   if (!listed.some((choice) => choice.value === value))
-    listed.unshift({ value, label: value })
+    listed.unshift(...cleanChoices([{ value, label: value }], from))
   return listed
+}
+
+/** A model or mode value over the cap: refused whole, never cut. */
+const tooLongRefusal: Refusal = {
+  code: HOST_REFUSAL.option,
+  message: `The value is longer than ${CHOICE_VALUE_MAX} code points.`,
 }
 
 /** The host stopped: after a failed step, a failed restart check, a delete or a close. */
@@ -474,7 +527,25 @@ function emptyFacts(): Facts {
   }
 }
 
-function observe(facts: Facts, entry: Entry) {
+const toldSavedValue = new Set<string>()
+
+/**
+ * A saved model or mode value as the thread takes it. A value over the cap,
+ * saved before the cap, reads as "" (the default of the agent), never cut.
+ * The runner logs it once for each thread.
+ */
+function savedValue(value: string, thread: string): string {
+  if (valueFits(value)) return value
+  if (!toldSavedValue.has(thread)) {
+    toldSavedValue.add(thread)
+    console.error(
+      `Thread ${thread}: a saved model or mode value is over the cap, so the thread takes the default of the agent.`,
+    )
+  }
+  return ""
+}
+
+function observe(facts: Facts, entry: Entry, thread: string) {
   const event = entry.event as
     | StoredEventBody
     | PrLinkEvent
@@ -497,23 +568,25 @@ function observe(facts: Facts, entry: Entry) {
       facts.title = event.title
       facts.parent = event.parent
       facts.settings = {
-        model: event.model,
+        model: savedValue(event.model, thread),
         ...(event.effort ? { effort: event.effort } : {}),
-        permissionMode: event.permissionMode,
+        permissionMode: savedValue(event.permissionMode, thread),
       }
-      facts.ownerMode = event.permissionMode
+      facts.ownerMode = facts.settings.permissionMode
       return
     case "thread.update":
       if (event.title !== undefined) facts.title = event.title
       if (event.archived !== undefined) facts.archived = event.archived
-      if (event.model !== undefined) facts.settings.model = event.model
+      if (event.model !== undefined)
+        facts.settings.model = savedValue(event.model, thread)
       if (event.model !== undefined || event.effort !== undefined) {
         if (event.effort) facts.settings.effort = event.effort
         else delete facts.settings.effort
       }
       if (event.permissionMode !== undefined) {
-        facts.settings.permissionMode = event.permissionMode
-        if (event.by !== "agent") facts.ownerMode = event.permissionMode
+        facts.settings.permissionMode = savedValue(event.permissionMode, thread)
+        if (event.by !== "agent")
+          facts.ownerMode = facts.settings.permissionMode
       }
       return
     case "run.start":
@@ -593,6 +666,54 @@ function refused(command: Command, reason: Refusal): Receipt {
 const optionRefusal: Refusal = {
   code: HOST_REFUSAL.option,
   message: "The thread has no such option or value.",
+}
+
+const untrustedRefusal: Refusal = {
+  code: REFUSAL.folderUntrusted,
+  message: "Trust this folder on the Mac first.",
+}
+
+const missingRefusal: Refusal = {
+  code: REFUSAL.folderMissing,
+  message: "The folder of this thread is not on this Mac.",
+}
+
+function trustRefusal(kind: "untrusted" | "missing"): Refusal {
+  return kind === "missing" ? missingRefusal : untrustedRefusal
+}
+
+/**
+ * The `result` of the turn of a waiting message that the trust check
+ * refused: no agent ran, so it holds no spend. Its subtype is the code of
+ * the refusal, and its error is the text of the refusal.
+ */
+/**
+ * The end of a cut turn that waits because its folder lost its mark, with
+ * the refusal as its reason: the setting "resume a cut turn" is on.
+ */
+function withTrustReason(
+  end: TurnEnd | undefined,
+  reason: Refusal,
+): TurnEnd | undefined {
+  if (end === undefined) return undefined
+  return {
+    ...end,
+    events: end.events.map((event) =>
+      event.type === "result"
+        ? { ...event, subtype: reason.code, errors: [reason.message] }
+        : event,
+    ),
+  }
+}
+
+function trustResult(reason: Refusal): ResultEvent {
+  return {
+    ...RESTART_RESULT,
+    terminalReason: null,
+    usage: { ...RESTART_RESULT.usage },
+    subtype: reason.code,
+    errors: [reason.message],
+  }
 }
 
 /** The files that a thread takes when its driver takes files (spec 5.9). */
@@ -724,11 +845,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let recovering = false
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
+  /** The last slash commands of the driver. Not in the store. */
+  let commands: readonly SlashCommand[] | null = null
   /** The mode that the agent reported last, and the turn it ran in. */
   let agentMode: { turn: string; mode: string } | null = null
 
   const log = store.log(thread)
-  for (const entry of log?.entries ?? []) observe(facts, entry)
+  for (const entry of log?.entries ?? []) observe(facts, entry, thread)
   facts.seenSeq = store.seenSeq(thread) ?? 0
   /** The state name and the time it began (protocol 5.17). */
   let stateMark: StateMark | null = store.stateMark(thread)
@@ -813,6 +936,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (closed) return
       void serial(async () => followAgentMode(mode)).catch(() => undefined)
     },
+    commands(list) {
+      if (closed) return
+      commands = cleanCommands(list)
+      options.commandCache?.set(facts.provider, facts.place.folder, commands)
+      options.onChange?.()
+    },
   }
 
   let driver: Driver | null = null
@@ -825,7 +954,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         place: facts.place,
         sink,
         data: (saved?.data as DriverData | null | undefined) ?? null,
-        settings: () => ({ ...facts.settings }),
+        settings: () => ({ ...facts.settings, ownerMode: facts.ownerMode }),
+        trusted: folderTrusted,
       })
       unavailable = undefined
     } catch (error) {
@@ -840,6 +970,22 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       driver?.models.find((m) => m.value === model),
       effort,
     )
+  }
+
+  /**
+   * Why no turn can start in the folder of the thread now, or null. A
+   * thread with no folder runs in the home folder with the user settings
+   * only, and needs no mark.
+   */
+  function untrusted(): Refusal | null {
+    const folder = facts.place.folder
+    if (folder === undefined) return null
+    const trust = options.repositories.trusted(folder)
+    return trust.kind === "trusted" ? null : trustRefusal(trust.kind)
+  }
+
+  function folderTrusted(): boolean {
+    return facts.place.folder !== undefined && untrusted() === null
   }
 
   function needDriver(): Driver {
@@ -882,14 +1028,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       },
       // A job that the close lets drain must start no turn: `halt` read the
       // turn once, so nothing would stop it (issue 07, item 1).
+      // A queued message starts its turn after the command that sent it,
+      // so the trust check runs again here (runner spec 5.11).
       start: async (turn, message) => {
         if (closed) throw new HostStopped(thread)
         const draft = await withCopies(message)
         if (closed) throw new HostStopped(thread)
+        // After the copies, so a mark taken back while they run stops it.
+        const reason = untrusted()
+        if (reason !== null) throw new StartRefused(reason, trustResult(reason))
         return needDriver().start(turn, draft)
       },
       resume: async (turn, data, note) => {
         if (closed) throw new HostStopped(thread)
+        const reason = untrusted()
+        if (reason !== null) throw new Error(reason.message)
         return needDriver().resume(turn, data, note)
       },
       steer: async (turn, message) =>
@@ -1034,18 +1187,23 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           choices: withValue(
             driver?.modes.modes ?? [],
             facts.settings.permissionMode,
+            { agent: facts.provider, list: "mode" },
           ),
         },
         {
           id: "model",
           label: "Model",
           value: facts.settings.model,
-          choices: withValue(driver?.models ?? [], facts.settings.model),
+          choices: withValue(driver?.models ?? [], facts.settings.model, {
+            agent: facts.provider,
+            list: "model",
+          }),
         },
         ...(effort ? [effort] : []),
       ],
       queued: queueState.queued,
       ...changesField(),
+      ...commandsField(),
     }
   }
 
@@ -1067,6 +1225,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function changesField(): Pick<ThreadState, "changes"> {
     const now = changes.current()
     return now === null ? {} : { changes: now }
+  }
+
+  function commandsField(): Pick<ThreadState, "commands"> {
+    const list =
+      commands ?? options.commandCache?.get(facts.provider, facts.place.folder)
+    return list === undefined ? {} : { commands: [...list] }
   }
 
   /**
@@ -1146,7 +1310,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (error instanceof LinkHeld) throw error
       fail(error)
     }
-    for (const entry of staged) observe(facts, entry)
+    for (const entry of staged) observe(facts, entry, thread)
     if (seen !== undefined) facts.seenSeq = seen
     if (staged.some((entry) => entry.event.type === "tool.result")) {
       changes.toolResult()
@@ -1631,6 +1795,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
     }
+    // Claude Code reads the trust of a folder at each session start, and
+    // the runner starts a session for each turn, so the check holds for each
+    // command that can start one, not only for `thread.create`.
+    if (command.type === "message.send" || command.type === "turn.retry") {
+      const reason = untrusted()
+      if (reason !== null) {
+        const receipt = refused(command, reason)
+        keepReceipt(command, receipt)
+        return receipt
+      }
+    }
     switch (command.type) {
       case "thread.create":
         return refused(command, {
@@ -1768,6 +1943,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
       case "option.set": {
+        if (!valueFits(command.value)) {
+          const receipt = refused(command, tooLongRefusal)
+          keepReceipt(command, receipt)
+          return receipt
+        }
         const modes = driver?.modes.modes ?? []
         const models = driver?.models ?? []
         // A model of the list, the default ("") among them, or any other
@@ -1935,6 +2115,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   async function create(command: ThreadCreate): Promise<Receipt> {
+    // The trust check comes first, before any write (runner spec 5.11). It
+    // holds for a command from the app, the hub and a tool alike. A place
+    // with no folder runs in the home folder with the user settings only,
+    // and needs no mark. The place keeps the real path that the check
+    // read, so the check and the run use the same folder.
+    let place = command.place
+    if (place.folder !== undefined) {
+      const trust = options.repositories.trusted(place.folder)
+      if (trust.kind !== "trusted") {
+        closed = true
+        return refused(command, trustRefusal(trust.kind))
+      }
+      place = { ...place, folder: trust.folder }
+    }
     const files = command.message.attachments ?? []
     const checked: CheckedFiles =
       files.length > 0 ? checkFiles(store, files) : { refs: [] }
@@ -1950,14 +2144,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return refused(command, overLimit)
     }
     facts.provider = command.provider
-    facts.place = command.place
+    facts.place = place
     driver = options.makeDriver({
       thread,
       provider: command.provider,
-      place: command.place,
+      place,
       sink,
       data: null,
-      settings: () => ({ ...facts.settings }),
+      // `ownerMode` stays "" until `thread.start` commits below. A tool call
+      // before that gets the approval card, never the plan deny.
+      settings: () => ({ ...facts.settings, ownerMode: facts.ownerMode }),
+      trusted: folderTrusted,
     })
     // A create with no mode takes the default mode of the provider, and
     // `thread.start` holds the mode that the thread took (protocol 5.20).
@@ -1969,7 +2166,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       type: "thread.start",
       ...(command.title === undefined ? {} : { title: command.title }),
       runner: command.runner,
-      place: command.place,
+      place,
       provider: command.provider,
       model: command.model,
       permissionMode,
@@ -1978,6 +2175,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (files.length > 0 && driver.attachments !== true) {
       closed = true
       return refused(command, attachmentsRefusal)
+    }
+    if (
+      !valueFits(command.model) ||
+      (command.permissionMode !== undefined &&
+        !valueFits(command.permissionMode))
+    ) {
+      closed = true
+      return refused(command, tooLongRefusal)
     }
     const effort = effortFor(command.model, command.effort)?.value
     if (command.effort && command.effort !== effort) {
@@ -1992,12 +2197,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.
     return withFiles(command.message, (holds) =>
-      createStep(command, draft, holds),
+      createStep(command, place, draft, holds),
     )
   }
 
   async function createStep(
     command: ThreadCreate,
+    place: ThreadPlace,
     draft: Draft,
     holds: readonly string[],
   ): Promise<Receipt> {
@@ -2035,7 +2241,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         create: {
           logId: crypto.randomUUID(),
           provider: command.provider,
-          place: command.place,
+          place,
         },
         receipt: { command, receipt },
         queue: taken.state,
@@ -2043,6 +2249,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       },
       staged,
     )
+    // A trusted folder that is not on the list joins it, with no mark of
+    // its own. The list is not a part of the step: a failed read of the
+    // remote never fails the thread.
+    if (place.folder !== undefined) {
+      void options.repositories.note(place.folder).catch(() => {})
+    }
     return receipt
   }
 
@@ -2071,10 +2283,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const data = (leftover?.data ?? null) as DriverData | null
     const recoveries =
       store.threads().find((row) => row.id === thread)?.recoveries ?? 0
+    // A folder with no mark now waits for the owner, as a turn does when
+    // the provider is gone: the resume would start a session there.
+    const distrust =
+      resumeCutTurn && unavailable === undefined ? untrusted() : null
     const plan = restartRule({
       ...readLog(entries),
       recoveries,
-      resumeCutTurn: resumeCutTurn && unavailable === undefined,
+      resumeCutTurn:
+        resumeCutTurn && unavailable === undefined && distrust === null,
       hasDriverData: data !== null,
     })
     const ends = new Map<string, TurnEnd>(
@@ -2092,9 +2309,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return
     }
     if (ran.kind === "wait") {
+      const end = ends.get(ran.turn)
       commit(
         { queue: queueState, driver: { process: null } },
-        stage(ends.get(ran.turn)),
+        stage(
+          distrust !== null && ran.reason === RESTART_SUBTYPE.setting
+            ? withTrustReason(end, distrust)
+            : end,
+        ),
       )
       return
     }
@@ -2308,6 +2530,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         await driver.endTasks().catch(() => undefined)
       }
       await endKept()
+    },
+    endTasks: async () => {
+      await driver?.endTasks().catch(() => undefined)
     },
     get closed() {
       return closed

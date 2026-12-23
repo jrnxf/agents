@@ -1,6 +1,7 @@
 import { Popover } from "@base-ui/react/popover"
 import {
   threadReferenceParts as parts,
+  type SlashCommand,
   type ThreadReference as Reference,
 } from "@jrnxf/agents/chat/protocol"
 import { useNavigate } from "@tanstack/react-router"
@@ -11,6 +12,7 @@ import { EditorState, Selection } from "@tiptap/pm/state"
 import { MessageSquareIcon } from "lucide-react"
 import * as React from "react"
 
+import { CommandRow, filterCommands, slashQuery } from "./command-menu"
 import { fieldHeight } from "./composer-frame"
 import { chipClass, chipTitle, linkText, pastedText } from "./thread-reference"
 import { useThreadTitles } from "@/app/thread-list"
@@ -83,14 +85,44 @@ function draft(text: string) {
   }
 }
 
-function mention(editor: Editor) {
+type Match = {
+  /** A thread after `@`, or a command after a `/` at the start. */
+  kind: "reference" | "command"
+  query: string
+  from: number
+  to: number
+}
+
+function mention(editor: Editor): Match | null {
   const { empty, $from } = editor.state.selection
   if (!empty || !editor.isFocused) return null
   const before = $from.parent.textBetween(0, $from.parentOffset, "", "\uFFFC")
   const query = /(?:^|\s)@([^@\s\uFFFC]+)$/.exec(before)?.[1]
   return query === undefined
     ? null
-    : { query, from: $from.pos - query.length - 1, to: $from.pos }
+    : {
+        kind: "reference",
+        query,
+        from: $from.pos - query.length - 1,
+        to: $from.pos,
+      }
+}
+
+// The draft is one paragraph, so the text before the cursor in it is the
+// text from the start of the draft.
+function slash(editor: Editor): Match | null {
+  const { empty, $from } = editor.state.selection
+  if (!empty || !editor.isFocused) return null
+  const before = $from.parent.textBetween(0, $from.parentOffset, "", "\uFFFC")
+  const query = slashQuery(before)
+  return query === null
+    ? null
+    : {
+        kind: "command",
+        query,
+        from: $from.pos - query.length - 1,
+        to: $from.pos,
+      }
 }
 
 type Props = {
@@ -105,6 +137,8 @@ type Props = {
   autoFocus?: boolean
   addFiles?(files: File[]): void
   threadId?: string
+  /** The rows of the slash menu. With none, `/` opens no menu. */
+  commands?: readonly SlashCommand[]
 }
 
 export function ThreadEditor(props: Props) {
@@ -126,10 +160,10 @@ export function ThreadEditor(props: Props) {
   const navigate = useNavigate()
   const titles = useThreadTitles()
   const menu = React.useId()
-  const [match, setMatch] = React.useState<ReturnType<typeof mention>>(null)
+  const [match, setMatch] = React.useState<Match | null>(null)
   const [index, setIndex] = React.useState(0)
   const choices = React.useMemo(() => {
-    if (!match || disabled) return []
+    if (!match || match.kind !== "reference" || disabled) return []
     const query = match.query.toLowerCase()
     const results: Reference[] = []
     for (const [id, title] of titles) {
@@ -139,35 +173,48 @@ export function ThreadEditor(props: Props) {
     }
     return results
   }, [titles, match, disabled, threadId])
-  const active = choices[index] ? index : 0
-  const open = choices.length > 0
+  const commands = React.useMemo(() => {
+    if (!match || match.kind !== "command" || disabled) return []
+    return filterCommands(props.commands ?? [], match.query)
+  }, [props.commands, match, disabled])
+  const count = choices.length + commands.length
+  const active = index < count ? index : 0
+  const open = count > 0
 
-  function pick(item: Reference) {
+  function pick(i: number) {
     if (!match || !editor.current) return
-    editor.current.commands.insertContentAt(match, {
-      type: "reference",
-      attrs: item,
-    })
+    const range = { from: match.from, to: match.to }
+    const command = commands[i]
+    const item = choices[i]
+    if (command !== undefined) {
+      editor.current.commands.insertContentAt(range, {
+        type: "text",
+        text: `/${command.name} `,
+      })
+    } else if (item !== undefined) {
+      editor.current.commands.insertContentAt(range, {
+        type: "reference",
+        attrs: item,
+      })
+    } else return
     editor.current.view.focus()
     setMatch(null)
   }
 
   function handleKey(event: KeyboardEvent) {
-    const item = choices[active]
-    if (item && !event.shiftKey) {
+    if (open && !event.shiftKey) {
       if (event.key === "Escape") {
         setMatch(null)
         return true
       }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         setIndex(
-          (active + (event.key === "ArrowDown" ? 1 : -1) + choices.length) %
-            choices.length,
+          (active + (event.key === "ArrowDown" ? 1 : -1) + count) % count,
         )
         return true
       }
       if (event.key === "Enter" || event.key === "Tab") {
-        pick(item)
+        pick(active)
         return true
       }
     }
@@ -260,7 +307,7 @@ export function ThreadEditor(props: Props) {
       onUpdate: ({ editor }) =>
         current.current.props.onChange(editor.getText()),
       onSelectionUpdate: ({ editor }) => {
-        setMatch(mention(editor))
+        setMatch(slash(editor) ?? mention(editor))
         setIndex(0)
       },
       onBlur: () => setMatch(null),
@@ -339,14 +386,36 @@ export function ThreadEditor(props: Props) {
             <Popover.Popup
               initialFocus={false}
               finalFocus={false}
-              className="w-72 rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10"
+              className={cn(
+                "rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10",
+                commands.length > 0
+                  ? "w-[min(32rem,calc(100vw-2rem))]"
+                  : "w-72",
+              )}
             >
               <div
                 role="listbox"
-                aria-label="Threads"
+                aria-label={commands.length > 0 ? "Commands" : "Threads"}
                 id={menu}
+                data-slot={commands.length > 0 ? "command-menu" : undefined}
                 className="max-h-56 overflow-y-auto"
               >
+                {commands.map((command, i) => (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    key={command.name}
+                    id={`${menu}-${i}`}
+                    role="option"
+                    aria-selected={i === active}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui aria-selected:bg-accent aria-selected:text-accent-foreground"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseMove={() => setIndex(i)}
+                    onClick={() => pick(i)}
+                  >
+                    <CommandRow command={command} />
+                  </button>
+                ))}
                 {choices.map((item, i) => (
                   <button
                     type="button"
@@ -358,7 +427,7 @@ export function ThreadEditor(props: Props) {
                     className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-ui aria-selected:bg-accent aria-selected:text-accent-foreground"
                     onMouseDown={(event) => event.preventDefault()}
                     onMouseMove={() => setIndex(i)}
-                    onClick={() => pick(item)}
+                    onClick={() => pick(i)}
                   >
                     <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="truncate">{item.title}</span>

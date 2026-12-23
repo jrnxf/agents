@@ -2,7 +2,7 @@
 
 Wave 4. Spec: [more drivers](../spec.md), sections 5.8 and 7.4.
 
-Status: built on the branch `feat/runner-limits`. The PR waits for PR 559.
+Status: built in PR 584.
 
 ## What
 

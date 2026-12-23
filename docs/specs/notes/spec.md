@@ -261,7 +261,7 @@ All three kinds use one flow. This follows the owner's page layer, T3 Code ("Cit
 
 The selection stays marked in the output while its note is in the tray, so the owner sees what each note covers.
 
-On the phone, a long press selects text, and the menu gains "Add note". A diff line takes a tap on its number. The page pick is the same switch.
+On the phone, a long press selects text, and the menu gains "Add note". A tap on a diff row picks it and opens a short sheet with 48px buttons: "Line above", "Line below", "Add next line" and "Add a note". A drag on the line numbers still picks a range. The page pick is the same switch.
 
 ### 5.7 The tray and the bubble
 

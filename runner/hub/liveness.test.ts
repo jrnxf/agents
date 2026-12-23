@@ -255,10 +255,10 @@ test("a server that pings and never welcomes is dropped and tried again", async 
   await settle()
   const socket = last(sockets)
   socket.on.open()
-  // Frames each 10s, far past the 45s limit, and never a `welcome`.
-  for (let i = 0; i < 12; i++) {
+  // A frame each 10s and never a `welcome`: the frames do not count, so the
+  // line drops at the 45s limit from the connect.
+  for (let i = 0; i < 4; i++) {
     await clock.advance(10_000)
-    if (socket.terminated) break
     socket.on.message(
       JSON.stringify(
         i === 3
@@ -267,6 +267,8 @@ test("a server that pings and never welcomes is dropped and tried again", async 
       ),
     )
   }
+  expect(socket.terminated).toBe(false)
+  await clock.advance(10_000)
   expect(socket.terminated).toBe(true)
   // The first wait of the backoff is under 1s, so the new try came already.
   expect(sockets).toHaveLength(2)

@@ -26,6 +26,13 @@
 // descriptor, and it stays open across setsid() and exec. The end of a group
 // also ends each process of the runner user that holds that file on that
 // descriptor, matched by the device and inode of the open file.
+//
+// On Linux, when the user manager of systemd answers, the driver also starts
+// Claude Code in a scope of its own, and names the scope in the record
+// folder. Each process of the agent stays in the cgroup of the scope, also
+// a job that closes descriptor 9 or that runs in the sandbox, where the
+// script cannot write a record (runner issue 25). The end of a group first
+// ends each process of that cgroup.
 
 import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
@@ -46,6 +53,12 @@ import { readdir, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 
+import {
+  canStartScope,
+  killScope,
+  scopeCommand,
+  scopeForm,
+} from "../../system/scope"
 import { systemTool } from "../../system/tools"
 
 import type {
@@ -140,6 +153,12 @@ const markFd = 9
 
 /** The name of the mark file in the record folder of a Claude Code process. */
 const markName = "mark"
+
+/**
+ * The name of the file in the record folder that names the scope of the
+ * Claude Code process on Linux.
+ */
+const scopeName = "scope"
 
 /**
  * The longest time that one search for the holders of a mark can take, in
@@ -252,12 +271,19 @@ export function spawnInGroup(
       )
     }
     const shell = real !== null && safe ? shellWrapper(real, records) : null
+    // The record folder names the scope, so a scope needs a safe folder.
+    const unit =
+      safe && canStartScope() ? `agents-runner-${randomUUID()}.scope` : null
     // The start of the process is after this time, at whole seconds.
     const since = Math.floor(Date.now() / 1_000) * 1_000
+    const shellEnv = shell === null ? env : { ...env, CLAUDE_CODE_SHELL: shell }
+    const scoped = unit === null ? null : scopeCommand(unit, command, args)
     // `detached` makes the child the leader of a new session and group.
-    const child = spawn(command, args, {
+    // systemd-run runs Claude Code in its own process, so the id stays the
+    // id of the group.
+    const child = spawn(scoped?.command ?? command, scoped?.args ?? args, {
       ...(cwd === undefined ? {} : { cwd }),
-      env: shell === null ? env : { ...env, CLAUDE_CODE_SHELL: shell },
+      env: scoped === null ? shellEnv : { ...shellEnv, ...scoped.env },
       stdio: ["pipe", "pipe", "inherit"],
       detached: true,
     })
@@ -266,10 +292,10 @@ export function spawnInGroup(
       throw new Error("The Claude Code process has no pipes.")
     }
     if (pid !== undefined) {
-      // A record of an older process with the same id names no shell of
-      // this one. The script writes into this folder only, so a shell of a
-      // process with no folder is not recorded.
-      if (shell !== null) {
+      // A record of an older process with the same id names no shell and
+      // no scope of this one. The script writes into this folder only, so a
+      // shell of a process with no folder is not recorded.
+      if (shell !== null || unit !== null) {
         const folder = join(records, String(pid))
         try {
           rmSync(folder, { recursive: true, force: true })
@@ -280,6 +306,12 @@ export function spawnInGroup(
             mode: 0o600,
             flag: "wx",
           })
+          if (unit !== null) {
+            writeFileSync(join(folder, scopeName), unit, {
+              mode: 0o600,
+              flag: "wx",
+            })
+          }
         } catch (error) {
           log(
             `runner: the shell record of process ${pid} could not be made (${String(error)}), so its background shells may not be recorded`,
@@ -504,6 +536,21 @@ function recordMadeAt(records: string, pgid: number): number {
     return statSync(join(records, String(pgid))).mtimeMs
   } catch {
     return 0
+  }
+}
+
+/**
+ * The scope that the record folder of a Claude Code process names, or null:
+ * no scope, a folder that is not safe, or a name that the driver does not
+ * give out.
+ */
+function recordedScope(records: string, pgid: number): string | null {
+  try {
+    if (!trustRecords(records)) return null
+    const name = readFileSync(join(records, String(pgid), scopeName), "utf8")
+    return scopeForm.test(name) ? name : null
+  } catch {
+    return null
   }
 }
 
@@ -754,6 +801,8 @@ function members(
  * to the init process. It resolves with the ids that still ran at the
  * deadline: an empty list when all ended. Then it removes the record. One
  * search for the mark can run past `timeoutMs`, by at most `markCapMs`.
+ * On Linux, it first ends each process in the cgroup of the scope that the
+ * record names (runner issue 25).
  *
  * It ends only the processes that `members` names (runner spec 5.5).
  * `until` is the latest start of a process in the group of Claude Code: its
@@ -790,6 +839,14 @@ export async function endProcessGroup(
     until,
     known: options.until !== undefined,
     life: shellLifeMs(),
+  }
+  // The cgroup holds each process of the agent, also one that no record and
+  // no mark finds. The walk below then ends what is left outside it.
+  const unit = recordedScope(records, pgid)
+  if (unit !== null && !(await killScope(unit, deadline, log))) {
+    log(
+      `runner: the runner could not end the scope ${unit} of process group ${pgid}, so the group ends without it`,
+    )
   }
   // A search past its time cap stops the use of the mark for this end, so a
   // slow `lsof` never holds up the end of the turn.

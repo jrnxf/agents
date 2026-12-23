@@ -45,6 +45,7 @@ import {
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 import { isReadBack } from "./input"
+import { denyLaterRun, readCheckoutDeny } from "./later-run"
 
 import type {
   ApprovalReply,
@@ -172,6 +173,7 @@ function startsProcess(sink: DriverSink, records: string | undefined) {
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
+    projectSettings: () => true,
     dataFolder: "/home/user/data",
     options: () => ({}),
     now: () => 0,
@@ -202,6 +204,7 @@ function make(
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
+    projectSettings: () => true,
     dataFolder: "/home/user/data",
     options: () => options,
     query: fake.query,
@@ -789,6 +792,7 @@ describe("the Claude driver", () => {
       query: fake.query,
       now: () => 0,
       exitGraceMs: 20,
+      projectSettings: () => true,
       readBackGraceMs: 50,
     })
     await driver.start("turn-1", { id: "d1", text: "Start the server." })
@@ -821,6 +825,7 @@ describe("the Claude driver", () => {
       query: fake.query,
       now: () => 0,
       exitGraceMs: 20,
+      projectSettings: () => true,
       readBackGraceMs: 50,
     })
     await driver.start("turn-1", { id: "d1", text: "Start the server." })
@@ -851,6 +856,7 @@ describe("the Claude driver", () => {
       query: fake.query,
       now: () => 0,
       exitGraceMs: 20,
+      projectSettings: () => true,
       readBackGraceMs: 50,
     })
     await driver.start("turn-1", { id: "d1", text: "Start the server." })
@@ -1112,6 +1118,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: home,
+        projectSettings: () => false,
         options: () => ({ mode: "bypassPermissions" }),
         query: fake.query,
         now: () => 0,
@@ -1127,11 +1134,15 @@ describe("the Claude driver", () => {
           deny: [
             `Edit(/${dataFolder}/**)`,
             `Edit(/${join(realpathSync(home), "real", "agents")}/**)`,
+            ...denyLaterRun(),
+            ...(await readCheckoutDeny(home)),
           ],
         },
       })
-      // The settings of the owner still load beside the deny rules.
-      expect(options?.settingSources).toEqual(["user", "project", "local"])
+      // The user settings of the owner still load beside the deny rules. A
+      // thread with no folder has no trust mark, so it loads no project or
+      // local settings (runner spec 5.11).
+      expect(options?.settingSources).toEqual(["user"])
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
@@ -1164,6 +1175,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        projectSettings: () => true,
         dataFolder: "/home/user/data",
         options: () => ({}),
         query: fake.query,
@@ -1200,6 +1212,7 @@ describe("the Claude driver", () => {
         query: fake.query,
         now: () => 0,
         exitGraceMs: 20,
+        projectSettings: () => true,
         files,
       })
       await driver.start("turn-1", { id: "d1", text: "Start the server." })
@@ -1243,6 +1256,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        projectSettings: () => true,
         dataFolder: "/home/user/data",
         options: () => options,
         query: fake.query,
@@ -1277,6 +1291,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        projectSettings: () => true,
         dataFolder: "/home/user/data",
         options: () => ({}),
         query: fake.query,
@@ -1300,6 +1315,82 @@ describe("the Claude driver", () => {
     }
   })
 
+  // Bug: Claude Code started a task turn after the owner took the mark of
+  // the folder back. The process had loaded the hooks of the folder at its
+  // start, so another user who wrote them ran a command in a turn that no
+  // message of the owner started (runner spec 5.11).
+  test("a mark taken back ends the live query before a task turn", async () => {
+    const record = recordingSink()
+    let trusted = true
+    const fake = fakeQuery([{ messages: taskTurn, holdAt: taskTurnCall }])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => trusted,
+      dataFolder: "/home/user/data",
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    expect(fake.calls[0]?.options.settingSources).toEqual([
+      "user",
+      "project",
+      "local",
+    ])
+    trusted = false
+    fake.release()
+    const aborted = () =>
+      fake.calls[0]?.options.abortController?.signal.aborted === true
+    for (let i = 0; i < 200 && !aborted(); i += 1) await tick()
+    expect(aborted()).toBe(true)
+    expect(record.calls.some((c) => c.kind === "begin")).toBe(false)
+  })
+
+  // Bug: the check of the mark ran only after the changes of the options,
+  // which wait up to 10s each on a process whose mark the owner took back.
+  // A mark that came back in that time let the task turn run.
+  test("a mark taken back before the option changes ends the live query", async () => {
+    const record = recordingSink()
+    let trusted = true
+    let options: ClaudeThreadOptions = { mode: "acceptEdits" }
+    const fake = fakeQuery([
+      {
+        messages: taskTurn,
+        holdAt: taskTurnCall,
+        onChange: () => {
+          trusted = true
+          return undefined
+        },
+      },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => trusted,
+      dataFolder: "/home/user/data",
+      options: () => options,
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    trusted = false
+    options = { mode: "default" }
+    fake.release()
+    const aborted = () =>
+      fake.calls[0]?.options.abortController?.signal.aborted === true
+    for (let i = 0; i < 200 && !aborted(); i += 1) await tick()
+    expect(aborted()).toBe(true)
+    expect(fake.calls[0]?.changes).toEqual([])
+    expect(record.calls.some((c) => c.kind === "begin")).toBe(false)
+  })
+
   // Bug: an option change that needs a new process ended the live query
   // at once, while the thread was idle, with the background tasks of the
   // owner and no trace (review of PR 600). The change waits for the next
@@ -1318,6 +1409,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: () => true,
       dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
@@ -1367,6 +1459,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: () => true,
       dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
@@ -1406,6 +1499,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: () => true,
       dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
@@ -1450,6 +1544,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: () => true,
       dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
@@ -1488,6 +1583,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: () => true,
       dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
@@ -1519,6 +1615,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: () => true,
       dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
@@ -1544,6 +1641,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: () => true,
       dataFolder: "/home/user/data",
       options: () => ({}),
       query: fake.query,
@@ -1582,6 +1680,27 @@ describe("the Claude driver", () => {
     expect(first?.options.settingSources).toEqual(["user", "project", "local"])
     // A mode that the owner set reaches the next query.
     expect(second?.options.permissionMode).toBe("plan")
+  })
+
+  // Bug: a thread with no folder runs in the home folder with no trust
+  // mark, and loads `~/.mcp.json` and the hooks of
+  // `~/.claude/settings.local.json` (runner spec 5.11).
+  test("a thread with no folder runs the MCP servers of the home folder", async () => {
+    const record = recordingSink()
+    const fake = fakeQuery([{ messages: load("text") }])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user",
+      projectSettings: () => false,
+      dataFolder: "/home/user/data",
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Say hi." })
+    await record.ended("turn-1")
+
+    expect(fake.calls[0]?.options.settingSources).toEqual(["user"])
   })
 
   // Bug: a resume after a restart starts a new session, so the agent has
@@ -1664,6 +1783,7 @@ describe("the Claude driver with the thread tools", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      projectSettings: () => true,
       dataFolder: "/home/user/data",
       options: () => ({}),
       threadTools: { urls: { thread: "", pr: "", chat: "" }, token },
@@ -1691,6 +1811,7 @@ describe("the Claude driver with the thread tools", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: folder,
+        projectSettings: () => true,
         dataFolder: folder,
         options: () => ({}),
         records: join(folder, "shells"),
@@ -1763,6 +1884,7 @@ describe("the deny rules of a data folder behind a link", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: root,
+        projectSettings: () => true,
         options: () => ({ mode: "bypassPermissions" }),
         query: fake.query,
         now: () => 0,
@@ -1774,9 +1896,74 @@ describe("the deny rules of a data folder behind a link", () => {
       await record.ended("turn-1")
       expect(fake.calls[0]?.options?.settings).toEqual({
         permissions: {
-          deny: [`Edit(/${dataFolder}/**)`, `Edit(/${real}/**)`],
+          deny: [
+            `Edit(/${dataFolder}/**)`,
+            `Edit(/${real}/**)`,
+            ...denyLaterRun(),
+            ...(await readCheckoutDeny(root)),
+          ],
         },
       })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+// Bug: a driver that drops the checkout rules lets a thread redirect its
+// worktree's .git file to a git folder of its own, whose `core.fsmonitor`
+// runs at the next `git status`.
+describe("the deny rules of the checkout of the thread", () => {
+  test("name the .git file of a linked worktree", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "claude-tree-")))
+    try {
+      const main = join(root, "main")
+      const tree = join(root, "tree")
+      mkdirSync(main)
+      for (const args of [
+        ["init", "-q"],
+        ["commit", "-q", "--allow-empty", "-m", "first"],
+        ["worktree", "add", "-q", tree],
+      ]) {
+        const done = Bun.spawnSync(
+          [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            ...args,
+          ],
+          {
+            cwd: main,
+            env: {
+              ...process.env,
+              GIT_CONFIG_GLOBAL: "/dev/null",
+              GIT_CONFIG_NOSYSTEM: "1",
+            },
+          },
+        )
+        expect(done.exitCode).toBe(0)
+      }
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: load("text") }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd: tree,
+        options: () => ({ mode: "bypassPermissions" }),
+        query: fake.query,
+        now: () => 0,
+        files: join(root, "data", "threads", "t1", "files"),
+        dataFolder: join(root, "data"),
+        realDataFolder: join(root, "data"),
+        projectSettings: () => true,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Say hi." })
+      await record.ended("turn-1")
+      const settings = fake.calls[0]?.options?.settings
+      const deny =
+        typeof settings === "object" ? settings.permissions?.deny : undefined
+      expect(deny).toContain(`Edit(/${tree}/.git)`)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

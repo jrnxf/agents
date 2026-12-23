@@ -30,6 +30,7 @@ import {
   shownPath,
   trustedFile,
 } from "../../system/tools"
+import { cleanChoices } from "../../thread/choices"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
@@ -361,15 +362,21 @@ function usageOf(response: unknown): TokenCounts | null {
   }
 }
 
-function selectValues(option: acp.SessionConfigOption): DriverChoice[] {
+function selectValues(
+  option: acp.SessionConfigOption,
+  from: Parameters<typeof cleanChoices>[1],
+): DriverChoice[] {
   if (option.type !== "select") return []
-  return option.options.flatMap((one) =>
-    "group" in one
-      ? one.options.map((choice) => ({
-          value: choice.value,
-          label: choice.name,
-        }))
-      : [{ value: one.value, label: one.name }],
+  return cleanChoices(
+    option.options.flatMap((one) =>
+      "group" in one
+        ? one.options.map((choice) => ({
+            value: choice.value,
+            label: choice.name,
+          }))
+        : [{ value: one.value, label: one.name }],
+    ),
+    from,
   )
 }
 
@@ -441,8 +448,14 @@ export function makeAcpDriver(
     log,
   })
   // The lists of the last session (spec section 5.7).
-  let modes: DriverChoice[] = config.data?.modes ?? []
-  let models: DriverChoice[] = config.data?.models ?? []
+  let modes: DriverChoice[] = cleanChoices(config.data?.modes ?? [], {
+    agent: agent.name,
+    list: "mode",
+  })
+  let models: DriverChoice[] = cleanChoices(config.data?.models ?? [], {
+    agent: agent.name,
+    list: "model",
+  })
   let toldLists: string | null = null
   let modeSetter: Setter | null = null
   let modelSetter: Setter | null = null
@@ -550,21 +563,24 @@ export function makeAcpDriver(
       const model = options.find((one) => one.category === "model")
       if (mode !== undefined && mode.type === "select") {
         modeSetter = { via: "config", id: mode.id }
-        modes = selectValues(mode)
+        modes = selectValues(mode, { agent: agent.name, list: "mode" })
         p.held.mode = mode.currentValue
       }
       if (model !== undefined && model.type === "select") {
         modelSetter = { via: "config", id: model.id }
-        models = selectValues(model)
+        models = selectValues(model, { agent: agent.name, list: "model" })
         p.held.model = model.currentValue
       }
     }
     if (modeSetter?.via !== "config" && session.modes) {
       modeSetter = { via: "mode" }
-      modes = session.modes.availableModes.map((one) => ({
-        value: one.id,
-        label: one.name,
-      }))
+      modes = cleanChoices(
+        session.modes.availableModes.map((one) => ({
+          value: one.id,
+          label: one.name,
+        })),
+        { agent: agent.name, list: "mode" },
+      )
       p.held.mode = session.modes.currentModeId
     }
   }
@@ -587,6 +603,22 @@ export function makeAcpDriver(
       else if (update.cost?.currency === "USD") {
         sessionCost = count(update.cost.amount)
       }
+      return
+    }
+    // The commands of the agent, for the slash menu. Not an event: the map
+    // skips it (more drivers spec 5.4).
+    if (update.sessionUpdate === "available_commands_update") {
+      sink.commands(
+        update.availableCommands.map((command) => {
+          const hint = command.input?.hint.trim() ?? ""
+          return {
+            name: command.name,
+            description: command.description,
+            ...(hint === "" ? {} : { hint }),
+            source: "agent" as const,
+          }
+        }),
+      )
       return
     }
     // `session/load` replays the history of the session as updates: only
@@ -1172,10 +1204,15 @@ export function makeAcpDriver(
       }
       await turn.done.promise
     },
-    // The runner tracks no task of the agent in the background. The thread
-    // host ends the kept process group when it halts (runner spec 5.5), so
-    // nothing is left to end here.
-    async endTasks() {},
+    // The kept process and its MCP servers end now, not at the idle time:
+    // the thread host calls this when the owner takes a trust mark back
+    // (runner spec 5.11), at a delete and at a stop of the runner. The next
+    // turn starts a new process.
+    async endTasks() {
+      cancelIdle()
+      const p = proc
+      if (p !== null) await close(p)
+    },
     async dispose() {
       disposed = true
       cancelIdle()

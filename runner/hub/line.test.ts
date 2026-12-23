@@ -3,7 +3,8 @@
 // a wake comes during a read, a probe or a try. The bugs: a pairing in the
 // read of `hub.json` opens a line with the credential of before, a runner
 // that left a hub still asks it for its id, a stopped line keeps its wake
-// timer, and a wake during `GET /v1/info` doubles the next wait.
+// timer, a wake during `GET /v1/info` doubles the next wait, and a read of
+// before that finds no hub stops the wake timer of a new pairing.
 //
 // A fake socket, a fake hub pairing with the rules of `pairing.ts`, and a
 // fake clock whose timers fire only when a test moves it.
