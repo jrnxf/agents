@@ -350,6 +350,23 @@ export type LimitStop = z.infer<typeof limitStopSchema>
 // --- The summary of a thread (spec 5.8) -------------------------------------
 
 /**
+ * A task of the agent in the background, which lives across turns (runner
+ * spec 5.13). `task.stop` names its id.
+ */
+export const threadTaskSchema = z.looseObject({
+  id: z.string(),
+  /**
+   * `shell` (a command) or `agent` (a subagent or a workflow). A reader
+   * shows a value that it does not know as a task with no kind.
+   */
+  kind: z.string(),
+  description: z.string(),
+  /** When the runner first saw the task, in ms on its clock. */
+  startedAt: z.number(),
+})
+export type ThreadTask = z.infer<typeof threadTaskSchema>
+
+/**
  * One thread in the list of threads: `GET /v1/threads`, `GET
  * /v1/threads/events`, and the `index` frame of the line. A runner leaves
  * out the two fields of the hub.
@@ -390,6 +407,11 @@ export const threadSummarySchema = z.looseObject({
    * log. A source with no seen path leaves it out.
    */
   seenSeq: z.number().int().nonnegative().optional(),
+  /**
+   * The live tasks of the agent in the background (runner spec 5.13), in
+   * the order that the agent lists them. A source with none leaves it out.
+   */
+  tasks: z.array(threadTaskSchema).optional(),
   /**
    * When the state took its name now, in ms, on the clock of the runner
    * (spec 5.17). A source that does not say leaves it out.

@@ -23,6 +23,7 @@
 //    a file of another folder, and a FIFO or a device is not a file.
 // The bytes come from the open file only, never from the path again.
 
+import { plainName } from "@jrnxf/agents/chat/server"
 import { execFile } from "node:child_process"
 import { constants } from "node:fs"
 import { open, readlink, realpath, type FileHandle } from "node:fs/promises"
@@ -397,7 +398,9 @@ export const chatShow = defineTool({
     if (typeof roots === "string") return fail(roots)
     const opened = await openInside(roots, folders.cwd, path)
     if (!opened.ok) return fail(opened.message)
-    const name = basename(opened.real)
+    // The agent picks the name, so the owner sees each character of it
+    // (`plainName`, runner spec 5.9).
+    const name = plainName(basename(opened.real))
     const { size } = opened
     const thread = caller.thread
     const empty = `${name} is empty, so it has nothing to show.`
