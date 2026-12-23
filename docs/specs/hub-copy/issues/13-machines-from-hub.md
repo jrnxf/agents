@@ -11,6 +11,7 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), sections 5.4 ("Update 
 3. The Machines cards read `GET /v1/runners`: each runner, its version, line open, last heard, and live turns, CPU, memory and disk from the last `machine` frame.
 4. The card of a runner whose line is closed shows "2 messages wait", and a link to each thread.
 5. The card shows "Update this Mac" while its runner speaks less than the highest version of the hub.
+6. A line that closes (the Mac sleeps) does not wake a stream or bump `change`, so phones show `owner.open: true` until the next write. On a close, bump `change` of each copy of that runner, so the list streams send `owner.open: false`.
 
 ## Why
 
