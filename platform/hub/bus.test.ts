@@ -4,9 +4,10 @@
 // closes must turn the timeout back on. A live, quiet stream must keep it
 // off. That Bun then closes the socket is measured in PR 703.
 
+import { CLOSED_IDLE_SECONDS } from "@jrnxf/agents/chat/server"
 import { expect, test } from "bun:test"
 
-import { CLOSED_IDLE_SECONDS, pullStream } from "./bus"
+import { pullStream } from "./bus"
 
 function opened(
   frames: (signal: AbortSignal) => AsyncGenerator<string, void> = quiet,
@@ -22,10 +23,16 @@ function opened(
       calls.push(seconds)
     },
   }
-  const stream = pullStream(request, server, frames, (error) => {
+  // Resolves when the stream asks for its first text, so its frames run.
+  const started = Promise.withResolvers<void>()
+  async function* begun(signal: AbortSignal): AsyncGenerator<string, void> {
+    started.resolve()
+    yield* frames(signal)
+  }
+  const stream = pullStream(request, server, begun, (error) => {
     throw error
   })
-  return { calls, abort, stream }
+  return { calls, abort, stream, started: started.promise }
 }
 
 // A stream with no frames: it ends only when the stream closes.
@@ -43,7 +50,7 @@ async function* one(): AsyncGenerator<string, void> {
 test("each way a stream closes turns the idle timeout back on", async () => {
   const live = opened()
   const reader = live.stream.response.body?.getReader()
-  await Bun.sleep(20)
+  await live.started
   expect(live.calls).toEqual([0])
 
   // The server ends it (an overflow or a lost credential).

@@ -344,6 +344,9 @@ export function driverContract(
         await record.asked()
         // An approval is an event of the log once the host gives it an id,
         // so a bad piece of its parts fails here, not in the card.
+        expect(
+          record.calls.filter((call) => call.kind === "approval"),
+        ).toHaveLength(1)
         for (const call of record.calls) {
           if (call.kind !== "approval") continue
           const event = {

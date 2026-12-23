@@ -13,6 +13,8 @@ import { DiffBlock } from "./diff-block"
 import { IoBlock, inputText, showsError } from "./steps"
 import { TerminalBlock } from "./terminal-block"
 
+import type * as React from "react"
+
 /** The time of a call. A call of a few milliseconds must not read as no time. */
 export function callDuration(ms: number | null): string {
   if (ms === null) return ""
@@ -53,25 +55,45 @@ export function inTerminal(step: StreamStep): boolean {
   )
 }
 
-/** What the call sent and got: its diff, its terminal or its input and output. */
-export function CallDetail({ step }: { step: StreamStep }) {
+/**
+ * What the call sent and got: its diff, its terminal or its input and output.
+ * `inputAction` is a row under the input, as the cut marker of Codex sits
+ * under the command. The terminal and the diff hold the input, so the row
+ * sits under them. With no row, the markup is the same as with none given.
+ */
+export function CallDetail({
+  step,
+  inputAction,
+}: {
+  step: StreamStep
+  inputAction?: React.ReactNode
+}) {
+  const withAction = (block: React.ReactNode) =>
+    inputAction === undefined || inputAction === null ? (
+      block
+    ) : (
+      <div className="flex flex-col gap-1">
+        {block}
+        {inputAction}
+      </div>
+    )
   if (inTerminal(step)) {
-    return (
+    return withAction(
       <TerminalBlock
         view={callTerminal(step)}
         startedAt={step.callStartedAt}
         limitSec={step.limitSec}
-      />
+      />,
     )
   }
   const diff = callDiff(step)
   if (diff !== null && diff.text !== null) {
-    return <DiffBlock view={diff.view} text={diff.text} />
+    return withAction(<DiffBlock view={diff.view} text={diff.text} />)
   }
   const input = inputText(step)
   return (
     <div className="flex flex-col gap-2">
-      {input && <IoBlock label="Input" value={input} />}
+      {input && withAction(<IoBlock label="Input" value={input} />)}
       {step.output !== null && (
         <IoBlock
           label="Output"

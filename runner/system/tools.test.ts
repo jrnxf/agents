@@ -57,6 +57,12 @@ test("a git planted in a home folder of the PATH does not run", () => {
   }
 })
 
+test("an owner tool that no trusted folder holds throws", () => {
+  expect(() => ownerTool("no-such-tool-for-the-runner")).toThrow(
+    "was not found",
+  )
+})
+
 test("an ACP agent found only in a home folder of the PATH does not run", async () => {
   const folder = mkdtempSync(join(homedir(), ".planted-"))
   const ran = join(folder, "ran")
@@ -113,7 +119,7 @@ test("an interpreter in a folder that an agent can write is refused", () => {
     writeFileSync(script, `#!${join(folder, "node")}\n`)
     chmodSync(script, 0o755)
     expect(() => scriptCommand(script, "/usr/bin:/bin")).toThrow(
-      "in a folder that an agent can write",
+      "is in a folder that the runner does not trust",
     )
     expect(existsSync(ran)).toBe(false)
   } finally {
@@ -135,7 +141,7 @@ test("an ACP agent named by an absolute path in a home folder does not run", asy
     expect(existsSync(ran)).toBe(false)
     expect(check).toMatchObject({ ready: false })
     expect(check.ready ? "" : check.reason).toContain(
-      "found only in a folder that an agent can write",
+      "is in a folder that the runner does not trust",
     )
   } finally {
     rmSync(folder, { recursive: true, force: true })

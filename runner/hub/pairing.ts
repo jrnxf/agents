@@ -559,7 +559,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     log(
       code === "hub_mismatch"
-        ? `The server at ${old.url} is not the hub ${old.hub.name}. If this try connected, the server got the credential of this runner with the upgrade of the line. If the runner refused it before the connect, this try sent it nothing. The runner closed the line and stops its tries. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`
+        ? `The server at ${old.url} is not the hub ${old.hub.name}. Unless the runner refused it before the connect, the server got the credential of this runner, with the upgrade of the line and with the check after a refused upgrade. The runner stops its tries. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`
         : `The hub ${old.hub.name} at ${old.url} refused the credential of this runner. The runner stops its tries and keeps its threads. Pair this runner again.`,
     )
     return answerOf(next)
