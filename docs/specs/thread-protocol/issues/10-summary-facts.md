@@ -1,6 +1,6 @@
 # The summary facts
 
-Status: not built.
+Status: built in PR 598.
 
 Wave 6. Spec: [thread protocol](../spec.md), section 5.17, and the owner's picks of 2026-12-21, second round (protocol question 7.7). The form of `latestEvent` is a reversible pick of the second round (spec section 6).
 
@@ -78,3 +78,22 @@ Across specs:
 - The worktree fields of the summary: the runner spec second round (its section 5.15).
 - A new kind of `latestEvent`. A later round can add one (rule 7).
 - The "needs you" mark: issue 11.
+
+## Notes from the build
+
+- No `facts` column, and no fill step. The thread host reads the whole log at its load in any case, so it folds the four facts in memory with `summaryFacts`, at the load and at each commit. A store step is SQL only, so it could not run the fold. "After the migration, each old thread has its facts" holds through that fold (test 5).
+- The runner store step adds `state_name` beside `state_since`, so the host knows whether a restart kept the state name. The host sets both when the name changes, outside the lane, as the seen mark does.
+- `arg` is `stepArgument`, not `toolArgument`: the step line of Bash names its `command`, of Read its `file_path`, of Agent its subagent and task. For a Bash call as `claude` writes it, the two give the same value. Spec section 5.17 says so now.
+- The schema keeps a kind of `latestEvent` and an `answer` that it does not know, as they came (rule 7: the fixture test parses each valid line back to itself). `latestLineOf` and `ownerOf` read them as absent.
+- Tests 4 and 5 keep their names. Test 4 checks that a restart that keeps the state name keeps `stateSince`, and that a new name starts a new time. Test 5 checks that a thread of a store from before the step gets each fact.
+- The hub stores the `since` of a `state` frame in `thread_copies.state_since` (migration 0085), so hub copy issue 02 needs no new column.
+- No producer sends `since` yet, and nothing reads `thread_copies.state_since` yet. The schema of the `state` frame and the hub column are ready. The issue that builds the line must add `since` to each `state` frame that the runner sends, from `stateSince` of the host.
+- Until the restart rule ran, the host gives the stored `stateSince`. Before it, the queue has no turn, so a turn that the restart cut read idle, and a running row read "Running 0s" after each restart (fix round 1 of the review).
+- A host that stopped shows `failed` with the time that it stopped, not the time of the state before. It does not store that mark, so the next start reads the stored name again.
+- The reply counts only when its turn is the turn of the `result` (fix round 2): a turn cut with no `result` leaves its text, and the next turn must not show it. The latest line drops inline markdown marks, because 5 of 23 done turns in a sample had code spans, bold or links in the first line.
+- The hub refuses a `since` that is not a safe whole number with `copy_entry_time_invalid`, and the line stays open (fix round 2). The schema of the frame stays `z.number()`, as the `at` of an entry: a frame that fails the schema closes the line for each thread of the runner.
+- A `result` with the status `success` gives the last text step of its turn as `latestEvent` (fix round 1 of the review). Before, a done row read "Done 1h · Done" and lost the last reply of the agent. The thread lists of ChatGPT, Claude and Codex show the last reply. A failed or a cut turn keeps the `result` kind. Spec section 5.17 says so now.
+
+## Rollback
+
+Stop the runner first: the store uses WAL. Then run `sqlite3 <runner data dir>/store.db "ALTER TABLE threads DROP COLUMN state_name; ALTER TABLE threads DROP COLUMN state_since; PRAGMA user_version = 7;"`. The version moves when a later step merges first. On the hub, the down part of migration 0085 drops `thread_copies.state_since`.
