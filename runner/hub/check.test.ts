@@ -183,6 +183,25 @@ test("a runner tries again for ever after a welcome with no hub id", async () =>
   expect(logs).toHaveLength(2)
 })
 
+test("a welcome with a version that the runner does not speak lets the line go on", async () => {
+  // Thread protocol spec 5.10: the runner stops, says "Update the hub" and
+  // keeps its pairing, as `line.ts` does for the same frame.
+  const runner = await pairedRunner()
+  for (const version of [0, 1.5, "1"]) {
+    expect(
+      await checkWelcome(runner.pairing, runner.paired, {
+        type: "welcome",
+        version,
+        hub: "hub-1",
+      }),
+    ).toBe("stop")
+  }
+  expect(JSON.parse(await runner.call("GET"))).toMatchObject({
+    state: "paired",
+  })
+  expect(await runner.pairing.line()).not.toBeNull()
+})
+
 test("a 401 from another server says that the hub removed this Mac", async () => {
   const runner = await pairedRunner()
   // The URL now points to a server with another id. It does not know the
