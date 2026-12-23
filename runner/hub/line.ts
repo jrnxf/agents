@@ -36,8 +36,10 @@ import { join } from "node:path"
 
 import {
   checkClose,
+  checkInfo,
   checkUpgrade,
   checkWelcome,
+  type InfoNext,
   type WelcomeNext,
 } from "./check"
 import {
@@ -359,6 +361,40 @@ export function openHubLine(options: HubLineOptions): HubLine {
       return
     }
     stopWake ??= watchWake(timers, wake)
+    // The hub id before the credential: `GET /v1/info` carries none. The
+    // `welcome` check still runs after the upgrade.
+    const outdated = () =>
+      !running ||
+      halt !== null ||
+      replaced ||
+      current !== null ||
+      count !== pairings
+    let id: string | null
+    try {
+      id = await pairing.hubIdAt(paired.url)
+    } catch {
+      id = null
+    }
+    if (outdated()) return
+    let info: InfoNext
+    try {
+      info = await checkInfo(pairing, paired, id, log)
+    } catch (error) {
+      // As in `closed`: a check that throws stops the line.
+      if (outdated()) return
+      endWake()
+      log(`The runner stopped the line: ${textOf(error)}`)
+      return
+    }
+    if (outdated()) return
+    if (info === "stop") {
+      stopTries("hub_mismatch")
+      return
+    }
+    if (info === "retry") {
+      schedule()
+      return
+    }
     const line: Connection = {
       socket: null,
       pairing: count,
@@ -462,6 +498,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
         if (status !== null) {
           const next = await checkUpgrade(pairing, line.paired, status, log)
           if (stale()) return
+          if (next === "mismatch") {
+            stopTries("hub_mismatch")
+            return
+          }
           if (next === "stop") {
             endWake()
             return

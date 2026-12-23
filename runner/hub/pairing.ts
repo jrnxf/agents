@@ -15,7 +15,9 @@
 // A refused line (sign-in issue 13, `check.ts`) writes `refused` in place of
 // the pairing: the URL, the hub and the reason, with no credential. The
 // runner then opens no line and sends the credential nowhere, until a new
-// pairing. The threads of the runner stay.
+// pairing. The threads of the runner stay. Before each line, the runner asks
+// `GET /v1/info` of the URL (`hubIdAt`), so a credential that stays on disk
+// goes only to a server that names the hub of the pairing.
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
@@ -324,7 +326,9 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
   // credential to send. While the file is gone, or still holds that
   // credential because the delete failed too, the runner acts as refused:
   // `line()` gives null and `GET /v1/hub` says `refused`, so no caller
-  // sends the credential to that URL again.
+  // sends the credential to that URL again. A restart forgets this, but the
+  // line asks `GET /v1/info` first (`checkInfo` of `check.ts`): a server
+  // that names another hub is refused again before the credential leaves.
   let unrecorded: { credential: string; next: RefusedFile } | null = null
   async function current(): Promise<HubFile | null> {
     const found = await read()
@@ -547,7 +551,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
         (failed: unknown) => {
           if ((failed as NodeJS.ErrnoException).code === "ENOENT") return
           error(
-            `ERROR: The runner could not delete ${file} either: ${textOf(failed)}. The runner credential is still on disk, and the runner sends it to ${old.url} after a restart. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`,
+            `ERROR: The runner could not delete ${file} either: ${textOf(failed)}. The runner credential is still on disk. After a restart the runner sends it only to a server at ${old.url} that names the hub ${old.hub.name}. Pair this runner with the hub ${old.hub.name} again, which replaces the credential, or remove this runner on the hub.`,
           )
         },
       )
