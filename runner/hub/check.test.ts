@@ -167,10 +167,20 @@ test("a runner tries again for ever after a welcome with no hub id", async () =>
     state: "paired",
   })
   expect(await runner.pairing.line()).not.toBeNull()
-  // A frame that is not a welcome is for the line client.
+  // A frame that is not a welcome is for the line client, and so is a
+  // welcome with a hub id of another type: it is a bad frame, not an old hub.
   expect(
     await checkWelcome(runner.pairing, runner.paired, { type: "want" }, push),
   ).toBe("other")
+  expect(
+    await checkWelcome(
+      runner.pairing,
+      runner.paired,
+      { type: "welcome", version: PROTOCOL_VERSION, hub: 123 },
+      push,
+    ),
+  ).toBe("other")
+  expect(logs).toHaveLength(2)
 })
 
 test("a 401 from another server says that the hub removed this Mac", async () => {

@@ -150,7 +150,7 @@ describe("the page channel", () => {
 
   // A link or a meta refresh moves the frame to a new document, which can
   // delay its load for good. The layer says "gone" on pagehide.
-  test("a frame that leaves its document loses the channel", () => {
+  test("a frame that leaves its document keeps the channel", () => {
     const { picks, post } = setup()
     post(ready)
     post(textPick)
@@ -164,7 +164,7 @@ describe("the page channel", () => {
 
   // Chromium can give the "gone" of a leaving document another source than
   // the window of the frame. The nonce shows that the layer sent it.
-  test("a gone from another source closes the channel only with the nonce", () => {
+  test("a gone from another source keeps the channel, and one with no nonce closes it", () => {
     const signed = setup()
     signed.post(ready)
     signed.post(textPick)

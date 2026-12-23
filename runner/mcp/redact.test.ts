@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 
+import { approvalAsk, questionPlan } from "../drivers/codex/asks"
 import { noTokens } from "../drivers/codex/map"
 import { recordingSink } from "../drivers/contract"
 import { stoppedResult } from "../queue/types"
@@ -376,4 +377,70 @@ test("a task description that holds the token reaches no client", () => {
   sink.tasks([{ id: "t1", kind: "shell", description, startedAt: 0 }])
   expect(record.calls.map((c) => c.kind)).toEqual(["tasks"])
   expect(JSON.stringify(record.calls)).not.toContain(token)
+})
+
+// Bug: a Codex approval cut a long command through the token, and each
+// client got the start of the token in the title, as the redact finds only
+// a whole token (review of PR 657).
+test("a token cut by an approval cap leaves no raw piece", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  // The title keeps 194 characters of the command, so the cap cuts the
+  // token after its 18th character.
+  const command = `echo ${"word ".repeat(34)}${token} x`
+  const asked = approvalAsk(
+    "item/commandExecution/requestApproval",
+    { turnId: "t1", itemId: "c1", command: `${command}‮` },
+    () => ({ step: null, item: null }),
+  )
+  if (asked === null || !("ask" in asked)) throw new Error("No card.")
+  void sink.approval("turn-1", asked.ask)
+  const sent = JSON.stringify(record.calls)
+  for (let at = 0; at + 6 <= token.length; at++) {
+    expect(sent).not.toContain(token.slice(at, at + 6))
+  }
+})
+
+test("a token cut by a question label cap leaves no raw piece", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  // A label keeps 200 characters, so the cap cuts the token.
+  const { plan } = questionPlan({
+    turnId: "t1",
+    itemId: "q1",
+    questions: [
+      {
+        id: "pick",
+        header: "Pick",
+        question: "Which one?",
+        isSecret: false,
+        options: [
+          { label: `${"k".repeat(180)} ${token}`, description: "One." },
+          { label: "Other", description: "Two." },
+        ],
+      },
+    ],
+  })
+  if (plan === null) throw new Error("No plan.")
+  void sink.question("turn-1", {
+    step: null,
+    toolUseId: plan.itemId,
+    questions: plan.shown,
+  })
+  const sent = JSON.stringify(record.calls)
+  for (let at = 0; at + 6 <= token.length; at++) {
+    expect(sent).not.toContain(token.slice(at, at + 6))
+  }
 })
