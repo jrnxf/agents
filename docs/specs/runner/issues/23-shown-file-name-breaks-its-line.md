@@ -1,6 +1,6 @@
 # The name of a shown file can hold a line separator or a bidi control
 
-Status: not built. A follow-up of issue 20 (PR 582).
+Status: built in PR 631. A follow-up of issue 20 (PR 582). The runner side of `chat.show` has no gap: its store refuses such a name.
 
 The review of PR 582 found that one path to the attachment store of the host skips the name rule of the upload. Spec: [the runner](../spec.md), section 5.9 (the name rule). Code: `shownName` in `platform/attachments/service.ts`, `upload` in `platform/attachments/store.ts`, `nameBreaksLine` in `chat/server/name.ts`.
 
