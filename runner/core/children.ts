@@ -66,8 +66,11 @@ export type Children = {
    * Sends each notice that a crash lost: the last child turn that ended
    * before this start of the runner, with no receipt of its notice in the
    * parent, and no stored result of a wait of the parent that gave its end.
+   * `startSeqs` holds the last seq of each log at the start, so the log
+   * order, not the clock, says which turn ended before it. The check of a
+   * stored wait still compares times (`waitGave`).
    */
-  recover(startedAt: number): Promise<void>
+  recover(startSeqs: ReadonlyMap<string, number>): Promise<void>
 }
 
 /** The text of a notice. The title and the answer are text of an agent. */
@@ -220,7 +223,7 @@ export function makeChildren(deps: ChildDeps): Children {
           })
       }
     },
-    async recover(startedAt) {
+    async recover(startSeqs) {
       const summaries = deps.threads()
       const known = new Set(summaries.map((one) => one.id))
       const lost: Promise<void>[] = []
@@ -229,9 +232,10 @@ export function makeChildren(deps: ChildDeps): Children {
         if (parent === undefined || !known.has(parent)) continue
         // Only the last turn before this start: a crash loses at most the
         // notice of the turn that ended last.
+        const before = startSeqs.get(child.id) ?? 0
         let last: Entry | undefined
         for (const entry of deps.log(child.id) ?? []) {
-          if (entry.event.type === "result" && entry.at < startedAt) {
+          if (entry.event.type === "result" && entry.seq <= before) {
             last = entry
           }
         }
