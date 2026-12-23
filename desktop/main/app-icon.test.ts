@@ -87,6 +87,16 @@ test("a second call for the icon while its write fails also fails", async () => 
   await Bun.write(blocked.dataDir, "")
   const first = setAppIcon(blocked, "white-on-dark")
   const second = setAppIcon(blocked, "white-on-dark")
-  expect(await first.then(() => "ok", () => "failed")).toBe("failed")
-  expect(await second.then(() => "ok", () => "failed")).toBe("failed")
+  expect(
+    await first.then(
+      () => "ok",
+      () => "failed",
+    ),
+  ).toBe("failed")
+  expect(
+    await second.then(
+      () => "ok",
+      () => "failed",
+    ),
+  ).toBe("failed")
 })
