@@ -487,15 +487,19 @@ describe("the child thread tools", () => {
     })
   })
   // Bug: the ranks of two providers do not compare, or Codex Default ranks
-  // with Accept edits, so a Claude agent in acceptEdits sends work to a Codex
-  // thread that runs shell commands with no prompt, with no ask.
-  test("a Claude agent needs approval to send work to a Codex thread in Default or Full Access", async () => {
+  // with Accept edits or with Auto. Then a Claude agent in acceptEdits sends
+  // work to a Codex thread that runs shell commands with no prompt, or a
+  // sandboxed Codex Default thread sends work to an unsandboxed Claude Auto
+  // thread, with no ask.
+  test("a send between Claude and Codex threads asks when the target can do more than the caller", async () => {
     const s = setup()
     const caller = await ownerThread(s, "acceptEdits", "Go.", "claude")
+    const sandboxed = await ownerThread(s, "auto", "Go.", "codex")
     const narrow = await ownerThread(s, "read-only", "Go.", "codex")
     const auto = await ownerThread(s, "auto", "Go.", "codex")
     const wide = await ownerThread(s, "full-access", "Go.", "codex")
-    for (const target of [narrow, auto, wide]) {
+    const claudeAuto = await ownerThread(s, "auto", "Go.", "claude")
+    for (const target of [narrow, auto, wide, claudeAuto]) {
       await s.drivers.get(target)?.held()
       s.drivers.get(target)?.release()
       await waitFor(() => s.runner.caller(target) === null, "the turn ends")
@@ -512,21 +516,23 @@ describe("the child thread tools", () => {
       "the message",
     )
 
-    // Default runs commands with no prompt (the rank of Auto), and Full
-    // Access is wider still: each send waits for the owner's card.
-    for (const target of [auto, wide]) {
-      const asked = (s.runner.log(caller) ?? []).filter(
-        (entry) => entry.event.type === "approval",
-      ).length
-      const denied = call(s, caller, "send", { thread: target, text: "Run." })
+    // Default runs commands with no prompt, Full Access is wider still, and
+    // Claude Auto has no sandbox: each send waits for the owner's card.
+    for (const [from, target] of [
+      [caller, auto],
+      [caller, wide],
+      [sandboxed, claudeAuto],
+    ] as const) {
       const cards = () =>
-        (s.runner.log(caller) ?? []).filter(
+        (s.runner.log(from) ?? []).filter(
           (entry) => entry.event.type === "approval",
         )
+      const asked = cards().length
+      const denied = call(s, from, "send", { thread: target, text: "Run." })
       await waitFor(() => cards().length > asked, "the approval card")
       const receipt = await s.runner.command({
         id: crypto.randomUUID(),
-        thread: caller,
+        thread: from,
         type: "approval.answer",
         approval: String(cards()[asked]?.event.id),
         answer: "deny",
