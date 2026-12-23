@@ -85,15 +85,17 @@ export function makeBackoff(): Backoff {
 }
 
 export type LineWatch = {
-  /** A frame came. */
+  /** A frame came on a line that got its `welcome`, or the `welcome` itself. */
   heard(): void
   stop(): void
 }
 
 /**
  * Watches one open line: `ping` each 20s, and `silent` once no frame came
- * for 45s. The ping goes on a timer, so a line that hears frames still
- * sends its own: the hub keeps a line alive only when the runner speaks.
+ * for 45s. The 45s count from the connect, so a line with no good
+ * `welcome` in 45s is silent too. The ping goes on a timer, so a line that
+ * hears frames still sends its own: the hub keeps a line alive only when
+ * the runner speaks.
  */
 export function watchLine(
   timers: Timers,
