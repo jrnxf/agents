@@ -19,6 +19,8 @@
 // follow it, and add the files that the global git config includes.
 
 import {
+  accessSync,
+  constants,
   lstatSync,
   readFileSync,
   readlinkSync,
@@ -272,7 +274,13 @@ const MAX_POINTER_BYTES = 4096
  *   each hook name only (`HOOK_NAMES`), with a warning.
  * Each `.git` entry from `cwd` up to `/` gets its rules from its own bytes
  * too (`walkGitEntries`), so a checkout that git cannot read still gets
- * them. It never rejects.
+ * them. A relative value also resolves against the folder of the nearest
+ * `.git` entry: git skips a broken one (its `HEAD`, `refs` or `objects`)
+ * and goes on to the next `.git` above it. With no `.git` above `cwd`, a
+ * relative value resolves against `cwd`, where a later `git init` puts
+ * the top. It rejects only when a config that the read must open is there
+ * but the runner cannot read it, as after `chmod 000 .git`: git fails
+ * there too, and the files that run code are unknown.
  */
 export async function readCheckoutDeny(
   cwd: string,
@@ -296,6 +304,12 @@ export async function readCheckoutDeny(
     )
   }
   const walked = walkGitEntries(cwd)
+  // The top of each work tree of the checkout: git's, and the folder of the
+  // nearest `.git` entry, which git skips while that entry is broken.
+  const tops = unique([
+    ...(folders === null ? [] : [folders.top]),
+    ...(walked.top === undefined ? [] : [walked.top]),
+  ])
   // A file that the repository or worktree config includes runs code as
   // that config does, so each such config is a root of the include read.
   const repoConfigs = [
@@ -307,11 +321,20 @@ export async function readCheckoutDeny(
           join(folders.gitDir, "config.worktree"),
         ]),
   ].filter((file) => ["config", "config.worktree"].includes(basename(file)))
-  const { files: includes, hooks: includeHooks } = await readIncludes(
+  const {
+    files: includes,
+    hooks: includeHooks,
+    hidden,
+  } = await readIncludes(
     [...gitConfigFiles(home, env), ...systemFiles, ...unique(repoConfigs)],
     home,
-    folders?.top,
+    tops,
   )
+  if (hidden.length > 0) {
+    throw new Error(
+      `The runner cannot read ${hidden.join(", ")}, so it does not know which files run code in the checkout of ${cwd}. Make them readable, then restart the runner.`,
+    )
+  }
   const files = [...systemFiles, ...includes]
   const hooks: string[] = []
   files.push(...walked.files)
@@ -325,7 +348,6 @@ export async function readCheckoutDeny(
     files.push(join(folders.common, "commondir"))
     hooks.push(join(folders.common, "hooks"))
   }
-  const top = folders?.top
   // The git folders of the checkout, as written and after each link, in
   // lower case: a Mac disk ignores case, so `.GIT/x` is in `.git`.
   const gitPlaces = (
@@ -372,24 +394,25 @@ export async function readCheckoutDeny(
         (place) => form === place || form.startsWith(`${place}/`),
       ),
     )
+  // The top of each submodule, as an absolute path.
   const submodules: string[] = []
-  if (folders !== null) {
-    const modules = await submodulePaths(folders.top)
+  for (const top of tops) {
+    const modules = await submodulePaths(top)
     const refused = [...modules.refused]
     for (const path of modules.paths) {
       // A link in the work tree can still lead into a git folder.
-      if (inGit(join(folders.top, path, ".git"))) refused.push(path)
-      else submodules.push(path)
+      if (inGit(join(top, path, ".git"))) refused.push(path)
+      else submodules.push(join(top, path))
     }
-    files.push(...submodules.map((path) => join(folders.top, path, ".git")))
     if (refused.length > 0) {
       console.warn(
-        `The .gitmodules of ${folders.top} names a submodule path that is not a folder inside the work tree, so it gets no exact rule: ${refused.join(", ")}`,
+        `The .gitmodules of ${top} names a submodule path that is not a folder inside the work tree, so it gets no exact rule: ${refused.join(", ")}`,
       )
     }
   }
+  files.push(...submodules.map((path) => join(path, ".git")))
   // A `.git` file or folder in any folder below the top, never the top one.
-  const nested = withReal(top === undefined ? [] : [top]).flatMap((path) => [
+  const nested = withReal(tops).flatMap((path) => [
     `Edit(/${rulePath(path)}/*/**/.git)`,
     `Edit(/${rulePath(path)}/*/**/.git/**)`,
   ])
@@ -404,6 +427,11 @@ export async function readCheckoutDeny(
   // working tree in a non-bare repository."
   const ownPath = ownHooks.read ? ownHooks.path : null
   const values = [...(ownPath === null ? [] : [ownPath]), ...includeHooks]
+  // With no `.git` above `cwd`, a later `git init` puts the top at `cwd`.
+  const bases = [
+    ...(tops.length > 0 ? tops : [resolvePath(cwd)]),
+    ...submodules,
+  ]
   const noRule: string[] = []
   const namesOnly: string[] = []
   const noWide: string[] = []
@@ -433,17 +461,7 @@ export async function readCheckoutDeny(
     // Each place with the top of the work tree it resolves against, if any.
     const places: [string, string | null][] = isAbsolute(expanded)
       ? [[expanded, null]]
-      : top === undefined
-        ? []
-        : [top, ...submodules.map((sub) => join(top, sub))].map((base) => [
-            join(base, expanded),
-            base,
-          ])
-    if (places.length === 0) {
-      noRule.push(
-        `${shown} (it is relative, and git could not read the top of the work tree)`,
-      )
-    }
+      : bases.map((base) => [join(base, expanded), base])
     for (const [place, base] of places) {
       // A folder rule on the top of a work tree, or above it, denies the
       // whole work tree, such as `.` in a submodule.
@@ -494,7 +512,7 @@ export async function readCheckoutDeny(
   // to move. A folder rule is not exact, so the folder's own name counts.
   const loose = [
     ...submodules
-      .map((sub) => join(top ?? "/", sub, ".git"))
+      .map((path) => join(path, ".git"))
       .filter((path) => globAbove(path)),
     ...hookFolders.filter((folder) => globAbove(join(folder, "_"))),
     ...namesOnly.filter((place) => globAbove(join(place, "pre-commit"))),
@@ -529,19 +547,19 @@ function gitConfigFiles(home: string, env: Env): string[] {
  * and a larger output is cut. Each condition of `includeIf` counts as met.
  * It also gives each `core.hooksPath` of the files it reads, as written
  * (`hooks`), so a value under `includeIf "onbranch:..."` counts on every
- * branch.
+ * branch. A file in the home folder or under a top that is there but that
+ * the runner cannot read comes back in `hidden`: git fails on it too.
  */
 async function readIncludes(
   roots: readonly string[],
   home: string,
-  top?: string,
-): Promise<{ files: string[]; hooks: string[] }> {
+  tops: readonly string[],
+): Promise<{ files: string[]; hooks: string[]; hidden: string[] }> {
   const deadline = Date.now() + INCLUDE_READ_MS
-  const open = [home, ...(top === undefined ? [] : [top])].map((folder) =>
-    realOf(resolvePath(folder)),
-  )
+  const open = [home, ...tops].map((folder) => realOf(resolvePath(folder)))
   const found = new Set<string>()
   const hooks: string[] = []
+  const hidden: string[] = []
   const read = new Set<string>()
   let level = roots.map((root) => resolvePath(root))
   for (let depth = 0; depth < MAX_INCLUDE_DEPTH && level.length > 0; depth++) {
@@ -553,9 +571,12 @@ async function readIncludes(
         (folder) => real === folder || real.startsWith(`${folder}/`),
       )
       if (depth > 0 && !inOpen) continue
-      if (!isSmallFile(real, MAX_CONFIG_BYTES)) continue
+      if (!isSmallFile(real, MAX_CONFIG_BYTES)) {
+        if (inOpen && unreadable(real)) hidden.push(real)
+        continue
+      }
       const left = deadline - Date.now()
-      if (left <= 0) return { files: [...found], hooks }
+      if (left <= 0) return { files: [...found], hooks, hidden }
       read.add(real)
       // One file at a time, so the count bound holds.
       const values = await includePaths(file, left)
@@ -569,7 +590,7 @@ async function readIncludes(
     }
     level = next
   }
-  return { files: [...found], hooks }
+  return { files: [...found], hooks, hidden }
 }
 
 /**
@@ -614,19 +635,27 @@ function ownUser(): { username: string; homedir: string } | null {
  * rule, and the git folder that its `gitdir:` line names gets the same as
  * a `.git` folder. The shared folder that a `commondir` names gets its
  * `config`, `commondir` and `hooks`. It walks from the real path of `cwd`
- * too.
+ * too. `top` is the folder of the nearest entry: the top of the work tree
+ * that git reads once that entry is sound again.
  */
-function walkGitEntries(cwd: string): { files: string[]; hooks: string[] } {
+function walkGitEntries(cwd: string): {
+  files: string[]
+  hooks: string[]
+  top: string | undefined
+} {
   const files: string[] = []
   const hooks: string[] = []
+  let top: string | undefined
   const start = resolvePath(cwd)
   for (const from of unique([start, realOf(start)])) {
     for (let folder = from; ; folder = dirname(folder)) {
       const dotGit = join(folder, ".git")
       if (isFolder(dotGit)) {
+        top ??= folder
         // No rule on the folder itself: git writes inside it at each commit.
         pinGitFolder(dotGit, files, hooks)
       } else if (isSmallFile(dotGit, MAX_POINTER_BYTES)) {
+        top ??= folder
         files.push(dotGit)
         const line = readSmall(dotGit)
           ?.split("\n")
@@ -637,7 +666,7 @@ function walkGitEntries(cwd: string): { files: string[]; hooks: string[] } {
       if (dirname(folder) === folder) break
     }
   }
-  return { files: unique(files), hooks: unique(hooks) }
+  return { files: unique(files), hooks: unique(hooks), top }
 }
 
 /** Adds the rules of one git folder and of the shared folder it names. */
@@ -671,6 +700,20 @@ function isSmallFile(path: string, bytes: number): boolean {
     return stat.isFile() && stat.size <= bytes
   } catch {
     return false
+  }
+}
+
+/**
+ * Whether the path is there but the runner cannot read it, as when a folder
+ * above it has mode 000. A path that is not there is not hidden.
+ */
+function unreadable(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK)
+    return false
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code !== "ENOENT" && code !== "ENOTDIR"
   }
 }
 

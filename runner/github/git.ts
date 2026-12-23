@@ -522,8 +522,10 @@ export async function includePaths(
   file: string,
   limitMs = LOCAL_LIMIT_MS,
 ): Promise<{ includes: string[]; hooks: string[] }> {
+  // From `/`: git looks for a repository in its cwd and the folders above
+  // it first, and a bad `.git` file there fails the read.
   const done = await git(
-    dirname(file),
+    "/",
     [
       "config",
       "--file",

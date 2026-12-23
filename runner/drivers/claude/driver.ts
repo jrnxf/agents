@@ -1189,8 +1189,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   ]
   // The git folders of the thread's checkout and the files that the global
   // git config includes, read once with the runner's git as the driver
-  // starts. It never rejects: each query awaits it.
+  // starts. Each query awaits it. It rejects only for a git config that the
+  // runner cannot read, and then each turn ends with the reason.
   const checkoutDeny = readCheckoutDeny(config.cwd)
+  // A rejection before the first query is not an unhandled one.
+  checkoutDeny.catch(() => undefined)
 
   function queryOptions(
     q: Live,

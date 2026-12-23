@@ -73,3 +73,6 @@ Issue 21 (PR 642). Issue 24 has the same gap for the Codex and ACP drivers.
 ## Follow-up
 
 - A last `core.hooksPath` value of `%(prefix)/` or an empty value gets no rule, with a warning. git 2.54.0 does not fall back to an earlier value there: a commit ran no hook in either case. A rule for `%(prefix)/` needs the prefix of the owner's git, not the runner's.
+- A FIFO in place of an included file holds the `--show-origin` read of `core.hooksPath` for its time limit twice, about 20s, and the include read skips it, so the rules that it would give are lost (review of 86cd4344). No thread can make one today: each include target has an exact rule. The fix: end each turn with the reason, as for a file that the runner cannot read.
+- The include read takes at most 20 files, breadth first. So the includes of the repository and worktree configs can take the places of a deeper chain of the global config. A file past the limit gets its rule, but its own includes get none. Only the owner can add such includes, as each config has an exact rule. The fix: give each root its own count.
+- The `core.hooksPath` warning for a `~` value shows `~` twice (`shown` in `readCheckoutDeny`). Show it once.

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -236,6 +237,64 @@ describe("the deny rules that the driver reads as it starts", () => {
     }
   })
 
+  test("a checkout whose HEAD a thread broke keeps the rule of its relative core.hooksPath", async () => {
+    // Bug: one session breaks `.git/HEAD`, so git reads no top as the next
+    // session starts, and `.githooks` got no rule. That session restores
+    // `HEAD` and writes `.githooks/pre-commit`, which the owner's next
+    // commit runs. In a checkout inside another one, git reads the outer
+    // top, and the rule went to the outer `.githooks`.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-head-")))
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const outer = join(root, "outer")
+      const repo = join(outer, "repo")
+      git(root, "init", "-q", outer)
+      git(outer, "init", "-q", repo)
+      git(repo, "config", "core.hooksPath", ".githooks")
+      for (const top of [repo, outer]) {
+        writeFileSync(join(top, ".git", "HEAD"), "garbage\n")
+        const rules = await readCheckoutDeny(repo, join(root, "home"), {})
+
+        expect(covers(rules, join(repo, ".githooks", "pre-commit"))).toBe(true)
+      }
+      // With no `.git` above a folder, a later `git init` puts the top there.
+      const plain = join(root, "plain")
+      mkdirSync(plain)
+      writeFileSync(join(root, "global"), "[core]\n\thooksPath = .githooks\n")
+      const rules = await readCheckoutDeny(plain, join(root, "home"), {
+        GIT_CONFIG_GLOBAL: join(root, "global"),
+      })
+
+      expect(covers(rules, join(plain, ".githooks", "pre-commit"))).toBe(true)
+    } finally {
+      warn.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.skipIf(process.getuid?.() === 0)(
+    "a checkout whose git folder the runner cannot read gets no turn",
+    async () => {
+      // Bug: one session runs `chmod 000 .git`, which the sandbox lets pass,
+      // so neither git nor the walk reads the config as the next session
+      // starts, and its core.hooksPath and includes got no rule. That
+      // session runs `chmod 755 .git` and writes the hook.
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-mode-")))
+      const repo = join(root, "repo")
+      try {
+        git(root, "init", "-q", repo)
+        chmodSync(join(repo, ".git"), 0o000)
+
+        await expect(
+          readCheckoutDeny(repo, join(root, "home"), {}),
+        ).rejects.toThrow(join(repo, ".git", "config"))
+      } finally {
+        chmodSync(join(repo, ".git"), 0o755)
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
+
   test("a thread cannot edit a file that the global git config includes, and the read stays in the home folder", async () => {
     // Bug: a thread edits a file that `~/.gitconfig` includes, to set
     // `core.fsmonitor` for each checkout of the owner, or edits the system
@@ -259,6 +318,10 @@ describe("the deny rules that the driver reads as it starts", () => {
         "[include]\n\tpath = a.inc\n\tpath = ../../outside/c.inc\n",
       )
       writeFileSync(join(home, "b.inc"), "[include]\n\tpath = ~/.gitconfig\n")
+      // A bad `.git` beside an included file does not stop its read. A
+      // thread in the home folder can write one: the sandbox refused only
+      // the `.git` of the session folder (live run of Claude Code 2.1.332).
+      writeFileSync(join(home, "inc", ".git"), "junk\n")
       writeFileSync(join(outside, "c.inc"), "[include]\n\tpath = d.inc\n")
       const system = join(outside, "gitconfig")
       writeFileSync(system, `[include]\n\tpath = ${home}/system.inc\n`)
