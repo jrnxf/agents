@@ -2,7 +2,7 @@
 // an approval with no answer yet, or a question. The owner label, the cards
 // in the thread and the rows that answer a card in place all read this one
 // view model. Pure: no React, no DOM, no clock.
-import { approvalPartsSchema, replayQuestions } from "../protocol"
+import { approvalPartsReadSchema, replayQuestions } from "../protocol"
 
 import type {
   ApprovalEvent,
@@ -86,7 +86,7 @@ export function isApprovalUpdateEvent(event: {
  * pieces.
  */
 function partsOf(raw: unknown): { parts?: ApprovalParts } {
-  const checked = approvalPartsSchema.safeParse(raw)
+  const checked = approvalPartsReadSchema.safeParse(raw)
   if (!checked.success) return {}
   const { question, effect, fields, options } = checked.data
   const parts: ApprovalParts = {

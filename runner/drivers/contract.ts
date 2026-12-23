@@ -11,6 +11,7 @@
 // behind it stays in its own test file.
 
 import {
+  approvalEventSchema,
   deltaEventSchema,
   resultEventSchema,
   storedEventBodySchema,
@@ -329,6 +330,18 @@ export function driverContract(
         const made = make("approval", record.sink)
         await made.driver.start("turn-1", draft("d1", "Read the note."))
         await record.asked()
+        // An approval is an event of the log once the host gives it an id,
+        // so a bad piece of its parts fails here, not in the card.
+        for (const call of record.calls) {
+          if (call.kind !== "approval") continue
+          const event = {
+            ...call.request,
+            type: "approval",
+            id: "a1",
+            state: "pending",
+          }
+          expect(approvalEventSchema.safeParse(event).success).toBe(true)
+        }
         await made.driver.stop("turn-1")
         const outcome = await record.ended("turn-1")
         await settle()

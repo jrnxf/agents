@@ -12,6 +12,7 @@ import {
   type OpenQuestionCard,
   type ThreadRow,
 } from "@jrnxf/agents/chat/client"
+import { textPartSchema, type TextPart } from "@jrnxf/agents/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   GitPullRequestIcon,
@@ -33,8 +34,6 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-
-import type { TextPart } from "@jrnxf/agents/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 
@@ -236,10 +235,8 @@ function HiddenChip({
 
 /** A piece that the card can draw: text, or a hidden character. */
 function drawable(part: unknown): part is TextPart {
-  if (typeof part === "string") return true
-  if (typeof part !== "object" || part === null) return false
-  const code = (part as { hidden?: unknown }).hidden
-  return Number.isInteger(code) && Number(code) >= 0 && Number(code) <= 0x10ffff
+  // The one rule of the protocol, so the card and the schema cannot drift.
+  return textPartSchema.safeParse(part).success
 }
 
 /**

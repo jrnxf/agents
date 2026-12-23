@@ -501,10 +501,19 @@ export const textPartSchema = z.union([
 
 const textPartsSchema = z.array(textPartSchema)
 
-// A list with a piece that a reader does not know (a newer kind, a bad
-// value) reads as absent, so the card shows that text as it is and the
-// rest of the event still counts.
+// The pieces that a writer sends: each list must hold only text and hidden
+// characters, so a driver that writes a bad piece fails its contract.
 export const approvalPartsSchema = z.looseObject({
+  question: textPartsSchema.optional(),
+  effect: textPartsSchema.optional(),
+  fields: z.array(textPartsSchema).optional(),
+  options: z.array(textPartsSchema).optional(),
+})
+
+// The pieces as a reader takes them: a list with a piece that it does not
+// know (a newer kind, a bad value) reads as absent, so the card shows that
+// text as it is.
+export const approvalPartsReadSchema = z.looseObject({
   question: textPartsSchema.optional().catch(undefined),
   effect: textPartsSchema.optional().catch(undefined),
   fields: z.array(textPartsSchema).optional().catch(undefined),
@@ -528,8 +537,7 @@ export const approvalEventSchema = z.looseObject({
   calls: z.number(),
   state: z.literal("pending"),
   options: z.array(approvalOptionSchema).optional(),
-  // Parts that are not an object read as absent: the card shows its texts.
-  parts: approvalPartsSchema.optional().catch(undefined),
+  parts: approvalPartsSchema.optional(),
 })
 
 export const approvalUpdateEventSchema = z.looseObject({
