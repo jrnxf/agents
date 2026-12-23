@@ -11,7 +11,10 @@
 // real guard is what the hub and the runner send. Dropping a field is how a
 // reader ignores it (rule 7), so a newer optional field breaks no reader.
 //
-// Each URL of a hub is `https:`. A credential goes to that URL as a bearer.
+// Each URL of a hub that a credential goes to as a bearer is `https:`, or
+// `http:` on a loopback address (127.0.0.0/8 or `[::1]`, never `localhost`).
+// The link of a pairing follows the rule of `PUBLIC_ORIGIN` instead, so it
+// alone may use `http://localhost`.
 //
 // A delete path of the hub answers 204 with no body.
 import { z } from "zod"
@@ -66,8 +69,104 @@ const name = z
   })
 /** A time in ms on the clock of the hub. */
 const time = z.number()
-/** The URL of a hub. Never `http:`: the line and each request carry a credential. */
-const httpsUrl = z.url({ protocol: /^https$/ })
+
+/**
+ * True for the host of a parsed URL that is an address of this computer:
+ * 127.0.0.0/8 or `[::1]`. The URL parser writes an IPv4 address in its
+ * dotted form (`127.1.` is `127.0.0.1`), so the check reads the parsed host,
+ * never the raw text. Another form of an IPv6 address does not count.
+ */
+function isLoopbackAddress(hostname: string): boolean {
+  return (
+    hostname === "[::1]" ||
+    /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(hostname)
+  )
+}
+
+/**
+ * True for the host of a parsed URL that names this computer: a loopback
+ * address or `localhost`. The URL parser lowercases the host. `localhost.`
+ * with its trailing dot and a subdomain such as `localhost.example.com` do
+ * not count.
+ */
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || isLoopbackAddress(hostname)
+}
+
+/**
+ * True when a URL may carry a credential or a `Secure` cookie: `https:`, or
+ * `http:` on a loopback host. Traffic to a loopback host never leaves the
+ * computer, and Chromium treats such an origin as secure, so it keeps a
+ * `Secure` cookie there. Safari does not, so a browser sign-in on loopback
+ * `http:` works in Chromium only. On any other `http:` host, every browser
+ * drops the `__Host-` cookie of the sign-in, and the network can read the
+ * credential. Parsed with `new URL`, so userinfo such as
+ * `http://localhost@evil.example` names the host `evil.example`.
+ */
+export function allowsOrigin(value: string | URL): boolean {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return false
+  }
+  if (url.protocol === "https:") return true
+  return url.protocol === "http:" && isLoopbackHost(url.hostname)
+}
+
+/** The parsed URL, or null when the text is not a URL. */
+function parsedUrl(value: string): URL | null {
+  try {
+    return new URL(value)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The link of a pairing, as the hub writes it from `PUBLIC_ORIGIN`: the
+ * rule of `allowsOrigin`, with no user name or password. A person opens it
+ * in a browser.
+ */
+const hubLink = z.string().refine(
+  (value) => {
+    const url = parsedUrl(value)
+    return (
+      url !== null &&
+      url.username === "" &&
+      url.password === "" &&
+      allowsOrigin(url)
+    )
+  },
+  { message: "A pairing link is https, or http on a loopback host" },
+)
+
+/**
+ * The URL of a hub that a runner or the app sends a credential to: `https:`,
+ * or `http:` on a loopback address (127.0.0.0/8 or `[::1]`), with no user
+ * name or password. It parses as its origin. `localhost` does not count: it
+ * can name both `127.0.0.1` and `[::1]`, so a second process on `[::1]` at
+ * the port of a hub on `127.0.0.1` would get the credential.
+ */
+const hubUrl = z.string().transform((value, ctx) => {
+  const url = parsedUrl(value)
+  if (
+    url !== null &&
+    url.username === "" &&
+    url.password === "" &&
+    (url.protocol === "https:" ||
+      (url.protocol === "http:" && isLoopbackAddress(url.hostname)))
+  ) {
+    return url.origin
+  }
+  ctx.issues.push({
+    code: "custom",
+    input: value,
+    message:
+      "A hub URL is https, or http on 127.0.0.0/8 or [::1], with no user name or password",
+  })
+  return z.NEVER
+})
 
 // --- The pairings -------------------------------------------------------------
 
@@ -84,8 +183,11 @@ export const pairingSchema = z.looseObject({
   kind: accessKindSchema,
   /** The 12 characters of the code, with no dashes. */
   code: z.string().min(1),
-  /** `https://<hub>/pair#<code>`. The code sits in the fragment. */
-  link: httpsUrl,
+  /**
+   * `https://<hub>/pair#<code>`, or `http:` on a loopback host for a hub
+   * on this computer. The code sits in the fragment.
+   */
+  link: hubLink,
   expiresAt: time,
 })
 export type Pairing = z.infer<typeof pairingSchema>
@@ -230,13 +332,13 @@ export const runnerHubSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("none") }),
   z.object({
     state: z.literal("paired"),
-    url: httpsUrl,
+    url: hubUrl,
     hub: z.object({ id: z.string().min(1), name: z.string() }),
     line: z.boolean(),
   }),
   z.object({
     state: z.literal("refused"),
-    url: httpsUrl,
+    url: hubUrl,
     code: z.string(),
   }),
 ])
@@ -247,7 +349,7 @@ export type RunnerHub = z.infer<typeof runnerHubSchema>
  * redeems the code, keeps its credential and opens the line.
  */
 export const runnerHubPairSchema = z.looseObject({
-  url: httpsUrl,
+  url: hubUrl,
   code: z.string().min(1).max(64),
 })
 export type RunnerHubPair = z.infer<typeof runnerHubPairSchema>

@@ -1,3 +1,4 @@
+import { allowsOrigin } from "@jrnxf/agents/chat/protocol"
 import { createHash, createPrivateKey } from "node:crypto"
 import { isIP } from "node:net"
 import { z } from "zod"
@@ -46,7 +47,9 @@ const origin = z.url().transform((value, ctx) => {
             ? "must not hold a hash"
             : url.origin === "null"
               ? "must be an http or https origin"
-              : null
+              : !allowsOrigin(url)
+                ? "must use https, unless its host is 127.0.0.1, [::1] or localhost"
+                : null
   if (problem) {
     ctx.issues.push({ code: "custom", message: problem, input: value })
     return z.NEVER

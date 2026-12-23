@@ -3,6 +3,7 @@
 // id opens the thread view or the run page (thread screens spec 6.3, item
 // 8). The thread route opens this page when the source holds the id.
 import { useQuery } from "@tanstack/react-query"
+import { useRouterState } from "@tanstack/react-router"
 import * as React from "react"
 
 import {
@@ -121,6 +122,8 @@ export function ProtocolThreadPage({
     [client, threadId, summaries],
   )
   const withDown = down === undefined ? slots : { ...slots, down }
+  // A hit of the log search opens the thread at its entry.
+  const openAt = useRouterState({ select: (s) => s.location.state.openAt })
   return (
     <ThreadActionsProvider client={client} threadId={threadId}>
       <ThreadView
@@ -128,6 +131,7 @@ export function ProtocolThreadPage({
         info={info}
         threadId={threadId}
         slots={withDown}
+        openAt={openAt}
       />
     </ThreadActionsProvider>
   )
