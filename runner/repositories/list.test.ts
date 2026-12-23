@@ -1062,8 +1062,8 @@ describe("the trust mark", () => {
 
 describe("the marks of the first start", () => {
   /**
-   * A store of the first round: the tables of schema version 9, with a
-   * thread in each folder. The version 10 step adds the list and its marks.
+   * A store of the first round: the tables of schema version 10, with a
+   * thread in each folder. The version 11 step adds the list and its marks.
    */
   function firstRoundStore(places: string[]): string {
     const folder = tempFolder("runner-trust-store-")
@@ -1079,7 +1079,7 @@ describe("the marks of the first start", () => {
         JSON.stringify({ folder: place }),
       )
     }
-    db.exec("PRAGMA user_version = 9")
+    db.exec("PRAGMA user_version = 10")
     db.close()
     return folder
   }
