@@ -224,8 +224,8 @@ function* linesOutsideCode(text: string): Generator<string> {
     const found = breaks.exec(text)
     const line = text.slice(from, found?.index ?? text.length).trim()
     if (fence !== null) {
-      const run = FENCE_ALONE.exec(line)?.[1]
-      if (run?.[0] === fence[0] && run.length >= fence.length) fence = null
+      const run = FENCE_ALONE.exec(line)?.[1] ?? ""
+      if (run[0] === fence[0] && run.length >= fence.length) fence = null
     } else {
       const open = FENCE_OPEN.exec(line)?.[1]
       // A run of backticks with a backtick after it opens a code span.
