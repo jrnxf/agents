@@ -419,6 +419,10 @@ test("the runner sends a machine frame at once and each 60s", async () => {
     const machines = () =>
       socket.sent.filter((frame) => frame.type === "machine").length
     expect(machines()).toBe(1)
+    // The stub reaches the free-disk read: 1,000 blocks of 4,096 bytes.
+    expect(
+      socket.sent.find((frame) => frame.type === "machine")?.disk,
+    ).toEqual({ free: 4_096_000 })
     await clock.advance(30_000)
     socket.on.message(JSON.stringify({ type: "pong" }))
     await clock.advance(29_999)
