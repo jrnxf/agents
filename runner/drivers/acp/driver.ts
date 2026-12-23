@@ -396,6 +396,8 @@ export function makeAcpDriver(
   let proc: Proc | null = null
   let live: Turn | null = null
   const turns = new Map<string, Turn>()
+  // Makes the id of each line for the owner unique, as the Codex driver does.
+  let notices = 0
   let last: Promise<void> = Promise.resolve()
   let idle: unknown = null
   let disposed = false
@@ -583,13 +585,26 @@ export function makeAcpDriver(
       return { outcome: { outcome: "selected", optionId } }
     } catch (error) {
       // The approval closed with no answer. A refused ask never reached the
-      // owner: a reject option lets the turn go on, where cancelled would
-      // end it.
+      // owner: a reject-once option lets the turn go on, where cancelled
+      // would end it, and a line tells the owner why. Reject-always would
+      // deny the next calls of the tool too, so it is never picked.
       if (error instanceof AskRefused) {
         log(`runner: ${error.message}`)
-        const optionId = chosen({ answer: "deny" }, params.options)
-        if (optionId !== null)
-          return { outcome: { outcome: "selected", optionId } }
+        if (!turn.finished) {
+          notices += 1
+          emit(
+            turn,
+            map.notice(
+              agent.name,
+              `${turn.id}:${call.toolCallId}:runner:${notices}`,
+              error.message,
+            ),
+          )
+        }
+        const once = params.options.find((one) => one.kind === "reject_once")
+        if (once !== undefined) {
+          return { outcome: { outcome: "selected", optionId: once.optionId } }
+        }
       }
       return cancelled
     } finally {

@@ -16,7 +16,7 @@ wait
 export type HungPodman = {
   /** The path of the stand-in. */
   binary: string
-  /** The process of the child of each command that hung. */
+  /** The process of the child of each command that hung. Empty when none started. */
   children(): Promise<number[]>
   remove(): Promise<void>
 }
@@ -29,8 +29,14 @@ export async function writeHungPodman(): Promise<HungPodman> {
   return {
     binary,
     async children() {
-      const text = await readFile(`${binary}.children`, "utf8")
-      return text.trim().split("\n").map(Number)
+      // No file: no command started its child.
+      const text = await readFile(`${binary}.children`, "utf8").catch(
+        (error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""
+          throw error
+        },
+      )
+      return text.trim() === "" ? [] : text.trim().split("\n").map(Number)
     },
     async remove() {
       await rm(folder, { recursive: true, force: true })

@@ -3,7 +3,7 @@
 // of a diff with the line numbers of the new file. The run view picks a
 // block from the output format of the tool, never from its name. No React
 // and no DOM, so `bun test` covers it.
-import { toolArgument } from "../protocol"
+import { toolArgument, type Json } from "../protocol"
 import { callPhase, type ApiJsonObject, type StreamStep } from "./run-stream"
 
 // The summary of a thread picks its argument with the same function
@@ -326,4 +326,86 @@ export function diffView(step: StreamStep): DiffView | null {
     removed: hunks.cut ? null : hunks.removed,
     lines: hunks.lines,
   }
+}
+
+/* ------------------------------------------------------------------
+   The whole text of a cut (protocol issue 15)
+------------------------------------------------------------------ */
+
+/** A part of a step that the runner can cut. */
+export type CutPart = "output" | "input" | "text"
+
+/**
+ * The files that hold the whole strings of one part of a step: one for an
+ * output or a text, one for each cut string of an input. A cut with no file
+ * (`file: null`), or with an id that is not a hash, has none, and keeps its
+ * cut text. Null when no cut of the
+ * part has a file: then the part shows no action.
+ */
+export function wholeFiles(step: StreamStep, part: CutPart): string[] | null {
+  const files = (step.cuts ?? []).flatMap((cut) =>
+    cut.path[0] === part && isFileId(cut.file) ? [cut.file] : [],
+  )
+  return files.length === 0 ? null : files
+}
+
+/**
+ * Whether `file` names a file of the runner: the hash of its bytes, 64 hex
+ * characters. Another id is never fetched, as no runner holds it.
+ */
+export function isFileId(file: string | null): file is string {
+  return file !== null && /^[0-9a-f]{64}$/.test(file)
+}
+
+/** A copy of `value` with `text` at `path`. A path that leads nowhere changes nothing. */
+function putAt(
+  value: Json,
+  path: readonly (string | number)[],
+  text: string,
+): Json {
+  const [key, ...rest] = path
+  if (key === undefined) return typeof value === "string" ? text : value
+  if (Array.isArray(value) && typeof key === "number" && key < value.length) {
+    const copy = [...value]
+    copy[key] = putAt(value[key] ?? null, rest, text)
+    return copy
+  }
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof key === "string" &&
+    key in value
+  ) {
+    return { ...value, [key]: putAt(value[key] ?? null, rest, text) }
+  }
+  return value
+}
+
+/**
+ * The step with the whole strings of one part in place of the cut ones.
+ * `texts` maps a file id to its whole text. A cut whose text is not there
+ * keeps its cut string.
+ */
+export function withWholeText(
+  step: StreamStep,
+  part: CutPart,
+  texts: ReadonlyMap<string, string>,
+): StreamStep {
+  let next = step
+  for (const cut of step.cuts ?? []) {
+    if (cut.path[0] !== part || cut.file === null) continue
+    const text = texts.get(cut.file)
+    if (text === undefined) continue
+    if (part === "output" && cut.path.length === 1) {
+      next = { ...next, output: text }
+    } else if (part === "text" && cut.path.length === 1) {
+      next = { ...next, text }
+    } else if (part === "input" && next.input !== null) {
+      const input = putAt(next.input, cut.path.slice(1), text)
+      if (typeof input === "object" && input !== null && !Array.isArray(input))
+        next = { ...next, input }
+    }
+  }
+  return next
 }

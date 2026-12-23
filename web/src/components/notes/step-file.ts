@@ -24,6 +24,11 @@ export function stepDiff(step: StreamStep): StepDiffData | null {
   if (isBuiltinStep(step)) {
     // A failed Edit or Write changed nothing, so it has no diff.
     if (step.status === "error" || step.isError) return null
+    // A cut input holds only the start of its text, so a diff from it would
+    // be wrong. With no result diff, the row opens the whole call instead
+    // (protocol issue 15).
+    const cutInput = (step.cuts ?? []).some((cut) => cut.path[0] === "input")
+    if (cutInput && step.resultDiff === undefined) return null
     return builtinDiff(step)
   }
   if (step.format !== "diff" || step.output === null) return null

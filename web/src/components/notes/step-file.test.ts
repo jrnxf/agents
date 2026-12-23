@@ -95,6 +95,22 @@ describe("the diff of a step in a runner thread", () => {
     })
   })
 
+  // Risk: a cut input holds only the start of the old and new text, so a
+  // diff built from it shows lines the file never had. The row must keep
+  // the action that opens the whole call, unless the result has the diff.
+  test("an Edit with a cut input and no result diff gets no diff", () => {
+    const edit = stepsOf(recordedThread()).find(
+      (step) => step.toolName === "Edit",
+    )
+    expect(edit).toBeDefined()
+    if (edit === undefined) return
+    const cuts = [{ path: ["input", "new_string"], bytes: 90_000, file: null }]
+    const { resultDiff: _resultDiff, ...noResult } = edit
+    expect(stepDiff({ ...noResult, cuts })).toBeNull()
+    const resultDiff = "@@ -1,1 +1,1 @@\n-a\n+b\n"
+    expect(stepDiff({ ...noResult, cuts, resultDiff })).not.toBeNull()
+  })
+
   // Bug: the anchor stored the absolute path of the file. Notes spec 5.4
   // asks for the path from the root of the place, and an anchor stays in the
   // log for good.
