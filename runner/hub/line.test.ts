@@ -349,3 +349,20 @@ test("a line that a welcome stopped connects again after a wake", async () => {
     await line.stop()
   }
 })
+
+test("a foreign server with a bad version keeps the credential", async () => {
+  // Sign-in spec 5.8: the hub id before the version. The server got the
+  // credential with the upgrade, so the refusal must drop it.
+  const { line, sockets, refused, pairing } = startLine()
+  await settle()
+  await answer(last(sockets), { type: "welcome", version: 0, hub: "hub-2" })
+  expect(last(sockets).closed).toBe(1000)
+  expect(refused).toEqual(["hub_mismatch"])
+  expect(await pairing.line()).toBeNull()
+  expect(await line.state()).toEqual({
+    state: "refused",
+    url: PAIRED.url,
+    code: "hub_mismatch",
+  })
+  await line.stop()
+})

@@ -526,14 +526,17 @@ export function openHubLine(options: HubLineOptions): HubLine {
         typeof value === "object" && value !== null && "type" in value
           ? value.type
           : undefined
-      // A `welcome` with no hub id, or an empty one, comes from a hub older
-      // than this runner (thread protocol spec 5.7). A `welcome` whose
-      // version fails the version rule of `lineWelcomeSchema` names a
-      // version that this runner does not speak (spec 5.10). Both stop the
-      // tries. Any other `welcome` that fails its schema is a bad frame: the
-      // line closes at once and connects again with the backoff, as for the
-      // 4400 of the hub (hub copy spec 5.2). Else the line would wait for a
-      // `welcome` that does not come.
+      // A `welcome` that fails its schema:
+      // - no hub id, or an empty one: a hub older than this runner (thread
+      //   protocol spec 5.7). The tries stop.
+      // - a hub id, so the version fails the version rule: `welcome` checks
+      //   the id before the version, so a server with another id never
+      //   keeps the credential (sign-in spec 5.8).
+      // - a hub id of another type and a bad version: a version that this
+      //   runner does not speak (spec 5.10). The tries stop.
+      // - else a bad frame: the line closes at once and connects again with
+      //   the backoff, as for the 4400 of the hub (hub copy spec 5.2). Else
+      //   the line would wait for a `welcome` that does not come.
       const field = (name: string): unknown =>
         typeof value === "object" && value !== null && name in value
           ? (value as Record<string, unknown>)[name]
@@ -546,6 +549,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
           "version_hub",
           "The hub is older than this runner. Update the hub.",
         )
+        return
+      }
+      if (type === "welcome" && typeof hub === "string") {
+        await welcome(line, value)
         return
       }
       if (
@@ -586,7 +593,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (each.type !== "welcome" && !line.welcomed) return
     switch (each.type) {
       case "welcome":
-        await welcome(line, each.version, each)
+        await welcome(line, each)
         return
       case "want":
       case "ack": {
@@ -642,16 +649,21 @@ export function openHubLine(options: HubLineOptions): HubLine {
     })
   }
 
-  async function welcome(
-    line: Connection,
-    version: number,
-    frame: HubFrame & { type: "welcome" },
-  ): Promise<void> {
+  /**
+   * The first frame of the hub: a `welcome` that passed its schema, or one
+   * with a hub id and a version that fails the version rule. `frame` stops
+   * a hub with no id.
+   */
+  async function welcome(line: Connection, frame: unknown): Promise<void> {
     if (line.welcomed) return
     // The hub id first: a foreign server must not keep the credential as a
-    // hub of another version would. The frame passed the schema of
-    // `welcome`, so the check gives "go" or "stop" for another id. `frame`
-    // stops a hub with no id. Each answer still has its own path here.
+    // hub of another version would. Each answer has its own path here.
+    const field = (name: string): unknown =>
+      typeof frame === "object" && frame !== null && name in frame
+        ? (frame as Record<string, unknown>)[name]
+        : undefined
+    const hub = field("hub")
+    const version = field("version")
     let next: WelcomeNext | "threw"
     try {
       next = await checkWelcome(pairing, line.paired, frame, log)
@@ -676,27 +688,27 @@ export function openHubLine(options: HubLineOptions): HubLine {
       return
     }
     if (next === "stop") {
-      if (!lineWelcomeSchema.shape.version.safeParse(frame.version).success) {
-        // A version that this runner does not speak (thread protocol spec
-        // 5.10). The pairing stays.
-        close(line, 1000, "version_hub")
-        stopTries(
-          "version_hub",
-          "The hub sent a version that this runner does not speak. Update the hub.",
-        )
+      if (typeof hub === "string" && hub !== line.paired.hub.id) {
+        // Another hub id. `check.ts` recorded the refusal, so
+        // `pairing.line()` gives null.
+        close(line, 1000, "hub_mismatch")
+        endWake()
         return
       }
-      // Another hub id. `check.ts` recorded the refusal, so `pairing.line()`
-      // gives null.
-      close(line, 1000, "hub_mismatch")
-      endWake()
+      // The right hub with a version that this runner does not speak
+      // (thread protocol spec 5.10). The pairing stays.
+      close(line, 1000, "version_hub")
+      stopTries(
+        "version_hub",
+        "The hub sent a version that this runner does not speak. Update the hub.",
+      )
       return
     }
     if (version !== PROTOCOL_VERSION) {
       close(line, 1000, "version_hub")
       stopTries(
         "version_hub",
-        `The hub speaks protocol version ${version}, which this runner does not. Update the hub.`,
+        `The hub speaks protocol version ${String(version)}, which this runner does not. Update the hub.`,
       )
       return
     }
