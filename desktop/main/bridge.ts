@@ -244,7 +244,11 @@ function streamOf(
 
 /** What the relay does at each end of one request. */
 type RelayHooks = {
-  /** How long the source has to start its answer. */
+  /**
+   * How long the source has to start its answer to a request with no body.
+   * A request with a body gets the longer of this and `sendIdleMs` after
+   * the flush.
+   */
   timeoutMs: number
   /** How long one write of the request body may wait for the source. */
   sendIdleMs: number
