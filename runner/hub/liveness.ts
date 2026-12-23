@@ -1,6 +1,6 @@
 // The liveness of the line of the runner to the hub (hub copy spec 5.3).
 // Each number of that section lives here, and only here. No data gives the
-// numbers 20s, 45s and 60s: a test with a fake clock guards each one
+// numbers 20s and 45s: a test with a fake clock guards each one
 // (`liveness.test.ts`).
 //
 // A Mac sleeps, and a socket that died in a sleep gives no close event. So
@@ -55,7 +55,7 @@ export const systemTimers: Timers = {
 
 /**
  * The wait before try number `attempt` (0 for the first try after a drop):
- * 1s, then double, at most 60s, with full jitter.
+ * 1s, then double, at most 5s, with full jitter.
  */
 export function backoffDelay(attempt: number, random: number): number {
   const cap = Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** attempt)

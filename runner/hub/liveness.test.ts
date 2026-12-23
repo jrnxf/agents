@@ -278,7 +278,7 @@ test("a server that pings and never welcomes is dropped and tried again", async 
 test("a wake waits for the backoff", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
-  // Six refused upgrades: the next wait of the backoff is about 60s.
+  // Six refused upgrades: the next wait of the backoff is about 5s.
   for (let i = 0; i < 6; i++) {
     await refuseUpgrade(sockets)
     await waitForConnect(clock, sockets)

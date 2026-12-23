@@ -172,7 +172,7 @@ The known flaw of a long socket is a socket that died in a sleep and gives no cl
 - **What stops the tries**: 4401, 4403, 4426, and a 401 on the upgrade. The runner shows the reason in `GET /v1/hub` (sign-in spec section 5.8).
 - **After each connect**, the runner sends `hello`, then `index`. The copy rules do the rest (protocol section 5.7). No other state carries across a drop.
 
-No data gives the numbers 20s, 45s and 60s. They are constants in one file. The build adds a test with a fake clock for each one.
+No data gives the numbers 20s and 45s. They are constants in one file. The build adds a test with a fake clock for each one.
 
 ### 5.4 Versions on the line
 
