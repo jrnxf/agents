@@ -652,6 +652,56 @@ test("a token split by an escape that a delta break cuts leaves no raw piece", (
   for (let at = 0; at + 6 <= token.length; at++) {
     expect(shown).not.toContain(token.slice(at, at + 6))
   }
+  // The same before a cut `\` or `\u`, and before a cut colour code that a
+  // stored event sends out alone.
+  const long = `${token.slice(0, 30)}${token.slice(25, 38)}`
+  const glued = "sFVwNf1UicS1CcJsmVkCiYQqsGy0lZvMpYDBDcO1mJJ"
+  const more = [
+    [token, "text.delta", [` ${long}\\`, "x done"]],
+    [token, "text.delta", [` ${long}\\u0`, "041 done"]],
+    [
+      glued,
+      "tool.output",
+      [`\\u00e9BDcO1mJJNf1UicS\u001b[${"1".repeat(14)}`, "stored", "111h."],
+    ],
+  ] as const
+  for (const [secret, type, parts] of more) {
+    const record = recordingSink()
+    const sink = redactedSink(record.sink, {
+      urls: { thread: "", pr: "", chat: "" },
+      token: secret,
+    })
+    for (const text of parts) {
+      if (text === "stored") {
+        sink.event("turn-1", {
+          type: "tool.input",
+          step: 1,
+          toolUseId: "u1",
+          toolName: "Bash",
+          input: {},
+        })
+      } else if (type === "tool.output") {
+        sink.live("turn-1", {
+          type,
+          step: 1,
+          toolUseId: "u2",
+          text,
+          stored: false,
+        })
+      } else {
+        sink.live("turn-1", { type, step: 1, text, stored: false })
+      }
+    }
+    sink.ended("turn-1", { result: stoppedResult(success) })
+    const seen = record.calls
+      .flatMap((call) =>
+        call.kind === "live" && "text" in call.delta ? [call.delta.text] : [],
+      )
+      .join("")
+    for (let at = 0; at + 6 <= secret.length; at++) {
+      expect(seen).not.toContain(secret.slice(at, at + 6))
+    }
+  }
 })
 
 // Bug: after the sink marked a whole token, the next delta dropped the token

@@ -292,14 +292,10 @@ export function redactedSink(
     if (escape === "") return tailOf(text, hold)
     const body = text.slice(0, text.length - escape.length)
     const from = body.length - tailOf(body, hold).length
-    // A colour code is a gap however it ends. So when the run before a cut
-    // colour code is longer than the hold, the run goes out now, marked as
-    // a run before a gap, and only the code waits.
-    if (
-      escape.startsWith("\x1b") &&
-      from > 0 &&
-      tokenChar.test(body.charAt(from - 1))
-    ) {
+    // A cut escape starts a gap or a character that the token does not
+    // hold. So when the run before it is longer than the hold, the run goes
+    // out now, marked as a run before a gap, and only the escape waits.
+    if (from > 0 && tokenChar.test(body.charAt(from - 1))) {
       return escape
     }
     // The run before a cut escape can end a whole escape, such as the `n`
@@ -344,7 +340,12 @@ export function redactedSink(
     // and end with other token characters glued to it.
     if (stream.broken || stream.gap) {
       const start = markStart(stream.edge, run, token)
-      if (start !== run) return start + escape
+      // A cut escape after the run is a gap too, so the rest of the run
+      // after the mark has its end marked as well.
+      if (start !== run && escape !== "") {
+        return mark + markEnd("", start.slice(mark.length), token) + escape
+      }
+      if (start !== run) return start
     }
     return markEnd(stream.edge, run, token) + escape
   }
@@ -420,7 +421,7 @@ export function redactedSink(
       text.slice(0, text.length - tail.length),
       stream.edge,
       stream.gap,
-      tail.startsWith("\x1b"),
+      tail !== "" && !tokenChar.test(tail.charAt(0)),
     )
     // A delta with no text to send yet sends nothing, unless it cuts. A mark
     // at the end of what goes out is the sink's, unless the agent wrote it:
