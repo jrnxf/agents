@@ -1,3 +1,5 @@
+import { mergeProps } from "@base-ui/react/merge-props"
+import { useRender } from "@base-ui/react/use-render"
 import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
@@ -22,19 +24,25 @@ const skeletonVariants = cva("animate-pulse motion-reduce:animate-none", {
   defaultVariants: { tone: "default", shape: "default" },
 })
 
+/** A <div> by default. Inside phrasing content, pass `render={<span />}`. */
 export function Skeleton({
   className,
   tone,
   shape,
+  render,
   ...props
-}: React.ComponentProps<"div"> &
+}: useRender.ComponentProps<"div"> &
   VariantProps<typeof skeletonVariants>): React.ReactElement {
-  return (
-    <div
-      className={cn(skeletonVariants({ tone, shape }), className)}
-      data-slot="skeleton"
-      aria-hidden
-      {...props}
-    />
-  )
+  return useRender({
+    defaultTagName: "div",
+    props: mergeProps<"div">(
+      {
+        className: cn(skeletonVariants({ tone, shape }), className),
+        "aria-hidden": true,
+      },
+      props,
+    ),
+    render,
+    state: { slot: "skeleton" },
+  })
 }
