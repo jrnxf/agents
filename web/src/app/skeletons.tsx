@@ -357,7 +357,7 @@ export function ScheduleSkeleton() {
 export function RunTranscriptSkeleton() {
   return (
     <div className="flex flex-col gap-4">
-      <Skeleton className="ml-auto h-10 w-48 rounded-2xl" />
+      <Skeleton className="ml-auto h-10 w-48 max-w-full rounded-2xl" />
       {[0, 1].map((step) => (
         <div key={step} className="grid gap-2 py-1">
           <Skeleton className="h-3.5 w-1/3" />
