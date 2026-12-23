@@ -329,6 +329,7 @@ export const runStartEventSchema = z.looseObject({
   tools: z.array(z.string()),
   sessionId: z.string(),
   resumed: z.boolean(),
+  origin: z.string().optional(),
 })
 
 const stepStartCommon = {

@@ -70,6 +70,11 @@ export type ProtocolClient = {
    * reference that a draft holds.
    */
   upload(file: Blob, name: string, signal?: AbortSignal): Promise<AttachmentRef>
+  /**
+   * The bytes of a file as text (`GET /v1/attachments/:id`): the whole
+   * string of a cut (protocol issue 15).
+   */
+  attachmentText(id: string, signal?: AbortSignal): Promise<string>
 }
 
 /** An error answer of the source: `{code, message}`. */
@@ -205,6 +210,14 @@ export function makeProtocolClient(
         signal === undefined ? {} : { signal },
       )
       return historyPageSchema.parse(page)
+    },
+    async attachmentText(id, signal) {
+      const response = await request(
+        `/v1/attachments/${encodeURIComponent(id)}`,
+        signal === undefined ? {} : { signal },
+      )
+      if (!response.ok) throw await failure(response)
+      return response.text()
     },
     thread(id) {
       return {

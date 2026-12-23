@@ -10,8 +10,10 @@ import {
   commandSchema,
   decide,
   effortOption,
+  ENTRY_MAX_BYTES,
   entryFrame,
   formatCursor,
+  messageFits,
   pageOf,
   parseCursor,
   readPageTurns,
@@ -483,6 +485,10 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       })
       return accepted(command)
     }
+    // The fake source runs no task: a stop of an unknown task has no
+    // effect, as on the runner.
+    case "task.stop":
+      return accepted(command)
     case "turn.retry":
     case "thread.delete":
       return notYet(command)
@@ -562,6 +568,23 @@ async function commands(
     )
   }
   const command = parsed.data
+  // As `refuseLargeMessage` of `runner/core/core.ts` (protocol issue 08): a
+  // message over the entry limit is refused, and the log gets no entry.
+  const draft =
+    command.type === "thread.create"
+      ? command.message
+      : command.type === "message.send"
+        ? command.draft
+        : null
+  if (draft !== null && !messageFits(draft)) {
+    return Response.json(
+      refused(
+        command,
+        REFUSAL.messageTooLarge,
+        `The message is over the size limit of an entry, ${ENTRY_MAX_BYTES / 1024} KiB. Send the text as a file.`,
+      ),
+    )
+  }
   if (thread === undefined) {
     if (command.type !== "thread.create") {
       return Response.json(
