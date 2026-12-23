@@ -1,6 +1,6 @@
 # Images across a whole Claude thread
 
-Status: not built. An open question waits for the owner.
+Status: closed for now (option A), measured 2026-12-23
 
 A follow-up of issue 10. The review of the Claude attachments pull request (PR 560) found that its limits hold for one message only. Spec: [the runner](../spec.md), section 5.9. Code: `imageBlockLimits` in `runner/drivers/claude/input.ts` (PR 560, not on main yet), and `chatImages` in `platform/attachments/limits.ts`.
 
@@ -40,6 +40,17 @@ Options:
 Recommendation: C, with a budget of 20 image blocks in the history and 16 MiB of image bytes, the same numbers as one message today. Reasons from the docs: 20 is the count at which the stricter 3,000 px rule starts, so the runner never needs to resize an image. 16 MiB is about 21.3 MiB of base64, far under the 128 MB of the first-party API, and under the 30 MB and 32 MB of the other partner platforms. It is over the 20 MB of Bedrock. No data here says which platform a runner reaches. If a runner must serve Bedrock, the byte budget must drop to about 12 MiB (16 MB of base64). No data exists on how often a real thread passes 20 images, so measure it first: count the images per thread in the store of the runner (`attachment_refs`) before the work starts. If no thread passes 10 images, take option A and close this issue.
 
 A limit of the session must not change the history that the SDK holds. The runner can only choose how it builds the next message. So the budget works on new messages: the images that the history already holds stay, and the next message sends its images as path lines when the budget is gone. That makes the budget a cap on growth, not a trim of the past. If the owner wants a trim of the past, that needs a compaction step, and it is a larger issue.
+
+## Measured
+
+The owner picked "measure first". On 2026-12-23, two aggregate queries read the store of the owner's runner. The store was open read-only with no lock (SQLite `mode=ro&immutable=1`), because the running runner holds an exclusive lock. Each query printed only counts, as lines of `images|threads`:
+
+- Query A, a lower bound: the image refs of each thread in `attachment_refs` (one row per thread and file, hub refs left out). It printed `0|7`.
+- Query B, the exact count: the image attachments that the `user.message` entries of each thread name. It printed `0|7`.
+
+So the store holds 7 threads, and none of them has an image. The open with no lock reads only the main file of the database: writes since the last checkpoint of its WAL may not show. 7 threads is a small sample, so this shows no current need for C, not that heavy use stays under 10 images.
+
+Open it again when a real thread passes 10 images, or when the app gets daily use.
 
 ## What (after the owner decides, for option C)
 

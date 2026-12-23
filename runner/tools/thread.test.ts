@@ -486,43 +486,61 @@ describe("the child thread tools", () => {
       from: { kind: "thread", thread: caller },
     })
   })
-  // Bug: the ranks of two providers do not compare, so a Claude agent in
-  // acceptEdits sends work to a Codex thread in Full Access with no ask.
-  test("a Claude agent sends work to a wider Codex thread with no approval", async () => {
+  // Bug: the ranks of two providers do not compare, or Codex Default ranks
+  // with Accept edits or with Auto. Then a Claude agent in acceptEdits sends
+  // work to a Codex thread that runs shell commands with no prompt, or a
+  // sandboxed Codex Default thread sends work to an unsandboxed Claude Auto
+  // thread, with no ask.
+  test("a send between Claude and Codex threads asks when the target can do more than the caller", async () => {
     const s = setup()
     const caller = await ownerThread(s, "acceptEdits", "Go.", "claude")
-    const same = await ownerThread(s, "auto", "Go.", "codex")
+    const sandboxed = await ownerThread(s, "auto", "Go.", "codex")
+    const narrow = await ownerThread(s, "read-only", "Go.", "codex")
+    const auto = await ownerThread(s, "auto", "Go.", "codex")
     const wide = await ownerThread(s, "full-access", "Go.", "codex")
-    for (const target of [same, wide]) {
+    const claudeAuto = await ownerThread(s, "auto", "Go.", "claude")
+    for (const target of [narrow, auto, wide, claudeAuto]) {
       await s.drivers.get(target)?.held()
       s.drivers.get(target)?.release()
       await waitFor(() => s.runner.caller(target) === null, "the turn ends")
     }
 
-    // Default (auto) has the rank of acceptEdits, so the send needs no ask.
-    const sent = await call(s, caller, "send", { thread: same, text: "Edit." })
+    // Read Only has the rank of Plan, so the send needs no ask.
+    const sent = await call(s, caller, "send", {
+      thread: narrow,
+      text: "Read.",
+    })
     expect(sent.error).toBeNull()
     await waitFor(
-      () => fromThreads(s.runner.log(same)).length === 1,
+      () => fromThreads(s.runner.log(narrow)).length === 1,
       "the message",
     )
 
-    const denied = call(s, caller, "send", { thread: wide, text: "Push." })
-    const card = () =>
-      (s.runner.log(caller) ?? []).find(
-        (entry) => entry.event.type === "approval",
-      )
-    await waitFor(() => card() !== undefined, "the approval card")
-    const receipt = await s.runner.command({
-      id: crypto.randomUUID(),
-      thread: caller,
-      type: "approval.answer",
-      approval: String(card()?.event.id),
-      answer: "deny",
-    })
-    expect(receipt.state).toBe("accepted")
-    expect((await denied).error).toContain("Nothing was sent")
-    expect(fromThreads(s.runner.log(wide))).toHaveLength(0)
+    // Default runs commands with no prompt, Full Access is wider still, and
+    // Claude Auto has no sandbox: each send waits for the owner's card.
+    for (const [from, target] of [
+      [caller, auto],
+      [caller, wide],
+      [sandboxed, claudeAuto],
+    ] as const) {
+      const cards = () =>
+        (s.runner.log(from) ?? []).filter(
+          (entry) => entry.event.type === "approval",
+        )
+      const asked = cards().length
+      const denied = call(s, from, "send", { thread: target, text: "Run." })
+      await waitFor(() => cards().length > asked, "the approval card")
+      const receipt = await s.runner.command({
+        id: crypto.randomUUID(),
+        thread: from,
+        type: "approval.answer",
+        approval: String(cards()[asked]?.event.id),
+        answer: "deny",
+      })
+      expect(receipt.state).toBe("accepted")
+      expect((await denied).error).toContain("Nothing was sent")
+      expect(fromThreads(s.runner.log(target))).toHaveLength(0)
+    }
   })
 
   // Bug: an unranked mode counted as the widest for the caller too, so a
@@ -884,8 +902,10 @@ describe("a wait for a thread with a queued message", () => {
   })
 
   // Bug: a queued start that failed held the wait to its time limit (600s by
-  // default), with no reason, as nothing starts it again until a turn starts
-  // or a new message joins the queue (re-reviews 1 and 2 of PR 699). Codex
+  // default), with no reason, as nothing starts it again until a turn starts,
+  // a new message joins the queue, "Take new runs" (a pause toggle) runs, or
+  // the runner starts again with new runs not paused, and not for a thread
+  // that waits for the owner (re-reviews 1 and 2 of PR 699). Codex
   // ends a wait for an errored agent. Each part checks one place that sees
   // the failed start, or a change that must keep its mark. No part waits on
   // a time: each checks the state that ends the wait, then waits.
@@ -1044,5 +1064,98 @@ describe("a wait for a thread with a queued message", () => {
       timedOut: false,
       threads: [{ thread: child, state: "idle" }],
     })
+  })
+
+  // Bug: the wait for the owner of a cut turn compared clock times, so a
+  // clock step back turned an old queued message into a new one, or a new
+  // one into an old one (re-review 2 of PR 656). It compares log seqs now.
+  test("a clock step back keeps the wait for the owner of a cut turn", async () => {
+    const hour = 3_600_000
+    const clock = { t: 1_767_225_600_000 }
+    const a = setup({ clock })
+    const parent = await ownerThread(a, "default")
+    const child = await startChild(a, parent, { prompt: "Ask first." })
+    await waitFor(() => a.runner.state(child)?.state === "waiting", "the ask")
+    a.runner.changeSettings({ paused: true })
+    const sent = await call(a, parent, "send", { thread: child, text: "Also." })
+    expect(sent.error).toBeNull()
+    await call(a, parent, "send", { thread: child, text: "And this." })
+    // A held thread with a newer message: "Take new runs" starts it after
+    // the cut child, so its start shows that the pass reached the child.
+    const held = await call(a, parent, "start", {
+      title: "Fix the logout bug",
+      prompt: "Go.",
+    })
+    const after = (held.value as { thread: string }).thread
+
+    // The clock steps back before the restart writes the wait. The queued
+    // message joined before the wait all the same.
+    clock.t -= hour
+    const b = setup({ folder: killCopy(a.folder), clock })
+    await b.runner.recovered
+    b.runner.changeSettings({ paused: false })
+    await waitFor(() => b.runner.caller(after) !== null, "the held thread")
+    expect(b.runner.caller(child)).toBeNull()
+    expect(b.runner.state(child)?.queued).toHaveLength(2)
+    expect(b.runner.startsLater(child)).toBe(false)
+    const waiter = await ownerThread(b, "default")
+    const waited = await call(b, waiter, "wait", { threads: [child] })
+    expect(waited.value).toMatchObject({ timedOut: false })
+
+    // The clock steps back after the wait, and a new message joins while
+    // new runs are paused: it ends the wait.
+    clock.t -= hour
+    b.runner.changeSettings({ paused: true })
+    const again = await call(b, waiter, "send", {
+      thread: child,
+      text: "Again.",
+    })
+    expect(again.error).toBeNull()
+    expect(b.runner.startsLater(child)).toBe(true)
+
+    // The loaded queue keeps the log seq of each message: after a restart
+    // and a remove, the new message still ends the wait, so "Take new runs"
+    // starts the queue.
+    await call(b, waiter, "send", { thread: child, text: "Third." })
+    const c = setup({ folder: killCopy(b.folder), clock })
+    await c.runner.recovered
+    const remove = (queued: string | undefined) =>
+      c.runner.command({
+        id: crypto.randomUUID(),
+        thread: child,
+        type: "queue.remove",
+        queued: queued ?? "",
+      })
+    await remove(c.runner.state(child)?.queued.at(-1)?.id)
+    expect(c.runner.startsLater(child)).toBe(true)
+    // The turn starts as a turn of Claude Code does.
+    c.script = () => ({
+      ...holdTurn(),
+      steps: [
+        {
+          kind: "event",
+          event: {
+            type: "run.start",
+            model: "m",
+            tools: [],
+            sessionId: "s",
+            resumed: false,
+          },
+        },
+        { kind: "hold" },
+      ],
+    })
+    c.runner.changeSettings({ paused: false })
+    await waitFor(() => c.runner.caller(child) !== null, "the queue starts")
+
+    // The `run.start` of the turn ends the wait, so an old message left
+    // after it starts later too.
+    await c.drivers.get(child)?.held()
+    expect(c.runner.log(child)?.at(-1)?.event.type).toBe("run.start")
+    c.runner.changeSettings({ paused: true })
+    await remove(c.runner.state(child)?.queued.at(-1)?.id)
+    await endTurn(c, child)
+    expect(c.runner.state(child)?.queued).toHaveLength(1)
+    expect(c.runner.startsLater(child)).toBe(true)
   })
 })

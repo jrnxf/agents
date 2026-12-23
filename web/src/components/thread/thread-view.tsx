@@ -706,31 +706,33 @@ function topMessage(view: HTMLElement): string | null {
   return topMessageAt(view)?.id ?? null
 }
 
-/**
- * The first message that shows at the top of the view, and its offset from
- * the top of the view.
- */
-function topMessageAt(
-  view: HTMLElement,
-): { id: string; offset: number } | null {
+/** The top and the bottom of a message, from the top of the view. */
+type Edges = { top: number; bottom: number }
+
+/** The first message that shows at the top of the view, and its edges. */
+function topMessageAt(view: HTMLElement): ({ id: string } & Edges) | null {
   const top = view.getBoundingClientRect().top
   for (const item of view.querySelectorAll<HTMLElement>("[data-message-id]")) {
     const box = item.getBoundingClientRect()
     if (box.bottom > top + 1) {
       const id = item.dataset.messageId
-      return id === undefined ? null : { id, offset: box.top - top }
+      return id === undefined
+        ? null
+        : { id, top: box.top - top, bottom: box.bottom - top }
     }
   }
   return null
 }
 
-/** The offset of a message from the top of the view, or null when it is gone. */
-function messageOffset(view: HTMLElement, id: string): number | null {
+/** The edges of a message, or null when it is gone. */
+function messageEdges(view: HTMLElement, id: string): Edges | null {
   const item = view.querySelector<HTMLElement>(
     `[data-message-id="${CSS.escape(id)}"]`,
   )
   if (item === null) return null
-  return item.getBoundingClientRect().top - view.getBoundingClientRect().top
+  const box = item.getBoundingClientRect()
+  const top = view.getBoundingClientRect().top
+  return { top: box.top - top, bottom: box.bottom - top }
 }
 
 /**
@@ -940,8 +942,11 @@ function Turns({
     // of the press before the press ends cancels the jump. A press in the
     // margin does not move it, and the jump still comes. A page that lands
     // during the press scrolls too, but the scroller keeps that message in
-    // its place. With no message at the press, any scroll cancels.
-    let pressed: { at: { id: string; offset: number } | null } | null = null
+    // its place. A scroll moves both edges of the message. An image that
+    // loads in it moves only one: the browser holds a part of the message
+    // in place, so the edge on the other side of the image stays. With no
+    // message at the press, any scroll cancels.
+    let pressed: { at: ({ id: string } & Edges) | null } | null = null
     const onPointer = (event: PointerEvent) => {
       if (event.target === event.currentTarget) {
         pressed = { at: topMessageAt(view) }
@@ -950,14 +955,21 @@ function Turns({
     const onRelease = () => {
       pressed = null
     }
+    // A press that ended with no pointerup (out of the window) ends at the
+    // next move with no button held. Not at a blur: a drag can go on in a
+    // window that lost the focus.
+    const onMove = (event: PointerEvent) => {
+      if (event.buttons === 0) pressed = null
+    }
     const onScroll = () => {
       if (pressed === null) return
-      const offset =
-        pressed.at === null ? null : messageOffset(view, pressed.at.id)
+      const at = pressed.at
+      const now = at === null ? null : messageEdges(view, at.id)
       if (
-        pressed.at === null ||
-        offset === null ||
-        Math.abs(offset - pressed.at.offset) >= 1
+        at === null ||
+        now === null ||
+        (Math.abs(now.top - at.top) >= 1 &&
+          Math.abs(now.bottom - at.bottom) >= 1)
       ) {
         restored()
       }
@@ -971,7 +983,7 @@ function Turns({
     // pointerup.
     window.addEventListener("pointerup", onRelease, true)
     window.addEventListener("pointercancel", onRelease, true)
-    window.addEventListener("blur", onRelease)
+    window.addEventListener("pointermove", onMove, true)
     return () => {
       view.removeEventListener("wheel", restored)
       view.removeEventListener("touchmove", restored)
@@ -980,7 +992,7 @@ function Turns({
       view.removeEventListener("scroll", onScroll)
       window.removeEventListener("pointerup", onRelease, true)
       window.removeEventListener("pointercancel", onRelease, true)
-      window.removeEventListener("blur", onRelease)
+      window.removeEventListener("pointermove", onMove, true)
     }
   }, [restoring, restored])
   // The place of each scroll, kept when the view closes: the element is out

@@ -33,13 +33,16 @@ import type {
  * A message that waits for its turn, with the command that sent it, and who
  * sent it when that is not the owner (tools for threads spec 5.8). `at` is
  * when it began to wait, on the clock of the queue: "Take new runs" starts
- * the oldest one first, across threads (runner spec 5.14).
+ * the oldest one first, across threads (runner spec 5.14). `logSeq` is the
+ * last `seq` of the log when it joined, so the host tells it from a later
+ * entry by the log, not by the clock.
  */
 type Waiting = {
   command: string
   draft: Draft
   from?: MessageFrom
   at: number
+  logSeq?: number
 }
 
 /**
@@ -134,10 +137,13 @@ export function makeQueue(options: {
    */
   held?: () => boolean
   now?: () => number
+  /** The last `seq` of the log of the thread, for `logSeq`. */
+  logSeq?: () => number
 }): ThreadQueue {
   const { append } = options
   const held = options.held ?? (() => false)
   const now = options.now ?? Date.now
+  const logSeq = options.logSeq
   const from = options.from ?? {}
   const kept = new Map<string, KeptCommand>(
     (from.kept ?? []).map((one) => [one.command.id, one]),
@@ -149,6 +155,7 @@ export function makeQueue(options: {
   const loadedAt = now()
   let waiting: Waiting[] = (from.queued ?? []).map((queued) => ({
     at: queued.at ?? loadedAt,
+    ...(queued.logSeq === undefined ? {} : { logSeq: queued.logSeq }),
     command: queued.id,
     draft: {
       id: queued.draftId ?? queued.id,
@@ -171,10 +178,11 @@ export function makeQueue(options: {
   function state(): QueueState {
     return {
       turn,
-      queued: waiting.map(({ command, draft, from, at }) => ({
+      queued: waiting.map(({ command, draft, from, at, logSeq }) => ({
         id: command,
         text: draft.text,
         at,
+        ...(logSeq === undefined ? {} : { logSeq }),
         draftId: draft.id,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.notes ? { notes: draft.notes } : {}),
@@ -269,6 +277,7 @@ export function makeQueue(options: {
       case "message.send": {
         const message: Waiting = {
           at: now(),
+          ...(logSeq === undefined ? {} : { logSeq: logSeq() }),
           command: command.id,
           draft: command.draft,
           ...(command.from === undefined ? {} : { from: command.from }),

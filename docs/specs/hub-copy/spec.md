@@ -166,7 +166,7 @@ The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 The known flaw of a long socket is a socket that died in a sleep and gives no close event (protocol question 7.1). A Mac sleeps. So each side checks the other.
 
 - **The hub** sets `idleTimeout: 60` on the WebSocket. Bun pings before the timeout and closes a line that gives no pong (section 2.4).
-- **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again.
+- **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again. A frame before `welcome` does not count, so a line with no `welcome` 45s after the connect is dropped too.
 - **A wake.** The runner runs a timer each 5s. When the wall clock moved 15s more than the timer, the Mac slept. The runner then closes the line and connects at once, with no backoff. So a wake reconnects in about 5s, not 45s.
 - **The backoff.** 1s, then double, at most 60s, with full jitter. It resets after a line stays open for 60s. This follows T3 Code (section 2.5).
 - **What stops the tries**: 4401, 4403, 4426, and a 401 on the upgrade. The runner shows the reason in `GET /v1/hub` (sign-in spec section 5.8).

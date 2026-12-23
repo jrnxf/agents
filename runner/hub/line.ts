@@ -449,9 +449,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
       logged: new Set(),
     }
     current = line
-    // The silence limit counts from the connect, so a hub that never
-    // answers the upgrade is dropped too. The ping waits for `welcome`: the
-    // hub closes a line that sends another frame before it.
+    // The silence limit counts from the connect, and a frame counts only
+    // after a good `welcome`. So a server that never answers the upgrade, or
+    // that sends frames and never a `welcome`, is dropped too. The ping
+    // waits for `welcome`: the hub closes a line that sends another frame
+    // before it.
     line.watch = watchLine(timers, {
       ping: () => {
         if (line.welcomed) send(line, { type: "ping" })
@@ -459,7 +461,9 @@ export function openHubLine(options: HubLineOptions): HubLine {
       silent: () => {
         if (current !== line) return
         log(
-          `The line to ${paired.url} gave no frame for a while. It connects again.`,
+          line.welcomed
+            ? `The line to ${paired.url} gave no frame for a while. It connects again.`
+            : `The line to ${paired.url} sent no welcome in time. It connects again.`,
         )
         terminate(line)
         backoff.closed(timers.now())
@@ -480,7 +484,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
         },
         message: (text) => {
           if (current !== line) return
-          line.watch?.heard()
+          // A frame before `welcome` does not count: `welcome` resets it.
+          if (line.welcomed) line.watch?.heard()
           line.frames = line.frames
             .then(() => (current === line ? frame(line, text) : undefined))
             .catch((error: unknown) => {
@@ -775,6 +780,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const go: "go" = next
     void go
     line.welcomed = true
+    // The first frame that counts. Each bad `welcome` returned above.
+    line.watch?.heard()
     backoff.opened(timers.now())
     log(`The line to the hub ${line.paired.hub.name} is open.`)
     const items: IndexThread[] = []

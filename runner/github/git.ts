@@ -21,7 +21,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, sep } from "node:path"
 
-import { ownerTool, trustedPath } from "../system/tools"
+import { MissingTool, ownerTool, trustedPath } from "../system/tools"
 import { isBranchName, repositoryOfRemote, type Repository } from "./client"
 import {
   RunAborted,
@@ -110,6 +110,7 @@ async function git(
     if (error instanceof RunAborted) {
       throw new GitError("The calling turn ended.")
     }
+    if (error instanceof MissingTool) throw new GitError(error.message)
     throw new GitError("git cannot start in the folder of this thread.")
   }
   if (done.cut) throw new GitError("The output of git was too long to check.")
