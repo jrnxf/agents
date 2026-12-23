@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { defineConfig, type ProxyOptions } from "vite"
 
-import { fontPreload } from "./font-preload"
 import { precompress } from "./precompress"
+import { preloadFonts } from "./preload-fonts"
 
 // The service listens here by default. `/api` carries the JSON routes and the
 // SSE streams, so one proxy rule covers both.
@@ -47,7 +47,7 @@ export default defineConfig({
     cnTables({ full: true, css: "src/index.css", out: "src/lib/cn-tables.ts" }),
     react(),
     tailwindcss(),
-    fontPreload(),
+    preloadFonts(),
     precompress(),
   ],
   resolve: {
