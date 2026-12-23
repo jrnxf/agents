@@ -6,7 +6,9 @@ import { configPaths } from "./git-config"
 
 // Bug: the rule read no path of the config, so an included file or a hooks
 // folder outside the repository that another user could write let them run
-// a command at the agent's next git call.
+// a command at the agent's next git call. Then it read only the first word
+// of a command, so `sh <script>`, `true;<script>` and `!<script>` ran a
+// script that another user could write.
 test("each config file, included file, hooks folder and program of a config counts", () => {
   const text = [
     "file:.git/config",
@@ -39,6 +41,36 @@ test("each config file, included file, hooks folder and program of a config coun
     "core.pager\n!./pager",
     "file:.git/config",
     "core.editor\n~/bin/edit",
+    // The script of a program, and each command after the first.
+    "file:.git/config",
+    "core.fsmonitor\nsh /srv/w/fsmon.sh",
+    "file:.git/config",
+    "core.fsmonitor\ntrue;/srv/w/after.sh",
+    "file:.git/config",
+    "credential.helper\n!/srv/w/helper.sh get",
+    "file:.git/config",
+    "filter.x.clean\nsh '/srv/w/my clean.sh' %f",
+    "file:.git/config",
+    "core.sshcommand\nenv /srv/w/ssh.sh -o UserKnownHostsFile=/dev/null",
+    "file:.git/config",
+    "core.pager\nless|/srv/w/tee.sh&&(/srv/w/sub.sh)",
+    // Keys that run a command, past the first word.
+    "file:.git/config",
+    "remote.origin.uploadpack\n/srv/w/upload.sh",
+    "file:.git/config",
+    "remote.origin.receivepack\n/srv/w/receive.sh",
+    "file:.git/config",
+    "core.gitproxy\n/srv/w/proxy.sh for example.com",
+    "file:.git/config",
+    "gpg.ssh.defaultkeycommand\n/srv/w/key.sh",
+    "file:.git/config",
+    "trailer.sign.command\n/srv/w/trailer.sh",
+    "file:.git/config",
+    "trailer.see.cmd\n/srv/w/see.sh",
+    "file:.git/config",
+    "alias.st\n!/srv/w/alias.sh",
+    "file:.git/config",
+    "alias.lg\nlog -- src/main.ts",
     "command line:",
     "core.fsmonitor\nfalse",
     "",
@@ -56,7 +88,23 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/tools/monitor.sh",
       "/opt/my tools/ssh",
       "./tools/conv",
+      "./pager",
       "/home/user/bin/edit",
+      "/srv/w/fsmon.sh",
+      "/srv/w/after.sh",
+      "/srv/w/helper.sh",
+      "/srv/w/my clean.sh",
+      "/srv/w/ssh.sh",
+      "UserKnownHostsFile=/dev/null",
+      "/srv/w/tee.sh",
+      "/srv/w/sub.sh",
+      "/srv/w/upload.sh",
+      "/srv/w/receive.sh",
+      "/srv/w/proxy.sh",
+      "/srv/w/key.sh",
+      "/srv/w/trailer.sh",
+      "/srv/w/see.sh",
+      "/srv/w/alias.sh",
     ],
   })
   expect(configPaths("", "/home/user")).toEqual({

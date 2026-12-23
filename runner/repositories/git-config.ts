@@ -3,7 +3,8 @@
 // `includeIf.*.path` names, `core.hooksPath`, and each program that a
 // command of the config names by its path. The trust rule of
 // `path.ts` checks each one, because another user who can write one of them
-// can make git run a command. The parse of the text of `git config` is
+// can make git run a command. The global and system config are not read:
+// they are the owner's own setup, not the repository's. The parse of the text of `git config` is
 // pure, so a test reads fixed text.
 import { spawnSync } from "node:child_process"
 
@@ -20,27 +21,82 @@ export type ConfigPaths = {
 }
 
 /**
- * The keys whose value is a command that git runs: a monitor, an editor, a
- * pager, a helper, a filter or a driver.
+ * The keys whose value is a command that git runs (git-config(1)): a
+ * monitor, an editor, a pager, a proxy, a helper, a filter, a driver, a
+ * tool, a key command or a remote program.
  */
-const COMMAND_KEY =
-  /^(core\.(fsmonitor|sshcommand|editor|pager|askpass)|sequence\.editor|gpg(\..+)?\.program|diff\.external|(filter|diff|merge)\..+\.(clean|smudge|process|textconv|command|driver)|credential(\..+)?\.helper)$/
+const COMMAND_KEY = new RegExp(
+  "^(" +
+    [
+      "core\\.(fsmonitor|sshcommand|editor|pager|askpass|gitproxy)",
+      "sequence\\.editor",
+      "pager\\..+",
+      "interactive\\.difffilter",
+      "gpg(\\..+)?\\.program",
+      "gpg\\.ssh\\.defaultkeycommand",
+      "diff\\.external",
+      "(filter|diff|merge)\\..+\\.(clean|smudge|process|textconv|command|driver)",
+      "(difftool|mergetool|man|browser|guitool)\\..+\\.(cmd|path)",
+      "credential(\\..+)?\\.helper",
+      "remote\\..+\\.(uploadpack|receivepack)",
+      "trailer\\..+\\.(command|cmd)",
+      "tar\\..+\\.command",
+      "sendemail\\.(smtpserver|sendmailcmd|tocmd|cccmd|headercmd)",
+      "uploadpack\\.packobjectshook",
+    ].join("|") +
+    ")$",
+)
 
 /**
- * The program of a command, when the command names it by a path: its first
- * word, in quotes or not, when it holds a `/` or starts with `~/`. Null for
- * a program that git finds on the PATH, a shell function (`!`), and a value
- * such as `true` for `core.fsmonitor`.
+ * The keys whose value runs as a shell command only when it starts with
+ * `!`: an alias, and the update mode of a submodule.
  */
-function programOf(command: string, home: string): string | null {
-  const text = command.trim()
-  const quote = text[0] === '"' || text[0] === "'" ? text[0] : null
-  const word =
-    quote === null
-      ? (text.split(/\s/)[0] ?? "")
-      : text.slice(1, Math.max(1, text.indexOf(quote, 1)))
-  if (!word.includes("/") || word.startsWith("!")) return null
-  return expandHome(word, home)
+const BANG_KEY = /^(alias\..+|submodule\..+\.update)$/
+
+/**
+ * The words of a command as the shell splits them: at a space and at each
+ * of ``;&|()<>` ``, with the quotes and the backslashes removed. A leading
+ * `!` (a shell command of git) is not part of a word.
+ */
+function wordsOf(command: string): string[] {
+  const text = command.trim().replace(/^!/, "")
+  const words: string[] = []
+  let word = ""
+  let quote: string | null = null
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at] ?? ""
+    if (quote !== null) {
+      if (char === quote) quote = null
+      else if (char === "\\" && quote === '"' && at + 1 < text.length) {
+        at += 1
+        word += text[at] ?? ""
+      } else word += char
+    } else if (char === '"' || char === "'") {
+      quote = char
+    } else if (char === "\\" && at + 1 < text.length) {
+      at += 1
+      word += text[at] ?? ""
+    } else if (/[\s;&|()<>`]/.test(char)) {
+      if (word !== "") words.push(word)
+      word = ""
+    } else {
+      word += char
+    }
+  }
+  if (word !== "") words.push(word)
+  return words
+}
+
+/**
+ * The paths that a command names: each word that holds a `/` (or starts
+ * with `~/`), as the program or as a script that a program runs
+ * (`sh /srv/x.sh`, `env /srv/x`, `true;/srv/x`). A word with no `/` is a
+ * program that the shell finds on the PATH, or a plain argument.
+ */
+function programsOf(command: string, home: string): string[] {
+  return wordsOf(command)
+    .filter((word) => word.includes("/"))
+    .map((word) => expandHome(word, home))
 }
 
 /** A path that git reads from a config value: `~/` is the home folder. */
@@ -82,9 +138,11 @@ export function configPaths(text: string, home: string): ConfigPaths {
       files.add(path.startsWith("/") ? path : `${folderOf(file)}/${path}`)
     } else if (key === "core.hookspath") {
       hooks.add(path)
-    } else if (COMMAND_KEY.test(key)) {
-      const program = programOf(value, home)
-      if (program !== null) programs.add(program)
+    } else if (
+      COMMAND_KEY.test(key) ||
+      (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
+    ) {
+      for (const program of programsOf(value, home)) programs.add(program)
     }
   }
   return { files: [...files], hooks: [...hooks], programs: [...programs] }
@@ -120,7 +178,9 @@ export function readConfig(folder: string): string | null {
           GIT_TERMINAL_PROMPT: "0",
           LC_ALL: "C",
         },
-        timeout: 10_000,
+        // A FIFO at an include path blocks the read. A check that waits
+        // longer fails closed.
+        timeout: 2_000,
       },
     )
     return run.status === 0 ? run.stdout : null
