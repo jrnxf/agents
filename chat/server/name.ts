@@ -22,13 +22,10 @@ export function nameHasSeparator(name: string): boolean {
   return name.includes("/") || name.includes("\\")
 }
 
-/**
- * A combining mark after three others in a row. A stack of marks draws over
- * the text above and below it. Pointed Hebrew, Hindi and vowelled Arabic
- * use up to three marks on one letter, so the fourth one is the first that
- * this matches.
- */
-export const MARK_STACK = /(?<=[\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]/u
+// A combining mark after three others in a row. The rule of the hidden
+// characters holds it, and a name uses it too.
+import { MARK_STACK } from "../protocol/hidden"
+export { MARK_STACK }
 
 // A character that shows nothing: a format character (`\p{Cf}`: the
 // zero-width characters, the soft hyphen, the tag characters U+E0000 to
