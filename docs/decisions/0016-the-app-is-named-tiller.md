@@ -40,6 +40,6 @@ Decision [0014](0014-thread-system-plan.md), item 7, used the name "agents" for 
 ## Consequences
 
 - The specs from now on say "tiller". The older specs keep "agents" as a record of their time.
-- "Agents" stays as the name of the screen and as the plural of agent, for example in `web/src/components/nav.ts`. The `AGENTS.md` file and the `.agents/` folder stay (the identifiers spec says why).
+- "Agents" stays as the name of the screen and as the plural of agent, for example in `web/src/components/nav.ts`. The `AGENTS.md` file stays. The `.agents/` folder becomes `.tiller/`, with a read of `.agents/` for the `0.2.x` releases (the identifiers spec, section 5.8).
 - The name "tiller" in an old pin, an old note or an old tag can mean the old project. The identifiers spec gives the plan for each case.
-- The npm package `@jrnxf/agents` gets no new version. The install path that takes its place is an open choice of the owner (identifiers spec, section 4).
+- The npm package `@jrnxf/agents` gets no new version. The owner picked its replacement on 2026-12-23: the app installs from the GitHub release file, and reads the agents and skills from `~/.config/tiller` (identifiers spec, section 4).

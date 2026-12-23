@@ -1,6 +1,6 @@
 # Spec: the tiller identifiers
 
-Status: draft. The owner must pick the install path that takes the place of npm (section 4) and answer the questions of section 9. The issue files are in `issues/`.
+Status: draft. The owner picked the install path on 2026-12-23: the config folder, with the app installed from the release file (section 4). The other questions of section 9 stay open. The issue files are in `issues/`.
 Date: 2026-12-22.
 
 Decision [0016](../../decisions/0016-the-app-is-named-tiller.md) names the app tiller. A separate change does the visible brand. This spec plans the rename of each identifier, the move of the running install on the owner's Mac, and the move off npm. It ships no code. The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -100,7 +100,7 @@ The owner's words: "make sure we're not using the npm agents repo anymore. for n
 
 ### 4.2 The options
 
-The owner has not picked. The choice is open. The first four rows answer one question: how a project that pins the package gets it. The last row removes the pin: the app installs on its own and reads the agents from a folder (section 4.3).
+The owner picked the config folder on 2026-12-23. The first four rows answer one question: how a project that pins the package gets it. The last row removes the pin: the app installs on its own and reads the agents from a folder (section 4.3).
 
 | Option | Holds the built web UI and types | Cost | Who does this |
 |---|---|---|---|
@@ -108,11 +108,11 @@ The owner has not picked. The choice is open. The first four rows answer one que
 | A git dependency on a tag (`github:jrnxf/tiller#v<version>`) | No. Git has no `web/dist/` and no `dist/types/`, and Bun runs no `prepare` of a git dependency unless trusted, with no dev dependencies (section 2.2) | Build output in git, or a trusted build step on each host | Agent |
 | A tarball in the private project's git, by `file:` | Yes | Each release adds a binary file to the history of that project. The project did this before `0.1.0-pre.25` and moved to npm | Agent: the pin PR. Owner: the merge |
 | A formula in the owner's Homebrew tap | It fits a CLI on a Mac. The private project imports the package as a library, and its host runs Linux | A formula and a library path both | Agent: the formula. Owner: the tap merge |
-| **A config folder (recommended)**: the app installs on its own from the release file. The agents live in a plain folder that tiller reads at run time, `~/.config/tiller/agents` by default, with an environment variable to name another folder. The folder can be a link from the owner's dotfiles. Tiller resolves `@jrnxf/tiller/*` and `zod` from its own install | Yes: the app install is the release file | A resolve plugin in the loader, a `tiller test` command, types for the editor, a host setting. No project pins the app, so a release needs no pin PR | Agent: the loader, the plugin, the commands, the docs, the private project PR, the dotfiles link. Owner: the folder setting of the host through the deploy vault, the merges |
+| **A config folder (picked)**: the app installs on its own from the release file. The agents live in a plain folder that tiller reads at run time, `~/.config/tiller/agents` by default on macOS and Linux, or `$XDG_CONFIG_HOME/tiller/agents` when that variable is set, with an environment variable to name another folder. The folder can be a link from the owner's dotfiles. Tiller resolves `@jrnxf/tiller/*` and `zod` from its own install | Yes: the app install is the release file | A resolve plugin in the loader, a `tiller test` command, types for the editor, a host setting. No project pins the app, so a release needs no pin PR | Agent: the loader, the plugin, the commands, the docs, the private project PR, the dotfiles link. Owner: the folder setting of the host through the deploy vault, the merges |
 
-**Recommendation: the config folder, with the release file as the install of the app.** The choice stays open until the owner picks. Today each host change ships by a version PR, a tag and a pin PR in the private project (the owner's notes). The config folder removes the third step for good, and with it the order risk between the pin and the host. Pi, a coding agent, loads its extensions from a folder in the home folder and maps the imports of its own packages to its own copies (section 4.3). The release file stays the right install of the app itself: the workflow already makes it, it holds the built files, its URL never changes, and it needs no registry and no token, because this repository is public. Bun installs from a tarball URL (section 2.2).
+**Pick: the config folder, with the release file as the install of the app.** The owner picked it on 2026-12-23. Today each host change ships by a version PR, a tag and a pin PR in the private project (the owner's notes). The config folder removes the third step for good, and with it the order risk between the pin and the host. Pi, a coding agent, loads its extensions from a folder in the home folder and maps the imports of its own packages to its own copies (section 4.3). The release file stays the right install of the app itself: the workflow already makes it, it holds the built files, its URL never changes, and it needs no registry and no token, because this repository is public. Bun installs from a tarball URL (section 2.2).
 
-If the owner wants no change in how agents load, the pick is the release file alone, for the same reasons.
+The Mac app data stays in `~/Library/Application Support/tiller` (the Electron `userData` folder, section 5.3). The config folder holds only the agents and the skills.
 
 ### 4.3 The config folder option
 
@@ -120,10 +120,10 @@ If the owner wants no change in how agents load, the pick is the release file al
 
 **What the loader changes.**
 
-1. The folder comes from an environment variable (for example `TILLER_AGENTS`), else `$XDG_CONFIG_HOME/tiller/agents`, else `~/.config/tiller/agents`. The examples set the variable in their scripts.
+1. The folder comes from an environment variable (for example `TILLER_AGENTS`), else `$XDG_CONFIG_HOME/tiller/agents`, else `~/.config/tiller/agents`. The order is the same on macOS and Linux. The examples set the variable in their scripts.
 2. A Bun runtime plugin, registered before the first `import()`, maps `@jrnxf/tiller` and `@jrnxf/tiller/*` to the files of the install, and `zod` to the copy of the install. Bun runs `onResolve` at run time for each import, and a name that a plugin resolves is never auto-installed ([Bun docs: plugins](https://bun.com/docs/runtime/plugins)).
 3. Auto-install goes off. With no `node_modules` above the importing file, Bun installs each unknown import from npm on the fly ([Bun docs: auto-install](https://bun.com/docs/runtime/auto-install)). A folder under `~/.config` has none, so a typo would fetch a package. The service runs with `--no-install`. An agent that needs another package gets a `package.json` and a `bun install` in the folder, as pi documents.
-4. The skills folder stays next to the agents folder: `~/.config/tiller/skills`.
+4. The skills folder stays next to the agents folder: `~/.config/tiller/skills`. So `~/.config/tiller/` holds two subfolders, `agents/` and `skills/`. The word "agents" stays only as that subfolder name.
 5. `folderLabel` shows the folder with `~` in place of the home folder, so the console still names it and still shows no full path.
 6. Bun follows a link to its real path by default, so a dotfiles link makes the importer a file in the dotfiles. The plugin answers before the `node_modules` lookup, so the result is the same.
 7. `tiller test` runs `bun test` in the folder with the plugin as a preload, so `@jrnxf/tiller/testing` resolves. `tiller check` loads the folder as `start` does. A `tiller types` step writes a `tsconfig.json` in the folder whose `paths` name the types of the install, so the editor checks the agents.
@@ -242,7 +242,7 @@ Pick: change. Codex uses the name to attribute the requests and in the Complianc
 | Name | Pick | Reason | Who does this |
 |---|---|---|---|
 | The plugin `agents/*` and `scripts/lint/agents-plugin.ts` | Rename to `tiller/*` and `scripts/lint/tiller-plugin.ts` | AGENTS.md calls them "the rules of this repository", so the prefix names the repository. Lint fails on a disable comment that matches no rule, so a missed rename cannot pass. No product checked renamed a lint plugin. Where: `.oxlintrc.json:4, 125-128`, the disable comments of 10 files, `AGENTS.md` | Agent, issue 02 |
-| The `.agents/` folder | Keep | Codex reads `.agents/skills` (section 2.3), so the folder is shared by tools. The service reads `.agents/Containerfile` and `.agents/profile.jsonc` in each repository with a profile, so a rename moves files in each of them | Nobody |
+| The `.agents/` folder | Rename to `.tiller/` (the owner's pick, 2026-12-23) | The folder names the product. The service reads `.tiller/Containerfile` and `.tiller/profile.jsonc` in each repository with a profile. For the `0.2.x` releases it also reads `.agents/` when `.tiller/` does not exist, the same rule as the `agents` bin alias (section 5.2), so each repository can move in its own PR. `v0.3.0-pre.1` drops the fallback. Codex reads `.agents/skills` (section 2.3), so a repository that wants Codex skills keeps `.agents/skills` for Codex only, and tiller reads none of it | Agent, issue 02 |
 | `AGENTS.md` | Keep | The file name of agent instructions that many tools read. It is not the product name | Nobody |
 
 ## 6. Names that stay
@@ -250,7 +250,7 @@ Pick: change. Codex uses the name to attribute the requests and in the Complianc
 | Name | Where | Reason |
 |---|---|---|
 | "Agents", the screen and the plural of agent | `web/src/components/nav.ts`, `platform/notify/budget-push.ts:141, 147` | Not the product name |
-| The `agents/` folder of a project | `docs/agents.md`, the examples, the loader | The folder of the agents of a project |
+| The `agents/` folder of a project | `docs/agents.md`, the examples, the loader | The folder of the agents of a project. The owner's layout keeps `agents/` as the subfolder name |
 | The `localStorage` keys | Section 5.6 | Section 5.6 |
 | The environment variables `AGENTS_*` (21 names) | `.env.example`, `platform/cli.ts`, `desktop/main/`, the tests | `AGENTS_URL` and `AGENTS_RUNS_TOKEN_FILE` live in the owner's shells and the deploy vault. A rename needs a host plan of its own. Question 3 of section 9 |
 | The Podman labels `agents.*`, the image tag `agents-sandbox:2` and the slice `agents.slice` | `platform/sandbox/` | The sweeper removes a container by its `agents.instance` label (`docs/host.md:261`). A new label leaves each running container to a hand cleanup. They never show to a person |
@@ -264,18 +264,19 @@ In this order. Steps 1 and 2 are done.
 | 1 | Rename the old project to a new name | Done by the owner, 2026-12-22 |
 | 2 | Rename this repository to `jrnxf/tiller`. GitHub redirects `jrnxf/agents` | Done by the owner, 2026-12-22 |
 | 3 | Never make a new repository named `jrnxf/agents`: it would break the redirect (section 2.1) | Owner |
-| 4 | Pick the install path of section 4.2 | Owner |
+| 4 | Pick the install path of section 4.2 | Done by the owner, 2026-12-23: the config folder |
 | 5 | Merge issue 01 (off npm), issue 02 (the package, the CLI, the client name, the lint rules) and issue 03 (the Mac identifiers). No tag between them | Agent: the PRs. Owner: the merges |
 | 6 | Tag `v0.2.0-pre.1` on `main`. The workflow makes the GitHub release with `jrnxf-tiller-0.2.0-pre.1.tgz` and publishes nothing to npm | Owner (a tag waits for the owner's word) |
-| 7 | Open the PR of the owner's private project, and run its checks. With the release file: the release URL of step 6 in place of the npm version, `@jrnxf/agents` to `@jrnxf/tiller` in each import, `agents` to `tiller` in its scripts and deploy. With the config folder: drop the pin, install tiller on the host from the release file, and point the folder setting at the project's `agents/` (section 4.3) | Agent |
+| 7 | Open the PR of the owner's private project, and run its checks: drop the pin, install tiller on the host from the release file of step 6, and point the folder setting at the project's `agents/` (section 4.3). `agents` becomes `tiller` in its scripts and deploy | Agent |
 | 8 | Check that no run is live, then merge the PR of step 7. The host deploys. The `agents` alias keeps the service unit working | Owner |
 | 9 | Change the `ExecStart` of the host's service unit to `tiller`, through the deploy vault and tooling, and deploy | Owner |
 | 10 | Move the install on the owner's Mac (issue 04): stop the old app and the old job, move the two folders, open `tiller.app`, remove the old app | Agent, with the owner's go. Owner: the alert grant |
-| 11 | Deprecate `@jrnxf/agents` on npm (section 4.4). Remove the trusted publisher on npmjs.com | Owner |
-| 12 | Delete the GitHub environment `npm` of this repository | Owner, or an agent with the owner's word |
-| 13 | File the notes about the old project under its new repository path, and the notes of this repository under `jrnxf/tiller`. The notes tool files them by repository path, so notes about the old project now load in sessions of this repository | Owner's word, then an agent |
-| 14 | Update the owner's installed copy of the `agents-runs` skill to `tiller-runs` | Agent, through the owner's dotfiles |
-| 15 | Remove the `agents` bin alias, once step 9 is done | Agent: a later issue |
+| 11 | Move `.agents/` to `.tiller/` in this repository and in the private project, each in its own PR (section 5.8) | Agent |
+| 12 | Deprecate `@jrnxf/agents` on npm (section 4.4). Remove the trusted publisher on npmjs.com | Owner |
+| 13 | Delete the GitHub environment `npm` of this repository | Owner, or an agent with the owner's word |
+| 14 | File the notes about the old project under its new repository path, and the notes of this repository under `jrnxf/tiller`. The notes tool files them by repository path, so notes about the old project now load in sessions of this repository | Owner's word, then an agent |
+| 15 | Update the owner's installed copy of the `agents-runs` skill to `tiller-runs` | Agent, through the owner's dotfiles |
+| 16 | Remove the `agents` bin alias, once step 9 is done | Agent: a later issue |
 
 ### 7.1 The running install on the owner's Mac
 
@@ -309,7 +310,7 @@ Pick: keep the tags, and start the tiller releases at `0.2.0-pre.1`. A tag of th
 
 The owner only:
 
-1. Pick the install path (section 4.2) and answer section 9.
+1. Answer the open questions of section 9.
 2. Merge the PRs of issues 01 to 03, and the PR of the private project.
 3. Tag `v0.2.0-pre.1`.
 4. Change the host's service unit to `tiller` through the deploy vault, and run the deploy.
@@ -327,7 +328,7 @@ An agent:
 
 ## 9. Open questions for the owner
 
-1. **The install path.** A config folder with the app installed from the release file (recommended), a release file that the project pins, a git dependency, a tarball in the private project, or a Homebrew formula (section 4.2). The choice is open.
+1. **The install path.** Answered on 2026-12-23: the config folder (`~/.config/tiller`, or `$XDG_CONFIG_HOME/tiller`, on macOS and Linux), with the app installed from the release file (section 4.2). The project folder is `.tiller/` (section 5.8).
 2. **The bundle id.** `com.github.jrnxf.tiller` (picked: it keeps the namespace of the current id and ties it to the GitHub account of the repository), or an id under a domain of the owner's.
 3. **The environment variables.** Keep `AGENTS_*` (picked for this spec), or a later rename to `TILLER_*` with a plan for the deploy vault.
 4. **The `registry.json` items.** With no npm, the shadcn CLI cannot install `@jrnxf/agents` for an app that adds a chat item. Issue 01 checks whether the CLI takes a tarball URL in `dependencies`. If not, the items drop the entry and the docs say to install the package first.
@@ -341,4 +342,4 @@ An agent:
 | 02 | [The package, the CLI, the client name and the lint rules](issues/02-package-and-cli.md) | None. Lands with 01 and 03 before the tag |
 | 03 | [The Mac identifiers](issues/03-mac-identifiers.md) | None. Lands with 01 and 02 before the tag |
 | 04 | [Move the install on the owner's Mac](issues/04-move-the-mac-install.md) | 03, and the owner's go |
-| 05 | [Load agents from a config folder](issues/05-config-folder.md) | Only if the owner picks the config folder. 02 |
+| 05 | [Load agents from a config folder](issues/05-config-folder.md) | 02 |
