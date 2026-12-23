@@ -189,6 +189,7 @@ async function embeddedCli(): Promise<{
 
 async function makeDriver(
   tools: ToolServer,
+  folder: string,
 ): Promise<RunnerOptions["makeDriver"]> {
   const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
@@ -248,7 +249,7 @@ async function makeDriver(
       cwd: place.folder ?? homedir(),
       records,
       files,
-      dataFolder: dataFolder(),
+      dataFolder: folder,
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),
@@ -326,11 +327,11 @@ async function main() {
   } else {
     process.env.PATH = path
   }
-  const folder = dataFolder()
   // Private before the store opens in it: `mode` does not change a folder
-  // that exists, so the guard sets 0700 on one that is wider.
-  mkdirSync(folder, { recursive: true, mode: 0o700 })
-  guardFolder(folder)
+  // that exists, so the guard sets 0700 on one that is wider. From here on
+  // the runner uses only the real path that the guard gives.
+  mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
+  const folder = guardFolder(dataFolder())
   // A data folder that the deny rule of a Claude thread cannot pin stops
   // the start with a clear line, before any thread runs (runner spec 5.9).
   denyWrite(folder)
@@ -343,7 +344,7 @@ async function main() {
     tools: threadTools,
     instructions: toolInstructions,
   })
-  const driver = await makeDriver(tools)
+  const driver = await makeDriver(tools, folder)
   const name = await runnerName()
   const core: Runner = startRunner({
     folder,

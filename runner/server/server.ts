@@ -19,7 +19,13 @@ import {
   type SourceInfo,
 } from "@jrnxf/agents/chat/protocol"
 import { disposition } from "@jrnxf/agents/chat/server"
-import { chmodSync, lstatSync, statSync, unlinkSync } from "node:fs"
+import {
+  chmodSync,
+  lstatSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from "node:fs"
 import { join } from "node:path"
 
 import { AttachmentRefused, type RefusedCode } from "../attachments/store"
@@ -81,9 +87,16 @@ export class SocketError extends Error {
  * Makes the data folder private: it must belong to the user who runs the
  * runner, and a wider mode becomes 0700. The runner calls it before the
  * store opens there, and the server again before it binds the socket.
+ *
+ * Gives the real path of the folder. The runner reads each link on the way
+ * once, at its start, and uses only that path after it. A link in the middle
+ * of a chain gets no deny rule, so a thread could point it elsewhere, and a
+ * runner that went on through the links would open a folder of the agent
+ * (runner spec 5.9).
  */
-export function guardFolder(folder: string) {
-  const stat = statSync(folder)
+export function guardFolder(folder: string): string {
+  const real = realpathSync(folder)
+  const stat = statSync(real)
   if (!stat.isDirectory()) {
     throw new SocketError(`The data folder ${folder} is not a folder.`)
   }
@@ -93,7 +106,8 @@ export function guardFolder(folder: string) {
       `The data folder ${folder} belongs to another user. Give it to this user before you start the runner.`,
     )
   }
-  if ((stat.mode & 0o777) !== 0o700) chmodSync(folder, 0o700)
+  if ((stat.mode & 0o777) !== 0o700) chmodSync(real, 0o700)
+  return real
 }
 
 /**
