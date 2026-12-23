@@ -22,9 +22,10 @@ import { cn } from "@/lib/utils"
 export type ConversationFollow = "end" | "owner" | "jump"
 
 /**
- * What moves the view: a wheel, a touch, a scroll key or a press on the
- * scrollbar of the owner ("owner"), a jump to a message ("jump"), a scroll to
- * the end ("end"), and a scroll down that lands at the end ("at-end").
+ * What moves the view: a wheel, a touch or a scroll key of the owner, or a
+ * scroll up while the owner holds a press on the view, as on its scrollbar,
+ * overlay or not ("owner"), a jump to a message ("jump"), a scroll to the end
+ * ("end"), and a scroll down that lands at the end ("at-end").
  */
 export type FollowEvent = "owner" | "jump" | "end" | "at-end"
 
@@ -185,8 +186,12 @@ export function ConversationContent({
   // not justify-end, so the start of a tall thread stays in reach.
   const above = before !== undefined && before !== null && before !== false
   // The scroll position of the last scroll event, or of the moment the owner
-  // scrolled, so a scroll event can tell a move down.
+  // scrolled or pressed, so a scroll event can tell a move up or down.
   const lastTop = React.useRef(0)
+  // A main-button press on the view itself, such as on its scrollbar, until
+  // its release. Its signal removes the window listeners of the release.
+  const held = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => held.current?.abort(), [])
   const owner = (view: HTMLElement) => {
     lastTop.current = view.scrollTop
     note("owner")
@@ -201,19 +206,29 @@ export function ConversationContent({
         if (SCROLL_KEYS.has(event.key)) owner(event.currentTarget)
       }}
       onPointerDown={(event) => {
-        // A press on the scrollbar, which lies past the client width.
+        // An overlay scrollbar takes no width, so a press on the view itself
+        // holds, and a scroll up while it holds is the owner's.
         const view = event.currentTarget
-        if (
-          event.target === view &&
-          event.nativeEvent.offsetX >= view.clientWidth
-        ) {
-          owner(view)
+        if (event.button !== 0 || event.target !== view) return
+        held.current?.abort()
+        const release = new AbortController()
+        const end = () => {
+          release.abort()
+          if (held.current === release) held.current = null
         }
+        window.addEventListener("pointerup", end, { signal: release.signal })
+        window.addEventListener("pointercancel", end, {
+          signal: release.signal,
+        })
+        held.current = release
+        lastTop.current = view.scrollTop
       }}
       onScroll={(event) => {
         const view = event.currentTarget
+        const up = view.scrollTop < lastTop.current - 0.5
         const down = view.scrollTop > lastTop.current + 0.5
         lastTop.current = view.scrollTop
+        if (held.current !== null && up) note("owner")
         const gap = view.scrollHeight - view.scrollTop - view.clientHeight
         if (gap <= END_SLACK_PX && down) note("at-end")
       }}
