@@ -34,6 +34,8 @@ systemd and pm2 count fast failures and then stop. That is the majority, and it 
    - The next login starts it too (`RunAtLoad`). By then the window has passed, so the record no longer stops it.
    - A start by the watch of the app at its own start (`ensure()`) does not remove the record. Only the owner's act does, so the app cannot start the loop again by itself.
 
+7. **The installer uses the real path of the data folder.** `makeLaunchAgent` builds the binary folder, the `ProgramArguments` of the plist and the socket link from the data folder as given (`runner/launchd/agent.ts`, the start of `makeLaunchAgent`). A link in the middle of a chain to the data folder then lets the agent point the plist at a binary of its own, which `launchd` runs at the next start, outside the sandbox (issue 26). The installer makes the data folder if it is missing, resolves its real path once, and builds each of the three from that path, as the runner does since PR 670. It changes the same file as item 6, so it joins this issue.
+
 ## Out of scope
 
 - The app shows no cause yet. A later change can read the last refusal line and show it under "The runner is not running.".
@@ -49,11 +51,13 @@ A refused start fails in the same way each time. A loop with no end helps no one
 - "Start the runner" in the app gives one more try, also inside the window.
 - A runner that serves for 10s removes the record.
 - A start more than 5 minutes after the last failed one is not stopped by the record.
+- With a data folder behind a chain of two links, the plist names the binary under the real path, and a change of the middle link after the install does not change what `launchd` runs.
 
 ## Tests
 
 1. "a runner that fails at each start stops after the limit, and a stable run clears the count" (the pure count over a record, with a clock).
 2. "the owner's start of the runner gives a full try after the limit" (`start()` in `runner/launchd/agent.test.ts` removes the record).
+3. "the plist names the binary under the real path of a linked data folder" (`makeLaunchAgent` with a chain of two links).
 
 ## Dependencies
 
