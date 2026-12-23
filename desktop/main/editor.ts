@@ -203,8 +203,9 @@ async function folderOf(thread: string): Promise<string | Refusal> {
  * The top of the work tree of a thread folder. The rule: walk up from the
  * thread folder to the first folder with `.git`. If that folder is the home
  * folder or above it, the top is the thread folder. If a folder from there
- * down to the thread folder is one that another user can write, the top is
- * the thread folder too. It applies with or without a repository: a
+ * down to the thread folder has an owner other than this user or root, is
+ * writable by group or others, or has the sticky bit, the top is the thread
+ * folder too. It applies with or without a repository: a
  * "Choose a folder" thread has none, and its Changes paths start at the
  * git top too.
  *
@@ -240,23 +241,35 @@ async function topOf(folder: string): Promise<{ git: string; top: string }> {
   }
 }
 
-/** The mode bits of a folder that another user can write. */
-const SHARED_BITS = 0o1022 // the sticky bit, group write, other write
+/**
+ * The mode bits that narrow the top: group write, other write and the
+ * sticky bit. The sticky bit gives no write access by itself. It marks a
+ * folder that many users share, such as `/private/tmp`, so it only narrows
+ * the top.
+ */
+const SHARED_BITS = 0o1022
 
 /**
- * True when no folder from `from` down to `to`, both included, is writable
- * by group or others, or has the sticky bit. Anyone can add a `.git` to
- * `/private/tmp` or `/Users/Shared` (mode 1777). OpenSSH refuses a key
- * file under a group- or world-writable folder in the same way
- * (StrictModes, `safe_path` in `misc.c`). An owner check would not help:
- * the agent runs as the owner. It reads each folder with `stat`, as
- * `safe_path` does: each one is a part of a real path, and a part that
- * becomes a link later reads as the folder that the path now leads to.
+ * True when each folder from `from` down to `to`, both included, has this
+ * user or root as its owner and no bit of SHARED_BITS. Another user can add
+ * a `.git` to a folder that they own, with any mode, or to one that group
+ * or others can write, such as `/private/tmp` or `/Users/Shared` (mode
+ * 1777). OpenSSH refuses an `authorized_keys` file in the same way
+ * (StrictModes, `safe_path` in `misc.c`). These checks stop other users.
+ * They do not stop the agent of the thread, which runs as this user. ACLs
+ * are not read. With no uid, it gives false. It reads each folder with
+ * `stat`, as `safe_path` does: each one is a part of a real path, and a
+ * part that becomes a link later reads as the folder that the path now
+ * leads to.
  */
 async function unshared(from: string, to: string): Promise<boolean> {
+  const user = process.getuid?.()
+  if (user === undefined) return false
   for (let dir = to; ; dir = dirname(dir)) {
     try {
-      if (((await stat(dir)).mode & SHARED_BITS) !== 0) return false
+      const { mode, uid } = await stat(dir)
+      if ((mode & SHARED_BITS) !== 0) return false
+      if (uid !== user && uid !== 0) return false
     } catch {
       return false
     }
