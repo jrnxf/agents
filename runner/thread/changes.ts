@@ -37,8 +37,12 @@ import { ownerTool, trustedPath } from "../system/tools"
  * The looks again for a `.git` folder that has no `HEAD` yet, one each
  * `maxWaitMs` (`GIT_WAITS` × `maxWaitMs` in all). `git init` and `git
  * clone` write `HEAD` within a few ms of `.git`, so only a slow copy of a
- * `.git` folder waits longer. A later change of `.git`, tool result or turn
- * end still finds it after that.
+ * `.git` folder waits longer. A look that fails (a time limit or a git
+ * fault) also looks again, on the same count. A later change of `.git`, tool
+ * result or turn end still finds it after that. Known limit: a file fixed in
+ * place inside `.git` after the last look (for example a broken `HEAD`)
+ * changes neither the inode nor the mtime of `.git`, so only a tool result,
+ * a turn end or a reopen finds that repo.
  */
 const GIT_WAITS = 10
 
@@ -756,7 +760,9 @@ export function makeChangesWatch(options: {
       if (
         active() &&
         options.folder() !== undefined &&
-        (!landed || current !== null)
+        // A null list is a folder in no repo, which its watcher covers. Once
+        // a repo is found, a read that failed still gets the safety read.
+        (!landed || current !== null || repoWatched)
       ) {
         safety = setTimeout(request, safetyMs)
         safety.unref()
@@ -915,10 +921,23 @@ export function makeChangesWatch(options: {
       await waitForHead(folder, own)
       return
     }
-    if (place === undefined) return
+    // The look failed (a time limit or a git fault): look again, as for a
+    // `.git` with no `HEAD` yet.
+    if (place === undefined) {
+      if (gitWaits >= GIT_WAITS) return
+      gitWaits++
+      gitAfter(own, timing.maxWaitMs, () => lookForRepo())
+      return
+    }
     for (const watcher of watchers) watcher.close()
     watchers = []
     repoWatched = true
+    // A look that waits is of no use now.
+    for (const timer of [gitTimer, quiet]) {
+      if (timer !== null) clearTimeout(timer)
+    }
+    gitTimer = null
+    quiet = null
     const { top, gitDir, commonDir } = place
     let refsWatched = false
     try {
