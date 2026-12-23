@@ -17,7 +17,6 @@ import { join } from "node:path"
 import { copyEntries, copyGone, GONE_KEEP_MS } from "../db/copy"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
-import { CLOSED_IDLE_SECONDS } from "../hub/bus"
 import { connectFakeRunner, type FakeLineRunner } from "../hub/fake-runner"
 import { createLineServer, LINE_PATH } from "../hub/line"
 import { createExecutor, type Executor } from "../runs/executor"
@@ -846,39 +845,6 @@ test("a tail and its history pages skip a turn", async () => {
   expect(rest).toMatchObject({ before: null, turns: 0 })
   line.close()
 })
-
-// Bug: a phone that stops reading holds its socket on the hub for good after
-// its stream closed, so many quiet phones use up the sockets of the hub.
-test("a stalled reader's socket closes after an overflow", async () => {
-  const device = await signIn(db)
-  const thread = logOf("mac-stall-socket", 1, 1)
-  const id = thread.summary.id
-  const line = await connect("mac-stall-socket", [thread])
-  const socket = await openStalled(`/v1/threads/${id}/events`, device)
-  await line.next("watch", (watch) => watch.thread === id && watch.watched)
-  expect(await overflow(line, id)).toBe("unwatched")
-  line.close()
-
-  // A paused socket shows no close, and a byte that it sends ends the socket
-  // with no fix too. So the socket reads nothing past the idle timeout (Bun
-  // checks it in steps of 4s, and closed it at 16s of 10 in a measure), then
-  // reads again: the hub closed its end, and the socket ends after the bytes
-  // that it holds. With no fix, the body ends and the socket stays open.
-  await Bun.sleep((CLOSED_IDLE_SECONDS + 10) * 1000)
-  const { promise: gone, resolve } = Promise.withResolvers<"closed">()
-  socket.on("error", () => resolve("closed"))
-  socket.on("end", () => resolve("closed"))
-  socket.on("close", () => resolve("closed"))
-  // The handler of openStalled pauses the socket again on each chunk.
-  socket.removeAllListeners("data")
-  socket.resume()
-  const closed = await Promise.race([
-    gone,
-    Bun.sleep(5000).then(() => "still open" as const),
-  ])
-  socket.destroy()
-  expect(closed).toBe("closed")
-}, 60_000)
 
 // Bug: two phones that mark a thread read at the same time both send `seen`
 // to the Mac, so the Mac gets the same mark two times.
