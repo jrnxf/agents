@@ -10,9 +10,10 @@ Wave 4. Spec: [sign-in and pairing](../spec.md), sections 5.7 ("Pair a hub" and 
 2. Before the redeem, the screen shows the name that `GET /v1/info` gave: "Pair with agents-hub?" Then it calls `pair` of issue 10.
 3. With a hub: its name and URL, and the state of the device and of the runner: "This Mac is paired. The runner line is open." "Leave the hub" calls `leave` of issue 10.
 4. After `pair` or `leave` succeeds, call `syncHubSource()` (`web/src/api/thread-sources.ts`, from hub copy issue 06). The thread lists then add or drop the hub source with no reload.
-5. A 401 from the hub, or a runner state `refused`, shows "The hub removed this Mac. Pair again." with the button "Pair again".
-6. Spec section 7, question 3: open 8 streams through `app://app/hub/` and record whether the 7th and the 8th wait. Write the result in the pull request.
-7. Spec section 7, question 2: build the app twice in a row with an ad-hoc signature and record whether the second build prompts for the Keychain. If it prompts, change the store of issue 10 to a file of mode `0600` until the app has a Developer ID signature, and record that in spec section 5.7.
+5. A 401 from the hub shows "The hub removed this Mac. Pair again." with the button "Pair again".
+6. When `GET /v1/hub` answers `state: "refused"`, Settings → Hub shows the reason from its `code`: `version_hub` → "Update the hub.", `version_runner` → "Update the runner.", `hub_mismatch` → "This server is not your hub. Pair again.", `signin_required` → "The hub removed this Mac. Pair again.", `runner_mismatch` → "This hub has another runner with this id. Pair again." The code reaches the shell through desktop/main/hub.ts (runnerState(), lines 357-358), and getHub (line 872) gives it to the renderer. Today nothing in web/ reads it, so the owner sees the reason only in the runner log. An unknown code shows "The runner refused the hub (code <code>). Pair again.", with the code visible. When item 5 also holds, show only item 5. The button 'Pair again' shows for every code except version_hub and version_runner, which need an update, not a new pairing.
+7. Spec section 7, question 3: open 8 streams through `app://app/hub/` and record whether the 7th and the 8th wait. Write the result in the pull request.
+8. Spec section 7, question 2: build the app twice in a row with an ad-hoc signature and record whether the second build prompts for the Keychain. If it prompts, change the store of issue 10 to a file of mode `0600` until the app has a Developer ID signature, and record that in spec section 5.7.
 
 ## Why
 
@@ -29,7 +30,7 @@ Checks:
 
 - The Mac app pairs a hub from one pasted link, and its runner shows `paired` in `GET /v1/hub`. ("Done when" item 4, its first half.)
 - The screen never shows the credential. It shows the code only in its own field, before the redeem.
-- The two measures of items 6 and 7 are in the pull request, with their numbers.
+- The two measures of items 7 and 8 are in the pull request, with their numbers.
 - `bun preflight` passes, and `bun run test:desktop` passes.
 
 ## Tests
@@ -38,7 +39,7 @@ Checks:
 
 ## Files
 
-Changed: `web/src/routes/settings.tsx` (Settings → Hub), `web/src/components/settings-row.tsx`, `desktop/main/hub.ts` (only if the Keychain measure moves the store to a file), `docs/specs/sign-in/spec.md` (section 5.7, only if the Keychain measure changes the store).
+Changed: `web/src/routes/settings.tsx` (Settings → Hub), `web/src/components/settings-row.tsx`, `desktop/main/hub.ts` (only if the Keychain measure moves the store to a file), `docs/specs/sign-in/spec.md` (section 5.7, only if the Keychain measure changes the store). `desktop/main/hub.ts` needs no change for item 6: `runnerState()` (lines 357-358) already puts the code in `HubState.runner`, and `getHub` (line 872) gives it to the renderer.
 
 ## Dependencies
 
