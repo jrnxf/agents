@@ -1,6 +1,6 @@
 # The runner keeps a hub pairing
 
-Status: not built.
+Status: built in PR 615.
 
 Wave 4. Spec: [sign-in and pairing](../spec.md), sections 5.8 and 5.9, and decision 6.2 item 6.
 

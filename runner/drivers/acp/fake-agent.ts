@@ -14,6 +14,10 @@ import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
+import { callTool } from "../fake-tool-call"
+
+import type { McpServer } from "@agentclientprotocol/sdk"
+
 type Answer = {
   result?: unknown
   error?: { code: number; message: string; data?: unknown }
@@ -34,7 +38,42 @@ export type FakeAcpStep = ({ method: string } | { reply: unknown }) &
     exit?: boolean
     /** Written to stderr before the exit. */
     stderr?: string
+    /**
+     * Before the answer, calls this tool of the `thread` entry of the
+     * `mcpServers` of the request (`tool-calls.jsonl`). An agent that takes
+     * only stdio starts the command of a stdio entry and takes no other.
+     */
+    callTool?: { tool: string; via: "http" | "stdio" }
   }
+
+function pairs(list: { name: string; value: string }[]) {
+  return Object.fromEntries(list.map(({ name, value }) => [name, value]))
+}
+
+/** Calls a tool of the `thread` server of a `session/new` or `session/load`. */
+async function callThreadTool(
+  folder: string,
+  params: unknown,
+  { tool, via }: { tool: string; via: "http" | "stdio" },
+) {
+  const servers =
+    (params as { mcpServers?: McpServer[] } | undefined)?.mcpServers ?? []
+  const one = servers.find((server) => server.name === "thread")
+  if (one === undefined || "url" in one !== (via === "http")) {
+    appendFileSync(
+      join(folder, "tool-calls.jsonl"),
+      JSON.stringify({ error: `no ${via} thread server` }) + "\n",
+    )
+    return
+  }
+  await callTool(
+    folder,
+    "url" in one
+      ? { url: one.url, headers: pairs(one.headers) }
+      : { command: one.command, args: one.args, env: pairs(one.env) },
+    tool,
+  )
+}
 
 export function makeFakeAcp(folder: string, steps: FakeAcpStep[]): string {
   const script = join(folder, "script.jsonl")
@@ -123,7 +162,7 @@ if (import.meta.main) {
   const open = new Map<string, unknown[]>()
   let queue = Promise.resolve()
 
-  type Message = { id?: unknown; method?: string }
+  type Message = { id?: unknown; method?: string; params?: unknown }
 
   // It records the message when it comes, before an earlier step ends.
   function receive(line: string): Message {
@@ -158,6 +197,9 @@ if (import.meta.main) {
     if (!step) process.exit(2)
     appendFileSync(usedPath, `${index}\n`)
     if (step.delayMs !== undefined) await Bun.sleep(step.delayMs)
+    if (step.callTool !== undefined) {
+      await callThreadTool(folder, message.params, step.callTool)
+    }
     for (const one of step.send ?? []) print(one)
     for (const one of step.answer ?? []) {
       const ids = open.get(one.method) ?? []

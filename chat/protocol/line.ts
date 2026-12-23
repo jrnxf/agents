@@ -102,6 +102,14 @@ export const lineStateSchema = z.looseObject({
   seq,
   /** The state as the runner keeps it: without the fields of the hub. */
   state: sessionInfoSchema,
+  /**
+   * The time in ms that the state got its name, by the runner clock
+   * (`stateSince` of the summary, spec 5.17). The hub copies it, so it never
+   * uses the time that the frame came. A plain number, as the `at` of an
+   * entry: a frame that fails the schema closes the line, so the hub refuses
+   * a time that its column cannot hold in place of the whole line.
+   */
+  since: z.number().optional(),
 })
 export type LineState = z.infer<typeof lineStateSchema>
 

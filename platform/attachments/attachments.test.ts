@@ -393,6 +393,27 @@ describe("the delivery", () => {
   })
 })
 
+describe("a shown file", () => {
+  test("a file that the agent shows cannot put a line separator or a bidi control in its name", async () => {
+    // Bug: the name of a shown file kept U+2028 and U+202E, so the chat
+    // showed a second line, or `txt.exe` as `exe.txt`.
+    const service = createAttachments({ db, store, registry })
+    const run = await newRun("imager")
+
+    const shown = await service.show(run, {
+      name: "/home/user/notes\u2028second line\u202Etxt.exe",
+      bytes: utf8("The notes."),
+      toolUseId: "toolu_show",
+      caption: null,
+    })
+
+    expect(shown.name).toBe("notes_second line_txt.exe")
+    expect((await getAttachment(db, shown.id))?.name).toBe(
+      "notes_second line_txt.exe",
+    )
+  })
+})
+
 describe("the sweep", () => {
   test("removes old unsent uploads, the uploads of ended chats and lost files, and keeps the rest", async () => {
     // Bug: uploads fill the data folder for ever.

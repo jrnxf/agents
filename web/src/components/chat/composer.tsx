@@ -234,8 +234,10 @@ export function ComposerShell({
             />
           )}
           {/* The foot keeps 32px with the 28px buttons alone, so a 32px menu
-              that shows later (the model of a run) moves nothing. */}
-          <PromptInputFooter>
+              that shows later (the model of a run) moves nothing. When the
+              two groups do not fit in one row (a phone), the options and
+              Send wrap to a second row and keep to the right. */}
+          <PromptInputFooter className="flex-wrap">
             <PromptInputTools className="min-h-8">
               {files !== undefined && (
                 <input
@@ -287,7 +289,7 @@ export function ComposerShell({
               )}
               {tools}
             </PromptInputTools>
-            <PromptInputTools className="min-h-8">
+            <PromptInputTools className="ml-auto min-h-8">
               {options}
               <InputGroupButton
                 type={stop ? "button" : "submit"}

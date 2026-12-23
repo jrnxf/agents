@@ -16,7 +16,7 @@ import {
   type AcpAgent,
 } from "./driver"
 
-import type { Driver } from "../../queue/types"
+import type { Driver, ToolServerAccess } from "../../queue/types"
 import type { MakeDriver } from "../../thread/host"
 
 const agentsSchema = z.record(
@@ -49,16 +49,27 @@ export function acpAgent(provider: string): AcpAgent | null {
 
 /** The driver of a thread of an ACP agent, or null for another provider. */
 export function makeAcpAgentDriver(
-  input: Parameters<MakeDriver>[0] & { records: string },
+  input: Parameters<MakeDriver>[0] & {
+    records: string
+    /**
+     * Gives a new token of the thread. It runs only for an ACP thread, so
+     * the token of a thread of another provider stays.
+     */
+    threadTools?: () => ToolServerAccess
+    /** The stdio bridge of the tools for threads. */
+    bridge?: { command: string; args: readonly string[] }
+  },
 ): Driver | null {
   const agent = acpAgent(input.provider)
   if (agent === null) return null
-  const { sink, place, data, settings, records } = input
+  const { sink, place, data, settings, records, threadTools, bridge } = input
   return makeAcpDriver({
     sink,
     agent,
     cwd: place.folder ?? homedir(),
     records,
+    ...(threadTools === undefined ? {} : { threadTools: threadTools() }),
+    ...(bridge === undefined ? {} : { bridge }),
     options: () => acpThreadOptions(settings()),
     ...(data !== null && isAcpData(data) ? { data } : {}),
   })
