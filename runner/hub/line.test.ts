@@ -463,7 +463,7 @@ test("a URL that names no hub gets the credential with each try", async () => {
 })
 
 test("a 401 from another hub whose refusal hub.json could not keep leaves the line paired", async () => {
-  const { line, clock, sockets, refused, setInfo } = startLine({
+  const { line, clock, sockets, askedIds, refused, setInfo } = startLine({
     refuseFails: true,
     probe: async () => 401,
   })
@@ -482,9 +482,12 @@ test("a 401 from another hub whose refusal hub.json could not keep leaves the li
     code: "hub_mismatch",
   })
   expect(clock.pending()).toBe(0)
+  const asked = askedIds.length
   clock.sleep(10 * 60_000)
   await clock.advance(5_000)
   await clock.advance(120_000)
   expect(sockets).toHaveLength(1)
+  // No later try asks the URL again.
+  expect(askedIds).toHaveLength(asked)
   await line.stop()
 })
