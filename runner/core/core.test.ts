@@ -3472,3 +3472,39 @@ describe("the slash menu rows of a driver", () => {
     ])
   })
 })
+
+describe("the value cap of an option", () => {
+  // Bug: the runner took a model or a mode of any length, and the state
+  // carries it whole to the hub, which closes a frame over 4 MB. A value
+  // over the cap is refused whole, never cut.
+  test("a model or mode value over 256 code points is refused whole", async () => {
+    // Each emoji is two UTF-16 units and one code point.
+    const atCap = "\u{1F600}".repeat(256)
+    const overCap = `${atCap}\u{1F600}`
+    const h = harness()
+    const runner = await h.start()
+    const tooLong = await runner.command({ ...create(h, "a"), model: overCap })
+    expect(tooLong.state).toBe("refused")
+    const modeTooLong = await runner.command({
+      ...create(h, "a"),
+      permissionMode: overCap,
+    })
+    expect(modeTooLong.state).toBe("refused")
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const set = (value: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "option.set",
+        option: "model",
+        value,
+      })
+    const model = () =>
+      runner.state(h.thread)?.options.find((o) => o.id === "model")?.value
+    expect((await set(overCap)).state).toBe("refused")
+    expect(model()).toBe("m")
+    expect((await set(atCap)).state).not.toBe("refused")
+    expect(model()).toBe(atCap)
+  })
+})

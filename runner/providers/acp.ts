@@ -328,12 +328,16 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
         : result.ready
           ? {}
           : { reason: result.reason }),
-      models: withDefault(cleanChoices(row.models ?? [])).map((one) => ({
+      models: withDefault(
+        cleanChoices(row.models ?? [], { agent: row.name, list: "model" }),
+      ).map((one) => ({
         ...one,
         efforts: [],
       })),
       defaultModel: "",
-      modes: withDefault(cleanChoices(row.modes ?? [])),
+      modes: withDefault(
+        cleanChoices(row.modes ?? [], { agent: row.name, list: "mode" }),
+      ),
       defaultMode: "",
       agent: {
         command: row.command,

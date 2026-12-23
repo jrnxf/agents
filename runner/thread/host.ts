@@ -72,7 +72,7 @@ import {
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
-import { cleanChoices } from "./choices"
+import { CHOICE_VALUE_MAX, cleanChoices, valueFits } from "./choices"
 import {
   cutEvent,
   cutFileName,
@@ -390,11 +390,18 @@ function ownerSeen(staged: readonly Entry[]): number {
 function withValue(
   choices: readonly DriverChoice[],
   value: string,
+  from: Parameters<typeof cleanChoices>[1],
 ): DriverChoice[] {
-  const listed = cleanChoices(choices)
+  const listed = cleanChoices(choices, from)
   if (!listed.some((choice) => choice.value === value))
-    listed.unshift(...cleanChoices([{ value, label: value }]))
+    listed.unshift(...cleanChoices([{ value, label: value }], from))
   return listed
+}
+
+/** A model or mode value over the cap: refused whole, never cut. */
+const tooLongRefusal: Refusal = {
+  code: HOST_REFUSAL.option,
+  message: `The value is longer than ${CHOICE_VALUE_MAX} characters.`,
 }
 
 /** The host stopped: after a failed step, a failed restart check, a delete or a close. */
@@ -1062,13 +1069,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           choices: withValue(
             driver?.modes.modes ?? [],
             facts.settings.permissionMode,
+            { agent: facts.provider, list: "mode" },
           ),
         },
         {
           id: "model",
           label: "Model",
           value: facts.settings.model,
-          choices: withValue(driver?.models ?? [], facts.settings.model),
+          choices: withValue(driver?.models ?? [], facts.settings.model, {
+            agent: facts.provider,
+            list: "model",
+          }),
         },
         ...(effort ? [effort] : []),
       ],
@@ -1803,6 +1814,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
       case "option.set": {
+        if (!valueFits(command.value)) {
+          const receipt = refused(command, tooLongRefusal)
+          keepReceipt(command, receipt)
+          return receipt
+        }
         const modes = driver?.modes.modes ?? []
         const models = driver?.models ?? []
         // A model of the list, the default ("") among them, or any other
@@ -2013,6 +2029,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (files.length > 0 && driver.attachments !== true) {
       closed = true
       return refused(command, attachmentsRefusal)
+    }
+    if (
+      !valueFits(command.model) ||
+      (command.permissionMode !== undefined &&
+        !valueFits(command.permissionMode))
+    ) {
+      closed = true
+      return refused(command, tooLongRefusal)
     }
     const effort = effortFor(command.model, command.effort)?.value
     if (command.effort && command.effort !== effort) {

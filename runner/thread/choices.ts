@@ -26,10 +26,10 @@ export const CHOICE_ROWS_MAX = 1_000
  */
 export const CHOICE_LIST_BYTES_MAX = 128 * 1024
 
-let warned = false
+const warned = new Set<string>()
 
 /** A value that a list can hold whole: a string of at most the cap. */
-function valueFits(value: unknown): value is string {
+export function valueFits(value: unknown): value is string {
   return typeof value === "string" && cut(value, CHOICE_VALUE_MAX) === value
 }
 
@@ -37,10 +37,13 @@ function valueFits(value: unknown): value is string {
  * The list of a driver as the state keeps it: each label cut, the rows with
  * a value or a label that is not a string or a value that is too long left
  * out, each value once (the first row wins), and at most `CHOICE_ROWS_MAX`
- * rows and `CHOICE_LIST_BYTES_MAX` bytes. The runner logs once per process
- * when it leaves rows out.
+ * rows and `CHOICE_LIST_BYTES_MAX` bytes. The runner logs once for each
+ * agent and list when it leaves rows out.
  */
-export function cleanChoices(list: readonly DriverChoice[]): DriverChoice[] {
+export function cleanChoices(
+  list: readonly DriverChoice[],
+  from: { agent: string; list: "model" | "mode" },
+): DriverChoice[] {
   const values = new Set<string>()
   const rows: DriverChoice[] = []
   let bytes = 2
@@ -64,10 +67,11 @@ export function cleanChoices(list: readonly DriverChoice[]): DriverChoice[] {
     rows.push(clean)
     bytes += size
   }
-  if (left > 0 && !warned) {
-    warned = true
+  const key = `${from.agent}\0${from.list}`
+  if (left > 0 && !warned.has(key)) {
+    warned.add(key)
     console.error(
-      `A model or mode list keeps ${rows.length} of ${list.length} choices: some rows are over a cap or not valid.`,
+      `The ${from.list} list of ${from.agent} keeps ${rows.length} of ${list.length} choices: some rows are over a cap or not valid.`,
     )
   }
   return rows

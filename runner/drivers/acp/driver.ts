@@ -362,7 +362,10 @@ function usageOf(response: unknown): TokenCounts | null {
   }
 }
 
-function selectValues(option: acp.SessionConfigOption): DriverChoice[] {
+function selectValues(
+  option: acp.SessionConfigOption,
+  from: Parameters<typeof cleanChoices>[1],
+): DriverChoice[] {
   if (option.type !== "select") return []
   return cleanChoices(
     option.options.flatMap((one) =>
@@ -373,6 +376,7 @@ function selectValues(option: acp.SessionConfigOption): DriverChoice[] {
           }))
         : [{ value: one.value, label: one.name }],
     ),
+    from,
   )
 }
 
@@ -444,8 +448,14 @@ export function makeAcpDriver(
     log,
   })
   // The lists of the last session (spec section 5.7).
-  let modes: DriverChoice[] = cleanChoices(config.data?.modes ?? [])
-  let models: DriverChoice[] = cleanChoices(config.data?.models ?? [])
+  let modes: DriverChoice[] = cleanChoices(config.data?.modes ?? [], {
+    agent: agent.name,
+    list: "mode",
+  })
+  let models: DriverChoice[] = cleanChoices(config.data?.models ?? [], {
+    agent: agent.name,
+    list: "model",
+  })
   let toldLists: string | null = null
   let modeSetter: Setter | null = null
   let modelSetter: Setter | null = null
@@ -553,12 +563,12 @@ export function makeAcpDriver(
       const model = options.find((one) => one.category === "model")
       if (mode !== undefined && mode.type === "select") {
         modeSetter = { via: "config", id: mode.id }
-        modes = selectValues(mode)
+        modes = selectValues(mode, { agent: agent.name, list: "mode" })
         p.held.mode = mode.currentValue
       }
       if (model !== undefined && model.type === "select") {
         modelSetter = { via: "config", id: model.id }
-        models = selectValues(model)
+        models = selectValues(model, { agent: agent.name, list: "model" })
         p.held.model = model.currentValue
       }
     }
@@ -569,6 +579,7 @@ export function makeAcpDriver(
           value: one.id,
           label: one.name,
         })),
+        { agent: agent.name, list: "mode" },
       )
       p.held.mode = session.modes.currentModeId
     }
