@@ -137,21 +137,22 @@ export function NewThreadSkeleton() {
           <NewThreadHero />
           {/* The box of the composer at its size: the 48px text field, then
               the foot. As in the composer, the right group wraps to a second
-              row when the two groups do not fit (a phone), so the page does
-              not move when the composer comes. */}
+              row when the two groups do not fit (a phone), and each group
+              wraps its own bars when they do not fit in one row (a phone at
+              200% zoom), so the page does not move when the composer comes. */}
           <div className="flex flex-col rounded-xl border bg-card">
             <div className="h-12 px-4 pt-4">
               <Line bar="h-3 w-48" />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-1 px-2.5 pt-1.5 pb-2.5">
-              <div className="flex h-8 items-center gap-1">
+              <div className="flex min-h-8 flex-wrap items-center gap-1">
                 {SKELETON_TOOLS.map((bar) => (
                   <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
                     <Skeleton className="size-full" />
                   </div>
                 ))}
               </div>
-              <div className="ml-auto flex h-8 items-center gap-1">
+              <div className="ml-auto flex min-h-8 flex-wrap items-center justify-end-safe gap-1">
                 {SKELETON_OPTIONS.map((bar) => (
                   <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
                     <Skeleton className="size-full" />

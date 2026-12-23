@@ -235,7 +235,7 @@ export function ComposerShell({
               two groups do not fit in one row (a phone), the options and
               Send wrap to a second row and keep to the right. */}
           <PromptInputFooter className="flex-wrap">
-            <PromptInputTools className="min-h-8">
+            <PromptInputTools className="min-h-8 flex-wrap">
               {files !== undefined && (
                 <input
                   ref={fileInput}
@@ -286,7 +286,7 @@ export function ComposerShell({
               )}
               {tools}
             </PromptInputTools>
-            <PromptInputTools className="ml-auto min-h-8">
+            <PromptInputTools className="ml-auto min-h-8 flex-wrap justify-end-safe">
               {options}
               <InputGroupButton
                 type={stop ? "button" : "submit"}

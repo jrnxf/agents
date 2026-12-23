@@ -40,6 +40,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkflowLine } from "@/components/workflow-line"
 import { AUTO } from "@/lib/thread-defaults"
+import { cn } from "@/lib/utils"
 
 import type {
   ApiModelPick,
@@ -86,7 +87,14 @@ export function AgentPicker({
       <ComboboxTrigger
         data-slot="agent-picker"
         aria-label={`Agent: ${agent.id}`}
-        render={<PromptInputButton size="pick" data-chosen="" />}
+        // A long name truncates: the button may shrink below its text.
+        render={
+          <PromptInputButton
+            size="pick"
+            data-chosen=""
+            className="min-w-0 shrink"
+          />
+        }
       >
         <BotIcon aria-hidden />
         <span className={monoName}>{agent.id}</span>
@@ -156,8 +164,13 @@ export function RepositoryPicker({
   trigger?: React.ReactElement
 }) {
   if (mode.kind === "none") {
+    // The label never shrinks: a cut "No repository" loses its meaning. The
+    // row of the foot wraps it to a line of its own when it does not fit.
     return (
-      <span data-slot="repository-picker" className={fixedLabel}>
+      <span
+        data-slot="repository-picker"
+        className={cn(fixedLabel, "shrink-0")}
+      >
         <FolderXIcon aria-hidden />
         No repository
       </span>
@@ -203,6 +216,7 @@ export function RepositoryPicker({
           trigger ?? (
             <PromptInputButton
               size="pick"
+              className="min-w-0 shrink"
               data-need={picked === null ? "" : undefined}
               data-chosen={picked === null ? undefined : ""}
             />
@@ -213,7 +227,7 @@ export function RepositoryPicker({
           <>
             <FolderGit2Icon aria-hidden />
             {picked === null ? (
-              <span>Select repository</span>
+              <span className="truncate">Select repository</span>
             ) : (
               <span className={monoName}>{picked.name}</span>
             )}
