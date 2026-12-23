@@ -675,6 +675,25 @@ test("a runner credential uploads a file to the hub", async () => {
   expect(await served.text()).toBe(bytes)
 })
 
+// The bug: the hub took the first bytes of an image as an image, but the
+// runner also needs a size in the header (sniff). Such a file was an image on
+// the hub and a file on the Mac, and the phone showed a broken image.
+test("a file with the first bytes of an image and no size is a file on the hub", async () => {
+  const kindOf = async (bytes: Uint8Array) => {
+    const answer = await upload(device, "photo.png", bytes)
+    const { attachment } = (await answer.json()) as {
+      attachment: { kind: string; mediaType: string | null }
+    }
+    return [attachment.kind, attachment.mediaType]
+  }
+  const png = new Uint8Array(32)
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  expect(await kindOf(png)).toEqual(["file", null])
+  // The IHDR chunk gives the size: 1 by 1.
+  png.set([0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1], 12)
+  expect(await kindOf(png)).toEqual(["image", "image/png"])
+})
+
 test("a file over the limit is written to the hub", async () => {
   const files = await filesOnDisk()
   const rows = await hubFileCount()

@@ -18,7 +18,7 @@
 // holds. The hub is one process, so the lock lives here.
 
 import { fileLimits, isFileId } from "@jrnxf/agents/chat/protocol"
-import { imageTypeOf, MAGIC_BYTES } from "@jrnxf/agents/chat/server"
+import { imageTypeOf, MAGIC_BYTES, sniff } from "@jrnxf/agents/chat/server"
 import { randomUUID } from "node:crypto"
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -33,6 +33,8 @@ import {
   unnamedHubFiles,
 } from "../db/hub-files"
 import { readDisk } from "../disk"
+
+import type { FileHandle } from "node:fs/promises"
 
 import type { Db } from "../db/pool"
 
@@ -307,6 +309,18 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
       )
       if (expect !== null) checkHash(written, expect)
       const sha256 = written.sha256
+      // The rule of the runner: the first bytes of an image decide the limit,
+      // and the whole image decides the kind, so a file is an image on both
+      // or on neither. The write kept such bytes under the limit of an image.
+      // A JPEG can hold its size after large segments, so the sniff reads the
+      // whole file.
+      const sniffed = written.image
+        ? sniff(await Bun.file(tempPath).bytes())
+        : ({ kind: "file" } as const)
+      const mediaType =
+        sniffed.kind === "image"
+          ? sniffed.mediaType
+          : "application/octet-stream"
       return await locked(sha256, async () => {
         // Another put of the same bytes came first.
         const known = await held(sha256)
@@ -318,7 +332,7 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
         const row = await putHubFileRow(db, {
           sha256,
           bytes: length,
-          mediaType: written.mediaType,
+          mediaType,
           name: input.name ?? null,
         })
         return { row, written: true }
@@ -393,16 +407,17 @@ function checkHash(written: { sha256: string }, sha256: string): void {
  * Writes the body to `temp` with mode 0600, or to no file with null, and
  * hashes it as it reads. It stops at the length, and at the limit of an image
  * once the first bytes show one, before it writes the chunk that passes the
- * limit.
+ * limit. `image` says that the first bytes are those of an image.
  */
 async function writeBody(
   body: ReadableStream<Uint8Array> | null,
   temp: string | null,
   length: number,
   deadlineMs: number,
-): Promise<{ sha256: string; mediaType: string }> {
+): Promise<{ sha256: string; image: boolean }> {
   const hasher = new Bun.CryptoHasher("sha256")
-  const handle = temp === null ? null : await open(temp, "wx", 0o600)
+  // It opens in the try below, so a throw cannot keep the descriptor.
+  let handle: FileHandle | null = null
   let count = 0
   let head: Uint8Array = new Uint8Array(0)
   let image: string | null | undefined
@@ -425,6 +440,7 @@ async function writeBody(
     void reader?.cancel().catch(() => undefined)
   }, deadlineMs)
   try {
+    if (temp !== null) handle = await open(temp, "wx", 0o600)
     const timedOut = () =>
       new HubFileRefused(
         408,
@@ -483,7 +499,7 @@ async function writeBody(
   if (image === undefined) checkImage()
   return {
     sha256: hasher.digest("hex"),
-    mediaType: image ?? "application/octet-stream",
+    image: image != null,
   }
 }
 
