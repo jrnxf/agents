@@ -2041,6 +2041,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     ])
   }
 
+  function waitsForOwner(): boolean {
+    const since = facts.ownerWaitAt
+    if (since === null) return false
+    return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
+  }
+
   return {
     thread,
     command: (command) => serial(() => run(command)),
@@ -2069,6 +2075,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     turn: () => queueState.turn,
     pauseChanged: () =>
       serial(async () => {
+        // Read the wait in the lane: a "Take new runs" during the start
+        // comes before the restart rule writes it (runner issue 17).
+        if (waitsForOwner()) {
+          emit({ type: "state", state: state() })
+          options.onChange?.()
+          return
+        }
         const step = await queue.release()
         if (step.entries.length > 0) {
           commit({ queue: step.state }, step.entries)
@@ -2078,11 +2091,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         options.onChange?.()
       }),
     waitingSince: () => queue.waitingSince(),
-    waitsForOwner: () => {
-      const since = facts.ownerWaitAt
-      if (since === null) return false
-      return queueState.queued.every((queued) => (queued.at ?? 0) <= since)
-    },
+    waitsForOwner,
     tasks: () => tasks,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),

@@ -2697,12 +2697,56 @@ describe("pause new runs", () => {
     expect(calls).toEqual(["c1"])
     expect(queued(again, h.thread)).toEqual(["c2"])
 
-    // A message that the owner sends while paused ends the wait.
+    // A new message ends the wait.
     again.changeSettings({ paused: true })
     await again.command(send(h, "c3"))
     again.changeSettings({ paused: false })
     await waitFor(() => calls.length === 2, "the start of c2")
     expect(calls).toEqual(["c1", "c2"])
+  })
+
+  // Bug: Take new runs during the start read the wait of the owner before
+  // the restart rule wrote it, and started the queue.
+  test("Take new runs before the start ends starts nothing in a thread whose cut turn waits", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.resumeCutTurn = false
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+    }
+    fake.alive.set(4242, 1_000)
+    const calls: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        calls.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "c1"))
+    await driver(h).held()
+    await runner.command(send(h, "c2"))
+    runner.changeSettings({ paused: true })
+    await runner.stop()
+
+    // The end of the processes of the cut turn holds the restart rule.
+    const ends = gate()
+    h.processes = {
+      ...fake.table,
+      async end(kept, until) {
+        await ends.opened
+        return fake.table.end(kept, until)
+      },
+    }
+    const again = await h.start()
+    again.changeSettings({ paused: false })
+    ends.open()
+    await again.ready
+    await settle({ ...h, runner: again })
+    expect(calls).toEqual(["c1"])
+    expect(queued(again, h.thread)).toEqual(["c2"])
   })
 
   // Bug: Take new runs started the threads in the order of the map, not
