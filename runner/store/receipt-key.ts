@@ -30,16 +30,15 @@ const KEY_BYTES = 32
  */
 export function receiptKey(folder: string): Uint8Array {
   const file = join(folder, RECEIPT_KEY_FILE)
-  let key: Uint8Array
+  // First, so a temp file that a crash left is not a second link to the key.
+  removeTemps(folder)
   try {
-    key = readKey(file)
+    return readKey(file)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-    makeKey(folder, file)
-    key = readKey(file)
   }
-  removeTemps(folder)
-  return key
+  makeKey(folder, file)
+  return readKey(file)
 }
 
 /**
@@ -93,15 +92,22 @@ function removeTemps(folder: string): void {
 
 /**
  * Reads the key, and makes the file readable only by its owner. It does not
- * follow a link, and it takes only a file of this user, so the mode change
- * never reaches another file.
+ * follow a link, and it takes only a file of this user with no other name,
+ * so the mode change never reaches another file. `O_NONBLOCK`: the open of a
+ * FIFO does not wait for a writer, so the check below refuses it.
  */
 function readKey(file: string): Uint8Array {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW)
+  const fd = openSync(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  )
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile()) {
       throw new Error(`The receipt key ${file} is not a file.`)
+    }
+    if (stat.nlink !== 1) {
+      throw new Error(`The receipt key ${file} has another name.`)
     }
     const uid = process.getuid?.()
     if (uid !== undefined && stat.uid !== uid) {
