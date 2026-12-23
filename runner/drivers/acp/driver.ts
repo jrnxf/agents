@@ -83,7 +83,7 @@ export function agentCommand(
   const found = findOwnerTool(name, path)
   if (found === null) {
     throw new Error(
-      `The command \`${name}\` was not found outside your home folder and the temp folders, or it is in a folder that other users own or can write, or others can write the file. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, that you or root own and other users cannot write, or give the full path of its command there.`,
+      `The command \`${name}\` was not found outside your home folder and the temp folders, or it is in a folder that other users own or can write, or others can write the file. Install it in a folder such as /usr/local/bin or /opt/homebrew/bin, that you or root own and that other users cannot write, nor any folder above it, as a file that other users cannot write, or give the full path of its command there.`,
     )
   }
   return scriptCommand(found, path)
