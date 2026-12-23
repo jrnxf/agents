@@ -366,6 +366,32 @@ test("a large upload to a slow hub reaches it, and the timer waits for the body"
   }
 })
 
+test("an upload that fits the socket buffers, to a hub that reads it after the answer timer, gets 201", async () => {
+  // Bug: the flush comes when the bytes enter the socket buffers, not when
+  // the hub reads them. The bridge gave the hub only the answer timer from
+  // there, so a hub that read the body after 800ms got 504 at 300ms.
+  const hub = await startTlsHub({ readAfterMs: 800, answerTimeoutMs: 300 })
+  try {
+    const size = 64 * 1024
+    const answer = await hub.bridge(
+      schemeRequest("/hub/api/attachments?name=small.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new ReadableStream<Uint8Array>({
+          start: (stream) => {
+            stream.enqueue(new Uint8Array(size))
+            stream.close()
+          },
+        }),
+      }),
+    )
+    expect(answer.status).toBe(201)
+    expect(hub.seen.map(({ bytes }) => bytes)).toEqual([size])
+  } finally {
+    await hub.stop()
+  }
+})
+
 // Each body waits whole in the main process. Many large uploads at once must
 // not fill its memory, and an upload that the window cancels during the read
 // must end and give its bytes back.
