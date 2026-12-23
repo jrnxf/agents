@@ -883,6 +883,58 @@ describe("a wait for a thread with a queued message", () => {
     })
   })
 
+  // Bug: a queued start that failed held the wait to its time limit (600s by
+  // default), with no reason, as nothing starts it again until the queue
+  // changes (re-review 1 of PR 699). Codex ends a wait for an errored agent.
+  // Each part checks one place that sees the failed start: the end of a
+  // turn, a new message, and "Take new runs".
+  test("a wait for a child whose queued start failed returns at once", async () => {
+    const s = setup()
+    const parent = await ownerThread(s, "default")
+    const refuse = (thread: string) => {
+      const driver = s.drivers.get(thread)
+      if (driver === undefined) throw new Error("No driver")
+      driver.start = () => Promise.reject(new Error("The agent is gone."))
+    }
+    const waitOnce = async (thread: string, queued = 1) => {
+      const waited = await call(s, parent, "wait", {
+        threads: [thread],
+        timeoutSec: 2,
+      })
+      expect(waited.value).toMatchObject({ timedOut: false })
+      expect(s.runner.state(thread)?.queued).toHaveLength(queued)
+    }
+
+    // The queued message fails to start at the end of the turn.
+    const child = await startChild(s, parent)
+    const sent = await call(s, parent, "send", { thread: child, text: "Also." })
+    expect(sent.error).toBeNull()
+    refuse(child)
+    const waiting = waitOnce(child)
+    await endTurn(s, child)
+    await waiting
+
+    // A new message joins the queue, and the older one fails again.
+    const again = await call(s, parent, "send", {
+      thread: child,
+      text: "Once more.",
+    })
+    expect(again.error).toBeNull()
+    await waitOnce(child, 2)
+
+    // "Take new runs" fails to start the first message of a held child.
+    s.runner.changeSettings({ paused: true })
+    const held = await call(s, parent, "start", {
+      title: "Fix the logout bug",
+      prompt: "Go.",
+    })
+    const second = (held.value as { thread: string }).thread
+    refuse(second)
+    const taken = waitOnce(second)
+    s.runner.changeSettings({ paused: false })
+    await taken
+  })
+
   // Bug: a queued message counts as a turn to come, but not for a turn that a
   // restart cut while it asked the owner. The host keeps that queue until the
   // owner acts, so the wait must not run to its time limit.

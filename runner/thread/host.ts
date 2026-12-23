@@ -204,6 +204,8 @@ export type ThreadHost = {
    * A queued message starts a turn later: the host is open, runs no turn,
    * holds a queue, and does not wait for the owner. The pause holds it, or
    * "Take new runs" has not reached it yet. A wait of a parent goes on.
+   * A queued start that failed does not count: nothing starts it again
+   * until the queue changes.
    */
   startsLater(): boolean
   /**
@@ -902,6 +904,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     turn: null,
     queued: store.queue(thread)?.queued ?? [],
   }
+  // The queue of a queued start that failed. Nothing starts it again until
+  // the queue changes (a commit sets a new queue), so a wait of a parent
+  // does not hold for it, as Codex treats an errored agent as final.
+  let failedQueue: QueueState | null = null
 
   // One job at a time, in the order of the calls (rule 3). A job that
   // throws does not stop the jobs after it, unless it staged entries: then
@@ -1322,6 +1328,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // Staged after the result, so the next turn's `user.message` has a
     // higher seq. One write holds both (rule 2).
     const step = await queue.ended(turn)
+    failedQueue = step.error === undefined ? null : step.state
     staged.push(...step.entries)
     commit(
       {
@@ -1532,6 +1539,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     holds: readonly string[] = [],
   ): Promise<Receipt> {
     const taken = await queue.take(queued)
+    failedQueue = taken.error === undefined ? null : taken.state
     // The receipt names the command that the owner sent.
     const receipt = { ...taken.receipt, command: command.id }
     kept.set(command.id, { command, receipt })
@@ -2072,6 +2080,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       !deleting &&
       queueState.turn === null &&
       queueState.queued.length > 0 &&
+      failedQueue !== queueState &&
       !waitsForOwner()
     )
   }
@@ -2116,6 +2125,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           commit({ queue: step.state }, step.entries)
           return
         }
+        // A failed start writes no entry, so it comes only here.
+        if (step.error !== undefined) failedQueue = queueState
         emit({ type: "state", state: state() })
         options.onChange?.()
       }),
