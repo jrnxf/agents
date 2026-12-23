@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { canStartScope } from "../../system/scope"
 import { recordingSink } from "../contract"
 import { makeClaudeDriver } from "./driver"
 import { fakeQuery, load } from "./fake-query"
@@ -290,3 +291,83 @@ test("a background process that calls setsid ends with its turn", async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 }, 15_000)
+
+// A job that closes descriptor 9, leaves through a double fork and calls
+// setsid(): no record, no mark and no walk of the tree finds it (the
+// measure of runner issue 25). It writes its id to a file before it sleeps.
+const scopeJob = `
+use POSIX;
+POSIX::close(9);
+exit if fork;
+POSIX::setsid();
+exit if fork;
+open(my $f, ">", "$ENV{JOB_PID}.part") or die;
+print $f $$;
+close($f);
+rename("$ENV{JOB_PID}.part", $ENV{JOB_PID});
+exec "/bin/sleep", "300";
+`
+
+const fakeClaudeWithScopeJob = `
+import { spawn } from "node:child_process"
+const shell = process.env.CLAUDE_CODE_SHELL ?? "/bin/sh"
+const bash = spawn(shell, ["-c", "perl job.pl >/dev/null 2>&1 &"], {
+  stdio: "ignore",
+  detached: true,
+})
+bash.once("exit", () => console.log("started"))
+`
+
+// Bug: on Linux, a job that closes its descriptors and calls setsid() in a
+// double fork ran on after its turn ended (issue 25).
+test.skipIf(process.platform !== "linux" || !canStartScope())(
+  "on Linux, a job that closes its descriptors and leaves in a double fork ends with its turn",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claude-scope-"))
+    const script = join(dir, "claude.ts")
+    writeFileSync(script, fakeClaudeWithScopeJob)
+    writeFileSync(join(dir, "job.pl"), scopeJob)
+    const pidFile = join(dir, "job.pid")
+    const record = recordingSink()
+    const fake = fakeQuery([{ messages: load("text"), holdAt: 0 }])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: dir,
+      options: () => ({}),
+      query: fake.query,
+      records: dir,
+      dataFolder: dir,
+    })
+    let job = 0
+    try {
+      await driver.start("turn-1", { id: "d1", text: "Run it." })
+      await fake.held()
+      const spawn = fake.calls[0]?.options.spawnClaudeCodeProcess
+      if (spawn === undefined) throw new Error("The driver passed no spawn.")
+      const child = spawn({
+        command: process.execPath,
+        args: [script],
+        cwd: dir,
+        env: { ...process.env, JOB_PID: pidFile },
+        signal: new AbortController().signal,
+      })
+      await new Promise((resolve) => child.once("exit", resolve))
+      while (!(await Bun.file(pidFile).exists())) await Bun.sleep(20)
+      job = Number(await Bun.file(pidFile).text())
+      expect(await running(job)).toBe(true)
+
+      await driver.stop("turn-1")
+      expect(await running(job)).toBe(false)
+    } finally {
+      if (job > 0) {
+        try {
+          process.kill(job, "SIGKILL")
+        } catch {
+          // It ended.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  15_000,
+)
