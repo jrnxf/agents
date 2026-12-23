@@ -12,7 +12,10 @@ import {
   deliveryOf,
   draftOf,
   draftProblem,
+  fileDraft,
+  largeDraft,
   mailboxOf,
+  MESSAGE_FILE,
   modelPick,
   modePick,
   notePlace,
@@ -29,7 +32,7 @@ import {
   type Outgoing,
   type PickView,
 } from "@jrnxf/agents/chat/client"
-import { MAILBOX_REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { MAILBOX_REFUSAL, type Draft } from "@jrnxf/agents/chat/protocol"
 import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
 
@@ -147,9 +150,22 @@ export function ThreadComposer({
   const [text, setTextState] = React.useState(
     () => appDrafts.read(threadId).text,
   )
+  // A draft over the entry limit, with "Send as a file" when its words can
+  // go as a file (protocol issue 15). A new word in the field takes it away.
+  const [large, setLarge] = React.useState<{
+    message: string
+    asFile: boolean
+    how: SendHow
+  } | null>(null)
+  const [filing, setFiling] = React.useState(false)
+  // The upload of "Send as a file". It is the guard of a second click, and
+  // a thread switch stops it: the draft stays in the store of drafts.
+  const filingNow = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => filingNow.current?.abort(), [])
   const setText = React.useCallback(
     (next: string) => {
       setTextState(next)
+      setLarge(null)
       appDrafts.write(threadId, { text: next })
     },
     [threadId],
@@ -260,6 +276,12 @@ export function ThreadComposer({
   React.useEffect(() => {
     filesNow.current = files
   }, [files])
+  // The draft now, for "Send as a file": the upload takes time, and an
+  // edit in that time must not go lost.
+  const draftNow = React.useRef({ text, files, notes })
+  React.useEffect(() => {
+    draftNow.current = { text, files, notes }
+  }, [text, files, notes])
   React.useEffect(
     () => () => {
       for (const f of filesNow.current) freeFile(f)
@@ -322,9 +344,17 @@ export function ThreadComposer({
   const empty = text.trim() === "" && files.length === 0 && notes.length === 0
 
   function submit(how: SendHow) {
-    if (empty || uploading || controls.off) return
+    if (empty || uploading || filingNow.current !== null || controls.off) return
     const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
     const draft = draftOf({ text, attachments: refs, notes })
+    // The entry limit, before the send: the runner refuses the same drafts.
+    // The draft stays.
+    const over = largeDraft(draft, controls.attachments)
+    if (over !== null) {
+      setError(null)
+      setLarge({ ...over, how })
+      return
+    }
     // The limits of notes spec 5.2, before the send. The draft stays.
     const problem = draftProblem(draft)
     if (problem !== null) {
@@ -332,7 +362,73 @@ export function ThreadComposer({
       setError(problem)
       return
     }
+    send(draft, how)
+  }
+
+  /**
+   * "Send as a file": the words go up as a text file, and the message
+   * holds a reference to it. The checks of `submit` run again on the draft
+   * of now, and on the draft that goes. Send waits for the upload, and an
+   * edit in that time keeps the draft in the field.
+   */
+  async function sendAsFile(how: SendHow) {
+    if (filingNow.current !== null || controls.off) return
+    if (uploading) {
+      setError("Wait for the files to upload.")
+      return
+    }
+    const before = { text, files, notes }
+    const refs = files.flatMap((f) => (f.ref === null ? [] : [f.ref]))
+    const draft = draftOf({ text, attachments: refs, notes })
+    // The draft can have changed since the line came: its files, its notes.
+    const over = largeDraft(draft, controls.attachments)
+    if (over === null || !over.asFile) {
+      setLarge(over === null ? null : { ...over, how })
+      if (over === null) submit(how)
+      return
+    }
+    const upload = new AbortController()
+    filingNow.current = upload
+    setFiling(true)
+    try {
+      const words = new File([draft.text], MESSAGE_FILE, { type: "text/plain" })
+      const ref = await client.upload(words, MESSAGE_FILE, upload.signal)
+      // The owner left the thread: nothing goes, and the draft stays.
+      if (upload.signal.aborted) return
+      const sent = fileDraft(draft, ref)
+      const now = draftNow.current
+      if (
+        now.text !== before.text ||
+        now.files !== before.files ||
+        now.notes !== before.notes
+      ) {
+        setLarge(null)
+        setError("The message changed during the upload. Send it again.")
+        return
+      }
+      setLarge(null)
+      const problem =
+        largeDraft(sent, controls.attachments)?.message ?? draftProblem(sent)
+      if (problem !== null) {
+        notesRefusal.current = problem
+        setError(problem)
+        return
+      }
+      send(sent, how)
+    } catch (failure: unknown) {
+      if (upload.signal.aborted) return
+      setLarge(null)
+      setError(`${MESSAGE_FILE}: ${reasonOf(failure)}`)
+    } finally {
+      filingNow.current = null
+      if (!upload.signal.aborted) setFiling(false)
+    }
+  }
+
+  /** The draft leaves the field and goes. */
+  function send(draft: Draft, how: SendHow) {
     setTextState("")
+    setLarge(null)
     appDrafts.write(threadId, { text: "", notes: [] })
     for (const f of files) freeFile(f)
     setFiles([])
@@ -571,7 +667,8 @@ export function ThreadComposer({
           label="Message"
           empty={empty}
           send={{
-            pending: false,
+            // The upload of "Send as a file" shows on Send.
+            pending: filing,
             ready: primary !== null && !uploading,
             ...(primary === null ? {} : { label: primary.label }),
           }}
@@ -672,7 +769,36 @@ export function ThreadComposer({
               )}
             </>
           }
-          error={error}
+          error={
+            large === null ? (
+              error
+            ) : (
+              <>
+                <span>{large.message}</span>
+                {large.asFile && (
+                  <span className="text-foreground">
+                    <Button
+                      data-slot="send-as-file"
+                      size="xs"
+                      variant="outline"
+                      disabled={filing}
+                      // The turn can start or end while the line shows: the
+                      // send takes the mode of now. "Send now" stays.
+                      onClick={() =>
+                        void sendAsFile(
+                          large.how === "interrupt"
+                            ? large.how
+                            : (primary?.how ?? large.how),
+                        )
+                      }
+                    >
+                      Send as a file
+                    </Button>
+                  </span>
+                )}
+              </>
+            )
+          }
         />
         {phone && (
           <PlusSheet
@@ -720,7 +846,7 @@ export function Pick({
             key={choice.value}
             value={choice.value}
             closeOnClick={item !== pick || !pick.effort}
-            title={choice.value}
+            title={item.option === "provider" ? choice.label : choice.value}
           >
             <span className="truncate">{choice.label}</span>
           </DropdownMenuRadioItem>

@@ -2,12 +2,13 @@
 // an approval with no answer yet, or a question. The owner label, the cards
 // in the thread and the rows that answer a card in place all read this one
 // view model. Pure: no React, no DOM, no clock.
-import { replayQuestions } from "../protocol"
+import { approvalPartsReadSchema, replayQuestions } from "../protocol"
 
 import type {
   ApprovalEvent,
   ApprovalField,
   ApprovalOption,
+  ApprovalParts,
   ApprovalPullRequest,
   ApprovalUpdateEvent,
   ChangeSummary,
@@ -39,6 +40,8 @@ export type OpenApprovalCard = {
   pullRequest?: ApprovalPullRequest | null
   /** The size of the changes of the card. */
   changes?: ChangeSummary | null
+  /** The texts in pieces, with each hidden character apart. */
+  parts?: ApprovalParts
 }
 
 /**
@@ -73,6 +76,26 @@ export function isApprovalUpdateEvent(event: {
   type: string
 }): event is ApprovalUpdateEvent {
   return event.type === "approval.update"
+}
+
+/**
+ * The pieces of the texts of an approval, as the card can draw them. The
+ * log does not check them, so each list is checked here: a list with a
+ * piece that is not text or a hidden character reads as absent, and the
+ * card shows that text as it is. A card never fails to show for its
+ * pieces.
+ */
+function partsOf(raw: unknown): { parts?: ApprovalParts } {
+  const checked = approvalPartsReadSchema.safeParse(raw)
+  if (!checked.success) return {}
+  const { question, effect, fields, options } = checked.data
+  const parts: ApprovalParts = {
+    ...(question === undefined ? {} : { question }),
+    ...(effect === undefined ? {} : { effect }),
+    ...(fields === undefined ? {} : { fields }),
+    ...(options === undefined ? {} : { options }),
+  }
+  return Object.keys(parts).length === 0 ? {} : { parts }
 }
 
 /**
@@ -117,6 +140,7 @@ export function openCardOf(entries: readonly OpenCardEntry[]): OpenCard | null {
         fields: Array.isArray(event.fields) ? event.fields : [],
         pullRequest: event.pullRequest ?? null,
         changes: event.changes ?? null,
+        ...partsOf(event.parts),
       })
     } else if (isApprovalUpdateEvent(event)) {
       open.delete(event.id)

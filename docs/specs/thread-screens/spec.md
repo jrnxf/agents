@@ -679,6 +679,7 @@ The owner settled each question of section 7. Each part with a gap builds on a v
 | [10](issues/10-phone-thread.md) | The phone thread screen and the new thread screen | Settled by round 12. Its list of folders follows question 7.4, settled on 2026-12-20 |
 | [11](issues/11-question-card.md) | The question card on the `question` event: in place of the composer, tabs for many questions, skip, and the answered card | Settled by the question card mocks. The event lands with protocol question 7.6 |
 | [12](issues/12-trust-on-the-runner.md) | The dialog and "Add a repository" set the runner's mark, a text for each refusal, and the end of the mark store of the app | Runner issue 12 and the owner's pick of runner question 7.5: the runner keeps the mark |
+| [13](issues/13-task-turns-and-task-list.md) | The task turn marker, the live task list in the thread panel, its stop control, and the lines for a stopped task and for tasks that a new process ended | Not built. It waits on runner issue 16 |
 
 | Wave | Issues |
 |---|---|
@@ -687,7 +688,7 @@ The owner settled each question of section 7. Each part with a gap builds on a v
 | 3 | Issue 05: the thread panel, on issues 01 and 04, and on issue 04 of the desktop shell for the joined list, which lands in the second wave of that spec. Issue 07: the cut turn and delivery lines, on issues 01 and 02. Issue 08: the agent's plan, on issues 01 and 02 |
 | 4 | Issue 06: the new thread, on issue 02, and on issue 05 for the list paths of the fake source. It reads the settings of issue 10 of the desktop shell through a port, with a fake until it lands. It calls `chooseFolder()` of desktop shell issue 01, which lands in the first wave of that spec. Issue 09: the phone home list, on issues 03 and 04, and on issues 04 and 07 of the desktop shell. Issue 07 of the desktop shell lands in the sixth wave of that spec, so issue 09 starts after it |
 | 5 | Issue 10: the phone thread, on issues 01, 02, 03, 05 and 06 |
-| Later | Issue 11: the question card, on issues 01 to 04 and the `question` event of the protocol. Issue 12: the trust step on the runner's mark, on issue 06 and runner issue 12. The parts behind each gap of section 5.14, as their specs land. The full-screen review, in a spec of its own |
+| Later | Issue 11: the question card, on issues 01 to 04 and the `question` event of the protocol. Issue 12: the trust step on the runner's mark, on issue 06 and runner issue 12. Issue 13: the task turn and the task list, on issues 01 and 05 and runner issue 16. The parts behind each gap of section 5.14, as their specs land. The full-screen review, in a spec of its own |
 
 Issue 04 is in wave 1 so that issue 04 of the desktop shell, in the second wave of that spec, can import `ownerOf`. The open card view model sits in issue 04 for the same reason: `ownerOf` reads it.
 

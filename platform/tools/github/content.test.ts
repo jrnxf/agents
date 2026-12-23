@@ -69,6 +69,25 @@ function serveLog(body: () => Response) {
   )
 }
 
+// A body that sends part of a log, then breaks the connection.
+function cutBody() {
+  let sent = false
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!sent) {
+        sent = true
+        controller.enqueue(new TextEncoder().encode("part of the log\n"))
+        return
+      }
+      // A turn later, so the first bytes leave before the break. Without it,
+      // fetch rejects before the headers, and the case tests the catch in
+      // `download` instead of the one in `withNewError`.
+      await Bun.sleep(10)
+      controller.error()
+    },
+  })
+}
+
 const readLog = (input: { find?: string } = {}) =>
   resultOf(createJobLogTool(options), { repo, jobId: 7, ...input })
 
@@ -306,16 +325,13 @@ describe("github.job_log", () => {
         serveLog(() => new Response("bad sig=fake-signature", { status: 403 })),
     ],
     [
-      // Bytes that are not the gzip that the header names break the read.
+      // The connection closes after the headers and part of the log. The
+      // stream errors with no reason, so the fake server prints nothing.
+      // A body that is not the gzip that its header names breaks the read
+      // too, but then Bun's fetch prints "Decompression error: ZlibError".
       "a download that breaks",
       "The download that GitHub redirected to failed.",
-      () =>
-        serveLog(
-          () =>
-            new Response("not gzip", {
-              headers: { "content-encoding": "gzip" },
-            }),
-        ),
+      () => serveLog(() => new Response(cutBody())),
     ],
     [
       "a refusal of the API",
