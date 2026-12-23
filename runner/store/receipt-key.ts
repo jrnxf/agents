@@ -6,11 +6,13 @@
 import { randomBytes } from "node:crypto"
 import {
   closeSync,
+  constants,
   fchmodSync,
   fstatSync,
   fsyncSync,
   linkSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeSync,
@@ -22,28 +24,32 @@ export const RECEIPT_KEY_FILE = "receipt.key"
 
 const KEY_BYTES = 32
 
-/** Reads the key of the folder, and makes it (mode 0600) when it is missing. */
+/**
+ * Reads the key of the folder, and makes it (mode 0600) when it is missing.
+ * The caller holds the store lock, so no other runner writes a key here.
+ */
 export function receiptKey(folder: string): Uint8Array {
   const file = join(folder, RECEIPT_KEY_FILE)
+  let key: Uint8Array
   try {
-    return readKey(file)
+    key = readKey(file)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    makeKey(folder, file)
+    key = readKey(file)
   }
-  makeKey(file)
-  return readKey(file)
+  removeTemps(folder)
+  return key
 }
 
 /**
- * Writes a new key to a file of this process, then links it to `file`. A
- * crash in the write leaves only the file of the process, never an empty
- * key. The link fails when the key is there, so two opens never write two
- * keys: the caller reads the one that is there.
+ * Writes a new key to a file of its own, then links it to `file`. A crash
+ * in the write leaves only that file, never an empty key. The link fails
+ * when the key is there, so two opens never write two keys: the caller
+ * reads the one that is there.
  */
-function makeKey(file: string): void {
-  const temp = `${file}.${process.pid}.tmp`
-  // The file of an earlier process that had the same id and crashed.
-  rmSync(temp, { force: true })
+function makeKey(folder: string, file: string): void {
+  const temp = `${file}.${randomBytes(8).toString("hex")}.tmp`
   try {
     const fd = openSync(temp, "wx", 0o600)
     try {
@@ -60,22 +66,57 @@ function makeKey(file: string): void {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
     }
+    // The new name lives in the folder, so a loss of power can drop it
+    // until the folder is on the disk too.
+    const dir = openSync(folder, "r")
+    try {
+      fsyncSync(dir)
+    } finally {
+      closeSync(dir)
+    }
   } finally {
     rmSync(temp, { force: true })
   }
 }
 
-/** Reads the key, and makes the file readable only by its owner. */
+/**
+ * Removes the temp files of a key write that crashed before its own
+ * removal. Such a file can be a second link to the live key.
+ */
+function removeTemps(folder: string): void {
+  for (const name of readdirSync(folder)) {
+    if (name.startsWith(`${RECEIPT_KEY_FILE}.`) && name.endsWith(".tmp")) {
+      rmSync(join(folder, name), { force: true })
+    }
+  }
+}
+
+/**
+ * Reads the key, and makes the file readable only by its owner. It does not
+ * follow a link, and it takes only a file of this user, so the mode change
+ * never reaches another file.
+ */
 function readKey(file: string): Uint8Array {
-  const fd = openSync(file, "r")
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) {
+      throw new Error(`The receipt key ${file} is not a file.`)
+    }
+    const uid = process.getuid?.()
+    if (uid !== undefined && stat.uid !== uid) {
+      throw new Error(`The receipt key ${file} belongs to another user.`)
+    }
+    if (stat.size !== KEY_BYTES) {
+      throw new Error(
+        `The receipt key ${file} has ${stat.size} bytes, not ${KEY_BYTES}.`,
+      )
+    }
     // A copy or a restore can give the file a wider mode.
-    if ((fstatSync(fd).mode & 0o777 & ~0o600) !== 0) fchmodSync(fd, 0o600)
+    if ((stat.mode & 0o777 & ~0o600) !== 0) fchmodSync(fd, 0o600)
     const key = readFileSync(fd)
     if (key.length !== KEY_BYTES) {
-      throw new Error(
-        `The receipt key ${file} has ${key.length} bytes, not ${KEY_BYTES}.`,
-      )
+      throw new Error(`The receipt key ${file} changed while it was read.`)
     }
     return key
   } finally {
