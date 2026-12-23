@@ -20,6 +20,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { attachmentLimits } from "../attachments/limits"
+import { keepAwakeOnPower } from "../awake/fake"
 import {
   claudeThreadOptions,
   isClaudeData,
@@ -143,7 +144,10 @@ type Harness = {
   wrap: (fake: FakeDriver) => Driver
   /** Makes each driver in place of the fake, when set. */
   make: RunnerOptions["makeDriver"] | null
+  /** False turns "resume a cut turn" off through the settings path. */
   resumeCutTurn: boolean
+  /** The keep-awake of the core in place of the fake, when set. */
+  keepAwake: RunnerOptions["keepAwake"] | null
   runner: Runner
   /** Starts a core on the folder, after a stop of the one before. */
   start(): Promise<Runner>
@@ -167,6 +171,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
     wrap: (fake) => fake,
     make: null,
     resumeCutTurn: true,
+    keepAwake: null,
     runner: undefined as unknown as Runner,
     async start() {
       await h.runner.stop()
@@ -189,11 +194,15 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
       folder: h.folder,
       makeDriver,
       processes: h.processes,
-      keepAwake: { setTurns: (n) => h.turns.push(n), stop() {} },
-      resumeCutTurn: () => h.resumeCutTurn,
+      keepAwake: h.keepAwake ?? {
+        setTurns: (n) => h.turns.push(n),
+        stop() {},
+      },
     })
     runners.push(runner)
     h.runner = runner
+    // The owner's switch lives in the store, so a restart reads it back.
+    if (!h.resumeCutTurn) runner.changeSettings({ resumeCutTurn: false })
     return runner
   }
   h.runner = { stop: async () => {} } as unknown as Runner
@@ -2468,6 +2477,80 @@ describe("the failed state", () => {
   })
 })
 
+// The owner's switches on the settings path (desktop shell spec 5.14,
+// runner spec 5.5 and 5.6). The core keeps each one in the store and acts on
+// it. The server test of the path shows that a change ends a hold.
+describe("the runner switches", () => {
+  // Bug: a restart forgot keep-awake "off" and held on power again.
+  test("keep-awake off stays off after a restart", async () => {
+    const h = harness()
+    await h.start()
+    h.runner.changeSettings({ keepAwake: "off" })
+    const power = keepAwakeOnPower()
+    h.keepAwake = power.awake
+
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+
+    expect(runner.settings().keepAwake).toBe("off")
+    expect(power.held()).toBe(false)
+  })
+
+  // Bug: the switch of a repository did nothing, so a cut turn followed the
+  // default in every repository.
+  // The host list sends a lowercase name, and the place of a thread keeps
+  // the case of its remote: GitHub names do not depend on case.
+  test.each([
+    {
+      general: true,
+      own: false,
+      set: "example/app",
+      place: "example/app",
+      resumes: false,
+    },
+    {
+      general: false,
+      own: true,
+      set: "example/app",
+      place: "example/app",
+      resumes: true,
+    },
+    {
+      general: true,
+      own: false,
+      set: "example/app",
+      place: "Example/App",
+      resumes: false,
+    },
+  ])(
+    "the switch of the repository wins over the default ($general, $own, $place)",
+    async ({ general, own, set, place, resumes }) => {
+      const h = harness()
+      h.resumeCutTurn = general
+      const runner = await h.start()
+      runner.changeSettings({
+        repositories: { [set]: { resumeCutTurn: own } },
+      })
+      await runner.command({
+        ...create(h, "a"),
+        place: { repository: place },
+      })
+      await driver(h).held()
+      await settle(h)
+
+      const next = await h.start()
+      await next.ready
+      if (resumes) {
+        expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
+      } else {
+        const result = await entryOf(h, (e) => e.event.type === "result")
+        expect(result.event).toMatchObject({ subtype: RESTART_SUBTYPE.setting })
+      }
+    },
+  )
+})
+
 /** A gate that a test opens. */
 function gate() {
   let open = () => {}
@@ -2784,7 +2867,11 @@ describe("the summary facts", () => {
     await stateIs(h, "failed")
     await h.runner.stop()
     // The store as the runner before the summary facts left it: version 7.
+    // Each step after version 8 is undone first.
     const side = new Database(join(h.folder, STORE_FILE))
+    side.exec("DROP TABLE repository_settings")
+    side.exec("ALTER TABLE settings DROP COLUMN keep_awake")
+    side.exec("ALTER TABLE settings DROP COLUMN resume_cut_turn")
     side.exec("ALTER TABLE threads DROP COLUMN state_name")
     side.exec("ALTER TABLE threads DROP COLUMN state_since")
     side.exec("PRAGMA user_version = 7")

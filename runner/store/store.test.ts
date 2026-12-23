@@ -296,6 +296,7 @@ describe("the store", () => {
     side.exec("DROP TABLE attachments")
     side.exec("DROP TABLE attachment_refs")
     side.exec("DROP TABLE settings")
+    side.exec("DROP TABLE repository_settings")
     side.exec("DROP INDEX entries_turn")
     side.exec("PRAGMA user_version = 1")
     side.close()
