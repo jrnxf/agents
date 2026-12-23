@@ -18,7 +18,10 @@ import { join } from "node:path"
 
 import { ATTACHMENTS_FOLDER } from "../attachments/store"
 import { startRunner, type Runner } from "../core/core"
+import { questionPlan } from "../drivers/codex/asks"
 import { makeFakeDriver, stoppedResult, type FakeStep } from "../drivers/fake"
+import { redactedSink } from "../mcp/redact"
+import { makeTokenRegistry } from "../mcp/registry"
 import {
   AskRefused,
   type ApprovalAsk,
@@ -449,7 +452,9 @@ test("a deep event is dropped, a deep ask is refused, and the turn ends", async 
   const question = {
     step: null,
     toolUseId: "toolu_q",
-    questions: [],
+    questions: [
+      { question: "Which?", header: "Pick", options: [], multiSelect: false },
+    ],
     extra: edge,
   } as QuestionAsk
   await expect(sink.question(asked.turn, question)).rejects.toThrow(AskRefused)
@@ -615,4 +620,74 @@ test("a stand-in result ends a success as an error, and keeps a stopped or defer
       terminalReason: end.terminalReason,
     })
   }
+})
+
+// Bug: a Codex question offered `use <token>` and a literal `use
+// [redacted]`. The redact made the two labels the same, so each client
+// skipped the card, the owner saw nothing, and Codex waited until the turn
+// ended (review of PR 688).
+test("a question whose labels the redact makes the same is refused", async () => {
+  const approval: ApprovalAsk = {
+    step: null,
+    toolName: "Write",
+    toolUseId: "toolu_1",
+    input: {},
+    reason: null,
+    question: "Write the file?",
+    effect: "Writes a file.",
+    fields: [],
+    body: null,
+    calls: 1,
+  }
+  const { runner, sinks } = runnerWith([], { approval })
+  const thread = crypto.randomUUID()
+  await runner.ready
+  await runner.command(create(thread, "Ask me."))
+  // The approval of the script holds the turn open while the question comes.
+  const asked = (await entriesUntil(runner, thread, "approval")).at(-1)
+  const host = sinks.at(-1)
+  if (asked?.turn == null || host === undefined) {
+    throw new Error("No approval entry.")
+  }
+  const registry = makeTokenRegistry()
+  const token = registry.issue(thread)
+  const sink = redactedSink(host, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const { plan } = questionPlan({
+    turnId: "t1",
+    itemId: "q1",
+    questions: [
+      {
+        id: "pick",
+        header: "Pick",
+        question: "Which one?",
+        isSecret: false,
+        options: [
+          { label: `use ${token}`, description: "One." },
+          { label: "use [redacted]", description: "Two." },
+        ],
+      },
+    ],
+  })
+  if (plan === null) throw new Error("No plan.")
+  const question = sink.question(asked.turn, {
+    step: null,
+    toolUseId: plan.itemId,
+    questions: plan.shown,
+  })
+  await expect(question).rejects.toThrow(AskRefused)
+  await runner.command({
+    id: crypto.randomUUID(),
+    thread,
+    type: "approval.answer",
+    approval: String(asked.event.id),
+    answer: "approve",
+  })
+  const types = (await entriesUntil(runner, thread)).map(
+    (entry) => entry.event.type,
+  )
+  expect(types).not.toContain("question")
 })

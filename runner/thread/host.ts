@@ -49,6 +49,7 @@ import {
   isDeviceFrom,
   lastTurnFailed,
   notesProblem,
+  questionItemsSchema,
   raiseSeen,
   summaryFacts,
   type SummaryFacts,
@@ -1384,6 +1385,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   ) {
     if (!turnIsLive(turn) || queueState.turn !== turn) {
       reply.reject(new Error("The turn of the question has ended."))
+      return
+    }
+    // The driver checks the questions before the redact, which can make two
+    // labels or two question texts the same. A client skips such a card, so
+    // the owner would not see it, and the agent would wait for the turn end.
+    if (!questionItemsSchema.safeParse(request.questions).success) {
+      reply.reject(
+        new AskRefused(
+          "The owner did not see this question: after the runner removed the thread token from it, two of its labels or questions are the same.",
+        ),
+      )
       return
     }
     const event: QuestionEvent = {
