@@ -1876,11 +1876,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * Code enters plan mode with EnterPlanMode. The change goes through the
    * log, as a change of the owner does, so the mode pick and the next turn
    * read it. It never goes past the mode that the owner set: a wider mode
-   * takes the mode of the owner, and the agent goes back to it. With no
+   * takes the mode of the owner, and with a ranked mode of the owner the
+   * agent goes back to it. With no
    * mode of the owner that the driver ranks (Claude decides is ""), the
    * setting follows only the narrowest mode, plan, and any other report
-   * takes it back to the mode of the owner. A caller in an unranked mode
-   * counts as the narrowest, so a ranked mode there would widen the gate.
+   * takes it back to the mode of the owner. The runner sends no mode for
+   * it, so the agent keeps the mode it took until its next process. A
+   * caller in an unranked mode counts as the narrowest, so a ranked mode
+   * there would widen the gate.
    *
    * When the agent leaves the narrower mode that it took (an approved
    * ExitPlanMode), the thread goes back to the mode of the owner: the mode
