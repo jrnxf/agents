@@ -1045,4 +1045,53 @@ describe("a wait for a thread with a queued message", () => {
       threads: [{ thread: child, state: "idle" }],
     })
   })
+
+  // Bug: the wait for the owner of a cut turn compared clock times, so a
+  // clock step back turned an old queued message into a new one, or a new
+  // one into an old one (re-review 2 of PR 656). It compares log seqs now.
+  test("a clock step back keeps the wait for the owner of a cut turn", async () => {
+    const hour = 3_600_000
+    const clock = { t: 1_767_225_600_000 }
+    const a = setup({ clock })
+    const parent = await ownerThread(a, "default")
+    const child = await startChild(a, parent, { prompt: "Ask first." })
+    await waitFor(() => a.runner.state(child)?.state === "waiting", "the ask")
+    a.runner.changeSettings({ paused: true })
+    const sent = await call(a, parent, "send", { thread: child, text: "Also." })
+    expect(sent.error).toBeNull()
+    // A held thread with a newer message: "Take new runs" starts it after
+    // the cut child, so its start shows that the pass reached the child.
+    const held = await call(a, parent, "start", {
+      title: "Fix the logout bug",
+      prompt: "Go.",
+    })
+    const after = (held.value as { thread: string }).thread
+
+    // The clock steps back before the restart writes the wait. The queued
+    // message joined before the wait all the same.
+    clock.t -= hour
+    const b = setup({ folder: killCopy(a.folder), clock })
+    await b.runner.recovered
+    b.runner.changeSettings({ paused: false })
+    await waitFor(() => b.runner.caller(after) !== null, "the held thread")
+    expect(b.runner.caller(child)).toBeNull()
+    expect(b.runner.state(child)?.queued).toHaveLength(1)
+    expect(b.runner.startsLater(child)).toBe(false)
+    const waiter = await ownerThread(b, "default")
+    const waited = await call(b, waiter, "wait", { threads: [child] })
+    expect(waited.value).toMatchObject({ timedOut: false })
+
+    // The clock steps back after the wait, and a new message joins while
+    // new runs are paused: it ends the wait, so "Take new runs" starts it.
+    clock.t -= hour
+    b.runner.changeSettings({ paused: true })
+    const again = await call(b, waiter, "send", {
+      thread: child,
+      text: "Again.",
+    })
+    expect(again.error).toBeNull()
+    expect(b.runner.startsLater(child)).toBe(true)
+    b.runner.changeSettings({ paused: false })
+    await waitFor(() => b.runner.caller(child) !== null, "the queue starts")
+  })
 })
