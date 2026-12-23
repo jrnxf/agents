@@ -1,8 +1,12 @@
-// The two file paths of a runner, end to end: real runner credentials, a real
-// Postgres and a real folder of files (hub copy spec 5.10, issue 10). The
+// The file paths of the hub, end to end: real credentials, a real Postgres
+// and a real folder of files (hub copy spec 5.10, issues 10 and 11). The
 // bugs: a runner reads a file that only a command of another runner names.
 // The hub keeps bytes that do not have the hash of their path. The sweep
-// deletes a file that an entry or a waiting command still names.
+// deletes a file that an entry or a waiting command still names. A slow put
+// holds the free disk for as long as it stays connected. A runner credential
+// uploads or reads a file on a device path. A file over its limit leaves
+// bytes on the hub. A device cannot tell a file that the Mac has not sent
+// from a file that does not exist.
 
 import { PROTOCOL_VERSION, type Entry } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
@@ -482,4 +486,256 @@ test("a put keeps the free disk, with the puts in flight counted", async () => {
   // The first put ended, so its length no longer counts.
   free = floor + second.bytes.length + 1
   expect((await putOf(second)).written).toBe(true)
+})
+
+test("a put that trickles frees its count of the free disk at its time limit", async () => {
+  const floor = 1024 ** 3
+  const bytes = "the file of a slow phone"
+  const slow = createHubFileStore({
+    db,
+    dataDir: await mkdtemp(join(dataDir, "slow-")),
+    minFreeDiskGb: 1,
+    // Room for this file once, not twice.
+    readDisk: async () => ({
+      freeBytes: floor + bytes.length + 1,
+      totalBytes: 0,
+    }),
+    bodyDeadline: () => 50,
+  })
+  const cancelled = Promise.withResolvers<void>()
+  // One byte, then nothing more: the body never ends.
+  let sent = false
+  const trickle = slow.upload({
+    length: bytes.length,
+    name: "slow.txt",
+    body: new ReadableStream(
+      {
+        pull(controller) {
+          if (!sent) controller.enqueue(bytesOf(bytes.slice(0, 1)))
+          sent = true
+          return new Promise(() => undefined)
+        },
+        cancel: () => cancelled.resolve(),
+      },
+      { highWaterMark: 0 },
+    ),
+  })
+  // With no limit the put never ends: fail at once, not at the timeout of
+  // the suite.
+  const hung = Bun.sleep(10_000).then(() => "the put did not end")
+  await expect(Promise.race([trickle, hung])).rejects.toMatchObject({
+    status: 408,
+    code: "timeout",
+  })
+  await cancelled.promise
+  // The slow put no longer counts, so the same length fits again.
+  const kept = await slow.upload({
+    length: bytes.length,
+    body: streamOf(bytes),
+  })
+  expect(kept.row.sha256).toBe(hashOf(bytes))
+})
+
+// --- The file paths of a device (issue 11) -----------------------------------
+
+const MIB = 1024 * 1024
+
+const uploadPath = (name: string) =>
+  `/v1/attachments?name=${encodeURIComponent(name)}`
+
+function upload(as: SignedIn | null, name: string, body: Uint8Array | string) {
+  return fetch(new URL(uploadPath(name), base), {
+    method: "POST",
+    headers: {
+      ...(as === null ? {} : { authorization: as.authorization }),
+      "content-type": "application/octet-stream",
+    },
+    body,
+  })
+}
+
+function read(as: SignedIn | null, id: string) {
+  return fetch(new URL(`/v1/attachments/${id}`, base), {
+    headers: as === null ? {} : { authorization: as.authorization },
+  })
+}
+
+/** The code of a refusal: of the guard, or of a protocol path. */
+async function refusalOf(response: Response): Promise<[number, string]> {
+  const body = (await response.json()) as {
+    code?: string
+    error?: { code: string }
+  }
+  return [response.status, body.code ?? body.error?.code ?? ""]
+}
+
+/**
+ * An upload that declares `length` and sends only `head`, on a raw socket:
+ * the hub must refuse it from the first bytes. Gives the status and code.
+ */
+async function headOnly(
+  name: string,
+  length: number,
+  head: Uint8Array,
+): Promise<[number, string]> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  let answer = ""
+  const socket = await Bun.connect({
+    hostname: "127.0.0.1",
+    port: server.port,
+    socket: {
+      data(_socket, data) {
+        answer += new TextDecoder().decode(data)
+        if (/\r\n\r\n.*\}/s.test(answer)) resolve(answer)
+      },
+      close: () => resolve(answer),
+      error: (_socket, error) => reject(error),
+    },
+  })
+  socket.write(
+    `POST ${uploadPath(name)} HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nAuthorization: ${device.authorization}\r\nContent-Length: ${length}\r\n\r\n`,
+  )
+  socket.write(head)
+  const text = await promise
+  socket.end()
+  const body = JSON.parse(text.slice(text.indexOf("\r\n\r\n") + 4)) as {
+    code: string
+  }
+  return [Number(text.split(" ")[1]), body.code]
+}
+
+/** The names in the folder of the files and in its temp folder. */
+async function filesOnDisk(): Promise<string[]> {
+  const folder = join(dataDir, HUB_FILES_FOLDER)
+  // No upload has made the folder yet when this test runs alone.
+  const names = await readdir(folder, { recursive: true }).catch(
+    () => [] as string[],
+  )
+  // The temp folder itself is no file. The files in it count.
+  return names.filter((name) => name !== "tmp").toSorted()
+}
+
+async function hubFileCount(): Promise<number> {
+  const [row] = await db.query<{ count: string }>(
+    "SELECT count(*) AS count FROM hub_files",
+  )
+  return Number(row?.count)
+}
+
+test("a runner credential uploads a file to the hub", async () => {
+  const bytes = "a photo from the phone, as text"
+  const sha256 = hashOf(bytes)
+
+  expect(await refusalOf(await upload(null, "photo.txt", bytes))).toEqual([
+    401,
+    "signin_required",
+  ])
+  expect(await refusalOf(await read(null, sha256))).toEqual([
+    401,
+    "signin_required",
+  ])
+  expect(await refusalOf(await upload(macA, "photo.txt", bytes))).toEqual([
+    403,
+    "credential_kind",
+  ])
+  expect(await refusalOf(await read(macA, sha256))).toEqual([
+    403,
+    "credential_kind",
+  ])
+  expect(await getHubFile(db, sha256)).toBeNull()
+
+  // A device uploads the bytes, twice: one file and one row.
+  const before = await hubFileCount()
+  const first = await upload(device, "photo.txt", bytes)
+  expect(first.status).toBe(201)
+  expect(await first.json()).toEqual({
+    attachment: {
+      id: sha256,
+      name: "photo.txt",
+      kind: "file",
+      bytes: bytes.length,
+      mediaType: null,
+    },
+  })
+  const again = await upload(device, "photo.txt", bytes)
+  expect(again.status).toBe(200)
+  expect(
+    ((await again.json()) as { attachment: { id: string } }).attachment.id,
+  ).toBe(sha256)
+  expect(await hubFileCount()).toBe(before + 1)
+  expect((await filesOnDisk()).filter((name) => name === sha256)).toEqual([
+    sha256,
+  ])
+
+  const served = await read(device, sha256)
+  expect(served.status).toBe(200)
+  expect(served.headers.get("content-type")).toBe("application/octet-stream")
+  expect(served.headers.get("content-disposition")).toStartWith("attachment")
+  expect(served.headers.get("x-content-type-options")).toBe("nosniff")
+  expect(await served.text()).toBe(bytes)
+})
+
+// The bug: the hub took the first bytes of an image as an image, but the
+// runner also needs a size in the header (sniff). Such a file was an image on
+// the hub and a file on the Mac, and the phone showed a broken image.
+test("a file with the first bytes of an image and no size is a file on the hub", async () => {
+  const kindOf = async (bytes: Uint8Array) => {
+    const answer = await upload(device, "photo.png", bytes)
+    const { attachment } = (await answer.json()) as {
+      attachment: { kind: string; mediaType: string | null }
+    }
+    return [attachment.kind, attachment.mediaType]
+  }
+  const png = new Uint8Array(32)
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  expect(await kindOf(png)).toEqual(["file", null])
+  // The IHDR chunk gives the size: 1 by 1.
+  png.set([0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1], 12)
+  expect(await kindOf(png)).toEqual(["image", "image/png"])
+})
+
+test("a file over the limit is written to the hub", async () => {
+  const files = await filesOnDisk()
+  const rows = await hubFileCount()
+  const png = new Uint8Array(64)
+  png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+  // An image over 10 MiB: the hub reads its first bytes, then refuses.
+  expect(await headOnly("big.png", 10 * MIB + 1, png)).toEqual([
+    413,
+    "image_too_large",
+  ])
+  // Any file over 50 MiB: the hub refuses from the length.
+  expect(await headOnly("big.bin", 50 * MIB + 1, png.subarray(8))).toEqual([
+    413,
+    "file_too_large",
+  ])
+  expect(await filesOnDisk()).toEqual(files)
+  expect(await hubFileCount()).toBe(rows)
+})
+
+test("a file that the Mac has not sent shows as missing", async () => {
+  const bytes = "a file that stays on the Mac"
+  const sha256 = hashOf(bytes)
+  await threadNaming("mac-a", [{ sha256, bytes: bytes.length }])
+
+  expect(await refusalOf(await read(device, sha256))).toEqual([
+    404,
+    "file_pending",
+  ])
+  // A file that no entry names is not on its way.
+  expect(await refusalOf(await read(device, hashOf("no such file")))).toEqual([
+    404,
+    "attachment_unknown",
+  ])
+  expect(await refusalOf(await read(device, "..%2Fhub-files"))).toEqual([
+    404,
+    "attachment_unknown",
+  ])
+
+  // Once the Mac sends it, the device reads it.
+  expect((await put(macA, sha256, bytes)).status).toBe(201)
+  const served = await read(device, sha256)
+  expect(served.status).toBe(200)
+  expect(await served.text()).toBe(bytes)
 })

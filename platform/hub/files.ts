@@ -18,7 +18,7 @@
 // holds. The hub is one process, so the lock lives here.
 
 import { fileLimits, isFileId } from "@jrnxf/agents/chat/protocol"
-import { imageTypeOf, MAGIC_BYTES } from "@jrnxf/agents/chat/server"
+import { imageTypeOf, MAGIC_BYTES, sniff } from "@jrnxf/agents/chat/server"
 import { randomUUID } from "node:crypto"
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -33,6 +33,8 @@ import {
   unnamedHubFiles,
 } from "../db/hub-files"
 import { readDisk } from "../disk"
+
+import type { FileHandle } from "node:fs/promises"
 
 import type { Db } from "../db/pool"
 
@@ -58,17 +60,37 @@ const MIB = 1024 * 1024
  */
 export const HUB_FILE_REQUEST_BYTES = fileLimits.fileBytes + MIB
 
+/**
+ * The time that a put has for its whole body: a grace for the start, then
+ * its length at the slowest rate that the hub waits for. A put counts its
+ * length against the free disk until it ends, so a body that trickles must
+ * end too. The rate is 32 KiB/s (262 Kbps), under the 400 Kbps upload of the
+ * slowest network preset of Chrome DevTools ("3G"). A file of 50 MiB takes
+ * about 17.5m at 400 Kbps, and gets 60s + 1600s, about 27.7m.
+ */
+export const HUB_FILE_BODY = { graceMs: 60_000, minBytesPerSecond: 32 * 1024 }
+
+export function bodyDeadlineMs(length: number): number {
+  return (
+    HUB_FILE_BODY.graceMs +
+    Math.ceil((length / HUB_FILE_BODY.minBytesPerSecond) * 1000)
+  )
+}
+
 /** Why the store refused bytes, with the HTTP status of the answer. */
 export class HubFileRefused extends Error {
   constructor(
-    readonly status: 400 | 413 | 503 | 507,
+    readonly status: 400 | 408 | 413 | 503 | 507,
     readonly code:
       | "bad_request"
       | "hash_mismatch"
       | "payload_too_large"
+      | "timeout"
       | "unavailable"
       | "insufficient_storage",
     message: string,
+    /** The limit that a 413 names: of an image or of another file. */
+    readonly limit?: "image" | "file",
   ) {
     super(message)
     this.name = "HubFileRefused"
@@ -84,6 +106,9 @@ export type HubFilePut = {
   name?: string | null
 }
 
+/** The bytes of a device (issue 11): the store finds their id. */
+export type HubFileUpload = Omit<HubFilePut, "sha256">
+
 export type HubFileStore = {
   /**
    * Stores the bytes of `sha256`. It hashes the whole body as it reads, and
@@ -95,6 +120,13 @@ export type HubFileStore = {
    * streams the body to a temp file, then renames it, then writes the row.
    */
   put(input: HubFilePut): Promise<{ row: HubFileRow; written: boolean }>
+  /**
+   * Stores the bytes of a device, whose id the device does not send: the
+   * SHA-256 of the bytes is the id. The same checks as `put`, but each
+   * upload streams to a temp file, a repeat too, as the id is known only at
+   * the end. The same bytes again write no file: `written` false.
+   */
+  upload(input: HubFileUpload): Promise<{ row: HubFileRow; written: boolean }>
   /**
    * The row and the file of an id, or null for an unknown id, a missing
    * file, and a file whose size is not the size of its row.
@@ -117,6 +149,23 @@ export type HubFileStoreDeps = {
   minFreeDiskGb: number
   /** For tests. The default reads the disk of the folder. */
   readDisk?: typeof readDisk
+  /** For tests. The time of a whole body. The default is `bodyDeadlineMs`. */
+  bodyDeadline?: (length: number) => number
+}
+
+/** Refuses a length before a byte of the body. */
+function checkLength(length: number): void {
+  if (length === 0) {
+    throw new HubFileRefused(400, "bad_request", "The file is empty.")
+  }
+  if (length > fileLimits.fileBytes) {
+    throw new HubFileRefused(
+      413,
+      "payload_too_large",
+      `A file can be at most ${fileLimits.fileBytes / MIB} MiB.`,
+      "file",
+    )
+  }
 }
 
 export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
@@ -125,6 +174,7 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
   const tempDir = join(dir, TEMP_FOLDER)
   const diskOf = deps.readDisk ?? readDisk
   const minFreeBytes = deps.minFreeDiskGb * GIB
+  const deadlineOf = deps.bodyDeadline ?? bodyDeadlineMs
   const locks = new Map<string, Promise<unknown>>()
   // The lengths of the puts in flight, which the disk does not show yet.
   let reserved = 0
@@ -177,23 +227,12 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
     return size === row.bytes ? row : null
   }
 
-  async function put(input: HubFilePut) {
-    const { sha256, length } = input
-    if (!isFileId(sha256)) {
-      throw new HubFileRefused(400, "bad_request", "The id is not 64 hex.")
-    }
-    if (length === 0) {
-      throw new HubFileRefused(400, "bad_request", "The file is empty.")
-    }
-    if (length > fileLimits.fileBytes) {
-      throw new HubFileRefused(
-        413,
-        "payload_too_large",
-        `A file can be at most ${fileLimits.fileBytes / MIB} MiB.`,
-      )
-    }
-    // The free disk first, on each path, with the puts in flight counted.
-    // The length counts until the put ends, however it ends.
+  /**
+   * Runs `work` with the length of the put counted against the free disk,
+   * on each path, with the puts in flight counted. The length counts until
+   * the put ends, however it ends.
+   */
+  async function reserving<T>(length: number, work: () => Promise<T>) {
     reserved += length
     try {
       await folders()
@@ -205,19 +244,38 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
           `The disk of the hub would fall under ${deps.minFreeDiskGb} GB free (SANDBOX_MIN_FREE_DISK_GB).`,
         )
       }
-      // A hint with no lock: a held file needs no temp file. The lock below
-      // checks again.
-      if ((await held(sha256)) !== null) return await putHeld(input)
-      return await putNew(input)
+      return await work()
     } finally {
       reserved -= length
     }
   }
 
+  async function put(input: HubFilePut) {
+    const { sha256, length } = input
+    if (!isFileId(sha256)) {
+      throw new HubFileRefused(400, "bad_request", "The id is not 64 hex.")
+    }
+    checkLength(length)
+    return reserving(length, async () => {
+      // A hint with no lock: a held file needs no temp file. The lock below
+      // checks again.
+      if ((await held(sha256)) !== null) return putHeld(input)
+      return putNew(input, sha256)
+    })
+  }
+
+  async function upload(input: HubFileUpload) {
+    checkLength(input.length)
+    return reserving(input.length, () => putNew(input, null))
+  }
+
   /** Checks the bytes of a file that the hub holds, and writes nothing. */
   async function putHeld(input: HubFilePut) {
     const { sha256, length } = input
-    checkHash(await writeBody(input.body, null, length), sha256)
+    checkHash(
+      await writeBody(input.body, null, length, deadlineOf(length)),
+      sha256,
+    )
     return locked(sha256, async () => {
       const known = await held(sha256)
       if (known !== null && (await touchHubFile(db, sha256))) {
@@ -233,15 +291,36 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
     })
   }
 
-  /** Streams the body to a temp file, then gives it its id. */
-  async function putNew(input: HubFilePut) {
-    const { sha256, length } = input
+  /**
+   * Streams the body to a temp file, then gives it its id: `expect`, which
+   * the bytes must have, or with null the hash of the bytes.
+   */
+  async function putNew(input: HubFileUpload, expect: string | null) {
+    const { length } = input
     const temp = randomUUID()
     const tempPath = join(tempDir, temp)
     inFlight.add(temp)
     try {
-      const written = await writeBody(input.body, tempPath, length)
-      checkHash(written, sha256)
+      const written = await writeBody(
+        input.body,
+        tempPath,
+        length,
+        deadlineOf(length),
+      )
+      if (expect !== null) checkHash(written, expect)
+      const sha256 = written.sha256
+      // The rule of the runner: the first bytes of an image decide the limit,
+      // and the whole image decides the kind, so a file is an image on both
+      // or on neither. The write kept such bytes under the limit of an image.
+      // A JPEG can hold its size after large segments, so the sniff reads the
+      // whole file.
+      const sniffed = written.image
+        ? sniff(await Bun.file(tempPath).bytes())
+        : ({ kind: "file" } as const)
+      const mediaType =
+        sniffed.kind === "image"
+          ? sniffed.mediaType
+          : "application/octet-stream"
       return await locked(sha256, async () => {
         // Another put of the same bytes came first.
         const known = await held(sha256)
@@ -253,7 +332,7 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
         const row = await putHubFileRow(db, {
           sha256,
           bytes: length,
-          mediaType: written.mediaType,
+          mediaType,
           name: input.name ?? null,
         })
         return { row, written: true }
@@ -303,6 +382,7 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
 
   return {
     put,
+    upload,
     async open(sha256) {
       if (!isFileId(sha256)) return null
       const row = await held(sha256)
@@ -310,11 +390,6 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
     },
     sweep,
   }
-}
-
-// A put of 0 bytes may come with no body.
-const emptyBody: AsyncIterable<Uint8Array> = {
-  async *[Symbol.asyncIterator]() {},
 }
 
 /** Refuses bytes whose hash is not the id of the path. */
@@ -332,15 +407,17 @@ function checkHash(written: { sha256: string }, sha256: string): void {
  * Writes the body to `temp` with mode 0600, or to no file with null, and
  * hashes it as it reads. It stops at the length, and at the limit of an image
  * once the first bytes show one, before it writes the chunk that passes the
- * limit.
+ * limit. `image` says that the first bytes are those of an image.
  */
 async function writeBody(
   body: ReadableStream<Uint8Array> | null,
   temp: string | null,
   length: number,
-): Promise<{ sha256: string; mediaType: string }> {
+  deadlineMs: number,
+): Promise<{ sha256: string; image: boolean }> {
   const hasher = new Bun.CryptoHasher("sha256")
-  const handle = temp === null ? null : await open(temp, "wx", 0o600)
+  // It opens in the try below, so a throw cannot keep the descriptor.
+  let handle: FileHandle | null = null
   let count = 0
   let head: Uint8Array = new Uint8Array(0)
   let image: string | null | undefined
@@ -351,11 +428,42 @@ async function writeBody(
         413,
         "payload_too_large",
         `An image can be at most ${fileLimits.imageBytes / MIB} MiB.`,
+        "image",
       )
     }
   }
+  // The body must end in time: a cancel ends the read that waits.
+  const reader = body?.getReader() ?? null
+  let late = false
+  const timer = setTimeout(() => {
+    late = true
+    void reader?.cancel().catch(() => undefined)
+  }, deadlineMs)
   try {
-    for await (const chunk of body ?? emptyBody) {
+    if (temp !== null) handle = await open(temp, "wx", 0o600)
+    const timedOut = () =>
+      new HubFileRefused(
+        408,
+        "timeout",
+        `The body did not come in ${Math.round(deadlineMs / 1000)}s.`,
+      )
+    // The next chunk, or null at the end of the body.
+    const readChunk = async (): Promise<Uint8Array | null> => {
+      if (reader === null) return null
+      const next = await reader.read()
+      return next.done ? null : next.value
+    }
+    for (;;) {
+      let chunk: Uint8Array | null
+      try {
+        chunk = await readChunk()
+      } catch (error) {
+        // A cancelled body can end its read with an error, not with done.
+        if (late) throw timedOut()
+        throw error
+      }
+      if (late) throw timedOut()
+      if (chunk === null) break
       count += chunk.byteLength
       if (count > length) {
         throw new HubFileRefused(
@@ -375,6 +483,10 @@ async function writeBody(
     // crash never leaves a short file under an id.
     await handle?.datasync()
   } finally {
+    clearTimeout(timer)
+    // A refusal stops the read: the rest of the body is not wanted. A cancel
+    // of a body that ended does nothing.
+    await reader?.cancel().catch(() => undefined)
     await handle?.close()
   }
   if (count < length) {
@@ -387,7 +499,7 @@ async function writeBody(
   if (image === undefined) checkImage()
   return {
     sha256: hasher.digest("hex"),
-    mediaType: image ?? "application/octet-stream",
+    image: image != null,
   }
 }
 
