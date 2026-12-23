@@ -224,25 +224,30 @@ function NewThreadBody({
  * opening agent picks its repository at each start, the list has not come,
  * and 3s have not passed since the load started. The first failure ends the
  * wait, while the read of the loader goes on with its retries. This observer
- * starts no read of its own: it joins the one of the loader.
+ * starts no read of its own: it joins the one of the loader. The wait holds
+ * only the first paint: once the composer shows, a switch to another agent
+ * does not bring the skeleton back.
  */
 function useListWait(pick: boolean, started: number): boolean {
+  const [shown, setShown] = React.useState(false)
   const list = useQuery({
     ...repositoriesQuery,
-    enabled: pick,
+    enabled: pick && !shown,
     retry: false,
     retryOnMount: false,
   })
   const [late, setLate] = React.useState(false)
   React.useEffect(() => {
-    if (!pick) return
+    if (!pick || shown) return
     const timer = setTimeout(
       () => setLate(true),
       Math.max(0, started + shapeWait - Date.now()),
     )
     return () => clearTimeout(timer)
-  }, [pick, started])
-  return pick && list.isPending && list.failureCount === 0 && !late
+  }, [pick, shown, started])
+  const waiting = pick && list.isPending && list.failureCount === 0 && !late
+  if (!waiting && !shown) setShown(true)
+  return waiting && !shown
 }
 
 /** `?agent=` of the new thread page: the agent that the form picks. */
