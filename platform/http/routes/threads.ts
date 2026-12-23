@@ -38,7 +38,6 @@ import {
   readRangeBytes,
   readTurnStarts,
 } from "../../db/copy-reads"
-import { readSeenMarks } from "../../db/hub-line"
 import { countWaiting, readThreadMailbox } from "../../db/mailbox"
 import { listRunsById } from "../../db/runs"
 import { readTitleSubject, renameThread } from "../../db/thread-titles"
@@ -1211,14 +1210,15 @@ function copyRoutes(deps: {
         "The body must be { seq }, a whole number from 0.",
       )
     }
-    const marks = await readSeenMarks(db, [thread])
     const held = await raiseSeen(db, thread, parsed.data.seq)
     if (held === null) return threadUnknown()
-    if (held > (marks.get(thread) ?? 0)) {
-      line.sendSeen(thread, held)
+    // Only the write that raised the mark sends it. A read of the mark
+    // before the write lets two writes at once both send it.
+    if (held.raised) {
+      line.sendSeen(thread, held.seq)
       bus.publish(thread)
     }
-    return Response.json({ seq: held }, { headers: noStoreHeaders })
+    return Response.json({ seq: held.seq }, { headers: noStoreHeaders })
   }
 
   return [
