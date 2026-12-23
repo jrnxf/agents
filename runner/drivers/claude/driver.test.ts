@@ -45,6 +45,7 @@ import {
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 import { isReadBack } from "./input"
+import { denyLaterRun } from "./later-run"
 
 import type {
   ApprovalReply,
@@ -1127,6 +1128,7 @@ describe("the Claude driver", () => {
           deny: [
             `Edit(/${dataFolder}/**)`,
             `Edit(/${join(realpathSync(home), "real", "agents")}/**)`,
+            ...denyLaterRun(),
           ],
         },
       })
@@ -1774,7 +1776,11 @@ describe("the deny rules of a data folder behind a link", () => {
       await record.ended("turn-1")
       expect(fake.calls[0]?.options?.settings).toEqual({
         permissions: {
-          deny: [`Edit(/${dataFolder}/**)`, `Edit(/${real}/**)`],
+          deny: [
+            `Edit(/${dataFolder}/**)`,
+            `Edit(/${real}/**)`,
+            ...denyLaterRun(),
+          ],
         },
       })
     } finally {

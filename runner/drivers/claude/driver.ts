@@ -83,6 +83,7 @@ import { callerRank } from "../../tools/modes"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
+import { denyLaterRun } from "./later-run"
 import {
   endProcessGroup,
   killGroup,
@@ -1177,8 +1178,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // Once for the driver: the data folder of the runner does not move while
-  // it runs.
-  const deny = denyWrite(config.dataFolder, config.realDataFolder)
+  // it runs. The places where a written file runs code later get their
+  // rules too (runner spec 5.9, issue 26). Their real paths are read as the
+  // driver of the thread starts, and the rule of each path as given holds
+  // whatever a link does later.
+  const deny = [
+    ...denyWrite(config.dataFolder, config.realDataFolder),
+    ...denyLaterRun(),
+  ]
 
   function queryOptions(
     q: Live,
