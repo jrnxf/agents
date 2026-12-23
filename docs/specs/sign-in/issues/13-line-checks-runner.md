@@ -1,6 +1,6 @@
 # The runner checks the hub of the line
 
-Status: built in PR 633.
+Status: built in PR 633. The line client of hub copy issue 04 (PR 664) calls the checks.
 
 Wave "Later". Spec: [sign-in and pairing](../spec.md), section 5.8 ("The runner checks the hub too" and "A refused line"), decision 6.2 item 11, and "done when" item 7.
 
