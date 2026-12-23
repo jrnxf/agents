@@ -52,6 +52,7 @@ type Frame = {
   retryInView: boolean
   /** The retry button of the transcript is in the page, in view or not. */
   retry: boolean
+  /** A pinned bar paints, shown or one that should wait hidden. */
   bar: boolean
   scrollTop: number | null
   /** How far the scroll is from the end. */
@@ -126,9 +127,13 @@ function watchPage(): void {
       const frame = scroller.getBoundingClientRect()
       retryInView = box.top >= frame.top && box.bottom <= frame.bottom
     }
-    const bar = [...document.querySelectorAll("[data-slot=pinned-bar]")].some(
-      (element) => visible(element),
-    )
+    // The bar that waits hidden for the end (data-pinned-hidden) counts too
+    // when it paints.
+    const bar = [
+      ...document.querySelectorAll(
+        "[data-slot=pinned-bar], [data-pinned-hidden]",
+      ),
+    ].some((element) => visible(element))
     const queue = document.querySelector("[data-slot=composer-queue]")
     const last = [
       ...(transcript?.querySelectorAll("[data-message-id]") ?? []),
