@@ -220,7 +220,7 @@ The hub serves the paths of protocol section 5.11 from the copy, with a device c
 - `GET /v1/threads`: the summaries of `thread_copies` with no `gone_at`, newest `lastAt` first, 200 on a page. Each summary gets `owner` (with the runner name, section 5.13), `mailboxWaiting` and the gap fields.
 - `GET /v1/threads/events`: the changes after a `change` cursor, then `live`. A write wakes the streams through an in-process bus.
 - `GET /v1/threads/:thread/events`: the entries after the cursor from `thread_entries`, then each new entry, `state` and delta as it comes. `tail=<n>` and `GET …/history` read the index of the turn starts.
-- Each stream of the copy has three bounds, as Mercure has. It ends at its first quiet tick after 10 minutes plus up to 2 random minutes, and the reader reads again from its cursor. A credential holds at most 16 streams of the copy, and one more gets 429 `stream_limit` with `Retry-After`. The socket of a stream that takes no bytes for 60s closes, as nginx `send_timeout` does. A keepalive comment each 15s keeps a good stream open.
+- Each stream of the copy has three bounds, as Mercure has. It ends at its first quiet tick after 10 minutes plus up to 2 random minutes, and the reader reads again from its cursor. A credential holds at most 32 streams of the copy (one page opens up to 6, so 32 covers 5 tabs), and one more gets 429 `stream_limit` with `Retry-After`. The socket of a stream that takes no bytes for 60s closes, as nginx `send_timeout` does. A keepalive comment each 15s keeps a good stream open.
 - `PUT /v1/threads/:thread/seen`: the larger value wins.
 - `GET /v1/runners`: the runners for Machines (section 5.12).
 - `DELETE /v1/runners/:id/copy`: deletes the copy of a removed runner (section 5.9).
