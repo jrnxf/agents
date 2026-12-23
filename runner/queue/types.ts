@@ -214,6 +214,14 @@ export type DriverSink = {
    * any more.
    */
   exited(turn: string, pid: number, end: { at: number; gone: boolean }): void
+  /**
+   * The permission mode that the agent runs in now, as the agent reports
+   * it. Claude Code changes its own mode in a turn (EnterPlanMode and an
+   * approved ExitPlanMode), so the mode that the turn started in can be
+   * stale. A driver whose agent reports no mode never calls it. Each
+   * wrapper of a sink must pass it on, so it is not optional.
+   */
+  mode(turn: string, mode: string): void
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */
