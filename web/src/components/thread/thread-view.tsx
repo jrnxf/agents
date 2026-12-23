@@ -631,6 +631,17 @@ function ThreadGone() {
  */
 const scrollAnchors = new Map<string, string>()
 
+/** The keys that scroll a focused view. */
+const SCROLL_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+])
+
 /** The id of the first message that shows at the top of the view. */
 function topMessage(view: HTMLElement): string | null {
   const top = view.getBoundingClientRect().top
@@ -652,7 +663,8 @@ function topMessage(view: HTMLElement): string | null {
  * place of the message that was at the top at its last scroll event, so a
  * page that lands before the scroll event of the jump would take the view
  * back to the old place. The skeleton of the earlier turns loads no page
- * until then.
+ * until then. A wheel, touch or scroll key of the owner before the jump
+ * removes this part, so the jump does not come.
  */
 function RestoreScroll({
   anchor,
@@ -734,16 +746,27 @@ function Turns({
   // The view opens at a kept message, and no page of earlier turns loads by
   // itself until the scroller has seen the jump, or until the owner scrolls.
   const [restoring, setRestoring] = React.useState(restore !== undefined)
-  const restored = React.useCallback(() => setRestoring(false), [])
+  // The same, for the scroll listeners: they run between renders.
+  const restoringNow = React.useRef(restore !== undefined)
+  const restored = React.useCallback(() => {
+    restoringNow.current = false
+    setRestoring(false)
+  }, [])
+  // An owner who scrolls before the jump keeps that place: the jump does
+  // not come, as in the history restore of Chromium.
   React.useEffect(() => {
     const view = viewport.current
     if (view === null || !restoring) return
-    const events = ["wheel", "touchmove", "keydown"] as const
-    for (const name of events) {
-      view.addEventListener(name, restored, { passive: true })
+    const onKey = (event: KeyboardEvent) => {
+      if (SCROLL_KEYS.has(event.key)) restored()
     }
+    view.addEventListener("wheel", restored, { passive: true })
+    view.addEventListener("touchmove", restored, { passive: true })
+    view.addEventListener("keydown", onKey)
     return () => {
-      for (const name of events) view.removeEventListener(name, restored)
+      view.removeEventListener("wheel", restored)
+      view.removeEventListener("touchmove", restored)
+      view.removeEventListener("keydown", onKey)
     }
   }, [restoring, restored])
   // The place of each scroll, kept when the view closes: the element is out
@@ -754,6 +777,9 @@ function Turns({
     if (view === null || threadId === undefined) return
     let anchor: string | null = restore ?? null
     const onScroll = () => {
+      // While the view loads the pages up to the kept message, its place
+      // is not the owner's: a switch away then keeps the kept message.
+      if (restoringNow.current) return
       const gap = view.scrollHeight - view.scrollTop - view.clientHeight
       anchor = gap <= END_SLACK_PX ? null : topMessage(view)
     }
@@ -812,7 +838,7 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
-      {restore !== undefined && (
+      {restore !== undefined && restoring && (
         <RestoreScroll
           anchor={restore}
           shown={turns.some((turn) => turn.id === restore)}
