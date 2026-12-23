@@ -59,7 +59,7 @@ export function inTerminal(step: StreamStep): boolean {
  * What the call sent and got: its diff, its terminal or its input and output.
  * `inputAction` is a row under the input, as the cut marker of Codex sits
  * under the command. The terminal and the diff hold the input, so the row
- * sits under them. With no row, the markup is the same as with none given.
+ * sits under them. With no row, the markup is the same as before.
  */
 export function CallDetail({
   step,
@@ -69,7 +69,11 @@ export function CallDetail({
   inputAction?: React.ReactNode
 }) {
   const withAction = (block: React.ReactNode) =>
-    inputAction === undefined || inputAction === null ? (
+    // Each value that React renders as nothing gets no wrapper.
+    inputAction === undefined ||
+    inputAction === null ||
+    typeof inputAction === "boolean" ||
+    inputAction === "" ? (
       block
     ) : (
       <div className="flex flex-col gap-1">
@@ -77,6 +81,8 @@ export function CallDetail({
         {inputAction}
       </div>
     )
+  // The thread view does not reach this wrap or the diff wrap today: a thread
+  // `step.start` has no format. They stay so a format tag keeps the action.
   if (inTerminal(step)) {
     return withAction(
       <TerminalBlock
@@ -87,6 +93,7 @@ export function CallDetail({
     )
   }
   const diff = callDiff(step)
+  // The same as the terminal wrap: no thread step reaches it today.
   if (diff !== null && diff.text !== null) {
     return withAction(<DiffBlock view={diff.view} text={diff.text} />)
   }
