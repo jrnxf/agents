@@ -489,8 +489,11 @@ export function openStore(options: StoreOptions): Store {
   }
 
   let id: string
+  let key: Uint8Array
   try {
     id = runnerRow(orm, now)
+    // Under the store lock: no other runner writes the key at the same time.
+    key = receiptKey(options.folder)
   } catch (error) {
     client.close(true)
     throw error
@@ -777,7 +780,7 @@ export function openStore(options: StoreOptions): Store {
     runnerId: () => id,
     attachments: files,
     acpAgents: acpAgentRows(orm, {
-      receiptKey: receiptKey(options.folder),
+      receiptKey: key,
       checkpoint: () => {
         const [row] = run(() =>
           orm.all<{ busy: number }>(sql`PRAGMA wal_checkpoint(TRUNCATE)`),
