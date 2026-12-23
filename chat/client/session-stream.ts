@@ -686,13 +686,16 @@ const maxRetryMs = 5_000
 // once after `live` still shows "Reconnecting" and backs off.
 const rotationMinMs = 15_000
 
-/** The time source of `follow`. Tests pass their own. */
+/**
+ * The time source of `follow`. Tests pass their own. `now` must not jump
+ * when the system clock changes, as it times how long a stream lasted.
+ */
 export type FollowClock = {
   now: () => number
   sleep: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
-const realClock: FollowClock = { now: () => Date.now(), sleep }
+const realClock: FollowClock = { now: () => performance.now(), sleep }
 
 /**
  * Follows a session until `signal` aborts: it subscribes, and subscribes
