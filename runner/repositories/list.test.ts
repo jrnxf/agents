@@ -1542,6 +1542,28 @@ describe("the trust mark", () => {
     }
   })
 
+  // macOS gives no real path for a temp folder with no read bit, so a rule
+  // that compares real paths does not see that a folder holds it.
+  test.skipIf(process.platform !== "darwin")(
+    "a folder that holds a temp folder with no read bit holds no mark",
+    () => {
+      const outer = tempFolder("runner-trust-outer-")
+      const temp = join(outer, "temp")
+      mkdirSync(temp)
+      expect(canHoldMark(outer, { underHome: false })).toBe(true)
+      const before = process.env.TMPDIR
+      process.env.TMPDIR = temp
+      chmodSync(temp, 0o300)
+      try {
+        expect(canHoldMark(outer, { underHome: false })).toBe(false)
+      } finally {
+        chmodSync(temp, 0o700)
+        if (before === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = before
+      }
+    },
+  )
+
   // Bug: the rule took the real path of the temp folder, which macOS does
   // not give for a folder with no read bit. A sandboxed agent that ran
   // `chmod 0300` on its temp folder turned the rule off, and git ran a
