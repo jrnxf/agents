@@ -48,6 +48,8 @@ type FakeHub = {
   codes: Set<string>
   /** Each device credential that a redeem gave, in order. */
   issued: string[]
+  /** The public id of each of those credentials, in the same order. */
+  ids: string[]
   /** Each request that reached the hub, in order. */
   calls: HubCall[]
   stop(): Promise<void>
@@ -96,6 +98,7 @@ async function startFakeHub(folder: string): Promise<FakeHub> {
   )
   const codes = new Set<string>()
   const issued: string[] = []
+  const ids: string[] = []
   const live = new Set<string>()
   const calls: HubCall[] = []
   let url = ""
@@ -130,9 +133,11 @@ async function startFakeHub(folder: string): Promise<FakeHub> {
             return
           }
           const credential = `agd_${randomUUID()}`
+          const id = randomUUID()
           issued.push(credential)
+          ids.push(id)
           live.add(credential)
-          send(200, { id: randomUUID(), kind: "device", credential })
+          send(200, { id, kind: "device", credential })
         } else if (!signedIn) {
           send(401, { error: { code: "signin_required", message: "No." } })
         } else if (route === "POST /v1/pairings") {
@@ -165,6 +170,7 @@ async function startFakeHub(folder: string): Promise<FakeHub> {
     ca,
     codes,
     issued,
+    ids,
     calls,
     stop: () =>
       new Promise<void>((resolve) => {
@@ -446,16 +452,21 @@ test("a request to app://app/hub/ from another initiator reaches the hub", async
 
   // The window cannot redeem a code with the credential of the app, or
   // remove the device past leaveHub, which removes the file first. A path
-  // that the hub may read as the same route is refused too.
-  for (const [method, path] of [
-    ["POST", "/v1/pair/redeem"],
-    ["POST", "/v1/pair/redeem/"],
-    ["POST", "/v1/pair/%72edeem"],
-    ["DELETE", "/v1/devices/current"],
-    ["DELETE", "/v1/devices//current/"],
+  // that the hub, or a proxy that decodes the path, may read as the same
+  // route is refused too.
+  const own = hub.ids.at(-1) ?? ""
+  for (const [method, path, status] of [
+    ["POST", "/v1/pair/redeem", 403],
+    ["POST", "/v1/pair/redeem/", 403],
+    ["POST", "/v1/pair/%72edeem", 403],
+    ["POST", "/v1/pair%2Fredeem", 400],
+    ["DELETE", "/v1/devices/current", 403],
+    ["DELETE", "/v1/devices//current/", 403],
+    ["DELETE", "/v1/devices%2Fcurrent", 400],
+    ["DELETE", `/v1/devices/${own.toUpperCase()}`, 403],
   ] as const) {
     expect(await requestIn(method, `${HUB}${path}`), `${method} ${path}`).toBe(
-      403,
+      status,
     )
   }
 

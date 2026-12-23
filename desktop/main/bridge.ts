@@ -248,6 +248,8 @@ function relay(
 ): Promise<Response> {
   return new Promise((resolve) => {
     let closed = false
+    /** The source started its answer: no timer starts after it. */
+    let answered = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const close = () => {
       if (closed) return
@@ -263,7 +265,7 @@ function relay(
     // connection still times out. The answer clears it, so an SSE stream
     // stays open.
     const startTimer = () => {
-      if (closed) return
+      if (closed || answered) return
       timer = setTimeout(() => {
         resolve(hooks.timedOut())
         close()
@@ -284,6 +286,7 @@ function relay(
       resolve(hooks.failed(error))
     })
     upstream.on("response", (answer) => {
+      answered = true
       clearTimeout(timer)
       const own = hooks.answered(answer)
       if (own !== null) {
@@ -391,7 +394,12 @@ export function runnerBridge(
 // --- The hub ------------------------------------------------------------------
 
 /** The origin of the paired hub and the device credential (hub.ts). */
-export type HubAccess = { origin: string; credential: string }
+export type HubAccess = {
+  origin: string
+  credential: string
+  /** The public id of the credential, as `/v1/devices/:id` names it. */
+  credentialId: string
+}
 
 /**
  * The request headers of the window that never go to the hub. The bridge
@@ -409,37 +417,47 @@ const HUB_REQUEST_DROP: ReadonlySet<string> = new Set([
 const HUB_ANSWER_DROP: ReadonlySet<string> = new Set(["set-cookie"])
 
 /**
- * The paths of the hub that the window may not call, by method and segments.
- * A redeem through the bridge would give a script of the window a credential
- * of its own, which outlasts the window. The removal of this Mac goes only
- * through `leaveHub`, which also removes the file and the runner pairing.
+ * An encoded slash, backslash or percent sign in a path. No route of the hub
+ * needs one, and a proxy in front of the hub may decode it, so the hub could
+ * read another route than the bridge checked: `/v1/pair%2Fredeem` would be a
+ * redeem.
  */
-const HUB_REFUSED: readonly { method: string | null; path: string[] }[] = [
-  { method: null, path: ["v1", "pair", "redeem"] },
-  { method: "DELETE", path: ["v1", "devices", "current"] },
-]
+const ENCODED_SEPARATOR = /%(?:2f|5c|25)/i
 
 /**
- * True for a path that the bridge refuses. The hub router drops empty
- * segments and compares each segment as it is, so this check does the same,
- * and also decodes and lowercases each segment: a refusal of more is safe.
+ * True for a path that the window may not call. A redeem through the bridge
+ * would give a script of the window a credential of its own, which outlasts
+ * the window. The removal of this Mac goes only through `leaveHub`, which
+ * also removes the file and the runner pairing.
+ *
+ * The check decodes the whole path until it stops changing, parses it again,
+ * then drops empty segments as the hub router does and lowercases each one:
+ * a refusal of more is safe.
  */
-function hubRefuses(method: string, url: URL): boolean {
-  const segments = url.pathname
+function hubRefuses(method: string, url: URL, credentialId: string): boolean {
+  let path = url.pathname
+  for (let round = 0; round < 4; round += 1) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(path)
+    } catch {
+      break
+    }
+    if (decoded === path) break
+    path = decoded
+  }
+  const segments = new URL(path, "https://hub.invalid").pathname
+    .toLowerCase()
     .split("/")
     .filter((segment) => segment !== "")
-    .map((segment) => {
-      try {
-        return decodeURIComponent(segment).toLowerCase()
-      } catch {
-        return segment.toLowerCase()
-      }
-    })
-  return HUB_REFUSED.some(
-    (refused) =>
-      (refused.method === null || refused.method === method) &&
-      refused.path.length === segments.length &&
-      refused.path.every((segment, index) => segments[index] === segment),
+  const is = (...expected: string[]) =>
+    segments.length === expected.length &&
+    expected.every((segment, index) => segments[index] === segment)
+  if (is("v1", "pair", "redeem")) return true
+  return (
+    method === "DELETE" &&
+    (is("v1", "devices", "current") ||
+      is("v1", "devices", credentialId.toLowerCase()))
   )
 }
 
@@ -511,7 +529,15 @@ export function hubBridge(options: {
       console.warn(`[hub] refused ${request.method}: the path leaves the hub`)
       return problem(400, "path_invalid", "The path leaves the hub.")
     }
-    if (hubRefuses(request.method, url)) {
+    if (ENCODED_SEPARATOR.test(url.pathname)) {
+      console.warn(`[hub] refused ${request.method}: an encoded separator`)
+      return problem(
+        400,
+        "path_invalid",
+        "The path holds an encoded slash, backslash or percent sign.",
+      )
+    }
+    if (hubRefuses(request.method, url, access.credentialId)) {
       console.warn(`[hub] refused ${request.method} ${url.pathname}`)
       return problem(403, "forbidden", "The app does this itself.")
     }

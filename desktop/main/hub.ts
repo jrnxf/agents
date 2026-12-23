@@ -26,6 +26,7 @@
 // reads it.
 
 import {
+  ACCESS_REFUSAL,
   pairingSchema,
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
@@ -81,6 +82,9 @@ const LINUX_STORES = new Set([
 
 /** How long one request of the main process to the hub or the runner may take. */
 const CALL_TIMEOUT_MS = 10_000
+
+/** The most characters of a hub name that a pairing keeps. */
+const HUB_NAME_MAX = 100
 
 /** The most bytes of an answer that the main process reads. */
 const MAX_ANSWER_BYTES = 1024 * 1024
@@ -270,6 +274,14 @@ function exchange(
   })
 }
 
+/** A 401 of the hub itself: it does not hold the credential. */
+function refusesCredential(answer: Answer): boolean {
+  return (
+    answer.status === 401 &&
+    codeOf(answer.body) === ACCESS_REFUSAL.signinRequired
+  )
+}
+
 /**
  * The computer name of the Mac (`scutil --get ComputerName`), as the runner
  * reads it (runner/identity.ts), or the host name of the OS.
@@ -377,6 +389,8 @@ export function openHub(options: { dataDir: string; hidden: boolean }): Hub {
   let unopened: string | null = null
   /** The hub answered 401 to the credential: it removed this Mac. */
   let refused = false
+  /** A check of a 401 that the bridge saw runs. */
+  let checking = false
 
   let queue: Promise<unknown> = Promise.resolve()
   function serial<T>(change: () => Promise<T>): Promise<T> {
@@ -478,7 +492,9 @@ export function openHub(options: { dataDir: string; hidden: boolean }): Hub {
 
   /**
    * `DELETE /v1/devices/current`: the hub removes this credential. True when
-   * the hub holds it no more: a 2xx, or a 401, as the hub refuses it already.
+   * the hub holds it no more: a 2xx, or a 401 of the hub itself, as it
+   * refuses the credential already. A 401 of a proxy in front of the hub
+   * says nothing of the credential.
    */
   async function removeDevice(pairing: HubPairing): Promise<boolean> {
     try {
@@ -488,7 +504,8 @@ export function openHub(options: { dataDir: string; hidden: boolean }): Hub {
       })
       log(`the hub ${pairing.url} answered ${answer.status} to the removal`)
       return (
-        (answer.status >= 200 && answer.status < 300) || answer.status === 401
+        (answer.status >= 200 && answer.status < 300) ||
+        refusesCredential(answer)
       )
     } catch (error) {
       log(`the hub ${pairing.url} could not be reached: ${textOf(error)}`)
@@ -532,7 +549,21 @@ export function openHub(options: { dataDir: string; hidden: boolean }): Hub {
             : "The hub is older than this app. Update the hub.",
       }
     }
-    return { ok: true, hub: { id: source.data.id, name: source.data.name } }
+    // A pairing file with an empty id would not parse at the next start.
+    if (source.data.id === "") {
+      return {
+        ok: false,
+        code: "not_a_hub",
+        message: `${origin} is not a hub.`,
+      }
+    }
+    return {
+      ok: true,
+      hub: {
+        id: source.data.id,
+        name: source.data.name.slice(0, HUB_NAME_MAX),
+      },
+    }
   }
 
   async function read(rawUrl: unknown): Promise<HubReadResult> {
@@ -743,19 +774,24 @@ export function openHub(options: { dataDir: string; hidden: boolean }): Hub {
 
   async function leave(): Promise<HubLeaveResult> {
     const old = await load()
+    // A file that does not open may hold a credential that the hub keeps,
+    // and the app cannot name it to remove it.
+    const lost = unopened !== null
     // The file goes first, so a hub that hangs or is gone keeps no pairing
     // on this Mac. The credential stays in memory for the removal.
     await rm(file, { force: true })
     current = null
     unopened = null
     refused = false
-    let hubRemoved = true
+    let hubRemoved = !lost
     if (old !== null) {
       log(`left the hub ${old.hub.name} at ${old.url}`)
       hubRemoved = await removeDevice(old)
-      // One step of the owner paired both, so one step removes both. With
-      // no pairing on this Mac, the app did not pair the runner, so a
-      // runner that the owner paired by hand stays.
+    }
+    // One step of the owner paired both, so one step removes both. With no
+    // pairing file on this Mac, the app did not pair the runner, so a runner
+    // that the owner paired by hand stays.
+    if (old !== null || lost) {
       try {
         const answer = await toRunner("DELETE", "/v1/hub")
         log(`the runner answered ${answer.status} to the removal`)
@@ -775,19 +811,44 @@ export function openHub(options: { dataDir: string; hidden: boolean }): Hub {
       const pairing = await load()
       return pairing === null
         ? null
-        : { origin: pairing.url, credential: pairing.credential }
+        : {
+            origin: pairing.url,
+            credential: pairing.credential,
+            credentialId: pairing.credentialId,
+          }
     },
     saw(status, access) {
       // A 401 to the credential of an earlier pairing says nothing of the
       // one that took its place.
       if (
-        status === 401 &&
-        !refused &&
-        current?.credential === access.credential
+        status !== 401 ||
+        refused ||
+        checking ||
+        current?.credential !== access.credential
       ) {
-        refused = true
-        log("the hub refused the credential: it removed this Mac")
+        return
       }
+      // The bridge passes the body to the window, so the app asks once
+      // itself: a 401 of a proxy is no removal.
+      checking = true
+      void toHub(access.origin, "/v1/devices", {
+        credential: access.credential,
+      })
+        .then((answer) => {
+          if (
+            refusesCredential(answer) &&
+            current?.credential === access.credential
+          ) {
+            refused = true
+            log("the hub refused the credential: it removed this Mac")
+          }
+        })
+        .catch((error: unknown) => {
+          log(`the hub ${access.origin} could not be reached: ${textOf(error)}`)
+        })
+        .finally(() => {
+          checking = false
+        })
     },
     agent,
   }
