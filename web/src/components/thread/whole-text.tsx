@@ -137,7 +137,9 @@ function ActionRow({
 
 /**
  * What a call of the thread sent and got, as the run page shows it. A cut
- * input or output has an action under it that shows its whole text.
+ * input or output has an action right under it that shows its whole text
+ * in place. The output is the last block of a call, so its action sits
+ * under the call.
  */
 export function ThreadCallDetail({ step: stored }: { step: StreamStep }) {
   const output = useWholeText(
@@ -153,8 +155,7 @@ export function ThreadCallDetail({ step: stored }: { step: StreamStep }) {
   if (input.texts !== null) step = withWholeText(step, "input", input.texts)
   return (
     <div className="flex flex-col gap-1">
-      <CallDetail step={step} />
-      {input.action}
+      <CallDetail step={step} inputAction={input.action} />
       {output.action}
     </div>
   )
