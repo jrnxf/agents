@@ -2,7 +2,7 @@
 
 Wave 5. Spec: [more drivers](../spec.md), section 5.11. The server: [tools for threads](../../thread-tools/spec.md).
 
-Status: in review as a pull request.
+Status: built in PR 608.
 
 ## What
 

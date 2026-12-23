@@ -2,7 +2,7 @@
 
 Wave 4. Spec: [more drivers](../spec.md), sections 2.3, 5.3, 5.4, 5.5 and 5.6.
 
-Status: built on branch `feat/acp-driver`, in review as a pull request.
+Status: built in PR 587.
 
 ## What
 
