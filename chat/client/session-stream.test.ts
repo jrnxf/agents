@@ -488,7 +488,8 @@ describe("follow", () => {
   })
 
   // Bug: a hub that closes each stream at once after live gets one request a
-  // second for good, and the page shows nothing.
+  // second for good, and the page shows nothing. A stream that lasts a
+  // keepalive gap then starts the wait again from 1s.
   test("a stream that ends at once after live shows the reconnect notice and backs off", async () => {
     const clock = testClock()
     let calls = 0
@@ -497,6 +498,7 @@ describe("follow", () => {
         calls += 1
         if (calls > 3) throw new SessionGoneError()
         yield { type: "live" }
+        if (calls === 3) clock.at += 15_000
       },
     }
     const connections: string[] = []
@@ -515,10 +517,9 @@ describe("follow", () => {
       "open",
       "connecting",
       "open",
-      "connecting",
       "not_found",
     ])
-    expect(clock.sleeps).toEqual([1_000, 2_000, 4_000])
+    expect(clock.sleeps).toEqual([1_000, 2_000, 1_000])
   })
 })
 
