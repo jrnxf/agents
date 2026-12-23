@@ -354,7 +354,11 @@ export function makeQueue(options: {
 
   return {
     turn: () => turn,
-    waitingSince: () => (turn === null ? (waiting[0]?.at ?? null) : null),
+    // The oldest message of the queue, also behind a Send now message.
+    waitingSince: () =>
+      turn !== null || waiting.length === 0
+        ? null
+        : Math.min(...waiting.map((message) => message.at)),
     take: (command) =>
       serial(async (): Promise<Taken> => {
         const decided = decide(kept, { turn, approvals: new Map() }, command)
