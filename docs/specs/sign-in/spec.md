@@ -272,7 +272,7 @@ A stream (SSE) carries the same proof as a request: the cookie, or the bearer he
 
 1. The peer rule of today, unchanged (`TRUSTED_PEERS`).
 2. The `Host` check, unchanged.
-3. The proof: a public path, a token of today on a route that takes it, a device credential, or a runner credential as a bearer on the line path. Else 401 with `signin_required`. A credential of the wrong kind gets 403 with `credential_kind`.
+3. The proof: a public path, a token of today on a route that takes it, a device credential, or a runner credential as a bearer on a runner path (section 5.10). Else 401 with `signin_required`. A credential of the wrong kind gets 403 with `credential_kind`.
 4. The `Origin` check on a request that changes state and carries a cookie. A request with a bearer skips it, as a token request does today: a page of another site cannot set that header.
 5. The size cap and the JSON check, unchanged.
 
@@ -334,7 +334,7 @@ New codes for the list of protocol section 5.11. The list only grows.
 | Code | Status | When |
 |---|---|---|
 | `signin_required` | 401 | The request carries no valid credential, or an expired one |
-| `credential_kind` | 403 | A runner credential on a device path, or the reverse. A runner credential in the session cookie, on any path that is not public: a runner sends it only as a bearer. |
+| `credential_kind` | 403 | A runner credential on a device path, or the reverse. A runner credential in the session cookie of a request with no bearer, on any path that is not public: a runner sends it only as a bearer. |
 | `pairing_invalid` | 400 | The code is not a code of an open pairing of that kind. One code for a wrong, used and ended code, so an answer tells nothing |
 | `pairing_limit` | 429 | Too many failed redeems in the last minute |
 | `runner_mismatch` | 403 | The runner id of `hello` is not the id of the credential |
