@@ -513,14 +513,15 @@ export async function gitFolders(folder: string): Promise<GitFolders | null> {
 
 /**
  * The values of each `include.path` and `includeIf.<condition>.path` of one
- * config file, as written: git does not follow them in this read. Empty
- * when the file does not exist or has none. The caller resolves `~/` and a
- * relative path, and bounds the walk.
+ * config file (`includes`), and of each `core.hooksPath` (`hooks`), as
+ * written: git does not follow or expand them in this read. Both lists are
+ * empty when the file does not exist or has none. The caller resolves `~/`
+ * and a relative path, and bounds the walk.
  */
 export async function includePaths(
   file: string,
   limitMs = LOCAL_LIMIT_MS,
-): Promise<string[]> {
+): Promise<{ includes: string[]; hooks: string[] }> {
   const done = await git(
     dirname(file),
     [
@@ -529,18 +530,25 @@ export async function includePaths(
       file,
       "--null",
       "--get-regexp",
-      String.raw`^include(if\..*)?\.path$`,
+      String.raw`^(include(if\..*)?\.path|core\.hookspath)$`,
     ],
     { limitMs },
   ).catch(() => null)
-  if (done === null || done.code !== 0) return []
+  const includes: string[] = []
+  const hooks: string[] = []
+  if (done === null || done.code !== 0) return { includes, hooks }
   // `--null` ends each entry with NUL, and puts a newline between the key
-  // and its value. A key with no value has no newline.
-  return done.out.split("\0").flatMap((entry) => {
+  // and its value. A key with no value has no newline. Git prints each key
+  // in lower case. An empty `core.hooksPath` stays, so the caller can say
+  // that it gets no rule.
+  for (const entry of done.out.split("\0")) {
     const end = entry.indexOf("\n")
-    const value = end === -1 ? "" : entry.slice(end + 1)
-    return value === "" ? [] : [value]
-  })
+    if (end === -1) continue
+    const value = entry.slice(end + 1)
+    if (entry.slice(0, end) === "core.hookspath") hooks.push(value)
+    else if (value !== "") includes.push(value)
+  }
+  return { includes, hooks }
 }
 
 /** The system git config files, and whether git named them itself. */
@@ -656,9 +664,12 @@ function fileValues(out: string): string[] {
 
 /**
  * The submodule paths that the `.gitmodules` file at the top of a work tree
- * names (`submodule.<name>.path`), relative to the top. A path that is
- * absolute or has a `..` part is not inside the work tree, so it goes to
- * `refused`. Both lists are empty when the file is missing or git fails.
+ * names (`submodule.<name>.path`), relative to the top, with each `.`, `..`
+ * and empty part resolved. A path that is absolute, that leaves the work
+ * tree, that is the top itself (`.`, `sub/..`), or that is in the top
+ * `.git` (`.git/x`, also `.GIT/x`, as a Mac disk ignores case) goes to
+ * `refused` as written. Both lists are empty when the file is missing or
+ * git fails.
  */
 export async function submodulePaths(
   top: string,
@@ -675,10 +686,24 @@ export async function submodulePaths(
   const refused: string[] = []
   if (done?.code !== 0) return { paths, refused }
   for (const entry of done.out.split("\0")) {
-    const path = entry.slice(entry.indexOf("\n") + 1)
-    if (!entry.includes("\n") || path === "") continue
-    const inside = !isAbsolute(path) && !path.split("/").includes("..")
-    ;(inside ? paths : refused).push(path)
+    const end = entry.indexOf("\n")
+    const value = end === -1 ? "" : entry.slice(end + 1)
+    if (value === "") continue
+    const parts: string[] = []
+    for (const part of value.split("/")) {
+      if (part === "" || part === ".") continue
+      if (part === ".." && parts.length > 0 && parts.at(-1) !== "..") {
+        parts.pop()
+      } else parts.push(part)
+    }
+    const first = parts[0]?.toLowerCase()
+    const inside =
+      !isAbsolute(value) &&
+      first !== undefined &&
+      first !== ".." &&
+      first !== ".git"
+    if (inside) paths.push(parts.join("/"))
+    else refused.push(value)
   }
   return { paths, refused }
 }

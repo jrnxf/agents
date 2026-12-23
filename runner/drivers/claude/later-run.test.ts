@@ -336,10 +336,34 @@ describe("the deny rules that the driver reads as it starts", () => {
       mkdirSync(repo)
       git(repo, "init", "-q")
       git(repo, "config", "core.hooksPath", ".githooks")
+      // A relative value applies in each submodule too, from its own top.
+      writeFileSync(
+        join(repo, ".gitmodules"),
+        '[submodule "s"]\n\tpath = sub\n',
+      )
 
       const rules = await readCheckoutDeny(repo, join(root, "home"), {})
 
       expect(covers(rules, join(repo, ".githooks", "pre-commit"))).toBe(true)
+      expect(covers(rules, join(repo, "sub", ".githooks", "pre-commit"))).toBe(
+        true,
+      )
+      // A value of `.git` or `.` must not deny the git folder (each commit
+      // writes `.git/index.lock`) or a whole work tree.
+      const warn = spyOn(console, "warn").mockImplementation(() => undefined)
+      try {
+        for (const value of [".git", "."]) {
+          git(repo, "config", "core.hooksPath", value)
+          const again = await readCheckoutDeny(repo, join(root, "home"), {})
+          const wide = [".git/**", "**", "sub/**"].map(
+            (tail) => `Edit(/${repo}/${tail})`,
+          )
+          expect(again.filter((rule) => wide.includes(rule))).toEqual([])
+          expect(String(warn.mock.calls.at(-1)?.[0])).toContain(`${value} (`)
+        }
+      } finally {
+        warn.mockRestore()
+      }
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -355,12 +379,36 @@ describe("the deny rules that the driver reads as it starts", () => {
       mkdirSync(join(repo, "sub"), { recursive: true })
       git(repo, "init", "-q")
       writeFileSync(join(repo, "sub", ".git"), "gitdir: ../.git/modules/sub\n")
+      // Bug: `path = .` built `Edit(/<repo>/.git)`, and each later
+      // `git add` failed on `.git/index.lock`. A link leads there too.
+      symlinkSync(".", join(repo, "l"))
+      const paths = ["sub", ".", "sub/..", ".git/x", ".GIT/x", "../out", "l"]
+      writeFileSync(
+        join(repo, ".gitmodules"),
+        paths
+          .map((path, i) => `[submodule "m${i}"]\n\tpath = ${path}\n`)
+          .join(""),
+      )
+      const warn = spyOn(console, "warn").mockImplementation(() => undefined)
 
       const home = join(root, "home")
       const rules = [
         ...denyLaterRun(home, {}),
         ...(await readCheckoutDeny(repo, home, {})),
       ]
+      const said = warn.mock.calls.map((call) => String(call[0])).join("\n")
+      warn.mockRestore()
+
+      expect(rules).toContain(`Edit(/${repo}/sub/.git)`)
+      const intoGit = rules.filter(
+        (rule) =>
+          rule.toLowerCase() === `edit(/${repo}/.git)`.toLowerCase() ||
+          rule.toLowerCase().startsWith(`edit(/${repo}/.git/x`.toLowerCase()),
+      )
+      expect(intoGit).toEqual([])
+      expect(said).toContain(
+        `so it gets no exact rule: ${paths.slice(1).join(", ")}`,
+      )
 
       const nested = [
         join(repo, "sub", ".git"),
@@ -370,6 +418,40 @@ describe("the deny rules that the driver reads as it starts", () => {
       expect(uncovered(rules, nested)).toEqual([])
       expect(covers(rules, join(repo, ".git", "index"))).toBe(false)
       expect(covers(rules, join(repo, ".git", "HEAD"))).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("a core.hooksPath that a global includeIf turns on for one branch gets a rule", async () => {
+    // Bug: the start-up read saw only the value of the current branch. After
+    // a switch to `x`, the hooks ran from a folder with no rule.
+    const root = realpathSync(
+      mkdtempSync(join(tmpdir(), "later-run-onbranch-")),
+    )
+    try {
+      const repo = join(root, "repo")
+      const home = join(root, "home")
+      mkdirSync(repo)
+      mkdirSync(home)
+      git(repo, "init", "-q", "-b", "main")
+      writeFileSync(
+        join(home, ".gitconfig"),
+        '[includeIf "onbranch:x"]\n\tpath = inc\n',
+      )
+      // An empty value gets no rule, but the warning must name it.
+      writeFileSync(
+        join(home, "inc"),
+        `[core]\n\thooksPath = ${root}/g\n\thooksPath = ""\n`,
+      )
+      const warn = spyOn(console, "warn").mockImplementation(() => undefined)
+
+      const rules = await readCheckoutDeny(repo, home, {})
+      const said = warn.mock.calls.map((call) => String(call[0])).join("\n")
+      warn.mockRestore()
+
+      expect(covers(rules, join(root, "g", "pre-commit"))).toBe(true)
+      expect(said).toContain('"" (it is empty)')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

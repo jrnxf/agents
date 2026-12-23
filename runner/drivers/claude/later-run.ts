@@ -221,10 +221,16 @@ const MAX_POINTER_BYTES = 4096
  *   points the `.git` file of a submodule at a folder of its own makes the
  *   superproject's `git status` run that folder's `core.fsmonitor`. The
  *   exact rule also stops a move of the submodule folder. The `.git` at the
- *   top gets no such rule, as git writes inside it at each commit.
+ *   top gets no such rule, as git writes inside it at each commit. A
+ *   submodule path whose rule would be in a git folder of the checkout
+ *   (`.`, `sub/..`, `.git/x`, or a link to one) gets none, with a warning.
  * - The folder that the `core.hooksPath` of the checkout names, as git
- *   reads it at a commit (`hooksPath`). When git cannot read the value, or
- *   it is empty, only the stock hooks folders get rules, with a warning.
+ *   reads it at a commit (`hooksPath`), and each value of the global and
+ *   system configs and their includes, whatever the condition. A relative
+ *   value counts in each submodule too. A value that git cannot read, that
+ *   is empty or `%(prefix)/`, or whose rule would cover a git folder of the
+ *   checkout (`.`, `.git`, `~`) or a whole submodule work tree gets no
+ *   rule, with a warning.
  * Each `.git` entry from `cwd` up to `/` gets its rules from its own bytes
  * too (`walkGitEntries`), so a checkout that git cannot read still gets
  * them. It never rejects.
@@ -250,7 +256,7 @@ export async function readCheckoutDeny(
       `git could not name its system config, so the deny rules name each path it may be: ${systemFiles.join(", ")}`,
     )
   }
-  const includes = await readIncludes(
+  const { files: includes, hooks: includeHooks } = await readIncludes(
     [...gitConfigFiles(home, env), ...systemFiles],
     home,
   )
@@ -267,35 +273,122 @@ export async function readCheckoutDeny(
     files.push(join(folders.gitDir, "commondir"))
     files.push(join(folders.common, "commondir"))
     hooks.push(join(folders.common, "hooks"))
+  }
+  const top = folders?.top
+  // The git folders of the checkout, as written and after each link, in
+  // lower case: a Mac disk ignores case, so `.GIT/x` is in `.git`.
+  const gitPlaces = (
+    folders === null
+      ? []
+      : withReal([join(folders.top, ".git"), folders.gitDir, folders.common])
+  ).map((path) => path.toLowerCase())
+  const forms = (path: string) =>
+    withReal([path]).map((form) => form.toLowerCase())
+  // A rule on a path in a git folder blocks git's own writes there, such as
+  // `.git/index.lock` at each `git add`.
+  const inGit = (path: string) =>
+    forms(path).some((form) =>
+      gitPlaces.some((place) => form === place || form.startsWith(`${place}/`)),
+    )
+  // A folder rule (`<folder>/**`) on a git folder or a folder above it does
+  // the same.
+  const overGit = (path: string) =>
+    forms(path).some((form) =>
+      gitPlaces.some(
+        (place) =>
+          form === place || form === "/" || place.startsWith(`${form}/`),
+      ),
+    )
+  const submodules: string[] = []
+  if (folders !== null) {
     const modules = await submodulePaths(folders.top)
-    files.push(...modules.paths.map((path) => join(folders.top, path, ".git")))
-    if (modules.refused.length > 0) {
+    const refused = [...modules.refused]
+    for (const path of modules.paths) {
+      // A link in the work tree can still lead into a git folder.
+      if (inGit(join(folders.top, path, ".git"))) refused.push(path)
+      else submodules.push(path)
+    }
+    files.push(...submodules.map((path) => join(folders.top, path, ".git")))
+    if (refused.length > 0) {
       console.warn(
-        `The .gitmodules of ${folders.top} names a submodule path outside the work tree, so it gets no exact rule: ${modules.refused.join(", ")}`,
+        `The .gitmodules of ${folders.top} names a submodule path that is not a folder inside the work tree, so it gets no exact rule: ${refused.join(", ")}`,
       )
     }
   }
   // A `.git` file or folder in any folder below the top, never the top one.
-  const nested = withReal(folders === null ? [] : [folders.top]).flatMap(
-    (top) => [
-      `Edit(/${rulePath(top)}/*/**/.git)`,
-      `Edit(/${rulePath(top)}/*/**/.git/**)`,
-    ],
-  )
-  // A relative `core.hooksPath` resolves against the top of the work tree.
-  // git-config(1), core.hooksPath: "A relative path is taken as relative to
-  // the directory where the hooks are run". githooks(5): "Before Git invokes
-  // a hook, it changes its working directory to either $GIT_DIR in a bare
-  // repository or the root of the working tree in a non-bare repository."
+  const nested = withReal(top === undefined ? [] : [top]).flatMap((path) => [
+    `Edit(/${rulePath(path)}/*/**/.git)`,
+    `Edit(/${rulePath(path)}/*/**/.git/**)`,
+  ])
+  // Each `core.hooksPath`: the one that git reads at a commit in the
+  // checkout, expanded by git, and each one of the global and system
+  // configs and their includes, as written. A relative path resolves
+  // against the top of the work tree, and against the top of each submodule,
+  // where a global value applies too. git-config(1), core.hooksPath: "A
+  // relative path is taken as relative to the directory where the hooks are
+  // run". githooks(5): "Before Git invokes a hook, it changes its working
+  // directory to either $GIT_DIR in a bare repository or the root of the
+  // working tree in a non-bare repository."
   const ownPath = ownHooks.read ? ownHooks.path : null
-  const top = folders?.top
-  if (ownPath !== null && isAbsolute(ownPath)) hooks.push(ownPath)
-  else if (ownPath !== null && top !== undefined) hooks.push(join(top, ownPath))
-  const hooksGap = !ownHooks.read
-    ? `core.hooksPath could not be read (${ownHooks.why}), so only the stock hooks folders are denied`
-    : ownPath !== null && !isAbsolute(ownPath) && top === undefined
-      ? `its relative core.hooksPath ${ownPath} gets no rule`
-      : null
+  const values = [...(ownPath === null ? [] : [ownPath]), ...includeHooks]
+  const noRule: string[] = []
+  const hookFolders: string[] = []
+  // `unique` drops an empty value, which must still get its warning.
+  for (const value of new Set(values)) {
+    const shown = value === "" ? '""' : value
+    const path = value.replace(/^:\(optional\)/, "")
+    const why =
+      path === ""
+        ? "it is empty"
+        : path.startsWith("%(prefix)/")
+          ? "each git expands %(prefix)/ in its own way"
+          : null
+    const expanded =
+      why !== null
+        ? null
+        : path.startsWith("~")
+          ? includeTarget(path, "/", home)
+          : path
+    if (why !== null || expanded === null) {
+      noRule.push(
+        `${shown} (${why ?? "it names the home folder of another user"})`,
+      )
+      continue
+    }
+    // Each place with the top of the work tree it resolves against, if any.
+    const places: [string, string | null][] = isAbsolute(expanded)
+      ? [[expanded, null]]
+      : top === undefined
+        ? []
+        : [top, ...submodules.map((sub) => join(top, sub))].map((base) => [
+            join(base, expanded),
+            base,
+          ])
+    if (places.length === 0) {
+      noRule.push(
+        `${shown} (it is relative, and git could not read the top of the work tree)`,
+      )
+    }
+    for (const [place, base] of places) {
+      // A folder rule on the top of a work tree, or above it, denies the
+      // whole work tree, such as `.` in a submodule.
+      const whole =
+        base !== null && (place === base || base.startsWith(`${place}/`))
+      if (overGit(place)) {
+        noRule.push(
+          `${shown} (a rule on ${place} would block git in the checkout)`,
+        )
+      } else if (whole) {
+        noRule.push(
+          `${shown} (a rule on ${place} would deny the whole work tree there)`,
+        )
+      } else hookFolders.push(place)
+    }
+  }
+  hooks.push(...hookFolders)
+  const hooksGap = ownHooks.read
+    ? null
+    : `core.hooksPath could not be read (${ownHooks.why}), so only the stock hooks folders are denied`
   if (folders === null && walked.files.length > 0) {
     const also = hooksGap === null ? "" : `, and ${hooksGap}`
     console.warn(
@@ -303,6 +396,24 @@ export async function readCheckoutDeny(
     )
   } else if (hooksGap !== null) {
     console.warn(`For the checkout of ${cwd}, ${hooksGap}`)
+  }
+  if (noRule.length > 0) {
+    console.warn(
+      `For the checkout of ${cwd}, this core.hooksPath gets no rule: ${unique(noRule).join(", ")}`,
+    )
+  }
+  // A glob character in a folder name above a rule leaves that folder free
+  // to move. A folder rule is not exact, so the folder's own name counts.
+  const loose = [
+    ...submodules
+      .map((sub) => join(top ?? "/", sub, ".git"))
+      .filter((path) => globAbove(path)),
+    ...hookFolders.filter((folder) => globAbove(join(folder, "_"))),
+  ]
+  if (loose.length > 0) {
+    console.warn(
+      `These deny rules cannot hold a move of a folder above them, because a folder name has a glob character: ${unique(loose).join(", ")}`,
+    )
   }
   return unique([...rulesOf(files, hooks), ...nested])
 }
@@ -326,14 +437,18 @@ function gitConfigFiles(home: string, env: Env): string[] {
  * outside gets its rule but is not opened. It opens only a regular file of
  * at most `MAX_CONFIG_BYTES`: a FIFO would hold git until its time limit,
  * and a larger output is cut. Each condition of `includeIf` counts as met.
+ * It also gives each `core.hooksPath` of the files it reads, as written
+ * (`hooks`), so a value under `includeIf "onbranch:..."` counts on every
+ * branch.
  */
 async function readIncludes(
   roots: readonly string[],
   home: string,
-): Promise<string[]> {
+): Promise<{ files: string[]; hooks: string[] }> {
   const deadline = Date.now() + INCLUDE_READ_MS
   const realHome = realOf(resolvePath(home))
   const found = new Set<string>()
+  const hooks: string[] = []
   const read = new Set<string>()
   let level = roots.map((root) => resolvePath(root))
   for (let depth = 0; depth < MAX_INCLUDE_DEPTH && level.length > 0; depth++) {
@@ -345,10 +460,12 @@ async function readIncludes(
       if (depth > 0 && !inHome) continue
       if (!isSmallFile(real, MAX_CONFIG_BYTES)) continue
       const left = deadline - Date.now()
-      if (left <= 0) return [...found]
+      if (left <= 0) return { files: [...found], hooks }
       read.add(real)
       // One file at a time, so the count bound holds.
-      for (const value of await includePaths(file, left)) {
+      const values = await includePaths(file, left)
+      hooks.push(...values.hooks)
+      for (const value of values.includes) {
         const target = includeTarget(value, file, home)
         if (target === null) continue
         found.add(target)
@@ -357,7 +474,7 @@ async function readIncludes(
     }
     level = next
   }
-  return [...found]
+  return { files: [...found], hooks }
 }
 
 /**
