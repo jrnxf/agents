@@ -198,11 +198,16 @@ const released = new Promise<void>((resolve) => {
 let pages = 0
 /** True: each page gets its answer at once. */
 let answerAll = false
+/**
+ * With `answerAll`: the pages from the `from`-th request on (counted from
+ * when the hold was set) wait for `open`.
+ */
+let hold: { from: number; count: number; open: Promise<void> } | null = null
 
 /**
  * `GET /v1/threads/:thread/history`: the first page waits for `release`, and
  * a later page gets no answer, so the check sees one page land. With
- * `answerAll`, each page gets its answer at once.
+ * `answerAll`, each page gets its answer at once, or when `hold` opens.
  */
 const threadHistory: FakeRoute = {
   method: "GET",
@@ -220,7 +225,13 @@ const threadHistory: FakeRoute = {
       response.writeHead(200, { "content-type": "application/json" })
       response.end(JSON.stringify(pageOf(LOG, before.seq, turns.value)))
     }
-    if (answerAll) return answer()
+    if (answerAll) {
+      if (hold === null) return answer()
+      hold.count += 1
+      if (hold.count < hold.from) return answer()
+      void hold.open.then(answer)
+      return
+    }
     pages += 1
     if (pages > 1) return
     void released.then(answer)
@@ -408,4 +419,32 @@ test("a thread opens at the older turn the owner left it at", async () => {
   // The next page lands after the jump: the view stays at turn 8.
   await expect(view.locator('[data-message-id="t7"]')).toBeAttached()
   await expect.poll(topMessage).toBe("t8")
+
+  // The owner leaves while the view loads the pages up to turn 8, after the
+  // first page has landed: the place to keep is still turn 8, not the turn
+  // that the landed page left at the top (a guard of round 4 of the
+  // review). Hold the second page and each page after it.
+  let open: () => void = () => {}
+  hold = {
+    from: 2,
+    count: 0,
+    open: new Promise<void>((resolve) => {
+      open = resolve
+    }),
+  }
+  await page.getByRole("link", { name: "Workspace" }).click()
+  await page.waitForURL("app://app/agents")
+  await page.getByRole("link", { name: /^Threads/ }).click()
+  await page.waitForURL(`app://app/threads/${ID}`)
+  // The first page (turns 13 to 17) lands, and the second waits.
+  await expect(view.locator('[data-message-id="t13"]')).toBeAttached()
+  await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(2)
+  await page.getByRole("link", { name: "Workspace" }).click()
+  await page.waitForURL("app://app/agents")
+  await page.getByRole("link", { name: /^Threads/ }).click()
+  await page.waitForURL(`app://app/threads/${ID}`)
+  open()
+  await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
+  await expect.poll(topMessage).toBe("t8")
+  hold = null
 })
