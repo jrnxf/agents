@@ -185,21 +185,30 @@ CREATE TABLE repository_settings (
 // To go back to version 9: `DROP TABLE search_index; DROP TABLE
 // search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA
 // user_version = 9;`. A dev store may hold the tables from when this step
-// had an earlier number, so each statement can run again.
+// had an earlier number. The step drops them first, so a second run builds
+// the search from the entries, the same as a first run. A kept table would
+// keep stale title rows and the rows of deleted threads.
 const VERSION_10 = `
-CREATE TABLE IF NOT EXISTS search_threads (
+DROP TRIGGER IF EXISTS search_rows_insert;
+DROP TRIGGER IF EXISTS search_rows_delete;
+DROP TRIGGER IF EXISTS search_rows_update;
+DROP TABLE IF EXISTS search_index;
+DROP TABLE IF EXISTS search_rows;
+DROP TABLE IF EXISTS search_trash;
+DROP TABLE IF EXISTS search_threads;
+CREATE TABLE search_threads (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   thread TEXT NOT NULL UNIQUE,
   title_seq INTEGER
 ) STRICT;
-CREATE TABLE IF NOT EXISTS search_rows (
+CREATE TABLE search_rows (
   id INTEGER PRIMARY KEY,
   text TEXT NOT NULL
 ) STRICT;
-CREATE TABLE IF NOT EXISTS search_trash (
+CREATE TABLE search_trash (
   key INTEGER PRIMARY KEY
 ) STRICT;
-CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+CREATE VIRTUAL TABLE search_index USING fts5(
   text,
   content = 'search_rows',
   content_rowid = 'id',
@@ -248,14 +257,14 @@ FROM search_threads
 JOIN entries ON entries.thread = search_threads.thread
   AND entries.seq = search_threads.title_seq;
 INSERT INTO search_index (search_index) VALUES ('rebuild');
-CREATE TRIGGER IF NOT EXISTS search_rows_insert AFTER INSERT ON search_rows BEGIN
+CREATE TRIGGER search_rows_insert AFTER INSERT ON search_rows BEGIN
   INSERT INTO search_index (rowid, text) VALUES (new.id, new.text);
 END;
-CREATE TRIGGER IF NOT EXISTS search_rows_delete AFTER DELETE ON search_rows BEGIN
+CREATE TRIGGER search_rows_delete AFTER DELETE ON search_rows BEGIN
   INSERT INTO search_index (search_index, rowid, text)
   VALUES ('delete', old.id, old.text);
 END;
-CREATE TRIGGER IF NOT EXISTS search_rows_update AFTER UPDATE ON search_rows BEGIN
+CREATE TRIGGER search_rows_update AFTER UPDATE ON search_rows BEGIN
   INSERT INTO search_index (search_index, rowid, text)
   VALUES ('delete', old.id, old.text);
   INSERT INTO search_index (rowid, text) VALUES (new.id, new.text);
