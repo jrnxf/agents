@@ -7,6 +7,7 @@ import {
   rateLimitSnapshot,
 } from "../drivers/codex/schema"
 import { codexWindows, planLimits } from "../limits"
+import { findOwnerTool } from "../system/tools"
 import { access } from "./modes"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
@@ -157,8 +158,17 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
 export const PROBE_TIMEOUT_MS = 5_000
 
 export async function probeCodex(path: string): Promise<Probe> {
+  let rpc: ReturnType<typeof startCodex>
   try {
-    const rpc = startCodex(path)
+    rpc = startCodex(path)
+  } catch (error) {
+    // A refused interpreter says why (`scriptCommand`).
+    return unavailable({
+      notReady: "unresponsive",
+      reason: error instanceof Error ? error.message : String(error),
+    })
+  }
+  try {
     const timeout = setTimeout(() => void rpc.close(), PROBE_TIMEOUT_MS)
     try {
       return await inspect(rpc)
@@ -179,7 +189,7 @@ export const installCodex =
 
 export function codexPath() {
   // The runner replaces launchd's PATH with the login shell's after startup.
-  return Bun.which("codex", { PATH: process.env.PATH ?? "" })
+  return findOwnerTool("codex")
 }
 
 let cached:
@@ -234,8 +244,7 @@ export function codexAnsweredNotReady(): boolean {
   return path !== null && lastAnswer?.path === path && !lastAnswer.ready
 }
 
-export function codexProvider() {
-  const path = codexPath()
+export function codexProvider(path = codexPath()) {
   if (!path) {
     cached = undefined
     return unavailable({ notReady: "not_installed", reason: installCodex })
