@@ -65,7 +65,8 @@ const EVENT_MS = 10_000
 const ALIVE_MS = 30_000
 // Each test fails with the name of its slowest wait, not with its own limit.
 // The edit test waits for up to 4 barriers and 4 events. The 20s are for the
-// waits of 3s, the 300ms step of each barrier and the idle() waits.
+// 3s wait for the watchers, the 300ms step of each barrier and the idle()
+// waits.
 const EDIT_TEST_MS = 4 * (ALIVE_MS + EVENT_MS) + 20_000
 // One barrier and one checked event.
 const CHANGE_TEST_MS = ALIVE_MS + EVENT_MS + 20_000
@@ -331,13 +332,19 @@ describe("the watch", () => {
    */
   function eventsOf(folder: string) {
     const seen: string[] = []
+    // The time of each entry of `seen`.
+    const times: number[] = []
     own.push(
       watch(folder, { recursive: true }, (_event, name) => {
-        if (name !== null) seen.push(String(name))
+        if (name === null) return
+        seen.push(String(name))
+        times.push(Date.now())
       }),
     )
     return {
       seen,
+      /** The place and the time of a change, for `why`. */
+      mark: () => ({ from: seen.length, at: Date.now() }),
       /**
        * Makes a new folder each 300ms until its event comes. Then the stream
        * is alive, and the events of the repository setup, which macOS can
@@ -360,14 +367,27 @@ describe("the watch", () => {
         }
       },
       /**
-       * Says why a checked change did not show: the test's own watcher saw
-       * `path` after `from`, so the watch missed it, or it did not, so the
-       * file events stalled.
+       * Says why a checked change did not show. The test's own watcher saw
+       * one of `paths` after the mark: the watch missed it, or reacted or
+       * read too late, and the delay tells which is likely. Or it saw none:
+       * the file events stalled.
        */
-      why: (what: string, path: string, from: number) => () =>
-        seen.slice(from).includes(path)
-          ? `${what}. The test's own watcher saw ${path}, so the watch missed it.`
-          : `${what}. The test's own watcher saw no ${path} either, so the file events stalled.`,
+      why:
+        (what: string, paths: string[], mark: { from: number; at: number }) =>
+        () => {
+          for (let i = mark.from; i < seen.length; i++) {
+            const path = seen[i]
+            const time = times[i]
+            if (
+              path !== undefined &&
+              time !== undefined &&
+              paths.includes(path)
+            ) {
+              return `${what}. The test's own watcher saw ${path} ${time - mark.at}ms after the change, so the watch missed it, or reacted or read too late.`
+            }
+          }
+          return `${what}. The test's own watcher saw no ${paths.join(" or ")} either, so the file events stalled.`
+        },
     }
   }
 
@@ -424,7 +444,7 @@ describe("the watch", () => {
   )
 
   test(
-    "a commit reads again through the index",
+    "a commit reads again through the index or the branch ref",
     async () => {
       const folder = repository()
       writeFileSync(join(folder, "a.txt"), "edited\n")
@@ -438,12 +458,18 @@ describe("the watch", () => {
       // index or a ref can empty the list after the commit.
       await w.watch.idle()
 
-      const from = events.seen.length
+      // The commit writes the index and moves refs/heads/main. Either
+      // event reads the list again.
+      const mark = events.mark()
       git(folder, "commit", "-q", "-am", "edit")
 
       await waitFor(
         () => w.paths().length === 0,
-        events.why("the list after the commit", ".git/index", from),
+        events.why(
+          "the list after the commit",
+          [".git/index", ".git/refs/heads/main"],
+          mark,
+        ),
         EVENT_MS,
       )
     },
@@ -467,12 +493,16 @@ describe("the watch", () => {
       expect(w.paths()).toEqual([])
 
       // It moves the branch ref only: no file of the tree, no index.
-      const from = events.seen.length
+      const mark = events.mark()
       git(folder, "reset", "-q", "--soft", "HEAD~1")
 
       await waitFor(
         () => w.paths().includes("c.txt"),
-        events.why("the list after the reset", ".git/refs/heads/feature", from),
+        events.why(
+          "the list after the reset",
+          [".git/refs/heads/feature"],
+          mark,
+        ),
         EVENT_MS,
       )
     },
