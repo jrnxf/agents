@@ -144,8 +144,9 @@ export type ClaudeDriverOptions = {
    * The data folder of the runner. Each query denies the agent a write in
    * it (runner spec 5.9), so a thread in home, or in a place folder above
    * the data folder, cannot change its store, its logs or its copies.
+   * Required, so a driver without the rule does not type-check.
    */
-  dataFolder?: string
+  dataFolder: string
   /**
    * Runs before each query. The runner puts back a CLI copy that another
    * runner of this user removed (`runner/drivers/claude/extract.ts`).
@@ -869,8 +870,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
   }
 
-  const deny =
-    config.dataFolder === undefined ? [] : denyWrite(config.dataFolder)
+  // Once for the driver: the data folder of the runner does not move while
+  // it runs.
+  const deny = denyWrite(config.dataFolder)
 
   function queryOptions(
     q: Live,
@@ -894,7 +896,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // (runner spec 5.9). A deny rule holds in every mode, bypass too, and
       // Claude Code adds it to the write rules of the Bash sandbox. The
       // flag settings join the settings of the owner, so their rules stay.
-      ...(deny.length === 0 ? {} : { settings: { permissions: { deny } } }),
+      settings: { permissions: { deny } },
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3).
       settingSources: ["user", "project", "local"],
@@ -1318,6 +1320,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 /**
  * The `Edit` deny rules for a folder: its path and, when a link sits on the
  * way, its real path. `//` starts an absolute path in a rule of Claude Code.
+ * Each path goes through `rulePath`.
  */
 export function denyWrite(folder: string): string[] {
   const paths = [resolvePath(folder)]
@@ -1327,5 +1330,21 @@ export function denyWrite(folder: string): string[] {
   } catch {
     // The runner makes the data folder before a thread starts.
   }
-  return paths.map((path) => `Edit(/${path}/**)`)
+  return paths.map((path) => `Edit(/${rulePath(path)}/**)`)
+}
+
+/**
+ * A path as the pattern of a rule. Claude Code reads an `Edit` rule as a
+ * gitignore pattern, and gives it to the Bash sandbox as a glob. So `* ? [ ]
+ * \`, or a `#` or `!` at the start of a segment, would change what the rule
+ * names: a folder `d[x]` would stay writable. A backslash escape holds for
+ * the Write tool but not for the sandbox (live runs of Claude Code 2.1.332),
+ * so each such character becomes `?`, which both read as one character. The
+ * rule then also covers a path that differs only in that character.
+ */
+export function rulePath(path: string): string {
+  return path
+    .split("/")
+    .map((segment) => segment.replace(/[*?[\]\\]/g, "?").replace(/^[#!]/, "?"))
+    .join("/")
 }

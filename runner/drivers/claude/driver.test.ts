@@ -36,6 +36,7 @@ import { driverContract, recordingSink, type DriverScenario } from "../contract"
 import { claudeModels, claudeModes } from "./choices"
 import {
   ASK_TOOL,
+  denyWrite,
   makeClaudeDriver,
   SKIPPED_MESSAGE,
   SKIPPED_ONE_ANSWER,
@@ -153,6 +154,7 @@ function startsProcess(sink: DriverSink, records: string | undefined) {
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
+    dataFolder: "/home/user/data",
     options: () => ({}),
     now: () => 0,
     exitGraceMs: 20,
@@ -182,6 +184,7 @@ function make(
   const driver = makeClaudeDriver({
     sink,
     cwd: "/home/user/project",
+    dataFolder: "/home/user/data",
     options: () => options,
     query: fake.query,
     now: () => 0,
@@ -760,6 +763,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -791,6 +795,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -820,6 +825,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1110,6 +1116,15 @@ describe("the Claude driver", () => {
     }
   })
 
+  // Bug: Claude Code reads the rule as a glob, so a data folder named
+  // `d[x]` stayed writable. Live runs: a backslash escape stops the Write
+  // tool but not the Bash sandbox, and `?` stops both.
+  test("a glob character in the path of the data folder still denies it", () => {
+    expect(denyWrite("/home/user/d[x]/#a/b*c/agents")).toEqual([
+      "Edit(//home/user/d?x?/?a/b?c/agents/**)",
+    ])
+  })
+
   // Bug: the agent writes a file named `files`, and each later turn of the
   // thread fails at the start of its query.
   test("a file in place of the copies folder fails no turn", async () => {
@@ -1122,6 +1137,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        dataFolder: "/home/user/data",
         options: () => ({}),
         query: fake.query,
         now: () => 0,
@@ -1152,6 +1168,7 @@ describe("the Claude driver", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: "/home/user/project",
+        dataFolder: "/home/user/data",
         options: () => ({}),
         query: fake.query,
         now: () => 0,
@@ -1182,6 +1199,7 @@ describe("the Claude driver", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => ({}),
       query: fake.query,
       now: () => 0,
@@ -1301,6 +1319,7 @@ describe("the Claude driver with the thread tools", () => {
     const driver = makeClaudeDriver({
       sink: record.sink,
       cwd: "/home/user/project",
+      dataFolder: "/home/user/data",
       options: () => ({}),
       threadTools: { urls: { thread: "", pr: "", chat: "" }, token },
       query() {
@@ -1327,6 +1346,7 @@ describe("the Claude driver with the thread tools", () => {
       const driver = makeClaudeDriver({
         sink: record.sink,
         cwd: folder,
+        dataFolder: folder,
         options: () => ({}),
         records: join(folder, "shells"),
         stopGraceMs: 20,

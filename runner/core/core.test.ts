@@ -407,6 +407,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
       })
@@ -445,6 +446,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),
@@ -1048,6 +1050,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),
@@ -1284,6 +1287,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
         files,
@@ -1810,6 +1814,7 @@ describe("the runner core", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        dataFolder: h.folder,
         options: () => ({}),
         query: sdk.query,
         ...(data !== null && isClaudeData(data) ? { data } : {}),
