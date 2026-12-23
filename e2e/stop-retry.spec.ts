@@ -95,6 +95,10 @@ function watchPage(): void {
   const visible = (element: Element) =>
     element.checkVisibility({ visibilityProperty: true }) &&
     element.closest("[data-slot=collapsible-content][data-closed]") === null
+  // The pinned bar also hides by its opacity, on the scroll of the
+  // transcript (useBarFade).
+  const painted = (element: Element) =>
+    visible(element) && element.checkVisibility({ opacityProperty: true })
   const read = (at: number): Frame => {
     const views = [
       ...document.querySelectorAll<HTMLElement>("[data-slot=run-view]"),
@@ -135,7 +139,7 @@ function watchPage(): void {
       ...document.querySelectorAll(
         "[data-slot=pinned-bar], [data-pinned-hidden]",
       ),
-    ].some((element) => visible(element))
+    ].some((element) => painted(element))
     const queue = document.querySelector("[data-slot=composer-queue]")
     const last = [
       ...(transcript?.querySelectorAll("[data-message-id]") ?? []),
@@ -427,10 +431,12 @@ test("a failure shows in place, at the end of the transcript", async ({
       )
       .toBeLessThanOrEqual(1)
     await settled(page)
-    const tops = (await recorded(page)).frames
-      .slice(from)
-      .map((frame) => frame.scrollTop ?? 0)
+    const fling = (await recorded(page)).frames.slice(from)
+    const tops = fling.map((frame) => frame.scrollTop ?? 0)
     expect.soft(tops.at(-1), JSON.stringify(tops)).toBe(Math.max(...tops))
+    // The retry comes into view in the frame that reaches the end, and the
+    // bar must be gone in that frame.
+    expect.soft(barOverTarget(fling, fling[0]?.at ?? 0)).toEqual([])
   })
   await test.step("the bar that waits hidden shows over the retry", async () => {
     // A follow-up that did not go stays under the retry. A long one puts the
