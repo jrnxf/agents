@@ -1387,17 +1387,6 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       reply.reject(new Error("The turn of the question has ended."))
       return
     }
-    // The driver checks the questions before the redact, which can make two
-    // labels or two question texts the same. A client skips such a card, so
-    // the owner would not see it, and the agent would wait for the turn end.
-    if (!questionItemsSchema.safeParse(request.questions).success) {
-      reply.reject(
-        new AskRefused(
-          "The owner did not see this question: after the runner removed the thread token from it, two of its labels or questions are the same.",
-        ),
-      )
-      return
-    }
     const event: QuestionEvent = {
       ...request,
       type: "question",
@@ -1410,6 +1399,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       reply.reject(
         new AskRefused(
           `The owner did not see this question: it nests more than ${MAX_DEPTH} levels or is not JSON, so the runner cannot store it.`,
+        ),
+      )
+      return
+    }
+    // The driver checks the questions before the redact and the cut, and
+    // each one can make two labels or two question texts the same. A client
+    // skips a card that fails the schema, so the owner would not see it,
+    // and the agent would wait until the turn ends.
+    if (!questionItemsSchema.safeParse(fitted.event.questions).success) {
+      reply.reject(
+        new AskRefused(
+          "The owner did not see this question: after the runner removed the thread token from it and cut it to size, it is no longer a question that the app can show.",
         ),
       )
       return

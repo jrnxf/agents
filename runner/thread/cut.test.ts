@@ -452,9 +452,7 @@ test("a deep event is dropped, a deep ask is refused, and the turn ends", async 
   const question = {
     step: null,
     toolUseId: "toolu_q",
-    questions: [
-      { question: "Which?", header: "Pick", options: [], multiSelect: false },
-    ],
+    questions: [],
     extra: edge,
   } as QuestionAsk
   await expect(sink.question(asked.turn, question)).rejects.toThrow(AskRefused)
