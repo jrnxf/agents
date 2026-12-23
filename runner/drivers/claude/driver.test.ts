@@ -36,6 +36,7 @@ import { driverContract, recordingSink, type DriverScenario } from "../contract"
 import { claudeModels, claudeModes } from "./choices"
 import {
   ASK_TOOL,
+  DataFolderRefused,
   denyWrite,
   makeClaudeDriver,
   SKIPPED_MESSAGE,
@@ -1119,10 +1120,16 @@ describe("the Claude driver", () => {
   // Bug: Claude Code reads the rule as a glob, so a data folder named
   // `d[x]` stayed writable. Live runs: a backslash escape stops the Write
   // tool but not the Bash sandbox, and `?` stops both.
-  test("a glob character in the path of the data folder still denies it", () => {
-    expect(denyWrite("/home/user/d[x]/#a/b*c/agents")).toEqual([
-      "Edit(//home/user/d?x?/?a/b?c/agents/**)",
+  test("a glob character in the last folder of the data folder still denies it", () => {
+    expect(denyWrite("/home/user/a[gents]*")).toEqual([
+      "Edit(//home/user/a?gents??/**)",
     ])
+  })
+
+  // A glob character above the last folder leaves that folder free to move
+  // out from under the rule, so the runner refuses to start.
+  test("a data folder with a glob character above its last folder is refused", () => {
+    expect(() => denyWrite("/home/user/d[x]/agents")).toThrow(DataFolderRefused)
   })
 
   // Bug: the agent writes a file named `files`, and each later turn of the

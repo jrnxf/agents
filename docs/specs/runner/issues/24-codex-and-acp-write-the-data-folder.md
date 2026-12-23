@@ -4,7 +4,7 @@ Status: not built. A follow-up of issue 21.
 
 Issue 21 closed the data folder to the writes of a Claude thread with a deny rule. The Codex and ACP drivers have no such rule. Spec: [the runner](../spec.md), section 5.9 ("The data folder stays outside every folder the agent can write"). Code: `runner/main.ts` (the `cwd` of a Codex thread), `runner/drivers/acp/agents.ts` (the `cwd` of an ACP thread), `runner/drivers/codex/driver.ts` (`workspace-write`).
 
-Severity: medium. These drivers get no `files` folder, so the swap of issue 20 does not apply to them. But a prompt-injected agent can still change the store, the logs or the runner binary of the data folder with no approval.
+Severity: medium. These drivers get no `files` folder, so the swap of issue 20 does not apply to them. But a prompt-injected agent can still change the store, the copies or the runner binary of the data folder with no approval.
 
 ## What
 
