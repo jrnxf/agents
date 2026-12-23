@@ -3,9 +3,43 @@
 // 5.1). The feed pages by thread, and each count counts threads by the state
 // of the newest run.
 
-import { RENAME_MAX } from "@jrnxf/agents/chat/protocol"
+import {
+  type ArchivedFilter,
+  type Entry,
+  formatCursor,
+  type LogCursor,
+  matchesArchived,
+  MAX_BATCH_BYTES,
+  NO_SUMMARY_FACTS,
+  parseCursor as parseLogCursor,
+  readArchived,
+  readRequestVersion,
+  RENAME_MAX,
+  seenBodySchema,
+  type SummaryFacts,
+  type ThreadOwner,
+  type ThreadState,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
 
+import { connections } from "../../access/connections"
+import { raiseSeen, readPurgedChange } from "../../db/copy"
+import {
+  type CopyListRow,
+  type ListKey,
+  readCopyChanges,
+  readCopyPage,
+  readCopyRow,
+  readEntryPage,
+  readEntryRange,
+  readLastChange,
+  readLastEntry,
+  readRangeBytes,
+  readTurnStarts,
+} from "../../db/copy-reads"
+import { readSeenMarks } from "../../db/hub-line"
+import { countWaiting, readThreadMailbox } from "../../db/mailbox"
 import { listRunsById } from "../../db/runs"
 import { readTitleSubject, renameThread } from "../../db/thread-titles"
 import {
@@ -32,6 +66,13 @@ import {
 } from "../../db/threads"
 import { listAllMissedSlots } from "../../db/triggers"
 import { agentHue } from "../../define/agent"
+import {
+  createLiveQueue,
+  createWake,
+  KEEPALIVE_TEXT,
+  pullStream,
+  sseText,
+} from "../../hub/bus"
 import { missedReason, queuedReason } from "../../runs/feed"
 import { pullKey, type PullStates } from "../../runs/pull-states"
 import {
@@ -46,7 +87,7 @@ import {
 } from "../../runs/thread-feed"
 import { publishThreadChange } from "../../threads/changes"
 import { TitleCallError, type Titler } from "../../threads/titles"
-import { HttpError, json, type Route } from "../router"
+import { HttpError, json, type Route, type RouteContext } from "../router"
 import {
   parseBody,
   positiveInteger,
@@ -59,6 +100,7 @@ import {
 import type { Db } from "../../db/pool"
 import type { TriggerKind } from "../../db/runs"
 import type { HandoffDefinition } from "../../define/agent"
+import type { LineServer } from "../../hub/line"
 import type { ProfileHeads } from "../../profile/heads"
 import type { Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
@@ -233,6 +275,8 @@ export function threadRoutes(deps: {
   titles?: Titler
   /** The run profiles. With none, Needs you lists no profile. */
   profiles?: Pick<ProfileHeads, "waiting">
+  /** The line of the runners. With none, the hub serves no copy route. */
+  line?: LineServer
 }): Route[] {
   /** The API threads of the rows, with their newest runs and pull requests. */
   async function toApiThreads(
@@ -325,7 +369,10 @@ export function threadRoutes(deps: {
     }
   }
 
+  const copy =
+    deps.line === undefined ? [] : copyRoutes({ db: deps.db, line: deps.line })
   return [
+    ...copy,
     {
       method: "GET",
       path: "/api/threads/sidebar",
@@ -608,6 +655,727 @@ export function threadRoutes(deps: {
         publishThreadChange(chain)
         const body: ThreadSettleResponse = { chain }
         return json(body)
+      },
+    },
+  ]
+}
+
+// --- The copy routes of the hub (hub copy spec 5.7, protocol 5.11) ----------
+//
+// The hub serves the paths of a source from its copy of each runner thread.
+// Each path needs a device credential: the guard gives a runner credential
+// 403 `credential_kind`, and no credential 401. An error answers with the
+// `{ code, message }` of protocol 5.11, as a runner does.
+
+/** The summaries of one page of `GET /v1/threads`. */
+export const COPY_LIST_PAGE = 200
+
+/** The rows of one read of the list changes. */
+const COPY_CHANGE_PAGE = 100
+
+/** The most turns that `tail=` reads. A larger value reads this many. */
+export const COPY_TAIL_MAX = 1000
+
+/** The turns of a history page (protocol 5.14): 1 to 20, and 5 when left out. */
+const HISTORY_TURNS_DEFAULT = 5
+const HISTORY_TURNS_MAX = 20
+
+/** A quiet stream sends a comment this often, so a proxy keeps it open. */
+const COPY_KEEPALIVE_MS = 15_000
+
+/** The most bytes of a seen body. `{ "seq": n }` takes about 30. */
+const SEEN_BODY_MAX_BYTES = 1024
+
+const noStoreHeaders = { "Cache-Control": "no-store" }
+
+function problem(status: number, code: string, message: string): Response {
+  return Response.json({ code, message }, { status, headers: noStoreHeaders })
+}
+
+const threadUnknown = () =>
+  problem(404, "thread_unknown", "The hub holds no copy of this thread.")
+
+const wholeNumber = /^(0|[1-9]\d*)$/
+
+/** A whole number from 0 that is a safe integer, or null for any other text. */
+function readWhole(text: string): number | null {
+  if (!wholeNumber.test(text)) return null
+  const value = Number(text)
+  return Number.isSafeInteger(value) ? value : null
+}
+
+/**
+ * A whole number from 0, at most `max`: a larger one, of any length, gives
+ * `max`. Null for any other text.
+ */
+function readCapped(text: string, max: number): number | null {
+  if (!wholeNumber.test(text)) return null
+  // A text past the safe integers gives a large number or Infinity.
+  return Math.min(Number(text), max)
+}
+
+/**
+ * The refusal of a request whose `Protocol-Version` the hub does not speak
+ * (protocol 5.10), as a runner gives it, or null.
+ */
+function versionRefusal(context: RouteContext): Response | null {
+  const version = readRequestVersion(context.request.headers)
+  return version.ok
+    ? null
+    : problem(400, `version_${version.update}`, version.message)
+}
+
+/** The cursor of a stream: `after=`, else the `Last-Event-ID` header. */
+function streamCursorOf(context: RouteContext): string | null {
+  return (
+    context.url.searchParams.get("after") ??
+    context.request.headers.get("last-event-id")
+  )
+}
+
+// The cursor of the next page of `GET /v1/threads`: the key of the last
+// summary of the page, as base64url JSON. Only the hub reads it.
+const listKeySchema = z.tuple([z.number().nullable(), z.uuid()])
+
+function formatListKey(key: ListKey): string {
+  return Buffer.from(JSON.stringify([key.lastAt, key.thread])).toString(
+    "base64url",
+  )
+}
+
+function parseListKey(text: string): ListKey | null {
+  // A key is about 70 characters: a longer text is no key.
+  if (text.length > 200) return null
+  try {
+    const parsed = listKeySchema.safeParse(
+      JSON.parse(Buffer.from(text, "base64url").toString("utf8")),
+    )
+    if (!parsed.success) return null
+    const [lastAt, thread] = parsed.data
+    return { lastAt, thread }
+  } catch {
+    return null
+  }
+}
+
+function listKeyOf(row: CopyListRow): ListKey {
+  const { lastAt } = row.copy.summary as { lastAt?: unknown }
+  return {
+    lastAt: typeof lastAt === "number" ? lastAt : null,
+    thread: row.copy.threadId,
+  }
+}
+
+function ownerOf(row: CopyListRow, open: boolean): ThreadOwner {
+  return {
+    runner: row.copy.runnerId,
+    ...(row.runnerName === null ? {} : { name: row.runnerName }),
+    open,
+    heardAt: row.heardAt?.getTime() ?? null,
+  }
+}
+
+/**
+ * The summary of a copy for a client of the hub. The gap fields come from
+ * the fold of the copy (spec 5.6), and not from the summary of the runner,
+ * which may hold another part of the log. A copy that no batch reached
+ * since the hub began to fold keeps the fields of the runner.
+ */
+export function copySummary(
+  row: CopyListRow,
+  waiting: number,
+  open: boolean,
+): ThreadSummary {
+  const { copy } = row
+  const summary = copy.summary as ThreadSummary
+  const gaps =
+    (copy.gaps as SummaryFacts | null) ??
+    (copy.seq === 0 ? NO_SUMMARY_FACTS : null)
+  return {
+    ...summary,
+    ...(gaps === null
+      ? {}
+      : {
+          latestEvent: gaps.latestEvent,
+          lastResult: gaps.lastResult,
+          lastCardAnswer: gaps.lastCardAnswer,
+          limit: gaps.limit,
+        }),
+    ...(copy.stateSince === null ? {} : { stateSince: copy.stateSince }),
+    seenSeq: Math.max(row.seen ?? 0, summary.seenSeq ?? 0),
+    owner: ownerOf(row, open),
+    mailboxWaiting: waiting,
+  }
+}
+
+/** The SSE message of an entry of a copy, as a runner sends it. */
+function entryText(log: string, entry: Entry): string {
+  return sseText(
+    entry.event.type,
+    {
+      ...entry.event,
+      seq: entry.seq,
+      loggedAt: entry.at,
+      ...(entry.turn === undefined ? {} : { turnId: entry.turn }),
+    },
+    formatCursor({ log, seq: entry.seq }),
+  )
+}
+
+/**
+ * A stream of the copy. It joins the map of open connections, so a
+ * removal of its credential ends it at once (sign-in spec 5.10).
+ */
+function open(
+  context: RouteContext,
+  what: string,
+  frames: (
+    signal: AbortSignal,
+    close: () => void,
+  ) => AsyncGenerator<string, void>,
+): Response {
+  const stream = pullStream(
+    context.request,
+    context.server,
+    frames,
+    logError(what),
+  )
+  const { credentialId } = context
+  if (credentialId !== null) {
+    stream.onClose(connections.join(credentialId, () => stream.close()))
+  }
+  return stream.response
+}
+
+function logError(what: string) {
+  return (error: unknown) => {
+    console.error(`${what}: ${String(error)}`)
+  }
+}
+
+const resetText = () => sseText("reset", { type: "reset" })
+const liveText = () => sseText("live", { type: "live" })
+
+function copyRoutes(deps: {
+  db: Db
+  line: LineServer
+  keepaliveMs?: number
+}): Route[] {
+  const { db, line } = deps
+  const { bus } = line
+  const keepaliveMs = deps.keepaliveMs ?? COPY_KEEPALIVE_MS
+
+  async function summariesOf(
+    rows: readonly CopyListRow[],
+  ): Promise<ThreadSummary[]> {
+    const waiting = await countWaiting(
+      db,
+      rows
+        .filter((row) => row.copy.goneAt === null)
+        .map((row) => ({
+          thread: row.copy.threadId,
+          runner: row.copy.runnerId,
+        })),
+    )
+    return rows.map((row) =>
+      copySummary(
+        row,
+        waiting.get(row.copy.threadId) ?? 0,
+        line.isOpen(row.copy.runnerId),
+      ),
+    )
+  }
+
+  /**
+   * The frames of `GET /v1/threads/events`. With no cursor: each copy that
+   * is not gone and matches `archived`, then `live`. After a cursor: each
+   * change after it, gone copies as `thread.gone`, then `live`. Then each
+   * change as a write wakes the stream.
+   */
+  async function* listFrames(
+    signal: AbortSignal,
+    start: { cursor: number | null; archived: ArchivedFilter },
+  ): AsyncGenerator<string, void> {
+    const wake = createWake()
+    // Before the first read, so no write falls between the read and the wait.
+    const off = bus.onList(() => wake.wake())
+    try {
+      let fresh = start.cursor === null
+      let position = start.cursor ?? 0
+      let live = false
+      // A cursor past each change is not one of this hub.
+      if (!fresh && position > (await readLastChange(db))) {
+        yield resetText()
+        fresh = true
+        position = 0
+      }
+      for (;;) {
+        if (signal.aborted) return
+        const rows = await readCopyChanges(db, position, COPY_CHANGE_PAGE)
+        // After the rows (spec 5.5): a purge that removed a gone copy after
+        // the cursor took its `thread.gone`. The reader starts again.
+        if (!fresh && (await readPurgedChange(db.orm)) > position) {
+          yield resetText()
+          fresh = true
+          position = 0
+          live = false
+          continue
+        }
+        const summaries = await summariesOf(rows)
+        for (const [index, row] of rows.entries()) {
+          position = row.copy.change
+          const id = String(row.copy.change)
+          const summary = summaries[index]
+          if (row.copy.goneAt !== null) {
+            if (!fresh) {
+              yield sseText(
+                "thread.gone",
+                { type: "thread.gone", thread: row.copy.threadId },
+                id,
+              )
+            }
+          } else if (
+            summary !== undefined &&
+            (!fresh || matchesArchived(summary, start.archived))
+          ) {
+            yield sseText("thread", { type: "thread", summary }, id)
+          }
+        }
+        if (rows.length === COPY_CHANGE_PAGE) continue
+        if (!live) {
+          yield liveText()
+          live = true
+          fresh = false
+        }
+        while (!(await wake.wait(keepaliveMs, signal))) {
+          if (signal.aborted) return
+          yield KEEPALIVE_TEXT
+        }
+      }
+    } finally {
+      off()
+    }
+  }
+
+  /**
+   * Where a tail read starts (protocol 5.13): the start of the turn `tail`
+   * turns before the last one, with its `gap`, or `seq` 1 with none.
+   */
+  async function tailOf(
+    thread: string,
+    log: string,
+    seq: number,
+    tail: number,
+  ): Promise<{ from: number; gap: string | null }> {
+    const { starts, earlier } = await readTurnStarts(
+      db,
+      thread,
+      seq + 1,
+      tail + 1,
+    )
+    const first = starts[0]
+    if (first === undefined || starts.length < tail + 1 || first <= 1) {
+      return { from: 1, gap: null }
+    }
+    const gap = sseText("gap", {
+      type: "gap",
+      before: formatCursor({ log, seq: first - 1 }),
+      turns: earlier,
+    })
+    return { from: first, gap }
+  }
+
+  /**
+   * The `session` frame of a copy, and the key that says whether it changed
+   * (the frame less the time that the hub last heard the runner). Null
+   * while the copy holds no state.
+   */
+  async function sessionOf(
+    row: CopyListRow,
+  ): Promise<{ text: string; key: string } | null> {
+    const { copy } = row
+    if (copy.state === null) return null
+    const last = await readLastEntry(db, copy.threadId, copy.seq)
+    const mailbox = await readThreadMailbox(db, copy.runnerId, copy.threadId)
+    const owner = ownerOf(row, line.isOpen(copy.runnerId))
+    const state: ThreadState = {
+      ...(copy.state as ThreadState),
+      owner,
+      copy: last,
+      mailbox: [...mailbox],
+    }
+    const text = sseText("session", { ...state, type: "session" })
+    const key = JSON.stringify([
+      copy.state,
+      owner.name,
+      owner.open,
+      last,
+      mailbox,
+    ])
+    return { text, key }
+  }
+
+  /**
+   * The frames of `GET /v1/threads/:thread/events`: `clock`, the state, the
+   * entries after the cursor (or the tail, or the whole log), `live`, then
+   * each new entry, state, delta and snapshot. The stream ends when the
+   * copy goes.
+   */
+  async function* threadFrames(
+    signal: AbortSignal,
+    close: () => void,
+    start: { thread: string; cursor: LogCursor | null; tail: number | null },
+  ): AsyncGenerator<string, void> {
+    const { thread, tail } = start
+    const wake = createWake()
+    let written = true
+    const queue = createLiveQueue()
+    // Before the first read, so no write falls between the read and the wait.
+    const offBus = bus.onThread(thread, () => {
+      written = true
+      wake.wake()
+    })
+    // The first stream of the thread sends `watch` to its runner, and the
+    // last one to close sends `watched: false` (spec 5.6).
+    const unwatch = line.watch(thread, (frame) => {
+      if (signal.aborted) return
+      const text =
+        frame.type === "delta"
+          ? sseText(frame.event.type, frame.event)
+          : sseText("snapshot", { type: "snapshot", open: frame.open })
+      // A reader that lets its queue pass the bound loses its stream now,
+      // and reads again from its last cursor. A flag for the next pull is
+      // not enough: a reader that never reads again never pulls, and its
+      // stream would keep the watch on for good.
+      if (!queue.push(text)) {
+        close()
+        return
+      }
+      wake.wake()
+    })
+    try {
+      yield sseText("clock", { type: "clock", now: Date.now() })
+      let log: string | null = null
+      // The last `seq` that the reader holds, and the last one that this
+      // stream sent.
+      let position = 0
+      let sent = 0
+      let session: string | null = null
+      let live = false
+      for (;;) {
+        if (signal.aborted) return
+        if (written) {
+          written = false
+          const row = await readCopyRow(db, thread)
+          if (row === null || row.copy.goneAt !== null) return
+          const { copy } = row
+          // A new log, or a log shorter than what this stream sent.
+          const dropped =
+            log !== null && (log !== copy.logId || copy.seq < sent)
+          if (log === null || dropped) {
+            const cursor: LogCursor | null = log === null ? start.cursor : null
+            if (dropped || (cursor !== null && cursor.log !== copy.logId)) {
+              yield resetText()
+              session = null
+            }
+            sent = 0
+            if (cursor !== null && cursor.log === copy.logId) {
+              // A cursor wins over `tail`. The copy can lag the log of the
+              // runner: the entries after a cursor past the copy come when
+              // the copy has them.
+              position = cursor.seq
+            } else if (tail === null) {
+              position = 0
+            } else {
+              const found = await tailOf(thread, copy.logId, copy.seq, tail)
+              if (found.gap !== null) yield found.gap
+              position = found.from - 1
+            }
+            log = copy.logId
+          }
+          const state = await sessionOf(row)
+          const changed = state !== null && state.key !== session
+          // Before the entries in the replay, as a runner sends it.
+          if (changed && !live) {
+            session = state.key
+            yield state.text
+          }
+          while (position < copy.seq) {
+            const page = await readEntryPage(db, thread, position + 1, copy.seq)
+            if (page.length === 0) break
+            for (const entry of page) {
+              yield entryText(copy.logId, entry)
+              position = entry.seq
+              sent = entry.seq
+            }
+            if (signal.aborted) return
+          }
+          if (changed && live) {
+            session = state.key
+            yield state.text
+          }
+          if (!live) {
+            yield liveText()
+            live = true
+          }
+        }
+        for (const text of queue.take()) yield text
+        if (written) continue
+        if (!(await wake.wait(keepaliveMs, signal))) {
+          if (signal.aborted) return
+          if (!written && queue.size === 0) yield KEEPALIVE_TEXT
+        }
+      }
+    } finally {
+      unwatch()
+      offBus()
+    }
+  }
+
+  /**
+   * A history page (protocol 5.14): whole turns back from `before`, at
+   * most `turns` of them, that stop at a turn start once they pass
+   * 1,000,000 bytes. The page holds the entry of `before`.
+   */
+  async function history(
+    thread: string,
+    before: LogCursor | null,
+    turns: number,
+  ): Promise<Response> {
+    const row = await readCopyRow(db, thread)
+    if (row === null || row.copy.goneAt !== null) return threadUnknown()
+    const log = row.copy.logId
+    if (before !== null && before.log !== log) {
+      return problem(
+        400,
+        "cursor_invalid",
+        "The cursor is of another log of this thread.",
+      )
+    }
+    const to = Math.min(before?.seq ?? row.copy.seq, row.copy.seq)
+    if (to < 1) {
+      return Response.json(
+        { entries: [], before: null, turns: 0 },
+        { headers: noStoreHeaders },
+      )
+    }
+    const { starts, earlier } = await readTurnStarts(db, thread, to + 1, turns)
+    // From the newest turn back: the page stops at the first turn start
+    // where it passes the bytes, and holds at least one.
+    let oldest = starts.length
+    let bytes = 0
+    let end = to
+    for (let index = starts.length - 1; index >= 0; index -= 1) {
+      const startSeq = starts[index] ?? 1
+      bytes += await readRangeBytes(db, thread, startSeq, end)
+      end = startSeq - 1
+      oldest = index
+      if (bytes > MAX_BATCH_BYTES) break
+    }
+    // No turn start before the cursor, or the oldest turn of the log: the
+    // page reaches `seq` 1, with the entries before the first turn.
+    const first = starts[oldest]
+    const reachesStart = first === undefined || (oldest === 0 && earlier === 0)
+    const from = reachesStart ? 1 : first
+    const entries = await readEntryRange(db, thread, from, to)
+    return Response.json(
+      {
+        entries,
+        before: from > 1 ? formatCursor({ log, seq: from - 1 }) : null,
+        turns: reachesStart ? 0 : earlier + oldest,
+      },
+      { headers: noStoreHeaders },
+    )
+  }
+
+  /**
+   * `PUT /v1/threads/:thread/seen` (protocol 5.16): the larger mark wins. A
+   * mark of a client of the hub goes no further than the copy. A raise goes
+   * to the runner on the line, and to the list streams.
+   */
+  async function seen(request: Request, thread: string): Promise<Response> {
+    let body: unknown
+    try {
+      body = await readBody(request, SEEN_BODY_MAX_BYTES)
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 400) {
+        return problem(400, "body_invalid", "The body is not JSON.")
+      }
+      throw error
+    }
+    const parsed = seenBodySchema.safeParse(body)
+    if (!parsed.success) {
+      return problem(
+        400,
+        "body_invalid",
+        "The body must be { seq }, a whole number from 0.",
+      )
+    }
+    const marks = await readSeenMarks(db, [thread])
+    const held = await raiseSeen(db, thread, parsed.data.seq)
+    if (held === null) return threadUnknown()
+    if (held > (marks.get(thread) ?? 0)) {
+      line.sendSeen(thread, held)
+      bus.publish(thread)
+    }
+    return Response.json({ seq: held }, { headers: noStoreHeaders })
+  }
+
+  return [
+    {
+      method: "GET",
+      path: "/v1/threads",
+      handler: async (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
+        const { url } = context
+        const archived = readArchived(url.searchParams.get("archived"))
+        if (archived === null) {
+          return problem(
+            400,
+            "query_invalid",
+            "archived must be exclude or only.",
+          )
+        }
+        const afterText = url.searchParams.get("after")
+        const after = afterText === null ? null : parseListKey(afterText)
+        if (afterText !== null && after === null) {
+          return problem(
+            400,
+            "cursor_invalid",
+            "The cursor is not one of this list.",
+          )
+        }
+        const rows = await readCopyPage(db, {
+          archived: archived === "only",
+          after,
+          limit: COPY_LIST_PAGE + 1,
+        })
+        const page = rows.slice(0, COPY_LIST_PAGE)
+        const last = page.at(-1)
+        const next =
+          rows.length > COPY_LIST_PAGE && last !== undefined
+            ? formatListKey(listKeyOf(last))
+            : null
+        return Response.json(
+          { threads: await summariesOf(page), next },
+          { headers: noStoreHeaders },
+        )
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/threads/events",
+      handler: (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
+        const archived = readArchived(context.url.searchParams.get("archived"))
+        if (archived === null) {
+          return problem(
+            400,
+            "query_invalid",
+            "archived must be exclude or only.",
+          )
+        }
+        const text = streamCursorOf(context)
+        const cursor = text === null ? null : readWhole(text)
+        if (text !== null && cursor === null) {
+          return problem(
+            400,
+            "cursor_invalid",
+            "The cursor is not one of this list.",
+          )
+        }
+        return open(context, "copy list stream", (signal) =>
+          listFrames(signal, { cursor, archived }),
+        )
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/threads/:thread/events",
+      handler: async (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
+        const thread = context.params.thread ?? ""
+        if (!uuidPattern.test(thread)) return threadUnknown()
+        const text = streamCursorOf(context)
+        const cursor = text === null ? null : parseLogCursor(text)
+        if (
+          text !== null &&
+          (cursor === null || !Number.isSafeInteger(cursor.seq))
+        ) {
+          return problem(
+            400,
+            "cursor_invalid",
+            "The cursor is not one of a log.",
+          )
+        }
+        const tailText = context.url.searchParams.get("tail")
+        const tail =
+          tailText === null ? null : readCapped(tailText, COPY_TAIL_MAX)
+        if (tailText !== null && tail === null) {
+          return problem(
+            400,
+            "query_invalid",
+            "tail must be a whole number from 0.",
+          )
+        }
+        const row = await readCopyRow(db, thread)
+        if (row === null || row.copy.goneAt !== null) return threadUnknown()
+        return open(context, "copy thread stream", (signal, close) =>
+          threadFrames(signal, close, {
+            thread,
+            cursor,
+            tail,
+          }),
+        )
+      },
+    },
+    {
+      method: "GET",
+      path: "/v1/threads/:thread/history",
+      handler: async (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
+        const { params, url } = context
+        const thread = params.thread ?? ""
+        if (!uuidPattern.test(thread)) return threadUnknown()
+        const beforeText = url.searchParams.get("before")
+        const before = beforeText === null ? null : parseLogCursor(beforeText)
+        if (
+          beforeText !== null &&
+          (before === null || !Number.isSafeInteger(before.seq))
+        ) {
+          return problem(
+            400,
+            "cursor_invalid",
+            "The cursor is not one of a log.",
+          )
+        }
+        const turnsText = url.searchParams.get("turns")
+        const turns =
+          turnsText === null ? HISTORY_TURNS_DEFAULT : readWhole(turnsText)
+        if (turns === null || turns < 1 || turns > HISTORY_TURNS_MAX) {
+          return problem(
+            400,
+            "query_invalid",
+            `turns must be a whole number from 1 to ${HISTORY_TURNS_MAX}.`,
+          )
+        }
+        return history(thread, before, turns)
+      },
+    },
+    {
+      method: "PUT",
+      path: "/v1/threads/:thread/seen",
+      handler: async (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
+        const { params, request } = context
+        const thread = params.thread ?? ""
+        if (!uuidPattern.test(thread)) return threadUnknown()
+        return seen(request, thread)
       },
     },
   ]
