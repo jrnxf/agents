@@ -187,10 +187,12 @@ function withLineEnd(value: string): string {
 }
 
 /**
- * The diff block of an Edit or Write call, from its input: the result of
- * `claude` holds no diff. An Edit knows only its snippet, so its lines have
- * no number. A Write shows the whole file as added: its old text is not in
- * the call. Null for a call with no input yet, and for any other tool.
+ * The diff block of an Edit or Write call. The diff of the result comes
+ * first: it has the line numbers of both files. With none (an older runner,
+ * a new file, a diff over the cap), the diff comes from the input. Then an
+ * Edit knows only its snippet, so its lines have no number, and a Write
+ * shows the whole file as added. Null for a call with no input yet, and for
+ * any other tool.
  */
 export function builtinDiff(
   step: StreamStep,
@@ -213,6 +215,13 @@ export function builtinDiff(
     after = content
   } else {
     return null
+  }
+  // The result diff holds the true lines of the file, with the numbers of
+  // both sides. The input knows only its snippet.
+  if (step.resultDiff !== undefined) {
+    const body = `--- ${path}\n+++ ${path}\n${step.resultDiff}`
+    const view = diffView({ ...step, output: body })
+    if (view !== null) return { view: { ...view, path }, text: body }
   }
   const patch = createTwoFilesPatch(
     path,

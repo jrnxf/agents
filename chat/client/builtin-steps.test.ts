@@ -117,4 +117,34 @@ describe("builtinDiff", () => {
       { kind: "added", text: "  return a + b", line: null },
     ])
   })
+
+  // Bug: the client dropped the diff of the result, so the lines of an Edit
+  // had no numbers, and a diff note on them had no anchor.
+  test("an Edit with a result diff keeps the line numbers of both files", () => {
+    const diff = builtinDiff(
+      call({
+        toolName: "Edit",
+        format: "diff",
+        input: {
+          file_path: "/work/repo/src/sum.ts",
+          old_string: "  return a - b",
+          new_string: "  return a + b",
+        },
+        output: "The file /work/repo/src/sum.ts has been updated successfully.",
+        resultDiff:
+          "@@ -1,3 +1,3 @@\n export function sum(a, b) {\n-  return a - b\n+  return a + b\n }\n",
+      }),
+    )
+    expect(diff?.view.lines).toEqual([
+      {
+        kind: "same",
+        text: "export function sum(a, b) {",
+        line: 1,
+        oldLine: 1,
+      },
+      { kind: "removed", text: "  return a - b", line: null, oldLine: 2 },
+      { kind: "added", text: "  return a + b", line: 2 },
+      { kind: "same", text: "}", line: 3, oldLine: 3 },
+    ])
+  })
 })
