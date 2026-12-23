@@ -301,31 +301,18 @@ CREATE TABLE IF NOT EXISTS runner_receipts (
 ) STRICT;
 `
 
-/**
- * A step runs as SQL text, or as a function when it must read the schema
- * first.
- */
-type Step = string | ((client: Database, orm: BunSQLiteDatabase) => void)
-
 // Version 12: "Pause new runs" (runner issue 17). A pause survives a
 // restart. To go back to version 11: `ALTER TABLE settings DROP COLUMN
-// paused; PRAGMA user_version = 11;`. SQLite has no ADD COLUMN IF NOT
-// EXISTS, so the step reads the columns first and adds none that is there.
-// A step runs by its place in STEPS, so a dev store from an earlier build
-// of this branch, where this step was 10 or 11, skipped each step of main
-// that took that number. Delete such a store: it opens, but it is broken.
-const VERSION_12: Step = (client, orm) => {
-  const columns = run(() =>
-    orm.all<{ name: string }>(sql`PRAGMA table_info(settings)`),
-  )
-  if (columns.some((column) => column.name === "paused")) return
-  client.exec(
-    "ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
-  )
-}
+// paused; PRAGMA user_version = 11;`. A step runs by its place in STEPS, so
+// a dev store from an earlier build of this branch skipped each step of main
+// that took the number of this one. Delete such a store: it opens, but it is
+// broken.
+const VERSION_12 = `
+ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+`
 
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
-const STEPS: Step[] = [
+const STEPS = [
   VERSION_1,
   VERSION_2,
   VERSION_3,
@@ -404,10 +391,8 @@ function statementsOf(step: string): string[] {
 // does not throw when a statement before the last one fails at run time (a
 // constraint, a trigger `RAISE`, a malformed JSON text), and it runs the
 // statements after it. Bun 1.4.4 throws. So the migration runs one statement
-// at a time, and a failure stops it. A step that is a function runs as it is.
-const STEP_STATEMENTS = STEPS.map((step) =>
-  typeof step === "string" ? statementsOf(step) : step,
-)
+// at a time, and a failure stops it.
+const STEP_STATEMENTS = STEPS.map(statementsOf)
 
 /**
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each
@@ -440,10 +425,6 @@ export function migrate(client: Database, orm: BunSQLiteDatabase): void {
       // Read again under the write lock: another process can open the same
       // file and migrate it first.
       for (const statements of STEP_STATEMENTS.slice(version())) {
-        if (typeof statements === "function") {
-          statements(client, orm)
-          continue
-        }
         for (const statement of statements) {
           // `prepare` reads one statement, and its text is that statement. A
           // split that left two in one part would run the second one with no
