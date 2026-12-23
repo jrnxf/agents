@@ -49,7 +49,11 @@ test("a restart to update quits the app and leaves the runner running", async ()
       .toBeGreaterThan(0)
 
     const exited = new Promise((resolve) => app.process().once("exit", resolve))
-    await row.click()
+    // The app quits on the click, and can close the page before the click
+    // call returns. The exit and the log line below prove the click.
+    await row.click().catch((error: Error) => {
+      if (!error.message.includes("has been closed")) throw error
+    })
     await exited
     expect(logs.some((line) => line.includes("[update] restart to"))).toBe(true)
 
