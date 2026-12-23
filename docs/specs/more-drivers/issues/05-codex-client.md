@@ -16,7 +16,7 @@ Wave 2. Spec: [more drivers](../spec.md), sections 2.2, 5.7 and 7.1.
 
 - The minimum is 0.167.1, the CLI used to generate and check the bindings. The probe has a 5s deadline. A missing CLI shows “Install Codex CLI, then run `codex login` in a terminal.” A provider that needs no OpenAI account can run without one. A failed limits read leaves the models available.
 - Stored threads whose provider is missing or unavailable load as failed with a reason. The runner still ends a leftover process and serves other threads. A send or retry checks the provider again.
-- The thread tool uses the existing six Claude ranks across providers. Codex Read Only, Default and Full Access match Plan, Accept edits and Bypass permissions. Default can write in the workspace. Issue 06 adds the first real cross-provider send.
+- The thread tool uses the existing six Claude ranks across providers. Codex Read Only, Default and Full Access match Plan, Auto and Bypass permissions. Default runs shell commands with no prompt inside its sandbox, so it ranks with Auto, not Accept edits (the owner's pick, 2026-12-23). Issue 06 adds the first real cross-provider send.
 
 ## Why
 

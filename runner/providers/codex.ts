@@ -24,7 +24,7 @@ export const codexModes: DriverModes = {
   default: "auto",
   ranks: {
     "read-only": access.readOnly,
-    auto: access.edits,
+    auto: access.auto,
     "full-access": access.full,
   },
 }
