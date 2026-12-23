@@ -702,10 +702,11 @@ const realClock: FollowClock = { now: () => performance.now(), sleep }
  * again from the last cursor when the frames end. It stops after a
  * `SessionGoneError`, or when the frames end after a complete replay with
  * the state `ended`. After a `reset` of a cursor, it subscribes again at
- * once, but only when the try before it waited, so a host that resets each
- * stream still gets a wait before every second try. A body that ends with
- * no error at least 15s after `live` is a rotation: a hub ends a quiet
- * stream at its age (thread protocol 5.4). The
+ * once, but only when the try before it waited or this stream stayed live
+ * for 15s. So a host that resets each short stream still gets a wait before
+ * every second try, and at most one skip happens for each 15s of live
+ * stream. A body that ends with no error at least 15s after `live` is a
+ * rotation: a hub ends a quiet stream at its age (thread protocol 5.4). The
  * next try waits the first delay, but the connection stays `open`, so the
  * page shows no "Reconnecting" for it. A try that then fails shows it. A
  * shorter clean end shows it and backs off.
@@ -784,7 +785,7 @@ export async function follow<E extends { type: string }>(
     // A reset of a cursor subscribes again at once, with no wait. A
     // reset from the start itself waits, and so does a reset right after a
     // skipped wait, so a host that resets each time does not get a tight
-    // loop. A stream that lasted resets that count, so a long stream that
+    // loop. A stream that lasted clears that mark, so a long stream that
     // starts with a reset does not make the next one wait.
     if (lasted) skipped = false
     if (reset && from !== null && !skipped) {
