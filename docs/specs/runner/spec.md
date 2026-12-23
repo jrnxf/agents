@@ -551,6 +551,8 @@ A thread can run in a new git worktree of its repository, so two threads of one 
 - A file that git ignores (such as `node_modules`) is not kept. An unarchive does not bring it back.
 - A worktree folder that the owner removed by hand: the runner runs `git worktree prune` and sets `removed` in the summary. A new message in that thread gets the refusal `worktree_gone`. An unarchive makes it again.
 
+**The setup of a new worktree.** After `git worktree add`, the runner copies the ignored files that `.worktreeinclude` of the main checkout names, as Claude Code, the Codex app, Conductor and Orca do. The copy runs no code, follows no symbolic link and writes over no file. Then it starts the setup steps of `.tiller/worktree.jsonc` in the background, only when the owner approved their hash on the Mac. The first turn starts at once, the default of Orca and T3 Code. The `worktree` of the summary gets an optional `setup`: `running`, `done`, `failed` or `skipped`. The owner's choices of the approval and of the file are open. [Issue 30](issues/30-worktree-setup.md) holds the design and the sources.
+
 ### 5.13 A background shell across turns
 
 The owner picked that a shell lives across turns, through the live query, as in Claude Code (section 6, the picks of the second round, question 7.6). Issue 15 built the live query, the next message in it and the end of the tasks. Issue 16 builds the task turn, the list of tasks and `task.stop`.
@@ -595,6 +597,8 @@ All changes are additive under protocol rule 7. The protocol spec records each o
 | The settings answer gets optional `paused` | `chat/protocol/settings.ts` |
 | New paths of the runner: `GET` and `POST /v1/repositories`, `PATCH` and `DELETE /v1/repositories/:id`. Runner: yes. Hub: not in this round | Protocol section 5.11, `runner/server/server.ts` |
 | The tool `thread.start` gets optional `worktree`, and the tool server gets `/mcp/chat` | `runner/tools/`, `runner/mcp/` |
+| The list item of `GET /v1/repositories` gets optional `setup: {hash, steps, approved}`, and `PATCH /v1/repositories/:id` gets optional `setup`, a hash (issue 30). Runner: yes. Hub: not in this round | `chat/protocol/repositories.ts`, `runner/server/server.ts` |
+| The `worktree` of the summary gets optional `setup`: `running`, `done`, `failed` or `skipped` (issue 30) | `chat/protocol/thread.ts` |
 
 **The fit with the tools build.** The tools build changes `runner/server/server.ts`, `runner/thread/host.ts` and `chat/protocol/`. Three issues of this round build on its code. Issue 11 needs the tool server and its token (tools issue 02, built in PR 507). Issue 13 needs the tool `thread.start` (tools issue 03, built in PR 522). Issue 17 needs the settings path and the `settings` table (tools issue 07). The other issues start from main. No issue of this round changes a line that the tools build adds, except to add a field, a tool or a path next to it.
 
@@ -618,7 +622,7 @@ New tables, with Drizzle, in `runner/store/` (AGENTS.md):
 |---|---|---|
 | `attachments` | The hash, the kind, the media type, the size, the width and the height, the first name, the time of the upload | The hash |
 | `attachment_refs` | The thread (or `hub`) and the hash | The thread and the hash |
-| `repositories` | An id, the folder, the repository or null, the time it was added, the time it was trusted or null | The id. The folder is unique |
+| `repositories` | An id, the folder, the repository or null, the time it was added, the time it was trusted or null, the hash of the approved setup steps or null (issue 30) | The id. The folder is unique |
 | `worktrees` | The thread, the main checkout, the folder, the branch, the base commit, the snapshot ref or null, the time it was removed or null | The thread |
 
 - The `settings` table of the tools spec gets `paused` (0 or 1, default 0).
@@ -815,12 +819,14 @@ These parts wait:
 | [15](issues/15-live-query.md) | A background shell across turns, part one: the measure of `perTaskStopAffordance`, the live query, the next message in it, and the end of the tasks (section 5.13) | Issue 06 |
 | [16](issues/16-task-turns.md) | A background shell across turns, part two: the task turn (`begin`, `origin: "task"`), `tasks` in the summary and `task.stop` (section 5.13) | Issue 15 |
 | [17](issues/17-pause-new-runs.md) | "Pause new runs": `paused` in the settings, the held starts and "Take new runs" (section 5.14) | Tools issue 07 (the settings path) |
+| [30](issues/30-worktree-setup.md) | The setup of a new worktree: the copy of `.worktreeinclude`, the setup steps of `.tiller/worktree.jsonc` and their approval by hash (section 5.12) | Issues 12 and 13, and the owner's choices 1 and 3 of the issue |
 
 | Wave | Issues |
 |---|---|
 | 6 | Issues 09, 12 and 15. They do not depend on each other |
 | 7 | Issues 10, 11, 13 and 16. Issue 17 when tools issue 07 lands |
 | 8 | Issue 14 |
+| 9 | Issue 30 |
 
 The screens of these parts belong to the desktop shell and thread screens specs: "Add a repository", the trust dialog, the place pill, the task list, the toggle and its banner.
 
@@ -843,6 +849,7 @@ The second round is done when these are true too:
 12. An archive of a worktree thread with an untracked file and a changed file removes the folder. An unarchive brings back both files, and keeps a commit that landed on the branch after the archive.
 13. With `paused` on, a `message.send` to an idle thread queues it, and a running turn ends with its own `result`. "Take new runs" starts it.
 14. A recording with a background shell shows the second message in the same Claude Code process, and a task turn with `origin: "task"`.
+15. A new worktree has the ignored files that `.worktreeinclude` names, and no file reached through a symbolic link. A setup script runs only after the owner approved its hash on the Mac, and the first turn does not wait for it.
 
 ## 10. Out of scope
 
@@ -852,7 +859,7 @@ The second round is done when these are true too:
 - The tools for threads and child threads: the spec of those tools. A worktree for a child thread is in scope since the second round (section 5.12).
 - The desktop shell and its screens: the spec of the desktop shell. The runner parts of its gaps for the repository list and "Pause new runs" are in scope since the second round (sections 5.11 and 5.14).
 - The attachments, the repository list, the trust mark, the worktree place, a background shell across turns and "Pause new runs" left this list in the second round (sections 5.9 to 5.14).
-- A setup script for a new worktree, and a copy of ignored files (such as `.env`) into it. Superset ([`setup-teardown-scripts.mdx`](https://github.com/superset-sh/superset/blob/28ea40d08ae3af3d9875d7b188b6cba242ed0e42/apps/docs/content/docs/setup-teardown-scripts.mdx)) and Orca ([orca.dev](https://orca.dev/docs/migrate-from-conductor)) run a setup script from a file of the repository. Conductor runs one after it makes a workspace ([conductor.build scripts](https://www.conductor.build/docs/reference/scripts)). Claude Code copies the files that `.worktreeinclude` names ([worktrees](https://code.claude.com/docs/en/worktrees.md)). A later round.
+- A run script and a teardown script for a worktree, and a first turn that waits for the setup (issue 30, "What it does not do").
 - The full diff of a worktree and the review of changes: a spec of its own. The summary carries only the counts (section 5.12).
 - The repository list and the trust marks through the hub: the spec of the hub copy (section 5.11).
 - `Range` reads of an attachment, and video.

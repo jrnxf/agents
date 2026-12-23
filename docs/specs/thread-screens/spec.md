@@ -472,11 +472,12 @@ Round 12 shows the new thread as a page in the main area: "New thread" in the to
 **The trust step.** Before the first thread in a folder that the owner has not trusted, the app shows a dialog:
 
 - The title: "Trust this folder?"
-- The body: the path of the folder, and one sentence: "The agent runs the hooks and the MCP servers of this repository on its first turn. Only trust a folder whose code you know."
+- The body: the path of the folder, and one sentence: "The agent runs the hooks and the MCP servers of this repository on its first turn. Only trust a folder whose code you know." When the repository has a setup script (runner issue 30), the body also lists its steps, and "Trust and start" approves them.
 - The buttons: "Trust and start" (primary) and "Cancel".
 - Trust is kept for each folder, on the Mac of the runner. A folder inside a trusted folder is trusted.
 - "Cancel" keeps the draft and closes the dialog.
 - A thread from the phone can start only in a folder that is trusted. The phone lists the other folders with the line "Trust it on the Mac first". The owner settled this on 2026-12-20 (question 7.4).
+- A repository whose setup script changed after the owner approved it gets the dialog "Run this setup script?" before its next thread on the Mac. The body lists the steps. The buttons: "Approve and start" (primary), "Start without it" and "Cancel". The phone starts such a thread with no setup, and shows the line "Approve the setup script on the Mac first" on that repository.
 
 The runner keeps the trust mark and enforces it (runner spec section 5.11). Its paths are on the socket of the Mac only. Section 5.14 lists the gap through the hub.
 
