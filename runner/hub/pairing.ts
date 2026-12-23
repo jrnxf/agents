@@ -151,6 +151,41 @@ function textOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** The most bytes that the runner reads from one answer of a hub URL. */
+const ANSWER_LIMIT = 64 * 1024
+
+/**
+ * The JSON body of an answer, or null when it is not JSON, cannot be read,
+ * or holds more than `ANSWER_LIMIT` bytes. The owner types the URL, so it
+ * can name any server: the runner never reads an answer of any size.
+ */
+async function jsonOf(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader()
+  if (reader === undefined) return null
+  // The header can say the size first, but only the read counts the bytes.
+  if (Number(response.headers.get("content-length")) > ANSWER_LIMIT) {
+    await reader.cancel().catch(() => {})
+    return null
+  }
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > ANSWER_LIMIT) {
+        await reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+    return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)))
+  } catch {
+    return null
+  }
+}
+
 /** The answer of a hub path: the schema keeps only what it names. */
 function answerOf(file: HubFile | null): RunnerHub {
   if (file === null) return NONE
@@ -213,7 +248,10 @@ export async function readHubFile(
     }
     const parsed = hubFileSchema.safeParse(body)
     if (!parsed.success) {
-      log(`${file} holds no pairing. The runner reads no hub from it.`)
+      // The fixed rule only: the input can hold the credential.
+      log(
+        `${file} holds no pairing. The runner reads no hub from it. Its hub URL must be https, or http on 127.0.0.0/8 or [::1].`,
+      )
       return null
     }
     // A group or other bit let another user read the credential until now.
@@ -263,8 +301,10 @@ async function writeHubFile(file: string, value: HubFile): Promise<void> {
 /** The code of an error answer of the hub, `{ error: { code } }`. */
 async function hubCodeOf(response: Response): Promise<string | null> {
   try {
-    const body = (await response.json()) as { error?: { code?: unknown } }
-    const code = body.error?.code
+    const body = (await jsonOf(response)) as {
+      error?: { code?: unknown }
+    } | null
+    const code = body?.error?.code
     return typeof code === "string" ? code : null
   } catch {
     return null
@@ -350,7 +390,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     try {
       const response = await toHub(`${url}/v1/info`)
       info = response.ok
-        ? sourceInfoSchema.safeParse(await response.json().catch(() => null))
+        ? sourceInfoSchema.safeParse(await jsonOf(response))
         : null
     } catch (error) {
       log(`The hub ${url} could not be reached: ${textOf(error)}`)
@@ -386,7 +426,12 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     if (!response.ok) {
       const code = await hubCodeOf(response)
-      log(`The hub ${url} refused the pairing: ${response.status} ${code}.`)
+      // The server chose the code: log 64 characters at most, with no
+      // control character (C0, DEL and C1), and quoted.
+      const shown = JSON.stringify(
+        code?.slice(0, 64).replaceAll(/\p{Cc}/gu, "") ?? null,
+      )
+      log(`The hub ${url} refused the pairing: ${response.status} ${shown}.`)
       // The codes of a code that the owner can fix: pass them on.
       if (code === "pairing_invalid" || code === "pairing_limit") {
         throw new HubPairingError(
@@ -403,9 +448,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
         `${url} answered ${response.status}.`,
       )
     }
-    const answer = redeemAnswerSchema.safeParse(
-      await response.json().catch(() => null),
-    )
+    const answer = redeemAnswerSchema.safeParse(await jsonOf(response))
     const credential = answer.success ? answer.data.credential : undefined
     if (
       !answer.success ||
@@ -455,9 +498,7 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     try {
       const response = await toHub(`${url}/v1/info`)
       if (!response.ok) return null
-      const info = sourceInfoSchema.safeParse(
-        await response.json().catch(() => null),
-      )
+      const info = sourceInfoSchema.safeParse(await jsonOf(response))
       return info.success && info.data.kind === "hub" ? info.data.id : null
     } catch {
       return null
