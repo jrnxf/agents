@@ -1,4 +1,12 @@
+<!-- The menu bar item: the tiller leaf as a macOS template image (black with
+     alpha). Make the PNGs with:
+     rsvg-convert -w 16 -h 16 desktop/assets/tray.svg -o desktop/assets/trayTemplate.png
+     rsvg-convert -w 32 -h 32 desktop/assets/tray.svg -o desktop/assets/trayTemplate@2x.png -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <rect x="1.75" y="1.75" width="12.5" height="12.5" rx="3.5" fill="none" stroke="#000" stroke-width="1.5"/>
-  <path d="M5.25 11.25 8 4.75l2.75 6.5M6.2 9h3.6" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <svg x="1" y="1" width="14" height="14" viewBox="32 32 192 192">
+    <g fill="#000">
+      <path d="M32 224V128A96 96 0 0 1 128 32H224A116.063291139 116.063291139 0 0 1 144.08 114.56A114 114 0 0 0 62 224Z" />
+      <path d="M90 224A86 86 0 0 1 151.92 141.44A144.063291139 144.063291139 0 0 0 224 93.23079251V128A96 96 0 0 1 128 224Z" />
+    </g>
+  </svg>
 </svg>

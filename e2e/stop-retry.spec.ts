@@ -547,18 +547,32 @@ for (const viewport of [
     // smooth scroll ends: on the way the buttons pass a spot clear of the
     // queue, so a poll passed while the scroll ended with them under it.
     // The listener goes on before the click, so the end cannot come first.
+    // As the queue grows, it keeps a view at the end there, so a scroll that
+    // ends at the end of the transcript is not the jump.
     const scrolled = await page
       .locator("[data-slot=message-scroller-viewport]")
       .evaluateHandle((viewport) => ({
         end: new Promise<void>((resolve) =>
-          viewport.addEventListener("scrollend", () => resolve(), {
-            once: true,
+          viewport.addEventListener("scrollend", () => {
+            const below =
+              viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+            if (below > 1) resolve()
           }),
         ),
       }))
     await bar.click()
     await expect(bar).toHaveCount(0)
-    await scrolled.evaluate((handle) => handle.end)
+    await scrolled.evaluate((handle) =>
+      Promise.race([
+        handle.end,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error("the jump of the bar did not scroll")),
+            5000,
+          ),
+        ),
+      ]),
+    )
     const approve = cards.nth(0).getByRole("button", { name: "Approve" })
     expect(await onTop(approve), "the queue covers the buttons").toBe(true)
     // The buttons are away from the end, so the Latest pill shows in the
@@ -570,5 +584,39 @@ for (const viewport of [
         message: "the queue covers the Latest pill",
       })
       .toBe(true)
+    // On a phone the pill is in the column of Deny, and it covered the
+    // button. The buttons land above the pill.
+    const pill = await latest.boundingBox()
+    const deny = await cards
+      .nth(0)
+      .getByRole("button", { name: "Deny" })
+      .boundingBox()
+    expect(
+      pill !== null &&
+        deny !== null &&
+        (pill.y >= deny.y + deny.height ||
+          deny.y >= pill.y + pill.height ||
+          pill.x >= deny.x + deny.width ||
+          deny.x >= pill.x + pill.width),
+      "the Latest pill covers Deny",
+    ).toBe(true)
+    // The owner scrolls up until the buttons sit under the queue: in the
+    // frame of the transcript, but hidden. The bar comes back.
+    await approve.evaluate((button) => {
+      const viewport = button.closest("[data-slot=message-scroller-viewport]")
+      if (viewport === null) return
+      const overlay = getComputedStyle(viewport).getPropertyValue(
+        "--conversation-overlay",
+      )
+      const queueTop =
+        viewport.getBoundingClientRect().bottom - Number.parseFloat(overlay)
+      viewport.scrollBy({
+        top: button.getBoundingClientRect().top - queueTop - 4,
+      })
+    })
+    expect(await onTop(approve), "the queue is not over the buttons").toBe(
+      false,
+    )
+    await expect(bar).toBeVisible()
   })
 }

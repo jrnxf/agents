@@ -62,17 +62,20 @@ export async function findCredentialByDigest(
 /**
  * Writes the last use of a credential, unless another request wrote one at
  * `notAfter` or later. So two services or two requests at one time write it
- * once.
+ * once. A use with no `address` (an open line) keeps the last address.
  */
 export async function recordCredentialUse(
   db: Db,
   id: string,
-  use: { at: Date; address: string | null; notAfter: Date },
+  use: { at: Date; address?: string | null; notAfter: Date },
 ): Promise<void> {
   await run(
     db.orm
       .update(accessCredentials)
-      .set({ lastUsedAt: use.at, lastAddress: use.address })
+      .set({
+        lastUsedAt: use.at,
+        ...(use.address === undefined ? {} : { lastAddress: use.address }),
+      })
       .where(
         and(
           eq(accessCredentials.id, id),
