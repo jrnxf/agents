@@ -768,3 +768,281 @@ describe("the child thread tools", () => {
     )
   })
 })
+
+describe("a wait for a thread with a queued message", () => {
+  // Bug: a held child read as idle, so the wait of its parent returned at
+  // once with no answer (review of PR 656). Two causes: the pause holds the
+  // child, and "Take new runs" starts the held threads one after another,
+  // so the second child is still held while the first one starts.
+  test("a wait for a child that the pause holds returns at once", async () => {
+    const { PAUSED_REASON } = await import("../thread/host")
+    let watched = () => {}
+    const s = setup({ onWatch: () => watched() })
+    const parent = await ownerThread(s, "default")
+    s.runner.changeSettings({ paused: true })
+    const children: string[] = []
+    for (const title of ["Fix the login bug", "Fix the logout bug"]) {
+      const started = await call(s, parent, "start", { title, prompt: "Go." })
+      children.push((started.value as { thread: string }).thread)
+    }
+    const [first, second] = children
+    if (first === undefined || second === undefined) throw new Error("No child")
+
+    const short = await call(s, parent, "wait", {
+      threads: [second],
+      timeoutSec: 1,
+    })
+    expect(short.value).toMatchObject({
+      timedOut: true,
+      threads: [
+        { thread: second, state: "idle", reason: PAUSED_REASON, answer: null },
+      ],
+    })
+
+    // The start of the first child stands still, so the second one waits
+    // with no pause while the wait checks it.
+    const driver = s.drivers.get(first)
+    if (driver === undefined) throw new Error("No driver")
+    const realStart = driver.start.bind(driver)
+    let go = () => {}
+    const gate = new Promise<void>((resolve) => {
+      go = resolve
+    })
+    let reached = () => {}
+    const startReached = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    driver.start = async (turn, message) => {
+      reached()
+      await gate
+      return realStart(turn, message)
+    }
+    s.runner.changeSettings({ paused: false })
+    await startReached
+    expect(s.runner.state(second)).toMatchObject({ state: "idle" })
+    expect(s.runner.state(second)?.reason).toBeUndefined()
+
+    const checked = new Promise<void>((resolve) => {
+      watched = resolve
+    })
+    const waiting = call(s, parent, "wait", { threads: [second] })
+    await checked
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    go()
+    await endTurn(s, first)
+    await endTurn(s, second)
+    expect((await waiting).value).toMatchObject({
+      timedOut: false,
+      threads: [{ thread: second, state: "idle", answer: "The answer." }],
+    })
+  })
+
+  // Bug: a failed child with a held message read as not running, so the
+  // wait returned at once with the old answer (review of PR 699). The host
+  // shows "failed" until the next turn starts.
+  test("a wait for a failed child with a held message returns at once", async () => {
+    const s = setup()
+    const failTurn: FakeTurn = {
+      steps: [],
+      result: {
+        ...stoppedResult,
+        terminalReason: null,
+        text: "It broke.",
+      },
+    }
+    s.script = (text) => (/(^|\n)Break/.test(text) ? failTurn : holdTurn())
+    const parent = await ownerThread(s, "default")
+    const started = await call(s, parent, "start", {
+      title: "Fix the login bug",
+      prompt: "Break.",
+    })
+    const child = (started.value as { thread: string }).thread
+    await waitFor(() => s.runner.state(child)?.state === "failed", "the fail")
+    s.runner.changeSettings({ paused: true })
+    const sent = await call(s, parent, "send", {
+      thread: child,
+      text: "Try again.",
+    })
+    expect(sent.error).toBeNull()
+
+    const short = await call(s, parent, "wait", {
+      threads: [child],
+      timeoutSec: 1,
+    })
+    expect(short.value).toMatchObject({
+      timedOut: true,
+      threads: [{ thread: child, state: "failed" }],
+    })
+
+    const waiting = call(s, parent, "wait", { threads: [child] })
+    s.runner.changeSettings({ paused: false })
+    await endTurn(s, child)
+    expect((await waiting).value).toMatchObject({
+      timedOut: false,
+      threads: [{ thread: child, state: "idle", answer: "The answer." }],
+    })
+  })
+
+  // Bug: a queued start that failed held the wait to its time limit (600s by
+  // default), with no reason, as nothing starts it again until a turn starts
+  // or a new message joins the queue (re-reviews 1 and 2 of PR 699). Codex
+  // ends a wait for an errored agent. Each part checks one place that sees
+  // the failed start, or a change that must keep its mark. No part waits on
+  // a time: each checks the state that ends the wait, then waits.
+  test("a wait for a child whose queued start failed returns at once", async () => {
+    const s = setup()
+    const parent = await ownerThread(s, "default")
+    const tries = new Map<string, number>()
+    const starts = new Map<string, FakeDriver["start"]>()
+    const driverOf = (thread: string) => {
+      const driver = s.drivers.get(thread)
+      if (driver === undefined) throw new Error("No driver")
+      return driver
+    }
+    const restore = (thread: string) => {
+      const start = starts.get(thread)
+      if (start !== undefined) driverOf(thread).start = start
+    }
+    const refuse = (thread: string) => {
+      const driver = driverOf(thread)
+      starts.set(thread, driver.start.bind(driver))
+      driver.start = () => {
+        tries.set(thread, (tries.get(thread) ?? 0) + 1)
+        return Promise.reject(new Error("The agent is gone."))
+      }
+    }
+    // The state that ends a wait at once: no turn runs, and no queued start
+    // comes later.
+    const ends = (thread: string, queued: number) => {
+      expect(s.runner.state(thread)?.queued).toHaveLength(queued)
+      expect(s.runner.caller(thread)).toBeNull()
+      expect(s.runner.startsLater(thread)).toBe(false)
+    }
+    const waitOnce = async (thread: string, queued = 1) => {
+      ends(thread, queued)
+      const waited = await call(s, parent, "wait", { threads: [thread] })
+      expect(waited.value).toMatchObject({ timedOut: false })
+    }
+    const results = (thread: string) =>
+      (s.runner.log(thread) ?? []).filter(
+        (entry) => entry.event.type === "result",
+      ).length
+    // A stop resolves after the stopped turn ends, and the host takes that
+    // late result after the command that stopped it.
+    const lateResult = async (thread: string, before: number) =>
+      waitFor(() => results(thread) > before, "the late result")
+
+    // The queued message fails to start at the end of the turn. The wait
+    // that started while the turn ran wakes then.
+    const child = await startChild(s, parent)
+    const sent = await call(s, parent, "send", { thread: child, text: "Also." })
+    expect(sent.error).toBeNull()
+    refuse(child)
+    const waiting = call(s, parent, "wait", { threads: [child] })
+    await endTurn(s, child)
+    ends(child, 1)
+    expect((await waiting).value).toMatchObject({ timedOut: false })
+
+    // A new message joins the queue, and the older one fails again.
+    const again = await call(s, parent, "send", {
+      thread: child,
+      text: "Once more.",
+    })
+    expect(again.error).toBeNull()
+    await waitOnce(child, 2)
+
+    // The owner removes one of the two: nothing starts the other.
+    const queued = s.runner.state(child)?.queued.at(-1)?.id ?? ""
+    const removed = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread: child,
+      type: "queue.remove",
+      queued,
+    })
+    expect(removed.state).toBe("accepted")
+    await waitOnce(child, 1)
+
+    // The parent stops a child with a queued message, and its start fails.
+    // The late result of the stopped turn changes nothing.
+    const stopped = await startChild(s, parent, { title: "Fix the CSS" })
+    await call(s, parent, "send", { thread: stopped, text: "Also." })
+    refuse(stopped)
+    const beforeStop = results(stopped)
+    const stop = await call(s, parent, "stop", { thread: stopped })
+    expect(stop.error).toBeNull()
+    await lateResult(stopped, beforeStop)
+    await waitOnce(stopped, 1)
+
+    // An interrupt stops the turn the same way, and its message fails first.
+    const cut = await startChild(s, parent, { title: "Fix the docs" })
+    await call(s, parent, "send", { thread: cut, text: "Also." })
+    refuse(cut)
+    const beforeCut = results(cut)
+    const now = await call(s, parent, "send", {
+      thread: cut,
+      text: "Now.",
+      how: "interrupt",
+    })
+    expect(now.error).toBeNull()
+    await lateResult(cut, beforeCut)
+    await waitOnce(cut, 2)
+
+    // A new message that the pause holds ends the mark: it starts later.
+    s.runner.changeSettings({ paused: true })
+    await call(s, parent, "send", { thread: stopped, text: "Later." })
+    expect(s.runner.startsLater(stopped)).toBe(true)
+
+    // A turn that starts clears the mark, so the pause holds the rest.
+    restore(cut)
+    s.runner.changeSettings({ paused: false })
+    await waitFor(() => s.runner.caller(cut) !== null, "the turn of the cut")
+    s.runner.changeSettings({ paused: true })
+    await endTurn(s, cut)
+    expect(s.runner.state(cut)?.queued).toHaveLength(1)
+    expect(s.runner.startsLater(cut)).toBe(true)
+
+    // "Take new runs" fails to start the first message of a held child. The
+    // wait that started while new runs were paused wakes then.
+    s.runner.changeSettings({ paused: true })
+    const held = await call(s, parent, "start", {
+      title: "Fix the logout bug",
+      prompt: "Go.",
+    })
+    const second = (held.value as { thread: string }).thread
+    refuse(second)
+    const taken = call(s, parent, "wait", { threads: [second] })
+    s.runner.changeSettings({ paused: false })
+    await waitFor(() => tries.get(second) === 1, "the start of the held child")
+    ends(second, 1)
+    expect((await taken).value).toMatchObject({ timedOut: false })
+  })
+
+  // Bug: a queued message counts as a turn to come, but not for a turn that a
+  // restart cut while it asked the owner. The host keeps that queue until the
+  // owner acts, so the wait must not run to its time limit.
+  test("a wait for a child that a restart cut while it asked the owner never returns", async () => {
+    const clock = { t: 1_767_225_600_000 }
+    const a = setup({ clock })
+    const parent = await ownerThread(a, "default")
+    const child = await startChild(a, parent, { prompt: "Ask first." })
+    await waitFor(() => a.runner.state(child)?.state === "waiting", "the ask")
+    const sent = await call(a, parent, "send", { thread: child, text: "Also." })
+    expect(sent.error).toBeNull()
+    expect(a.runner.state(child)?.queued).toHaveLength(1)
+
+    const b = setup({ folder: killCopy(a.folder), clock })
+    await b.runner.recovered
+    // The restart cut the parent too. A new agent waits for the child.
+    const waiter = await ownerThread(b, "default")
+    expect(b.runner.state(child)).toMatchObject({ state: "idle" })
+    expect(b.runner.state(child)?.queued).toHaveLength(1)
+    const waited = await call(b, waiter, "wait", {
+      threads: [child],
+      timeoutSec: 2,
+    })
+    expect(waited.value).toMatchObject({
+      timedOut: false,
+      threads: [{ thread: child, state: "idle" }],
+    })
+  })
+})
