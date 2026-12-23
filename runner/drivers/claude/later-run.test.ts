@@ -1,13 +1,30 @@
-import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs"
+import { afterAll, describe, expect, test } from "bun:test"
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { denyLaterRun } from "./later-run"
+import { denyLaterRun, readCheckoutDeny } from "./later-run"
 
-const HOME = "/home/user"
+// A home folder that does not exist under a real temp folder. On macOS
+// `/home` is an automount, where each lookup of the real path of a rule
+// takes about 10ms, so a test with `/home/user` took seconds.
+const TEMP = realpathSync(mkdtempSync(join(tmpdir(), "later-run-")))
+const HOME = join(TEMP, "home", "user")
+afterAll(() => rmSync(TEMP, { recursive: true, force: true }))
 
-/** Whether a deny rule of the list covers the path. */
+/**
+ * Whether a rule of the list names the path, with `Bun.Glob` in place of the
+ * match of Claude Code. These tests check the list of rules that the driver
+ * passes. They do not show that Claude Code enforces a rule: the live runs
+ * that runner spec 5.9 names do that.
+ */
 function covers(rules: readonly string[], path: string): boolean {
   return rules.some((rule) => {
     const pattern = /^Edit\(\/(.+)\)$/.exec(rule)?.[1]
@@ -21,9 +38,10 @@ function uncovered(rules: readonly string[], paths: readonly string[]) {
 
 describe("the deny rules of the places that run code later", () => {
   test("a thread cannot write the hooks, plugins or settings of Claude Code, and can still write its plan", () => {
-    // Risk: a hook in the settings of Claude Code runs in the next session
-    // of the owner, outside the sandbox. Plan mode writes its plan with the
-    // Write tool in the `plans` folder, so that folder stays open.
+    // Bug: a thread writes a hook in the settings of Claude Code, and it runs
+    // in the next session of the owner, outside the sandbox. Plan mode
+    // writes its plan with the Write tool in the `plans` folder, so the
+    // rules must leave that folder open.
     const rules = denyLaterRun(HOME, { CLAUDE_CONFIG_DIR: `${HOME}/cc` })
 
     expect(
@@ -44,9 +62,9 @@ describe("the deny rules of the places that run code later", () => {
   })
 
   test("a thread cannot write a shell rc file, through a link or in a folder that does not exist yet", () => {
-    // Risk: the shell runs each rc file at its next start, the Terminal of
-    // the owner too. A `~/.zshrc` that links into a dotfiles checkout is
-    // written there, and a linked `~/.config` holds the fish folder.
+    // Bug: a thread writes a shell rc file, and the next shell of the owner
+    // runs it. A `~/.zshrc` that links into a dotfiles checkout is written
+    // there, and a linked `~/.config` holds the fish folder.
     const home = realpathSync(mkdtempSync(join(tmpdir(), "later-run-")))
     const dotfiles = join(home, "dotfiles")
     mkdirSync(join(dotfiles, "config"), { recursive: true })
@@ -72,8 +90,8 @@ describe("the deny rules of the places that run code later", () => {
   })
 
   test("a thread cannot write a launch agent, an SSH key or the logs of the runner", () => {
-    // Risk: launchd runs each plist of the folder at login, the plist of
-    // the runner too. A key in `authorized_keys` lets someone sign in.
+    // Bug: a thread writes a launch agent that runs at the next login, or a
+    // key in `authorized_keys` that lets someone sign in.
     const rules = denyLaterRun(HOME, { AGENTS_RUNNER_LOGS: `${HOME}/logs` })
 
     expect(
@@ -90,9 +108,11 @@ describe("the deny rules of the places that run code later", () => {
   })
 
   test("a thread cannot write a git hook, a git config or a hook manager file in any checkout", () => {
-    // Risk: git runs a hook at the next commit, by the owner or another
-    // thread. `core.hooksPath` in a git config points git at any folder,
-    // and a hook manager file names the commands of the hooks.
+    // Bug: a thread writes a git hook, or a git config that sets
+    // `core.hooksPath` or `core.fsmonitor`, in another checkout, a submodule
+    // or a linked worktree, and git runs it at the next commit or
+    // `git status` of the owner. A hook manager file names the commands of
+    // the hooks.
     const rules = denyLaterRun(HOME, {})
 
     expect(
@@ -101,11 +121,108 @@ describe("the deny rules of the places that run code later", () => {
         `${HOME}/.config/git/config`,
         `${HOME}/src/other/.git/hooks/pre-commit`,
         `${HOME}/src/other/.git/config`,
+        `${HOME}/src/other/.git/modules/sub/config`,
+        `${HOME}/src/other/.git/modules/sub/hooks/pre-commit`,
+        `${HOME}/src/other/.git/modules/a/modules/b/config`,
+        `${HOME}/src/other/.git/worktrees/wt/config.worktree`,
         `${HOME}/src/other/.husky/pre-commit`,
         `${HOME}/src/other/lefthook.yml`,
         `${HOME}/src/other/.pre-commit-config.yaml`,
         `${HOME}/src/other/.vscode/tasks.json`,
       ]),
     ).toEqual([])
+  })
+})
+
+describe("the deny rules that the driver reads as it starts", () => {
+  /** Runs git in a test folder, with no config of the owner. */
+  function git(cwd: string, ...args: string[]) {
+    const done = Bun.spawnSync(
+      [
+        "git",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+      ].concat(args),
+      {
+        cwd,
+        env: {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      },
+    )
+    expect(done.exitCode).toBe(0)
+  }
+
+  test("a thread cannot point the .git file of a linked worktree elsewhere or edit the config it shares", async () => {
+    // Bug: a thread in a linked worktree writes `gitdir:` in its `.git`
+    // file to name a folder of its own, or renames the `.git` folder of the
+    // main checkout past the patterns at any depth, then edits the config.
+    // Git runs that config's `core.fsmonitor` at the next `git status`. The
+    // sandbox refuses to move a folder above an exact rule, so these rules
+    // name each path exactly.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-git-")))
+    try {
+      const main = join(root, "main")
+      const tree = join(root, "tree")
+      mkdirSync(main)
+      git(main, "init", "-q")
+      git(main, "commit", "-q", "--allow-empty", "-m", "first")
+      git(main, "worktree", "add", "-q", tree)
+
+      const rules = await readCheckoutDeny(tree, join(root, "home"), {})
+
+      expect(
+        uncovered(rules, [
+          join(tree, ".git"),
+          join(main, ".git", "config"),
+          join(main, ".git", "hooks", "pre-commit"),
+          join(main, ".git", "worktrees", "tree", "config.worktree"),
+        ]),
+      ).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("a thread cannot edit a file that the global git config includes, and the read stays in the home folder", async () => {
+    // Bug: a thread edits a file that `~/.gitconfig` includes, to set
+    // `core.fsmonitor` for each checkout of the owner. The read follows
+    // includes only inside the home folder: a file outside gets its rule
+    // but is not opened, so the file that it includes gets no rule.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-inc-")))
+    try {
+      const home = join(root, "home")
+      const outside = join(root, "outside")
+      mkdirSync(join(home, "inc"), { recursive: true })
+      mkdirSync(outside)
+      writeFileSync(
+        join(home, ".gitconfig"),
+        '[include]\n\tpath = inc/a.inc\n[includeIf "gitdir:~/work/"]\n\tpath = ~/b.inc\n',
+      )
+      // A loop of includes ends.
+      writeFileSync(
+        join(home, "inc", "a.inc"),
+        "[include]\n\tpath = a.inc\n\tpath = ../../outside/c.inc\n",
+      )
+      writeFileSync(join(home, "b.inc"), "[include]\n\tpath = ~/.gitconfig\n")
+      writeFileSync(join(outside, "c.inc"), "[include]\n\tpath = d.inc\n")
+
+      const rules = await readCheckoutDeny(root, home, {})
+
+      expect(
+        uncovered(rules, [
+          join(home, "inc", "a.inc"),
+          join(home, "b.inc"),
+          join(outside, "c.inc"),
+        ]),
+      ).toEqual([])
+      expect(covers(rules, join(outside, "d.inc"))).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

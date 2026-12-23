@@ -45,7 +45,7 @@ import {
 } from "./driver"
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 import { isReadBack } from "./input"
-import { denyLaterRun } from "./later-run"
+import { denyLaterRun, readCheckoutDeny } from "./later-run"
 
 import type {
   ApprovalReply,
@@ -1129,6 +1129,7 @@ describe("the Claude driver", () => {
             `Edit(/${dataFolder}/**)`,
             `Edit(/${join(realpathSync(home), "real", "agents")}/**)`,
             ...denyLaterRun(),
+            ...(await readCheckoutDeny(home)),
           ],
         },
       })
@@ -1780,6 +1781,7 @@ describe("the deny rules of a data folder behind a link", () => {
             `Edit(/${dataFolder}/**)`,
             `Edit(/${real}/**)`,
             ...denyLaterRun(),
+            ...(await readCheckoutDeny(root)),
           ],
         },
       })

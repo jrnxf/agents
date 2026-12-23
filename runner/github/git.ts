@@ -477,3 +477,58 @@ async function setUpstream(
   )
   return tracked.code === 0
 }
+
+/** The git folders of a checkout, as absolute paths. */
+export type GitFolders = {
+  /** The top folder of the work tree. */
+  top: string
+  /** The git folder of this work tree: `.git`, or the folder that a linked worktree's `.git` file names. */
+  gitDir: string
+  /** The folder that each work tree of the repository shares: its config and hooks. */
+  common: string
+}
+
+/**
+ * The git folders of the checkout that holds `folder`, else null: outside a
+ * checkout, in a bare repository, or when git does not run. The Claude
+ * driver reads them once as it starts, before the agent can point a `.git`
+ * file elsewhere (runner spec 5.9).
+ */
+export async function gitFolders(folder: string): Promise<GitFolders | null> {
+  const done = await git(folder, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--show-toplevel",
+    "--absolute-git-dir",
+    "--git-common-dir",
+  ]).catch(() => null)
+  if (done === null || done.code !== 0) return null
+  const [top, gitDir, common] = done.out.split("\n")
+  if (!top || !gitDir || !common) return null
+  return { top, gitDir, common }
+}
+
+/**
+ * The values of each `include.path` and `includeIf.<condition>.path` of one
+ * config file, as written: git does not follow them in this read. Empty
+ * when the file does not exist or has none. The caller resolves `~/` and a
+ * relative path, and bounds the walk.
+ */
+export async function includePaths(file: string): Promise<string[]> {
+  const done = await git(dirname(file), [
+    "config",
+    "--file",
+    file,
+    "--null",
+    "--get-regexp",
+    String.raw`^include(if\..*)?\.path$`,
+  ]).catch(() => null)
+  if (done === null || done.code !== 0) return []
+  // `--null` ends each entry with NUL, and puts a newline between the key
+  // and its value. A key with no value has no newline.
+  return done.out.split("\0").flatMap((entry) => {
+    const end = entry.indexOf("\n")
+    const value = end === -1 ? "" : entry.slice(end + 1)
+    return value === "" ? [] : [value]
+  })
+}
