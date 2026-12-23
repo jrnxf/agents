@@ -514,15 +514,22 @@ export async function gitFolders(folder: string): Promise<GitFolders | null> {
  * when the file does not exist or has none. The caller resolves `~/` and a
  * relative path, and bounds the walk.
  */
-export async function includePaths(file: string): Promise<string[]> {
-  const done = await git(dirname(file), [
-    "config",
-    "--file",
-    file,
-    "--null",
-    "--get-regexp",
-    String.raw`^include(if\..*)?\.path$`,
-  ]).catch(() => null)
+export async function includePaths(
+  file: string,
+  limitMs = LOCAL_LIMIT_MS,
+): Promise<string[]> {
+  const done = await git(
+    dirname(file),
+    [
+      "config",
+      "--file",
+      file,
+      "--null",
+      "--get-regexp",
+      String.raw`^include(if\..*)?\.path$`,
+    ],
+    { limitMs },
+  ).catch(() => null)
   if (done === null || done.code !== 0) return []
   // `--null` ends each entry with NUL, and puts a newline between the key
   // and its value. A key with no value has no newline.
@@ -531,4 +538,18 @@ export async function includePaths(file: string): Promise<string[]> {
     const value = end === -1 ? "" : entry.slice(end + 1)
     return value === "" ? [] : [value]
   })
+}
+
+/**
+ * The system git config file that git reads, as `git var GIT_CONFIG_SYSTEM`
+ * prints it: "The path to the system configuration file, if one is
+ * enabled" (git-var(1)). It follows `$GIT_CONFIG_SYSTEM` and the default
+ * that git was built with. Null when `GIT_CONFIG_NOSYSTEM` is set, when
+ * git is older than 2.42, or when git does not run.
+ */
+export async function systemConfig(folder: string): Promise<string | null> {
+  const done = await git(folder, ["var", "GIT_CONFIG_SYSTEM"]).catch(() => null)
+  if (done === null || done.code !== 0) return null
+  const path = done.out.split("\n")[0]
+  return path ? path : null
 }

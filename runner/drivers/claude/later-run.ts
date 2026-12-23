@@ -5,20 +5,36 @@
 // each write there, next to the rule of the data folder.
 //
 // Claude Code 2.1.332 protects some of these names itself, but only under
-// the folder that the session started in: its Bash sandbox writes only
-// there, so its rules cover each place that sandboxed Bash can write, and
-// its file tool list checks the Write and Edit tools only. A thread can
-// write beyond that folder, so these rules hold in every folder. The setup
+// the folder that the session started in. There, its Bash sandbox refuses
+// a write to a `.git` file, to `commondir`, and to the shared config and
+// hooks, and refuses `mv .git`. These rules carry the load in two cases:
+// for the Write and Edit tools when the sandbox is off, and for sandboxed
+// Bash when the git folder is outside the session folder (the shared git
+// folder of a linked worktree, or another checkout). Without the sandbox,
+// no `Edit` rule checks Bash: a plain `mv .git g && mv g .git` passes. The
+// setup
 // that Claude Code uses on GitHub Actions denies the home rc files,
 // `~/.claude`, `~/.claude.json`, `~/.gitconfig`, `~/.config/git`, `~/.ssh`,
 // and the `.git/hooks` and `.git/config` of the checkout. These rules
 // follow it, and add the files that the global git config includes.
 
-import { lstatSync, readlinkSync, realpathSync } from "node:fs"
-import { homedir } from "node:os"
-import { basename, dirname, join, resolve as resolvePath } from "node:path"
+import {
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "node:fs"
+import { homedir, userInfo } from "node:os"
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  resolve as resolvePath,
+} from "node:path"
 
-import { gitFolders, includePaths } from "../../github/git"
+import { gitFolders, includePaths, systemConfig } from "../../github/git"
 import { defaultAgentsFolder, defaultLogFolder } from "../../launchd/paths"
 import { globAbove, rulePath } from "./rule-path"
 
@@ -51,9 +67,12 @@ const CLAUDE_FOLDERS = ["hooks", "plugins", "skills", "commands", "agents"]
  * checkout, at any depth. Git runs a hook at the next commit, and
  * `core.hooksPath` or `core.fsmonitor` in a git config runs a command
  * anywhere: the config of a submodule (`.git/modules`) and the
- * `config.worktree` of a linked worktree too. A pattern does not hold a
- * rename of the `.git` folder above it, so the checkout of the thread gets
- * exact rules too (`readCheckoutDeny`).
+ * `config.worktree` of a linked worktree too. A file that sends git to
+ * another place sends it to another config: `commondir`, a worktree's
+ * `gitdir`, the `alternates` of the object store, and the legacy
+ * `branches` and `remotes` URL files (gitrepository-layout(5)). A pattern
+ * does not hold a rename of the `.git` folder above it, so the checkout of
+ * the thread gets exact rules too (`readCheckoutDeny`).
  * Husky, lefthook and pre-commit name the commands of the hooks. A project
  * `.claude/settings.json` holds hooks too. VS Code runs a task of
  * `.vscode/tasks.json` with `"runOn": "folderOpen"`.
@@ -64,6 +83,17 @@ const ANY_DEPTH = [
   "**/.git/modules/**/hooks/**",
   "**/.git/modules/**/config",
   "**/.git/worktrees/*/config.worktree",
+  "**/.git/commondir",
+  "**/.git/worktrees/*/commondir",
+  "**/.git/worktrees/*/gitdir",
+  "**/.git/modules/**/commondir",
+  "**/.git/objects/info/alternates",
+  "**/.git/objects/info/http-alternates",
+  "**/.git/modules/**/objects/info/alternates",
+  "**/.git/modules/**/objects/info/http-alternates",
+  "**/.git/branches/**",
+  "**/.git/remotes/**",
+  "**/.git/info/grafts",
   "**/.husky/**",
   "**/lefthook.yml",
   "**/.lefthook.yml",
@@ -86,7 +116,7 @@ const ANY_DEPTH = [
 export function denyLaterRun(home = homedir(), env: Env = process.env) {
   const files: string[] = []
   const folders: string[] = []
-  const configHome = env.XDG_CONFIG_HOME ?? join(home, ".config")
+  const configHome = env.XDG_CONFIG_HOME || join(home, ".config")
   const configHomes = unique([configHome, join(home, ".config")])
 
   // Claude Code: its hooks, plugins and MCP servers run in its next
@@ -115,10 +145,12 @@ export function denyLaterRun(home = homedir(), env: Env = process.env) {
   folders.push(join(home, ".ssh"))
   folders.push(env.AGENTS_RUNNER_LOGS ?? defaultLogFolder(home))
 
-  // The global git config: `core.hooksPath`, `core.fsmonitor`,
-  // `core.pager` or a `!` alias runs a command in each checkout.
+  // The global and system git config: `core.hooksPath`, `core.fsmonitor`,
+  // `core.pager` or a `!` alias runs a command in each checkout. Git reads
+  // a relative path in these variables from the cwd of each git, so no rule
+  // can pin it (a gap of runner spec 5.9).
   files.push(join(home, ".gitconfig"))
-  if (env.GIT_CONFIG_GLOBAL) files.push(env.GIT_CONFIG_GLOBAL)
+  files.push(...absolute([env.GIT_CONFIG_GLOBAL, env.GIT_CONFIG_SYSTEM]))
   folders.push(...configHomes.map((folder) => join(folder, "git")))
 
   for (const path of [...files, ...folders].map((path) => resolvePath(path))) {
@@ -149,63 +181,100 @@ const MAX_INCLUDE_DEPTH = 5
 /** The most config files that the read of the global git config opens. */
 const MAX_INCLUDE_FILES = 20
 
+/** The time that the read of the git config includes takes at most. */
+const INCLUDE_READ_MS = 10_000
 /**
- * The exact `Edit` rules of the checkout that holds `cwd`, and of each file
- * that the global git config includes. The driver reads them once, as it
- * starts, with the runner's git:
- * - A linked worktree's `.git` file names its git folder. A thread that
- *   points it at a folder of its own makes git run that folder's
- *   `core.fsmonitor` at the next `git status`.
+ * The largest config file that the include read opens: the tail of git's
+ * output that the runner keeps (`OUTPUT_TAIL_BYTES` of the git module).
+ */
+const MAX_CONFIG_BYTES = 65_536
+/** The largest `.git` file or `commondir` file that the walk reads. */
+const MAX_POINTER_BYTES = 4096
+
+/**
+ * The exact `Edit` rules of the checkout that holds `cwd`, of the system
+ * git config, and of each file that the global or system git config
+ * includes. The driver reads them once, as it starts, with the runner's
+ * git:
+ * - A linked worktree's `.git` file names its git folder, and `commondir`
+ *   names the shared one. A thread that points either at a folder of its
+ *   own makes git run that folder's `core.fsmonitor` at the next
+ *   `git status`.
  * - The shared `config` and `hooks`, and the `config.worktree` of the work
  *   tree. A pattern at any depth does not hold a rename of the `.git`
  *   folder above it, but the sandbox refuses to move a folder above an
  *   exact rule (live run of Claude Code 2.1.332).
+ * - The system config runs code as the global config does
+ *   (`git var GIT_CONFIG_SYSTEM`). Homebrew's belongs to the owner.
  * - A file that `include.path` or `includeIf.<condition>.path` names runs
- *   code as the global config does.
- * It never rejects: a git that does not run gives no checkout rules.
+ *   code as the config that names it does.
+ * Each `.git` entry from `cwd` up to `/` gets its rules from its own bytes
+ * too (`walkGitEntries`), so a checkout that git cannot read still gets
+ * them. It never rejects.
  */
 export async function readCheckoutDeny(
   cwd: string,
   home = homedir(),
   env: Env = process.env,
 ): Promise<string[]> {
-  const [folders, includes] = await Promise.all([
+  const [folders, system] = await Promise.all([
     gitFolders(cwd),
-    readIncludes(gitConfigFiles(home, env), home),
+    systemConfig(cwd),
   ])
-  const files = [...includes]
+  const systemFiles = unique([
+    system ?? undefined,
+    ...absolute([env.GIT_CONFIG_SYSTEM]),
+  ])
+  const includes = await readIncludes(
+    [...gitConfigFiles(home, env), ...systemFiles],
+    home,
+  )
+  const files = [...systemFiles, ...includes]
   const hooks: string[] = []
+  const walked = walkGitEntries(cwd)
+  files.push(...walked.files)
+  hooks.push(...walked.hooks)
   if (folders !== null) {
     const dotGit = join(folders.top, ".git")
     if (isFile(dotGit)) files.push(dotGit)
     files.push(join(folders.common, "config"))
     files.push(join(folders.gitDir, "config.worktree"))
+    files.push(join(folders.gitDir, "commondir"))
+    files.push(join(folders.common, "commondir"))
     hooks.push(join(folders.common, "hooks"))
+  } else if (walked.files.length > 0) {
+    console.warn(
+      `git could not read the checkout of ${cwd}, so its deny rules come from the .git entries above it`,
+    )
   }
   return unique(rulesOf(files, hooks))
 }
 
 /** The global git config files, which git reads in each checkout. */
 function gitConfigFiles(home: string, env: Env): string[] {
-  const configHome = env.XDG_CONFIG_HOME ?? join(home, ".config")
+  const configHome = env.XDG_CONFIG_HOME || join(home, ".config")
   return unique([
     join(home, ".gitconfig"),
     join(configHome, "git", "config"),
     join(home, ".config", "git", "config"),
-    env.GIT_CONFIG_GLOBAL,
+    ...absolute([env.GIT_CONFIG_GLOBAL]),
   ])
 }
 
 /**
  * Each file that the config files include, at most `MAX_INCLUDE_DEPTH`
- * includes deep and with at most `MAX_INCLUDE_FILES` files read. It reads a
- * file only when its real path is in the home folder: a path outside gets
- * its rule but is not opened. Each condition of `includeIf` counts as met.
+ * includes deep, with at most `MAX_INCLUDE_FILES` files read, and in at
+ * most `INCLUDE_READ_MS` in all. It always reads the roots. It reads an
+ * included file only when its real path is in the home folder: a path
+ * outside gets its rule but is not opened. It opens only a regular file of
+ * at most `MAX_CONFIG_BYTES`: a FIFO would hold git until its time limit,
+ * and a larger output is cut. Each condition of `includeIf` counts as met.
  */
 async function readIncludes(
   roots: readonly string[],
   home: string,
 ): Promise<string[]> {
+  const deadline = Date.now() + INCLUDE_READ_MS
   const realHome = realOf(resolvePath(home))
   const found = new Set<string>()
   const read = new Set<string>()
@@ -215,11 +284,16 @@ async function readIncludes(
     for (const file of level) {
       const real = realOf(file)
       if (read.has(real) || read.size >= MAX_INCLUDE_FILES) continue
-      if (real !== realHome && !real.startsWith(`${realHome}/`)) continue
+      const inHome = real === realHome || real.startsWith(`${realHome}/`)
+      if (depth > 0 && !inHome) continue
+      if (!isSmallFile(real, MAX_CONFIG_BYTES)) continue
+      const left = deadline - Date.now()
+      if (left <= 0) return [...found]
       read.add(real)
       // One file at a time, so the count bound holds.
-      for (const value of await includePaths(file)) {
+      for (const value of await includePaths(file, left)) {
         const target = includeTarget(value, file, home)
+        if (target === null) continue
         found.add(target)
         next.push(target)
       }
@@ -231,14 +305,113 @@ async function readIncludes(
 
 /**
  * The path that an include names, as git reads it: `~/` starts at the home
- * folder, and a relative path starts at the folder of the file that holds
- * the include.
+ * folder, `~user/` at the home folder of that user, and a relative path
+ * starts at the folder of the file that holds the include. Null for the
+ * home folder of another user, which the runner cannot write.
  */
-function includeTarget(value: string, file: string, home: string): string {
+function includeTarget(
+  value: string,
+  file: string,
+  home: string,
+): string | null {
   if (value === "~" || value.startsWith("~/")) {
     return join(home, value.slice(1))
   }
+  if (value.startsWith("~")) {
+    const slash = value.indexOf("/")
+    const user = slash === -1 ? value.slice(1) : value.slice(1, slash)
+    const own = ownUser()
+    if (own === null || user !== own.username) return null
+    return join(own.homedir, slash === -1 ? "" : value.slice(slash))
+  }
   return resolvePath(dirname(file), value)
+}
+
+/** The user that the runner runs as, else null when the system has none. */
+function ownUser(): { username: string; homedir: string } | null {
+  try {
+    const { username, homedir: folder } = userInfo()
+    return { username, homedir: folder }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The rules of each `.git` entry from `cwd` up to `/`, read from its own
+ * bytes and never with git, so that a checkout that git cannot read (a
+ * broken `HEAD`) still gets them. A `.git` folder gets its `config`,
+ * `commondir`, `config.worktree` and `hooks`. A `.git` file gets its own
+ * rule, and the git folder that its `gitdir:` line names gets the same as
+ * a `.git` folder. The shared folder that a `commondir` names gets its
+ * `config`, `commondir` and `hooks`. It walks from the real path of `cwd`
+ * too.
+ */
+function walkGitEntries(cwd: string): { files: string[]; hooks: string[] } {
+  const files: string[] = []
+  const hooks: string[] = []
+  const start = resolvePath(cwd)
+  for (const from of unique([start, realOf(start)])) {
+    for (let folder = from; ; folder = dirname(folder)) {
+      const dotGit = join(folder, ".git")
+      if (isFolder(dotGit)) {
+        // No rule on the folder itself: git writes inside it at each commit.
+        pinGitFolder(dotGit, files, hooks)
+      } else if (isSmallFile(dotGit, MAX_POINTER_BYTES)) {
+        files.push(dotGit)
+        const line = readSmall(dotGit)
+          ?.split("\n")
+          .find((text) => text.startsWith("gitdir: "))
+        const gitDir = line?.slice("gitdir: ".length).trim()
+        if (gitDir) pinGitFolder(resolvePath(folder, gitDir), files, hooks)
+      }
+      if (dirname(folder) === folder) break
+    }
+  }
+  return { files: unique(files), hooks: unique(hooks) }
+}
+
+/** Adds the rules of one git folder and of the shared folder it names. */
+function pinGitFolder(gitDir: string, files: string[], hooks: string[]) {
+  files.push(join(gitDir, "config"))
+  files.push(join(gitDir, "commondir"))
+  files.push(join(gitDir, "config.worktree"))
+  hooks.push(join(gitDir, "hooks"))
+  const commonDir = readSmall(join(gitDir, "commondir"))?.trim()
+  if (!commonDir) return
+  const common = resolvePath(gitDir, commonDir)
+  files.push(join(common, "config"))
+  files.push(join(common, "commondir"))
+  hooks.push(join(common, "hooks"))
+}
+
+/** The text of a regular file of at most `MAX_POINTER_BYTES`, else null. */
+function readSmall(path: string): string | null {
+  if (!isSmallFile(path, MAX_POINTER_BYTES)) return null
+  try {
+    return readFileSync(path, "utf8")
+  } catch {
+    return null
+  }
+}
+
+/** Whether the path, through any link, is a regular file of at most `bytes`. */
+function isSmallFile(path: string, bytes: number): boolean {
+  try {
+    const stat = statSync(path)
+    return stat.isFile() && stat.size <= bytes
+  } catch {
+    return false
+  }
+}
+
+/** Whether the path, through any link, is a folder. */
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
 }
 
 /** Whether the path is a file, not a folder or a link. */
@@ -294,6 +467,11 @@ function realOf(path: string, links = 0): string {
   }
   const parent = dirname(path)
   return parent === path ? path : join(realOf(parent, links), basename(path))
+}
+
+/** The absolute paths of the values: git reads a relative one from its cwd. */
+function absolute(values: readonly (string | undefined)[]): string[] {
+  return unique(values).filter((value) => isAbsolute(value))
 }
 
 /** The values with no `undefined` and no empty string, each once. */

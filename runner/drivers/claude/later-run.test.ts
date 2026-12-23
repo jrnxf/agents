@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import {
   mkdirSync,
   mkdtempSync,
@@ -111,8 +111,10 @@ describe("the deny rules of the places that run code later", () => {
     // Bug: a thread writes a git hook, or a git config that sets
     // `core.hooksPath` or `core.fsmonitor`, in another checkout, a submodule
     // or a linked worktree, and git runs it at the next commit or
-    // `git status` of the owner. A hook manager file names the commands of
-    // the hooks.
+    // `git status` of the owner. A file that sends git to another git
+    // folder or object store (`commondir`, `gitdir`, `alternates`, the
+    // legacy URL files) sends it to another config. A hook manager file
+    // names the commands of the hooks.
     const rules = denyLaterRun(HOME, {})
 
     expect(
@@ -125,6 +127,17 @@ describe("the deny rules of the places that run code later", () => {
         `${HOME}/src/other/.git/modules/sub/hooks/pre-commit`,
         `${HOME}/src/other/.git/modules/a/modules/b/config`,
         `${HOME}/src/other/.git/worktrees/wt/config.worktree`,
+        `${HOME}/src/other/.git/commondir`,
+        `${HOME}/src/other/.git/worktrees/wt/commondir`,
+        `${HOME}/src/other/.git/worktrees/wt/gitdir`,
+        `${HOME}/src/other/.git/modules/sub/commondir`,
+        `${HOME}/src/other/.git/objects/info/alternates`,
+        `${HOME}/src/other/.git/objects/info/http-alternates`,
+        `${HOME}/src/other/.git/modules/sub/objects/info/alternates`,
+        `${HOME}/src/other/.git/modules/sub/objects/info/http-alternates`,
+        `${HOME}/src/other/.git/branches/origin`,
+        `${HOME}/src/other/.git/remotes/origin`,
+        `${HOME}/src/other/.git/info/grafts`,
         `${HOME}/src/other/.husky/pre-commit`,
         `${HOME}/src/other/lefthook.yml`,
         `${HOME}/src/other/.pre-commit-config.yaml`,
@@ -161,7 +174,8 @@ describe("the deny rules that the driver reads as it starts", () => {
     // Bug: a thread in a linked worktree writes `gitdir:` in its `.git`
     // file to name a folder of its own, or renames the `.git` folder of the
     // main checkout past the patterns at any depth, then edits the config.
-    // Git runs that config's `core.fsmonitor` at the next `git status`. The
+    // Or it rewrites a `commondir` to name a git folder of its own. Git
+    // runs that config's `core.fsmonitor` at the next `git status`. The
     // sandbox refuses to move a folder above an exact rule, so these rules
     // name each path exactly.
     const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-git-")))
@@ -181,6 +195,8 @@ describe("the deny rules that the driver reads as it starts", () => {
           join(main, ".git", "config"),
           join(main, ".git", "hooks", "pre-commit"),
           join(main, ".git", "worktrees", "tree", "config.worktree"),
+          join(main, ".git", "worktrees", "tree", "commondir"),
+          join(main, ".git", "commondir"),
         ]),
       ).toEqual([])
     } finally {
@@ -188,11 +204,45 @@ describe("the deny rules that the driver reads as it starts", () => {
     }
   })
 
+  test("a linked worktree that git cannot read still gets the rules of its .git file and its shared config", async () => {
+    // Bug: one session breaks the `HEAD` of its worktree, so the read with
+    // git fails as the next session starts and gives no rules. That session
+    // then points the `.git` file or `commondir` at a folder of its own.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-walk-")))
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const main = join(root, "main")
+      const tree = join(root, "tree")
+      mkdirSync(main)
+      git(main, "init", "-q")
+      git(main, "commit", "-q", "--allow-empty", "-m", "first")
+      git(main, "worktree", "add", "-q", tree)
+      writeFileSync(join(main, ".git", "worktrees", "tree", "HEAD"), "broken\n")
+
+      const rules = await readCheckoutDeny(tree, join(root, "home"), {})
+
+      expect(
+        uncovered(rules, [
+          join(tree, ".git"),
+          join(main, ".git", "worktrees", "tree", "commondir"),
+          join(main, ".git", "config"),
+          join(main, ".git", "hooks", "pre-commit"),
+        ]),
+      ).toEqual([])
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test("a thread cannot edit a file that the global git config includes, and the read stays in the home folder", async () => {
     // Bug: a thread edits a file that `~/.gitconfig` includes, to set
-    // `core.fsmonitor` for each checkout of the owner. The read follows
-    // includes only inside the home folder: a file outside gets its rule
-    // but is not opened, so the file that it includes gets no rule.
+    // `core.fsmonitor` for each checkout of the owner, or edits the system
+    // config, or a file that it includes. The read always opens the global
+    // and system configs. It follows includes only inside the home folder:
+    // a file outside gets its rule but is not opened, so the file that it
+    // includes gets no rule.
     const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-inc-")))
     try {
       const home = join(root, "home")
@@ -210,14 +260,20 @@ describe("the deny rules that the driver reads as it starts", () => {
       )
       writeFileSync(join(home, "b.inc"), "[include]\n\tpath = ~/.gitconfig\n")
       writeFileSync(join(outside, "c.inc"), "[include]\n\tpath = d.inc\n")
+      const system = join(outside, "gitconfig")
+      writeFileSync(system, `[include]\n\tpath = ${home}/system.inc\n`)
 
-      const rules = await readCheckoutDeny(root, home, {})
+      const rules = await readCheckoutDeny(root, home, {
+        GIT_CONFIG_SYSTEM: system,
+      })
 
       expect(
         uncovered(rules, [
           join(home, "inc", "a.inc"),
           join(home, "b.inc"),
           join(outside, "c.inc"),
+          system,
+          join(home, "system.inc"),
         ]),
       ).toEqual([])
       expect(covers(rules, join(outside, "d.inc"))).toBe(false)
