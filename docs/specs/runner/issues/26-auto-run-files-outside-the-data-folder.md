@@ -19,7 +19,7 @@ The strings show more protection than the two lists, below the session folder an
 
 - **Files that exist below the session folder.** The sandbox searches the session folder with `rg --files --hidden --no-ignore --max-depth <n+1>`, with an `--iglob` for each name of the sandbox list, `**/<folder>/**` for each protected folder, `**/.git/hooks/**`, `**/.git/HEAD` and `**/.git/config`. So such a file is protected down to a depth limit (3 by default in the code). The search sits next to the code of the Linux sandbox, so it may hold only there.
 - **Placeholders above it.** A string says that the sandbox "creates 0-byte placeholder files, such as `.mcp.json` and `.claude/settings.json`, where those files were missing in the working directory and the folders above it".
-- **Paths it always protects.** The text of `allowNestedUserNamespaces` names "the paths the sandbox always write-protects (such as .claude/settings.json, git hooks and git config)".
+- **Paths it always protects.** The text of `allowNestedUserNamespaces` names "the paths the sandbox always write-protects (such as .claude/settings.json, git hooks and git config)". The same text starts with "Linux/WSL only", so this claim may hold only on Linux.
 
 A third list names `~/.gitconfig`, `~/.config/git`, `~/.local/bin`, the Claude Code config folder and more. It sits in a function that reads `GITHUB_WORKSPACE`, `GITHUB_EVENT_PATH` and `~/actions-runner`, so it is probably the setup for GitHub Actions, not a protection that holds for the runner. Nothing in this section is checked in a live run yet.
 
