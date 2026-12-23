@@ -163,15 +163,21 @@ function freePort(): Promise<number> {
 
 // The settings trade durability for speed: the cluster lives for one test run.
 //
-// `jit=off` is not for speed on the usual test. A test that forbids a scan
-// (`SET enable_seqscan = off`) gets a plan that costs more than 1e10, because
-// Postgres adds that cost to a disabled node. The plan is then far above
-// `jit_above_cost`, and an EXPLAIN of it starts LLVM in the backend, which
-// loads libLLVM from disk and compiles the plan. A normal test query costs far
-// less than `jit_above_cost`, so a test like this one is where the JIT starts,
-// on a backend that has never used it.
+// `jit=off` is not for speed on the usual test. A test that forbids a plan node
+// (for example `SET enable_sort = off` on a query that ends in an ORDER BY)
+// gets a plan that costs more than 1e10, because Postgres adds that cost to a
+// disabled node. A plan that must use the disabled node, such as the Sort of an
+// ORDER BY, is then far above `jit_above_cost`. An EXPLAIN of it starts LLVM in
+// the backend, which loads libLLVM from disk and compiles the plan. Forbidding
+// a seq scan alone does not do this when an index serves the plan: that plan
+// costs a few thousand. A normal test query also costs far less than
+// `jit_above_cost`, so a test with a disabled node is where the JIT starts, on
+// a backend that has never used it. The setting is a guard for such tests.
 // Measured on the CI image (Postgres 17.12, 4 cores, cold page cache) for the
-// test "reads the samples through the window index", 20 runs each:
+// old version of the test "reads the samples through the window index", which
+// disabled the sort, 20 runs each. A busy loop is one process that spins on a
+// core, so 48 and 96 loops on 4 cores are 12 and 24 times oversubscribed, far
+// above the load of a CI job:
 //
 //   load                  JIT on                       JIT off
 //   none                  0.4s to 0.6s (one 3.9s)      3ms to 7ms
