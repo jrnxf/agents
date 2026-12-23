@@ -49,6 +49,43 @@ type Env = Record<string, string | undefined>
 /** The rc files that zsh reads, from `ZDOTDIR` or the home folder. */
 const ZSH_FILES = [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"]
 
+/**
+ * Each hook name of githooks(5), git 2.54.0. A folder that a
+ * `core.hooksPath` names, but that is too wide for a folder rule, gets a rule
+ * for each of these names. A later git can add a name, so the runner log
+ * names each such folder.
+ */
+const HOOK_NAMES = [
+  "applypatch-msg",
+  "pre-applypatch",
+  "post-applypatch",
+  "pre-commit",
+  "pre-merge-commit",
+  "prepare-commit-msg",
+  "commit-msg",
+  "post-commit",
+  "pre-rebase",
+  "post-checkout",
+  "post-merge",
+  "pre-push",
+  "pre-receive",
+  "update",
+  "proc-receive",
+  "post-receive",
+  "post-update",
+  "reference-transaction",
+  "push-to-checkout",
+  "pre-auto-gc",
+  "post-rewrite",
+  "sendemail-validate",
+  "fsmonitor-watchman",
+  "p4-changelist",
+  "p4-prepare-changelist",
+  "p4-post-changelist",
+  "p4-pre-submit",
+  "post-index-change",
+]
+
 /** The rc files that bash and sh read from the home folder. */
 const BASH_FILES = [
   ".bashrc",
@@ -228,9 +265,11 @@ const MAX_POINTER_BYTES = 4096
  *   reads it at a commit (`hooksPath`), and each value of the global and
  *   system configs and their includes, whatever the condition. A relative
  *   value counts in each submodule too. A value that git cannot read, that
- *   is empty or `%(prefix)/`, or whose rule would cover a git folder of the
- *   checkout (`.`, `.git`, `~`) or a whole submodule work tree gets no
- *   rule, with a warning.
+ *   is empty or `%(prefix)/` gets no rule, with a warning. A folder that is
+ *   too wide for a folder rule, as it holds a git folder of the checkout or
+ *   the home folder (`.`, `.git`, `~`), is in a git folder but not in a hooks
+ *   folder (`.git/objects`), or is the top of a work tree, gets a rule for
+ *   each hook name only (`HOOK_NAMES`), with a warning.
  * Each `.git` entry from `cwd` up to `/` gets its rules from its own bytes
  * too (`walkGitEntries`), so a checkout that git cannot read still gets
  * them. It never rejects.
@@ -299,6 +338,28 @@ export async function readCheckoutDeny(
           form === place || form === "/" || place.startsWith(`${form}/`),
       ),
     )
+  // A folder rule on the home folder or a folder above it denies each write
+  // there.
+  const homeForms = withReal([home]).map((path) => path.toLowerCase())
+  const overHome = (path: string) =>
+    forms(path).some((form) =>
+      homeForms.some(
+        (place) =>
+          form === place || form === "/" || place.startsWith(`${form}/`),
+      ),
+    )
+  // The stock hooks folders, where a folder rule blocks no write of git.
+  const hookPlaces = (
+    folders === null
+      ? []
+      : withReal([join(folders.gitDir, "hooks"), join(folders.common, "hooks")])
+  ).map((path) => path.toLowerCase())
+  const inHooks = (path: string) =>
+    forms(path).some((form) =>
+      hookPlaces.some(
+        (place) => form === place || form.startsWith(`${place}/`),
+      ),
+    )
   const submodules: string[] = []
   if (folders !== null) {
     const modules = await submodulePaths(folders.top)
@@ -332,6 +393,8 @@ export async function readCheckoutDeny(
   const ownPath = ownHooks.read ? ownHooks.path : null
   const values = [...(ownPath === null ? [] : [ownPath]), ...includeHooks]
   const noRule: string[] = []
+  const namesOnly: string[] = []
+  const noWide: string[] = []
   const hookFolders: string[] = []
   // `unique` drops an empty value, which must still get its warning.
   for (const value of new Set(values)) {
@@ -374,15 +437,23 @@ export async function readCheckoutDeny(
       // whole work tree, such as `.` in a submodule.
       const whole =
         base !== null && (place === base || base.startsWith(`${place}/`))
-      if (overGit(place)) {
-        noRule.push(
-          `${shown} (a rule on ${place} would block git in the checkout)`,
-        )
-      } else if (whole) {
-        noRule.push(
-          `${shown} (a rule on ${place} would deny the whole work tree there)`,
-        )
-      } else hookFolders.push(place)
+      const wide =
+        overGit(place) || (inGit(place) && !inHooks(place))
+          ? "would block git in the checkout"
+          : overHome(place)
+            ? "would deny the whole home folder"
+            : whole
+              ? "would deny the whole work tree there"
+              : null
+      if (wide === null) {
+        hookFolders.push(place)
+        continue
+      }
+      // Git writes no file with a hook name, so these rules block no write
+      // of git.
+      files.push(...HOOK_NAMES.map((name) => join(place, name)))
+      namesOnly.push(place)
+      noWide.push(`${shown} (a rule on ${place} ${wide})`)
     }
   }
   hooks.push(...hookFolders)
@@ -402,6 +473,11 @@ export async function readCheckoutDeny(
       `For the checkout of ${cwd}, this core.hooksPath gets no rule: ${unique(noRule).join(", ")}`,
     )
   }
+  if (noWide.length > 0) {
+    console.warn(
+      `For the checkout of ${cwd}, this core.hooksPath gets a rule only for each hook name of git 2.54.0, so a hook that a later git adds is open there: ${unique(noWide).join(", ")}`,
+    )
+  }
   // A glob character in a folder name above a rule leaves that folder free
   // to move. A folder rule is not exact, so the folder's own name counts.
   const loose = [
@@ -409,6 +485,7 @@ export async function readCheckoutDeny(
       .map((sub) => join(top ?? "/", sub, ".git"))
       .filter((path) => globAbove(path)),
     ...hookFolders.filter((folder) => globAbove(join(folder, "_"))),
+    ...namesOnly.filter((place) => globAbove(join(place, "pre-commit"))),
   ]
   if (loose.length > 0) {
     console.warn(

@@ -350,17 +350,40 @@ describe("the deny rules that the driver reads as it starts", () => {
       )
       // A value of `.git` or `.` must not deny the git folder (each commit
       // writes `.git/index.lock`) or a whole work tree.
+      // Bug: `.git/objects` got a folder rule, and `.` got none, so a thread
+      // could write `<top>/pre-commit`. Each such folder gets a rule for each
+      // hook name instead.
       const warn = spyOn(console, "warn").mockImplementation(() => undefined)
       try {
-        for (const value of [".git", "."]) {
+        const hooksAt: Record<string, string[]> = {
+          ".git": [".git"],
+          ".": ["", "sub"],
+          ".git/objects": [".git/objects"],
+        }
+        for (const [value, places] of Object.entries(hooksAt)) {
           git(repo, "config", "core.hooksPath", value)
           const again = await readCheckoutDeny(repo, join(root, "home"), {})
-          const wide = [".git/**", "**", "sub/**"].map(
+          const wide = [".git/**", "**", "sub/**", ".git/objects/**"].map(
             (tail) => `Edit(/${repo}/${tail})`,
           )
           expect(again.filter((rule) => wide.includes(rule))).toEqual([])
+          const hooks = places.map((place) => join(repo, place, "pre-commit"))
+          expect(uncovered(again, hooks)).toEqual([])
+          expect(covers(again, join(repo, ".git", "index.lock"))).toBe(false)
           expect(String(warn.mock.calls.at(-1)?.[0])).toContain(`${value} (`)
         }
+        // Bug: `~` for a checkout outside the home folder denied each write
+        // in the home folder, with no warning.
+        git(repo, "config", "--unset", "core.hooksPath")
+        const home = join(root, "home")
+        mkdirSync(home)
+        writeFileSync(join(home, ".gitconfig"), "[core]\n\thooksPath = ~\n")
+        const again = await readCheckoutDeny(repo, home, {})
+        expect(covers(again, join(home, "notes.txt"))).toBe(false)
+        expect(covers(again, join(home, "pre-commit"))).toBe(true)
+        expect(String(warn.mock.calls.at(-1)?.[0])).toContain(
+          `~ (a rule on ${home} would deny the whole home folder)`,
+        )
       } finally {
         warn.mockRestore()
       }
