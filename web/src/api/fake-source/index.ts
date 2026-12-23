@@ -11,12 +11,13 @@
 import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
 import { acpAgentsModule } from "./acp-agents"
-import { attachmentsModule } from "./attachments"
+import { attachmentsModule, seedFile } from "./attachments"
 import { asleep } from "./fixtures/asleep"
 import { cards } from "./fixtures/cards"
 import { bugChild, childSteps, testsChild } from "./fixtures/child-steps"
 import { noCancel, sendOff, takesFiles } from "./fixtures/controls"
 import { cutRetry, cutWaits } from "./fixtures/cut-turns"
+import { entryLimit } from "./fixtures/entry-limit"
 import { failed } from "./fixtures/failed"
 import { folderOnly } from "./fixtures/folder-only"
 import { ownerCases } from "./fixtures/owner-cases"
@@ -88,6 +89,8 @@ export const fixtures: FakeFixture[] = [
   childSteps,
   bugChild,
   testsChild,
+  // The size limit of an entry (thread protocol issue 15).
+  entryLimit,
 ]
 
 /** The id of the fake runner. */
@@ -128,6 +131,9 @@ export function loadFixture(
     })
   }
   if (fixture.gaps !== undefined) store.setGaps(fixture.id, fixture.gaps(now))
+  for (const file of fixture.files ?? []) {
+    seedFile(file.id, file.name, file.text)
+  }
 }
 
 export function createFakeSource(

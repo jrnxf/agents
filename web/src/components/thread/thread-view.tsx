@@ -618,12 +618,25 @@ function topMessage(view: HTMLElement): string | null {
  * does not take the focus (spec 5.9). It runs before the first paint, after
  * the items are in place.
  */
-function RestoreScroll({ anchor }: { anchor: string }) {
+function RestoreScroll({
+  anchor,
+  scrollRef,
+}: {
+  anchor: string
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
   const { scrollToMessage, scrollToEnd } = useConversationScroller()
   React.useLayoutEffect(() => {
+    if (scrollToMessage(anchor, { align: "start" })) return
     // A message that is gone (a log that the runner cut) opens at the end.
-    if (!scrollToMessage(anchor, { align: "start" })) scrollToEnd()
-  }, [anchor, scrollToMessage, scrollToEnd])
+    // At the mount of the turns, `AfterComposer` scrolls to the end again
+    // after the editor mounts.
+    scrollToEnd()
+    scrollRef.current = () => scrollToEnd()
+    return () => {
+      scrollRef.current = null
+    }
+  }, [anchor, scrollRef, scrollToMessage, scrollToEnd])
   return null
 }
 
@@ -642,15 +655,52 @@ function turnOfSeq(
   )
 }
 
+/** Gives `AfterComposer` the scroll to the end of the conversation. */
+function EndScroll({
+  scrollRef,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
+  const { scrollToEnd } = useConversationScroller()
+  React.useLayoutEffect(() => {
+    scrollRef.current = () => scrollToEnd()
+    return () => {
+      scrollRef.current = null
+    }
+  }, [scrollRef, scrollToEnd])
+  return null
+}
+
+/**
+ * The composer comes after the turns in the tree, so its editor mounts in a
+ * layout effect after the first scroll of the conversation to its end. That
+ * scroll lands short by the height of the editor and its draft, and a resize
+ * scroll moves the view one frame later. This part comes after the composer,
+ * so its layout effect scrolls to the end again after the editor mounts, and
+ * before the first paint.
+ */
+function AfterComposer({
+  scrollRef,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+}) {
+  React.useLayoutEffect(() => {
+    scrollRef.current?.()
+  }, [scrollRef])
+  return null
+}
+
 function Turns({
   turns,
   threadId,
   jump,
+  endScrollRef,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
   /** The turn that a hit of the log search opens at, and its history key. */
   jump: { turn: string; key: string } | undefined
+  endScrollRef: React.RefObject<(() => void) | null>
 }) {
   // Read once: the view opens where the owner left it, or at the turn of a
   // hit of the log search.
@@ -718,9 +768,15 @@ function Turns({
         </ConversationContent>
       </Conversation>
       {jump !== undefined ? (
-        <RestoreScroll key={jump.key} anchor={jump.turn} />
+        <RestoreScroll
+          key={jump.key}
+          anchor={jump.turn}
+          scrollRef={endScrollRef}
+        />
+      ) : restore !== undefined ? (
+        <RestoreScroll anchor={restore} scrollRef={endScrollRef} />
       ) : (
-        restore !== undefined && <RestoreScroll anchor={restore} />
+        <EndScroll scrollRef={endScrollRef} />
       )}
     </ConversationProvider>
   )
@@ -757,6 +813,7 @@ export function ThreadView({
     [log, info, now, turns],
   )
   const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
+  const endScrollRef = React.useRef<(() => void) | null>(null)
   const jumpTurn =
     openAt === undefined ? undefined : turnOfSeq(log.entries, openAt.seq)
   const jump = React.useMemo(
@@ -847,6 +904,7 @@ export function ThreadView({
                     key={threadId}
                     turns={turns}
                     threadId={threadId}
+                    endScrollRef={endScrollRef}
                     jump={jump}
                   />
                 ) : (
@@ -857,6 +915,7 @@ export function ThreadView({
                 {slots.cards}
                 {slots.planLine}
                 {slots.composer}
+                {log.live && <AfterComposer scrollRef={endScrollRef} />}
               </div>
               {!phone && panelOpen && slots.panel}
             </div>
