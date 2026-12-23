@@ -49,6 +49,10 @@ The cleanup of issue 06 promises that no process of the agent runs after its tur
 
 1. "on Linux, a job that closes its descriptors and leaves in a double fork ends with its turn" (`runner/drivers/claude/process.test.ts`). It runs where a scope can start, which CI can: the scope check of `platform/repo/mirror.test.ts` passes there. It fails with the driver of main.
 
+## Follow-ups
+
+1. `runner/system/scope.test.ts` skips unless `$XDG_RUNTIME_DIR/bus` exists, so it skips on the host it describes: a host with no session bus. Only the `bus`-only check needs `bus`. Split the skip, so the `systemd/private` check also runs on a host with no `bus`. Also consider a real `systemd-run --user --scope --quiet --collect true` with the linked folder as `XDG_RUNTIME_DIR`. `probe()` keeps its first answer for the whole process, so today the test checks only the path, not that systemd answers on that socket.
+
 ## Dependencies
 
 Issue 06 (the shell records). Issue 22 (the mark). Issue 21 (PR 642) opened the gap for the home folder.
