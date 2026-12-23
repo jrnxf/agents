@@ -1,6 +1,8 @@
 // The watch of the power source. It reads `pmset -g pslog`, which macOS
 // drives with IOPSNotificationCreateRunLoopSource: it prints the source once
 // at start and again at each change, with no poll.
+import { systemTool } from "../system/tools"
+
 import type { PowerSource } from "./decide"
 import type { Child } from "./holder"
 
@@ -40,8 +42,9 @@ export function parseSource(line: string): PowerSource | null {
 //   trap is set, before p exists, and the trap kills nothing.
 const WRAP = `"$@" & p=$!; { read _; kill "$p" 2>/dev/null; } <&0 >/dev/null 2>&1 & r=$!; trap 'kill "$p" "$r" 2>/dev/null' EXIT; trap 'exit 0' TERM INT HUP; wait "$p"`
 
-const spawnStream: StartStream = (argv) =>
-  Bun.spawn(["/bin/sh", "-c", WRAP, "sh", ...argv], {
+// The program comes from the system folders, not from the PATH of the shell.
+const spawnStream: StartStream = ([name = "", ...args]) =>
+  Bun.spawn(["/bin/sh", "-c", WRAP, "sh", systemTool(name), ...args], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "ignore",

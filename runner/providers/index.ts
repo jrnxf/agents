@@ -1,4 +1,5 @@
 import { claudeModelOptions, claudeModes } from "../drivers/claude/choices"
+import { findOwnerTool } from "../system/tools"
 import { codexModes, codexProvider } from "./codex"
 
 import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
@@ -29,9 +30,7 @@ function embedsClaude(): boolean {
  * its PATH (checked on each read). Only the CLI knows its sign-in.
  */
 export function claudeProvider(): ProviderInfo {
-  const ready =
-    embedsClaude() ||
-    Bun.which("claude", { PATH: process.env.PATH ?? "" }) !== null
+  const ready = embedsClaude() || findOwnerTool("claude") !== null
   return {
     id: "claude",
     kind: "claude",
