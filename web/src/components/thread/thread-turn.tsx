@@ -724,13 +724,16 @@ function answerSource(
 }
 
 /**
- * The longest whole text, in UTF-8 bytes, that shows as Markdown. Claude,
- * ChatGPT and Gemini keep Markdown for a long answer, so this view does too,
- * up to a size where the Markdown blocks the page. Above it, the text shows
- * as plain text in the style of an answer. In a production build, the
- * longest task after the click was about 75ms for 90 KiB of Markdown and
- * about 100ms for 128 KiB. As plain text, 129 KiB made no long task and
- * 300 KiB about 210ms, which is the layout of the text alone.
+ * The longest whole text, in UTF-8 bytes, that shows as Markdown. Streamdown
+ * keeps Markdown for a long message: it parses the text into blocks and
+ * renders each block on its own (streamdown.ai/docs/memoization). So this
+ * view keeps it too, up to a size where the Markdown blocks the page. Above
+ * it, the text shows as plain text in the style of an answer. (Codex goes
+ * further for a long tool output: it shows the first lines and a count of
+ * the lines it leaves out.) In a production build, the longest task after
+ * the click was about 75ms for 90 KiB of Markdown and about 100ms for
+ * 128 KiB. As plain text, 129 KiB made no long task and 300 KiB about 210ms,
+ * which is the layout of the text alone.
  */
 const WHOLE_MARKDOWN_MAX = 128 * 1024
 
