@@ -15,8 +15,11 @@
 //   are one read.
 // - The live frames of a watched thread (deltas and snapshots, which the
 //   hub stores nowhere) wait in a queue of each stream, of at most
-//   `LIVE_QUEUE_MAX_BYTES`. A reader that lets the queue pass it gets the
-//   end of its stream, and reads again from its last cursor.
+//   `LIVE_QUEUE_MAX_BYTES`. A push past the bound closes the stream at
+//   once, with no wait for a pull: the stream lets go of its watch, so a
+//   reader that never reads again does not keep the live text of the
+//   runner on. The reader sees the end of the body after the texts that
+//   its socket holds, and reads again from its last cursor.
 
 import type { IdleTimeoutServer } from "@jrnxf/agents/chat/server"
 
@@ -183,12 +186,16 @@ export type PullStream = {
  * An SSE answer that pulls its texts from `frames`. Bun asks for the next
  * text only when the socket takes the text before, so `frames` runs at the
  * pace of the reader. `frames` gets the signal of the stream: it ends at
- * the abort, and each wait in it must end at the abort too.
+ * the abort, and each wait in it must end at the abort too. It also gets
+ * `close`, to end the stream from a callback with no wait for a pull.
  */
 export function pullStream(
   request: Request,
   server: IdleTimeoutServer | null,
-  frames: (signal: AbortSignal) => AsyncGenerator<string, void>,
+  frames: (
+    signal: AbortSignal,
+    close: () => void,
+  ) => AsyncGenerator<string, void>,
   onError: (error: unknown) => void,
 ): PullStream {
   // A stream is quiet between frames: the idle timeout must not end it.
@@ -196,9 +203,9 @@ export function pullStream(
   const abort = new AbortController()
   const closers: (() => void)[] = []
   const encoder = new TextEncoder()
-  const texts = frames(abort.signal)
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null
   let closed = false
+  const texts = frames(abort.signal, close)
 
   function close(): void {
     if (closed) return

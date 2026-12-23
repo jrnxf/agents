@@ -6,10 +6,12 @@ import {
   type Entry,
   type Log,
   PROTOCOL_VERSION,
+  PROTOCOL_VERSION_HEADER,
   summaryFactsOf,
   type ThreadSummary,
 } from "@jrnxf/agents/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { createConnection, type Socket } from "node:net"
 import { join } from "node:path"
 
 import { copyEntries, copyGone, GONE_KEEP_MS } from "../db/copy"
@@ -79,13 +81,16 @@ function send(
   path: string,
   as: Pick<SignedIn, "authorization"> | null,
   body?: unknown,
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   return fetch(new URL(path, base), {
     method,
     headers: {
       origin: base,
+      [PROTOCOL_VERSION_HEADER]: String(PROTOCOL_VERSION),
       ...(as === null ? {} : { authorization: as.authorization }),
       ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -98,6 +103,15 @@ async function codeOf(response: Response): Promise<string | undefined> {
     error?: { code?: string }
   }
   return body.code ?? body.error?.code
+}
+
+/** The status and code of an answer. A stream that opened gives its status only. */
+async function statusOf(response: Response): Promise<string> {
+  if (response.ok) {
+    await response.body?.cancel()
+    return String(response.status)
+  }
+  return `${response.status} ${await codeOf(response)}`
 }
 
 type Frame = { event: string; id: string | null; data: unknown }
@@ -117,7 +131,11 @@ type Stream = {
 async function openStream(path: string, as: SignedIn): Promise<Stream> {
   const abort = new AbortController()
   const response = await fetch(new URL(path, base), {
-    headers: { origin: base, authorization: as.authorization },
+    headers: {
+      origin: base,
+      authorization: as.authorization,
+      [PROTOCOL_VERSION_HEADER]: String(PROTOCOL_VERSION),
+    },
     signal: abort.signal,
   })
   expect(response.status).toBe(200)
@@ -467,6 +485,39 @@ test("a runner credential reads the copy", async () => {
   )
 })
 
+// Bug: an app of another protocol version reads the copy as if it spoke this
+// one, and shows wrong fields with no "update" words (protocol 5.10).
+test("an app of an unknown protocol version reads the copy", async () => {
+  const device = await signIn(db)
+  const id = crypto.randomUUID()
+  const paths: [string, string][] = [
+    ["GET", "/v1/threads"],
+    ["GET", "/v1/threads/events"],
+    ["GET", `/v1/threads/${id}/events`],
+    ["GET", `/v1/threads/${id}/history`],
+    ["PUT", `/v1/threads/${id}/seen`],
+  ]
+  const answers: string[] = []
+  for (const [method, path] of paths) {
+    const body = method === "PUT" ? { seq: 1 } : undefined
+    const newer = await send(method, path, device, body, {
+      [PROTOCOL_VERSION_HEADER]: String(PROTOCOL_VERSION + 1),
+    })
+    const bad = await send(method, path, device, body, {
+      [PROTOCOL_VERSION_HEADER]: "one",
+    })
+    answers.push(
+      `${method} ${path}: ${await statusOf(newer)}, ${await statusOf(bad)}`,
+    )
+  }
+  expect(answers).toEqual(
+    paths.map(
+      ([method, path]) =>
+        `${method} ${path}: 400 version_server, 400 version_header`,
+    ),
+  )
+})
+
 // Bug: a removed phone keeps reading the threads through the streams that it
 // opened before, and the Mac keeps sending the live text of the thread.
 test("a removed device keeps its copy streams", async () => {
@@ -539,6 +590,75 @@ test("a new entry waits for a reload", async () => {
   line.close()
 })
 
+/**
+ * Opens a thread stream on a raw socket, reads it up to `live`, then stops
+ * reading: the socket takes no more bytes, as a phone that went quiet.
+ */
+async function openStalled(path: string, as: SignedIn): Promise<Socket> {
+  const socket = createConnection({ host: "127.0.0.1", port: server.port })
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  let text = ""
+  socket.setEncoding("utf8")
+  socket.on("error", reject)
+  socket.on("data", (chunk: string) => {
+    text += chunk
+    if (!text.startsWith("HTTP/1.1 200")) {
+      reject(new Error(`The stream failed: ${text.slice(0, 40)}`))
+    } else if (text.includes("event: live\n")) {
+      socket.pause()
+      resolve()
+    }
+  })
+  socket.write(
+    `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n` +
+      `Origin: ${base}\r\n` +
+      `Authorization: ${as.authorization}\r\n` +
+      `${PROTOCOL_VERSION_HEADER}: ${PROTOCOL_VERSION}\r\n\r\n`,
+  )
+  await promise
+  return socket
+}
+
+// Bug: a phone that stops reading keeps its stream open for good, and the
+// Mac keeps sending the live text of the thread to the hub.
+test("a stalled reader keeps the live text on", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-stall", 1, 1)
+  const id = thread.summary.id
+  const line = await connect("mac-stall", [thread])
+  const socket = await openStalled(`/v1/threads/${id}/events`, device)
+  await line.next("watch", (watch) => watch.thread === id && watch.watched)
+
+  // Deltas well past the queue of the stream and the buffers of the socket,
+  // 1 MiB at a time, until the hub lets go of the watch.
+  const text = "x".repeat(256 * 1024)
+  const unwatched = () =>
+    line.received.some(
+      (frame) =>
+        frame.type === "watch" && frame.thread === id && !frame.watched,
+    )
+  for (let sent = 0; sent < 64 && !unwatched(); sent++) {
+    for (let index = 0; index < 4; index++) {
+      line.send({
+        type: "delta",
+        thread: id,
+        turn: "turn-2",
+        event: { type: "text.delta", step: 1, text, stored: false },
+      })
+    }
+    await Bun.sleep(10)
+  }
+  const stopped = await Promise.race([
+    line
+      .next("watch", (watch) => watch.thread === id && !watch.watched)
+      .then(() => "unwatched" as const),
+    Bun.sleep(2000).then(() => "still watched" as const),
+  ])
+  expect(stopped).toBe("unwatched")
+  socket.destroy()
+  line.close()
+})
+
 // Bug: a bad query reads the whole copy, or fails with a 500.
 test("a bad cursor, tail or mark fails with a 500", async () => {
   const device = await signIn(db)
@@ -595,13 +715,6 @@ test("a bad cursor, tail or mark fails with a 500", async () => {
     ],
     [
       "GET",
-      `/v1/threads/${id}/events?tail=${"9".repeat(400)}`,
-      undefined,
-      400,
-      "query_invalid",
-    ],
-    [
-      "GET",
       `/v1/threads/${id}/history?turns=0`,
       undefined,
       400,
@@ -640,9 +753,10 @@ test("a bad cursor, tail or mark fails with a 500", async () => {
   }
   expect(answers).toEqual([])
 
-  // A tail past the turns of the log reads the whole log, with no gap.
+  // A tail past the turns of the log reads the whole log, with no gap. A
+  // tail of any length is capped, as one past 1000 is.
   const tail = await openStream(
-    `/v1/threads/${id}/events?tail=99999999`,
+    `/v1/threads/${id}/events?tail=${"9".repeat(400)}`,
     device,
   )
   await tail.next("live")

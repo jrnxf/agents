@@ -13,6 +13,7 @@ import {
   NO_SUMMARY_FACTS,
   parseCursor as parseLogCursor,
   readArchived,
+  readRequestVersion,
   RENAME_MAX,
   seenBodySchema,
   type SummaryFacts,
@@ -703,6 +704,27 @@ function readWhole(text: string): number | null {
   return Number.isSafeInteger(value) ? value : null
 }
 
+/**
+ * A whole number from 0, at most `max`: a larger one, of any length, gives
+ * `max`. Null for any other text.
+ */
+function readCapped(text: string, max: number): number | null {
+  if (!wholeNumber.test(text)) return null
+  // A text past the safe integers gives a large number or Infinity.
+  return Math.min(Number(text), max)
+}
+
+/**
+ * The refusal of a request whose `Protocol-Version` the hub does not speak
+ * (protocol 5.10), as a runner gives it, or null.
+ */
+function versionRefusal(context: RouteContext): Response | null {
+  const version = readRequestVersion(context.request.headers)
+  return version.ok
+    ? null
+    : problem(400, `version_${version.update}`, version.message)
+}
+
 /** The cursor of a stream: `after=`, else the `Last-Event-ID` header. */
 function streamCursorOf(context: RouteContext): string | null {
   return (
@@ -807,7 +829,10 @@ function entryText(log: string, entry: Entry): string {
 function open(
   context: RouteContext,
   what: string,
-  frames: (signal: AbortSignal) => AsyncGenerator<string, void>,
+  frames: (
+    signal: AbortSignal,
+    close: () => void,
+  ) => AsyncGenerator<string, void>,
 ): Response {
   const stream = pullStream(
     context.request,
@@ -998,12 +1023,12 @@ function copyRoutes(deps: {
    */
   async function* threadFrames(
     signal: AbortSignal,
+    close: () => void,
     start: { thread: string; cursor: LogCursor | null; tail: number | null },
   ): AsyncGenerator<string, void> {
     const { thread, tail } = start
     const wake = createWake()
     let written = true
-    let overflow = false
     const queue = createLiveQueue()
     // Before the first read, so no write falls between the read and the wait.
     const offBus = bus.onThread(thread, () => {
@@ -1013,14 +1038,19 @@ function copyRoutes(deps: {
     // The first stream of the thread sends `watch` to its runner, and the
     // last one to close sends `watched: false` (spec 5.6).
     const unwatch = line.watch(thread, (frame) => {
-      if (overflow) return
+      if (signal.aborted) return
       const text =
         frame.type === "delta"
           ? sseText(frame.event.type, frame.event)
           : sseText("snapshot", { type: "snapshot", open: frame.open })
-      // A reader that lets its queue pass the bound gets the end of its
-      // stream, and reads again from its last cursor.
-      if (!queue.push(text)) overflow = true
+      // A reader that lets its queue pass the bound loses its stream now,
+      // and reads again from its last cursor. A flag for the next pull is
+      // not enough: a reader that never reads again never pulls, and its
+      // stream would keep the watch on for good.
+      if (!queue.push(text)) {
+        close()
+        return
+      }
       wake.wake()
     })
     try {
@@ -1033,7 +1063,7 @@ function copyRoutes(deps: {
       let session: string | null = null
       let live = false
       for (;;) {
-        if (signal.aborted || overflow) return
+        if (signal.aborted) return
         if (written) {
           written = false
           const row = await readCopyRow(db, thread)
@@ -1195,7 +1225,10 @@ function copyRoutes(deps: {
     {
       method: "GET",
       path: "/v1/threads",
-      handler: async ({ url }) => {
+      handler: async (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
+        const { url } = context
         const archived = readArchived(url.searchParams.get("archived"))
         if (archived === null) {
           return problem(
@@ -1234,6 +1267,8 @@ function copyRoutes(deps: {
       method: "GET",
       path: "/v1/threads/events",
       handler: (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
         const archived = readArchived(context.url.searchParams.get("archived"))
         if (archived === null) {
           return problem(
@@ -1260,6 +1295,8 @@ function copyRoutes(deps: {
       method: "GET",
       path: "/v1/threads/:thread/events",
       handler: async (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
         const thread = context.params.thread ?? ""
         if (!uuidPattern.test(thread)) return threadUnknown()
         const text = streamCursorOf(context)
@@ -1275,7 +1312,8 @@ function copyRoutes(deps: {
           )
         }
         const tailText = context.url.searchParams.get("tail")
-        const tail = tailText === null ? null : readWhole(tailText)
+        const tail =
+          tailText === null ? null : readCapped(tailText, COPY_TAIL_MAX)
         if (tailText !== null && tail === null) {
           return problem(
             400,
@@ -1285,11 +1323,11 @@ function copyRoutes(deps: {
         }
         const row = await readCopyRow(db, thread)
         if (row === null || row.copy.goneAt !== null) return threadUnknown()
-        return open(context, "copy thread stream", (signal) =>
-          threadFrames(signal, {
+        return open(context, "copy thread stream", (signal, close) =>
+          threadFrames(signal, close, {
             thread,
             cursor,
-            tail: tail === null ? null : Math.min(tail, COPY_TAIL_MAX),
+            tail,
           }),
         )
       },
@@ -1297,7 +1335,10 @@ function copyRoutes(deps: {
     {
       method: "GET",
       path: "/v1/threads/:thread/history",
-      handler: async ({ params, url }) => {
+      handler: async (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
+        const { params, url } = context
         const thread = params.thread ?? ""
         if (!uuidPattern.test(thread)) return threadUnknown()
         const beforeText = url.searchParams.get("before")
@@ -1328,7 +1369,10 @@ function copyRoutes(deps: {
     {
       method: "PUT",
       path: "/v1/threads/:thread/seen",
-      handler: async ({ params, request }) => {
+      handler: async (context) => {
+        const refused = versionRefusal(context)
+        if (refused !== null) return refused
+        const { params, request } = context
         const thread = params.thread ?? ""
         if (!uuidPattern.test(thread)) return threadUnknown()
         return seen(request, thread)
