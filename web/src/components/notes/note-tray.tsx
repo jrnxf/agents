@@ -5,6 +5,7 @@
 // removes it. The tray wraps to a second row, then scrolls.
 import {
   editDraftNote,
+  noteCopy,
   noteGist,
   noteKind,
   type NoteKind,
@@ -78,7 +79,7 @@ function copyOf(note: Note): string {
     case "page":
       return on.quote ?? on.label ?? on.selector
     case undefined:
-      return ""
+      return noteCopy(note.on)
   }
 }
 

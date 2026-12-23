@@ -9,13 +9,21 @@ import {
   notePlace,
   type NoteKind,
   type ThreadEntry,
+  type ThreadTurn,
 } from "@jrnxf/agents/chat/client"
 import { knownAnchor, type Note } from "@jrnxf/agents/chat/protocol"
 import * as React from "react"
 
 import { KIND_ICON, KIND_NAME } from "./note-tray"
-import { markPending, rangeOfAnchor, textTargetOf } from "./text-anchor"
-import { useThreadViewLog } from "@/components/thread/thread-log-context"
+import {
+  markPending,
+  rangeOfAnchor,
+  textTargetOf,
+  useTextTargetShown,
+} from "./text-anchor"
+import { useConversationScroller } from "@/components/ai/conversation"
+import { useThreadView } from "@/components/thread/thread-view"
+import { scrollMotion } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 /** A note as the bubble shows it. */
@@ -39,15 +47,11 @@ export type BubbleNote = {
 export function bubbleNotes(
   notes: readonly Note[],
   entries: readonly ThreadEntry[],
+  turns: readonly Pick<ThreadTurn, "id">[],
 ): BubbleNote[] {
-  // The turns in the order of the thread view, which groups the entries by
-  // their turn, so a place names the same turn as the tray.
-  const turns = [...new Set(entries.map((e) => e.turn))].flatMap((id) =>
-    id === null ? [] : [{ id }],
-  )
+  const loaded = new Set(entries.map((entry) => entry.seq))
   return notes.map((note, index) => {
     const on = knownAnchor(note.on)
-    const shown = on?.kind === "text" && entries.some((e) => e.seq === on.seq)
     return {
       id: note.id,
       number: index + 1,
@@ -56,49 +60,94 @@ export function bubbleNotes(
       copy: noteCopy(note.on),
       comment: note.text,
       target:
-        shown && on?.kind === "text"
+        on?.kind === "text" && loaded.has(on.seq)
           ? { seq: on.seq, start: on.start, end: on.end }
           : null,
     }
   })
 }
 
-/** How long a target stays marked after a click on its note. */
+/** How long a target stays marked after the scroll to it stops. */
 const MARK_MS = 2000
 
-// The mark of the last click. A second click moves it.
-let marked: { clear: () => void; timer: ReturnType<typeof setTimeout> } | null =
-  null
+/** The time with no scroll event after which a scroll counts as stopped. */
+const SCROLL_IDLE_MS = 150
+
+// The mark of the last click. A second click ends it and starts its own.
+let endMark: (() => void) | null = null
 
 /**
- * Scrolls to the stored text of a target and marks it for 2s. False when the
- * page does not show it (a folded step).
+ * Marks `range`, and clears the mark 2s after the scroll to it stops: a
+ * slow scroll does not use up the time. A scroll that never starts counts
+ * as stopped after `SCROLL_IDLE_MS`.
  */
-function goToTarget(target: NonNullable<BubbleNote["target"]>): boolean {
+function markFor2s(range: Range): void {
+  endMark?.()
+  const clear = markPending(range)
+  let idle: ReturnType<typeof setTimeout> | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const onScroll = () => {
+    clearTimeout(idle)
+    idle = setTimeout(stopped, SCROLL_IDLE_MS)
+  }
+  function stopped() {
+    document.removeEventListener("scroll", onScroll, true)
+    timer = setTimeout(end, MARK_MS)
+  }
+  function end() {
+    clearTimeout(idle)
+    clearTimeout(timer)
+    document.removeEventListener("scroll", onScroll, true)
+    clear()
+    if (endMark === end) endMark = null
+  }
+  // A scroll event of the viewport does not bubble, so the listener captures.
+  document.addEventListener("scroll", onScroll, true)
+  idle = setTimeout(stopped, SCROLL_IDLE_MS)
+  endMark = end
+}
+
+type ScrollToMessage = ReturnType<
+  typeof useConversationScroller
+>["scrollToMessage"]
+
+/**
+ * Scrolls the stored text of a target to the middle of the view and marks
+ * it for 2s. The scroll goes through the scroller of the conversation, so a
+ * view that follows the end lets go of it: a resize during the scroll does
+ * not pull the view back to the end. False when the page does not show the
+ * target.
+ */
+function goToTarget(
+  target: NonNullable<BubbleNote["target"]>,
+  scrollToMessage: ScrollToMessage,
+): boolean {
   const shown = textTargetOf(target.seq)
   const range =
     shown === undefined
       ? null
       : rangeOfAnchor(shown.root, target.start, target.end)
   if (shown === undefined || range === null) return false
-  const element = range.startContainer.parentElement ?? shown.root
-  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  element.scrollIntoView({
-    block: "center",
-    behavior: still ? "auto" : "smooth",
-  })
-  if (marked !== null) {
-    clearTimeout(marked.timer)
-    marked.clear()
+  const behavior = scrollMotion()
+  const item = shown.root.closest<HTMLElement>("[data-message-id]")
+  const id = item?.dataset.messageId
+  let moved = false
+  if (item !== null && id !== undefined) {
+    // The scroller centers the item. The margin moves that stop by the
+    // offset of the range in the item, so the range lands in the middle.
+    const box = item.getBoundingClientRect()
+    const words = range.getBoundingClientRect()
+    moved = scrollToMessage(id, {
+      align: "center",
+      behavior,
+      scrollMargin: box.top - words.top + (box.height - words.height) / 2,
+    })
   }
-  const clear = markPending(range)
-  marked = {
-    clear,
-    timer: setTimeout(() => {
-      clear()
-      marked = null
-    }, MARK_MS),
+  if (!moved) {
+    const element = range.startContainer.parentElement ?? shown.root
+    element.scrollIntoView({ block: "center", behavior })
   }
+  markFor2s(range)
   return true
 }
 
@@ -110,10 +159,11 @@ export function NoteList({
   notes: readonly Note[]
   className?: string
 }) {
-  const entries = useThreadViewLog()?.entries
+  const { log, turns } = useThreadView()
+  const { scrollToMessage } = useConversationScroller()
   const rows = React.useMemo(
-    () => bubbleNotes(notes, entries ?? []),
-    [notes, entries],
+    () => bubbleNotes(notes, log.entries, turns),
+    [notes, log.entries, turns],
   )
   if (rows.length === 0) return null
   return (
@@ -126,17 +176,27 @@ export function NoteList({
       )}
     >
       {rows.map((row) => (
-        <NoteRow key={row.id} row={row} />
+        <NoteRow key={row.id} row={row} scrollToMessage={scrollToMessage} />
       ))}
     </ol>
   )
 }
 
-function NoteRow({ row }: { row: BubbleNote }) {
+function NoteRow({
+  row,
+  scrollToMessage,
+}: {
+  row: BubbleNote
+  scrollToMessage: ScrollToMessage
+}) {
   const Icon = KIND_ICON[row.kind]
-  // A target that the page does not show: the note opens its full copy.
+  const { target } = row
+  // The page shows the target: not a fold that is closed, not a gone entry.
+  const shown = useTextTargetShown(target?.seq ?? null)
+  // A click that found no range on the page shows the full copy. The button
+  // stays, so the focus stays on it and a later click tries again.
   const [open, setOpen] = React.useState(false)
-  const full = open || row.target === null
+  const full = open || target === null || !shown
   const code = row.kind === "diff" || row.kind === "page"
   const body = (
     <>
@@ -173,18 +233,13 @@ function NoteRow({ row }: { row: BubbleNote }) {
   )
   const className =
     "flex w-full min-w-0 flex-col gap-1 rounded-md border bg-background px-2 py-1.5 text-left"
-  const { target } = row
   return (
     <li data-slot="note-row" data-kind={row.kind}>
-      {target === null || open ? (
-        <div className={className}>{body}</div>
-      ) : (
+      {target !== null && shown ? (
         <button
           type="button"
           title="Show the place in the thread"
-          onClick={() => {
-            if (!goToTarget(target)) setOpen(true)
-          }}
+          onClick={() => setOpen(!goToTarget(target, scrollToMessage))}
           className={cn(
             className,
             "outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50",
@@ -192,6 +247,8 @@ function NoteRow({ row }: { row: BubbleNote }) {
         >
           {body}
         </button>
+      ) : (
+        <div className={className}>{body}</div>
       )}
     </li>
   )

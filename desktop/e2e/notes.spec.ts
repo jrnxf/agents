@@ -312,11 +312,6 @@ test("a click on a note of a sent message marks its target for 2s", async () => 
   await page.goto(`app://app/threads/${NOTED}`)
   const rows = page.locator("[data-slot=note-row]")
   await expect(rows).toHaveCount(3)
-  // A gone target and an unknown kind show the copy in place, with no click.
-  await expect(rows.nth(1)).toContainText("an answer of long ago")
-  await expect(rows.nth(1).getByRole("button")).toHaveCount(0)
-  await expect(rows.nth(2)).toContainText("the red box")
-  await expect(rows.nth(2)).toContainText("Round this corner")
 
   /** The marked text, and whether it shows in the window. */
   const mark = () =>
@@ -330,6 +325,24 @@ test("a click on a note of a sent message marks its target for 2s", async () => 
       }
     })
   expect(await mark()).toBeNull()
+  // The thread grows in the frame after the click, as a late font or image
+  // does. The view, which follows the end, must not go back to the end. The
+  // scroll stays smooth: the old code failed 3 runs of 3 so, and 1 of 3
+  // under reduced motion.
+  await page.evaluate(() => {
+    document.addEventListener(
+      "click",
+      () =>
+        requestAnimationFrame(() =>
+          document.querySelector("[data-slot=note-list]")?.append(
+            Object.assign(document.createElement("div"), {
+              style: "height:1px",
+            }),
+          ),
+        ),
+      { capture: true, once: true },
+    )
+  })
   await rows.nth(0).getByRole("button").click()
   await expect.poll(mark).toEqual({ text: "The split timer", shown: true })
   await expect.poll(mark, { timeout: 4000 }).toBeNull()

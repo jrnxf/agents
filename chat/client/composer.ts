@@ -369,7 +369,11 @@ export function noteCopy(anchor: Anchor): string {
       return on.quote ?? on.label ?? ""
     case undefined: {
       const fields: Record<string, unknown> = anchor
-      const copy = [fields.quote, fields.label, fields.lines].find(
+      const lines =
+        typeof fields.lines === "string"
+          ? fields.lines.replaceAll(/^[+ -]/gm, "")
+          : undefined
+      const copy = [fields.quote, fields.label, lines].find(
         (value) => typeof value === "string" && value.trim() !== "",
       )
       return typeof copy === "string" ? copy : ""

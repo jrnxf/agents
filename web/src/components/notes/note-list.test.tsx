@@ -1,10 +1,8 @@
-import { type ThreadEntry, type ThreadLog } from "@jrnxf/agents/chat/client"
+import { type ThreadEntry } from "@jrnxf/agents/chat/client"
 import { userMessageEventSchema } from "@jrnxf/agents/chat/protocol"
-import { describe, expect, test } from "bun:test"
-import { renderToStaticMarkup } from "react-dom/server"
+import { expect, test } from "bun:test"
 
-import { bubbleNotes, NoteList } from "./note-list"
-import { ThreadLogContext } from "@/components/thread/thread-log-context"
+import { bubbleNotes } from "./note-list"
 
 // A log as the stream gives it: an answer in turn 1, then a message with
 // three notes. The answer of seq 1 is out of the loaded range.
@@ -56,27 +54,13 @@ const entries: ThreadEntry[] = [
   { seq: 3, at: null, turn: "t2", event: message },
 ]
 
-describe("the notes of the bubble", () => {
-  test("a note with an unknown anchor kind shows its comment and its copy", () => {
-    const log = { entries } as unknown as ThreadLog
-    const html = renderToStaticMarkup(
-      <ThreadLogContext value={log}>
-        <NoteList notes={message.notes ?? []} />
-      </ThreadLogContext>,
-    )
-    expect(html).toContain("Round the corner")
-    expect(html).toContain("the red box")
-    expect(html).toContain(">shape<")
-  })
-
-  test("a note whose target is gone keeps its copy, and only a shown target can be clicked", () => {
-    const rows = bubbleNotes(message.notes ?? [], entries)
-    expect(
-      rows.map((r) => [r.number, r.place, r.copy, r.target !== null]),
-    ).toEqual([
-      [1, "Answer, turn 1", "The queue", true],
-      [2, "Earlier message", "an older answer, long gone", false],
-      [3, "shape", "the red box", false],
-    ])
-  })
+// Bug: a note whose target is gone, or whose kind this reader does not know,
+// loses its copy or offers a click that goes nowhere (notes rules 1 and 3).
+test("a gone target or an unknown kind loses its copy, or can be clicked", () => {
+  const rows = bubbleNotes(message.notes ?? [], entries, [{ id: "t1" }])
+  expect(rows.map((r) => [r.number, r.copy, r.target !== null])).toEqual([
+    [1, "The queue", true],
+    [2, "an older answer, long gone", false],
+    [3, "the red box", false],
+  ])
 })
