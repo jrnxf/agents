@@ -254,13 +254,13 @@ const SHARED_BITS = 0o1022
  * user or root as its owner and no bit of SHARED_BITS. Another user can add
  * a `.git` to a folder that they own, with any mode, or to one that group
  * or others can write, such as `/private/tmp` or `/Users/Shared` (mode
- * 1777). OpenSSH refuses an `authorized_keys` file in the same way
- * (StrictModes, `safe_path` in `misc.c`). These checks stop other users.
- * They do not stop the agent of the thread, which runs as this user. ACLs
- * are not read. With no uid, it gives false. It reads each folder with
- * `stat`, as `safe_path` does: each one is a part of a real path, and a
- * part that becomes a link later reads as the folder that the path now
- * leads to.
+ * 1777). OpenSSH refuses an `authorized_keys` file in a similar way
+ * (StrictModes, `safe_path` in `misc.c`). These checks stop other users
+ * only when the volume keeps owners and no ACL lets them write. They do
+ * not stop the agent of the thread, which runs as this user. ACLs are not
+ * read. With no uid, it gives false. It reads each folder with `stat`, as
+ * `safe_path` does: each one is a part of a real path, and a part that
+ * becomes a link later reads as the folder that the path now leads to.
  */
 async function unshared(from: string, to: string): Promise<boolean> {
   const user = process.getuid?.()

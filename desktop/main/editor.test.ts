@@ -11,6 +11,7 @@ import {
   mkdtemp,
   realpath,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises"
@@ -84,6 +85,7 @@ const SHARED = [
     mode: 0o757,
   },
 ]
+const OWNED_THREAD = "00000000-0000-4000-8000-0000000000ea"
 const fromApp = { senderFrame: { origin: "app://app", parent: null } }
 
 let root: string
@@ -154,6 +156,11 @@ beforeAll(async () => {
     await chmod(join(root, name, "x"), 0o755)
     await chmod(join(root, name), mode)
   }
+  // A folder with a `.git` that holds the mount point of a disk image.
+  await mkdir(join(root, "owned", "mnt"), { recursive: true })
+  await writeFile(join(root, "owned", "other.txt"), "o")
+  await symlink(join(root, "nowhere"), join(root, "owned", ".git"))
+  await chmod(join(root, "owned"), 0o755)
   // A plain repository keeps its top under any umask.
   await chmod(repo, 0o755)
   await chmod(join(repo, "web"), 0o755)
@@ -174,6 +181,10 @@ beforeAll(async () => {
       fakeSummary({
         id: BARE_HOME_THREAD,
         place: { repository: "acme/dots", folder: bareHome },
+      }),
+      fakeSummary({
+        id: OWNED_THREAD,
+        place: { folder: join(root, "owned", "mnt") },
       }),
       ...SHARED.map(({ thread, name }) =>
         fakeSummary({ id: thread, place: { folder: join(root, name, "x") } }),
@@ -478,3 +489,89 @@ test("a stray .git in a shared folder widens the top", async () => {
     ["-a", join(apps, "vscode.app"), join(repo, "other", "b.ts")],
   ])
 })
+
+// A folder that another user owns lets their `.git` widen the top. A disk
+// image with owners on gives a folder of another uid with no root, as a
+// volume of another user does.
+test.skipIf(process.platform !== "darwin")(
+  "a folder that another user owns keeps the top at the thread folder",
+  async () => {
+    await detachStale()
+    const images = await mkdtemp(
+      join(os.tmpdir(), `desktop-editor-image-${process.pid}-`),
+    )
+    const image = join(images, "owned.dmg")
+    const mnt = join(root, "owned", "mnt")
+    const other = process.getuid?.() === 502 ? 503 : 502
+    try {
+      hdiutil(
+        ["create", "-quiet", "-size", "10m", "-fs", "HFS+"],
+        ["-uid", String(other), "-gid", "20", "-mode", "755", image],
+      )
+      hdiutil(
+        ["attach", "-quiet", "-nobrowse", "-owners", "on"],
+        ["-mountpoint", mnt, image],
+      )
+      const { uid, mode } = await stat(mnt)
+      expect({ uid, mode: mode & 0o7777 }).toEqual({ uid: other, mode: 0o755 })
+
+      expect(
+        await open({
+          thread: OWNED_THREAD,
+          editor: "vscode",
+          path: "../other.txt",
+          base: "folder",
+        }),
+      ).toEqual({ ok: false, code: "outside_the_folder" })
+      expect(launched).toEqual([])
+    } finally {
+      realChildProcess.spawnSync("hdiutil", ["detach", "-force", "-quiet", mnt])
+      await rm(images, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
+
+/** Runs hdiutil, and throws when it is missing or fails. */
+function hdiutil(...parts: string[][]): void {
+  const args = parts.flat()
+  const run = realChildProcess.spawnSync("hdiutil", args, { encoding: "utf8" })
+  if (run.status !== 0) {
+    throw new Error(
+      `hdiutil ${args[0]} failed: ${run.error?.message ?? run.stderr}`,
+    )
+  }
+}
+
+/**
+ * Detaches each image that a killed run of this file left attached. The
+ * folder of an image names the pid of its run, so a run that still lives
+ * keeps its image.
+ */
+async function detachStale(): Promise<void> {
+  const info = realChildProcess.execFileSync("hdiutil", ["info"], {
+    encoding: "utf8",
+  })
+  for (const block of info.split(/^=+$/m)) {
+    const image =
+      /^image-path\s*:\s*(.*\/desktop-editor-image-(\d+)-[^/]+)\/owned\.dmg$/m.exec(
+        block,
+      )
+    const folder = image?.[1]
+    const pid = image?.[2]
+    const disk = /^(\/dev\/disk\d+)\s/m.exec(block)?.[1]
+    if (!folder || !pid || !disk || alive(Number(pid))) continue
+    realChildProcess.spawnSync("hdiutil", ["detach", "-force", "-quiet", disk])
+    await rm(folder, { recursive: true, force: true })
+  }
+}
+
+/** True when the process `pid` runs, for this user or another. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
+  }
+}
