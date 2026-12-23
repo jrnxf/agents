@@ -19,6 +19,7 @@ import {
   useRunnerView,
 } from "@/components/runner-state"
 import { Skeleton } from "@/components/ui/skeleton"
+import { CornerSpace } from "@/components/window-bar"
 import { cn } from "@/lib/utils"
 
 function ArchivedRow({
@@ -120,7 +121,11 @@ export function ArchivedView({
         className,
       )}
     >
-      <div className="flex h-11 shrink-0 items-center gap-1.5 pr-3 pl-2">
+      <div
+        data-slot="sidebar-top"
+        className="flex h-13 shrink-0 items-center gap-1.5 pr-3 pl-4"
+      >
+        <CornerSpace />
         <button
           ref={back}
           type="button"

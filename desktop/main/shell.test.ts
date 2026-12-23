@@ -46,7 +46,7 @@ test("the window hides the title bar, puts the traffic lights on the top row, an
     height: 945,
     show: false,
     titleBarStyle: "hidden",
-    trafficLightPosition: { x: 16, y: 16 },
+    trafficLightPosition: { x: 16, y: 20 },
     backgroundColor: "#050505",
     webPreferences: {
       preload: "/app/dist/preload.cjs",
