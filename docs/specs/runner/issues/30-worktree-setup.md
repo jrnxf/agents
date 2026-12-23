@@ -1,6 +1,6 @@
 # The setup of a new worktree
 
-Status: not built. Waits on the owner's choices 1 and 3 below, then on issues 12 and 13.
+Status: not built. The owner decided choices 1 and 3 on 2026-12-23 (section "The owner's decisions"). Waits on issue 13.
 
 Wave 9. Spec: [the runner](../spec.md), rule 9, sections 5.11 and 5.12 ("The setup of a new worktree"). Thread screens: [the screens of a thread](../../thread-screens/spec.md), section 5.13 (the trust step).
 
@@ -36,7 +36,7 @@ A new worktree has no ignored files, such as `.env`, and no installed packages. 
    - The `worktree` of the summary gets an optional `setup`: `running`, `done`, `failed` or `skipped` (no file, or no approval). The app shows it on the place pill.
    - A failed step stops the rest of the steps. The thread runs on.
    - An archive or a delete of the thread stops a setup that runs, with its process group.
-5. **The approval, by hash.** The owner's choice 1, recommended.
+5. **The approval, by hash.** The owner decided this on 2026-12-23 (choice 1).
    - The runner keeps the SHA-256 of the approved setup steps in the row of the repository (`setup_hash` in `repositories`). The hash covers `setup` and `setupSec` in their parsed form, so a change of a comment asks for nothing.
    - A setup with no approved hash, or with another hash, does not run. The copy still runs.
    - The list item of `GET /v1/repositories` gets `setup`: null with no file, else `{hash, steps, approved}`.
@@ -51,9 +51,11 @@ A thread in a new worktree fails at its first test with no `.env` and no package
 
 The approval is by hash because an agent can write `.tiller/worktree.jsonc` in the main checkout. Claude Code does not protect that path (issue 26), and the Codex and ACP drivers have no deny rule at all (issue 24). The script runs outside each sandbox, as the runner user, so a script that an agent wrote must not run with no look from the owner. Orca gates the commands of its repository file: "A valid file does not bypass Orca's command approval." Conductor keeps its scripts "in each person's Conductor, not in the repository". The run profile of the host is approved by its content too (run profile spec, section 3.2).
 
-## The owner's choices
+## The owner's decisions
 
-| Choice | Recommended | Other options | What competitors do |
+The owner took the recommended option of both choices on 2026-12-23. The table keeps the other options and what competitors do, as the record of why.
+
+| Choice | Decided | Other options | What competitors do |
 | --- | --- | --- | --- |
 | 1. Who approves the script | Approve the exact steps by hash. A change asks again | The trust mark of the folder covers the script. No migration and no new dialog, but each edit of the file runs with no look | Orca: an approval of each command of `orca.yaml`, with saved trust. T3 Code: "requires approval" for `worktreeLayout` commands. Conductor: no script in the repository. Claude Code: the trust of the folder, and no setup script. Codex app and Emdash: not stated |
 | 3. Where the script is set | `.tiller/worktree.jsonc` | A key in the run profile (`.agents/profile.jsonc` today). `platform/profile/schema.ts` reads the profile with `strictObject`, so a new key needs a new profile version, and the host approves the profile in its own flow | Conductor: the app settings. Orca: `orca.yaml`. Emdash: `.emdash.json`. Codex app: the `.codex` folder. T3 Code: `t3.json` |
@@ -95,7 +97,7 @@ New: `runner/worktrees/include.ts` (the copy), `runner/worktrees/setup.ts` (the 
 
 ## Dependencies
 
-The owner's choices 1 and 3. Inside this spec: issue 12 (the repository list, PR 549) and issue 13 (the worktree place). Issue 14 calls the copy and the setup at an unarchive. Across specs: thread screens issue 12 (the trust step on the runner's mark).
+Inside this spec: issue 12 (the repository list) and issue 13 (the worktree place). Issue 14 calls the copy and the setup at an unarchive. Across specs: thread screens issue 12 (the trust step on the runner's mark).
 
 ## What it does not do
 

@@ -614,7 +614,7 @@ A thread can run in a new git worktree of its repository, so two threads of one 
 - A file that git ignores (such as `node_modules`) is not kept. An unarchive does not bring it back.
 - A worktree folder that the owner removed by hand: the runner runs `git worktree prune` and sets `removed` in the summary. A new message in that thread gets the refusal `worktree_gone`. An unarchive makes it again.
 
-**The setup of a new worktree.** After `git worktree add`, the runner copies the ignored files that `.worktreeinclude` of the main checkout names, as Claude Code, the Codex app, Conductor and Orca do. The copy runs no code, follows no symbolic link and writes over no file. Then it starts the setup steps of `.tiller/worktree.jsonc` in the background, only when the owner approved their hash on the Mac. The first turn starts at once, the default of Orca and T3 Code. The `worktree` of the summary gets an optional `setup`: `running`, `done`, `failed` or `skipped`. The owner's choices of the approval and of the file are open. [Issue 30](issues/30-worktree-setup.md) holds the design and the sources.
+**The setup of a new worktree.** After `git worktree add`, the runner copies the ignored files that `.worktreeinclude` of the main checkout names, as Claude Code, the Codex app, Conductor and Orca do. The copy runs no code, follows no symbolic link and writes over no file. Then it starts the setup steps of `.tiller/worktree.jsonc` in the background, only when the owner approved their hash on the Mac. The first turn starts at once, the default of Orca and T3 Code. The `worktree` of the summary gets an optional `setup`: `running`, `done`, `failed` or `skipped`. The owner decided the approval by hash and the file `.tiller/worktree.jsonc` on 2026-12-23. [Issue 30](issues/30-worktree-setup.md) holds the design and the sources.
 
 ### 5.13 A background shell across turns
 
@@ -830,6 +830,13 @@ The pick changes the Claude driver: one process lives while a task lives (sectio
 | No, as today: a shell ends at the next message | No product checked | One process for each turn. No turn starts with no message | A dev server dies at the next message. The next turn waits up to 5s |
 | A shell tool of the runner, outside Claude Code | Conductor (its run scripts are its own processes, with a stop), Superset (a run pane) | The same tool for the Codex and ACP drivers later | A second shell next to the Bash tool of Claude Code. The agent must learn it |
 
+### The owner's picks of 2026-12-23
+
+The owner decided the two choices of issue 30 on 2026-12-23. Issue 30 keeps the options and what competitors do.
+
+1. **Who approves a setup script.** The exact steps, by their hash. A change asks again (issue 30, item 5).
+2. **Where the setup script is set.** `.tiller/worktree.jsonc`, a file of its own (issue 30, item 3).
+
 ## 7. Open questions
 
 No question is open. The owner answered questions 7.1 and 7.2 on 2026-12-20, and questions 7.3 to 7.6 on 2026-12-21. Section 6 keeps the options and the data of each.
@@ -882,7 +889,7 @@ These parts wait:
 | [15](issues/15-live-query.md) | A background shell across turns, part one: the measure of `perTaskStopAffordance`, the live query, the next message in it, and the end of the tasks (section 5.13) | Issue 06 |
 | [16](issues/16-task-turns.md) | A background shell across turns, part two: the task turn (`begin`, `origin: "task"`), `tasks` in the summary and `task.stop` (section 5.13) | Issue 15 |
 | [17](issues/17-pause-new-runs.md) | "Pause new runs": `paused` in the settings, the held starts and "Take new runs" (section 5.14) | Tools issue 07 (the settings path) |
-| [30](issues/30-worktree-setup.md) | The setup of a new worktree: the copy of `.worktreeinclude`, the setup steps of `.tiller/worktree.jsonc` and their approval by hash (section 5.12) | Issues 12 and 13, and the owner's choices 1 and 3 of the issue |
+| [30](issues/30-worktree-setup.md) | The setup of a new worktree: the copy of `.worktreeinclude`, the setup steps of `.tiller/worktree.jsonc` and their approval by hash (section 5.12) | Issues 12 and 13 |
 
 | Wave | Issues |
 |---|---|
