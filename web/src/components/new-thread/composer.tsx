@@ -63,12 +63,15 @@ function useRestingBox(
   React.useEffect(() => {
     const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
     if (!resting || !root) return
-    const observer = new ResizeObserver(() =>
+    // A hidden composer has no width, and its box must not replace the last
+    // good one.
+    const observer = new ResizeObserver(() => {
+      if (root.clientWidth === 0) return
       remember(COMPOSER_BOX, {
         width: root.clientWidth,
         height: root.offsetHeight,
-      } satisfies ComposerBox),
-    )
+      } satisfies ComposerBox)
+    })
     observer.observe(root)
     return () => observer.disconnect()
   }, [field, resting])
@@ -122,6 +125,7 @@ export function NewThreadComposer({
   } | null>(null)
   const [refusal, setRefusal] = React.useState<string | null>(null)
   const [repoOpen, setRepoOpen] = React.useState(false)
+  const [repoPicked, setRepoPicked] = React.useState(false)
   // The header of the repository menu when a start opened it.
   const [asked, setAsked] = React.useState<string | null>(null)
   const [mention, setMention] = React.useState<{ query: string } | null>(null)
@@ -178,11 +182,13 @@ export function NewThreadComposer({
   const required = manual?.kind === "manual" && manual.input?.required === true
   const takesText = manual?.kind === "manual" && manual.input !== null
 
-  // The agent of the next visit is not the one that a chip or the picker
-  // put here, and an error line or a file adds rows.
+  // The agent, model and repository of the next visit are not the ones
+  // picked here by hand, and an error line or a file adds rows.
   useRestingBox(
     field,
     picked === null &&
+      choice === null &&
+      !repoPicked &&
       text === "" &&
       files.uploads.length === 0 &&
       refusal === null &&
@@ -359,6 +365,7 @@ export function NewThreadComposer({
             asked={asked}
             onPick={(name) => {
               repositoryPick.pick(name)
+              setRepoPicked(true)
               setRepoOpen(false)
               if (start.isError) start.reset()
               if (asked !== null) {

@@ -33,6 +33,7 @@ import {
   machineQuery,
   queryClient,
   recentQuery,
+  repositoriesQuery,
   runQuery,
   remindersQuery,
   scheduleQuery,
@@ -127,6 +128,11 @@ const shellRoute = createRoute({
 // runner that does not answer still shows the page, with an error line.
 // Else the chips under the composer show the next scheduled run, and the
 // one that ran last comes first. Both load here, so the chips do not move.
+// The repository list and the last runs of the other agents set the shape
+// of the composer, so they load here too. A cold load waits for them 3s at
+// most, so a slow GitHub read never holds the page. A visit that has them
+// cached does not wait, even when they are stale.
+const shapeWait = 3000
 const newThreadLoader = async () => {
   const client = await protocolClient()
   if (client !== null) {
@@ -143,11 +149,25 @@ const newThreadLoader = async () => {
     queryClient.ensureQueryData(agentsQuery),
     queryClient.prefetchQuery(scheduleQuery),
   ])
-  await Promise.all(
-    chipAgents(agents.agents).map((agent) =>
-      queryClient.prefetchQuery(recentQuery(agent.id)),
-    ),
-  )
+  const chips = chipAgents(agents.agents)
+  const chipIds = new Set(chips.map((agent) => agent.id))
+  const shape = Promise.all([
+    queryClient.ensureQueryData(repositoriesQuery),
+    ...agents.agents
+      .filter((agent) => !chipIds.has(agent.id))
+      .map((agent) => queryClient.ensureQueryData(recentQuery(agent.id))),
+  ]).catch(() => undefined)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const capped = Promise.race([
+    shape,
+    new Promise<void>((done) => {
+      timer = setTimeout(done, shapeWait)
+    }),
+  ]).finally(() => clearTimeout(timer))
+  await Promise.all([
+    ...chips.map((agent) => queryClient.prefetchQuery(recentQuery(agent.id))),
+    capped,
+  ])
   return { client: null, down: false }
 }
 
