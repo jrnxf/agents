@@ -1,34 +1,38 @@
-// The paths that the git config of a work tree names (runner spec 5.11):
-// each config file that git reads, each file that an `include.path` or an
-// `includeIf.*.path` names, `core.hooksPath`, and each program that a
-// command of the config names by its path. The trust rule of
-// `path.ts` checks each one, because another user who can write one of them
-// can make git run a command. The global and system config are not read:
-// they are the owner's own setup, not the repository's. The parse of the text of `git config` is
-// pure, so a test reads fixed text.
+// The repository that git finds from a folder, and the paths that its config
+// names (runner spec 5.11): each config file that git reads, each file that
+// an `include.path` or an `includeIf.*.path` names, `core.hooksPath`, and
+// each program that a command of the config names by its path. The trust
+// rule of `path.ts` checks each one, because another user who can write one
+// of them can make git run a command. The global and system config are not
+// read: they are the owner's own setup, not the repository's. The parse of
+// the text of `git config` is pure, so a test reads fixed text.
 import { spawnSync } from "node:child_process"
 
 /**
- * The paths of the config of one work tree, as git names them: each one is
- * absolute, or relative to the work tree. A relative path keeps its `..`
- * parts, because a `..` after a link goes to the folder above the target of
- * the link.
+ * The paths of the config of one repository, as git names them: each one is
+ * absolute, or relative to the folder where git runs. A relative path keeps
+ * its `..` parts, because a `..` after a link goes to the folder above the
+ * target of the link. `unsafe` is true when a command holds a word whose
+ * path the rule cannot know before the shell runs it: a `$`, a backtick, a
+ * `~name`, a `${IFS}` or a backslash at the end of a line.
  */
 export type ConfigPaths = {
   files: string[]
   hooks: string[]
   programs: string[]
+  unsafe: boolean
 }
 
 /**
  * The keys whose value is a command that git runs (git-config(1)): a
  * monitor, an editor, a pager, a proxy, a helper, a filter, a driver, a
- * tool, a key command or a remote program.
+ * tool, a key command, a remote program, a mail program, a tunnel or a web
+ * server.
  */
 const COMMAND_KEY = new RegExp(
   "^(" +
     [
-      "core\\.(fsmonitor|sshcommand|editor|pager|askpass|gitproxy)",
+      "core\\.(fsmonitor|sshcommand|editor|pager|askpass|gitproxy|alternaterefscommand)",
       "sequence\\.editor",
       "pager\\..+",
       "interactive\\.difffilter",
@@ -41,8 +45,11 @@ const COMMAND_KEY = new RegExp(
       "remote\\..+\\.(uploadpack|receivepack)",
       "trailer\\..+\\.(command|cmd)",
       "tar\\..+\\.command",
-      "sendemail\\.(smtpserver|sendmailcmd|tocmd|cccmd|headercmd)",
+      "sendemail\\.(.+\\.)?(smtpserver|sendmailcmd|tocmd|cccmd|headercmd)",
       "uploadpack\\.packobjectshook",
+      "imap\\.tunnel",
+      "instaweb\\.httpd",
+      "svn(-remote\\..+)?\\.authorsprog",
     ].join("|") +
     ")$",
 )
@@ -52,6 +59,18 @@ const COMMAND_KEY = new RegExp(
  * `!`: an alias, and the update mode of a submodule.
  */
 const BANG_KEY = /^(alias\..+|submodule\..+\.update)$/
+
+/**
+ * The keys whose value is a remote address: an `ext::` address is a command
+ * that git runs (git-remote-ext(1)).
+ */
+const URL_KEY = /^remote\..+\.(url|pushurl)$/
+
+/** The prefix of an address of the `ext` transport. */
+const EXT = "ext::"
+
+/** The most times that a quoted word is split again (`sh -c '...'`). */
+const MAX_DEPTH = 8
 
 /**
  * The words of a command as the shell splits them: at a space and at each
@@ -88,15 +107,63 @@ function wordsOf(command: string): string[] {
 }
 
 /**
- * The paths that a command names: each word that holds a `/` (or starts
- * with `~/`), as the program or as a script that a program runs
- * (`sh /srv/x.sh`, `env /srv/x`, `true;/srv/x`). A word with no `/` is a
- * program that the shell finds on the PATH, or a plain argument.
+ * The words of an `ext::` command: git splits it at each space, with no
+ * shell. `%%` is a `%`, and `%S`, `%s`, `%G` and `%V` are filled in by git.
+ * Null when a word holds an escaped space (`% `), whose path the rule does
+ * not rebuild.
  */
-function programsOf(command: string, home: string): string[] {
-  return wordsOf(command)
-    .filter((word) => word.includes("/"))
-    .map((word) => expandHome(word, home))
+function extWordsOf(command: string): string[] | null {
+  const words = command.split(" ").filter((word) => word !== "")
+  if (words.some((word) => /(^|[^%])(%%)*%$/.test(word))) return null
+  return words.map((word) => word.replaceAll("%%", "%"))
+}
+
+/**
+ * Adds the paths that the words of a command name to `programs`: each word
+ * that holds a `/` (or starts with `~/`), as the program or as a script that
+ * a program runs (`sh /srv/x.sh`, `env /srv/x`, `true;/srv/x`), and the part
+ * of a word after each `=` (`-oProxyCommand=/srv/x`). A word with a space
+ * came from quotes, and a shell can run it again (`sh -c 'exec /srv/x'`), so
+ * its words count too. A word with no `/` is a program that the shell finds
+ * on the PATH, or a plain argument. False when a word holds a path that the
+ * rule cannot know: a `$` or a backtick in a word with a `/`, or a `~name`.
+ */
+function addPrograms(
+  words: string[],
+  home: string,
+  programs: Set<string>,
+  depth = 0,
+): boolean {
+  for (const word of words) {
+    if (/^~[^/]/.test(word)) return false
+    if (/\s/.test(word)) {
+      if (depth >= MAX_DEPTH) return false
+      if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
+    }
+    const parts = word.split("=")
+    const paths = parts.map((_, at) => parts.slice(at).join("="))
+    for (const path of paths) {
+      if (!path.includes("/")) continue
+      if (/[$`]/.test(path) || /^~[^/]/.test(path)) return false
+      programs.add(expandHome(path, home))
+    }
+  }
+  return true
+}
+
+/**
+ * Adds the paths that the command `command` names to `programs` (`addPrograms`).
+ * False when the rule cannot know them: a backslash at the end of a line
+ * joins two lines into one word, and `$IFS` splits a word where the rule
+ * does not.
+ */
+function addCommand(
+  command: string,
+  home: string,
+  programs: Set<string>,
+): boolean {
+  if (/\\\r?\n/.test(command) || /\$\{?IFS\b/.test(command)) return false
+  return addPrograms(wordsOf(command), home, programs)
 }
 
 /** A path that git reads from a config value: `~/` is the home folder. */
@@ -123,6 +190,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
   const files = new Set<string>()
   const hooks = new Set<string>()
   const programs = new Set<string>()
+  let unsafe = false
   for (let at = 0; at + 1 < fields.length; at += 2) {
     const origin = fields[at] ?? ""
     const entry = fields[at + 1] ?? ""
@@ -130,8 +198,22 @@ export function configPaths(text: string, home: string): ConfigPaths {
     const file = origin.slice("file:".length)
     files.add(file)
     const cut = entry.indexOf("\n")
-    const key = (cut < 0 ? entry : entry.slice(0, cut)).toLowerCase()
+    // Git gives the section and the name in lower case, and the subsection
+    // (`url.<base>.insteadOf`) as the config spells it.
+    const named = cut < 0 ? entry : entry.slice(0, cut)
+    const key = named.toLowerCase()
     const value = cut < 0 ? "" : entry.slice(cut + 1)
+    const base = /^url\.(.+)\.(insteadof|pushinsteadof)$/i.exec(named)?.[1]
+    const ext = base?.startsWith(EXT)
+      ? base
+      : URL_KEY.test(key) && value.startsWith(EXT)
+        ? value
+        : null
+    if (ext !== null) {
+      const words = extWordsOf(ext.slice(EXT.length))
+      if (words === null || !addPrograms(words, home, programs)) unsafe = true
+      continue
+    }
     if (value === "") continue
     const path = expandHome(value, home)
     if (key === "include.path" || /^includeif\..+\.path$/.test(key)) {
@@ -142,49 +224,114 @@ export function configPaths(text: string, home: string): ConfigPaths {
       COMMAND_KEY.test(key) ||
       (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
     ) {
-      for (const program of programsOf(value, home)) programs.add(program)
+      if (!addCommand(value, home, programs)) unsafe = true
     }
   }
-  return { files: [...files], hooks: [...hooks], programs: [...programs] }
+  return {
+    files: [...files],
+    hooks: [...hooks],
+    programs: [...programs],
+    unsafe,
+  }
 }
 
 /**
- * The text of the config of the work tree `folder`, or null when git fails.
- * It reads only the files of the repository: no system or global config,
- * which belong to the owner and not to the repository. `git config` runs no
- * hook, and `core.fsmonitor=false` keeps it from starting a monitor.
+ * The environment of each git call of the rule: no system or global config,
+ * which belong to the owner and not to the repository, and no prompt.
  */
-export function readConfig(folder: string): string | null {
-  try {
-    const run = spawnSync(
-      "git",
-      [
-        "-c",
-        "core.fsmonitor=false",
-        "config",
-        "--includes",
-        "--show-origin",
-        "--null",
-        "--list",
-      ],
-      {
-        cwd: folder,
-        encoding: "utf8",
-        env: {
-          PATH: process.env.PATH ?? "/usr/bin:/bin",
-          HOME: process.env.HOME ?? "",
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_TERMINAL_PROMPT: "0",
-          LC_ALL: "C",
-        },
-        // A FIFO at an include path blocks the read. A check that waits
-        // longer fails closed.
-        timeout: 2_000,
-      },
-    )
-    return run.status === 0 ? run.stdout : null
-  } catch {
-    return null
+function gitEnv(more: Record<string, string> = {}): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: process.env.HOME ?? "",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    LC_ALL: "C",
+    ...more,
   }
+}
+
+/**
+ * The output of one git call in the folder `folder`, or its error when git
+ * fails or runs too long.
+ */
+function git(
+  folder: string,
+  args: string[],
+  more: Record<string, string> = {},
+): { ok: true; out: string } | { ok: false; err: string } {
+  try {
+    const run = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], {
+      cwd: folder,
+      encoding: "utf8",
+      env: gitEnv(more),
+      // A FIFO at a config path blocks the read. A check that waits longer
+      // fails closed.
+      timeout: 2_000,
+    })
+    if (run.status === 0) return { ok: true, out: run.stdout }
+    return { ok: false, err: run.stderr ?? "" }
+  } catch {
+    return { ok: false, err: "" }
+  }
+}
+
+/**
+ * The repository that git finds from a folder: `gitDir`, the git folder of
+ * the work tree, `common`, the folder with the shared config and hooks, and
+ * `top`, the root of the work tree, or null in a bare repository. Each is
+ * absolute, as git names it.
+ */
+export type Repository = { top: string | null; gitDir: string; common: string }
+
+/** The error of git when its search finds no repository. */
+const NOT_FOUND =
+  /^fatal: not a git repository \(or any (of the parent directories|parent up to mount point)/
+
+/**
+ * The repository that git finds from the folder `folder` (`Repository`), as
+ * the agent's git does: git looks in the folder and in each folder above it,
+ * and goes past a `.git` that is not a repository. "none" when git finds no
+ * repository. Null when git fails, or when the folder is inside the git
+ * folder of a work tree, where git runs with no work tree.
+ */
+export function findRepository(folder: string): Repository | "none" | null {
+  const found = git(folder, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--is-bare-repository",
+    "--is-inside-git-dir",
+    "--git-dir",
+    "--git-common-dir",
+  ])
+  if (!found.ok) {
+    // Only the search that found nothing is "none": a `.git` file that names
+    // a missing folder fails too, and another user could make that folder.
+    return NOT_FOUND.test(found.err) ? "none" : null
+  }
+  const [bare, inside, gitDir, common] = found.out.split("\n")
+  if (gitDir === undefined || common === undefined) return null
+  if (gitDir === "" || common === "") return null
+  if (bare === "true") return { top: null, gitDir, common }
+  if (inside !== "false") return null
+  const top = git(folder, ["rev-parse", "--show-toplevel"])
+  if (!top.ok) return null
+  const path = top.out.replace(/\n$/, "")
+  return path === "" ? null : { top: path, gitDir, common }
+}
+
+/**
+ * The text of the config of the repository whose git folder is `gitDir`,
+ * with git run in the folder `folder`, or null when git fails. It reads only
+ * the files of the repository (`gitEnv`). With `GIT_DIR`, git names each
+ * file at an absolute path. `git config` runs no hook, and
+ * `core.fsmonitor=false` keeps it from starting a monitor.
+ */
+export function readConfig(folder: string, gitDir: string): string | null {
+  const run = git(
+    folder,
+    ["config", "--includes", "--show-origin", "--null", "--list"],
+    { GIT_DIR: gitDir },
+  )
+  return run.ok ? run.out : null
 }

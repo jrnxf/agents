@@ -8,7 +8,9 @@ import { configPaths } from "./git-config"
 // folder outside the repository that another user could write let them run
 // a command at the agent's next git call. Then it read only the first word
 // of a command, so `sh <script>`, `true;<script>` and `!<script>` ran a
-// script that another user could write.
+// script that another user could write. Then it missed a quoted command that
+// a shell runs again (`sh -c 'exec <script>'`), a path after an `=`, and the
+// keys of a mail program, a tunnel, a web server and an `ext::` address.
 test("each config file, included file, hooks folder and program of a config counts", () => {
   const text = [
     "file:.git/config",
@@ -71,6 +73,28 @@ test("each config file, included file, hooks folder and program of a config coun
     "alias.st\n!/srv/w/alias.sh",
     "file:.git/config",
     "alias.lg\nlog -- src/main.ts",
+    // A quoted word that a shell runs again, and the path after an `=`.
+    "file:.git/config",
+    "core.fsmonitor\nsh -c 'exec /srv/w/inner.sh --fast'",
+    "file:.git/config",
+    "core.sshcommand\nssh -oProxyCommand=/srv/w/hop.sh",
+    // More keys that run a command, and an `ext::` address.
+    "file:.git/config",
+    "core.alternaterefscommand\n/srv/w/refs.sh",
+    "file:.git/config",
+    "imap.tunnel\n/srv/w/tunnel.sh",
+    "file:.git/config",
+    "instaweb.httpd\n/srv/w/httpd",
+    "file:.git/config",
+    "sendemail.work.sendmailcmd\n/srv/w/mail.sh",
+    "file:.git/config",
+    "svn.authorsprog\n/srv/w/authors.sh",
+    "file:.git/config",
+    "remote.origin.url\next::/srv/w/remote.sh %S",
+    "file:.git/config",
+    "url.ext::/srv/w/Rewrite.sh %G.insteadof\nmine:",
+    "file:.git/config",
+    "remote.origin.pushurl\nhttps://example.com/repo.git",
     "command line:",
     "core.fsmonitor\nfalse",
     "",
@@ -86,6 +110,9 @@ test("each config file, included file, hooks folder and program of a config coun
     hooks: ["../hooks", "/home/user/hooks"],
     programs: [
       "/srv/tools/monitor.sh",
+      // The words of a quoted word count too: a word with no file is harmless.
+      "/opt/my",
+      "tools/ssh",
       "/opt/my tools/ssh",
       "./tools/conv",
       "./pager",
@@ -93,9 +120,11 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/fsmon.sh",
       "/srv/w/after.sh",
       "/srv/w/helper.sh",
+      "/srv/w/my",
       "/srv/w/my clean.sh",
       "/srv/w/ssh.sh",
       "UserKnownHostsFile=/dev/null",
+      "/dev/null",
       "/srv/w/tee.sh",
       "/srv/w/sub.sh",
       "/srv/w/upload.sh",
@@ -105,11 +134,55 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/trailer.sh",
       "/srv/w/see.sh",
       "/srv/w/alias.sh",
+      "/srv/w/inner.sh",
+      "exec /srv/w/inner.sh --fast",
+      "-oProxyCommand=/srv/w/hop.sh",
+      "/srv/w/hop.sh",
+      "/srv/w/refs.sh",
+      "/srv/w/tunnel.sh",
+      "/srv/w/httpd",
+      "/srv/w/mail.sh",
+      "/srv/w/authors.sh",
+      "/srv/w/remote.sh",
+      "/srv/w/Rewrite.sh",
     ],
+    unsafe: false,
   })
   expect(configPaths("", "/home/user")).toEqual({
     files: [],
     hooks: [],
     programs: [],
+    unsafe: false,
   })
+})
+
+// Bug: a command could name a path that the rule did not read as one: the
+// shell expands a `$`, a backtick, a `~name` and `$IFS`, and joins two lines
+// at a backslash, so git ran a script that another user could write.
+test("a command with a path that the shell makes is unsafe", () => {
+  const unsafe = (key: string, value: string) =>
+    configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+      .unsafe
+  const cases = [
+    ["core.fsmonitor", "$HOME/bin/monitor.sh"],
+    ["core.fsmonitor", "sh -c 'exec ${TOOLS}/monitor.sh'"],
+    ["core.pager", 'sh -c "`printf /srv/w/pager.sh`"'],
+    ["core.editor", "~bob/bin/edit"],
+    ["core.editor", "python3 ~bob"],
+    ["core.fsmonitor", "sh${IFS}monitor.sh"],
+    ["core.fsmonitor", "/srv/w/mon\\\nitor.sh"],
+    ["alias.st", "!$PWD/../st.sh"],
+    ["remote.origin.url", "ext::/srv/w/my% remote.sh"],
+  ]
+  for (const [key, value] of cases) {
+    expect({ key, value, unsafe: unsafe(key ?? "", value ?? "") }).toEqual({
+      key,
+      value,
+      unsafe: true,
+    })
+  }
+  // A `$` in a word with no path, and a plain `~/`, are safe.
+  expect(unsafe("core.pager", "less $LESSOPTS")).toBe(false)
+  expect(unsafe("core.editor", "~/bin/edit")).toBe(false)
+  expect(unsafe("alias.st", "status $1")).toBe(false)
 })

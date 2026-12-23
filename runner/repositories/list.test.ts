@@ -1018,6 +1018,93 @@ describe("the trust mark", () => {
     )
   })
 
+  // Bug: the rule read the `.git` that it found itself, while git took
+  // another repository: an empty `.git` below the mark sent git on to the
+  // repository above, and a thread in a bare repository ran its hooks
+  // unread. Then a quoted command that a shell runs again, a folder that
+  // Python runs, and a path that the shell makes ran a script unread.
+  test("a repository that git finds past an empty .git, a bare repository, or a hidden script lets another user in", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    const kind = (folder: string) => h.core.repositories.trusted(folder).kind
+    /** Opens `path` to each user for one check of `folder`, which must refuse. */
+    const opened = (
+      folder: string,
+      name: string,
+      path: string,
+      mode: number,
+    ) => {
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, before)
+    }
+    const away = tempFolder("runner-trust-away-")
+
+    // An empty `.git` in the folder of the thread: git goes past it to the
+    // repository above, and another user who can write it can fill it.
+    const outer = tempFolder("runner-trust-outer-")
+    git(outer, "init", "-q")
+    const sub = join(outer, "sub")
+    mkdirSync(join(sub, ".git"), { recursive: true })
+    await trust(h, sub)
+    const hook = join(outer, ".git", "hooks", "pre-commit")
+    writeFileSync(hook, "")
+    opened(sub, "a hook past an empty .git", hook, 0o777)
+    opened(sub, "the empty .git", join(sub, ".git"), 0o777)
+
+    // A bare repository: git runs its hooks from the folder itself.
+    const bare = tempFolder("runner-trust-bare-")
+    git(bare, "init", "-q", "--bare")
+    await trust(h, bare)
+    opened(bare, "the hooks of a bare repository", join(bare, "hooks"), 0o777)
+
+    // A script that a quoted command runs, and a folder that Python runs.
+    const folder = tempFolder("runner-trust-hidden-")
+    await trust(h, folder)
+    git(folder, "init", "-q")
+    const script = join(away, "inner.sh")
+    writeFileSync(script, "")
+    git(folder, "config", "core.fsmonitor", `sh -c 'exec ${script}'`)
+    opened(folder, "a script in a quoted command", script, 0o666)
+    const app = join(away, "app")
+    mkdirSync(app)
+    writeFileSync(join(app, "__main__.py"), "")
+    git(folder, "config", "core.editor", `python3 ${app}`)
+    opened(folder, "a folder that Python runs", app, 0o777)
+    opened(
+      folder,
+      "the main file of the folder",
+      join(app, "__main__.py"),
+      0o666,
+    )
+
+    // A path that the shell makes is not trusted at all.
+    git(folder, "config", "core.pager", "$HOME/bin/pager.sh")
+    expect(kind(folder)).toBe("untrusted")
+  })
+
+  // Bug guard: a FIFO at an include path blocks `git config`, so the check
+  // must give up after its time limit and refuse.
+  test("a FIFO at an include path is not trusted", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-fifo-")
+    await trust(h, folder)
+    expect(spawnSync("git", ["-C", folder, "init", "-q"]).status).toBe(0)
+    const fifo = join(tempFolder("runner-trust-fifo-away-"), "include.cfg")
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0)
+    const config = join(folder, ".git", "config")
+    writeFileSync(
+      config,
+      `${readFileSync(config, "utf8")}[include]\n\tpath = ${fifo}\n`,
+    )
+    const started = performance.now()
+    expect(h.core.repositories.trusted(folder).kind).toBe("untrusted")
+    expect(performance.now() - started).toBeLessThan(10_000)
+  })
+
   // Bug guard: the ACL read lists the paths in batches of 1,000, and a grant
   // in a later batch must still count.
   test("an ACL grant after the first batch of paths counts", () => {
