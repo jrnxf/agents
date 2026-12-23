@@ -22,17 +22,19 @@ import { cn } from "@/lib/utils"
 export type ConversationFollow = "end" | "owner" | "jump"
 
 /**
- * What moves the view: a wheel, a touch or a scroll key of the owner
- * ("owner"), a jump to a message ("jump"), a scroll to the end ("end"), and a
- * scroll that lands at the end ("at-end").
+ * What moves the view: a wheel, a touch, a scroll key or a press on the
+ * scrollbar of the owner ("owner"), a jump to a message ("jump"), a scroll to
+ * the end ("end"), and a scroll down that lands at the end ("at-end").
  */
 export type FollowEvent = "owner" | "jump" | "end" | "at-end"
 
 /**
- * The next mode, as the scroller sets it. The owner stops the follow at
- * once, before the view moves. A scroll that lands at the end starts it
- * again, but not after a jump: the jump holds its message until the owner
- * scrolls or something scrolls to the end.
+ * The next mode, as the scroller sets it (with the patch of the scroller in
+ * `patches/`). The owner stops the follow at once, before the view moves. A
+ * scroll down that lands at the end starts it again, but not after a jump:
+ * the jump holds its message until the owner scrolls or something scrolls
+ * to the end. Only a scroll down counts, so the late scroll event of a
+ * follow scroll does not start the follow again after the owner scrolled.
  */
 export function nextFollow(
   mode: ConversationFollow,
@@ -182,19 +184,38 @@ export function ConversationContent({
   // goes above that part, not between it and the messages. An auto margin,
   // not justify-end, so the start of a tall thread stays in reach.
   const above = before !== undefined && before !== null && before !== false
+  // The scroll position of the last scroll event, or of the moment the owner
+  // scrolled, so a scroll event can tell a move down.
+  const lastTop = React.useRef(0)
+  const owner = (view: HTMLElement) => {
+    lastTop.current = view.scrollTop
+    note("owner")
+  }
   return (
     <MessageScrollerViewport
       ref={viewportRef}
       aria-label={label}
-      onWheel={() => note("owner")}
-      onTouchMove={() => note("owner")}
+      onWheel={(event) => owner(event.currentTarget)}
+      onTouchMove={(event) => owner(event.currentTarget)}
       onKeyDown={(event) => {
-        if (SCROLL_KEYS.has(event.key)) note("owner")
+        if (SCROLL_KEYS.has(event.key)) owner(event.currentTarget)
+      }}
+      onPointerDown={(event) => {
+        // A press on the scrollbar, which lies past the client width.
+        const view = event.currentTarget
+        if (
+          event.target === view &&
+          event.nativeEvent.offsetX >= view.clientWidth
+        ) {
+          owner(view)
+        }
       }}
       onScroll={(event) => {
         const view = event.currentTarget
+        const down = view.scrollTop > lastTop.current + 0.5
+        lastTop.current = view.scrollTop
         const gap = view.scrollHeight - view.scrollTop - view.clientHeight
-        if (gap <= END_SLACK_PX) note("at-end")
+        if (gap <= END_SLACK_PX && down) note("at-end")
       }}
       className={cn(
         "px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5",
