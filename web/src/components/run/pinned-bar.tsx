@@ -147,8 +147,10 @@ export function useLeftView(anchors: Anchors): boolean {
  * spot: it sets data-pill-over-buttons on the run view, and the pill hides
  * on it (ConversationScrollButton). A queue of notes or a short view can
  * put the buttons in the strip of the pill. The check runs in a layout
- * effect and in the scroll and observer callbacks, before the frame paints,
- * so the pill never shows over the buttons for a frame.
+ * effect and in the scroll and observer callbacks, so the pill hides before
+ * the frame of each scroll event paints. A scroll that a script sets in an
+ * animation frame can still show the pill over the buttons for one frame,
+ * until its scroll event.
  */
 export function usePillClear(anchors: Anchors): void {
   React.useLayoutEffect(() => {
