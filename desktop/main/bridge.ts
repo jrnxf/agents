@@ -242,9 +242,19 @@ function relay(
   upstream: ClientRequest,
   hooks: RelayHooks,
   answerDrop: ReadonlySet<string> = NONE,
-  buffered?: Buffer,
+  /** The body to send in place of the body of the request. */
+  source?: Readable,
 ): Promise<Response> {
   return new Promise((resolve) => {
+    // The window left while the bridge read its body: an abort event that
+    // fired before now never reaches the listener below.
+    if (request.signal.aborted) {
+      upstream.on("error", () => {})
+      upstream.destroy()
+      source?.destroy()
+      resolve(problem(499, "request_closed", "The request closed first."))
+      return
+    }
     let closed = false
     /** The source started its answer: no timer starts after it. */
     let answered = false
@@ -254,14 +264,16 @@ function relay(
       closed = true
       clearTimeout(timer)
       upstream.destroy()
+      // A request that closed before its body went out frees the body.
+      source?.destroy()
     }
     request.signal.addEventListener("abort", close, { once: true })
 
-    // From the end of the request body of the window until the first byte
-    // of the answer, so a slow upload does not count. It starts at our end,
-    // not at a flush to the socket, so a source that never takes the
-    // connection still times out. The answer clears it, so an SSE stream
-    // stays open.
+    // From the end of the request body until the first byte of the answer,
+    // so a slow upload does not count. The body ends when its last chunk
+    // goes to the request, and the pipe waits on the socket for each chunk,
+    // so the end comes near the flush. The answer clears it, so an SSE
+    // stream stays open.
     const startTimer = () => {
       if (closed || answered) return
       timer = setTimeout(() => {
@@ -304,12 +316,13 @@ function relay(
       resolve(new Response(streamOf(answer, close), { status, headers }))
     })
 
-    if (buffered !== undefined || request.body === null) {
-      upstream.end(buffered)
+    const body =
+      source ?? (request.body === null ? null : Readable.from(request.body))
+    if (body === null) {
+      upstream.end()
       startTimer()
       return
     }
-    const body = Readable.from(request.body)
     body.on("error", close)
     body.on("end", startTimer)
     body.pipe(upstream)
@@ -423,23 +436,95 @@ const HUB_REQUEST_KEEP: ReadonlySet<string> = new Set([
 export const HUB_BODY_MAX = 26 * 1024 * 1024
 
 /**
- * The whole body of a request of the window, or null when it is larger than
- * `HUB_BODY_MAX`. Chromium sends the body of an `app:` request in chunks,
- * with no `Content-Length`, and the upload of the hub answers 411 to a body
- * with none. So the bridge reads the body first, and sends its length.
+ * The most bytes that the bodies of all requests in flight may hold at one
+ * time: two of the largest. A window that sends many large bodies at once
+ * gets 503 and does not fill the memory of the main process.
+ */
+export const HUB_BODIES_MAX = 2 * HUB_BODY_MAX
+
+/** The bytes that the bodies in flight hold, shared by each request. */
+type BodyBudget = { held: number }
+
+/** A body that the bridge read whole, and the bytes it holds. */
+type Whole = { chunks: Uint8Array[]; size: number }
+
+/**
+ * The whole body of a request of the window. Chromium sends the body of an
+ * `app:` request in chunks, with no `Content-Length`, and the upload of the
+ * hub answers 411 to a body with none. So the bridge reads the body first,
+ * and sends its length. The read stops at a close of the window (`closed`),
+ * a body over `HUB_BODY_MAX` (`too_large`), or the bodies in flight over
+ * `HUB_BODIES_MAX` (`busy`). The bytes of a whole body stay in the budget
+ * until the caller gives them back.
  */
 async function wholeBody(
   body: ReadableStream<Uint8Array>,
-): Promise<Buffer | null> {
+  signal: AbortSignal,
+  budget: BodyBudget,
+): Promise<Whole | "closed" | "too_large" | "busy"> {
+  const reader = body.getReader()
   const chunks: Uint8Array[] = []
   let size = 0
-  // A return out of the loop cancels the stream.
-  for await (const chunk of body) {
-    size += chunk.byteLength
-    if (size > HUB_BODY_MAX) return null
-    chunks.push(chunk)
+  // An abort does not always end the read of the body, so race the two.
+  const closed = new Promise<"closed">((resolve) => {
+    if (signal.aborted) resolve("closed")
+    signal.addEventListener("abort", () => resolve("closed"), { once: true })
+  })
+  let outcome: Whole | "closed" | "too_large" | "busy" = "closed"
+  try {
+    for (;;) {
+      const next = await Promise.race([reader.read(), closed])
+      if (next === "closed") break
+      if (next.done) {
+        outcome = { chunks, size }
+        break
+      }
+      const bytes = next.value.byteLength
+      if (size + bytes > HUB_BODY_MAX) {
+        outcome = "too_large"
+        break
+      }
+      if (budget.held + bytes > HUB_BODIES_MAX) {
+        outcome = "busy"
+        break
+      }
+      budget.held += bytes
+      size += bytes
+      chunks.push(next.value)
+    }
+  } catch {
+    outcome = "closed"
   }
-  return Buffer.concat(chunks, size)
+  if (typeof outcome === "string") {
+    budget.held -= size
+    reader.cancel().catch(() => {})
+  }
+  return outcome
+}
+
+/**
+ * The chunks of a whole body as a stream that drops each chunk once it
+ * goes on, and gives its bytes back to the budget at the end or at a close.
+ */
+function bodySource(whole: Whole, budget: BodyBudget): Readable {
+  let left = whole.size
+  const release = () => {
+    budget.held -= left
+    left = 0
+  }
+  const source = Readable.from(
+    (function* drain() {
+      let chunk = whole.chunks.shift()
+      while (chunk !== undefined) {
+        left -= chunk.byteLength
+        budget.held -= chunk.byteLength
+        yield chunk
+        chunk = whole.chunks.shift()
+      }
+    })(),
+  )
+  source.once("close", release)
+  return source
 }
 
 /** The answer headers of the hub that never reach the window. */
@@ -556,6 +641,7 @@ export function hubBridge(options: {
   answerTimeoutMs?: number
 }) {
   const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
+  const budget: BodyBudget = { held: 0 }
   return async (raw: Request): Promise<Response> => {
     const request = raw as SchemeRequest
     const why = refusal(request)
@@ -594,21 +680,31 @@ export function hubBridge(options: {
     }
     headers.authorization = `Bearer ${access.credential}`
     headers[PROTOCOL_VERSION_HEADER.toLowerCase()] ??= String(PROTOCOL_VERSION)
-    let body: Buffer | undefined
+    let source: Readable | undefined
     if (request.body !== null) {
-      const whole = await wholeBody(request.body).catch(() => undefined)
-      if (whole === undefined) {
+      const whole = await wholeBody(request.body, request.signal, budget)
+      if (whole === "closed") {
         return problem(499, "request_closed", "The request closed first.")
       }
-      if (whole === null) {
+      if (whole === "too_large") {
         return problem(
           413,
           "payload_too_large",
           `The body is larger than ${HUB_BODY_MAX} bytes.`,
         )
       }
-      body = whole
-      headers["content-length"] = String(whole.byteLength)
+      if (whole === "busy") {
+        console.warn(
+          `[hub] refused ${request.method}: the bodies hold too much`,
+        )
+        return problem(
+          503,
+          "bridge_busy",
+          "Other uploads use the memory of the bridge. Try again soon.",
+        )
+      }
+      source = bodySource(whole, budget)
+      headers["content-length"] = String(whole.size)
     }
     const upstream = httpsRequest(url, {
       method: request.method,
@@ -643,7 +739,7 @@ export function hubBridge(options: {
         },
       },
       HUB_ANSWER_DROP,
-      body,
+      source,
     )
   }
 }
