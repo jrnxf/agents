@@ -54,6 +54,21 @@ export function RunNow({
   // A new width makes a new object, so the count starts again even when all
   // the chips showed before.
   const [fit, setFit] = React.useState({ shown: agents.length })
+  // The count also starts again when the chips change after it: the agent
+  // that ran last moves to the front, or a next run moves to another day
+  // and its label grows. The reset happens in the render, so no frame shows
+  // the old count with the new chips.
+  const content = agents
+    .map((agent) => {
+      const at = next.get(agent.id)
+      return at === undefined ? agent.id : `${agent.id} ${whenLabel(at, now)}`
+    })
+    .join("\n")
+  const [fitFor, setFitFor] = React.useState(content)
+  if (fitFor !== content) {
+    setFitFor(content)
+    setFit({ shown: agents.length })
+  }
   const shown = fit.shown
   // The chips whose name the row cuts short, as on a phone at 200% zoom.
   // Each one gets its full name as a title.
