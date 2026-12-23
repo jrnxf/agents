@@ -42,10 +42,11 @@ function records(): string {
 /**
  * A group whose leader exited, and the member that still runs in it.
  *
- * Each child of this file is a `Bun.spawn` and waits on `exited`. On Bun
- * 1.4.3 under load, the `exit` event of a `node:child_process` child that
- * exits at once did not come in 3 to 11 of 3000 runs, and the test hung
- * until its time limit. `exited` did not hang in 3000 runs.
+ * It reads the output of the leader to its end before it reads the id. An
+ * `exit` event can come before the stdout data (2 of 9000 runs in the
+ * review of PR 600). A helper that read the id at `exit` then got
+ * `Number("")`, which is 0, and the cleanup sent its signal to process 0:
+ * the process group of the test runner.
  */
 async function orphanGroup(): Promise<{ group: number; member: number }> {
   const leader = Bun.spawn(
@@ -55,6 +56,10 @@ async function orphanGroup(): Promise<{ group: number; member: number }> {
   const out = await new Response(leader.stdout).text()
   await leader.exited
   const member = Number(out)
+  // A signal to 0 or a negative id reaches a whole process group.
+  if (!Number.isInteger(member) || member <= 0) {
+    throw new Error(`The leader gave no member id: ${JSON.stringify(out)}.`)
+  }
   pids.push(member)
   return { group: leader.pid, member }
 }
