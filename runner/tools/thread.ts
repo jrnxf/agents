@@ -357,7 +357,7 @@ export const threadWait = defineTool({
       // idle or failed: the pause holds it, or "Take new runs" has not
       // reached it yet. The wait goes on, as for a queued job (runner
       // issue 17). A queued start that failed ends the wait: nothing starts
-      // it again until the queue changes.
+      // it again until a turn starts or a new message joins the queue.
       const done = () =>
         ids.every(
           (id) =>
