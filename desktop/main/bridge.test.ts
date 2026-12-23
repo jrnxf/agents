@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { Agent, createServer } from "node:https"
+import { createServer as createTcpServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -459,6 +460,46 @@ test("an upload with a header that Node refuses gets 400 and frees the budget", 
     ])
   } finally {
     await hub.stop()
+  }
+})
+
+// A hub that takes the TCP connection and then hangs, before the TLS
+// handshake, takes no byte of a body. The answer timer starts only at the
+// flush of the body, so the send timer must end the request.
+test("an upload to a hub that takes the connection and never reads gets 504", async () => {
+  // Bug: a POST with a body to such a hub got no answer at all, where a
+  // bridge with no send timer waits for a flush that never comes.
+  const sockets: Socket[] = []
+  const hung = createTcpServer((socket) => sockets.push(socket))
+  await new Promise<void>((resolve) => hung.listen(0, "127.0.0.1", resolve))
+  const address = hung.address()
+  if (address === null || typeof address === "string") {
+    throw new Error("The hub has no port.")
+  }
+  const agent = new Agent()
+  const bridge = hubBridge({
+    access: async () => ({
+      origin: `https://127.0.0.1:${address.port}`,
+      credential: "agd_test",
+      credentialId: "device-1",
+    }),
+    agent: () => agent,
+    sendIdleMs: 300,
+  })
+  try {
+    const answer = await bridge(
+      schemeRequest("/hub/api/attachments?name=small.bin", {
+        initiator: "app://app",
+        method: "POST",
+        body: new Uint8Array(200),
+      }),
+    )
+    expect(answer.status).toBe(504)
+    expect(await answer.json()).toMatchObject({ code: "hub_timeout" })
+  } finally {
+    agent.destroy()
+    for (const socket of sockets) socket.destroy()
+    await new Promise<void>((resolve) => hung.close(() => resolve()))
   }
 })
 

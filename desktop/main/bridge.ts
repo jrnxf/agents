@@ -29,7 +29,6 @@ import {
 import { request as httpsRequest, type Agent } from "node:https"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { Readable } from "node:stream"
 
 import { APP_ORIGIN, HUB_BRIDGE_PATH } from "../contract"
 import { runnerWatch, type RunnerWatch } from "./runner-watch"
@@ -67,12 +66,29 @@ export const ALLOWED_DESTINATIONS: ReadonlySet<string> = new Set([
 ])
 
 /**
- * How long the runner has to start its answer. A runner that accepts the
- * connection and then hangs must not hang the window: the bridge answers
- * 504. The timer stops at the first byte of the answer, so a stream stays
- * open for as long as it runs.
+ * How long the source has to start its answer once the request has gone
+ * out: at once for a request with no body, at the flush of the body for
+ * one with a body. A source that takes the request and then hangs must not
+ * hang the window: the bridge answers 504. The timer stops at the first
+ * byte of the answer, so a stream stays open for as long as it runs.
  */
 export const ANSWER_TIMEOUT_MS = 10_000
+
+/**
+ * How long one write of a request body may wait for the source, as nginx
+ * `proxy_send_timeout` (60s, "only between two successive write
+ * operations"). Each write that the socket takes starts it again, so a slow
+ * source that still reads keeps going. A source that never takes the
+ * connection (a dropped SYN, a hang before the TLS handshake) or stops
+ * reading gets 504 (sign-in issue 14).
+ */
+export const SEND_IDLE_TIMEOUT_MS = 60_000
+
+/**
+ * The most bytes of one write of a request body. Electron gives a file as
+ * one chunk, and a write of it all would show no progress until its end.
+ */
+const SEND_SLICE_BYTES = 64 * 1024
 
 /**
  * The headers of each answer under /runner/. `sandbox` gives an HTML answer
@@ -224,6 +240,8 @@ function streamOf(
 type RelayHooks = {
   /** How long the source has to start its answer. */
   timeoutMs: number
+  /** How long one write of the request body may wait for the source. */
+  sendIdleMs: number
   /** The answer when the source starts none in time. */
   timedOut(): Response
   /** The answer when the request fails before an answer. */
@@ -243,7 +261,7 @@ function relay(
   hooks: RelayHooks,
   answerDrop: ReadonlySet<string> = NONE,
   /** The body to send in place of the body of the request. */
-  source?: Readable,
+  chunks?: Iterable<Uint8Array>,
 ): Promise<Response> {
   return new Promise((resolve) => {
     // The window left while the bridge read its body: an abort event that
@@ -251,7 +269,6 @@ function relay(
     if (request.signal.aborted) {
       upstream.on("error", () => {})
       upstream.destroy()
-      source?.destroy()
       resolve(problem(499, "request_closed", "The request closed first."))
       return
     }
@@ -259,25 +276,34 @@ function relay(
     /** The source started its answer: no timer starts after it. */
     let answered = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    // A write callback that never comes must not hold the send for good.
+    const { promise: stopped, resolve: stop } = Promise.withResolvers<void>()
     const close = () => {
       if (closed) return
       closed = true
       clearTimeout(timer)
       upstream.destroy()
-      // A request that closed before its body went out frees the body.
-      source?.destroy()
+      stop()
     }
     request.signal.addEventListener("abort", close, { once: true })
 
-    // From the flush of the request body until the first byte of the
-    // answer, so a slow upload does not count. The answer clears it, so an
-    // SSE stream stays open.
-    const startTimer = () => {
+    // One timer at a time: the send timer while a write waits for the
+    // source, then the answer timer from the flush of the body until the
+    // first byte of the answer. A slow upload that still moves does not
+    // count. The answer clears it, so an SSE stream stays open.
+    const arm = (ms: number) => {
+      clearTimeout(timer)
       if (closed || answered) return
       timer = setTimeout(() => {
         resolve(hooks.timedOut())
         close()
-      }, hooks.timeoutMs)
+      }, ms)
+    }
+    /** Waits for one write or the end, with the send timer. */
+    const sent = async (write: (done: () => void) => void) => {
+      arm(hooks.sendIdleMs)
+      await Promise.race([new Promise<void>(write), stopped])
+      clearTimeout(timer)
     }
 
     // Before an answer: the source is missing or refused the connect, or
@@ -314,19 +340,32 @@ function relay(
       resolve(new Response(streamOf(answer, close), { status, headers }))
     })
 
-    const body =
-      source ?? (request.body === null ? null : Readable.from(request.body))
+    const body = chunks ?? request.body
     if (body === null) {
       upstream.end()
-      startTimer()
+      arm(hooks.timeoutMs)
       return
     }
-    body.on("error", close)
-    // The end of the body comes when its last chunk goes to the request, and
-    // Electron gives a file as one chunk. The callback of `end` waits until
-    // Node has handed each byte to the socket.
-    body.on("end", () => upstream.end(startTimer))
-    body.pipe(upstream, { end: false })
+    // Each write waits for its callback, when Node has handed the slice to
+    // the socket, so the send timer sees each step. A slice is a view of
+    // the chunk, not a copy.
+    const send = async () => {
+      for await (const chunk of body) {
+        for (let at = 0; at < chunk.byteLength; at += SEND_SLICE_BYTES) {
+          if (closed) return
+          const slice = chunk.subarray(at, at + SEND_SLICE_BYTES)
+          await sent((done) => upstream.write(slice, () => done()))
+        }
+      }
+      if (closed) return
+      await sent((done) => upstream.end(() => done()))
+      arm(hooks.timeoutMs)
+    }
+    send().catch(() => {
+      // The body of the window failed or was canceled.
+      resolve(problem(499, "request_closed", "The request closed first."))
+      close()
+    })
   })
 }
 
@@ -336,6 +375,7 @@ function forward(
   request: Request,
   path: string,
   timeoutMs: number,
+  sendIdleMs: number,
   watch: RunnerWatch,
 ): Promise<Response> {
   const upstream = httpRequest({
@@ -348,6 +388,7 @@ function forward(
   })
   return relay(request, upstream, {
     timeoutMs,
+    sendIdleMs,
     timedOut() {
       console.warn(`[bridge] the runner did not answer in ${timeoutMs}ms`)
       return problem(
@@ -386,9 +427,14 @@ function forward(
  */
 export function runnerBridge(
   socketPath: string,
-  options: { answerTimeoutMs?: number; watch?: RunnerWatch } = {},
+  options: {
+    answerTimeoutMs?: number
+    sendIdleMs?: number
+    watch?: RunnerWatch
+  } = {},
 ) {
   const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
+  const sendIdleMs = options.sendIdleMs ?? SEND_IDLE_TIMEOUT_MS
   const watch = options.watch ?? runnerWatch()
   return async (raw: Request): Promise<Response> => {
     const request = raw as SchemeRequest
@@ -399,7 +445,7 @@ export function runnerBridge(
     }
     const path = runnerPath(new URL(request.url))
     if (path === null) return problem(404, "path_unknown", "No such path.")
-    return forward(socketPath, request, path, timeoutMs, watch)
+    return forward(socketPath, request, path, timeoutMs, sendIdleMs, watch)
   }
 }
 
@@ -632,8 +678,10 @@ export function hubBridge(options: {
    */
   saw?(status: number, access: HubAccess): void
   answerTimeoutMs?: number
+  sendIdleMs?: number
 }) {
   const timeoutMs = options.answerTimeoutMs ?? ANSWER_TIMEOUT_MS
+  const sendIdleMs = options.sendIdleMs ?? SEND_IDLE_TIMEOUT_MS
   const budget: BodyBudget = { held: 0 }
   return async (raw: Request): Promise<Response> => {
     const request = raw as SchemeRequest
@@ -713,18 +761,15 @@ export function hubBridge(options: {
       console.warn(
         `[hub] refused ${request.method}: ${(error as NodeJS.ErrnoException).code ?? "a bad request"}`,
       )
-      return problem(400, "request_invalid", "A header is not valid.")
+      return problem(400, "request_invalid", "The request is not valid.")
     }
-    let source: Readable | undefined
-    if (body !== undefined) {
-      releaseOn(upstream, body, budget)
-      source = Readable.from(body.chunks)
-    }
+    if (body !== undefined) releaseOn(upstream, body, budget)
     return relay(
       request,
       upstream,
       {
         timeoutMs,
+        sendIdleMs,
         timedOut() {
           console.warn(`[hub] the hub did not answer in ${timeoutMs}ms`)
           return problem(504, "hub_timeout", "The hub did not answer in time.")
@@ -748,7 +793,7 @@ export function hubBridge(options: {
         },
       },
       HUB_ANSWER_DROP,
-      source,
+      body?.chunks,
     )
   }
 }
