@@ -384,10 +384,46 @@ test("a failure shows in place, at the end of the transcript", async ({
     const quiet = quietShifts(shifts, frames[0]?.at ?? 0)
     expect.soft(sum(quiet), JSON.stringify(quiet)).toBeLessThan(shiftLimit)
   })
+  await test.step("a fling to the end steps back", async () => {
+    // The owner flings from the top to the end with one large wheel. The bar
+    // shows away from the end and goes at the end. Its room must not come
+    // with it there, or the browser clamps the scroll back by the height of
+    // the bar when the bar goes (useBarRoom).
+    const viewport = page.locator("[data-slot=message-scroller-viewport]")
+    const box = await viewport.boundingBox()
+    if (box) await page.mouse.move(box.x + box.width / 2, box.y + 40)
+    await page.mouse.wheel(0, -10_000)
+    await expect
+      .poll(() => viewport.evaluate((element) => element.scrollTop))
+      .toBe(0)
+    await expect(page.locator("[data-slot=pinned-bar]")).toBeVisible()
+    await settled(page)
+    const from = (await recorded(page)).frames.length
+    await page.mouse.wheel(0, 10_000)
+    // The wheel scrolls a frame or more later: wait for the end, then for
+    // the step back that the bar would make as it goes.
+    await expect
+      .poll(() =>
+        viewport.evaluate(
+          (element) =>
+            element.scrollHeight - element.clientHeight - element.scrollTop,
+        ),
+      )
+      .toBeLessThanOrEqual(1)
+    await settled(page)
+    const tops = (await recorded(page)).frames
+      .slice(from)
+      .map((frame) => frame.scrollTop ?? 0)
+    expect.soft(tops.at(-1), JSON.stringify(tops)).toBe(Math.max(...tops))
+  })
   await test.step("the bar that waits hidden shows over the retry", async () => {
     // A follow-up that did not go stays under the retry. A long one puts the
     // retry out of the frame at the end, so the bar shows there, and it
-    // waits hidden while the retry is in view (useLeftAtEnd).
+    // waits hidden while the retry is in view (useLeftAtEnd). The owner
+    // scrolls up with the wheel first: the scroller follows the end while the
+    // failed send resizes the list, and only a wheel, a touch or a key stops
+    // that. A script scroll alone lands, and the next resize takes the view
+    // back to the end.
     await page.route("**/api/runs/*/follow-up", (route) =>
       route.fulfill({
         status: 503,
@@ -399,6 +435,14 @@ test("a failure shows in place, at the end of the transcript", async ({
     await page.getByLabel("Message the agent").fill(lines.join("\n\n"))
     await page.getByRole("button", { name: "Send", exact: true }).click()
     await expect(page.locator("[data-slot=send-failure]")).toBeVisible()
+    const viewport = page.locator("[data-slot=message-scroller-viewport]")
+    const atEnd = await viewport.evaluate((element) => element.scrollTop)
+    const box = await viewport.boundingBox()
+    if (box) await page.mouse.move(box.x + box.width / 2, box.y + 40)
+    await page.mouse.wheel(0, -600)
+    await expect
+      .poll(() => viewport.evaluate((element) => element.scrollTop))
+      .toBeLessThan(atEnd - 100)
     await page
       .locator('[aria-label="Run transcript"]')
       .getByRole("button", { name: "Retry from step 4" })
