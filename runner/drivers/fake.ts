@@ -134,6 +134,8 @@ export function makeFakeDriver(options: {
     text: string
   }) => FakeTurn
   modes?: DriverModes
+  /** The models of the driver. Default: those of the Claude driver. */
+  models?: Driver["models"]
   /** The tasks that a stopped turn takes to end. */
   stopTasks?: number
   /** The driver takes files. Default true. */
@@ -222,7 +224,7 @@ export function makeFakeDriver(options: {
 
   return {
     modes: options.modes ?? fakeModes,
-    models: fakeModels,
+    models: options.models ?? fakeModels,
     attachments: takesFiles,
     requests,
     async start(turn, message) {

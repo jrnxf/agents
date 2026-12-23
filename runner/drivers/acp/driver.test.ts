@@ -257,6 +257,36 @@ driverContract(
 
 const draft = (id: string, text: string) => ({ id, text })
 
+// Bug: endTasks did nothing, so when the owner took a trust mark back the
+// ACP agent and its MCP servers ran on until the idle time (runner spec
+// 5.11).
+test("endTasks ends the kept ACP process before its idle time", async () => {
+  const record = recordingSink()
+  const { driver } = make(
+    [...boot(), prompt([say("Hi.")]), ...boot("load"), prompt([say("Back.")])],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  await settle()
+  const started = record.calls.flatMap((call) =>
+    call.kind === "process" ? [call.pid] : [],
+  )
+  expect(started).toHaveLength(1)
+
+  await driver.endTasks()
+  await settle()
+  expect(record.calls).toContainEqual(
+    expect.objectContaining({ kind: "exited", pid: started[0] }),
+  )
+  // The next turn starts a new process.
+  await driver.start("turn-2", draft("d2", "Say hi again."))
+  expect((await record.ended("turn-2")).result).toMatchObject({
+    status: "success",
+    text: "Back.",
+  })
+})
+
 // Bug: the stop resolves before the agent answers the prompt `cancelled`,
 // so the next prompt goes into a session that still runs the last one.
 test("a stop leaves an ACP prompt running", async () => {
@@ -887,3 +917,97 @@ test.each([
     }
   },
 )
+
+// --- The model and mode lists of the agent -------------------------------
+
+const VALUE_MAX = 256
+const LIST_BYTES_MAX = 128 * 1024
+
+/** The code points of the text. */
+const points = (text: string) => [...text].length
+
+// Bug: an OpenCode with a 5 MB model name in a repository `opencode.json`
+// gave a list that went whole into the store and into the state, and the
+// state frame closed the hub line with 1009 again and again.
+test("an ACP agent with a 5 MB model name gives a clean list", async () => {
+  const record = recordingSink()
+  const told: unknown[] = []
+  const sent = [
+    { value: "huge", name: "x".repeat(5_000_000) },
+    { value: "v".repeat(VALUE_MAX + 1), name: "A long id" },
+    { value: 7, name: "A number id" },
+    ...Array.from({ length: 1_200 }, (_, i) => ({
+      value: `provider/model-${i}`,
+      name: `Model ${i}`,
+    })),
+  ]
+  const { driver } = make(
+    [
+      ...boot().slice(0, 1),
+      {
+        method: "session/new",
+        result: {
+          sessionId: session,
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "provider/model-0",
+              options: sent,
+            },
+          ],
+        },
+      },
+      prompt([say("Hi.")]),
+    ],
+    record.sink,
+    { onSession: (lists) => told.push(lists) },
+  )
+  await driver.start("turn-1", draft("d1", "Hi."))
+  await record.ended("turn-1")
+
+  const kept = driver.models.slice(1)
+  expect(kept.length).toBeGreaterThan(0)
+  expect(kept.length).toBeLessThanOrEqual(1_000)
+  expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(
+    LIST_BYTES_MAX,
+  )
+  expect(kept[0]).toEqual({ value: "huge", label: "x".repeat(200) })
+  // A value is never cut: each kept value is one that the agent sent.
+  const values = new Set(sent.map((row) => row.value))
+  for (const row of kept) {
+    expect(values.has(row.value)).toBe(true)
+    expect(typeof row.value).toBe("string")
+    expect(points(row.value)).toBeLessThanOrEqual(VALUE_MAX)
+  }
+  // The store and the provider list get the same clean list.
+  const saved = record.calls.findLast((call) => call.kind === "saved")
+  expect(saved?.kind === "saved" ? saved.data["models"] : null).toEqual(kept)
+  expect(told.at(-1)).toEqual({ modes: [], models: kept })
+})
+
+// Bug: a store that already holds a 5 MB list keeps the loop after the
+// upgrade, because the driver reads the saved lists back on a restart.
+test("a saved list from before the fix is clean on restore", () => {
+  const { driver } = make([], recordingSink().sink, {
+    data: {
+      sessionId: session,
+      nextStep: 1,
+      models: [
+        { value: "huge", label: "x".repeat(5_000_000) },
+        { value: "v".repeat(VALUE_MAX + 1), label: "A long id" },
+        { value: "small", label: "Small" },
+      ],
+      modes: [{ value: "plan", label: "p".repeat(5_000_000) }],
+    },
+  })
+  expect(driver.models.slice(1)).toEqual([
+    { value: "huge", label: "x".repeat(200) },
+    { value: "small", label: "Small" },
+  ])
+  expect(driver.modes.modes.slice(1)).toEqual([
+    { value: "plan", label: "p".repeat(200) },
+  ])
+})

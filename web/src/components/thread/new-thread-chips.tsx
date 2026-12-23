@@ -59,6 +59,55 @@ function matches(item: MenuItem, query: string): boolean {
   )
 }
 
+/** The parts of a folder path, with a home folder as `~`. */
+function pathParts(folder: string): string[] {
+  const home = /^\/(?:Users|home)\/[^/]+(?=\/|$)/
+  const parts = folder.replace(home, "~").split("/")
+  return parts.filter((part, index) => part !== "" || index === 0)
+}
+
+/**
+ * A short hint of where each folder lives, only for items whose label
+ * another item has too: the fewest parent parts that tell them apart
+ * (`~/dev`, `work`). A unique label needs no hint. The key is the folder.
+ */
+function clashHints(items: readonly RepositoryItem[]): Map<string, string> {
+  const byLabel = new Map<string, RepositoryItem[]>()
+  for (const item of items) {
+    byLabel.set(item.label, [...(byLabel.get(item.label) ?? []), item])
+  }
+  const hints = new Map<string, string>()
+  for (const group of byLabel.values()) {
+    if (group.length < 2) continue
+    const paths = group.map((item) => pathParts(item.folder))
+    const longest = Math.max(...paths.map((parts) => parts.length))
+    for (const [index, item] of group.entries()) {
+      const parts = paths[index] ?? []
+      // The last parts, one more each time, until no other folder ends so.
+      let count = 1
+      const tail = (p: string[]) => p.slice(-count).join("/")
+      while (
+        count < longest &&
+        paths.some((other, at) => at !== index && tail(other) === tail(parts))
+      ) {
+        count += 1
+      }
+      // The folder's own name is in the label already (a repository label
+      // ends with it), so it shows only when it tells the folders apart.
+      const name = parts.at(-1)
+      const shown = parts.slice(-count)
+      const inLabel = name === item.label.split("/").at(-1)
+      if (shown.length > 1 && inLabel) shown.pop()
+      // Only `~` or the root before it: show it, as `~/dev` or `/srv`.
+      const before = parts.slice(0, -count)
+      const lead = before.length === 1 && before[0] !== "" ? before : []
+      const prefix = before.length === 1 && before[0] === "" ? "/" : ""
+      hints.set(item.folder, prefix + [...lead, ...shown].join("/"))
+    }
+  }
+  return hints
+}
+
 /** The repository chip. */
 export function RepositoryChip({
   items,
@@ -81,6 +130,7 @@ export function RepositoryChip({
     ],
     [items, onChoose],
   )
+  const hints = React.useMemo(() => clashHints(items), [items])
   return (
     <Combobox<MenuItem>
       items={groups}
@@ -154,12 +204,12 @@ export function RepositoryChip({
                         label={item.label}
                         repository={item.repository}
                       />
-                      <span className="flex min-w-0 flex-col">
-                        <span className="truncate">{item.label}</span>
-                        <span className="truncate font-mono text-xs text-muted-foreground">
-                          {item.folder}
+                      <span className="truncate">{item.label}</span>
+                      {hints.has(item.folder) && (
+                        <span className="min-w-0 shrink-[4] truncate text-muted-foreground">
+                          {hints.get(item.folder)}
                         </span>
-                      </span>
+                      )}
                     </ComboboxItem>
                   )
                 }

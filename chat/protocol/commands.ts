@@ -306,6 +306,15 @@ export const REFUSAL = {
    * code and rule as `POST /v1/attachments` (runner spec 5.9).
    */
   nameInvalid: "name_invalid",
+  // The repository list and the trust mark (runner spec 5.11).
+  /**
+   * The folder of the thread has no trust mark, and no folder above it has
+   * one: on `thread.create`, and on each command that starts a turn. Only
+   * the Mac sets a mark (runner rule 9).
+   */
+  folderUntrusted: "folder_untrusted",
+  /** The folder of the thread is not a folder on the Mac. */
+  folderMissing: "folder_missing",
   // Protocol issue 08: the size limit of an entry.
   /**
    * The `user.message` of the draft would be over the size limit of an

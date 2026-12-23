@@ -2,13 +2,15 @@
 // lives in the database as `PRAGMA user_version`.
 import { sql } from "drizzle-orm"
 
+import { canHoldMark, realFolder } from "../repositories/path"
 import { run } from "./run"
+import { repositories, threads } from "./schema"
 
 import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 13
+export const SCHEMA_VERSION = 14
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -322,21 +324,87 @@ const VERSION_13 = `
 CREATE INDEX IF NOT EXISTS entries_turn ON entries (thread, turn, seq);
 `
 
+// Version 14: the `repositories` table of the trust mark (runner spec 5.11
+// and 5.16), and the marks of the first start of this round. A step runs by
+// its place in STEPS, so a dev store from an earlier build of this branch
+// skipped each step of main that took the number of this one. Delete such a
+// store: it opens, but it is broken.
+const VERSION_14_TABLE = `
+CREATE TABLE IF NOT EXISTS repositories (
+  id TEXT PRIMARY KEY NOT NULL,
+  folder TEXT NOT NULL UNIQUE,
+  repository TEXT,
+  added_at INTEGER NOT NULL,
+  trusted_at INTEGER,
+  read_at INTEGER
+) STRICT;
+`
+
+/**
+ * The marks of the first start of this round (runner spec 5.11). The owner
+ * ran a thread in each folder of the places of the threads, so each one gets
+ * a mark, at its real path. The step marks only a folder strictly below the
+ * home folder that the owner owns and that no other user can write, and
+ * that does not hold the temp folder (`canHoldMark`): a mark covers each
+ * folder below it, so a mark on a shared folder such as `/tmp` would trust
+ * a folder that another user makes there. A folder that is gone gets no
+ * row. The step runs once, when the store reaches version 14, so it never
+ * marks a folder again.
+ */
+function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
+  const rows = run(() =>
+    orm.select({ place: threads.place }).from(threads).all(),
+  )
+  const folders = new Set<string>()
+  for (const row of rows) {
+    let folder: unknown
+    try {
+      folder = (JSON.parse(row.place) as { folder?: unknown }).folder
+    } catch {
+      continue
+    }
+    if (typeof folder !== "string" || folder === "") continue
+    const real = realFolder(folder)
+    if (real === null || !canHoldMark(real, { underHome: true })) continue
+    folders.add(real)
+  }
+  for (const folder of folders) {
+    run(() =>
+      orm
+        .insert(repositories)
+        .values({
+          id: crypto.randomUUID(),
+          folder,
+          repository: null,
+          addedAt: now,
+          trustedAt: now,
+          readAt: null,
+        })
+        .onConflictDoNothing()
+        .run(),
+    )
+  }
+}
+
+/** One step: SQL text, or a function that runs in the same transaction. */
+type Step = string | ((orm: BunSQLiteDatabase, now: number) => void)
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
-const STEPS = [
-  VERSION_1,
-  VERSION_2,
-  VERSION_3,
-  VERSION_4,
-  VERSION_5,
-  VERSION_6,
-  VERSION_7,
-  VERSION_8,
-  VERSION_9,
-  VERSION_10,
-  VERSION_11,
-  VERSION_12,
-  VERSION_13,
+const STEPS: Step[][] = [
+  [VERSION_1],
+  [VERSION_2],
+  [VERSION_3],
+  [VERSION_4],
+  [VERSION_5],
+  [VERSION_6],
+  [VERSION_7],
+  [VERSION_8],
+  [VERSION_9],
+  [VERSION_10],
+  [VERSION_11],
+  [VERSION_12],
+  [VERSION_13],
+  [VERSION_14_TABLE, markFirstFolders],
 ]
 
 /**
@@ -403,16 +471,25 @@ function statementsOf(step: string): string[] {
 // does not throw when a statement before the last one fails at run time (a
 // constraint, a trigger `RAISE`, a malformed JSON text), and it runs the
 // statements after it. Bun 1.4.4 throws. So the migration runs one statement
-// at a time, and a failure stops it.
-const STEP_STATEMENTS = STEPS.map(statementsOf)
+// at a time, and a failure stops it. A function part stays as it is.
+const STEP_STATEMENTS: Step[][] = STEPS.map((parts) =>
+  parts.flatMap((part): Step[] =>
+    typeof part === "string" ? statementsOf(part) : [part],
+  ),
+)
 
 /**
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each
  * step after its version. A database of a newer version stays as it is, and
  * the call throws: this code would write rows that the newer one does not
  * expect. A SQLite older than `SQLITE_FLOOR` throws too, before any step.
+ * `now` is the clock of the store.
  */
-export function migrate(client: Database, orm: BunSQLiteDatabase): void {
+export function migrate(
+  client: Database,
+  orm: BunSQLiteDatabase,
+  now: () => number,
+): void {
   // `get` of a raw query gives the values of the row, so read it with `all`.
   function version(): number {
     const [row] = run(() =>
@@ -438,6 +515,10 @@ export function migrate(client: Database, orm: BunSQLiteDatabase): void {
       // file and migrate it first.
       for (const statements of STEP_STATEMENTS.slice(version())) {
         for (const statement of statements) {
+          if (typeof statement !== "string") {
+            statement(orm, now())
+            continue
+          }
           // `prepare` reads one statement, and its text is that statement. A
           // split that left two in one part would run the second one with no
           // check on 1.4.3, so the text must match.

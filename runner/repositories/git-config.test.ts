@@ -1,0 +1,284 @@
+// The parse of the paths that a git config names (runner spec 5.11), on the
+// fixed text of `git config --includes --show-origin --null --list`.
+import { expect, test } from "bun:test"
+
+import { configPaths } from "./git-config"
+
+// Bug: the rule read no path of the config, so an included file or a hooks
+// folder outside the repository that another user could write let them run
+// a command at the agent's next git call. Then it read only the first word
+// of a command, so `sh <script>`, `true;<script>` and `!<script>` ran a
+// script that another user could write. Then it missed a quoted command that
+// a shell runs again (`sh -c 'exec <script>'`), a path after an `=`, and the
+// keys of a mail program, a tunnel, a web server and an `ext::` address.
+test("each config file, included file, hooks folder and program of a config counts", () => {
+  const text = [
+    "file:.git/config",
+    "core.bare\nfalse",
+    "file:.git/config",
+    "core.hooksPath\n../hooks",
+    "file:.git/config",
+    "include.path\n../../inc/a.cfg",
+    "file:.git/../../inc/a.cfg",
+    "include.path\nb.cfg",
+    "file:.git/../../inc/b.cfg",
+    "z.w\n2",
+    "file:.git/config",
+    "include.path\n~/more.cfg",
+    "file:.git/config",
+    "include.path\n/etc/shared.cfg",
+    "file:.git/config",
+    "core.hookspath\n~/hooks",
+    "file:.git/config",
+    "core.fsmonitor\n/srv/tools/monitor.sh",
+    "file:.git/config",
+    'core.sshcommand\n"/opt/my tools/ssh" -i key',
+    "file:.git/config",
+    "diff.pdf.textconv\n./tools/conv --text",
+    "file:.git/config",
+    "filter.lfs.clean\ngit-lfs clean -- %f",
+    "file:.git/config",
+    "credential.helper\nosxkeychain",
+    "file:.git/config",
+    "core.pager\n!./pager",
+    "file:.git/config",
+    "core.editor\n~/bin/edit",
+    // The script of a program, and each command after the first.
+    "file:.git/config",
+    "core.fsmonitor\nsh /srv/w/fsmon.sh",
+    "file:.git/config",
+    "core.fsmonitor\ntrue;/srv/w/after.sh",
+    "file:.git/config",
+    "credential.helper\n!/srv/w/helper.sh get",
+    "file:.git/config",
+    "filter.x.clean\nsh '/srv/w/my clean.sh' %f",
+    "file:.git/config",
+    "core.sshcommand\nenv /srv/w/ssh.sh -o UserKnownHostsFile=/dev/null",
+    "file:.git/config",
+    "core.pager\nless|/srv/w/tee.sh&&(/srv/w/sub.sh)",
+    // Keys that run a command, past the first word.
+    "file:.git/config",
+    "remote.origin.uploadpack\n/srv/w/upload.sh",
+    "file:.git/config",
+    "remote.origin.receivepack\n/srv/w/receive.sh",
+    "file:.git/config",
+    "core.gitproxy\n/srv/w/proxy.sh for example.com",
+    "file:.git/config",
+    "gpg.ssh.defaultkeycommand\n/srv/w/key.sh",
+    "file:.git/config",
+    "trailer.sign.command\n/srv/w/trailer.sh",
+    "file:.git/config",
+    "trailer.see.cmd\n/srv/w/see.sh",
+    "file:.git/config",
+    "alias.st\n!/srv/w/alias.sh",
+    "file:.git/config",
+    "alias.lg\nlog -- src/main.ts",
+    // A quoted word that a shell runs again, and the path after an `=`.
+    "file:.git/config",
+    "core.fsmonitor\nsh -c 'exec /srv/w/inner.sh --fast'",
+    "file:.git/config",
+    "core.sshcommand\nssh -oProxyCommand=/srv/w/hop.sh",
+    // More keys that run a command, and an `ext::` address.
+    "file:.git/config",
+    "core.alternaterefscommand\n/srv/w/refs.sh",
+    "file:.git/config",
+    "imap.tunnel\n/srv/w/tunnel.sh",
+    "file:.git/config",
+    "instaweb.httpd\n/srv/w/httpd",
+    "file:.git/config",
+    "sendemail.work.sendmailcmd\n/srv/w/mail.sh",
+    "file:.git/config",
+    "svn.authorsprog\n/srv/w/authors.sh",
+    "file:.git/config",
+    "remote.origin.url\next::/srv/w/remote.sh %S",
+    "file:.git/config",
+    "url.ext::/srv/w/Rewrite.sh %G.insteadof\nmine:",
+    "file:.git/config",
+    "remote.origin.pushurl\nhttps://example.com/repo.git",
+    "command line:",
+    "core.fsmonitor\nfalse",
+    "",
+  ].join("\0")
+  expect(configPaths(text, "/home/user")).toEqual({
+    files: [
+      ".git/config",
+      ".git/../../inc/a.cfg",
+      ".git/../../inc/b.cfg",
+      "/home/user/more.cfg",
+      "/etc/shared.cfg",
+    ],
+    hooks: ["../hooks", "/home/user/hooks"],
+    programs: [
+      "/srv/tools/monitor.sh",
+      // The words of a quoted word count too: a word with no file is harmless.
+      "/opt/my",
+      "tools/ssh",
+      "/opt/my tools/ssh",
+      "./tools/conv",
+      "./pager",
+      "/home/user/bin/edit",
+      "/srv/w/fsmon.sh",
+      "/srv/w/after.sh",
+      "/srv/w/helper.sh",
+      "/srv/w/my",
+      "/srv/w/my clean.sh",
+      "/srv/w/ssh.sh",
+      "UserKnownHostsFile=/dev/null",
+      "/dev/null",
+      "/srv/w/tee.sh",
+      "/srv/w/sub.sh",
+      "/srv/w/upload.sh",
+      "/srv/w/receive.sh",
+      "/srv/w/proxy.sh",
+      "/srv/w/key.sh",
+      "/srv/w/trailer.sh",
+      "/srv/w/see.sh",
+      "/srv/w/alias.sh",
+      "/srv/w/inner.sh",
+      "exec /srv/w/inner.sh --fast",
+      "-oProxyCommand=/srv/w/hop.sh",
+      "/srv/w/hop.sh",
+      "/srv/w/refs.sh",
+      "/srv/w/tunnel.sh",
+      "/srv/w/httpd",
+      "/srv/w/mail.sh",
+      "/srv/w/authors.sh",
+      "/srv/w/remote.sh",
+      "/srv/w/Rewrite.sh",
+    ],
+    unsafe: false,
+    commands: true,
+  })
+  expect(configPaths("", "/home/user")).toEqual({
+    files: [],
+    hooks: [],
+    programs: [],
+    unsafe: false,
+    commands: false,
+  })
+})
+
+// Bug: a command could name a path that the rule did not read as one: the
+// shell expands a `$`, a backtick, a `~name` and `$IFS`, and joins two lines
+// at a backslash, so git ran a script that another user could write. Git
+// also expands `~name/` and `%(prefix)/` in an include path and in
+// `core.hooksPath`, and strips a leading `:(optional)`, where the rule
+// checked a relative path that is not there. It runs `%(prefix)/bin/x` of a
+// monitor or a key program from its own folder.
+test("a command with a path that the shell makes is unsafe", () => {
+  const unsafe = (key: string, value: string) =>
+    configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+      .unsafe
+  const cases = [
+    ["core.fsmonitor", "$HOME/bin/monitor.sh"],
+    ["core.fsmonitor", "sh -c 'exec ${TOOLS}/monitor.sh'"],
+    ["core.pager", 'sh -c "`printf /srv/w/pager.sh`"'],
+    ["core.editor", "~bob/bin/edit"],
+    ["core.editor", "python3 ~bob"],
+    ["core.fsmonitor", "PATH=/a:~bob/bin x"],
+    ["core.fsmonitor", "sh${IFS}monitor.sh"],
+    ["core.fsmonitor", "/srv/w/mon\\\nitor.sh"],
+    ["alias.st", "!$PWD/../st.sh"],
+    ["remote.origin.url", "ext::/srv/w/my% remote.sh"],
+    // The output of a command, with no `/` in sight.
+    ["core.editor", "$(printf x)"],
+    ["core.pager", "sh -c 'exec `printf x`'"],
+    // A file that git includes only when a condition holds.
+    ["includeIf.onbranch:main.path", "/srv/w/branch.cfg"],
+    ["includeIf.hasconfig:remote.*.url:https://example.com/**.path", "r.cfg"],
+    ["includeIf.gitdir:~/work/.path", "/srv/w/work.cfg"],
+    // A path that git expands from the home of a user or its own folder.
+    ["include.path", "~bob/more.cfg"],
+    ["include.path", "%(prefix)/etc/more.cfg"],
+    ["core.hooksPath", "~bob/hooks"],
+    ["core.hooksPath", "%(prefix)/hooks"],
+    ["core.hooksPath", ":(optional)hooks"],
+    ["core.hooksPath", ":(optional)~root/hooks"],
+    ["include.path", ":(optional)more.cfg"],
+    ["core.fsmonitor", "%(prefix)/bin/monitor"],
+    ["core.fsmonitor", ":(optional)%(prefix)/bin/monitor"],
+    ["gpg.program", "%(prefix)/bin/gpg"],
+    // A glob or a brace that the shell expands to a path, and a word that
+    // starts with `.` and can make `..`.
+    ["core.fsmonitor", "sh /tm?/w/monitor.sh"],
+    ["core.fsmonitor", "sh /tm[p]/w/monitor.sh"],
+    ["core.fsmonitor", "sh /tm*/w/monitor.sh"],
+    ["core.fsmonitor", "sh .{.,}/.{.,}/w/monitor.sh"],
+    ["core.fsmonitor", "cd .?; sh w/monitor.sh"],
+    ["core.fsmonitor", "cd .$E.; sh w/monitor.sh"],
+  ]
+  for (const [key, value] of cases) {
+    expect({ key, value, unsafe: unsafe(key ?? "", value ?? "") }).toEqual({
+      key,
+      value,
+      unsafe: true,
+    })
+  }
+  // A `$` in a word with no path, and a plain `~/`, are safe.
+  expect(unsafe("core.pager", "less $LESSOPTS")).toBe(false)
+  expect(unsafe("core.editor", "~/bin/edit")).toBe(false)
+  expect(unsafe("alias.st", "status $1")).toBe(false)
+  expect(unsafe("include.path", "~/more.cfg")).toBe(false)
+  expect(unsafe("core.hooksPath", "~/hooks")).toBe(false)
+  expect(unsafe("credential.helper", '!f() { test "$1" = get; }; f')).toBe(
+    false,
+  )
+  // A config holds a command when a key that git runs has a value: an alias
+  // runs only with a `!`.
+  const commands = (key: string, value: string) =>
+    configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+      .commands
+  expect(commands("core.fsmonitor", 'set -- {.,}{.,}; cd "$1"; sh x')).toBe(
+    true,
+  )
+  expect(commands("alias.st", "!sh x")).toBe(true)
+  expect(commands("alias.st", "status")).toBe(false)
+  expect(commands("remote.origin.url", "ext::sh x")).toBe(true)
+  expect(commands("url.ext::sh x.insteadOf", "lib")).toBe(true)
+  // A base that is the start of `ext::` makes an address from two parts.
+  expect(commands("url.ext.insteadOf", "QQ")).toBe(true)
+  expect(unsafe("url.e.pushInsteadOf", "QQ")).toBe(true)
+  expect(unsafe("url..insteadOf", "QQ")).toBe(true)
+  // An allow of the `ext` transport lets an `ext::` address of any key run.
+  expect(unsafe("protocol.ext.allow", "always")).toBe(true)
+  expect(unsafe("protocol.ext.allow", "user")).toBe(true)
+  expect(unsafe("protocol.ext.allow", "")).toBe(true)
+  expect(unsafe("protocol.allow", "always")).toBe(true)
+  expect(unsafe("protocol.ext.allow", "never")).toBe(false)
+  expect(unsafe("protocol.allow", "never")).toBe(false)
+  // Git runs `git-remote-<vcs>`, and a name with a `/` runs as a path.
+  expect(unsafe("remote.o.vcs", "x/../../../tmp/pay.sh")).toBe(true)
+  expect(unsafe("REMOTE.Ox.VCS", "x/y")).toBe(true)
+  expect(unsafe("Remote.MiXed.Vcs", "x/y")).toBe(true)
+  expect(unsafe("remote.o.vcs", "hg")).toBe(false)
+  expect(commands("core.worktree", "../../../sub")).toBe(false)
+})
+
+// Bug: the rule did not read `hook.<name>.command` (git runs it as a hook)
+// or the hook of `git gc`, nor the path after an option letter
+// (`env -S/srv/x`), so git ran a script that another user could write.
+// Then it refused a common alias, `!sh -c './bin/x "$@"' --`.
+test("a hook of the config, a path after an option letter, and a quoted script count", () => {
+  const programs = (key: string, value: string) =>
+    configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+  expect(programs("hook.lint.command", "/srv/w/lint.sh").programs).toEqual([
+    "/srv/w/lint.sh",
+  ])
+  expect(programs("gc.recentObjectsHook", "/srv/w/recent.sh").programs).toEqual(
+    ["/srv/w/recent.sh"],
+  )
+  expect(programs("core.sshcommand", "ssh -F/srv/w/conf").programs).toContain(
+    "/srv/w/conf",
+  )
+  expect(programs("core.editor", "env -vS/srv/w/edit").programs).toContain(
+    "/srv/w/edit",
+  )
+  expect(programs("core.editor", "env -S~/bin/edit").programs).toContain(
+    "/h/bin/edit",
+  )
+  expect(programs("core.editor", "env -S~bob/edit").unsafe).toBe(true)
+  const alias = programs("alias.x", "!sh -c './bin/x \"$@\"' --")
+  expect(alias.unsafe).toBe(false)
+  expect(alias.programs).toContain("./bin/x")
+  expect(programs("alias.x", "!sh -c './bin/$X \"$@\"' --").unsafe).toBe(true)
+})

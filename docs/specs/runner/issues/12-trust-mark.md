@@ -1,6 +1,6 @@
 # The repository list and the trust mark
 
-Status: not built.
+Status: built in PR 549.
 
 Wave 6. Spec: [the runner](../spec.md), rule 9, sections 5.11 and 5.16, and the owner's pick of question 7.5 (section 6, the picks of the second round). Thread screens: [the screens of a thread](../../thread-screens/spec.md), section 5.13.
 
