@@ -564,26 +564,121 @@ export async function systemConfig(folder: string): Promise<SystemConfig> {
 /**
  * Each path that git may be built to read as its system config:
  * - `/etc/gitconfig`.
- * - `<prefix>/etc/gitconfig`, with the prefix two folders above the `git`
- *   on the `PATH`, before any link: Homebrew's `/opt/homebrew/bin/git`
- *   reads `/opt/homebrew/etc/gitconfig`. Git's Makefile maps the prefix
- *   `/usr` to `/etc`, so a prefix named `usr` gives `<parent>/etc/gitconfig`
- *   too.
+ * - `<prefix>/etc/gitconfig`, with the prefix two folders above the first
+ *   `git` of `trustedPath()`, the folders that the runner runs git from.
+ *   The path is taken before any link: Homebrew's `/opt/homebrew/bin/git`
+ *   reads `/opt/homebrew/etc/gitconfig`, while its real path is in the
+ *   Cellar. This prefix only adds deny rules, so a wrong prefix cannot
+ *   widen what a thread can write.
  * - `$(git --exec-path)/../../etc/gitconfig`, for a git built with a
  *   runtime prefix.
  */
 async function defaultSystemConfigs(folder: string): Promise<string[]> {
   const paths = ["/etc/gitconfig"]
-  const onPath = Bun.which("git", { PATH: process.env.PATH ?? "" })
+  const onPath = Bun.which("git", { PATH: trustedPath() })
   if (onPath !== null) {
     const prefix = dirname(dirname(onPath))
     paths.push(join(prefix, "etc", "gitconfig"))
-    if (prefix.endsWith("/usr")) {
-      paths.push(join(dirname(prefix), "etc", "gitconfig"))
-    }
   }
   const done = await git(folder, ["--exec-path"]).catch(() => null)
   const execPath = done?.code === 0 ? done.out.split("\n")[0] : undefined
   if (execPath) paths.push(join(execPath, "..", "..", "etc", "gitconfig"))
   return [...new Set(paths)]
+}
+
+/**
+ * The `core.hooksPath` that git uses at a commit, as `hooksPath` reads it.
+ * `path` is null when no config file sets it.
+ */
+export type HooksPath =
+  | { read: true; path: string | null }
+  | { read: false; why: string }
+
+/**
+ * The `core.hooksPath` of the checkout that holds `folder`, as git reads it
+ * at a commit there: the last value of the system, global, repository and
+ * worktree configs and of each file that they include (`--includes`), with
+ * `~/` and `~user/` expanded as git expands them (`--type=path`). A relative
+ * path stays relative. The `-c` values of `SAFE_CONFIG` come back with the
+ * origin `command line:`, so the read skips each such entry: with no other
+ * entry, no config file sets the key. It reads the runner's environment, so
+ * a `HOME` or `GIT_CONFIG_GLOBAL` of the owner's shell that differs from the
+ * runner's is not seen.
+ *
+ * It reports `read: false` when git does not run or fails, and for a value
+ * that it cannot pin:
+ * - a value that git cannot expand, such as `~user/` of an unknown user;
+ * - `%(prefix)/`, which each git expands to its own prefix, while the
+ *   owner's commit may run another git;
+ * - `:(optional)` with nothing at its path: git then skips the value, and
+ *   uses it once the path exists;
+ * - an empty value, or output too long to keep whole.
+ */
+export async function hooksPath(folder: string): Promise<HooksPath> {
+  const read = (type: string[]) =>
+    git(folder, [
+      "config",
+      "--includes",
+      "--show-origin",
+      "--null",
+      ...type,
+      "--get-all",
+      "core.hooksPath",
+    ]).catch(() => null)
+  const [raw, typed] = await Promise.all([read([]), read(["--type=path"])])
+  if (raw?.code !== 0) return { read: false, why: "git could not read it" }
+  if (typed?.code !== 0) return { read: false, why: "git could not expand it" }
+  if (raw.cut || typed.cut) return { read: false, why: "its output was cut" }
+  const written = fileValues(raw.out)
+  const expanded = fileValues(typed.out)
+  const last = written.at(-1)
+  if (last === undefined) return { read: true, path: null }
+  if (last.replace(/^:\(optional\)/, "").startsWith("%(prefix)/")) {
+    return { read: false, why: "each git expands %(prefix)/ in its own way" }
+  }
+  if (expanded.length !== written.length) {
+    return { read: false, why: "git skips an optional path that is missing" }
+  }
+  const path = expanded.at(-1) ?? ""
+  if (path === "") return { read: false, why: "it is empty" }
+  return { read: true, path }
+}
+
+/** The values of `--show-origin --null` output that a config file sets. */
+function fileValues(out: string): string[] {
+  const parts = out.split("\0")
+  const values: string[] = []
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] !== "command line:") values.push(parts[i + 1] ?? "")
+  }
+  return values
+}
+
+/**
+ * The submodule paths that the `.gitmodules` file at the top of a work tree
+ * names (`submodule.<name>.path`), relative to the top. A path that is
+ * absolute or has a `..` part is not inside the work tree, so it goes to
+ * `refused`. Both lists are empty when the file is missing or git fails.
+ */
+export async function submodulePaths(
+  top: string,
+): Promise<{ paths: string[]; refused: string[] }> {
+  const done = await git(top, [
+    "config",
+    "--file",
+    join(top, ".gitmodules"),
+    "--null",
+    "--get-regexp",
+    "^submodule\\..*\\.path$",
+  ]).catch(() => null)
+  const paths: string[] = []
+  const refused: string[] = []
+  if (done?.code !== 0) return { paths, refused }
+  for (const entry of done.out.split("\0")) {
+    const path = entry.slice(entry.indexOf("\n") + 1)
+    if (!entry.includes("\n") || path === "") continue
+    const inside = !isAbsolute(path) && !path.split("/").includes("..")
+    ;(inside ? paths : refused).push(path)
+  }
+  return { paths, refused }
 }

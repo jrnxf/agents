@@ -41,6 +41,7 @@ systemd and pm2 count fast failures and then stop. That is the majority, and it 
 - The app shows no cause yet. A later change can read the last refusal line and show it under "The runner is not running.".
 - A crash loop after a stable run (a crash each few minutes) still restarts each time, as systemd and pm2 do with their defaults.
 - An agent that plants a valid record keeps the runner down until the owner starts it from the app. The fix is a deny rule on the log folder: issue 26 for a Claude thread, issue 24 for the Codex and ACP drivers.
+- The runner does not init the submodules of a new linked worktree. A thread cannot do it either, because the deny rules cover each `.git` below the top of the work tree (PR 681). The fix: the runner runs `git submodule update --init` itself, outside the deny, before the thread starts.
 
 ## Why
 

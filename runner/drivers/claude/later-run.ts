@@ -34,7 +34,13 @@ import {
   resolve as resolvePath,
 } from "node:path"
 
-import { gitFolders, includePaths, systemConfig } from "../../github/git"
+import {
+  gitFolders,
+  hooksPath,
+  includePaths,
+  submodulePaths,
+  systemConfig,
+} from "../../github/git"
 import { defaultAgentsFolder, defaultLogFolder } from "../../launchd/paths"
 import { globAbove, rulePath } from "./rule-path"
 
@@ -82,6 +88,8 @@ const ANY_DEPTH = [
   "**/.git/config",
   "**/.git/modules/**/hooks/**",
   "**/.git/modules/**/config",
+  "**/.git/worktrees/*/modules/**/hooks/**",
+  "**/.git/worktrees/*/modules/**/config",
   "**/.git/worktrees/*/config.worktree",
   "**/.git/commondir",
   "**/.git/worktrees/*/commondir",
@@ -208,6 +216,15 @@ const MAX_POINTER_BYTES = 4096
  *   (`git var GIT_CONFIG_SYSTEM`). Homebrew's belongs to the owner.
  * - A file that `include.path` or `includeIf.<condition>.path` names runs
  *   code as the config that names it does.
+ * - Each `.git` below the top of the work tree, and the `.git` of each
+ *   submodule that `.gitmodules` names, by its exact path too. A thread that
+ *   points the `.git` file of a submodule at a folder of its own makes the
+ *   superproject's `git status` run that folder's `core.fsmonitor`. The
+ *   exact rule also stops a move of the submodule folder. The `.git` at the
+ *   top gets no such rule, as git writes inside it at each commit.
+ * - The folder that the `core.hooksPath` of the checkout names, as git
+ *   reads it at a commit (`hooksPath`). When git cannot read the value, or
+ *   it is empty, only the stock hooks folders get rules, with a warning.
  * Each `.git` entry from `cwd` up to `/` gets its rules from its own bytes
  * too (`walkGitEntries`), so a checkout that git cannot read still gets
  * them. It never rejects.
@@ -219,9 +236,10 @@ export async function readCheckoutDeny(
 ): Promise<string[]> {
   // The system config does not depend on the checkout. Git reads it from
   // `/`, so a checkout that git cannot read does not break this read.
-  const [folders, system] = await Promise.all([
+  const [folders, system, ownHooks] = await Promise.all([
     gitFolders(cwd),
     systemConfig("/"),
+    hooksPath(cwd),
   ])
   const systemFiles = unique([
     ...system.paths,
@@ -249,12 +267,44 @@ export async function readCheckoutDeny(
     files.push(join(folders.gitDir, "commondir"))
     files.push(join(folders.common, "commondir"))
     hooks.push(join(folders.common, "hooks"))
-  } else if (walked.files.length > 0) {
-    console.warn(
-      `git could not read the checkout of ${cwd}, so its deny rules come from the .git entries above it`,
-    )
+    const modules = await submodulePaths(folders.top)
+    files.push(...modules.paths.map((path) => join(folders.top, path, ".git")))
+    if (modules.refused.length > 0) {
+      console.warn(
+        `The .gitmodules of ${folders.top} names a submodule path outside the work tree, so it gets no exact rule: ${modules.refused.join(", ")}`,
+      )
+    }
   }
-  return unique(rulesOf(files, hooks))
+  // A `.git` file or folder in any folder below the top, never the top one.
+  const nested = withReal(folders === null ? [] : [folders.top]).flatMap(
+    (top) => [
+      `Edit(/${rulePath(top)}/*/**/.git)`,
+      `Edit(/${rulePath(top)}/*/**/.git/**)`,
+    ],
+  )
+  // A relative `core.hooksPath` resolves against the top of the work tree.
+  // git-config(1), core.hooksPath: "A relative path is taken as relative to
+  // the directory where the hooks are run". githooks(5): "Before Git invokes
+  // a hook, it changes its working directory to either $GIT_DIR in a bare
+  // repository or the root of the working tree in a non-bare repository."
+  const ownPath = ownHooks.read ? ownHooks.path : null
+  const top = folders?.top
+  if (ownPath !== null && isAbsolute(ownPath)) hooks.push(ownPath)
+  else if (ownPath !== null && top !== undefined) hooks.push(join(top, ownPath))
+  const hooksGap = !ownHooks.read
+    ? `core.hooksPath could not be read (${ownHooks.why}), so only the stock hooks folders are denied`
+    : ownPath !== null && !isAbsolute(ownPath) && top === undefined
+      ? `its relative core.hooksPath ${ownPath} gets no rule`
+      : null
+  if (folders === null && walked.files.length > 0) {
+    const also = hooksGap === null ? "" : `, and ${hooksGap}`
+    console.warn(
+      `git could not read the checkout of ${cwd}, so its deny rules come from the .git entries above it${also}`,
+    )
+  } else if (hooksGap !== null) {
+    console.warn(`For the checkout of ${cwd}, ${hooksGap}`)
+  }
+  return unique([...rulesOf(files, hooks), ...nested])
 }
 
 /** The global git config files, which git reads in each checkout. */

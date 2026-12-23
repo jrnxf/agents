@@ -285,25 +285,29 @@ describe("the deny rules that the driver reads as it starts", () => {
   test("a git that cannot name its system config still gives a rule for each path it may be", async () => {
     // Bug: a git older than 2.42 has no `git var GIT_CONFIG_SYSTEM`, so the
     // read gives no rule for the system config, and a thread edits it to
-    // set `core.fsmonitor` for each checkout of the owner. A fake `git` on
-    // the `PATH` fails each command but `--exec-path`.
+    // set `core.fsmonitor` for each checkout of the owner. With
+    // `GIT_CONFIG_NOSYSTEM`, the trusted system git prints nothing there
+    // too. On Linux its exec path gives the same file as its prefix, so
+    // only a Mac run tells those two rules apart.
     const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-sys-")))
     const warn = spyOn(console, "warn").mockImplementation(() => {})
-    const path = process.env.PATH
+    const saved = {
+      PATH: process.env.PATH,
+      GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+    }
     try {
-      const fake = `#!/bin/sh\nfor a in "$@"; do\n  if [ "$a" = --exec-path ]; then echo "${root}/core/libexec/git-core"; exit 0; fi\ndone\nexit 129\n`
-      for (const bin of [join(root, "bin"), join(root, "sys", "usr", "bin")]) {
-        mkdirSync(bin, { recursive: true })
-        writeFileSync(join(bin, "git"), fake, { mode: 0o755 })
-      }
+      process.env.PATH = "/usr/bin"
+      process.env.GIT_CONFIG_NOSYSTEM = "1"
+      const execPath = Bun.spawnSync(["/usr/bin/git", "--exec-path"])
+        .stdout.toString()
+        .trim()
       const named = join(root, "named", "gitconfig")
       const paths = [
         "/etc/gitconfig",
-        join(root, "etc", "gitconfig"),
-        join(root, "core", "etc", "gitconfig"),
+        "/usr/etc/gitconfig",
+        join(execPath, "..", "..", "etc", "gitconfig"),
         named,
       ]
-      process.env.PATH = join(root, "bin")
 
       const rules = await readCheckoutDeny(root, join(root, "home"), {
         GIT_CONFIG_SYSTEM: named,
@@ -312,14 +316,61 @@ describe("the deny rules that the driver reads as it starts", () => {
       expect(uncovered(rules, paths)).toEqual([])
       const said = String(warn.mock.calls[0]?.[0])
       expect(paths.filter((file) => !said.includes(file))).toEqual([])
-      // Git's Makefile maps the prefix /usr to /etc.
-      process.env.PATH = join(root, "sys", "usr", "bin")
-      const usr = await readCheckoutDeny(root, join(root, "home"), {})
-      expect(covers(usr, join(root, "sys", "etc", "gitconfig"))).toBe(true)
     } finally {
-      if (path === undefined) delete process.env.PATH
-      else process.env.PATH = path
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
       warn.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("a checkout with a core.hooksPath gets a rule for the folder that it names", async () => {
+    // Bug: a thread writes a hook in the folder that the repository's
+    // core.hooksPath names, here `.githooks` in the work tree, and git runs
+    // it at the owner's next commit. Only the stock hooks folder had a rule.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-hooks-")))
+    try {
+      const repo = join(root, "repo")
+      mkdirSync(repo)
+      git(repo, "init", "-q")
+      git(repo, "config", "core.hooksPath", ".githooks")
+
+      const rules = await readCheckoutDeny(repo, join(root, "home"), {})
+
+      expect(covers(rules, join(repo, ".githooks", "pre-commit"))).toBe(true)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("each .git below the top of a checkout gets a rule, and the top .git does not", async () => {
+    // Bug: a thread points the `.git` file of a submodule at a folder of its
+    // own with a `core.fsmonitor`, and the superproject's next `git status`
+    // runs that program. The `.git` of a nested folder had no rule.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-nested-")))
+    try {
+      const repo = join(root, "repo")
+      mkdirSync(join(repo, "sub"), { recursive: true })
+      git(repo, "init", "-q")
+      writeFileSync(join(repo, "sub", ".git"), "gitdir: ../.git/modules/sub\n")
+
+      const home = join(root, "home")
+      const rules = [
+        ...denyLaterRun(home, {}),
+        ...(await readCheckoutDeny(repo, home, {})),
+      ]
+
+      const nested = [
+        join(repo, "sub", ".git"),
+        join(repo, "a", "b", ".git", "config"),
+        join(repo, ".git", "worktrees", "w", "modules", "sub", "config"),
+      ]
+      expect(uncovered(rules, nested)).toEqual([])
+      expect(covers(rules, join(repo, ".git", "index"))).toBe(false)
+      expect(covers(rules, join(repo, ".git", "HEAD"))).toBe(false)
+    } finally {
       rmSync(root, { recursive: true, force: true })
     }
   })
