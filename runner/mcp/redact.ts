@@ -108,6 +108,12 @@ type Stream = {
    * are dropped. A mark that the agent wrote itself does not count.
    */
   marking: boolean
+  /**
+   * True when what went out ends with a gap, such as a line break: the run
+   * of token characters that follows it can be the rest of a token that
+   * the gap split.
+   */
+  gap: boolean
 }
 
 function streamKey(delta: DeltaEvent): string {
@@ -154,9 +160,13 @@ function eachString<T>(json: string, fix: (text: string) => string): T {
  * goes out only in its result. So a tail that goes out alone has its
  * longest end that is a piece of the token marked, and the start of the
  * next text of that stream has its piece marked. The text stays, and only
- * the piece goes. A piece of the token of another thread stays: the
- * registry keeps only the hash of each token (`access.redact`), so the sink
- * can find only a whole one.
+ * the piece goes. A gap in a text, such as a line break, a tab or a space,
+ * can split a token too, so a piece of the token next to a gap is marked,
+ * in a live text as in a stored one. A plain word next to a gap matches a
+ * piece by chance about once in 2 billion checks, so a real word is almost
+ * never marked. A piece of the token of another thread stays: the registry
+ * keeps only the hash of each token (`access.redact`), so the sink can find
+ * only a whole one.
  */
 export function redactedSink(
   sink: DriverSink,
@@ -188,21 +198,38 @@ export function redactedSink(
   // the " (cut)" that a Codex approval or question puts after a cut text.
   const cutAfter = /^\s*[[(]?\s*(?:…|\.\.\.|cut\))/
   const cutBefore = /(?:…|\.\.\.)\s*[\])]?\s*$/
+  // A gap that can split a token in a text: a space, a line break, a tab or
+  // another control or format character, or the text escape of a hidden
+  // character, such as `⟨U+202E⟩`.
+  const gapAfter = /^(?:[\s\p{Cc}\p{Cf}]|⟨U\+[0-9A-F]{4,6}⟩)/u
+  const gapBefore = /(?:[\s\p{Cc}\p{Cf}]|⟨U\+[0-9A-F]{4,6}⟩)$/u
 
-  // The text with each piece of the token marked that touches an edge of
-  // the text or a cut in it, as the live path marks a piece at a break. A
-  // run of token characters in the middle of a text, with no cut next to
-  // it, stays.
-  function markCuts(text: string): string {
-    if (!pieces.some((piece) => text.includes(piece))) return text
+  // The text with each piece of the token marked that touches a cut or a
+  // gap in it, as the live path marks a piece at a break. `start` and `end`
+  // are true when an edge of the text is a break too. `edge` is the run of
+  // token characters that went out just before the text. A run of token
+  // characters that other text touches on both sides, such as `id=<run>.`,
+  // stays.
+  function markRuns(text: string, edge: string, start: boolean, end: boolean) {
+    if (!pieces.some((piece) => (edge + text).includes(piece))) return text
     return text.replaceAll(/[A-Za-z0-9_-]+/g, (run, at: number) => {
-      const end = at + run.length
+      const to = at + run.length
+      const before = text.slice(Math.max(0, at - 10), at)
+      const after = text.slice(to, to + 10)
       let marked = run
-      if (at === 0 || cutBefore.test(text.slice(Math.max(0, at - 8), at))) {
+      if (
+        (at === 0 && start) ||
+        cutBefore.test(before) ||
+        gapBefore.test(before)
+      ) {
         marked = markStart("", marked, token)
       }
-      if (end === text.length || cutAfter.test(text.slice(end, end + 8))) {
-        marked = markEnd("", marked, token)
+      if (
+        (to === text.length && end) ||
+        cutAfter.test(after) ||
+        gapAfter.test(after)
+      ) {
+        marked = markEnd(at === 0 ? edge : "", marked, token)
       }
       return marked
     })
@@ -217,16 +244,16 @@ export function redactedSink(
     const json = JSON.stringify(value)
     if (json === undefined) return value
     if (!pieces.some((piece) => json.includes(piece))) return clean(value)
-    return eachString(json, (text) => markCuts(redact(text)))
+    return eachString(json, (text) => markRuns(redact(text), "", true, true))
   }
 
   // A held tail that goes out before the rest of its text: dropped whole
   // after a mark, or with its end that is a piece of the token marked.
   function tailAlone(stream: Stream): string {
     if (stream.marking) return ""
-    // After a break, the tail can start with the rest of a token and end
-    // with other token characters glued to it.
-    if (stream.broken) {
+    // After a break or a gap, the tail can start with the rest of a token
+    // and end with other token characters glued to it.
+    if (stream.broken || stream.gap) {
       const start = markStart(stream.edge, stream.held, token)
       if (start !== stream.held) return start
     }
@@ -240,7 +267,10 @@ export function redactedSink(
     const at = delta.type === "command.delta" ? { at: stream.sent } : {}
     stream.sent += text.length
     stream.edge = tailOf(stream.edge + text, token.length - 1)
-    if (text !== "") stream.marking = marked
+    if (text !== "") {
+      stream.marking = marked
+      stream.gap = gapBefore.test(text.slice(-10))
+    }
     sink.live(turn, clean({ ...delta, ...at, text }))
   }
 
@@ -263,6 +293,7 @@ export function redactedSink(
         sent: 0,
         edge: "",
         marking: false,
+        gap: false,
       }
       streams.set(key, stream)
     }
@@ -293,7 +324,15 @@ export function redactedSink(
     }
     const tail = tailOf(text, hold)
     stream.held = tail
-    const now = text.slice(0, text.length - tail.length)
+    // Each run of token characters that went out whole and touches a gap or
+    // a cut is marked, so a token that a line break splits does not go out.
+    // The held tail waits for its end.
+    const now = markRuns(
+      text.slice(0, text.length - tail.length),
+      stream.edge,
+      stream.gap,
+      false,
+    )
     // A delta with no text to send yet sends nothing, unless it cuts. A mark
     // at the end of what goes out is the sink's, unless the agent wrote it:
     // each step above changes only runs of token characters, so the mark

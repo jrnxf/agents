@@ -127,8 +127,8 @@ test("a piece of the token at an edge or a cut of a stored event is marked", () 
     `${token.slice(20)}' x`,
     `curl -H 'Bearer ${token.slice(0, 20)}… (cut, 30 more characters)`,
     `Bearer ${token.slice(0, 20)}\n[… 2 KB cut …]\n${token.slice(30)}' x`,
-    // A run in the middle of a text, with no cut next to it, stays.
-    `the id ${token.slice(4, 12)} stays`,
+    // A run that other text touches on both sides stays.
+    `the id=${token.slice(4, 12)}; stays`,
   ]
   for (const [at, output] of outputs.entries()) {
     sink.event("turn-1", {
@@ -149,7 +149,7 @@ test("a piece of the token at an edge or a cut of a stored event is marked", () 
     "[redacted]' x",
     "curl -H 'Bearer [redacted]… (cut, 30 more characters)",
     "Bearer [redacted]\n[… 2 KB cut …]\n[redacted]' x",
-    `the id ${token.slice(4, 12)} stays`,
+    `the id=${token.slice(4, 12)}; stays`,
   ])
 })
 
@@ -429,6 +429,65 @@ test("a token cut by a question label cap leaves no raw piece", () => {
         options: [
           { label: `${"k".repeat(180)} ${token}`, description: "One." },
           { label: "Other", description: "Two." },
+        ],
+      },
+    ],
+  })
+  if (plan === null) throw new Error("No plan.")
+  void sink.question("turn-1", {
+    step: null,
+    toolUseId: plan.itemId,
+    questions: plan.shown,
+  })
+  const sent = JSON.stringify(record.calls)
+  for (let at = 0; at + 6 <= token.length; at++) {
+    expect(sent).not.toContain(token.slice(at, at + 6))
+  }
+})
+
+// Bug: a token split in the middle of a text, by a line break, a tab or the
+// escape of a hidden character, showed whole in a live text, a stored
+// event, an approval and a question, as the sink marked a piece only at an
+// edge or a cut of a text (review of PR 688).
+test("a token split in the middle of a text leaves no raw piece", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const [head, rest] = [token.slice(0, 20), token.slice(20)]
+  for (const text of [`a ${head}\n${rest} b c ${head}`, `\t${rest} d`]) {
+    sink.live("turn-1", { type: "text.delta", step: 1, text, stored: false })
+  }
+  sink.event("turn-1", {
+    type: "tool.result",
+    step: 1,
+    toolUseId: "u1",
+    isError: false,
+    output: `a ${head}\n${rest} b c ${head}\t${rest} d`,
+  })
+  const asked = approvalAsk(
+    "item/commandExecution/requestApproval",
+    { turnId: "t1", itemId: "c1", command: `echo a ${head}‮${rest} b` },
+    () => ({ step: null, item: null }),
+  )
+  if (asked === null || !("ask" in asked)) throw new Error("No card.")
+  void sink.approval("turn-1", asked.ask)
+  const { plan } = questionPlan({
+    turnId: "t1",
+    itemId: "q1",
+    questions: [
+      {
+        id: "pick",
+        header: `a ${head}\n${rest} b`,
+        question: `Which a ${head}‮${rest} b?`,
+        isSecret: false,
+        options: [
+          { label: "One", description: "One." },
+          { label: "Two", description: "Two." },
         ],
       },
     ],
