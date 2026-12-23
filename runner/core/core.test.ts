@@ -2746,6 +2746,14 @@ describe("the summary facts", () => {
     await h.runner.stop()
     // The store as the runner before the summary facts left it: version 7.
     const side = new Database(join(h.folder, STORE_FILE))
+    for (const table of [
+      "search_index",
+      "search_rows",
+      "search_trash",
+      "search_threads",
+    ]) {
+      side.exec(`DROP TABLE ${table}`)
+    }
     side.exec("ALTER TABLE threads DROP COLUMN state_name")
     side.exec("ALTER TABLE threads DROP COLUMN state_since")
     side.exec("PRAGMA user_version = 7")
