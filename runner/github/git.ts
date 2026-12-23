@@ -540,16 +540,47 @@ export async function includePaths(
   })
 }
 
+/** The system git config files, and whether git named them itself. */
+export type SystemConfig = { paths: string[]; named: boolean }
+
 /**
  * The system git config file that git reads, as `git var GIT_CONFIG_SYSTEM`
  * prints it: "The path to the system configuration file, if one is
  * enabled" (git-var(1)). It follows `$GIT_CONFIG_SYSTEM` and the default
- * that git was built with. Null when `GIT_CONFIG_NOSYSTEM` is set, when
- * git is older than 2.42, or when git does not run.
+ * that git was built with. When git prints nothing (`GIT_CONFIG_NOSYSTEM`
+ * is set, git is older than 2.42, or git does not run), it gives each
+ * default path that git may be built with instead (`defaultSystemConfigs`).
  */
-export async function systemConfig(folder: string): Promise<string | null> {
+export async function systemConfig(folder: string): Promise<SystemConfig> {
   const done = await git(folder, ["var", "GIT_CONFIG_SYSTEM"]).catch(() => null)
-  if (done === null || done.code !== 0) return null
-  const path = done.out.split("\n")[0]
-  return path ? path : null
+  const path = done?.code === 0 ? done.out.split("\n")[0] : undefined
+  if (path) return { paths: [path], named: true }
+  return { paths: await defaultSystemConfigs(folder), named: false }
+}
+
+/**
+ * Each path that git may be built to read as its system config:
+ * - `/etc/gitconfig`.
+ * - `<prefix>/etc/gitconfig`, with the prefix two folders above the `git`
+ *   on the `PATH`, before any link: Homebrew's `/opt/homebrew/bin/git`
+ *   reads `/opt/homebrew/etc/gitconfig`. Git's Makefile maps the prefix
+ *   `/usr` to `/etc`, so a prefix named `usr` gives `<parent>/etc/gitconfig`
+ *   too.
+ * - `$(git --exec-path)/../../etc/gitconfig`, for a git built with a
+ *   runtime prefix.
+ */
+async function defaultSystemConfigs(folder: string): Promise<string[]> {
+  const paths = ["/etc/gitconfig"]
+  const onPath = Bun.which("git", { PATH: process.env.PATH ?? "" })
+  if (onPath !== null) {
+    const prefix = dirname(dirname(onPath))
+    paths.push(join(prefix, "etc", "gitconfig"))
+    if (prefix.endsWith("/usr")) {
+      paths.push(join(dirname(prefix), "etc", "gitconfig"))
+    }
+  }
+  const done = await git(folder, ["--exec-path"]).catch(() => null)
+  const execPath = done?.code === 0 ? done.out.split("\n")[0] : undefined
+  if (execPath) paths.push(join(execPath, "..", "..", "etc", "gitconfig"))
+  return [...new Set(paths)]
 }

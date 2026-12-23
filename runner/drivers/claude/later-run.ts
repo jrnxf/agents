@@ -217,14 +217,21 @@ export async function readCheckoutDeny(
   home = homedir(),
   env: Env = process.env,
 ): Promise<string[]> {
+  // The system config does not depend on the checkout. Git reads it from
+  // `/`, so a checkout that git cannot read does not break this read.
   const [folders, system] = await Promise.all([
     gitFolders(cwd),
-    systemConfig(cwd),
+    systemConfig("/"),
   ])
   const systemFiles = unique([
-    system ?? undefined,
+    ...system.paths,
     ...absolute([env.GIT_CONFIG_SYSTEM]),
   ])
+  if (!system.named) {
+    console.warn(
+      `git could not name its system config, so the deny rules name each path it may be: ${systemFiles.join(", ")}`,
+    )
+  }
   const includes = await readIncludes(
     [...gitConfigFiles(home, env), ...systemFiles],
     home,

@@ -281,4 +281,46 @@ describe("the deny rules that the driver reads as it starts", () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  test("a git that cannot name its system config still gives a rule for each path it may be", async () => {
+    // Bug: a git older than 2.42 has no `git var GIT_CONFIG_SYSTEM`, so the
+    // read gives no rule for the system config, and a thread edits it to
+    // set `core.fsmonitor` for each checkout of the owner. A fake `git` on
+    // the `PATH` fails each command but `--exec-path`.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-sys-")))
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    const path = process.env.PATH
+    try {
+      const fake = `#!/bin/sh\nfor a in "$@"; do\n  if [ "$a" = --exec-path ]; then echo "${root}/core/libexec/git-core"; exit 0; fi\ndone\nexit 129\n`
+      for (const bin of [join(root, "bin"), join(root, "sys", "usr", "bin")]) {
+        mkdirSync(bin, { recursive: true })
+        writeFileSync(join(bin, "git"), fake, { mode: 0o755 })
+      }
+      const named = join(root, "named", "gitconfig")
+      const paths = [
+        "/etc/gitconfig",
+        join(root, "etc", "gitconfig"),
+        join(root, "core", "etc", "gitconfig"),
+        named,
+      ]
+      process.env.PATH = join(root, "bin")
+
+      const rules = await readCheckoutDeny(root, join(root, "home"), {
+        GIT_CONFIG_SYSTEM: named,
+      })
+
+      expect(uncovered(rules, paths)).toEqual([])
+      const said = String(warn.mock.calls[0]?.[0])
+      expect(paths.filter((file) => !said.includes(file))).toEqual([])
+      // Git's Makefile maps the prefix /usr to /etc.
+      process.env.PATH = join(root, "sys", "usr", "bin")
+      const usr = await readCheckoutDeny(root, join(root, "home"), {})
+      expect(covers(usr, join(root, "sys", "etc", "gitconfig"))).toBe(true)
+    } finally {
+      if (path === undefined) delete process.env.PATH
+      else process.env.PATH = path
+      warn.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
