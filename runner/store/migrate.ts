@@ -8,7 +8,31 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
+
+/**
+ * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
+ * (3.37.0). On macOS, Bun loads the SQLite of the system, and macOS 13, the
+ * oldest that the desktop app runs on, gives 3.39.5.
+ */
+export const SQLITE_FLOOR = "3.37.0"
+
+/**
+ * The reason that SQLite `version` cannot hold the store, or null when it
+ * can. The parts compare as numbers, so 3.4.0 is older than 3.37.0.
+ */
+export function sqliteFloorProblem(version: string): string | null {
+  const have = version.split(".").map(Number)
+  const need = SQLITE_FLOOR.split(".").map(Number)
+  for (const [place, part] of need.entries()) {
+    const found = have[place] ?? 0
+    if (found > part) return null
+    if (found < part) {
+      return `The store needs SQLite ${SQLITE_FLOOR} or later, and this runner loaded SQLite ${version}.`
+    }
+  }
+  return null
+}
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -150,6 +174,94 @@ CREATE TABLE repository_settings (
 ) STRICT;
 `
 
+// Version 10: the log search (thread protocol 5.22). `search_rows` holds the
+// text of each entry with text to find, with the id `(key << 32) | seq` and
+// the key of the thread in `search_threads`. The FTS5 table reads its text
+// from `search_rows` (external content), and the triggers keep the two in
+// step, so a delete always gives FTS5 the text that it indexed. The step
+// fills `search_rows` from the entries that the store holds already, with
+// the same text as `searchText` and `titleText` of chat/protocol/search.ts.
+// It needs SQLite 3.34.0 for the trigram tokenizer, and no later feature.
+// To go back to version 9: `DROP TABLE search_index; DROP TABLE
+// search_rows; DROP TABLE search_trash; DROP TABLE search_threads; PRAGMA
+// user_version = 9;`. A dev store may hold the tables from when this step
+// had an earlier number, so each statement can run again.
+const VERSION_10 = `
+CREATE TABLE IF NOT EXISTS search_threads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  thread TEXT NOT NULL UNIQUE,
+  title_seq INTEGER
+) STRICT;
+CREATE TABLE IF NOT EXISTS search_rows (
+  id INTEGER PRIMARY KEY,
+  text TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS search_trash (
+  key INTEGER PRIMARY KEY
+) STRICT;
+CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
+  text,
+  content = 'search_rows',
+  content_rowid = 'id',
+  tokenize = 'trigram'
+);
+INSERT OR IGNORE INTO search_threads (thread) SELECT id FROM threads ORDER BY id;
+UPDATE search_threads SET title_seq = (
+  SELECT seq FROM entries
+  WHERE entries.thread = search_threads.thread
+    AND json_extract(body, '$.event.type') IN ('thread.start', 'thread.update')
+    AND typeof(json_extract(body, '$.event.title')) = 'text'
+  ORDER BY seq DESC
+  LIMIT 1
+);
+UPDATE search_threads SET title_seq = NULL
+WHERE (
+  SELECT json_extract(body, '$.event.title') FROM entries
+  WHERE entries.thread = search_threads.thread
+    AND entries.seq = search_threads.title_seq
+) = '';
+INSERT OR IGNORE INTO search_rows (id, text)
+SELECT (search_threads.id << 32) | found.seq, found.text FROM (
+  SELECT thread, seq, CASE json_extract(body, '$.event.type')
+    WHEN 'user.message' THEN json_extract(body, '$.event.text')
+    WHEN 'step.end' THEN iif(
+      json_extract(body, '$.event.kind') = 'tool',
+      NULL,
+      json_extract(body, '$.event.text')
+    )
+    WHEN 'question' THEN iif(
+      json_type(body, '$.event.questions') != 'array',
+      NULL,
+      (SELECT group_concat(json_extract(item.value, '$.question'), char(10))
+      FROM json_each(body, '$.event.questions') AS item
+      WHERE typeof(json_extract(item.value, '$.question')) = 'text')
+    )
+  END AS text
+  FROM entries
+) AS found
+JOIN search_threads ON search_threads.thread = found.thread
+WHERE typeof(found.text) = 'text' AND found.text != '';
+INSERT OR IGNORE INTO search_rows (id, text)
+SELECT (search_threads.id << 32) | search_threads.title_seq,
+  json_extract(entries.body, '$.event.title')
+FROM search_threads
+JOIN entries ON entries.thread = search_threads.thread
+  AND entries.seq = search_threads.title_seq;
+INSERT INTO search_index (search_index) VALUES ('rebuild');
+CREATE TRIGGER IF NOT EXISTS search_rows_insert AFTER INSERT ON search_rows BEGIN
+  INSERT INTO search_index (rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS search_rows_delete AFTER DELETE ON search_rows BEGIN
+  INSERT INTO search_index (search_index, rowid, text)
+  VALUES ('delete', old.id, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS search_rows_update AFTER UPDATE ON search_rows BEGIN
+  INSERT INTO search_index (search_index, rowid, text)
+  VALUES ('delete', old.id, old.text);
+  INSERT INTO search_index (rowid, text) VALUES (new.id, new.text);
+END;
+`
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
 const STEPS = [
   VERSION_1,
@@ -161,13 +273,14 @@ const STEPS = [
   VERSION_7,
   VERSION_8,
   VERSION_9,
+  VERSION_10,
 ]
 
 /**
  * Brings the database to `SCHEMA_VERSION`, in one transaction, through each
  * step after its version. A database of a newer version stays as it is, and
  * the call throws: this code would write rows that the newer one does not
- * expect.
+ * expect. A SQLite older than `SQLITE_FLOOR` throws too, before any step.
  */
 export function migrate(client: Database, orm: BunSQLiteDatabase): void {
   // `get` of a raw query gives the values of the row, so read it with `all`.
@@ -183,6 +296,11 @@ export function migrate(client: Database, orm: BunSQLiteDatabase): void {
     }
     return found
   }
+  const [loaded] = run(() =>
+    orm.all<{ version: string }>(sql`SELECT sqlite_version() AS version`),
+  )
+  const problem = sqliteFloorProblem(loaded?.version ?? "0")
+  if (problem !== null) throw new Error(problem)
   if (version() === SCHEMA_VERSION) return
   client
     .transaction(() => {

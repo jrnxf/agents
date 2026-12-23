@@ -181,7 +181,7 @@ The window cannot open a Unix socket. So the main process serves the paths of th
 7. Each answer outside `/runner/` (the pages and files of the web build) gets a Content Security Policy from the protocol handler, so no `<meta>` tag is needed:
    `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'none'`.
    - `script-src 'self'` runs only scripts of the app origin. The runner path is on that origin too, so item 4 refuses a runner path as a script. Thus only the script files of the build run. No inline script, no `eval` and no script of another origin runs. So a script that a rendered message or a bad dependency injects does not run, and it cannot send a runner command through the origin check of item 3. The theme script of today (`web/index.html`) is a file, `/theme.js`, so it runs.
-   - `connect-src 'self'` covers the runner path and nothing else. The sign-in spec adds the hub origin to `connect-src` and to `img-src` when it pairs a hub (section 5.4).
+   - `connect-src 'self'` covers the runner path and the hub path (`app://app/hub/`), and nothing else. No hub origin joins `connect-src` or `img-src` (section 5.4).
    - `img-src` adds `blob:` for the image previews of an upload (`URL.createObjectURL` in `web/src/hooks/use-uploads.ts`). The attachments of the runner come from the app origin, through the bridge. The repository marks come from the host API (needs-you sidebar spec, issue 06): `web/src/components/repo-mark.tsx` reads `GET /api/repository-marks` and loads each image from `/api/repositories/:owner/:name/mark`. With no hub, those paths resolve to `app://app/api/…`, which names no file of the build, so the mark shows its two letters (section 5.24).
    - `frame-src 'none'` loads no frame by URL. The agent HTML component uses `srcdoc`. Not verified: that `frame-src 'none'` lets a `srcdoc` frame load. Issue 01 checks it, and uses `frame-src 'self'` if Chromium blocks the frame. A `srcdoc` document takes the policy of its parent, so a script in agent HTML does not run either.
    - The fonts, the icons and the manifest of the build come from the app origin, through `default-src 'self'`.
@@ -208,8 +208,8 @@ A port on `127.0.0.1` is not an option. The owner picked the socket (section 6, 
 
 ### 5.4 The line to the hub, and the browser build
 
-- When a hub is paired, the window reads it over HTTPS at its URL, with the same client code.
-- The hub is another origin than `app://app`, so it must allow that origin in its CORS answer. The pairing, the sign-in and the request headers of the hub are the sign-in spec. The shell keeps a place for the hub URL in the source list and sends nothing to it before that spec exists.
+- When a hub is paired, the window reads it at the base URL `app://app/hub`, with the same client code. The main process sends each request to the hub over HTTPS and adds the device credential. The window never holds the credential ([sign-in spec](../sign-in/spec.md) section 5.7).
+- So the hub sees no `app://app` origin and needs no CORS answer for it. The bridge of the hub keeps each check of the runner bridge (section 5.3).
 - The app joins the two lists by thread id. For a thread of its own runner, it shows the runner, not the copy (protocol section 5.8).
 - In the shell, until the sign-in spec lands, each screen that reads the host API shows one line: "Pair a hub to see this." That covers the screens Agents and Usage, and the routes `/runs`, `/known-issues`, `/tickets` and `/schedule`. It also covers three parts: the Host card of Machines, the image column of Repositories and the host rows of Settings. The quota bar does not show (section 5.12).
 
@@ -374,7 +374,7 @@ The screens hold the level of detail of the owner's mocks. Their data:
 | Screen | What it shows | Where the data comes from |
 |---|---|---|
 | Agents | The agents grouped as Running, Idle and Not set up yet. The cost of the week. "Start a run". An agent page with the tabs Runs, Store and Source, and Pause or Resume | The host API of today (`/api/agents`, `/api/runs`). Not the thread protocol. With no hub: "Pair a hub to see this." |
-| Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs, CPU, memory, disk, and the toggle "Pause new runs" ("Take new runs" when paused). "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub and the numbers of a Mac are gaps. The toggle and "Pair a machine" are hidden (gaps, section 5.24) |
+| Machines | A card for each machine: This Mac (runner, git worktrees), Host (hub and runner, Podman sandboxes), and each other paired Mac with its last time seen. Each card: live runs, CPU, memory, disk, and the toggle "Pause new runs" ("Take new runs" when paused). "Pair a machine" | This Mac: `GET /v1/info` of the runner. Host: the host API (`/api/machine`). The list of runners on the hub: `GET /v1/runners/access` (sign-in spec 5.11), with "Remove from the hub" in the menu of each card. The numbers of a Mac are a gap. "Pair a machine" opens the pairing sheet of the sign-in spec. The toggle is hidden (a gap, section 5.24) |
 | Usage | Meters for the 5-hour window and the week of the plan, the API spend of the week out of its budgets, runs per day, API spend by agent | The host API (`/api/usage`). The Mac account is a gap |
 | Repositories | A table: repository, "New threads run on" (This Mac, or Host once a host runner speaks the protocol, section 5.14), image (Ready, Building), open count, and the default mode. "Add a repository" | The rows: one for each folder in the places of the summaries, plus the host list when a hub is paired. A row shows the `repository` of the place, else the last part of the folder path, through the label function of the thread screens (its issue 01, item 6). "Add a repository" is hidden (a gap, section 5.24) until thread screens issue 12, which shows it and adds the folders of `GET /v1/repositories` of runner issue 12 to the rows. The open count: the summaries. The image: the host API. "New threads run on" and the default mode: settings of the app in the shared core, one of each per repository (section 5.14) |
 | Settings | Section 5.14 below | |
@@ -602,7 +602,8 @@ Two fakes serve the tests, each for its own layer. The fake runner of issue 02 t
 | Agents, Usage screens | The host API of today |
 | Machines: This Mac | `GET /v1/info` of the runner (wire) |
 | Machines: other Macs, CPU, memory, disk | Gap. Host card: `/api/machine` (host API) |
-| Machines: "Pause new runs" and "Pair a machine" | Gap. Both are hidden |
+| Machines: "Pause new runs" | Gap. It is hidden |
+| Machines: "Pair a machine" | `POST /v1/pairings` of the sign-in spec (issue 08). It shows with a hub |
 | Repository mark | The host API (`GET /api/repository-marks` and the mark route) with a hub. Else the two letters and the hue of `markLetters` and `markHue` (local) |
 | Repositories: open count | The summaries (wire). Image: host API (section 5.24) |
 | Repositories: the rows and "Add a repository" | `GET` and `POST /v1/repositories` of runner issue 12 (wire), shown by thread screens issue 12. Until then, the fallback: the repositories in the places of the summaries, and the host list with a hub. "Add a repository" is hidden |
@@ -634,9 +635,8 @@ The wire is frozen. Each gap below is not in the protocol or the runner spec. Ea
 | Offer and New host as reasons of "needs you" | Part 3, the filter | Dropped | The spec of the hub copy |
 | The hub copy of threads | The thread list of the browser build | The host-thread source on `/api/threads` (section 5.4) | The spec of the hub copy |
 | The quota of the Mac account as one view | Quota bar, Usage | The host week only | The runner writes `rate_limit.sample` in each Mac thread, so the samples of each thread are on the wire. Only a view of the account is missing: the drivers spec, through the protocol spec |
-| The list of runners on the hub, and the numbers of a Mac | Machines | This Mac and Host only | The spec of the hub copy |
+| The numbers of a Mac on the hub | Machines | A card for each paired runner with its name, its state and its dates, and no numbers (sign-in issue 08) | The spec of the hub copy |
 | Pause new runs on a machine ("Pause new runs", "Take new runs") | Machines | Hidden | The runner spec, through the protocol spec (This Mac). The host API (Host) |
-| The pairing of a machine, and "Pair a machine" | Machines | Hidden | The sign-in spec (section 10) |
 | A search of log text | Search | Titles, repositories, branches, providers and models only | Protocol section 5.22, issue 14 |
 | Whether `GET /v1/threads` lists archived threads | The Archived view | The archived threads that the list gives, and the threads archived in this session | Protocol section 5.21, issue 12: the list leaves them out, and `archived=only` gives them |
 | A settings path on the runner: keep-awake, resume a cut turn and its override for each repository | Settings | A row whose field the runner leaves out shows its default, off, and reads "Needs a newer runner" | Built: `GET` and `PATCH /v1/settings` give `keepAwake`, `resumeCutTurn` and `repositories` (tools for threads spec 5.11), and the runner acts on each one (runner spec 5.5 and 5.6) |

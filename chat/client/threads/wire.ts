@@ -5,15 +5,18 @@
 // stream is read from the body of a `fetch`, not with `EventSource`, so it
 // can send the `Protocol-Version` header and read the status of a refusal.
 import {
+  ACCESS_REFUSAL,
   PROTOCOL_VERSION,
   commandAnswerSchema,
   PROTOCOL_VERSION_HEADER,
   runnerReasonOf,
+  searchHitSchema,
   seenBodySchema,
   sourceInfoSchema,
   threadSummarySchema,
   type ArchivedFilter,
   type RunnerReason,
+  type SearchAnswer,
   type SourceInfo,
   type ThreadSummary,
 } from "../../protocol"
@@ -45,6 +48,11 @@ export class SourceError extends Error {
   get isVersion(): boolean {
     return this.code.startsWith("version_")
   }
+
+  /** The hub needs a new sign-in: the device was removed or expired. */
+  get isSigninRequired(): boolean {
+    return this.status === 401 && this.code === ACCESS_REFUSAL.signinRequired
+  }
 }
 
 /** The URL of a path of a source, with no double slash. */
@@ -63,9 +71,14 @@ async function refusal(response: Response): Promise<SourceError> {
   try {
     const body: unknown = await response.json()
     if (typeof body === "object" && body !== null) {
-      if ("code" in body && typeof body.code === "string") code = body.code
-      if ("message" in body && typeof body.message === "string") {
-        message = body.message
+      // The hub nests its code and words in `error`. A runner does not.
+      const words =
+        "error" in body && typeof body.error === "object" && body.error !== null
+          ? body.error
+          : body
+      if ("code" in words && typeof words.code === "string") code = words.code
+      if ("message" in words && typeof words.message === "string") {
+        message = words.message
       }
       if ("reason" in body) reason = runnerReasonOf(body.reason)
     }
@@ -270,6 +283,42 @@ export async function writeSeen(
   const body: unknown = await response.json().catch(() => null)
   const parsed = seenBodySchema.safeParse(body)
   return parsed.success ? parsed.data.seq : null
+}
+
+/**
+ * `GET /v1/search`: the threads whose log text holds `q`, with the best
+ * entry of each (protocol 5.22). Null from a source that has no such path
+ * (`path_unknown`): the palette then searches only the summaries. A hit
+ * that does not pass the schema is left out.
+ */
+export async function searchLog(
+  fetch: Fetch,
+  base: string,
+  q: string,
+  signal?: AbortSignal,
+): Promise<SearchAnswer | null> {
+  let body: unknown
+  try {
+    body = await getJson(
+      fetch,
+      sourceUrl(base, `/v1/search?${new URLSearchParams({ q })}`),
+      signal,
+    )
+  } catch (error) {
+    if (error instanceof SourceError && error.code === "path_unknown") {
+      return null
+    }
+    throw error
+  }
+  if (typeof body !== "object" || body === null) {
+    return { hits: [], more: false }
+  }
+  const items = "hits" in body && Array.isArray(body.hits) ? body.hits : []
+  const hits = items.flatMap((item: unknown) => {
+    const hit = searchHitSchema.safeParse(item)
+    return hit.success ? [hit.data] : []
+  })
+  return { hits, more: "more" in body && body.more === true }
 }
 
 /** A thread command of the row menu, with no `id` and no `thread` yet. */
