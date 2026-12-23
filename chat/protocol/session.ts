@@ -346,6 +346,12 @@ export type QueuedDraft = {
   text: string
   /** When the message joined the queue, in ms since the epoch. */
   at?: number
+  /**
+   * The last `seq` of the thread's log when the message joined the queue. A
+   * runner compares it with the `seq` of an entry, never with a clock, so a
+   * clock step does not change which came first.
+   */
+  logSeq?: number
   /** The sender of a notice while it waits for its turn. */
   from?: MessageFrom
   /** The id of the draft that the page sent, when the host keeps it. */
