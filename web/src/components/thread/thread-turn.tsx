@@ -50,7 +50,8 @@ import {
 import * as React from "react"
 
 import { ChildMark } from "./child-mark"
-import { holdLive, type LiveHold, type LiveWant } from "./live-hold"
+import { holdLive, type LiveHold } from "./live-hold"
+import { liveWant, sameWords } from "./live-want"
 import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
@@ -312,34 +313,6 @@ function SystemLine({ line }: { line: ThreadLine }) {
 }
 
 /**
- * What the live row of the turn wants to show now: the call that runs or
- * "Thinking", no row while a text streams in its place, or the end once the
- * turn ended or a card waits.
- */
-function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
-  if (!turn.running || turn.waiting) {
-    return { key: "end", value: null, kind: "end" }
-  }
-  const row = turn.liveStep
-  const want: LiveWant<LiveRow | null> =
-    row === null
-      ? { key: "blank", value: null, kind: "blank" }
-      : { key: row.key, value: row, kind: "label" }
-  // A call that waits for its input counts its reveal from its open, under
-  // "Thinking" or under no row after a text.
-  return turn.liveOpening === null
-    ? want
-    : { ...want, opening: turn.liveOpening }
-}
-
-/** Whether two rows say the same words: the clock of the turn aside. */
-function sameWords(a: LiveRow | null, b: LiveRow | null): boolean {
-  return a === null || b === null
-    ? a === b
-    : a.verb === b.verb && a.argument === b.argument
-}
-
-/**
  * The live row by the hold rule of `holdLive`, or null for no row. A timer
  * draws the row again when the state that waits can show. The state changes
  * only when the row changes or a new state waits, so a tick of the clock of
@@ -382,6 +355,7 @@ function useLiveRow(turn: ThreadTurn): LiveRow | null {
   }, [shownKey, shownKind])
   const { key, value } = state.shown
   if (key === want.key) return want.value
+  if (key === want.keep?.key) return want.keep.value
   // A label that holds keeps the clock of the turn going while the next
   // label waits.
   if (value === null || want.value === null) return value

@@ -390,6 +390,8 @@ describe("threadTurns", () => {
     expect(quiet?.liveStep).toBeNull()
     // The row still counts the reveal of the call from its open.
     expect(quiet?.liveOpening).toBe("step:2")
+    // A "Thinking" that still shows keeps its place in the wait.
+    expect(quiet?.liveQuiet).toBe(true)
     const [full] = threadTurns({
       log: play([...start, { ...input, at: 3 * s + 950 }]),
       now: 3 * s + 950,
@@ -399,6 +401,7 @@ describe("threadTurns", () => {
     // With no input after the wait, the row says Thinking.
     const [late] = threadTurns({ log: play(start), now: 4 * s, clock })
     expect(late?.liveStep?.verb).toBe("Thinking")
+    expect(late?.liveQuiet).toBe(false)
   })
 
   test("a waiting question shows once: no live row repeats the card", () => {

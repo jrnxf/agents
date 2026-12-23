@@ -196,6 +196,13 @@ export type ThreadTurn = {
    */
   liveStep: LiveRow | null
   /**
+   * True in the wait after a text ends (`LIVE_QUIET_MS`, or
+   * `LIVE_CALL_QUIET_MS` while the next call waits): `liveStep` is null, but
+   * a row that still says "Thinking" keeps it. Else the row left for the
+   * wait and came back, and the turn moved by a line.
+   */
+  liveQuiet: boolean
+  /**
    * The key of the newest call that runs with no input yet (`step:<n>`), so
    * the row can count its reveal from its open. Null when no call waits for
    * its input, or the turn does not run or waits.
@@ -433,17 +440,19 @@ function threadStep(
 export const LIVE_QUIET_MS = 750
 
 /**
- * How long the row stays empty after a text ends while the next call waits
- * for its input. "Thinking" holds 600ms once it shows, so a call that opened
- * under it could show no sooner than 900ms after it opened, and a call that
- * ended sooner never showed. A call is lost when its input comes after this
- * wait plus the 300ms reveal, and it ends before the wait plus 900ms. In a
- * real turn of seven calls the inputs came 392ms to 2,087ms after the open:
- * 750ms lost the call whose input took 1,110ms, and any wait from 810ms
- * showed all seven. 1000ms leaves room for late timers, and keeps the row
- * empty no longer than a text then a call did before (about 1s).
+ * How long the row says no new word after a text ends while the next call
+ * waits for its input. A call whose input comes in this time shows as its
+ * input comes, as no new "Thinking" holds the row. With the 1s tick of the
+ * thread view and the 300ms reveal, "Thinking" shows 1.3s to 2.3s after the
+ * text ends. In a real turn of seven calls the inputs came 392ms to 2,087ms
+ * after the open, and 1000ms keeps the row empty no longer than a text then
+ * a call did before (about 1s). A call whose input comes after "Thinking"
+ * showed takes its place after 200ms (`holdLive`).
  */
 export const LIVE_CALL_QUIET_MS = 1000
+
+/** `liveStepOf` in the wait after a text: no new word, see `liveQuiet`. */
+const QUIET = "quiet"
 
 /**
  * The live row of a running turn, with the time of the turn. A call shows
@@ -466,7 +475,7 @@ function liveStepOf(
   waits: readonly Wait[],
   now: number,
   workMs: number,
-): LiveRow | null {
+): LiveRow | typeof QUIET | null {
   const call = steps.findLast(
     (s) => s.kind === "tool" && s.status === "running" && s.input !== null,
   )
@@ -480,7 +489,7 @@ function liveStepOf(
   if (waiting !== undefined) {
     const before = steps[steps.indexOf(waiting) - 1]
     const said = before?.kind === "text" ? stepEnd(before) : null
-    if (said !== null && now - said < LIVE_CALL_QUIET_MS) return null
+    if (said !== null && now - said < LIVE_CALL_QUIET_MS) return QUIET
     return thinkingRow(workMs)
   }
   const open = steps.findLast((s) => s.status === "running")
@@ -493,12 +502,13 @@ function liveStepOf(
     ended !== null &&
     now - ended < LIVE_QUIET_MS
   ) {
-    return null
+    return QUIET
   }
   return thinkingRow(workMs)
 }
 
-function thinkingRow(ms: number): LiveRow {
+/** The "Thinking" row, with the work time of the turn. */
+export function thinkingRow(ms: number): LiveRow {
   return { key: "thinking", verb: "Thinking", argument: "", ms }
 }
 
@@ -914,6 +924,8 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           questionCalls.has(s.toolUseId)
         ),
     )
+    const live =
+      running && !waiting ? liveStepOf(own, folder, waits, now, workMs) : null
     // While its approval waits, the gated call is no step after the text:
     // the card shows the call, so the text before it shows as for a
     // question. The call stays a step of the fold.
@@ -1049,10 +1061,8 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
               ).length,
               live: running && !waiting,
             },
-      liveStep:
-        running && !waiting
-          ? liveStepOf(own, folder, waits, now, workMs)
-          : null,
+      liveStep: live === QUIET ? null : live,
+      liveQuiet: live === QUIET,
       liveOpening: running && !waiting ? liveOpeningOf(own) : null,
       notes: notes.map((s) => ({ step: s.step, text: s.text })),
       answer:

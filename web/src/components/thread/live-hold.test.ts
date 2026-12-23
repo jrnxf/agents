@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test"
 
-import { holdLive, type LiveHold, type LiveWant } from "./live-hold"
+import {
+  GIVE_WAY_MS,
+  holdLive,
+  type LiveHold,
+  type LiveWant,
+} from "./live-hold"
 import { MIN_DISPLAY_MS, REVEAL_MS } from "@/components/chat/live-timing"
 
 // The bug: a fast agent ends a step and then its turn a few ms apart, and
@@ -170,6 +175,56 @@ test("the live row shows no label for less than the minimum display, and ends wi
     [1400, "call 7"],
     [1400 + MIN_DISPLAY_MS, "Thinking"],
     [3000, "end"],
+  ])
+
+  // Right after a text, the call opens under no row. The reveal still
+  // counts from the open, so the call shows with its input. If the blank
+  // lost its `opening`, the call would wait 300ms from its input and never
+  // show.
+  const waits: LiveWant<string> = {
+    ...blank,
+    opening: "call:7",
+    stands: true,
+  }
+  const afterText = play(
+    [
+      [0, thinking],
+      [500, blank],
+      [1000, waits],
+      [1400, call(7)],
+      [1450, thinking],
+      [3000, end],
+    ],
+    4000,
+  )
+  expect(afterText).toEqual([
+    [0, "Thinking"],
+    [MIN_DISPLAY_MS, "blank"],
+    [1400, "call 7"],
+    [1400 + MIN_DISPLAY_MS, "Thinking"],
+    [3000, "end"],
+  ])
+
+  // "Thinking" that stands for the call gives way to it after 200ms, not
+  // 600ms. The call came and ended in those 200ms, but it lasted its reveal
+  // from its open, so it still shows when they are over.
+  const stands: LiveWant<string> = { ...thinking, opening: "call:7" }
+  const givesWay = play(
+    [
+      [0, waits],
+      [1300, { ...stands, stands: true }],
+      [1650, call(7)],
+      [1700, thinking],
+      [4000, end],
+    ],
+    5000,
+  )
+  expect(givesWay).toEqual([
+    [0, "blank"],
+    [1300 + REVEAL_MS, "Thinking"],
+    [1600 + GIVE_WAY_MS, "call 7"],
+    [1800 + MIN_DISPLAY_MS, "Thinking"],
+    [4000, "end"],
   ])
 
   // The end draws no row to hold: a turn that goes on after a card (or a
