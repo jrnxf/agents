@@ -182,7 +182,7 @@ export function findOwnerTool(
   if (skipped !== null && !told.has(skipped)) {
     told.add(skipped)
     console.warn(
-      `runner: ${name} was not found outside your home folder and the temp folders. The one at ${skipped} is in a folder that an agent can write, so the runner does not run it.`,
+      `runner: ${name} was not found outside your home folder and the temp folders. The one at ${skipped} is in a folder that an agent can write, or others can write the file, so the runner does not run it.`,
     )
   }
   return null
