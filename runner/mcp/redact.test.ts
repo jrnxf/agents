@@ -127,8 +127,8 @@ test("a piece of the token at an edge or a cut of a stored event is marked", () 
     `${token.slice(20)}' x`,
     `curl -H 'Bearer ${token.slice(0, 20)}… (cut, 30 more characters)`,
     `Bearer ${token.slice(0, 20)}\n[… 2 KB cut …]\n${token.slice(30)}' x`,
-    // A run in the middle of a text, with no cut next to it, stays.
-    `the id ${token.slice(4, 12)} stays`,
+    // A run that other text touches on both sides stays.
+    `the id=${token.slice(4, 12)}; stays`,
   ]
   for (const [at, output] of outputs.entries()) {
     sink.event("turn-1", {
@@ -149,7 +149,7 @@ test("a piece of the token at an edge or a cut of a stored event is marked", () 
     "[redacted]' x",
     "curl -H 'Bearer [redacted]… (cut, 30 more characters)",
     "Bearer [redacted]\n[… 2 KB cut …]\n[redacted]' x",
-    `the id ${token.slice(4, 12)} stays`,
+    `the id=${token.slice(4, 12)}; stays`,
   ])
 })
 
@@ -439,6 +439,126 @@ test("a token cut by a question label cap leaves no raw piece", () => {
     toolUseId: plan.itemId,
     questions: plan.shown,
   })
+  const sent = JSON.stringify(record.calls)
+  for (let at = 0; at + 6 <= token.length; at++) {
+    expect(sent).not.toContain(token.slice(at, at + 6))
+  }
+})
+
+// Bug: a token split in the middle of a text, by a line break, a tab or the
+// escape of a hidden character, showed whole in a live text, a stored
+// event, an approval and a question, as the sink marked a piece only at an
+// edge or a cut of a text (review of PR 688).
+test("a token split in the middle of a text leaves no raw piece", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const [head, rest] = [token.slice(0, 20), token.slice(20)]
+  // The rest glued to other token characters is longer than the held tail,
+  // so its start goes out first, and its end waits.
+  const glued = `${rest}${"zq".repeat(15)}`
+  const parts = [`a ${head}\n${glued}`, ` b c ${head}`, `\t${rest} d`]
+  const types = [
+    "text.delta",
+    "thinking.delta",
+    "tool.output",
+    "command.delta",
+  ] as const
+  for (const type of types) {
+    let at = 0
+    for (const text of parts) {
+      const delta: DeltaEvent =
+        type === "command.delta"
+          ? { type, step: 1, toolUseId: "u0", at, text, stored: false }
+          : type === "tool.output"
+            ? { type, step: 1, toolUseId: "u0", text, stored: false }
+            : { type, step: 1, text, stored: false }
+      sink.live("turn-1", delta)
+      at += text.length
+    }
+  }
+  sink.event("turn-1", {
+    type: "tool.result",
+    step: 1,
+    toolUseId: "u1",
+    isError: false,
+    output: `a ${head}\n${rest} b c ${head}\t${rest} d`,
+  })
+  const asked = approvalAsk(
+    "item/commandExecution/requestApproval",
+    { turnId: "t1", itemId: "c1", command: `echo a ${head}‮${rest} b` },
+    () => ({ step: null, item: null }),
+  )
+  if (asked === null || !("ask" in asked)) throw new Error("No card.")
+  void sink.approval("turn-1", asked.ask)
+  const { plan } = questionPlan({
+    turnId: "t1",
+    itemId: "q1",
+    questions: [
+      {
+        id: "pick",
+        header: `a ${head}\n${rest} b`,
+        question: `Which a ${head}‮${rest} b?`,
+        isSecret: false,
+        options: [
+          { label: "One", description: "One." },
+          { label: "Two", description: "Two." },
+        ],
+      },
+    ],
+  })
+  if (plan === null) throw new Error("No plan.")
+  void sink.question("turn-1", {
+    step: null,
+    toolUseId: plan.itemId,
+    questions: plan.shown,
+  })
+  // What each client shows: the live texts of each stream joined.
+  const shown = new Map<string, string>()
+  for (const call of record.calls) {
+    if (call.kind !== "live") continue
+    const { delta } = call
+    shown.set(delta.type, (shown.get(delta.type) ?? "") + delta.text)
+  }
+  const sent = [JSON.stringify(record.calls), ...shown.values()].join("\n")
+  for (let at = 0; at + 6 <= token.length; at++) {
+    expect(sent).not.toContain(token.slice(at, at + 6))
+  }
+})
+
+// Bug: a tool printed the token with a terminal colour code or a JSON
+// escape in it, as `grep --color` and a JSON dump do. The code ends with a
+// token character, so the sink took it for a part of the run, and the
+// stored text showed the token whole (review of PR 696).
+test("a token split by a colour code or a JSON escape leaves no raw piece", () => {
+  const registry = makeTokenRegistry()
+  const record = recordingSink()
+  const token = registry.issue("thread-a")
+  const sink = redactedSink(record.sink, {
+    urls: { thread: "", pr: "", chat: "" },
+    token,
+    redact: registry.redact,
+  })
+  const outputs = [
+    `'Bearer=${token.slice(0, 20)}\u001b[0m${token.slice(20)}'`,
+    `TOKEN="${token.slice(0, 15)}\u001b[01;31m\u001b[K${token.slice(15, 19)}\u001b[m\u001b[K${token.slice(19)}"`,
+    `{"t":"${token.slice(0, 20)}\\n${token.slice(20)}"}`,
+    `{"t":"${token.slice(0, 20)}\\t${token.slice(20)}"}`,
+  ]
+  for (const [at, output] of outputs.entries()) {
+    sink.event("turn-1", {
+      type: "tool.result",
+      step: 1,
+      toolUseId: `u${at}`,
+      isError: false,
+      output,
+    })
+  }
   const sent = JSON.stringify(record.calls)
   for (let at = 0; at + 6 <= token.length; at++) {
     expect(sent).not.toContain(token.slice(at, at + 6))

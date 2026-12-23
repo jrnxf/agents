@@ -8,6 +8,8 @@
 // thread queues the message (`can.send.whileBusy: "queue"`).
 import * as acp from "@agentclientprotocol/sdk"
 import { spawn, type ChildProcess } from "node:child_process"
+import { existsSync } from "node:fs"
+import { isAbsolute, join } from "node:path"
 import { Readable, Writable } from "node:stream"
 
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
@@ -21,6 +23,7 @@ import {
   type DriverSink,
   type ToolServerAccess,
 } from "../../queue/types"
+import { findOwnerTool, scriptCommand, trustedFile } from "../../system/tools"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
@@ -44,6 +47,41 @@ const stderrKeep = 4096
 
 /** The JSON-RPC code of an ACP agent that needs a sign-in. */
 const authRequired = -32_000
+
+/**
+ * The command line of an ACP agent, before its own args. Its program must be
+ * in a trusted folder, whether the owner gives a bare name (found on the
+ * `PATH` by `findOwnerTool`) or an absolute path. A relative path is
+ * refused: it would resolve against the thread folder, which the agent
+ * writes. A script runs through its interpreter (`scriptCommand`).
+ */
+export function agentCommand(
+  command: string,
+  path: string | undefined,
+): string[] {
+  const name = command.trim()
+  if (name === "") throw new Error("The command of this agent is empty.")
+  if (isAbsolute(name)) {
+    // The real path that passed the check is the one to read and run, so a
+    // link that an agent swaps after the check does not change what runs.
+    const file = trustedFile(name)
+    if (file === null) {
+      throw new Error(
+        existsSync(name)
+          ? `The command ${name} was found only in a folder that an agent can write, so the runner does not run it. Install it outside your home folder and the temp folders.`
+          : `The command ${name} was not found.`,
+      )
+    }
+    return scriptCommand(file, path)
+  }
+  if (name.includes("/")) {
+    throw new Error(
+      `The command ${name} is a relative path. Give an absolute path or a name on the PATH.`,
+    )
+  }
+  const found = findOwnerTool(name, path)
+  return found === null ? [join("/usr/bin", name)] : scriptCommand(found, path)
+}
 
 /** The command of one ACP agent, as the owner names it (spec section 7.2). */
 export type AcpAgent = {
@@ -720,10 +758,12 @@ export function makeAcpDriver(
     }
   }
 
-  function startProcess(turn: Turn): Proc {
-    const child = spawn(agent.command, [...(agent.args ?? [])], {
+  function startProcess(turn: Turn, argv: string[]): Proc {
+    const env = { ...process.env, ...agent.env }
+    const [command = "", ...head] = argv
+    const child = spawn(command, [...head, ...(agent.args ?? [])], {
       cwd: config.cwd,
-      env: { ...process.env, ...agent.env },
+      env,
       detached: true,
       stdio: ["pipe", "pipe", "pipe"],
     })
@@ -802,9 +842,18 @@ export function makeAcpDriver(
       // handled the exit, so it ends no turn of the new process.
       await close(kept)
     }
+    // A refused command says why, as the check of the agent does.
+    let argv: string[]
+    try {
+      argv = agentCommand(agent.command, { ...process.env, ...agent.env }.PATH)
+    } catch (error) {
+      throw new Error(`${agent.name} did not start: ${messageOf(error)}`, {
+        cause: error,
+      })
+    }
     let started: Proc
     try {
-      started = startProcess(turn)
+      started = startProcess(turn, argv)
     } catch (error) {
       await (error as { gone?: Promise<void> }).gone
       throw new Error(
