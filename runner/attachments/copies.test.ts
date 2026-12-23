@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -79,11 +80,12 @@ test("a name cannot start a second Attached line", async () => {
 })
 
 /**
- * Runs a command, and throws with its output when it fails or passes 20s,
- * so a hung `hdiutil` fails the test and does not block the run.
+ * Runs a command and gives its output. It throws when the command fails or
+ * passes 20s, so a hung `hdiutil` fails the test and does not block the run.
  */
-function run(command: string[]): void {
+function run(command: string[], input?: Uint8Array): string {
   const done = Bun.spawnSync(command, {
+    stdin: input ?? "ignore",
     stdout: "pipe",
     stderr: "pipe",
     timeout: 20_000,
@@ -95,6 +97,34 @@ function run(command: string[]): void {
   if (done.exitCode !== 0) {
     throw new Error(`${command.join(" ")}: ${done.stderr.toString()}`)
   }
+  return done.stdout.toString()
+}
+
+/**
+ * The disks that `hdiutil` attached from this image file, and from no
+ * other: an attach that passed its time limit, or that has no mount, still
+ * has a disk.
+ */
+function disksOf(image: string): string[] {
+  const plist = run(["hdiutil", "info", "-plist"])
+  const json = run(
+    ["plutil", "-convert", "json", "-o", "-", "-"],
+    new TextEncoder().encode(plist),
+  )
+  const info = JSON.parse(json) as {
+    images?: {
+      "image-path"?: string
+      "system-entities"?: { "dev-entry"?: string }[]
+    }[]
+  }
+  // Only the paths of this image are compared. Another image is never
+  // read: its file can be in a folder that the test may not open.
+  const paths = new Set([image, realpathSync(image)])
+  return (info.images ?? [])
+    .filter((one) => paths.has(one["image-path"] ?? ""))
+    .flatMap((one) => one["system-entities"] ?? [])
+    .flatMap((entity) => entity["dev-entry"] ?? [])
+    .filter((entry) => /^\/dev\/disk\d+$/.test(entry))
 }
 
 // Bug: the data folder is on a Mac volume with no clones (HFS+), and each
@@ -108,8 +138,13 @@ test.skipIf(process.platform !== "darwin")(
     const mount = join(scratch, "volume")
     run(["hdiutil", "create", "-quiet", "-size", "8m", "-fs", "HFS+", image])
     const attach = ["attach", "-quiet", "-nobrowse", "-noverify"]
+    // The cleanup comes first: an attach that passes its time limit can
+    // still attach the image after.
+    cleanups.push(() => {
+      for (const disk of disksOf(image))
+        run(["hdiutil", "detach", "-quiet", "-force", disk])
+    })
     run(["hdiutil", ...attach, "-mountpoint", mount, image])
-    cleanups.push(() => run(["hdiutil", "detach", "-quiet", "-force", mount]))
     const { copies, put, thread } = setup(mount)
     const ref = await put("the owner's bytes", "a.txt")
     const [file] = await copies.files(thread, [ref])

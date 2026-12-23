@@ -18,7 +18,7 @@ export function useMediaQuery(query: string): boolean {
 }
 
 /** The owner asks the system for less motion. */
-export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 
 /**
  * True while the owner asks for less motion, for code outside a render. A
