@@ -373,7 +373,13 @@ test("a gh call that hangs stops the watch for every thread", async () => {
     shown: true,
   }))
   const watch = startWatch({
-    github: makeGithubClient({ gh: gh.path, env: gh.env, limitMs: 1_000 }),
+    github: {
+      ...makeGithubClient({ gh: gh.path, env: gh.env, limitMs: 1_000 }),
+      // The sign-in is not under test. On a busy machine `gh auth status`
+      // can take longer than the short limit, and the watch would then
+      // wait a whole sign-in pace as signed out.
+      signIn: async () => "signed_in",
+    },
     store,
     threads: () => threads,
     link: async () => false,
@@ -388,11 +394,15 @@ test("a gh call that hangs stops the watch for every thread", async () => {
     () => watch.pullRequests(b)?.[0]?.head === "bbb",
     "the pull request of the other thread is read",
   )
-  const hung = gh
-    .calls()
-    .filter((call) => call.args.includes("number=1"))
-    .map((call) => call.pid)
-  expect(hung.length).toBeGreaterThan(0)
+  // The read of #2 can end before the `gh` of #1 has started and written
+  // its call, when the machine is busy. Wait for that call.
+  const hungCalls = () =>
+    gh
+      .calls()
+      .filter((call) => call.args.includes("number=1"))
+      .map((call) => call.pid)
+  await waitFor(() => hungCalls().length > 0, "the read of #1 starts")
+  const hung = hungCalls()
   const alive = (pid: number) => {
     try {
       process.kill(pid, 0)
