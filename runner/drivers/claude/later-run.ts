@@ -281,8 +281,10 @@ const MAX_POINTER_BYTES = 4096
  * `cwd`, where a later `git init` puts the top. It rejects only when a
  * config that the read must open is there but the runner cannot read it,
  * as after `chmod 000` on the file or on a folder above it, or when git
- * fails on it: git fails there too, and the files that run code are
- * unknown.
+ * fails on it. git stops at an include or a `.git/config` that it cannot
+ * open, but not at a global config at mode 000. The read rejects there
+ * too: a thread can make the file readable later, and the files that run
+ * code are unknown.
  */
 export async function readCheckoutDeny(
   cwd: string,
@@ -554,8 +556,10 @@ function gitConfigFiles(home: string, env: Env): string[] {
  * (`hooks`), so a value under `includeIf "onbranch:..."` counts on every
  * branch. A file that is there but that the runner cannot read comes back
  * in `hidden`: one that it opens, or one in the home folder or under a top
- * in a folder that it cannot open. So does a file that git fails on: git
- * fails on each of them too.
+ * in a folder that it cannot open. So does a file that git fails on. git
+ * stops at such an include or `.git/config` too, but not at a global
+ * config at mode 000: a thread can make that file readable later, with
+ * values that no rule covers.
  */
 async function readIncludes(
   roots: readonly string[],
