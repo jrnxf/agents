@@ -102,7 +102,7 @@ export function guardFolder(folder: string): string {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     throw new SocketError(
-      `The data folder ${folder} is a link to a path that does not exist. Remove the link, or make the folder that it names.`,
+      `The data folder ${folder}, or a folder on the way to it, is a link to a path that does not exist. Remove the link, or make the folder that it names.`,
     )
   }
   // An error names the real path too, so the owner finds a folder behind a

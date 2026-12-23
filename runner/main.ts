@@ -42,6 +42,7 @@ import {
 } from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
+import { openRunnerHubLine } from "./hub/line"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
@@ -341,8 +342,10 @@ async function main() {
   try {
     mkdirSync(dataFolder(), { recursive: true, mode: 0o700 })
   } catch (error) {
-    // A file or a link to nothing at the path: the guard names the cause.
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+    // A file, or a link to nothing at the path or on the way to it: the
+    // guard names the cause.
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== "EEXIST" && code !== "ENOENT") throw error
   }
   const folder = guardFolder(dataFolder())
   // A data folder that the deny rule of a Claude thread cannot pin stops
@@ -374,15 +377,23 @@ async function main() {
     github: makeGithubClient(),
   })
   tools.bind(core)
+  // The line to the hub (hub copy issue 04). The socket serves its pairing.
+  const hub = openRunnerHubLine({ folder, core, name })
   let server: RunnerServer
   try {
-    server = startServer({ folder, core, name })
+    server = startServer({ folder, core, name, hub })
   } catch (error) {
     await tools.stop()
     await core.stop()
     throw error
   }
-  stopOn(server, tools, core, log)
+  hub.start()
+  const served = server
+  const stop = async () => {
+    await hub.stop()
+    await served.stop()
+  }
+  stopOn({ path: server.path, stop }, tools, core, log)
   console.log(`The runner serves ${server.path}.`)
 }
 
