@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -127,7 +127,16 @@ const VERSION_7 = `
 ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 `
 
-// Version 8: the ACP agents of the owner (more drivers spec 5.10), and
+// Version 8: the age of the state of each thread (protocol 5.17, the
+// summary facts). The host sets both columns at its first load. The four
+// facts of the log are not columns: the host folds them from the log, which
+// it reads at load in any case.
+const VERSION_8 = `
+ALTER TABLE threads ADD COLUMN state_name TEXT;
+ALTER TABLE threads ADD COLUMN state_since INTEGER;
+`
+
+// Version 9: the ACP agents of the owner (more drivers spec 5.10), and
 // the receipts of the commands of the runner itself (`acp_agent.add` and
 // `acp_agent.remove`). A receipt keeps an HMAC of its command
 // (`./receipt-key.ts`), not the command: an add holds the environment of
@@ -135,7 +144,7 @@ ALTER TABLE threads ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0;
 // hold the lists of the last session of the agent, as JSON text, or null
 // before one. `IF NOT EXISTS`: a dev store that ran this step under
 // another number before a renumber still opens.
-const VERSION_8 = `
+const VERSION_9 = `
 CREATE TABLE IF NOT EXISTS acp_agents (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL,
@@ -163,6 +172,7 @@ const STEPS = [
   VERSION_6,
   VERSION_7,
   VERSION_8,
+  VERSION_9,
 ]
 
 /**

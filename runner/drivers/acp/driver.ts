@@ -10,6 +10,7 @@ import * as acp from "@agentclientprotocol/sdk"
 import { spawn, type ChildProcess } from "node:child_process"
 import { Readable, Writable } from "node:stream"
 
+import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
   AskRefused,
   type ApprovalAsk,
@@ -18,7 +19,9 @@ import {
   type DriverChoice,
   type DriverData,
   type DriverSink,
+  type ToolServerAccess,
 } from "../../queue/types"
+import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
 
@@ -172,6 +175,18 @@ export type AcpDriverOptions = {
   data?: AcpData
   /** The folder of the shell records (`runner/drivers/claude/process.ts`). */
   records?: string
+  /**
+   * The tool server of the runner, with the token of this thread (tools for
+   * threads spec, section 5.4). Each `session/new` and `session/load` gives
+   * it to the agent in `mcpServers`.
+   */
+  threadTools?: ToolServerAccess
+  /**
+   * The stdio bridge for an agent that takes no HTTP MCP server: the runner
+   * binary with the argument `mcp-bridge`. The URL and the token go in its
+   * `env`, never in its arguments, which `ps` shows.
+   */
+  bridge?: { command: string; args: readonly string[] }
   now?: () => number
   timers?: Timers
   /** The idle time of an agent that can load a session. */
@@ -202,6 +217,8 @@ type Proc = {
   since: number
   sessionId: string | null
   canLoad: boolean
+  /** The agent takes an HTTP MCP server (`mcpCapabilities.http`). */
+  http: boolean
   /** What the agent says to do for a sign-in. */
   signIn: string
   /** The mode and the model that the agent holds. */
@@ -350,14 +367,19 @@ const cancelled: acp.RequestPermissionResponse = {
 export function makeAcpDriver(
   config: AcpDriverOptions,
 ): Driver & { dispose(): Promise<void> } {
-  const { sink, agent } = config
+  const { agent } = config
+  // The MCP config of the agent holds the token, and an agent can echo it,
+  // so each value and each log line of the driver drops it first.
+  const redact = tokenRedactor(config.threadTools)
+  const sink = redactedSink(config.sink, config.threadTools)
   const now = config.now ?? Date.now
   const timers = config.timers ?? realTimers
   const idleMs = config.idleMs ?? defaultIdleMs
   const idleNoLoadMs = config.idleNoLoadMs ?? defaultIdleNoLoadMs
   const stopGraceMs = config.stopGraceMs ?? defaultStopGraceMs
   const startupMs = config.startupMs ?? defaultStartupMs
-  const log = config.log ?? ((line: string) => console.warn(line))
+  const write = config.log ?? ((line: string) => console.warn(line))
+  const log = (line: string) => write(redact(line))
 
   let sessionId: string | null = config.data?.sessionId ?? null
   const map = makeAcpMap({
@@ -627,9 +649,42 @@ export function makeAcpDriver(
     return scrub(messageOf(error))
   }
 
-  // The error text of the agent can repeat a key, as its stderr can.
+  // The error text of the agent can repeat a key or the thread token, as
+  // its stderr can.
   function scrub(text: string) {
-    return scrubSecrets(text, process.env, agent.env)
+    return redact(scrubSecrets(text, process.env, agent.env))
+  }
+
+  // The servers of the tools for threads (tools for threads spec, section
+  // 5.4): HTTP when the agent takes it, else the stdio bridge.
+  function mcpServers(p: Proc): acp.McpServer[] {
+    const tools = config.threadTools
+    if (tools === undefined) return []
+    const value = `Bearer ${tools.token}`
+    if (p.http) {
+      return TOOL_SERVERS.map((name) => ({
+        type: "http",
+        name,
+        url: tools.urls[name],
+        headers: [{ name: "Authorization", value }],
+      }))
+    }
+    const bridge = config.bridge
+    if (bridge === undefined) {
+      once(
+        `runner: ${agent.name} takes no HTTP MCP server and the runner has no bridge, so it gets no thread tools`,
+      )
+      return []
+    }
+    return TOOL_SERVERS.map((name) => ({
+      name,
+      command: bridge.command,
+      args: [...bridge.args],
+      env: [
+        { name: "AGENTS_MCP_URL", value: tools.urls[name] },
+        { name: "AGENTS_MCP_TOKEN", value: tools.token },
+      ],
+    }))
   }
 
   // A failure text with the end of the stderr of the agent.
@@ -707,6 +762,7 @@ export function makeAcpDriver(
       since: Date.now(),
       sessionId: null,
       canLoad: false,
+      http: false,
       signIn: `Sign in to ${agent.name} in a terminal.`,
       held: { mode: null, model: null },
       owner: turn.id,
@@ -759,6 +815,7 @@ export function makeAcpDriver(
         )
       }
       started.canLoad = init.agentCapabilities?.loadSession === true
+      started.http = init.agentCapabilities?.mcpCapabilities?.http === true
       const method = init.authMethods?.[0]
       if (method !== undefined) {
         started.signIn = scrub(method.description ?? method.name)
@@ -769,7 +826,7 @@ export function makeAcpDriver(
           peer.request("session/load", {
             sessionId: known,
             cwd: config.cwd,
-            mcpServers: [],
+            mcpServers: mcpServers(started),
           }),
         )
         started.sessionId = known
@@ -781,7 +838,10 @@ export function makeAcpDriver(
           )
         }
         const opened = await call(started, "session/new", () =>
-          peer.request("session/new", { cwd: config.cwd, mcpServers: [] }),
+          peer.request("session/new", {
+            cwd: config.cwd,
+            mcpServers: mcpServers(started),
+          }),
         )
         started.sessionId = opened.sessionId
         // A new session holds no pick of the driver and no cost yet.

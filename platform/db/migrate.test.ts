@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { Pool } from "pg"
 
 import {
   POSTGRES_START_TIMEOUT_MS,
@@ -7,6 +6,7 @@ import {
   type TestPostgres,
 } from "../../platform/testing/postgres"
 import { migrate } from "./migrate"
+import { createDb } from "./pool"
 
 describe("migrate", () => {
   let postgres: TestPostgres
@@ -26,14 +26,16 @@ describe("migrate", () => {
 
     expect(await migrate(postgres.url)).toEqual([])
 
-    const pool = new Pool({ connectionString: postgres.url })
+    // createDb listens for errors and waits for each connection to close, so
+    // the drop of the database at the end cannot end an open one.
+    const db = createDb(postgres.url)
     try {
-      const { rows } = await pool.query<{ name: string }>(
+      const rows = await db.query<{ name: string }>(
         "SELECT name FROM pgmigrations ORDER BY id",
       )
       expect(rows.map((row) => row.name)).toEqual(first)
     } finally {
-      await pool.end()
+      await db.close()
     }
   })
 })

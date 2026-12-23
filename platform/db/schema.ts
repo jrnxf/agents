@@ -903,6 +903,8 @@ export const threadCopies = pgTable("thread_copies", {
   summary: json("summary").notNull(),
   state: json("state"),
   stateSeq: integer("state_seq").default(0).notNull(),
+  /** The `since` of the last `state` frame, in ms. Null: the frame had none. */
+  stateSince: bigint("state_since", { mode: "number" }),
   gaps: json("gaps"),
   change: bigint("change", { mode: "number" })
     .default(sql`nextval('thread_copy_changes')`)

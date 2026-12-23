@@ -4,16 +4,13 @@
 // runner/thread). Each entry, state and summary passes the schema of
 // `chat/protocol` before it goes in, so a fixture or a module that writes a
 // wrong frame fails at once, not in the page.
-import {
-  CLAUDE_PROVIDER,
-  ownerFactsOf,
-  runningTurnOf,
-} from "@jrnxf/agents/chat/client"
+import { CLAUDE_PROVIDER, runningTurnOf } from "@jrnxf/agents/chat/client"
 import {
   checkEvent,
   deltaEventSchema,
   effortOption,
   firstLine,
+  summaryFactsOf,
   threadStateSchema,
   threadSummarySchema,
   type DeltaEvent,
@@ -29,6 +26,12 @@ import {
 import { fakeModels } from "./providers"
 
 import type { SummaryGaps } from "@jrnxf/agents/chat/client"
+
+/**
+ * The fields of a summary that a fixture sets: the gaps of spec 5.24, and
+ * the start of the state, which a fixture puts in the past.
+ */
+export type FakeGaps = SummaryGaps & { stateSince?: number }
 
 /** What a reader of one thread gets after its replay. */
 export type ThreadFrame =
@@ -52,7 +55,7 @@ export type FakeThread = {
   /** The timers of a turn that the fake plays now. */
   timers: Set<ReturnType<typeof setTimeout>>
   /** The gap fields that the log does not give (`setGaps`). */
-  gaps: SummaryGaps
+  gaps: FakeGaps
 }
 
 /** The state of a runner thread, as `ThreadHost.state()` gives it. */
@@ -172,9 +175,9 @@ export function makeFakeStore(options: { runner: string }) {
     const facts = factsOf(thread.entries)
     if (facts === null) return null
     const state = thread.state.state
-    // The gap fields of spec 5.24 that the log gives, as the runner will
-    // give them: the last result, its limit and the last card answer.
-    const owner = ownerFactsOf(thread.entries)
+    // The facts of the log, with the fold of the runner: the latest event,
+    // the last result, its limit and the last card answer.
+    const logFacts = summaryFactsOf(thread.entries)
     // The active turn, for the Stop of a child row, as the runner names it.
     const turn =
       state === "running" || state === "waiting"
@@ -182,9 +185,7 @@ export function makeFakeStore(options: { runner: string }) {
         : null
     return threadSummarySchema.parse({
       ...thread.gaps,
-      lastResult: owner.lastResult ?? null,
-      limit: owner.limit ?? null,
-      lastCardAnswer: owner.lastCardAnswer ?? null,
+      ...logFacts,
       id: thread.id,
       runner: options.runner,
       ...titleOf(facts),
@@ -290,7 +291,7 @@ export function makeFakeStore(options: { runner: string }) {
      * Sets the gap fields of a thread that the log does not give (spec
      * 5.24), and sends its summary on the list path.
      */
-    setGaps(id: string, gaps: SummaryGaps) {
+    setGaps(id: string, gaps: FakeGaps) {
       const thread = get(id)
       thread.gaps = { ...thread.gaps, ...gaps }
       show(thread)

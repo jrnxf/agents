@@ -101,6 +101,9 @@ export type StoredPullRequest = Omit<NewPullRequest, "exclusive"> & {
 /** The settings of the runner (tools for threads spec 5.11). */
 export type StoredSettings = { autoFix: boolean }
 
+/** The state name of a thread, and the time in ms that it got it. */
+export type StateMark = { name: string; since: number }
+
 /** The fields of a new thread row. */
 export type NewThread = { logId: string; provider: string; place: ThreadPlace }
 
@@ -268,6 +271,18 @@ export type Store = {
    * stored one. It gives the mark after the write, or null for no thread.
    */
   raiseSeen(thread: string, seq: number): number | null
+  /**
+   * The state name of a thread and the time it got it (protocol 5.17), or
+   * null for no thread or no mark yet.
+   */
+  stateMark(thread: string): StateMark | null
+  /**
+   * A write outside a step (rule 2): the state is not an entry. It gives
+   * false, and writes nothing, for no thread.
+   */
+  setStateMark(thread: string, mark: StateMark): boolean
+  /** The time now, by the clock of the store (`StoreOptions.now`). */
+  now(): number
   /**
    * Removes each row of a thread in one transaction (`thread.delete`). The
    * receipt of the delete, when given, stays in the same transaction, so a
@@ -732,6 +747,7 @@ export function openStore(options: StoreOptions): Store {
       receiptKey: receiptKey(options.folder),
       checkpoint: () => client.exec("PRAGMA wal_checkpoint(TRUNCATE)"),
     }),
+    now,
 
     lane(thread) {
       const known = lanes.get(thread)
@@ -1025,6 +1041,30 @@ export function openStore(options: StoreOptions): Store {
           .all(),
       )
       return row?.seenSeq ?? null
+    },
+
+    stateMark(thread) {
+      const row = run(() =>
+        orm
+          .select({ name: threads.stateName, since: threads.stateSince })
+          .from(threads)
+          .where(eq(threads.id, thread))
+          .get(),
+      )
+      if (row?.name == null || row.since === null) return null
+      return { name: row.name, since: row.since }
+    },
+
+    setStateMark(thread, mark) {
+      const updated = run(() =>
+        orm
+          .update(threads)
+          .set({ stateName: mark.name, stateSince: mark.since })
+          .where(eq(threads.id, thread))
+          .returning({ id: threads.id })
+          .all(),
+      )
+      return updated.length === 1
     },
 
     deleteThread(thread, receipt) {

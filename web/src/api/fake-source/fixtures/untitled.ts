@@ -43,7 +43,6 @@ export const untitled: FakeFixture = {
   // Its pull request merged with green checks.
   gaps: (now) => ({
     stateSince: now - ago(297, 50),
-    latestEvent: "Done in 6 files.",
     pullRequests: [
       {
         number: 209,
