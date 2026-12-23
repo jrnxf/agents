@@ -68,7 +68,7 @@ export function agentCommand(
     if (file === null) {
       throw new Error(
         existsSync(name)
-          ? `The command ${name} was found only in a folder that an agent can write, so the runner does not run it. Install it outside your home folder and the temp folders.`
+          ? `The command ${name} was found only in a folder that an agent can write, or others can write the file, so the runner does not run it. Install it outside your home folder and the temp folders, as a file that others cannot write.`
           : `The command ${name} was not found.`,
       )
     }

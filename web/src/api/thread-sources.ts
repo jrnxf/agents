@@ -1,16 +1,19 @@
 // The thread sources of the page (desktop shell spec 5.4 and 5.22, bridge
-// issue item 9), and the one thread list of the window:
+// issue item 9, hub copy issue 06), and the one thread list of the window:
 // - in the desktop shell, the runner of this Mac through the bridge
 //   (`app://app/runner`), in a dev build too, because the thread view of the
-//   shell reads the bridge and a fake row would open nothing;
-// - in a dev build in the browser, the host threads of the service that the
-//   Vite proxy reaches, plus the fake source in the page as the runner;
-// - else the host threads of the service (issue 05 item 2).
+//   shell reads the bridge and a fake row would open nothing. A paired hub
+//   joins it through the main process (`app://app/hub`);
+// - in a dev build in the browser, the host threads and the hub of the
+//   service that the Vite proxy reaches, plus the fake source in the page as
+//   the runner;
+// - else the host threads and the hub of the service, at the page origin.
 // Each list of the app (the thin sidebar, the alerts, the Dock badge) reads
 // `appThreadList()`, so the window follows each source once.
 import {
   browserSources,
   createThreadList,
+  HTTP1_SHARED_TAIL_CAP,
   shellSources,
   type Fetch,
   type SourceConfig,
@@ -19,7 +22,11 @@ import {
 } from "@jrnxf/agents/chat/client"
 import { BRIDGE_PATH } from "@jrnxf/agents/chat/protocol"
 
-import { APP_ORIGIN } from "../../../desktop/contract"
+import {
+  APP_ORIGIN,
+  HUB_BRIDGE_PATH,
+  type HubState,
+} from "../../../desktop/contract"
 import { shell } from "../lib/shell"
 
 import type { FakeSource } from "./fake-source"
@@ -60,13 +67,27 @@ export async function toBridge(request: Request): Promise<Response> {
   })
 }
 
-/** Which sources the window reads, by where it runs. */
+/**
+ * Which sources the window reads, by where it runs. `hub` says that the
+ * shell holds a pairing. The browser always reads the hub of its origin.
+ * `http2` says that the page came over HTTP/2 or later: over HTTP/1.1 the
+ * hub shares the 6 connections of the origin with the host streams, so it
+ * gets a lower cap of thread streams.
+ */
 export function threadSources(
   origin: string,
-  build: { dev: boolean; inShell: boolean },
+  build: { dev: boolean; inShell: boolean; hub: boolean; http2: boolean },
 ): SourceConfig[] {
-  if (build.inShell) return shellSources(APP_ORIGIN)
-  const host = browserSources(origin)
+  if (build.inShell) {
+    return shellSources(
+      APP_ORIGIN,
+      build.hub ? `${APP_ORIGIN}${HUB_BRIDGE_PATH}` : undefined,
+    )
+  }
+  const host = browserSources(
+    origin,
+    build.http2 ? {} : { tailCap: HTTP1_SHARED_TAIL_CAP },
+  )
   if (!build.dev) return host
   return [...host, { key: "runner", kind: "runner", baseUrl: FAKE_BASE }]
 }
@@ -99,6 +120,23 @@ export const windowStorage: StoragePort = {
 }
 
 let list: ThreadList | null = null
+/** The count of `syncHubSource` calls, so a late answer cannot win. */
+let hubAsks = 0
+
+/**
+ * The page came over HTTP/2 or later, from its navigation entry. An empty
+ * protocol (a browser that does not say) counts as HTTP/1.1.
+ */
+function pageOverHttp2(): boolean {
+  try {
+    const [entry] = performance.getEntriesByType("navigation")
+    const protocol =
+      entry instanceof PerformanceNavigationTiming ? entry.nextHopProtocol : ""
+    return protocol === "h2" || protocol === "h3"
+  } catch {
+    return false
+  }
+}
 
 /**
  * The thread list of the window. It starts at the first call and follows
@@ -110,11 +148,57 @@ export function appThreadList(): ThreadList {
     sources: threadSources(window.location.origin, {
       dev: import.meta.env.DEV,
       inShell: shell !== undefined,
+      hub: false,
+      http2: pageOverHttp2(),
     }),
     storage: windowStorage,
     fetch: windowFetch,
   })
   list = threads
   void threads.start(new AbortController().signal)
+  // The window does not wait for the hub: `getHub` asks the runner too, and
+  // a runner that starts can answer late.
+  void syncHubSource()
   return threads
+}
+
+/**
+ * Adds the hub source to the list of the shell when this Mac holds a
+ * pairing, and removes it when it holds none. It adds it for a device that
+ * the hub refused too, so the list says "Pair again". A hub source that was
+ * refused starts again on a new pairing. Call it after `pairHub` and after
+ * `leaveHub`. The browser has nothing to do: it always reads its hub.
+ */
+export async function syncHubSource(): Promise<void> {
+  if (shell === undefined || list === null) return
+  const threads = list
+  // `getHub` can answer late. Only the newest call may set the sources, so
+  // an older "unpaired" answer cannot remove the hub after a pairing.
+  const ask = ++hubAsks
+  let hub: HubState | undefined
+  try {
+    // An old or a stub shell can answer with nothing.
+    hub = await shell.getHub()
+  } catch {
+    return
+  }
+  if (ask !== hubAsks) return
+  const paired = hub?.state === "paired"
+  const sources = threadSources(window.location.origin, {
+    dev: import.meta.env.DEV,
+    inShell: true,
+    hub: paired,
+    http2: false,
+  })
+  const held = threads
+    .snapshot()
+    .sources.find((source) => source.config.kind === "hub")
+  if (
+    hub?.state === "paired" &&
+    hub.device === "paired" &&
+    held?.connection === "refused"
+  ) {
+    threads.setSources(sources.filter((source) => source.kind !== "hub"))
+  }
+  threads.setSources(sources)
 }

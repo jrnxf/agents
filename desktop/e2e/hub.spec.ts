@@ -10,13 +10,8 @@
 // The hidden mode seals the credential with a key of the process, so no
 // check calls `safeStorage` and none can raise a Keychain prompt (hub.ts).
 
-import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { expect, test, type Frame, type Page } from "@playwright/test"
-import { execFileSync } from "node:child_process"
-import { randomUUID } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { type ServerResponse } from "node:http"
-import { createServer, type Server } from "node:https"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -27,168 +22,11 @@ import {
   type HubState,
   type ShellApi,
 } from "../contract"
+import { RUNNER_CODE, startFakeHub, type FakeHub } from "../test/fake-hub"
 import { startFakeRunner, type FakeRunner } from "../test/fake-runner"
 import { startHiddenApp, type HiddenApp } from "./app"
 
 const HUB = "app://app/hub"
-/** The code of the pairing of the kind runner that the fake hub makes. */
-const RUNNER_CODE = "R4NN3RC0D3XY"
-
-type HubCall = {
-  method: string
-  path: string
-  authorization: string | null
-}
-
-type FakeHub = {
-  url: string
-  /** The CA file of the self-signed certificate of the hub. */
-  ca: string
-  /** The codes of the open device pairings. */
-  codes: Set<string>
-  /** Each device credential that a redeem gave, in order. */
-  issued: string[]
-  /** The public id of each of those credentials, in the same order. */
-  ids: string[]
-  /** Each request that reached the hub, in order. */
-  calls: HubCall[]
-  stop(): Promise<void>
-}
-
-/** One answer of the fake hub, JSON when it has a body. */
-function answer(
-  response: ServerResponse,
-  status: number,
-  body: unknown,
-  more: Record<string, string>,
-): void {
-  response.writeHead(status, {
-    ...(body === undefined ? {} : { "content-type": "application/json" }),
-    ...more,
-  })
-  response.end(body === undefined ? undefined : JSON.stringify(body))
-}
-
-/** A hub on loopback with a certificate of its own, for this check only. */
-async function startFakeHub(folder: string): Promise<FakeHub> {
-  const key = join(folder, "hub-key.pem")
-  const ca = join(folder, "hub-cert.pem")
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-nodes",
-      "-keyout",
-      key,
-      "-out",
-      ca,
-      "-days",
-      "1",
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=DNS:localhost",
-    ],
-    { stdio: "ignore" },
-  )
-  const codes = new Set<string>()
-  const issued: string[] = []
-  const ids: string[] = []
-  const live = new Set<string>()
-  const calls: HubCall[] = []
-  let url = ""
-  const server: Server = createServer(
-    { key: readFileSync(key), cert: readFileSync(ca) },
-    (request, response) => {
-      const send = (status: number, body?: unknown, more = {}) =>
-        answer(response, status, body, more)
-      const chunks: Buffer[] = []
-      request.on("data", (chunk: Buffer) => chunks.push(chunk))
-      request.on("end", () => {
-        const path = request.url ?? "/"
-        const authorization = request.headers.authorization ?? null
-        calls.push({ method: request.method ?? "GET", path, authorization })
-        const bearer = authorization?.replace(/^Bearer /, "") ?? ""
-        const signedIn = live.has(bearer)
-        const route = `${request.method} ${path}`
-        if (route === "GET /v1/info") {
-          send(200, {
-            kind: "hub",
-            id: "hub-fake",
-            name: "fake-hub",
-            versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
-          })
-        } else if (route === "POST /v1/pair/redeem") {
-          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-            code: string
-            kind: string
-          }
-          if (body.kind !== "device" || !codes.delete(body.code)) {
-            send(400, { error: { code: "pairing_invalid", message: "No." } })
-            return
-          }
-          const credential = `agd_${randomUUID()}`
-          const id = randomUUID()
-          issued.push(credential)
-          ids.push(id)
-          live.add(credential)
-          send(200, { id, kind: "device", credential })
-        } else if (!signedIn) {
-          send(401, { error: { code: "signin_required", message: "No." } })
-        } else if (route === "POST /v1/pairings") {
-          send(201, {
-            id: randomUUID(),
-            kind: "runner",
-            code: RUNNER_CODE,
-            link: `${url}/pair#${RUNNER_CODE}`,
-            expiresAt: Date.now() + 600_000,
-          })
-        } else if (route === "DELETE /v1/devices/current") {
-          live.delete(bearer)
-          send(204)
-        } else if (
-          request.method === "POST" &&
-          path.startsWith("/api/attachments?")
-        ) {
-          // As the upload of the hub (platform/http/routes/attachments.ts).
-          if (request.headers["content-length"] === undefined) {
-            send(411, { error: { code: "length_required", message: "No." } })
-            return
-          }
-          send(201, { bytes: Buffer.concat(chunks).length })
-        } else if (route === "GET /v1/redirect") {
-          send(302, undefined, { location: "https://example.com/" })
-        } else {
-          send(200, { path })
-        }
-      })
-    },
-  )
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  const address = server.address()
-  if (address === null || typeof address === "string") {
-    throw new Error("The fake hub has no port.")
-  }
-  url = `https://localhost:${address.port}`
-  return {
-    url,
-    ca,
-    codes,
-    issued,
-    ids,
-    calls,
-    stop: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections()
-        server.close(() => resolve())
-      }),
-  }
-}
 
 let folder: string
 let hub: FakeHub

@@ -173,16 +173,23 @@ test("a missing interpreter is refused", () => {
   }
 })
 
-// A shared folder that others can write, as on a stock Mac or Linux. An agent
+// A shared folder that others can write, on each stock Mac and Linux. An agent
 // makes a folder of its own there, owned by the runner user with mode 755.
-const shared = ["/Library/Caches", "/dev/shm"].find(
-  (folder) => existsSync(folder) && (statSync(folder).mode & 0o002) !== 0,
-)
+const shared =
+  process.platform === "darwin"
+    ? "/Library/Caches"
+    : process.platform === "linux"
+      ? "/dev/shm"
+      : undefined
 
 test.skipIf(shared === undefined)(
-  "a folder below one that others can write is not trusted (skips with no /Library/Caches or /dev/shm that others can write)",
+  "a folder below one that others can write is not trusted (skips only on a system other than macOS and Linux)",
   () => {
-    const folder = mkdtempSync(join(shared ?? "/nowhere", "planted-"))
+    const stock = shared ?? "/nowhere"
+    if (!existsSync(stock) || (statSync(stock).mode & 0o002) === 0) {
+      throw new Error(`${stock} is missing or others cannot write it`)
+    }
+    const folder = mkdtempSync(join(stock, "planted-"))
     const ran = join(folder, "ran")
     const path = process.env.PATH
     try {

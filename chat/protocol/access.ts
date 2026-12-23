@@ -324,9 +324,16 @@ export type RunnerAccessList = z.infer<typeof runnerAccessListSchema>
  * socket of a runner (sign-in spec 5.8). Only the socket serves them.
  * - none: the runner has no hub.
  * - paired: `line` says whether the line is open now.
- * - refused: the hub refused the line (`signin_required`), or the hub has
- *   another id than the one that the runner paired with (`hub_mismatch`).
- *   The runner stops its tries and keeps its threads.
+ * - refused: the runner stopped its tries and keeps its threads. `code`
+ *   says why, and the app reads it to say what to do:
+ *   - `signin_required`: the hub refused the line. "Pair again."
+ *   - `hub_mismatch`: the hub has another id than the one that the runner
+ *     paired with. "Pair again."
+ *   - `runner_mismatch`: the hub closed with 4403. "Pair again."
+ *   - `version_runner`: the hub closed with 4426. "Update the runner."
+ *   - `version_hub`: `welcome` named a version that the runner does not
+ *     speak, or no hub id. "Update the hub." The pairing stays.
+ *   A reader treats a code that it does not know as a refusal.
  */
 export const runnerHubSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("none") }),

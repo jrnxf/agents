@@ -1,6 +1,6 @@
 # The hub source in the app
 
-Status: not built.
+Status: built, on branch feat/hub-copy-06.
 
 Wave 3. Spec: [the hub copy and the mailbox](../spec.md), sections 5.1 (the hub source), 5.7 (the last paragraph) and 5.12, and "done when" item 5.
 

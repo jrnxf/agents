@@ -49,8 +49,16 @@ const CLOSE_SIGNIN_REQUIRED = 4401
 
 /**
  * Checks the first frame of the hub, as it came, against the pairing that
- * the line opened with. On "stop" for another id, `GET /v1/hub` reports
- * `hub_mismatch`.
+ * the line opened with. It gives "stop" for three cases, in this order:
+ * - no hub id, or an empty one: an old hub. The pairing stays.
+ * - another hub id, whatever version the frame names: `GET /v1/hub`
+ *   reports `hub_mismatch`, and the credential goes.
+ * - a version that fails the version rule of `lineWelcomeSchema`: a version
+ *   that this runner does not speak (thread protocol spec 5.10). The
+ *   pairing stays, and the caller says "Update the hub".
+ *
+ * A `welcome` that fails its schema for another cause, such as a hub id of
+ * another type, is a bad frame: "other".
  *
  * The caller treats a rejected promise of any check here as a stop: it
  * closes the line and makes no more tries.
@@ -74,13 +82,20 @@ export async function checkWelcome(
     )
     return "stop"
   }
-  // The version and the other fields: the rules of the line client decide.
-  const welcome = lineWelcomeSchema.safeParse(frame)
-  if (!welcome.success) return "other"
-  // No case fold and no trim: only the same id is the same hub.
-  if (welcome.data.hub === paired.hub.id) return "go"
-  await record(pairing, paired, "hub_mismatch", log)
-  return "stop"
+  // The hub id before the version (sign-in spec 5.8): a server with another
+  // id must not keep the credential, whatever version it names. No case
+  // fold and no trim: only the same id is the same hub.
+  if (typeof hub === "string" && hub !== paired.hub.id) {
+    await record(pairing, paired, "hub_mismatch", log)
+    return "stop"
+  }
+  if (lineWelcomeSchema.safeParse(frame).success) return "go"
+  // The right hub, only of another age: the pairing stays.
+  const version = "version" in frame ? frame.version : undefined
+  if (!lineWelcomeSchema.shape.version.safeParse(version).success) {
+    return "stop"
+  }
+  return "other"
 }
 
 /**
