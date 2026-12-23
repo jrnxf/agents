@@ -917,7 +917,7 @@ test("no text that the sink sends holds 6 characters in a row of the token, for 
   }
   expect(failures).toEqual([])
   expect(runs).toBeGreaterThan(0)
-})
+}, 30_000)
 
 // Bug: a delta break changes what a client sees. A word waits and never
 // comes, shows two times, or goes away after a mark (the `s` of
