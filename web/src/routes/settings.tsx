@@ -18,6 +18,7 @@ import {
 import { readsMacRunner } from "@/api/runner-settings"
 import { DevicesGroup } from "@/components/access/devices-group"
 import { AcpAgentsSetting } from "@/components/acp-agents-setting"
+import { AppIconSetting } from "@/components/app-icon-setting"
 import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
 import { PageHeader } from "@/components/page"
@@ -329,6 +330,7 @@ export function SettingsScreen() {
           <ThemeSetting />
           <ChatWidthSetting />
           {shell && <ShowInSetting api={shell} />}
+          <AppIconSetting />
           <RunsOnSetting />
           {shell && <OpenAtLoginSetting api={shell} />}
         </SettingsGroup>

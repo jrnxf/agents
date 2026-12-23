@@ -2,6 +2,7 @@
 // feature here, with the preload half in desktop/preload/index.ts.
 
 import { alertsFeature } from "./alerts"
+import { appIconFeature } from "./app-icon"
 import { externalFeature } from "./external"
 import { type Feature } from "./feature"
 import { folderFeature } from "./folder"
@@ -29,5 +30,7 @@ export const features: readonly Feature[] = [
   loginFeature,
   shortcutFeature,
   trayFeature,
+  // After the tray: the Dock icon goes on the tile that the policy left.
+  appIconFeature,
   hubFeature,
 ]
