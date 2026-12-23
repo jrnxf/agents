@@ -700,9 +700,9 @@ const COPY_MAX_AGE_SPREAD_MS = 2 * 60_000
 /**
  * The most copy streams of one credential at once. Past it, a new one gets
  * 429 with `Retry-After` of 5 to 10 seconds, as Mercure answers. A page
- * opens at most 6.
+ * opens at most 6, so 32 covers 5 open tabs of one device.
  */
-export const COPY_STREAMS_MAX = 16
+export const COPY_STREAMS_MAX = 32
 const COPY_RETRY_AFTER_MIN_SECONDS = 5
 const COPY_RETRY_AFTER_SPREAD_SECONDS = 5
 
