@@ -155,6 +155,13 @@ export const HOST_REFUSAL = {
   threadExists: "thread_exists",
 } as const
 
+/**
+ * The `reason` of the state of an idle thread whose message waits for "Take
+ * new runs" (runner spec 5.14). It is text for the owner, as the reason of a
+ * thread that cannot run is.
+ */
+export const PAUSED_REASON = "New runs are paused on this Mac."
+
 export type ThreadHost = {
   readonly thread: string
   /** Does one command. A command with a known id gets its first receipt. */
@@ -174,6 +181,16 @@ export type ThreadHost = {
   open(): OpenState | null
   /** The turn that runs, or null. */
   turn(): string | null
+  /**
+   * "Pause new runs" changed (runner spec 5.14). Off, the first waiting
+   * message starts, as at the end of a turn. Either way the state shows it.
+   */
+  pauseChanged(): Promise<void>
+  /**
+   * When the first waiting message began to wait, while no turn runs, or
+   * null. "Take new runs" starts the threads by it, the oldest first.
+   */
+  waitingSince(): number | null
   /**
    * Asks the owner about an act of a tool handler of the runner, in this
    * thread, as the driver asks about a tool call (tools for threads spec,
@@ -242,6 +259,13 @@ export type HostOptions = {
   }) => void
   /** The state or the log changed. */
   onChange?: () => void
+  /**
+   * "Pause new runs" is on (runner spec 5.14): no new turn starts, and each
+   * message that would start one waits in the queue.
+   */
+  held?: () => boolean
+  /** The clock of the waiting messages. */
+  now?: () => number
   /**
    * A turn ended with its result, after the commit of that result. It runs
    * before the readers that `onChange` woke get to run, so a wait of a parent
@@ -808,6 +832,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       kept: [...kept.values()],
     },
     ...(options.titleOf === undefined ? {} : { titleOf: options.titleOf }),
+    held: () => options.held?.() ?? false,
+    ...(options.now === undefined ? {} : { now: options.now }),
   })
   let queueState: QueueState = {
     turn: null,
@@ -893,8 +919,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const turn = queueState.turn
     const name = stateName()
     stateSince()
+    // A message waits for "Take new runs", so the banner can say why
+    // nothing runs (runner spec 5.14).
+    const paused =
+      turn === null &&
+      queueState.queued.length > 0 &&
+      (options.held?.() ?? false)
     return {
       ...(unavailable !== undefined && { reason: unavailable }),
+      ...(unavailable === undefined && paused && { reason: PAUSED_REASON }),
       state: name,
       can: {
         send: { whileBusy: "queue", interrupt: true },
@@ -1788,6 +1821,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       how: "auto",
       ...(command.from === undefined ? {} : { from: command.from }),
     })
+    // A pause held the first message (runner spec 5.14): it waits in the
+    // queue of a thread that exists, so `thread.start` goes in alone.
+    if (
+      taken.receipt.state === "accepted" &&
+      prelude !== null &&
+      prelude.entries === undefined &&
+      taken.state.queued.length > 0
+    ) {
+      const { turn: own, events } = prelude
+      prelude.entries = events.map((event) => append(own, event))
+    }
     const first = prelude?.entries?.[0]
     prelude = null
     if (taken.receipt.state === "refused" || first === undefined) {
@@ -1932,6 +1976,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     state,
     open: () => opened.open(),
     turn: () => queueState.turn,
+    pauseChanged: () =>
+      serial(async () => {
+        const step = await queue.release()
+        if (step.entries.length > 0) {
+          commit({ queue: step.state }, step.entries)
+          return
+        }
+        emit({ type: "state", state: state() })
+        options.onChange?.()
+      }),
+    waitingSince: () => queue.waitingSince(),
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({
       ...titleOf(facts),

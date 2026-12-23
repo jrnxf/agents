@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 // Version 1: the tables of runner spec 5.2. Each one matches ./schema.ts.
 const VERSION_1 = `
@@ -150,6 +150,12 @@ CREATE TABLE repository_settings (
 ) STRICT;
 `
 
+// Version 10: "Pause new runs" (runner issue 17). A pause survives a
+// restart.
+const VERSION_10 = `
+ALTER TABLE settings ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+`
+
 // The step to each version, in order: STEPS[n] takes version n to n + 1.
 const STEPS = [
   VERSION_1,
@@ -161,6 +167,7 @@ const STEPS = [
   VERSION_7,
   VERSION_8,
   VERSION_9,
+  VERSION_10,
 ]
 
 /**

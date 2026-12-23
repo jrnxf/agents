@@ -36,7 +36,7 @@ import {
 import { installCodex } from "../providers/codex"
 import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
-import { HOST_REFUSAL, makeThreadHost } from "../thread/host"
+import { HOST_REFUSAL, makeThreadHost, PAUSED_REASON } from "../thread/host"
 import { systemProcesses, type ProcessTable } from "../thread/process"
 import {
   HostStopped,
@@ -2512,6 +2512,103 @@ describe("the runner switches", () => {
   )
 })
 
+describe("pause new runs", () => {
+  const queued = (runner: Runner, thread: string) =>
+    runner.state(thread)?.queued.map((q) => q.text)
+
+  // Bug: a message to an idle thread started a turn while new runs were
+  // paused, or the pause cut the turn that ran (runner issue 17).
+  test("a pause holds a new message, the running turn ends, and Take new runs starts it", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    runner.changeSettings({ paused: true })
+    expect((await runner.command(send(h, "b"))).state).toBe("accepted")
+    driver(h).release()
+    await stateIs(h, "idle")
+    expect(starts(driver(h))).toEqual(["a"])
+    expect(queued(runner, h.thread)).toEqual(["b"])
+    expect(runner.state(h.thread)?.reason).toBe(PAUSED_REASON)
+
+    runner.changeSettings({ paused: false })
+    await waitFor(() => starts(driver(h)).length === 2, "the start of b")
+    expect(starts(driver(h))).toEqual(["a", "b"])
+    expect(runner.state(h.thread)?.reason).toBeUndefined()
+  })
+
+  // Bug: a cancel while paused started the next queued message.
+  test("a cancel while paused ends the turn and leaves the next message queued", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    await runner.command(send(h, "b"))
+    runner.changeSettings({ paused: true })
+    await runner.command({
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "turn.cancel",
+      turn: startedTurn(h),
+    })
+    await stateIs(h, "idle")
+    await settle(h)
+    expect(starts(driver(h))).toEqual(["a"])
+    expect(queued(runner, h.thread)).toEqual(["b"])
+  })
+
+  // Bug: a restart forgot the pause, or the pause also held the resume of
+  // the turn that a stop cut.
+  test("a pause holds after a restart, and a cut turn still resumes", async () => {
+    const h = harness()
+    await cutTurn(h)
+    h.runner.changeSettings({ paused: true })
+    await h.runner.command(send(h, "b"))
+
+    const runner = await h.start()
+    await runner.ready
+    expect(runner.settings().paused).toBe(true)
+    await driver(h).held()
+    expect(driver(h).requests.map((r) => r.kind)).toEqual(["resume"])
+    driver(h).release()
+    await stateIs(h, "idle")
+    await settle(h)
+    expect(starts(driver(h))).toEqual([])
+    expect(queued(runner, h.thread)).toEqual(["b"])
+  })
+
+  // Bug: Take new runs started the threads in the order of the map, not
+  // the oldest waiting message first.
+  test("Take new runs starts the oldest waiting message first, across threads", async () => {
+    const h = harness()
+    const order: string[] = []
+    h.wrap = (fake) => ({
+      ...fake,
+      start(turn, message) {
+        order.push(message.text)
+        return fake.start(turn, message)
+      },
+    })
+    const runner = await h.start()
+    await runner.command(create(h, "a1"))
+    await driver(h).held()
+    driver(h).release()
+    await stateIs(h, "idle")
+
+    runner.changeSettings({ paused: true })
+    const other = { thread: crypto.randomUUID() }
+    expect((await runner.command(create(other, "b1"))).state).toBe("accepted")
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await runner.command(send(h, "a2"))
+    expect(order).toEqual(["a1"])
+    expect(queued(runner, other.thread)).toEqual(["b1"])
+
+    runner.changeSettings({ paused: false })
+    await waitFor(() => order.length === 3, "both starts")
+    expect(order).toEqual(["a1", "b1", "a2"])
+  })
+})
+
 /** A gate that a test opens. */
 function gate() {
   let open = () => {}
@@ -2833,6 +2930,7 @@ describe("the summary facts", () => {
     side.exec("DROP TABLE repository_settings")
     side.exec("ALTER TABLE settings DROP COLUMN keep_awake")
     side.exec("ALTER TABLE settings DROP COLUMN resume_cut_turn")
+    side.exec("ALTER TABLE settings DROP COLUMN paused")
     side.exec("ALTER TABLE threads DROP COLUMN state_name")
     side.exec("ALTER TABLE threads DROP COLUMN state_since")
     side.exec("PRAGMA user_version = 7")

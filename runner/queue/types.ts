@@ -352,13 +352,25 @@ export type ThreadQueue = {
    * The driver says that a turn ended. The next queued message starts the
    * next turn. The end of a turn that the queue cut already does nothing.
    * An accepted `turn.cancel` also starts the next queued message: a cancel
-   * stops the turn only (runner spec, "A cancel and the queue"). A
+   * stops the turn only (runner spec, "A cancel and the queue"). While the
+   * queue is held, neither starts one (runner spec 5.14). A
    * queued message that fails to start stays first in the queue. It waits
    * with no turn until the next `message.send`, which queues its own message
    * and then starts the first one. The same holds when a log write fails
    * after the driver stopped a turn.
    */
   ended(turn: string): Promise<Step>
+  /**
+   * Starts the first waiting message when no turn runs, as at the end of a
+   * turn: the step of "Take new runs" (runner spec 5.14). It does nothing
+   * while the queue is held, or when a turn runs.
+   */
+  release(): Promise<Step>
+  /**
+   * When the first waiting message began to wait, while no turn runs, or
+   * null. "Take new runs" starts the threads by it, the oldest first.
+   */
+  waitingSince(): number | null
   /**
    * Start a turn on the saved session of the thread (runner spec 5.5), in
    * the serial lane of the queue. A `message.send` during that turn goes to

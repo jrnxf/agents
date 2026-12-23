@@ -1,6 +1,6 @@
 # Pause new runs
 
-Status: not built.
+Status: built in its own PR. The toggle, the banner and the Machines card stay with the desktop shell (its section 5.13).
 
 Wave 7. Spec: [the runner](../spec.md), rule 11, sections 5.14 and 5.16, and the reversible picks of the second round (item 11). Desktop shell: [the desktop shell](../../desktop-shell/spec.md), sections 5.13 and 5.24.
 
@@ -36,11 +36,21 @@ The Machines screen of the desktop shell has the toggle "Pause new runs" for Thi
 - "Take new runs" starts the oldest queued message first, across threads.
 - `bun preflight` passes.
 
+## The picks of the build
+
+1. **The reason of a held thread is text for the owner.** The state of a thread with a queued message, no turn and the pause on gets `reason: "New runs are paused on this Mac."` (`PAUSED_REASON` in `runner/thread/host.ts`). `reason` is already text for the owner when a thread cannot run (the composer shows it when send is off), so a code would break that use.
+2. **The order after a restart is approximate.** The store keeps no time for a queued message. A queue that a restart loads gives each saved message the time of its load. So "Take new runs" after a restart starts those threads in load order, before the messages that came after the restart. The order of the messages of one thread does not change.
+3. **A task turn runs while paused.** The queue `begin` of issue 16 does not read the pause. When a task turn ends, the next queued message stays held. If issue 16 lands after this issue, the same rule holds with no change, because the gate is in the start of the next queued message.
+4. **Each start goes through one gate.** `turn.retry`, `thread.send` (the notice of a child) and a fix of auto-fix each send a `message.send` to the queue, so the gate of the queue holds all of them. The first message of a `thread.create` waits in the queue too.
+
 ## Tests
 
-1. "a pause cuts the turn that runs"
-2. "a pause is lost at a restart of the runner"
-3. "a cancel while paused starts the next queued message"
+1. "a pause holds a new message, the running turn ends, and Take new runs starts it" (assert: a pause cuts the turn that runs, or a held message starts at once)
+2. "a cancel while paused ends the turn and leaves the next message queued" (assert: a cancel while paused starts the next queued message)
+3. "a pause holds after a restart, and a cut turn still resumes" (assert: a pause is lost at a restart, or it blocks the restart rule)
+4. "Take new runs starts the oldest waiting message first, across threads" (assert: the threads start in an arbitrary order)
+
+All four are in `runner/core/core.test.ts`, with the fake driver and a throwaway store.
 
 ## Files
 
