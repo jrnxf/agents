@@ -34,6 +34,12 @@ import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
 
 import {
+  COMPOSER_COLUMN,
+  DESKTOP_BOX,
+  PHONE_BOX,
+  PHONE_COMPOSER,
+} from "./composer-frame"
+import {
   forgetSent,
   keepSent,
   markListed,
@@ -523,7 +529,7 @@ export function ThreadComposer({
     <div
       data-slot="thread-composer"
       hidden={question}
-      className={cn("w-full px-5 pb-4.5", phone && PHONE_COMPOSER)}
+      className={cn(COMPOSER_COLUMN, phone && PHONE_COMPOSER)}
     >
       <div className="mx-auto flex max-w-(--chat-width) flex-col gap-2">
         {shown.map((message) => {
@@ -587,7 +593,7 @@ export function ThreadComposer({
             : {})}
           // Round 12: a 10px corner and a field of two lines, as in the mock.
           // The phone: a one-line field in a rounder box.
-          className={phone ? PHONE_BOX : "*:data-[slot=input-group]:rounded-lg"}
+          className={phone ? PHONE_BOX : DESKTOP_BOX}
           {...(controls.off ? { disabled: controls.reason ?? "" } : {})}
           above={
             queued.length > 0 && (
@@ -683,17 +689,6 @@ export function ThreadComposer({
     </div>
   )
 }
-
-/**
- * The composer column of the phone: 10px from the edges, and above the
- * home bar of the phone (round 12).
- */
-export const PHONE_COMPOSER =
-  // oxlint-disable-next-line shadcn/no-arbitrary-values -- the safe area of the phone home bar, which no scale step holds
-  "max-w-none px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-
-/** The box of the phone composer: a 16px corner, as round 12 draws it. */
-export const PHONE_BOX = "*:data-[slot=input-group]:rounded-2xl"
 
 /**
  * A pick of the foot: the value of the stream, and a menu of its choices.

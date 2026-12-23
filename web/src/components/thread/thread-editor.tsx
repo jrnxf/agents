@@ -11,6 +11,7 @@ import { EditorState, Selection } from "@tiptap/pm/state"
 import { MessageSquareIcon } from "lucide-react"
 import * as React from "react"
 
+import { fieldHeight } from "./composer-frame"
 import { chipClass, chipTitle, linkText, pastedText } from "./thread-reference"
 import { useThreadTitles } from "@/app/thread-list"
 import { cn } from "@/lib/utils"
@@ -210,7 +211,7 @@ export function ThreadEditor(props: Props) {
           "data-slot": "input-group-control",
           class: cn(
             "max-h-48 w-full overflow-y-auto px-4 pt-3.5 pb-1 text-base leading-6 wrap-anywhere whitespace-pre-wrap outline-none pointer-fine:md:text-sm",
-            phone ? "min-h-10.5" : "min-h-15.25",
+            fieldHeight(phone),
           ),
         },
         handleKeyDown: (_, event) =>

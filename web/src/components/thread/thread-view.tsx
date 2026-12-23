@@ -26,6 +26,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
+import { ThreadComposerSkeleton } from "./composer-frame"
 import {
   PanelPlaceContext,
   ThreadViewProvider,
@@ -528,6 +529,7 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
         <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
           <ThreadTurnsSkeleton />
         </div>
+        <ThreadComposerSkeleton />
       </div>
     )
   }
@@ -560,8 +562,11 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
         />
       )}
       <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col justify-end overflow-hidden">
-          <ThreadTurnsSkeleton />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+            <ThreadTurnsSkeleton />
+          </div>
+          <ThreadComposerSkeleton />
         </div>
         {panelOpen && <ThreadPanelSkeleton />}
       </div>
