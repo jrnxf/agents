@@ -534,6 +534,23 @@ describe("the watch", () => {
     expect(w.reads()).toBe(reads)
   })
 
+  test("a close of another watch reads again, since it can lose an event in flight", async () => {
+    const a = watchOf(repository())
+    const b = watchOf(repository())
+    a.watch.open()
+    b.watch.open()
+    await waitFor(
+      () => a.watch.watching === WATCHERS && b.watch.watching === WATCHERS,
+      "the watchers",
+    )
+    await a.watch.idle()
+    const reads = a.reads()
+    // On macOS the close restarts the one FSEvents stream of the process,
+    // so an event of a.txt in flight just then would be lost.
+    b.watch.leave()
+    expect(a.reads()).toBe(reads + 1)
+  })
+
   test("the first timeout keeps the skeleton until a retry finds the edit", async () => {
     const folder = repository()
     writeFileSync(join(folder, "a.txt"), "edited\n")
