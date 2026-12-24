@@ -108,12 +108,13 @@ const systemRead: ReadCommand = ([name = "", ...args]) =>
 /**
  * Refuses a path that a unit cannot hold. systemd refuses `"`, `'`, `\` and
  * a control character in the program path, and it does not expand `$`
- * there, so an escape of `$` breaks the path.
+ * there, so an escape of `$` breaks the path. U+2028 and U+2029 end the
+ * line that `pinned` reads back, so the folders of the unit get lost.
  */
 export function unitSafe(path: string): string {
-  if (!isAbsolute(path) || /["'\\$]|\p{Cc}/u.test(path)) {
+  if (!isAbsolute(path) || /["'\\$\u2028\u2029]|\p{Cc}/u.test(path)) {
     throw new UnitError(
-      `The runner path ${JSON.stringify(path)} holds a $, a quote, a backslash or a control character, and a systemd unit cannot hold it. Set AGENTS_RUNNER_DATA to a folder without them.`,
+      `The runner path ${JSON.stringify(path)} holds a $, a quote, a backslash, a control character or a line separator, and a systemd unit cannot hold it. Set AGENTS_RUNNER_DATA to a folder without them.`,
     )
   }
   return path

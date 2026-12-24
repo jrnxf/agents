@@ -73,11 +73,11 @@ test("a home folder with a space or a % starts the runner, and the unit holds on
   ])
 })
 
-test("a path with a $, a quote or a backslash fails with a clear error before the unit", async () => {
+test("a path with a $, a quote, a backslash or a line separator fails with a clear error before the unit", async () => {
   // Bug: systemd refuses a quote or a backslash in the program path, and it
   // does not expand a $ there, so the runner never starts, and the error
-  // blames the user manager.
-  for (const name of ["a$b", 'a"b', "a\\b", "a'b"]) {
+  // blames the user manager. A line separator breaks the read-back of the folders.
+  for (const name of ["a$b", 'a"b', "a\\b", "a'b", "a b"]) {
     const { unit, calls } = setup(tempHome(name))
 
     await expect(unit.install()).rejects.toThrow(

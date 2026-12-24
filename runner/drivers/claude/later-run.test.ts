@@ -132,6 +132,15 @@ describe("the deny rules of the places that run code later", () => {
         ],
       ),
     ).toEqual([])
+    const uid = process.platform === "linux" ? process.getuid?.() : undefined
+    if (uid !== undefined) {
+      expect(
+        covers(
+          denyLaterRun(HOME, {}),
+          `/run/user/${uid}/systemd/user/job.service`,
+        ),
+      ).toBe(true)
+    }
     const logs =
       process.platform === "linux"
         ? `${HOME}/.local/state/agents/logs`
