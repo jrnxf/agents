@@ -175,7 +175,7 @@ From left to right, as round 12 shows it:
 
 ### 5.3 The conversation
 
-Classic: one column, the newest turn at the bottom. A thread opens scrolled to its end. The scroll stays at the end while the owner is there, and stays put when the owner scrolled up. A send from the composer scrolls to the end again, so the new message shows, also after the owner scrolled up.
+Classic: one column, the newest turn at the bottom. A thread opens scrolled to its end. The scroll stays at the end while the owner is there, and stays put when the owner scrolled up. A send scrolls to the end again, so the new message shows, also after the owner scrolled up: a send from the composer, its Retry, and "Ask to fix" in the panel.
 
 **A turn** has these parts, in order:
 
