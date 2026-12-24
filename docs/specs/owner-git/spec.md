@@ -122,7 +122,7 @@ A thread with no place, or on the default branch, shows no step. The agent push 
 
 ### 5.5 During a turn
 
-While the state of the session is `running` or `waiting`, the step shows at half opacity, does not act, and the line under it says "The agent is working. You can commit when the turn ends." The runner refuses each git command during a turn with the code `turn_running`.
+While the state of the session is `running` or `waiting`, the step shows at half opacity, does not act, and the line under it names the step: "The agent is working. You can commit when the turn ends.", "The agent is working. You can push when the turn ends." or "The agent is working. You can create the pull request when the turn ends." The runner refuses each git command during a turn with the code `turn_running`.
 
 ### 5.6 The phone
 
@@ -132,7 +132,7 @@ The phone shows the same panel in its sheet. The dialog footer stacks below 640p
 
 - Four commands in `commandSchema`: `git.draft`, `git.commit`, `git.push` and `pr.create`.
 - The session field `gitDraft`.
-- Two fields of `PlaceChanges`: `ahead` (commits that wait for a push) and `filtered` (changed paths that have a git filter).
+- Four optional fields of `PlaceChanges`: `ahead` (commits that wait for a push), `filtered` (changed paths that have a git filter), `head` (the full id of `HEAD`, which each git command of the owner sends back) and `current` (the short name of the current branch). The runner leaves out `ahead` and `head` on the base branch, on a detached `HEAD`, and when it has no owner git. Then the app shows no git step.
 - The refusal codes `turn_running`, `head_moved` and `clean_filter`.
 
 ## 6. Decisions
