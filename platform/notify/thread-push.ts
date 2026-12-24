@@ -43,14 +43,27 @@ const STOP_WAIT_MS = 1_000
 
 /** The texts of a push (spec 5.11). The payload is a contract. */
 export const PUSH_TEXT = {
+  approval: "Wants approval",
   question: "Asks a question",
   failed: "Failed",
   done: "Done",
   refused: "The Mac refused your message",
 } as const
 
-/** The line under the title of an approval: the tool name only. */
-export const approvalText = (toolName: string) => `Wants to ${toolName}`
+// The shape of a tool name that may show on the lock screen: Bash, pr.open,
+// mcp__pr__merge. An ACP runner can name a tool by its title, as in
+// "curl -H 'Authorization: Bearer ...'", and older runners stay out there.
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
+
+/**
+ * The line under the title of an approval: the tool name only, or a fixed
+ * text when the name has another shape.
+ */
+export function approvalText(toolName: unknown): string {
+  return typeof toolName === "string" && TOOL_NAME.test(toolName)
+    ? `Wants to ${toolName}`
+    : PUSH_TEXT.approval
+}
 
 /** One push of a runner thread, with the key of its fact. */
 export type ThreadPush = { key: string; title: string; body: string }
@@ -80,7 +93,7 @@ export function pushTitle(summary: Pick<ThreadSummary, "title">): string {
 }
 
 type OpenCard =
-  | { kind: "approval"; entry: Entry; toolName: string }
+  | { kind: "approval"; entry: Entry; toolName: unknown }
   | { kind: "question"; entry: Entry }
 
 /**
@@ -102,7 +115,7 @@ function openCardIn(entries: readonly Entry[]): OpenCard | null {
       toolName?: unknown
     }
     if (typeof event.id !== "string") continue
-    if (event.type === "approval" && typeof event.toolName === "string") {
+    if (event.type === "approval") {
       open.delete(event.id)
       open.set(event.id, { kind: "approval", entry, toolName: event.toolName })
     } else if (event.type === "approval.update") {
@@ -134,6 +147,12 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
       ? null
       : { key: `entry:${input.logId}:${entry.seq}`, title, body }
 
+  const result = entries.findLast((entry) => entry.event.type === "result")
+  // A failed turn comes first: a card from before it waits no more, even when
+  // no update closed it.
+  if (summary.needsYou && summary.state === "failed" && result !== undefined) {
+    return push(result, PUSH_TEXT.failed)
+  }
   const card = openCardIn(entries)
   if (summary.needsYou && card !== null) {
     // The tool name only: an argument of the tool can hold a secret, and a
@@ -142,11 +161,7 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
       ? push(card.entry, approvalText(card.toolName))
       : push(card.entry, PUSH_TEXT.question)
   }
-  const result = entries.findLast((entry) => entry.event.type === "result")
   if (result === undefined) return null
-  if (summary.needsYou && summary.state === "failed") {
-    return push(result, PUSH_TEXT.failed)
-  }
   if (
     input.threadEnd &&
     card === null &&
@@ -177,6 +192,8 @@ export type ThreadPushWatch = {
 export function startThreadPush(options: ThreadPushOptions): ThreadPushWatch {
   const { db, line, channel, log } = options
   const now = options.now ?? Date.now
+  // The "Push when a thread ends" switch: off until its issue stores it.
+  const threadEnd = false
   // The thread of each check that runs, and whether a write came since.
   const running = new Map<string, { again: boolean }>()
   const checks = new Set<Promise<void>>()
@@ -194,7 +211,8 @@ export function startThreadPush(options: ThreadPushOptions): ThreadPushWatch {
       key: push.key,
       at: new Date(now()),
     })
-    if (!claimed || stopped || line.isWatched(thread)) return
+    // A claim taken while the watch stops still sends: no later check will.
+    if (!claimed || line.isWatched(thread)) return
     void channel
       .send({ title: push.title, body: push.body, url: threadUrl(thread) })
       .catch((error: unknown) => {
@@ -205,13 +223,17 @@ export function startThreadPush(options: ThreadPushOptions): ThreadPushWatch {
   async function check(thread: string): Promise<void> {
     const row = await readCopyRow(db, thread)
     if (row === null || row.copy.goneAt !== null) return
+    const summary = row.copy.summary as ThreadSummary
+    // Only a thread end can push for a thread that needs nothing: skip the
+    // read of the entries on the other writes.
+    if (!summary.needsYou && !threadEnd) return
     const push = threadPushOf({
-      summary: row.copy.summary as ThreadSummary,
+      summary,
       logId: row.copy.logId,
       seq: row.copy.seq,
       entries: await readPushEntries(db, thread),
       now: now(),
-      threadEnd: false,
+      threadEnd,
     })
     if (push !== null) await claimAndSend(thread, push)
   }

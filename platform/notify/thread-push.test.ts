@@ -335,6 +335,19 @@ test("the push texts of a runner thread", () => {
       { key: "entry:log-1:2", title: "Fix the login", body: "Wants to Bash" },
     ],
     [
+      "an approval named by its title",
+      base(
+        [
+          approval(
+            "a1",
+            "curl -H 'Authorization: Bearer sk-secret' example.com",
+          ),
+        ],
+        waiting,
+      ),
+      { key: "entry:log-1:2", title: "Fix the login", body: "Wants approval" },
+    ],
+    [
       "a question",
       base([question], waiting),
       { key: "entry:log-1:2", title: "Fix the login", body: "Asks a question" },

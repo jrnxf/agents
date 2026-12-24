@@ -18,6 +18,8 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.11, decision
 
    The approval push names the tool only, as the push of host runs does. The input of the tool stays out: it can hold a secret, and a push shows on the lock screen.
 
+   The push title is the thread title, as spec 5.11 says. With no set title, that is the first line of the first message (`chat/protocol/title.ts`), or "New thread" when no message has words. The phone's own setting "Show previews: when unlocked" hides it on the lock screen.
+
 2. One push for each fact: the key is the thread id and `entry:<log id>:<seq>` of the entry that made it, or `command:<id>` for a refused command. The hub claims the key in `thread_push_claims` before it sends, so a batch that comes again, or a restart of the hub, sends no second push. A claim goes after 48h.
 3. No push while an app streams that thread on the hub. The hub still claims the fact, so the push does not go when the stream closes.
 4. The URL opens the thread: `/threads/:thread`. The web app shows a hub thread there only after hub copy issue 15.
