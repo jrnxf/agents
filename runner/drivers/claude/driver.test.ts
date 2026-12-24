@@ -2005,6 +2005,7 @@ describe("the Claude driver with the thread tools", () => {
         await new Promise((resolve) => setTimeout(resolve, 10))
       }
       await driver.stop("turn-1")
+      await record.ended("turn-1")
 
       const [spawned] = seen
       expect(spawned).toBeDefined()
