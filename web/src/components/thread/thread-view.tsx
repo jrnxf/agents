@@ -113,7 +113,7 @@ export type ThreadViewState = {
   turns: readonly ThreadTurn[]
   /**
    * Scrolls the conversation to its end, where it follows the newest entry
-   * again. The composer calls it at each send.
+   * again. The composer calls it at each send, and the panel at "Ask to fix".
    */
   toEnd: () => void
 }
@@ -1205,12 +1205,12 @@ export function ThreadView({
   const phone = useIsPhone()
   const [moreOpen, setMoreOpen] = React.useState(false)
   const moreButton = React.useRef<HTMLButtonElement>(null)
-  const context = React.useMemo(
-    () => ({ log, info, now, turns }),
-    [log, info, now, turns],
-  )
   const sendScrollRef = React.useRef<(() => void) | null>(null)
   const toEnd = React.useCallback(() => sendScrollRef.current?.(), [])
+  const context = React.useMemo(
+    () => ({ log, info, now, turns, toEnd }),
+    [log, info, now, turns, toEnd],
+  )
   const slotState = React.useMemo(
     () => ({ log, turns, toEnd }),
     [log, turns, toEnd],
