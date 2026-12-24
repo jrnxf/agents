@@ -1054,8 +1054,8 @@ test("a Codex thread keeps the owner's untrusted mark for its folder, matched as
   ).toBe("untrusted")
   // A FIFO counts as no file, and its open does not wait for a writer. A
   // blocking open stops the whole test process, timers too, until the
-  // writer below opens the FIFO after 10s. The row then fails by its time,
-  // and the test timeout fires after the open, so the suite goes on.
+  // writer below opens the FIFO after 10s. The 5s test timeout then fails
+  // the row as soon as the open returns, so the suite goes on.
   const fifo = join(codexHome, "config.toml")
   spawnSync("mkfifo", [fifo])
   const writers: { kill(): void }[] = []
