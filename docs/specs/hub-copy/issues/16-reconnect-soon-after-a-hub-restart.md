@@ -1,6 +1,6 @@
 # Reconnect soon after a hub restart
 
-Status: not built. The build needs the owner's word: it changes spec section 5.3 ("The backoff") and the choice that it took from T3 Code in section 2.5.
+Status: built in PR 779.
 
 Spec: [the hub copy and the mailbox](../spec.md), sections 2.5 and 5.3. Issue 04 built the backoff.
 
