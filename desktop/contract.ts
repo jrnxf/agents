@@ -119,6 +119,95 @@ export type OpenInEditorRequest = {
 /** The answer of `openInEditor`. `code` says why nothing opened. */
 export type OpenInEditorResult = { ok: true } | { ok: false; code: string }
 
+/** A step of the add of a machine over SSH (desktop shell spec 5.26). */
+export type RemoteStepName = "connect" | "check" | "download" | "start"
+
+/**
+ * Why a step over SSH failed. The first four come from ssh itself.
+ * `unsupported`: no runner exists for the host, or it lacks a tool.
+ * `no-release`: no release of this version holds the runner. `checksum`:
+ * the download does not match SHA256SUMS. `missing`: the runner binary is
+ * not on the host.
+ */
+export type RemoteFaultKind =
+  | "unknown-key"
+  | "changed-key"
+  | "no-sign-in"
+  | "unreachable"
+  | "unsupported"
+  | "no-release"
+  | "download"
+  | "checksum"
+  | "missing"
+  | "start"
+  | "stop"
+  | "other"
+
+export type RemoteFault = {
+  kind: RemoteFaultKind
+  step: RemoteStepName
+  message: string
+  /** The line of ssh or of the host that says why, as it was written. */
+  line: string | null
+}
+
+/** A host key that ssh showed, for the owner to compare. */
+export type RemoteHostKey = { type: string; fingerprint: string }
+
+/** A machine that the app added over SSH, with its last connect result. */
+export type RemoteMachine = {
+  id: string
+  /** As the owner typed it: a host, `user@host` or an alias of ssh. */
+  host: string
+  os: string
+  cpu: string
+  /** The version of the runner on the host. */
+  version: string
+  runnerId: string | null
+  /** `removed`: the runner binaries left the host, and the card stays. */
+  state: "up" | "down" | "removed"
+  /** `other`: a runner that the app did not start serves the host. */
+  managed: "plain" | "other" | null
+  agents: string[]
+  /** The host ends the processes of a session at logout, and linger is off. */
+  stopsAtLogout: boolean
+  fault: RemoteFault | null
+  /** When the app last connected, in ms since the epoch. */
+  checkedAt: number
+}
+
+export type RemoteProbe = {
+  os: string
+  cpu: string
+  asset: string
+  agents: string[]
+  stopsAtLogout: boolean
+}
+
+export type RemoteTrustResult = { ok: true } | { ok: false; fault: RemoteFault }
+
+export type RemoteAddResult =
+  | { ok: true; machine: RemoteMachine }
+  | {
+      ok: false
+      fault: RemoteFault
+      machine: RemoteMachine | null
+      /** With `unknown-key`: the key that ssh showed, for the trust step. */
+      key: RemoteHostKey | null
+    }
+
+export type RemoteStep = {
+  host: string
+  step: RemoteStepName
+  state: "running" | "done" | "failed"
+  /** On the end of the check: what the host has. */
+  probe?: RemoteProbe
+}
+
+export type RemoteRemoveResult =
+  | { ok: true }
+  | { ok: false; fault: RemoteFault }
+
 /** Ends a subscription of an `on…` call. */
 export type Unsubscribe = () => void
 
@@ -213,6 +302,30 @@ export type ShellApi = {
   listEditors(): Promise<Editor[]>
   /** Opens the folder of a thread, or one file in it, in an app. */
   openInEditor(request: OpenInEditorRequest): Promise<OpenInEditorResult>
+
+  // Issue 19: a machine over SSH (spec 5.26).
+  /** The machines that the app added over SSH. */
+  remoteMachines(): Promise<RemoteMachine[]>
+  /** Lets ssh store the host key that the owner saw. */
+  trustRemoteHost(host: string, fingerprint: string): Promise<RemoteTrustResult>
+  /**
+   * Connects, checks the host, installs and starts the runner, and keeps the
+   * machine. An unknown host key comes back with the key.
+   */
+  addRemoteMachine(host: string): Promise<RemoteAddResult>
+  /** Each step of an add, a reinstall or a reconnect, as it goes. */
+  onRemoteAddStep(callback: (step: RemoteStep) => void): Unsubscribe
+  /** Starts the runner of a machine once more. */
+  reconnectRemoteMachine(id: string): Promise<RemoteAddResult>
+  /**
+   * `mac`: stops the runner as it can, then forgets the machine. `runner`:
+   * stops the runner and removes its binaries from the host, and the card
+   * stays.
+   */
+  removeRemoteMachine(
+    id: string,
+    what: "mac" | "runner",
+  ): Promise<RemoteRemoveResult>
 }
 
 /**

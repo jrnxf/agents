@@ -3,15 +3,18 @@
 // the shell. Host reads the host API (`/api/machine`) and says "Pair a hub to
 // see this." in the shell. With a hub, "Pair a machine" opens the pairing
 // sheet for a runner, and each paired runner has a card with "Remove from
-// the hub" (sign-in spec 5.11). "Pause new runs" is hidden: no source
-// carries it yet (spec 5.24).
+// the hub" (sign-in spec 5.11). In the shell, "Add over SSH" adds a machine
+// over SSH, and each one has a card after This Mac (spec 5.26). Its numbers
+// wait for the tunnel to its runner (spec 5.24). "Pause new runs" is hidden:
+// no source carries it yet (spec 5.24).
 import { shortAge, type ListThread } from "@jrnxf/agents/chat/client"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
   ChevronRightIcon,
   EllipsisIcon,
   LaptopIcon,
+  RotateCwIcon,
   ServerIcon,
   Trash2Icon,
 } from "lucide-react"
@@ -21,9 +24,19 @@ import { readsHub, runnersAccessQuery, useRemoveRunner } from "@/api/access"
 import { agoWords, diskState, formatBytes } from "@/api/machine-view"
 import { protocolInfoQuery } from "@/api/protocol-source"
 import { useSuspenseMachine } from "@/api/queries"
+import {
+  remoteMachinesQuery,
+  useReconnectMachine,
+  useReinstallMachine,
+  useRemoveMachine,
+} from "@/api/remote-machines"
 import { useLive } from "@/app/live-runs"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
 import { PairingSheet } from "@/components/access/pairing-sheet"
+import {
+  machineNotices,
+  SshMachineSheet,
+} from "@/components/machines/ssh-machine-sheet"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { useRunnerView } from "@/components/runner-state"
@@ -47,9 +60,11 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { PairHubLine, WorkspaceColumn } from "@/components/workspace/parts"
 import { useNow } from "@/hooks/use-now"
@@ -59,6 +74,8 @@ import { HostMetrics } from "@/routes/machine"
 
 import type { RunnerAccessRow } from "@jrnxf/agents/chat/protocol"
 import type { ApiLiveRun, MachineResponse } from "@platform/http/api-types"
+
+import type { RemoteMachine } from "../../../desktop/contract"
 
 /** The parts of a machine card. The skeleton uses them too. */
 export const machineBox = {
@@ -329,6 +346,321 @@ function ThisMacCard() {
         </div>
       )}
     </section>
+  )
+}
+
+// --- Machines over SSH ------------------------------------------------------
+
+/** "build-box" for "dev@build-box". */
+function hostName(host: string): string {
+  return host.replace(/^.*@/, "")
+}
+
+/** "dev@build-box · Linux · x86_64 · runner 0.1.0-pre.35". */
+function remoteSub(machine: RemoteMachine): string {
+  const os = machine.os === "Darwin" ? "macOS" : machine.os
+  return [machine.host, os, machine.cpu, `runner ${machine.version}`].join(
+    " · ",
+  )
+}
+
+/** The short state of a machine over SSH, from its last connect. */
+function remoteState(machine: RemoteMachine): {
+  label: string
+  tone: "on" | "off" | "bad"
+} {
+  if (machine.state === "up") return { label: "Runner up", tone: "on" }
+  if (machine.state === "removed")
+    return { label: "Runner removed", tone: "off" }
+  switch (machine.fault?.kind) {
+    case "changed-key":
+      return { label: "Host key changed", tone: "bad" }
+    case "no-sign-in":
+      return { label: "No sign-in", tone: "bad" }
+    case "unreachable":
+      return { label: "Unreachable", tone: "off" }
+    default:
+      return { label: "Runner down", tone: "bad" }
+  }
+}
+
+function RemotePill({
+  label,
+  tone,
+  busy,
+}: {
+  label: string
+  tone: "on" | "off" | "bad"
+  busy: boolean
+}) {
+  return (
+    <span
+      data-slot="machine-state"
+      className="ml-auto inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border px-2 text-xs text-foreground"
+    >
+      {busy ? (
+        <span className="text-live [&_svg]:size-3">
+          <Spinner aria-hidden />
+        </span>
+      ) : (
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 rounded-full",
+            tone === "on" && "bg-pass",
+            tone === "off" && "bg-muted-foreground/50",
+            tone === "bad" && "bg-fail",
+          )}
+        />
+      )}
+      {label}
+    </span>
+  )
+}
+
+/** A row under the head: only when there is something to say. */
+function NoticeRow({
+  tone,
+  children,
+  action,
+}: {
+  tone: "attn" | "bad" | "plain"
+  children: React.ReactNode
+  action?: React.ReactNode
+}) {
+  return (
+    <div
+      data-slot="machine-notice"
+      className={cn(
+        "flex items-center gap-2.5 border-t px-4 py-2.5 text-xs leading-4",
+        tone === "attn" && "bg-attn-soft",
+        tone === "bad" && "bg-fail/7",
+        tone === "plain" && "text-muted-foreground",
+      )}
+    >
+      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">{children}</div>
+      {action}
+    </div>
+  )
+}
+
+function showError(title: string) {
+  return (error: unknown) =>
+    toast.add({
+      title,
+      description: error instanceof Error ? error.message : String(error),
+      timeout: 8_000,
+    })
+}
+
+/**
+ * The card of a machine over SSH. It shows the result of the last connect:
+ * the numbers and the threads wait for the tunnel (spec 5.24). No store path
+ * shows: the threads of the host stay on the host.
+ */
+function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
+  const [confirm, setConfirm] = React.useState<"mac" | "runner" | null>(null)
+  const reconnect = useReconnectMachine()
+  const reinstall = useReinstallMachine()
+  const remove = useRemoveMachine()
+  const name = hostName(machine.host)
+  const busy = reconnect.isPending || reinstall.isPending || remove.isPending
+  const state = reconnect.isPending
+    ? { label: "Connecting…", tone: "off" as const }
+    : reinstall.isPending
+      ? { label: "Installing…", tone: "off" as const }
+      : remoteState(machine)
+  const fault = machine.state === "removed" ? null : machine.fault
+  return (
+    <section
+      data-machine="remote"
+      data-host={machine.host}
+      className={machineBox.card}
+    >
+      <CardHead
+        icon={machine.os === "Darwin" ? LaptopIcon : ServerIcon}
+        name={name}
+        sub={remoteSub(machine)}
+        state={<RemotePill label={state.label} tone={state.tone} busy={busy} />}
+        menu={
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              data-slot="remote-menu-trigger"
+              render={
+                <button
+                  type="button"
+                  aria-label={`Actions for ${name}`}
+                  className={cardMenuTrigger}
+                />
+              }
+            >
+              <EllipsisIcon aria-hidden />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-auto min-w-56">
+              <DropdownMenuItem
+                disabled={busy || machine.state === "removed"}
+                onClick={() =>
+                  reconnect.mutate(machine.id, {
+                    onError: showError("Could not reconnect"),
+                  })
+                }
+              >
+                <RotateCwIcon aria-hidden />
+                Reconnect
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                disabled={busy}
+                onClick={() => setConfirm("mac")}
+              >
+                <Trash2Icon aria-hidden />
+                Remove from this Mac…
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={busy || machine.state === "removed"}
+                onClick={() => setConfirm("runner")}
+              >
+                <Trash2Icon aria-hidden />
+                Remove the runner from the host…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        }
+      />
+      {fault !== null && (
+        <NoticeRow
+          tone="bad"
+          action={
+            fault.kind === "changed-key" ? undefined : (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  reconnect.mutate(machine.id, {
+                    onError: showError("Could not reconnect"),
+                  })
+                }
+              >
+                Try now
+              </Button>
+            )
+          }
+        >
+          {fault.message}
+          {fault.kind === "changed-key" && (
+            <>
+              {" "}
+              If you know why it changed, run{" "}
+              <code className="font-mono">ssh-keygen -R {name}</code> in
+              Terminal, then add the machine again.
+            </>
+          )}
+        </NoticeRow>
+      )}
+      {machine.state === "removed" && (
+        <NoticeRow
+          tone="plain"
+          action={
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                reinstall.mutate(machine.host, {
+                  onError: showError("Could not install the runner"),
+                })
+              }
+            >
+              Reinstall
+            </Button>
+          }
+        >
+          The runner is not on {name}. Its threads stay on the host.
+        </NoticeRow>
+      )}
+      {machine.state !== "removed" &&
+        machineNotices(machine).map((notice) => (
+          <NoticeRow key={notice} tone="attn">
+            {notice}
+          </NoticeRow>
+        ))}
+      <AlertDialog
+        open={confirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null)
+        }}
+      >
+        <AlertDialogContent
+          data-slot="remove-remote-dialog"
+          data-what={confirm}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle className="break-all">
+              {confirm === "runner"
+                ? `Remove the runner from ${name}?`
+                : `Remove ${name} from this Mac?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirm === "runner"
+                ? "The app stops the runner and deletes its files from the host. The threads on the host stay. The card stays, so you can install the runner again."
+                : "The app stops the runner on the host if it can reach it, then forgets the machine. The runner files and the threads stay on the host."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                const what = confirm
+                setConfirm(null)
+                if (what === null) return
+                remove.mutate(
+                  { id: machine.id, what },
+                  { onError: showError("Could not remove the machine") },
+                )
+              }}
+            >
+              {confirm === "runner" ? "Remove the runner" : "Remove"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  )
+}
+
+/**
+ * The cards of the machines over SSH, after This Mac. The list is a local
+ * read of the shell, so the screen waits for it and nothing moves after.
+ */
+function RemoteMachineCards() {
+  const { data } = useSuspenseQuery(remoteMachinesQuery)
+  return (
+    <>
+      {data.map((machine) => (
+        <RemoteMachineCard key={machine.id} machine={machine} />
+      ))}
+    </>
+  )
+}
+
+/** "Add over SSH" in the header: the sheet of spec 5.26. */
+function AddSshMachine() {
+  const [open, setOpen] = React.useState(false)
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        data-slot="add-ssh-machine"
+        onClick={() => setOpen(true)}
+      >
+        Add over SSH
+      </Button>
+      <SshMachineSheet open={open} onOpenChange={setOpen} />
+    </>
   )
 }
 
@@ -652,10 +984,14 @@ function PairMachine() {
 export function MachinesScreen() {
   return (
     <div data-screen="machines" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Machines">{readsHub && <PairMachine />}</PageHeader>
+      <PageHeader title="Machines">
+        {shell && <AddSshMachine />}
+        {readsHub && <PairMachine />}
+      </PageHeader>
       <WorkspaceColumn className="flex flex-col gap-3">
         {/* The browser build has no runner of its own (spec 5.4). */}
         {shell && <ThisMacCard />}
+        {shell && <RemoteMachineCards />}
         {readsHost ? <HostCard /> : <HostPairCard />}
         {readsHub && <PairedRunnerCards />}
       </WorkspaceColumn>
