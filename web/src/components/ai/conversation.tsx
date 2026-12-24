@@ -131,13 +131,15 @@ export function useConversationFollow(): React.RefObject<ConversationFollow> | n
  * Keeps a view that is at the end at the end in the frame that the messages
  * grow. The scroller follows a message that grows only in the frame after
  * (its resize handler waits for an animation frame), so the new text drew
- * one frame under the fold and then the view moved: the end of a run moved
- * the view in three steps. A message that comes as a new child already
- * scrolls in its frame. The scroller then finds the view at the end and
- * moves nothing. It moves the view only while the scroller follows the end
- * (`useConversationFollow`). A view that the owner scrolled with a wheel, a
- * touch or a key, that jumped to a message, or that the scroller anchors to
- * a message (its spacer has a height) stays where it is.
+ * one frame under the fold and then the view moved: on the run page, the end
+ * of a run moved the view in three steps, and in the thread view, a
+ * streamed reply fell up to 34px under the fold for a frame at each growth.
+ * The run page and the thread view both call it. A message that comes as a
+ * new child already scrolls in its frame. The scroller then finds the view
+ * at the end and moves nothing. It moves the view only while the scroller
+ * follows the end (`useConversationFollow`). A view that the owner scrolled
+ * with a wheel, a touch or a key, that jumped to a message, or that the
+ * scroller anchors to a message (its spacer has a height) stays where it is.
  */
 export function useEndInFrame(
   content: React.RefObject<HTMLDivElement | null>,

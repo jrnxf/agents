@@ -174,7 +174,7 @@ From left to right, as round 12 shows it:
 
 ### 5.3 The conversation
 
-Classic: one column, the newest turn at the bottom. A thread opens scrolled to its end. The scroll stays at the end while the owner is there, and stays put when the owner scrolled up.
+Classic: one column, the newest turn at the bottom. A thread opens scrolled to its end. The scroll stays at the end while the owner is there, and stays put when the owner scrolled up. When a reply grows, the view keeps the end in view in the same painted frame, as the run page does (live run stability spec, 4.2.1).
 
 **A turn** has these parts, in order:
 
