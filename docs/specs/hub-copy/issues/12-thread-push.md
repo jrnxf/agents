@@ -10,7 +10,7 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.11, decision
 
    | What changed | Push text | Setting |
    |---|---|---|
-   | `needsYou` is true with an open approval | Title, then "Wants to <tool name>" | "Push to the phone" |
+   | `needsYou` is true with an open approval | Title, then "Wants to <tool name>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
    | `needsYou` is true with an open question | Title, then "Asks a question" | "Push to the phone" |
    | The state became `failed` | Title, then "Failed" | "Push to the phone" |
    | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends": off, see below |

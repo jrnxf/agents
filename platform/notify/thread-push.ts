@@ -148,12 +148,18 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
       : { key: `entry:${input.logId}:${entry.seq}`, title, body }
 
   const result = entries.findLast((entry) => entry.event.type === "result")
-  // A failed turn comes first: a card from before it waits no more, even when
-  // no update closed it.
-  if (summary.needsYou && summary.state === "failed" && result !== undefined) {
+  const card = openCardIn(entries)
+  // A failed turn comes first when its result is newer than the card: that
+  // card waits no more, even when no update closed it. A host stop fails a
+  // thread with no result, so a card after the last result still pushes.
+  if (
+    summary.needsYou &&
+    summary.state === "failed" &&
+    result !== undefined &&
+    (card === null || result.seq > card.entry.seq)
+  ) {
     return push(result, PUSH_TEXT.failed)
   }
-  const card = openCardIn(entries)
   if (summary.needsYou && card !== null) {
     // The tool name only: an argument of the tool can hold a secret, and a
     // push shows on the lock screen.
