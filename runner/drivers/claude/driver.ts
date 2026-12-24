@@ -285,9 +285,10 @@ type Live = {
   mode: string | null
   /**
    * The mode of `options` when the agent took plan by itself in this
-   * process. It goes back to `options` when the agent leaves plan. When it
-   * holds a mode, it wins over the rule "a process that started with no
-   * mode goes back to no mode": the owner gave that process a mode later.
+   * process. When the agent leaves plan, `options` takes the mode that
+   * Claude Code reports. Only a process that started with no mode and has
+   * no `prePlan` goes back to no mode. A `prePlan` mode means the owner
+   * gave that process a mode later, so the reported mode stays.
    */
   prePlan?: ClaudeThreadOptions["mode"]
   /** The folder of the copies in `additionalDirectories` of the process. */
