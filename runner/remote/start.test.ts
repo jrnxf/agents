@@ -521,3 +521,39 @@ test("a runner that ignores the signal keeps its run file when ps fails after th
   }
   expect(alive(runner.pid)).toBe(true)
 }, 20_000)
+
+// Signal 0 to a live pid of another user gives EPERM. That pid lives, so a
+// ps that fails must not make it gone. Root gets no EPERM, so it skips.
+test.skipIf(process.getuid?.() === 0)(
+  "a live pid of another user keeps its run file when ps fails",
+  async () => {
+    const folder = mkdtempSync(join(tmpdir(), "rs-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    const ps = join(folder, "ps-fails")
+    writeFileSync(ps, "#!/bin/sh\nexit 1\n")
+    chmodSync(ps, 0o755)
+    writeRunFile(folder, {
+      pid: 1,
+      startedAt: Date.now(),
+      build: "source",
+      binary: process.execPath,
+      socket: join(folder, SOCKET_FILE),
+    })
+    const real = { ...tools }
+    const path = join(import.meta.dir, "..", "system", "tools.ts")
+    void mock.module(path, () => ({
+      ...real,
+      systemTool: (name: string) =>
+        name === "ps" ? ps : real.systemTool(name),
+    }))
+    try {
+      expect(
+        await stopRunner({ folder, command: [], execPath: process.execPath }),
+      ).toMatchObject({ ok: false, reason: "start-changed" })
+      expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+    } finally {
+      void mock.module(path, () => real)
+    }
+  },
+  20_000,
+)
