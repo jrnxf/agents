@@ -67,7 +67,9 @@ const MAX_HOPS = 40
  * (`aclWrite`), how many entries it may still read (`LOADED_LIMIT`), and
  * each real folder that it found the owner's alone with each folder above,
  * and the temp folder as the disk spells it, with its device and inode, or
- * null for them when the check cannot read them.
+ * null for them when the check cannot read them. `writerOf` gives the
+ * folder of a thread whose agent can write a real path (`WriterOf`), and
+ * `writer` keeps the one that the git check found.
  */
 type Check = {
   seen: Seen[]
@@ -75,18 +77,30 @@ type Check = {
   chains: Set<string>
   temp: string
   tempId: Id | null
+  writerOf: WriterOf
+  writer: string | null
 }
+
+/**
+ * The folder of a thread whose agent can write the real path `path`, or
+ * null (`writerOf` in `thread-folders.ts`).
+ */
+export type WriterOf = (path: string) => string | null
+
+const noWriter: WriterOf = () => null
 
 /** The device and the inode of a folder, which name it in each spelling. */
 type Id = { dev: bigint; ino: bigint }
 
-function newCheck(): Check {
+function newCheck(writerOf: WriterOf = noWriter): Check {
   return {
     seen: [],
     left: LOADED_LIMIT,
     chains: new Set(),
     temp: spelled(resolve(tmpdir())),
     tempId: idOf(resolve(tmpdir())),
+    writerOf,
+    writer: null,
   }
 }
 
@@ -717,6 +731,18 @@ function ownGit(
   if (inside !== null && !inside.some((folder) => covers(folder, own))) {
     return false
   }
+  // A sandbox guards only the `.git` at the top of the folder of a thread,
+  // so the agent of a thread whose folder holds the git folder, the common
+  // git folder or the `.git` of the work tree below it can write a config
+  // that git runs outside the sandbox. The git folder of a submodule is
+  // below the `modules` folder of these two (`inside`).
+  if (inside === null) {
+    const paths = [own, common, ...(top === null ? [] : [join(top, ".git")])]
+    for (const path of paths) {
+      check.writer = check.writerOf(path)
+      if (check.writer !== null) return false
+    }
+  }
   if (!ownWay(real, own, top === null, check)) return false
   const pointer = target(join(own, "commondir"), check)
   if (!ownFound(pointer, check)) return false
@@ -819,27 +845,43 @@ function ownAbove(real: string, check: Check): boolean {
 }
 
 /**
- * True when the mark on `mark` still trusts the real folder `real` below
+ * What `ownPath` says: the mark trusts the folder, or it does not. `writer`
+ * is the folder of the thread whose agent can write the git setup, when
+ * that is why.
+ */
+export type Owned = { own: true } | { own: false; writer: string | null }
+
+/**
+ * Whether the mark on `mark` still trusts the real folder `real` below
  * it: the owner alone owns and can write each folder from `real` up to the
  * mark and what Claude Code loads from them (`ownLoaded`), each folder
  * above the mark with its memory files (`ownAbove`), and the git setup of
  * the repository that git finds from `real` (`ownGit`), with no ACL
- * that lets another user write one (`aclWrite`). The rule reads the disk at
- * each check, so a folder that another user opened or made again after the
- * mark is not trusted.
+ * that lets another user write one (`aclWrite`), and no thread whose agent
+ * can write its git folder (`writerOf`). The rule reads the disk at each
+ * check, so a folder that another user opened or made again after the mark
+ * is not trusted.
  */
-export function ownPath(real: string, mark: string): boolean {
-  if (!covers(mark, real)) return false
-  const check = newCheck()
+export function ownPath(
+  real: string,
+  mark: string,
+  writerOf: WriterOf = noWriter,
+): Owned {
+  const no: Owned = { own: false, writer: null }
+  if (!covers(mark, real)) return no
+  const check = newCheck(writerOf)
   let folder = real
   for (;;) {
-    if (!ownFolder(folder, check) || !ownLoaded(folder, check)) return false
+    if (!ownFolder(folder, check) || !ownLoaded(folder, check)) return no
     if (folder === mark) break
     const up = dirname(folder)
-    if (up === folder) return false
+    if (up === folder) return no
     folder = up
   }
-  return ownAbove(mark, check) && ownGit(real, check) && !aclWrite(check.seen)
+  if (ownAbove(mark, check) && ownGit(real, check) && !aclWrite(check.seen)) {
+    return { own: true }
+  }
+  return { own: false, writer: check.writer }
 }
 
 /**

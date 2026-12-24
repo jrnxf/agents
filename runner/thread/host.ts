@@ -105,7 +105,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
-import type { Repositories } from "../repositories/list"
+import type { Repositories, Trust } from "../repositories/list"
 import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
@@ -678,8 +678,14 @@ const missingRefusal: Refusal = {
   message: "The folder of this thread is not on this Mac.",
 }
 
-function trustRefusal(kind: "untrusted" | "missing"): Refusal {
-  return kind === "missing" ? missingRefusal : untrustedRefusal
+/** The refusal of a folder that the trust rule does not trust. */
+function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
+  if (trust.kind === "missing") return missingRefusal
+  if (trust.kind === "untrusted") return untrustedRefusal
+  return {
+    code: REFUSAL.gitFolderExposed,
+    message: `A thread in ${trust.writer} can write the git folder of this repository. Archive or delete that thread, or move the repository out of that folder.`,
+  }
 }
 
 /**
@@ -984,7 +990,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const folder = facts.place.folder
     if (folder === undefined) return null
     const trust = options.repositories.trusted(folder)
-    return trust.kind === "trusted" ? null : trustRefusal(trust.kind)
+    return trust.kind === "trusted" ? null : trustRefusal(trust)
   }
 
   function folderTrusted(): boolean {
@@ -2128,7 +2134,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       const trust = options.repositories.trusted(place.folder)
       if (trust.kind !== "trusted") {
         closed = true
-        return refused(command, trustRefusal(trust.kind))
+        return refused(command, trustRefusal(trust))
       }
       place = { ...place, folder: trust.folder }
     }
