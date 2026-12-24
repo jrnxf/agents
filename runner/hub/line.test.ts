@@ -8,9 +8,14 @@
 //
 // A fake socket, a fake hub pairing with the rules of `pairing.ts`, and a
 // fake clock whose timers fire only when a test moves it.
-import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION, REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
+import { makeAttachmentStore } from "../attachments/store"
+import { openStore } from "../store/store"
 import {
   openHubLine,
   type Connect,
@@ -534,4 +539,174 @@ test("a read of before that finds no hub keeps the wake timer of a new pairing",
   await clock.advance(5_000)
   expect(sockets).toHaveLength(3)
   await line.stop()
+})
+
+/**
+ * A line with a real attachment store, paired with a local hub whose file
+ * route is `files`. Its core refuses a message whose file the Mac does not
+ * hold, as the thread host does.
+ */
+function startFileLine(
+  files: (request: Request) => Response | Promise<Response>,
+) {
+  const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: files })
+  const folder = mkdtempSync(join(tmpdir(), "runner-line-files-"))
+  const rows = openStore({ folder })
+  const attachments = makeAttachmentStore({ folder, rows: rows.attachments })
+  const paired: PairedFile = { ...PAIRED, url: hub.url.origin }
+  const pairing: HubPairing = {
+    ...fakePairing().pairing,
+    line: async () => paired,
+  }
+  const sent: unknown[] = []
+  const sockets: FakeSocket[] = []
+  const clock = fakeClock()
+  const withFiles: LineCore = {
+    ...core,
+    attachments,
+    command: async (command) => {
+      const named =
+        command.type === "message.send" ? command.draft.attachments : []
+      for (const file of named ?? []) {
+        if ((await attachments.open(file.id)) === null) {
+          return {
+            command: command.id,
+            state: "refused",
+            reason: { code: REFUSAL.attachmentUnknown, message: "none" },
+          }
+        }
+      }
+      return { command: command.id, state: "accepted" }
+    },
+  }
+  const line = openHubLine({
+    core: withFiles,
+    pairing,
+    name: "Mac",
+    folder,
+    connect: (_url, authorization, on) => {
+      sockets.push({ on, at: 0, authorization, closed: null })
+      return {
+        send: (text) => sent.push(JSON.parse(text)),
+        close: () => {},
+        terminate: () => {},
+      }
+    },
+    probe: async () => null,
+    timers: clock.timers,
+    log: () => {},
+  })
+  line.start()
+  const welcome = () =>
+    answer(last(sockets), {
+      type: "welcome",
+      version: PROTOCOL_VERSION,
+      hub: PAIRED.hub.id,
+    })
+  /** Sends a `message.send` of `thread` down the line, with these files. */
+  const command = (thread: string, files: { id: string; bytes: number }[]) => {
+    const id = crypto.randomUUID()
+    last(sockets).on.message(
+      JSON.stringify({
+        type: "command",
+        command: {
+          id,
+          thread,
+          type: "message.send",
+          how: "auto",
+          draft: {
+            id: crypto.randomUUID(),
+            text: "Look at this.",
+            attachments: files.map((file) => ({
+              ...file,
+              name: "photo.png",
+              kind: "image",
+            })),
+          },
+        },
+      }),
+    )
+    return id
+  }
+  /** The receipt frame of `id`, or null after 1s. */
+  const receipt = async (id: string) => {
+    for (let i = 0; i < 200; i++) {
+      const found = sent.find(
+        (frame) =>
+          (frame as { type?: unknown }).type === "receipt" &&
+          (frame as { receipt: { command: string } }).receipt.command === id,
+      )
+      if (found !== undefined) return found
+      await Bun.sleep(5)
+    }
+    return null
+  }
+  const stop = async () => {
+    await line.stop()
+    rows.close()
+    rmSync(folder, { recursive: true, force: true })
+    await hub.stop(true)
+  }
+  return { clock, sockets, welcome, command, receipt, stop }
+}
+
+// Bug: the hub keeps the file of a phone message, and the line passed the
+// command to the core with no fetch, so the Mac refused each message with
+// an image as `attachment_unknown` (hub copy spec 5.10).
+test("a message from the phone with an image is refused by the Mac", async () => {
+  const image = new TextEncoder().encode("the bytes of a photo")
+  const id = new Bun.CryptoHasher("sha256").update(image).digest("hex")
+  const asked: (string | null)[] = []
+  const files = startFileLine((request) => {
+    asked.push(request.headers.get("authorization"))
+    return new URL(request.url).pathname === `/v1/runner/files/${id}`
+      ? new Response(image)
+      : new Response("", { status: 404 })
+  })
+  try {
+    await settle()
+    await files.welcome()
+    const thread = crypto.randomUUID()
+    const command = files.command(thread, [{ id, bytes: image.length }])
+
+    expect(await files.receipt(command)).toEqual({
+      type: "receipt",
+      thread,
+      receipt: { command, state: "accepted" },
+    })
+    expect(asked).toEqual([`Bearer ${PAIRED.credential}`])
+  } finally {
+    await files.stop()
+  }
+})
+
+// Bug: a fetch of a file that the hub never answered held the commands of
+// its thread for good, even after its line closed, so no later command of
+// the thread ran on the next line.
+test("a file that the hub never sends stops its thread after the line closes", async () => {
+  const id = "a".repeat(64)
+  const asked = Promise.withResolvers<void>()
+  const files = startFileLine(() => {
+    asked.resolve()
+    return new Promise<Response>(() => {})
+  })
+  try {
+    await settle()
+    await files.welcome()
+    const thread = crypto.randomUUID()
+    files.command(thread, [{ id, bytes: 10 }])
+    await asked.promise
+    files.sockets.at(-1)?.on.close(1006, true)
+    await files.clock.advance(60_000)
+    await files.welcome()
+    const next = files.command(thread, [])
+
+    expect(await files.receipt(next)).toEqual({
+      type: "receipt",
+      thread,
+      receipt: { command: next, state: "accepted" },
+    })
+  } finally {
+    await files.stop()
+  }
 })
