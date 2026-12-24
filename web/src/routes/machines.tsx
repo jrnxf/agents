@@ -623,7 +623,13 @@ function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
                 if (what === null) return
                 remove.mutate(
                   { id: machine.id, what },
-                  { onError: showError("Could not remove the machine") },
+                  {
+                    onError: showError(
+                      what === "runner"
+                        ? "Could not remove the runner"
+                        : "Could not remove the machine",
+                    ),
+                  },
                 )
               }}
             >
