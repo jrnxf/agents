@@ -1821,6 +1821,7 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder: nested,
       writer: outer,
+      key: null,
     })
     // The sandbox guards the `.git` at the top of the outer thread's folder.
     expect(repositories.trusted(outer).kind).toBe("trusted")
@@ -1840,6 +1841,7 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder: worktree,
       writer: outer,
+      key: null,
     })
   })
 
@@ -1859,6 +1861,7 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder: worktree,
       writer: place,
+      key: null,
     })
   })
 
@@ -1943,7 +1946,7 @@ describe("a git folder that another thread can write", () => {
       state: "refused",
       reason: {
         code: REFUSAL.gitFolderExposed,
-        message: `A thread in ${outer} can write the git folder of this repository, or a file that its git config names. Archive or delete that thread, or move the repository and its git files out of that folder.`,
+        message: `A thread in ${outer} can write the git folder of this repository, or one of its config files. Archive or delete that thread, or move the repository and its git files out of that folder.`,
       },
     })
     expect(h.core.log(inNested.thread)).toBeNull()
@@ -1963,10 +1966,33 @@ describe("a git folder that another thread can write", () => {
       reason: {
         code: REFUSAL.gitFolderExposed,
         message:
-          "This thread can write the git folder of its repository, or a file that its git config names. Remove the setting that names a file in this folder, move the git folder out of this folder, or start the thread in a work tree of the repository.",
+          "This thread can write the git folder of its repository, or one of its config files. Move them out of this folder, or start the thread in a work tree of the repository.",
       },
     })
     expect(h.core.log(inBare.thread)).toBeNull()
+  })
+
+  test("thread.create in a repository whose config names a path in another thread's folder names the key", async () => {
+    const h = harness()
+    const writable = repository(tempFolder("runner-trust-writable-"))
+    await trust(h, writable)
+    expect((await h.core.command(create(h.core, writable))).state).toBe(
+      "accepted",
+    )
+    const folder = repository(tempFolder("runner-trust-repo-"))
+    git(folder, "config", "include.path", join(writable, "x.inc"))
+    await trust(h, folder)
+
+    const inFolder = create(h.core, folder)
+    expect(await h.core.command(inFolder)).toEqual({
+      command: inFolder.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitFolderExposed,
+        message: `A thread in ${writable} can write a path that the git setting include.path of this repository names. Archive or delete that thread, or remove include.path from the repository config.`,
+      },
+    })
+    expect(h.core.log(inFolder.thread)).toBeNull()
   })
 
   // Git keeps the spelling of `--separate-git-dir`, and a macOS disk takes
@@ -1979,6 +2005,8 @@ describe("a git folder that another thread can write", () => {
   })()
   // The check of the config reads each config file that holds a key, so an
   // empty config leaves the path to the check of the git folder alone.
+  const upper = (path: string) =>
+    join(dirname(path), basename(path).toUpperCase())
   const spellings: [string, boolean][] = [
     [
       "a git folder named in another case below another thread is refused",
@@ -2007,6 +2035,7 @@ describe("a git folder that another thread can write", () => {
         kind: "exposed",
         folder: worktree,
         writer: outer,
+        key: null,
       })
     })
   }
@@ -2017,6 +2046,7 @@ describe("a git folder that another thread can write", () => {
   const named: [
     string,
     (writable: string, folder: string) => [string, string],
+    boolean?,
   ][] = [
     ["core.hooksPath", (writable) => ["core.hooksPath", writable]],
     ["include.path", (writable) => ["include.path", join(writable, "x.inc")]],
@@ -2041,6 +2071,24 @@ describe("a git folder that another thread can write", () => {
         return ["core.hooksPath", join(writable, "link", ".husky")]
       },
     ],
+    // A thread folder counts as the disk spells it, and a macOS disk takes
+    // a path in another case. The link of a path counts as the disk spells
+    // the folder that holds it.
+    [
+      "an include path in another case",
+      (writable) => ["include.path", join(upper(writable), "x.inc")],
+      true,
+    ],
+    [
+      "a hooks path in another case through a link in the folder",
+      (writable) => {
+        const target = tempFolder("runner-trust-target-")
+        mkdirSync(join(target, "hooks"))
+        symlinkSync(target, join(writable, "link"))
+        return ["core.hooksPath", join(upper(writable), "link", "hooks")]
+      },
+      true,
+    ],
   ]
   // The agent can rewrite an included file of its own work tree after the
   // check, with any command; the runner turns off only some of them.
@@ -2053,29 +2101,34 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder,
       writer: folder,
+      key: "include.path",
     })
     addThread(store, folder)
     expect(repositories.trusted(folder).kind).toBe("exposed")
   })
 
-  test.each(named)(
-    "a config that names a path in another thread's folder is refused (%s)",
-    (_, name) => {
-      const writable = tempFolder("runner-trust-writable-")
-      const folder = repository(tempFolder("runner-trust-repo-"))
-      git(folder, "config", ...name(writable, folder))
-      const { store, repositories } = marked(folder)
-      addThread(store, folder)
-      expect(repositories.trusted(folder).kind).toBe("trusted")
+  for (const [label, name, cased = false] of named) {
+    test.skipIf(cased && !caseless)(
+      `a config that names a path in another thread's folder is refused (${label})`,
+      () => {
+        const writable = tempFolder("runner-trust-writable-")
+        const folder = repository(tempFolder("runner-trust-repo-"))
+        const [key, value] = name(writable, folder)
+        git(folder, "config", key, value)
+        const { store, repositories } = marked(folder)
+        addThread(store, folder)
+        expect(repositories.trusted(folder).kind).toBe("trusted")
 
-      addThread(store, writable)
-      expect(repositories.trusted(folder)).toEqual({
-        kind: "exposed",
-        folder,
-        writer: writable,
-      })
-    },
-  )
+        addThread(store, writable)
+        expect(repositories.trusted(folder)).toEqual({
+          kind: "exposed",
+          folder,
+          writer: writable,
+          key: key.toLowerCase(),
+        })
+      },
+    )
+  }
 
   // A folderless thread runs in the home folder, so as a writer it would
   // refuse each repository there. A link reaches the folder of its target.
@@ -2094,6 +2147,7 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder: nested,
       writer: outer,
+      key: null,
     })
   })
 })

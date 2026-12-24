@@ -148,6 +148,7 @@ test("each config file, included file, hooks folder and program of a config coun
     ],
     unsafe: false,
     commands: true,
+    keys: expect.any(Map),
   })
   expect(configPaths("", "/home/user")).toEqual({
     files: [],
@@ -155,6 +156,7 @@ test("each config file, included file, hooks folder and program of a config coun
     programs: [],
     unsafe: false,
     commands: false,
+    keys: new Map(),
   })
 })
 
