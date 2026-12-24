@@ -2,7 +2,12 @@
 // threads spec, sections 5.5 and 5.10). Both read any thread of this
 // runner, archived ones too, and change nothing.
 
-import { fromSdkName, type Entry } from "@jrnxf/agents/chat/protocol"
+import {
+  fromSdkName,
+  isDeviceFrom,
+  type Entry,
+  type MessageFrom,
+} from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
 
 import { defineTool, fail, ok, type ToolRunner } from "./tool"
@@ -164,7 +169,7 @@ function readTurn(
     // A message from a device of the owner is the owner's words, so it has
     // no `from` here, as a message typed on the Mac (hub copy spec 6.1.4).
     ...(message?.from === undefined ||
-    (message.from as { kind?: unknown } | null)?.kind === "device"
+    (message.from !== null && isDeviceFrom(message.from as MessageFrom))
       ? {}
       : { from: message.from }),
     answer: answer === null ? null : cut(answer, answerLimit),

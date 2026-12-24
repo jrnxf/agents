@@ -212,17 +212,24 @@ export function mailboxRoutes(deps: { db: Db; line: LineServer }): Route[] {
         commandErrorMessage(bare, parsed.error),
       )
     }
-    // The code is the one that the runner gives (`HOST_REFUSAL` of
-    // runner/thread/host.ts). A copy that is gone counts: its id is used.
-    if (
-      parsed.data.type === "thread.create" &&
-      (await readCopyRow(db, thread)) !== null
-    ) {
-      return problem(
-        409,
-        "thread_exists",
-        "The hub holds a copy of this thread already.",
-      )
+    // A copy that is gone, or a copy on another runner, holds the id of the
+    // thread already. A live copy on the same runner does not refuse here:
+    // the app sends a `thread.create` again with the same ids after a lost
+    // answer, and the runner gives its kept receipt (protocol rule 6). The
+    // code is the one that the runner gives (`HOST_REFUSAL` of
+    // runner/thread/host.ts).
+    if (parsed.data.type === "thread.create") {
+      const copy = await readCopyRow(db, thread)
+      if (
+        copy !== null &&
+        (copy.copy.goneAt !== null || copy.copy.runnerId !== parsed.data.runner)
+      ) {
+        return problem(
+          409,
+          "thread_exists",
+          "The hub holds this thread on another Mac, or held it once.",
+        )
+      }
     }
     const runner = await runnerOf(parsed.data)
     if (runner === null) return threadUnknown()

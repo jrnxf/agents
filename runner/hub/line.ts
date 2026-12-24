@@ -729,8 +729,9 @@ export function openHubLine(options: HubLineOptions): HubLine {
    * Gets the files of a command from the hub. It tries again, with longer
    * waits, while the hub does not answer and the line of the command is
    * open. `closed`: that line closed, so the hub sends the command again on
-   * the next line. A fetch stops when its line closes and after 60s, so a
-   * hub that never answers cannot hold the commands of the thread for good.
+   * the next line. A fetch stops when its line closes, or after 60s with
+   * no byte from the hub, and then tries again. The tries hold the later
+   * commands of the thread while the line is open, and end when it closes.
    */
   async function commandFiles(
     line: Connection,
@@ -745,6 +746,40 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const watch = timers.setInterval(() => {
       if (current !== line) lineAbort.abort()
     }, FILE_RETRY.firstMs)
+    // The idle limit starts again with each chunk of a file, so a large file
+    // on a slow link gets through, and a hub that stops sending does not.
+    const idleMs = 60_000
+    let idle: unknown = null
+    const fetchIdle = async (
+      input: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const stop = new AbortController()
+      const touch = () => {
+        if (idle !== null) timers.clearTimeout(idle)
+        idle = timers.setTimeout(() => stop.abort(), idleMs)
+      }
+      touch()
+      const response = await fetch(input, {
+        ...init,
+        signal: AbortSignal.any([lineAbort.signal, stop.signal]),
+      })
+      touch()
+      if (response.body === null) return response
+      const body = response.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, out) {
+            touch()
+            out.enqueue(chunk)
+          },
+        }),
+      )
+      return new Response(body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      })
+    }
     try {
       let delay: number = FILE_RETRY.firstMs
       for (;;) {
@@ -753,10 +788,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
           return await fetchCommandFiles(command, {
             store,
             hub,
-            signal: AbortSignal.any([
-              lineAbort.signal,
-              AbortSignal.timeout(60_000),
-            ]),
+            fetch: fetchIdle,
           })
         } catch (error) {
           // An abort comes back as `HubFilesUnavailable` too.
@@ -780,6 +812,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       }
     } finally {
       timers.clearInterval(watch)
+      if (idle !== null) timers.clearTimeout(idle)
     }
   }
 

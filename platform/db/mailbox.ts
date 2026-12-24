@@ -41,7 +41,9 @@ type MailboxRow = typeof mailboxCommands.$inferSelect
  *   back gets `mailbox_unknown`.
  * - cap: a store is refused with `mailbox_full` when the runner holds this
  *   many commands already, waiting or sent. A refused command does not
- *   count: it waits only until its sender reads the refusal.
+ *   count: it waits only until its sender reads the refusal. A store also
+ *   deletes the oldest refused commands of the runner past this many, so
+ *   the refused rows stay bounded too.
  * - lock: runs first in the transaction. A store locks the row of its runner
  *   here, so the stores of one runner run in line: the row locks of the
  *   commands do not stop two inserts, and each would count the rows before
@@ -85,6 +87,20 @@ export async function moveMailboxRows(
           )
     const move = moveMailbox(rows.map(heldOf), event)
     if (move.kind === "refused") return move
+    if (event.type === "store" && options.cap !== undefined) {
+      // The rows come oldest first.
+      const refused = rows.filter(
+        (row) => row.runnerId === event.runner && row.state === "refused",
+      )
+      const old = refused
+        .slice(0, Math.max(0, refused.length - options.cap))
+        .map((row) => row.id)
+      if (old.length > 0) {
+        await run(
+          tx.delete(mailboxCommands).where(inArray(mailboxCommands.id, old)),
+        )
+      }
+    }
     if (
       event.type === "store" &&
       options.cap !== undefined &&

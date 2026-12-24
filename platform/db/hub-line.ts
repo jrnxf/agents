@@ -91,7 +91,7 @@ export async function lockRunner(tx: Db["orm"], runner: string): Promise<void> {
       .select({ id: hubRunners.id })
       .from(hubRunners)
       .where(eq(hubRunners.id, runner))
-      .for("update"),
+      .for("no key update"),
   )
 }
 

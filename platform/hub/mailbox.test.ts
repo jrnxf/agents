@@ -16,10 +16,10 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { join } from "node:path"
 
 import { openRunner } from "../db/hub-line"
-import { moveMailboxRows, readHeldCommand } from "../db/mailbox"
+import { moveMailboxRows, readHeldCommand, readMailbox } from "../db/mailbox"
 import { migrate } from "../db/migrate"
 import { createDb, run, type Db } from "../db/pool"
-import { mailboxCommands } from "../db/schema"
+import { mailboxCommands, threadCopies } from "../db/schema"
 import { startServer, type HttpServer } from "../http/server"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
@@ -358,12 +358,60 @@ test("a burst of stores passes the mailbox cap", async () => {
 })
 
 // Bug: a refused command stays in the mailbox until its sender sees it, so
-// 1,000 refused commands closed the mailbox of the Mac for good.
+// 1,000 refused commands closed the mailbox of the Mac for good, and the
+// refused rows had no bound.
 test("refused commands fill the mailbox for good", async () => {
   const device = await signIn(db)
-  const runner = await filled(MAILBOX_CAP, "refused")
+  const runner = await filled(MAILBOX_CAP + 1, "refused")
 
   expect((await store(runner, device)).kind).toBe("moved")
+  const held = await readMailbox(db, runner)
+  expect(held.filter((one) => one.state === "refused")).toHaveLength(
+    MAILBOX_CAP,
+  )
+})
+
+// Bug: the app sends a thread.create again with the same ids after it lost
+// the answer. Once the copy of the thread was on the hub, the hub refused it
+// with thread_exists, though the thread was on the Mac (protocol rule 6).
+test("a thread.create sent again after a lost answer gets thread_exists", async () => {
+  const runner = `mac-${crypto.randomUUID()}`
+  const credential = await signIn(db, { runner })
+  const device = await signIn(db)
+  const line = await connect(credential, runner)
+  const command = create(runner)
+  const accepted = {
+    type: "receipt",
+    thread: command.thread,
+    receipt: { command: command.id, state: "accepted" },
+  } as const
+  const first = post(device, command)
+  await commandOn(line, command.id)
+  line.send(accepted)
+  await first
+  // The index of the runner wrote the copy of the new thread.
+  await run(
+    db.orm.insert(threadCopies).values({
+      threadId: command.thread,
+      runnerId: runner,
+      logId: "log",
+      summary: {},
+    }),
+  )
+
+  const again = post(device, command)
+  for (let i = 0; i < 400; i++) {
+    if (commandsOf(line).filter((id) => id === command.id).length === 2) break
+    await Bun.sleep(5)
+  }
+  // The runner gives the receipt that it kept.
+  line.send(accepted)
+
+  expect(await (await again).json()).toEqual({
+    command: command.id,
+    state: "accepted",
+  })
+  line.close()
 })
 
 // Bug: a hub that stopped with a command sent and no receipt kept it sent
