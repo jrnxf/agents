@@ -146,6 +146,8 @@ bun run test:desktop
 
 This builds the web UI and the shell. Then it runs the hidden Electron check against a fake runner. No window shows, and the check never touches your launch agent. Run it after each change in `desktop/` or in the web UI that the shell loads. CI runs the same check in the `desktop` job.
 
+Each hidden app has the process name `tiller` and the bundle id of the installed app. So `killall tiller`, `pkill tiller` or a quit of the app by name also ends a check that runs. During a check, quit the installed app by its process ID.
+
 ## What is not done yet
 
 - The package has no Developer ID signature and no notarization.
