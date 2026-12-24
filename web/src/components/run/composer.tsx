@@ -41,7 +41,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useUploads } from "@/hooks/use-uploads"
-import { remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
 import type { RunView as RunStream, RunSteer } from "@jrnxf/agents/chat/client"
@@ -58,16 +57,6 @@ import type {
  * message starts a new run in its session and a copy of its workspace.
  */
 export type ComposerMode = "steer" | "note" | "follow-up"
-
-/** The steer placeholder of a run with no workspace, so no skills. */
-export const STEER_PLACEHOLDER = "Steer the agent."
-/** The steer placeholder of a run with a workspace and its skills. */
-export const STEER_SKILL_PLACEHOLDER = "Steer the agent. Type / for a skill."
-/**
- * Where the browser keeps whether the last run page that could steer had
- * skills, so the run skeleton draws the same placeholder.
- */
-export const STEER_SKILLS = "run-steer-skills"
 
 // The text before the caret ends with a slash word: "/", "/rev".
 const SLASH_WORD = /(?:^|\s)\/([\w:-]*)$/
@@ -118,10 +107,6 @@ export function Composer({
   // A run with no workspace has no skills: its slash rule knows none, so
   // the composer offers no skill menu.
   const hasSkills = run.workspace !== null
-  // The skeleton of the next run page draws the same steer placeholder.
-  React.useEffect(() => {
-    if (mode === "steer") remember(STEER_SKILLS, hasSkills)
-  }, [mode, hasSkills])
 
   const [skill, setSkill] = React.useState<string | null>(null)
   // The slash word that the owner types, or null when the menu is closed.
@@ -309,8 +294,8 @@ export function Composer({
       ? "Add a note. It goes with your answer."
       : mode === "steer"
         ? hasSkills
-          ? STEER_SKILL_PLACEHOLDER
-          : STEER_PLACEHOLDER
+          ? "Steer the agent. Type / for a skill."
+          : "Steer the agent."
         : "Ask for more."
   const label =
     mode === "note"

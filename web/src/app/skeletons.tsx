@@ -22,11 +22,6 @@ import {
 import { Chevron, monoName } from "@/components/new-thread/pickers"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
-import {
-  STEER_PLACEHOLDER,
-  STEER_SKILL_PLACEHOLDER,
-  STEER_SKILLS,
-} from "@/components/run/composer"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -486,16 +481,10 @@ export function RunSkeleton() {
       </div>
       <div className="shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">
         {/* The composer of a run that runs: the steer field, the plus, and
-            the model and effort menu. The run is not known yet, so the field
-            holds the steer placeholder of the last run page: a run with a
-            workspace adds the skill hint, one line more on a narrow page. */}
+            the model and effort menu. */}
         <div className="mx-auto w-full max-w-3xl">
           <ComposerSkeleton
-            placeholder={
-              recall<boolean>(STEER_SKILLS) === true
-                ? STEER_SKILL_PLACEHOLDER
-                : STEER_PLACEHOLDER
-            }
+            placeholder="Steer the agent."
             tools={[]}
             options={RUN_OPTIONS}
           />
