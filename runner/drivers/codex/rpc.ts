@@ -19,6 +19,8 @@ export function startCodex(
   path: string,
   options: {
     cwd?: string
+    /** The environment of Codex, in place of the runner's. */
+    env?: NodeJS.ProcessEnv
     /** Return false for a method the driver does not handle. */
     handle?: (message: Message) => boolean
     log?: (line: string) => void
@@ -31,6 +33,7 @@ export function startCodex(
   const [program = "", ...head] = scriptCommand(path)
   const child = spawn(program, [...head, "app-server"], {
     cwd: options.cwd,
+    env: options.env,
     detached: true,
     stdio: ["pipe", "pipe", "ignore"],
   })

@@ -676,6 +676,7 @@ The gaps of other specs that this round closes:
 | A worktree for a child thread (tools spec, section 10) | Section 5.12 |
 | The commits to push (thread screens 5.14). The full diff stays a gap | Section 5.12, the summary |
 | "Pause new runs" for This Mac (desktop shell 5.24, hub copy section 10) | Section 5.14 |
+| The terminal drawer (thread screens 5.16): `/v1/terminals/...`, on the socket only | `chat/protocol/terminal.ts`, section 5.17 |
 
 ### 5.16 The store of the second round
 
@@ -690,6 +691,16 @@ New tables, with Drizzle, in `runner/store/` (AGENTS.md):
 
 - The `settings` table of the tools spec gets `paused` (0 or 1, default 0).
 - A `thread.delete` removes its rows of `attachment_refs` and `worktrees` in the same transaction.
+
+### 5.17 The terminals of a thread
+
+- A terminal is a login shell of the owner (`os.userInfo().shell`, with `-l`) in a PTY of the runner (`Bun.spawn` with `terminal`, Bun 1.4.5). No native module. VS Code and T3 Code also keep the PTY out of the window.
+- It starts in the folder of the thread's place, or in the home folder when the place names none, as a driver does (`runner/main.ts`). A folder that is gone gets 409 `folder_missing`.
+- It runs as the owner, outside the sandbox of a thread, with an env from an allow-list: `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `TMPDIR`, the `PATH` of the login shell (issue 07, item 7), `TERM=xterm-256color` and `COLORTERM=truecolor`. No other key of the runner reaches it. [Decision 0018](../../decisions/0018-the-terminal-runs-as-the-owner.md).
+- Only the socket serves the paths of `chat/protocol/terminal.ts`. The file mode of the socket is the check of the owner (section 5.7). No hub frame names a terminal, so no phone and no hub reaches a shell. The tool server on TCP serves only `/mcp/*`, so an agent with a thread token reaches no shell either.
+- At most 4 terminals for each thread. The runner keeps the last 1,048,576 code units of output of each one, so a reader that comes back sees the screen again. A reader that falls that far behind is closed, and it reads again from the kept output.
+- A shell keeps running while the drawer is hidden. A `DELETE`, the archive or the delete of its thread, and the stop of the runner end it: SIGHUP to its group, then SIGKILL to the group when the shell still runs after 2s. A job that the shell put in a group of its own and that ignores SIGHUP lives on. No store table: a terminal does not outlive the runner.
+- A local socket path can run any command as the owner already (section 5.7). The new reach is a login shell in a folder that an agent can write. A login shell reads only the owner's rc files, not a file in the folder, unless the owner set up a tool such as direnv.
 
 ### 5.18 The service command
 
