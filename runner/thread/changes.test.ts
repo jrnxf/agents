@@ -121,6 +121,37 @@ describe("readChanges", () => {
     })
   })
 
+  // Bug: git diff --numstat stops at a tracked file that it cannot read
+  // (mode 000), so the read threw and the view showed nothing, while git
+  // status warns and goes on. And a folder that the runner cannot search
+  // listed its files as deleted, while git status lists nothing for them.
+  test.skipIf(process.getuid?.() === 0)(
+    "lists the changes as git status does when git cannot read a file or a folder",
+    async () => {
+      const folder = repository()
+      mkdirSync(join(folder, "sub"))
+      writeFileSync(join(folder, "sub", "f.txt"), "f\n")
+      writeFileSync(join(folder, ".gitattributes"), "*.dat binary\n")
+      git(folder, "add", "-A")
+      git(folder, "commit", "-q", "-m", "more")
+      writeFileSync(join(folder, ".gitattributes"), "*.dat binary\n*.x -diff\n")
+      writeFileSync(join(folder, "a.txt"), "one\nTWO\nthree\n")
+      chmodSync(join(folder, ".gitattributes"), 0o000)
+      chmodSync(join(folder, "sub"), 0o644)
+      try {
+        const changes = await readChanges(folder)
+
+        expect(changes?.uncommitted.files).toEqual([
+          { path: ".gitattributes", added: 0, removed: 0, uncounted: true },
+          { path: "a.txt", added: 2, removed: 1 },
+        ])
+      } finally {
+        chmodSync(join(folder, ".gitattributes"), 0o644)
+        chmodSync(join(folder, "sub"), 0o755)
+      }
+    },
+  )
+
   test("a read writes no index and lists no file whose only change is its time", async () => {
     // `GIT_OPTIONAL_LOCKS=0` does not stop the write of `git diff`.
     const folder = repository()
