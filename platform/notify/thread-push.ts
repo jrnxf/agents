@@ -183,15 +183,14 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
     }
     // A host stop writes no entry, and nor does a provider that is gone.
     // The fact is the failed state after the last entry of the copy, at the
-    // time that the state took its name. A runner start marks each thread
-    // failed when its provider is gone or its restart check fails, so a
-    // stop pushes only for a thread with an entry in the last 24h.
-    const at = summary.stateSince ?? summary.lastAt
-    const { lastAt } = summary
-    return at === null ||
-      now - at > PUSH_MAX_AGE_MS ||
-      lastAt === null ||
-      now - lastAt > PUSH_MAX_AGE_MS
+    // time that the state took its name, when the source sends that time.
+    // A runner start marks each thread failed when its provider is gone or
+    // its restart check fails, so a stop pushes only for a thread with an
+    // entry in the last 24h.
+    const { stateSince, lastAt } = summary
+    return lastAt === null ||
+      now - lastAt > PUSH_MAX_AGE_MS ||
+      (stateSince !== undefined && now - stateSince > PUSH_MAX_AGE_MS)
       ? null
       : {
           key: `stop:${input.logId}:${summary.seq}`,

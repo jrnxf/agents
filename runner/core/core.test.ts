@@ -153,6 +153,8 @@ type Harness = {
   keepAwake: RunnerOptions["keepAwake"] | null
   /** The clock of the core in place of Date.now, when set. */
   now: (() => number) | null
+  /** The longest hold of a failed step, in place of 30s, when set. */
+  reopenHoldMs: number | null
   runner: Runner
   /** Starts a core on the folder, after a stop of the one before. */
   start(): Promise<Runner>
@@ -178,6 +180,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
     resumeCutTurn: true,
     keepAwake: null,
     now: null,
+    reopenHoldMs: null,
     runner: undefined as unknown as Runner,
     async start() {
       await h.runner.stop()
@@ -205,6 +208,7 @@ function harness(options: Partial<Pick<Harness, "processes">> = {}): Harness {
         stop() {},
       },
       ...(h.now === null ? {} : { now: h.now }),
+      ...(h.reopenHoldMs === null ? {} : { reopenHoldMs: h.reopenHoldMs }),
     })
     runners.push(runner)
     h.runner = runner
@@ -1884,6 +1888,110 @@ describe("the runner core", () => {
       "the thread starts again from the store",
     )
     expect(beforeEach).toEqual(["stop", "stop"])
+  })
+
+  /** Each state of the thread in the list, from now: a change once. */
+  function states(
+    h: Harness,
+    runner: Runner,
+  ): { seen: string[]; stop(): void } {
+    const seen: string[] = []
+    const stop = runner.watch(() => {
+      const one = runner.threads().find((t) => t.id === h.thread)
+      if (one === undefined) return
+      const name = `${one.state}${one.needsYou ? ", needs you" : ""}`
+      if (seen.at(-1) !== name) seen.push(name)
+    })
+    return { seen, stop }
+  }
+
+  // Bug: the owner gets a "Failed" push for a turn that the runner then
+  // resumes. The hub pushes "Failed" for a summary that is failed and
+  // needs the owner.
+  test("a failed step whose turn resumes never shows failed", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await breakReceipts(h)
+    let resumes = 0
+    h.wrap = (fake) => beforeResume(fake, () => (resumes += 1))
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    const list = states(h, runner)
+    await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+    await waitFor(() => resumes === 2, "the thread starts again from the store")
+    await driver(h).held()
+    // The hold ends with the resume: the end of the turn shows.
+    driver(h).release()
+    await waitFor(
+      () => runner.state(h.thread)?.state === "idle",
+      "the resumed turn ends",
+    )
+    list.stop()
+    expect(list.seen).toEqual(["running", "idle"])
+  })
+
+  // Bug: a stop that never ends keeps the thread running in the list, and
+  // the owner never learns that it failed.
+  test("a failed step whose stop hangs shows failed after the hold", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await breakReceipts(h)
+    h.reopenHoldMs = 20
+    let stopped = (): void => undefined
+    const hang = new Promise<void>((resolve) => (stopped = resolve))
+    h.wrap = (fake) => ({
+      ...beforeResume(fake, () => undefined),
+      async stop(turn) {
+        await hang
+        await fake.stop(turn)
+      },
+    })
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    const list = states(h, runner)
+    try {
+      await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+      await waitFor(
+        () => list.seen.at(-1) === "failed, needs you",
+        "the hold runs out",
+      )
+    } finally {
+      // The stop ends, so the core can stop after the test.
+      stopped()
+      list.stop()
+    }
+    expect(list.seen).toEqual(["running", "failed, needs you"])
+  })
+
+  // Bug: the hold hides a failure of the resumed turn, so the owner gets
+  // no "Failed" push for a turn that is lost.
+  test("a failed step whose resume fails shows failed", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await breakReceipts(h)
+    let resumes = 0
+    h.wrap = (fake) => ({
+      ...beforeResume(fake, () => undefined),
+      resume(turn, data, note) {
+        resumes += 1
+        return resumes === 1
+          ? fake.resume(turn, data, note)
+          : Promise.reject(new Error("No such session."))
+      },
+    })
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    const list = states(h, runner)
+    await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+    await waitFor(
+      () => list.seen.at(-1) === "failed, needs you",
+      "the refused resume shows",
+    )
+    list.stop()
+    expect(list.seen).toEqual(["running", "failed, needs you"])
   })
 
   test("a failed commit during a resume spawn runs two agents on one session", async () => {

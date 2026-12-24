@@ -488,6 +488,43 @@ test("the push texts of a runner thread", () => {
       { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
     ],
     [
+      // The owner denied a card, so the turn did not fail: the stop made the
+      // state, and its age is from the stop.
+      "a denied turn, then a host stop",
+      base([result("error")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now - HOUR,
+        lastAt: now - HOUR,
+        lastResult: {
+          turn: "turn-1",
+          status: "error",
+          subtype: "error",
+          at: now - HOUR,
+        },
+        lastCardAnswer: { answer: "deny", toolName: "Bash" },
+      }),
+      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      // A limit stopped the turn, so it did not fail: the stop made the state.
+      "a limit stop, then a host stop",
+      base([result("error")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now - HOUR,
+        lastAt: now - HOUR,
+        lastResult: {
+          turn: "turn-1",
+          status: "error",
+          subtype: "error",
+          at: now - HOUR,
+        },
+        limit: { window: "five_hour", resetsAt: null },
+      }),
+      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+    ],
+    [
       "a thread with no title",
       base([result("error")], {
         state: "failed",
