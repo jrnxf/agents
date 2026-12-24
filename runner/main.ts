@@ -213,6 +213,7 @@ async function makeDriver(
     files,
     trusted,
     agents,
+    insideOtherThread,
   }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
       // The fake of a script starts no task turn: a task plays the start.
@@ -235,6 +236,9 @@ async function makeDriver(
         // A new driver of the thread gets a new token (tools for threads
         // spec, section 5.3).
         threadTools: tools.access(thread),
+        // A thread with no folder, or in the folder of another thread, gets
+        // no Codex trust for its folder (runner issue 33).
+        inside: () => place.folder === undefined || insideOtherThread(),
         options: () => codexThreadOptions(settings(), codexModels()),
         ...(data !== null && isCodexData(data) ? { data } : {}),
       })

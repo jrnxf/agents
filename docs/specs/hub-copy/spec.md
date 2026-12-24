@@ -1,6 +1,6 @@
 # Spec: the hub copy and the mailbox
 
-Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. 14 issue files are in `issues/`.
+Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. 17 issue files are in `issues/`.
 Date: 2026-12-21.
 
 This is one of the eight specs of decision [0014](../../decisions/0014-thread-system-plan.md), item 1. The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [sign-in spec](../sign-in/spec.md) and uses its credentials as they are.
@@ -254,6 +254,8 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 
 **The device of a message.** Section 6.1.4 holds the costly choice. The pick: the hub writes `from` on each command that it takes, and the runner keeps it on the `user.message` that the command writes. The hub drops any `from` of the body. It writes `{ kind: "device", device, name, client }` from the credential and its device row, on the commands whose schema has `from` (`thread.create`, `message.send` and `pr.fix`). The name has at most 100 characters, so the field adds at most about 0.5 KiB to a message. The runner takes the `device` kind as the owner's words: no heading for the agent, and a steer steers.
 
+**The permission mode of a thread.** The owner picked this on 2026-12-24: a phone may start a thread in every permission mode, also the mode that skips approvals. The hub and the runner put no limit on the mode of a `thread.create` from a device. The cost: a stolen device credential can start a thread that runs tools on the Mac with no approval. The bound is the removal of the credential: the hub then refuses its next request and closes its streams within 1s (sign-in spec section 5.10).
+
 **The files of a command.** Before the runner runs a command from the line, it gets each file that the command names and that it lacks from the hub (section 5.10). A file that the hub lacks refuses the command with `attachment_unknown`. While the hub does not answer, the runner tries again with longer waits until the line closes. Then the hub sends the command again on the next line.
 
 Comparable products do the same. Happy stores each message on its server, and the machine reads from its last `seq`. T3 Code keeps a durable outbox with retries. Happy writes `sentFrom` on each message, and Paseo keeps the author in its queue rows.
@@ -422,7 +424,7 @@ Each one has a recommendation. None changes what gets built first.
 
 ## 8. Waves
 
-The 14 issue files are in `issues/`, one pull request each. No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
+The 17 issue files are in `issues/`, one pull request each. No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
 
 | Wave | What it builds |
 |---|---|

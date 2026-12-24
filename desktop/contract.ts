@@ -231,6 +231,7 @@ export const MENU_COMMANDS = [
   "back",
   "forward",
   "key-list",
+  "terminal",
 ] as const
 
 export type MenuCommand = (typeof MENU_COMMANDS)[number]

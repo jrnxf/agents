@@ -100,6 +100,11 @@ export type ThreadSlots = {
    * state of a runner that is down (desktop shell spec 5.5).
    */
   down?: React.ReactNode
+  /**
+   * The terminal drawer, under the composer (issue 17). It shows only for a
+   * thread of this Mac in the shell.
+   */
+  terminal?: React.ReactNode
 }
 
 /** What a slot reads of the thread: its log, its turns and the end scroll. */
@@ -1257,6 +1262,9 @@ export function ThreadView({
     threadPlace?.folder !== undefined
       ? thread
       : null
+  // The terminal needs the shell and a thread of this Mac (issue 17).
+  const terminalOn =
+    shell !== undefined && place === "This Mac" && thread !== undefined
   const { openLast } = useOpenInEditor(openIn ?? "")
   const openPath = React.useMemo(
     () =>
@@ -1361,6 +1369,7 @@ export function ThreadView({
                 {slots.planLine}
                 {slots.composer}
                 {log.live && <AfterComposer scrollRef={endScrollRef} />}
+                {terminalOn && slots.terminal}
               </div>
               {!phone && panelOpen && slots.panel}
             </div>
