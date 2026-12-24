@@ -26,6 +26,8 @@ export type HiddenApp = {
   page: Page
   /** The lines that the main process wrote. */
   logs: string[]
+  /** Says that the app will quit on its own, so its quit prints no line. */
+  expectQuit(): void
   /** Quits the app and removes its data folder. */
   close(): Promise<void>
 }
@@ -57,8 +59,10 @@ export async function startHiddenApp(
       ...options.env,
     },
   })
+  // Read once: after a kill, Playwright's app.process() throws.
+  const child = app.process()
   const logs: string[] = []
-  for (const stream of [app.process().stdout, app.process().stderr]) {
+  for (const stream of [child.stdout, child.stderr]) {
     stream?.on("data", (chunk: Buffer) =>
       logs.push(...String(chunk).split("\n")),
     )
@@ -67,18 +71,36 @@ export async function startHiddenApp(
     await options.beforeWindow?.(app)
   } catch (error) {
     // The caller gets no handle to close, so the app must not outlive it.
-    await closeApp(app)
+    await closeApp(app, child)
     await rm(dataDir, { recursive: true, force: true })
     throw error
   }
   const page = await app.firstWindow()
   await page.waitForURL("app://app/**")
+  // A quit that the check did not ask for. The time lets a reader match it
+  // with a command of another process. SIGTERM or a quit event give code 0,
+  // a kill or a crash of the main process gives a signal.
+  let closing = false
+  page.once("close", () => {
+    if (closing) return
+    const at = new Date().toISOString()
+    const report = () =>
+      console.warn(
+        `The hidden app closed outside close() at ${at}: code ${child.exitCode}, signal ${child.signalCode}.`,
+      )
+    if (child.exitCode !== null || child.signalCode !== null) report()
+    else child.once("exit", report)
+  })
   return {
     app,
     page,
     logs,
+    expectQuit() {
+      closing = true
+    },
     async close() {
-      await closeApp(app)
+      closing = true
+      await closeApp(app, child)
       await rm(dataDir, { recursive: true, force: true })
     },
   }
@@ -93,8 +115,10 @@ export async function startHiddenApp(
  * limit runs from the start of the close: the page close event comes over
  * the debug connection, so it can come late too.
  */
-async function closeApp(app: ElectronApplication): Promise<void> {
-  const child = app.process()
+async function closeApp(
+  app: ElectronApplication,
+  child: ChildProcess,
+): Promise<void> {
   let closed = false
   child.once("close", () => {
     closed = true
