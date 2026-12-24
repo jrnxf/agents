@@ -9,8 +9,8 @@ Wave 2. Spec: [the owner's git buttons](../spec.md), sections 5.2 and 5.5, rules
 1. A new `runner/github/commit.ts` with one function that makes an owner commit:
    - It refuses when `HEAD` is not the `head` of the command (`head_moved`).
    - It refuses when a path has a filter whose driver has a `clean` or `process` command (`clean_filter`).
-   - It must read `user.name` and `user.email` with `git config --global --get`, then `git config --system --get`, and never from the repo's config, because an agent can write `.git/config`.
-   - It runs `git add -N` for each new path, then `git commit --only --no-verify --no-gpg-sign -F - -- <paths>`, with `SAFE_CONFIG`, `NO_TRACE`, and the name and email as `-c` values.
+   - It must read `user.name` and `user.email` with `git config --global --includes --get`, then `git config --system --includes --get`, and never from the repo's config, because an agent can write `.git/config`.
+   - It runs `git add -N` for each new path, then `git commit --only --no-verify --no-gpg-sign -F - -- <paths>`, with `SAFE_CONFIG`, `NO_TRACE` and `GIT_LITERAL_PATHSPECS=1`. The name and email go in `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, not in `-c` values (spec section 5.2, step 5).
 2. `runner/thread/changes.ts` fills `ahead`, `filtered`, `head` and `current` of `PlaceChanges`. It leaves out `ahead` and `head` on the base branch, on a detached `HEAD`, and when the runner has no owner git. `filtered` comes from `git check-attr filter`, which runs no program, with `SAFE_CONFIG` and `NO_TRACE` like every other read.
 3. `runner/thread/host.ts` gets a `HostOptions.git` next to `pullRequest`, and a `case` for the git commands. During a turn it refuses with `turn_running`. It keeps a receipt as the `pr.*` case does.
 4. `runner/core/core.ts` wires `git`, as it wires `pullRequest`.
@@ -26,11 +26,12 @@ An agent can edit the hooks, the folder config and the global git config (runner
 
 ## Tests
 
-1. "an owner commit runs a hook or a clean filter of the folder config": a `pre-commit` hook and a `filter.x.clean` driver each write a marker file. No marker appears.
+1. "an owner commit runs a hook or a clean filter of the folder config": a `post-commit` hook, through a `core.hooksPath` in `.git/config`, and a `filter.x.clean` driver each write a marker file. No marker appears. `--no-verify` alone does not stop a `post-commit` hook.
 2. "an owner commit takes a file the owner did not pick": three changed files, two picked. The commit holds two.
 3. "an owner commit with a stale head moves the branch".
 4. "a git command during a running turn runs".
-5. "a repo config name changes the author of an owner commit": `.git/config` sets another `user.name`. The commit keeps the author name of the global config.
+5. "a repo config name changes the author of an owner commit": `.git/config` sets another `user.name`, `author.name` and `committer.name`. The commit keeps the name and email of the global config, as author and as committer.
+6. "a ticked path with glob characters commits other files": `[id].tsx`, `i.tsx` and `d.tsx` changed, and only `[id].tsx` ticked. The commit holds only `[id].tsx`.
 
 ## Files
 

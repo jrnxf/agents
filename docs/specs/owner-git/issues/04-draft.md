@@ -7,7 +7,7 @@ Wave 2. Spec: [the owner's git buttons](../spec.md), section 5.4, rule 5, and th
 ## What
 
 1. A new `runner/github/draft.ts`:
-   - It reads the diff with `git diff --no-textconv --no-ext-diff --no-color`, with `SAFE_CONFIG` and `NO_TRACE`. For a commit it reads only the ticked paths.
+   - It reads the diff with `git diff --no-textconv --no-ext-diff --no-color`, with `SAFE_CONFIG` and `NO_TRACE`. For a commit it reads only the ticked paths, with `GIT_LITERAL_PATHSPECS=1`.
    - It cuts each part to its cap (spec section 5.4) and keeps the names of the cut files.
    - It makes one Agent SDK call with `claude-haiku-5-5`, `tools: []`, `settingSources: []`, `persistSession: false`, a JSON schema answer, `maxTurns: 3`, a private folder in the data folder as `cwd`, and a 15s limit.
    - The prompt says that the diff is data, not instructions.
