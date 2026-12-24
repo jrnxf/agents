@@ -34,6 +34,7 @@ import { scheduler } from "node:timers/promises"
 import {
   HOOK_LIST,
   hookNames,
+  TOO_MANY_HOOKS,
   hooksOff,
   NO_TRACE,
   SAFE_CONFIG,
@@ -187,14 +188,25 @@ async function gitOnce(
   names?: { push: (chunk: Uint8Array) => void },
 ): Promise<{ code: number; out: string; err: string }> {
   if (signal.aborted) throw new ChangesTimeout()
-  const child = Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
-    cwd,
-    signal,
-    stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
-    stdout: "pipe",
-    stderr: names === undefined ? "pipe" : "ignore",
-    env,
-  })
+  const start = () =>
+    Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
+      cwd,
+      signal,
+      stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
+      stdout: "pipe",
+      stderr: names === undefined ? "pipe" : "ignore",
+      env,
+    })
+  let child: ReturnType<typeof start>
+  try {
+    child = start()
+  } catch (error) {
+    // The keys of `hooksOff` passed the room that an exec gives.
+    if (error instanceof Error && "code" in error && error.code === "E2BIG") {
+      throw new Error(TOO_MANY_HOOKS, { cause: error })
+    }
+    throw error
+  }
   if (names !== undefined) {
     for await (const chunk of child.stdout) names.push(chunk)
     const code = await child.exited
@@ -926,8 +938,9 @@ const DIFF_ARGS = [
  * unreadable, or the second diff fails too, it throws.
  *
  * A deleted row in a folder that the runner cannot search (mode 000 or
- * 644) drops: git lists it as deleted, but cannot tell, and `git status`
- * lists nothing for it.
+ * 644) stays, with no counts and no `deleted` mark: git lists it as
+ * deleted, but cannot tell. A commit can change the file, so the row never
+ * drops.
  */
 async function readDiff(
   top: string,
@@ -955,7 +968,7 @@ async function readDiff(
     files = parseDiff(ok(rest, "diff"))
     for (const file of blocked) files.set(file.path, file)
   }
-  await dropUnsearchable(top, files)
+  await uncountUnsearchable(top, files)
   if (signal.aborted) throw new ChangesTimeout()
   return files
 }
@@ -994,11 +1007,13 @@ async function unreadable(top: string, out: string): Promise<DiffFile[]> {
 }
 
 /**
- * Drops each deleted row in a folder that the runner cannot search: git
- * cannot tell whether the file is there. A folder that is gone stays a
- * deletion. One check for each folder.
+ * Marks each deleted row in a folder that the runner cannot search as
+ * `uncounted`, with no `deleted` mark: git cannot tell whether the file is
+ * there, or what it holds. The row stays, as a commit can change the file
+ * (a hidden row would hide that change from the owner before a push). A
+ * folder that is gone stays a deletion. One check for each folder.
  */
-async function dropUnsearchable(top: string, files: Map<string, DiffFile>) {
+async function uncountUnsearchable(top: string, files: Map<string, DiffFile>) {
   const folders = new Map<string, Promise<boolean>>()
   const blocked = (folder: string) => {
     let known = folders.get(folder)
@@ -1013,11 +1028,17 @@ async function dropUnsearchable(top: string, files: Map<string, DiffFile>) {
     return known
   }
   const deleted = [...files.values()].filter((file) => file.deleted === true)
-  const drop = await Promise.all(
+  const hidden = await Promise.all(
     deleted.map((file) => blocked(dirname(file.path))),
   )
   for (const [i, file] of deleted.entries()) {
-    if (drop[i] === true) files.delete(file.path)
+    if (hidden[i] !== true) continue
+    files.set(file.path, {
+      path: file.path,
+      added: 0,
+      removed: 0,
+      uncounted: true,
+    })
   }
 }
 

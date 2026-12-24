@@ -102,7 +102,8 @@ const HOOK_ENV_LIMIT_BYTES = 2 * 1024 * 1024
  */
 const OFF_KEY_BYTES = 82
 
-const TOO_MANY_HOOKS =
+/** The refusal when the off keys of the hooks do not fit in one exec. */
+export const TOO_MANY_HOOKS =
   "The git config of this folder names more hooks than the runner can turn off. Remove the `hook.*` keys that you do not need."
 
 /**
