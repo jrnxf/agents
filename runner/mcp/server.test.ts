@@ -781,4 +781,57 @@ describe("the tool server", () => {
     await turnsEnd(s, taken, 1)
     expect(answers.get("exit-agent")?.behavior).toBe("deny")
   })
+
+  // Bug: a process that started with no mode took the owner mode
+  // acceptEdits, then made a plan round trip. The driver went back to no
+  // mode, so the next message of the owner sent acceptEdits to Claude Code
+  // again, and its answer reached the sink as a new running mode.
+  test("a plan round trip keeps the owner mode that a no-mode process took", async () => {
+    const live = load("live-query")
+    const readBack = live.findIndex(
+      (m) => m.type === "user" && "isReplay" in m && m.isReplay === true,
+    )
+    const end = live.findIndex((m) => m.type === "result")
+    const status = (permissionMode: string) =>
+      ({
+        type: "system",
+        subtype: "status",
+        status: null,
+        permissionMode,
+        uuid: crypto.randomUUID(),
+        session_id: live[0]?.session_id,
+      }) as SDKMessage
+    const sdk = fakeQuery([
+      {
+        holdAt: readBack + 1,
+        messages: [
+          ...live.slice(0, readBack + 1),
+          status("plan"),
+          ...live.slice(readBack + 1, end),
+          status("acceptEdits"),
+          ...live.slice(end),
+        ],
+      },
+    ])
+    const s = claudeSetup(sdk)
+    const thread = await claudeThread(s, "")
+    await sdk.held()
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread,
+      type: "option.set",
+      option: "permissionMode",
+      value: "acceptEdits",
+    })
+    expect(receipt.state).toBe("accepted")
+    expect(sdk.calls[0]?.changes).toEqual([{ mode: "acceptEdits" }])
+    sdk.release()
+    await turnsEnd(s, thread, 1)
+
+    await send(s, thread)
+    await turnsEnd(s, thread, 2)
+    expect(sdk.calls).toHaveLength(1)
+    expect(sdk.calls[0]?.prompts).toHaveLength(2)
+    expect(sdk.calls[0]?.changes).toEqual([{ mode: "acceptEdits" }])
+  })
 })
