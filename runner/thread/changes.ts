@@ -324,8 +324,9 @@ type DiffFile = Omit<PlaceFile, "uncommitted"> & {
  */
 export function parseDiff(out: string): Map<string, DiffFile> {
   const files = new Map<string, DiffFile>()
-  // A file whose stat changed but whose content did not: git lists it as
-  // `M` with no count, because the index is not refreshed.
+  // A file whose stat changed but whose content did not: git lists a text
+  // file whose only change is its time as `M` with no count line, because
+  // the index is not refreshed.
   const statOnly = new Set<string>()
   const parts = out.split("\0")
   for (let i = 0; i < parts.length; i++) {
