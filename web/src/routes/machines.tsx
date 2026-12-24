@@ -25,6 +25,7 @@ import { agoWords, diskState, formatBytes } from "@/api/machine-view"
 import { protocolInfoQuery } from "@/api/protocol-source"
 import { useSuspenseMachine } from "@/api/queries"
 import {
+  appVersionQuery,
   remoteMachinesQuery,
   useReconnectMachine,
   useReinstallMachine,
@@ -463,6 +464,7 @@ function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
   const reconnect = useReconnectMachine()
   const reinstall = useReinstallMachine()
   const remove = useRemoveMachine()
+  const version = useQuery(appVersionQuery).data ?? ""
   const name = hostName(machine.host)
   const busy = reconnect.isPending || reinstall.isPending || remove.isPending
   const state = reconnect.isPending
@@ -581,7 +583,7 @@ function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
         </NoticeRow>
       )}
       {machine.state !== "removed" &&
-        machineNotices(machine).map((notice) => (
+        machineNotices(machine, version).map((notice) => (
           <NoticeRow key={notice} tone="attn">
             {notice}
           </NoticeRow>

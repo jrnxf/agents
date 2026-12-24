@@ -16,6 +16,9 @@ export const SSH = "/usr/bin/ssh"
 /** How long one ssh call may take, start included. */
 export const SSH_TIMEOUT_MS = 120_000
 
+/** How long an ssh that the timer ended gets after SIGTERM, before SIGKILL. */
+const KILL_AFTER_MS = 5_000
+
 export const SSH_OPTIONS = [
   "-o",
   "BatchMode=yes",
@@ -170,9 +173,12 @@ export function runSsh(call: SshCall): Promise<SshResult> {
         stdio: ["pipe", "pipe", "pipe"],
       },
     )
+    let kill: ReturnType<typeof setTimeout> | null = null
     const timer = setTimeout(() => {
       stderr += `\nssh did not finish in ${Math.round((call.timeoutMs ?? SSH_TIMEOUT_MS) / 1000)}s.`
       child.kill("SIGTERM")
+      // An ssh that ignores SIGTERM still ends, so the call returns.
+      kill = setTimeout(() => child.kill("SIGKILL"), KILL_AFTER_MS)
     }, call.timeoutMs ?? SSH_TIMEOUT_MS)
     child.stdout.setEncoding("utf8")
     child.stderr.setEncoding("utf8")
@@ -196,6 +202,7 @@ export function runSsh(call: SshCall): Promise<SshResult> {
       if (done) return
       done = true
       clearTimeout(timer)
+      if (kill !== null) clearTimeout(kill)
       if (pending.length > 0) call.onLine?.(pending)
       // No status: ssh did not start, or the timer ended it.
       const fault =

@@ -5,6 +5,7 @@
 // The tunnel to its socket and the pairing with the hub come later, so the
 // card shows the result of the last connect.
 
+import { dialog, type MessageBoxOptions } from "electron"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 
@@ -33,6 +34,7 @@ import {
   SCRIPT_COMMAND,
   startScript,
   STOP_SCRIPT,
+  versionOf,
   type Probe,
 } from "./remote/install"
 import { readMachines, withMachine, writeMachines } from "./remote/machines"
@@ -50,6 +52,13 @@ declare const AGENTS_VERSION: string
 
 /** How long "Remove from this Mac" waits for a stop before it forgets. */
 const FORGET_STOP_MS = 15_000
+
+/**
+ * How long the install may take. The Mac binary is 225MB (measured, runner
+ * issue 36): at 2.5 Mbit/s its download takes about 12m, far past the 120s
+ * of a plain ssh call.
+ */
+const INSTALL_TIMEOUT_MS = 15 * 60_000
 
 /** The ssh program. Only a hidden check may point it at a fake one. */
 function sshOf(context: ShellContext): string {
@@ -217,8 +226,15 @@ async function probe(deps: RemoteDeps, host: string): Promise<ProbeResult> {
   return { ok: true, probe: shown, raw: found }
 }
 
+/**
+ * The machine after a start. `version` is the one that the call ran. A
+ * runner of another binary keeps serving (runner spec 5.19): the card shows
+ * its version when it runs from the versions folder, else it counts as a
+ * runner that the app did not start.
+ */
 function machineOf(
   deps: RemoteDeps,
+  version: string,
   base: {
     id: string
     host: string
@@ -233,12 +249,17 @@ function machineOf(
   const start = parseScript(result.stdout).start
   const up = failed === null && start?.status === "up"
   const down = start?.status === "down" ? start : null
+  const stale = up && start.stale
+  const staleVersion =
+    stale && start.binary !== null ? versionOf(start.binary) : null
+  let managed: RemoteMachine["managed"] = up ? start.managed : null
+  if (stale && staleVersion === null) managed = "other"
   return {
     ...base,
-    version: deps.version,
+    version: staleVersion ?? version,
     runnerId: up ? start.id : null,
     state: up ? "up" : "down",
-    managed: up ? start.managed : null,
+    managed,
     fault:
       failed ??
       (down === null ? null : fault("start", "start", down.error, down.reason)),
@@ -270,6 +291,7 @@ export async function addMachine(
       download: found.download ?? "curl",
       sum: found.sum ?? "sha256sum",
     }),
+    timeoutMs: INSTALL_TIMEOUT_MS,
     onLine: (line) => {
       if (line === "step start") {
         step("download", "done")
@@ -298,6 +320,7 @@ export async function addMachine(
   }
   const machine = machineOf(
     deps,
+    deps.version,
     {
       id: known?.id ?? randomUUID(),
       host,
@@ -340,7 +363,7 @@ export async function reconnectMachine(
     result.fault !== null
       ? sshFault(result.fault, "connect")
       : scriptFault(result, "start")
-  const machine = machineOf(deps, known, result, failed)
+  const machine = machineOf(deps, known.version, known, result, failed)
   deps.emit({
     host: known.host,
     step: "start",
@@ -360,14 +383,20 @@ export async function removeMachine(
   const known = readMachines(deps.folder).find((item) => item.id === id)
   if (known === undefined) return { ok: true }
   if (what === "mac") {
-    // As it can: an unreachable host is still forgotten.
-    await runSsh({
+    // As it can: an unreachable host is still forgotten. A host that answers
+    // and does not stop its runner keeps the machine, so the owner learns
+    // that a runner still runs there.
+    const stopped = await runSsh({
       ssh: deps.ssh,
       host: known.host,
       command: SCRIPT_COMMAND,
       input: STOP_SCRIPT,
       timeoutMs: FORGET_STOP_MS,
     })
+    const output = stopped.fault === null ? parseScript(stopped.stdout) : null
+    if (output?.fail?.kind === "stop") {
+      return { ok: false, fault: fault("stop", "start", output.fail.text) }
+    }
     await update(deps.folder, (machines) =>
       machines.filter((item) => item.id !== id),
     )
@@ -380,7 +409,7 @@ export async function removeMachine(
     input: REMOVE_SCRIPT,
   })
   const failed = scriptFault(result, "start")
-  if (failed === null && !result.stdout.includes("removed")) {
+  if (failed === null && !/^removed$/m.test(result.stdout)) {
     return {
       ok: false,
       fault: fault(
@@ -438,6 +467,32 @@ export const remoteFeature: Feature = {
       const refused = refuseHost(value)
       if (refused !== null)
         return { ok: false, fault: fault("unreachable", "connect", refused) }
+      // The owner says yes in a dialog of the system, which a page cannot
+      // answer for them.
+      const options: MessageBoxOptions = {
+        type: "question",
+        message: `Trust the host key of ${value}?`,
+        detail: `${key}\n\nssh stores the key only if the host still shows this fingerprint.`,
+        buttons: ["Cancel", "Trust and connect"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      }
+      const window = context.window()
+      const answer =
+        window === null
+          ? await dialog.showMessageBox(options)
+          : await dialog.showMessageBox(window, options)
+      if (answer.response !== 1) {
+        return {
+          ok: false,
+          fault: fault(
+            "unknown-key",
+            "connect",
+            "You did not trust the host key, so ssh did not store it.",
+          ),
+        }
+      }
       const result = await trustHostKey({
         ssh: sshOf(context),
         host: value,

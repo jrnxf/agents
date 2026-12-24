@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -22,6 +23,7 @@ import {
   parseScript,
   REMOTE_FOLDER,
   REMOVE_SCRIPT,
+  STOP_SCRIPT,
 } from "./install"
 
 const VERSION = "0.1.0-pre.99"
@@ -165,4 +167,54 @@ test("remove stops the runner and deletes the binaries, and the store of the hos
   expect(result.stdout).toContain("stopped")
   expect(existsSync(join(home, REMOTE_FOLDER))).toBe(false)
   expect(existsSync(store)).toBe(true)
+})
+
+/** A fake runner of `version` whose stop prints `stop`. */
+function versionRunner(home: string, version: string, stop: object) {
+  const folder = join(home, REMOTE_FOLDER, "versions", version)
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(
+    join(folder, "agents-runner"),
+    `#!/bin/sh\nprintf '%s %s\\n' ${version} "$*" >> "$HOME/ran"\nprintf '%s\\n' '${JSON.stringify(stop)}'\n`,
+    { mode: 0o755 },
+  )
+}
+
+const OTHER_BINARY = {
+  ok: false,
+  action: "stop",
+  reason: "other-binary",
+  binary: "/old/agents-runner",
+  error: "The process with pid 7 runs another binary than this command.",
+}
+
+test("a remove from a newer app stops the runner of an older version, and a runner that no version stops keeps its binaries", () => {
+  const { home, run } = setup({ sum: "none" })
+  // The newer version tries first: the glob puts pre.10 before pre.9.
+  versionRunner(home, "0.1.0-pre.10", OTHER_BINARY)
+  versionRunner(home, "0.1.0-pre.9", {
+    ok: true,
+    action: "stop",
+    status: "down",
+    stopped: true,
+  })
+  const removed = run(REMOVE_SCRIPT)
+  expect(removed.status).toBe(0)
+  expect(removed.stdout).toBe("stopped\nremoved\n")
+  expect(existsSync(join(home, REMOTE_FOLDER))).toBe(false)
+  expect(readFileSync(join(home, "ran"), "utf8")).toBe(
+    "0.1.0-pre.10 stop --json\n0.1.0-pre.9 stop --json\n",
+  )
+
+  versionRunner(home, "0.1.0-pre.10", OTHER_BINARY)
+  versionRunner(home, "0.1.0-pre.9", OTHER_BINARY)
+  for (const script of [REMOVE_SCRIPT, STOP_SCRIPT]) {
+    const failed = run(script)
+    expect(failed.status).toBe(3)
+    expect(failed.stdout).toStartWith("fail stop ")
+    expect(failed.stdout).not.toContain("removed")
+  }
+  expect(existsSync(join(home, REMOTE_FOLDER, "versions", "0.1.0-pre.9"))).toBe(
+    true,
+  )
 })

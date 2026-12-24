@@ -3,11 +3,12 @@
 // the step events of the preload, the main process, ssh with its askpass,
 // the scripts on the host and the real `start --json` of the runner. Each
 // unit test sees one of them. The bugs: a trust that does not reach
-// known_hosts, steps that never show, a card that does not come back after
-// a restart. The fake ssh (desktop/test/fake-ssh.ts) runs the scripts on
-// this machine, in a temp home.
+// known_hosts, a key that ssh stores after a Cancel in the dialog, steps
+// that never show, a card that does not come back after a restart. The fake
+// ssh (desktop/test/fake-ssh.ts) runs the scripts on this machine, in a
+// temp home.
 
-import { expect, test } from "@playwright/test"
+import { type ElectronApplication, expect, test } from "@playwright/test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -31,6 +32,51 @@ test.afterAll(async () => {
   if (data !== undefined) rmSync(data, { recursive: true, force: true })
 })
 
+type TrustDialog = {
+  message: string
+  detail: string
+  buttons: string[]
+  defaultId: number
+  cancelId: number
+}
+
+/**
+ * Replaces the trust dialog with a recorder that gives `answers` in turn,
+ * so no dialog opens on the screen. True when it holds.
+ */
+async function stubTrustDialog(app: ElectronApplication, answers: number[]) {
+  const holds = await app.evaluate(({ dialog }, list) => {
+    const asked: unknown[] = []
+    const queue = [...list]
+    const record = (...args: unknown[]) => {
+      asked.push(args.at(-1))
+      return Promise.resolve({
+        response: queue.shift() ?? 0,
+        checkboxChecked: false,
+      })
+    }
+    dialog.showMessageBox = record as typeof dialog.showMessageBox
+    Object.assign(globalThis, { trustDialogs: asked })
+    return dialog.showMessageBox === record
+  }, answers)
+  // A recorder that did not take would open a real dialog on the screen.
+  if (!holds) throw new Error("Could not replace dialog.showMessageBox.")
+}
+
+function trustDialogs(app: ElectronApplication): Promise<TrustDialog[]> {
+  return app.evaluate(() =>
+    (globalThis as unknown as { trustDialogs: TrustDialog[] }).trustDialogs.map(
+      ({ message, detail, buttons, defaultId, cancelId }) => ({
+        message,
+        detail,
+        buttons,
+        defaultId,
+        cancelId,
+      }),
+    ),
+  )
+}
+
 const start = () =>
   startHiddenApp({
     env: { AGENTS_DESKTOP_SSH: fake.ssh, AGENTS_DESKTOP_DATA: data },
@@ -40,6 +86,8 @@ test("a new host is trusted, gets a runner, and keeps its card after a restart",
   test.setTimeout(120_000)
   hidden = await start()
   let { page } = hidden
+  // The owner cancels the dialog once, then trusts the key.
+  await stubTrustDialog(hidden.app, [0, 1])
   await page.goto("app://app/machines")
   await page.locator('[data-slot="add-ssh-machine"]').click()
   const sheet = page.locator('[data-slot="ssh-machine-sheet"]')
@@ -53,6 +101,17 @@ test("a new host is trusted, gets a runner, and keeps its card after a restart",
   )
   expect(fake.knownHosts()).toEqual([])
   await trust.getByRole("button", { name: "Trust and connect" }).click()
+  // Cancel in the dialog: ssh stores nothing.
+  const refused = sheet.locator('[data-slot="ssh-fault"]')
+  await expect(refused).toContainText(
+    "You did not trust the host key, so ssh did not store it.",
+  )
+  expect(fake.knownHosts()).toEqual([])
+  await refused.getByRole("button", { name: "Try again" }).click()
+  await expect(trust.locator('[data-slot="ssh-fingerprint"]')).toHaveText(
+    FAKE_FINGERPRINT,
+  )
+  await trust.getByRole("button", { name: "Trust and connect" }).click()
 
   await expect(sheet.locator('[data-slot="ssh-done"]')).toContainText(
     "build-box is ready",
@@ -64,6 +123,17 @@ test("a new host is trusted, gets a runner, and keeps its card after a restart",
     /(macOS|Linux) \S+ · /,
   )
   expect(fake.knownHosts()).toEqual(["dev@build-box"])
+  const asked = await trustDialogs(hidden.app)
+  expect(asked).toHaveLength(2)
+  for (const dialog of asked) {
+    expect(dialog).toMatchObject({
+      message: "Trust the host key of dev@build-box?",
+      buttons: ["Cancel", "Trust and connect"],
+      defaultId: 0,
+      cancelId: 0,
+    })
+    expect(dialog.detail).toContain(FAKE_FINGERPRINT)
+  }
   expect(fake.runnerPid()).not.toBeNull()
   await sheet.getByRole("button", { name: "Done" }).click()
 

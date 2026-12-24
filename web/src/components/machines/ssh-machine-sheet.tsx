@@ -304,8 +304,21 @@ function FaultCard({
           {retry}
         </InlineCard>
       )
-    case "unreachable":
     case "unknown-key":
+      // A Cancel in the trust dialog, or a host that showed another key.
+      return (
+        <InlineCard
+          slot="ssh-fault"
+          tone="bad"
+          icon={KeyRoundIcon}
+          title={`ssh did not store the host key of ${host}`}
+        >
+          <p className="text-muted-foreground">{fault.message}</p>
+          <RawLine line={fault.line} />
+          {retry}
+        </InlineCard>
+      )
+    case "unreachable":
       return (
         <InlineCard
           slot="ssh-fault"
@@ -359,12 +372,22 @@ function faultTitle(fault: RemoteFault, host: string): string {
   }
 }
 
-/** The notices of a machine: a runner that the app did not start, a host that ends it at logout. */
-export function machineNotices(machine: RemoteMachine): string[] {
+/**
+ * The notices of a machine: a runner that the app did not start, a runner of
+ * another version than the app, a host that ends it at logout.
+ */
+export function machineNotices(
+  machine: RemoteMachine,
+  appVersion = "",
+): string[] {
   const notices: string[] = []
   if (machine.managed === "other") {
     notices.push(
       `A runner that this app did not start serves ${machine.host}. The app keeps it as it is.`,
+    )
+  } else if (appVersion !== "" && machine.version !== appVersion) {
+    notices.push(
+      `${machine.host} runs runner ${machine.version}, and this app is ${appVersion}. To run ${appVersion}, remove the runner from the host, then add the machine again.`,
     )
   }
   if (machine.stopsAtLogout) {
@@ -572,7 +595,7 @@ function AddBody({
             <div className="text-xs leading-4 text-muted-foreground">
               Runner up in the background.
             </div>
-            {machineNotices(phase.machine).map((notice) => (
+            {machineNotices(phase.machine, version).map((notice) => (
               <p
                 key={notice}
                 className="mt-2 rounded-lg bg-attn-soft px-3 py-2 text-left text-xs leading-4"

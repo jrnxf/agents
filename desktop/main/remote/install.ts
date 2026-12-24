@@ -169,13 +169,24 @@ export function installScript(options: {
   const sum = options.sum === "sha256sum" ? "sha256sum -c" : "shasum -a 256 -c"
   const fetch =
     options.download === "curl"
-      ? `code=$(curl -sSL --proto '=https' -o "$2" -w '%{http_code}' "$1" 2>"$DIR/fetch.err") || code=000
-  [ "$code" = 200 ] && return 0
-  [ "$code" = 404 ] && return 4
+      ? `CODE=$(curl -sSL --proto '=https' -o "$2" -w '%{http_code}' "$1" 2>"$DIR/fetch.err") || CODE=000
+  [ "$CODE" = 200 ] && return 0
+  [ "$CODE" = 404 ] && return 4
   return 1`
-      : `wget -q -S -O "$2" "$1" 2>"$DIR/fetch.err" && return 0
-  grep -q ' 404' "$DIR/fetch.err" && return 4
+      : `wget -q -S $HTTPS_ONLY -O "$2" "$1" 2>"$DIR/fetch.err"
+  rc=$?
+  CODE=$(grep -o 'HTTP/[0-9.]* [0-9]*' "$DIR/fetch.err" | tail -n 1 | cut -d' ' -f2)
+  [ -n "$CODE" ] || CODE=000
+  [ "$rc" = 0 ] && return 0
+  [ "$CODE" = 404 ] && return 4
   return 1`
+  // Only a wget that knows the flag gets it: BusyBox wget does not.
+  const httpsOnly =
+    options.download === "wget"
+      ? `HTTPS_ONLY=
+if wget --help 2>&1 | grep -q -- --https-only; then HTTPS_ONLY=--https-only; fi
+`
+      : ""
   return `set -u
 [ -n "\${HOME:-}" ] || { printf 'fail other HOME is not set.\\n'; exit 3; }
 VERSION=${version}
@@ -185,7 +196,8 @@ DIR="$HOME/${REMOTE_FOLDER}/versions/$VERSION"
 BIN="$DIR/agents-runner"
 umask 077
 mkdir -p "$DIR" || { printf 'fail other The folder %s cannot be made.\\n' "$DIR"; exit 3; }
-fetch() {
+CODE=000
+${httpsOnly}fetch() {
   ${fetch}
 }
 fetch_or_fail() {
@@ -193,7 +205,11 @@ fetch_or_fail() {
   case $? in
     0) ;;
     4) printf 'fail no-release No release v%s holds %s.\\n' "$VERSION" "$3"; exit 3 ;;
-    *) printf 'fail download %s\\n' "$(tail -n 1 "$DIR/fetch.err" 2>/dev/null || printf 'The download of %s failed.' "$3")"; exit 3 ;;
+    *)
+      # The last line of the tool, not a header line of \`wget -S\`.
+      detail=$(grep -v '^  ' "$DIR/fetch.err" 2>/dev/null | tail -n 1)
+      printf 'fail download The download of %s failed (HTTP %s).%s\\n' "$3" "$CODE" "\${detail:+ $detail}"
+      exit 3 ;;
   esac
 }
 # Checks a file against the line of the asset in SHA256SUMS.
@@ -224,6 +240,20 @@ exec "$BIN" start --json
 `
 }
 
+/**
+ * The version of a runner binary in the versions folder of the host, or null
+ * for any other path, such as a runner that the owner put in place.
+ */
+export function versionOf(binary: string): string | null {
+  const marker = `/${REMOTE_FOLDER}/versions/`
+  const at = binary.lastIndexOf(marker)
+  if (at === -1) return null
+  const [version, file, ...more] = binary.slice(at + marker.length).split("/")
+  if (version === undefined || file !== "agents-runner" || more.length > 0)
+    return null
+  return VERSION.test(version) ? version : null
+}
+
 /** Runs `start --json` with the binary of `version`, as Reconnect does. */
 export function startScript(version: string): string {
   const bin = binaryOf(version)
@@ -238,32 +268,51 @@ exec ${bin} start --json
 }
 
 /**
- * Stops the runner, then removes the runner binaries. A runner runs one
- * binary, and `stop` acts only on a runner of its own binary, so each
- * version tries. The data folder, with the store, stays.
+ * Stops the runner with each version on the host. A runner runs one binary,
+ * and `stop` acts only on a runner of its own binary: a version that gives
+ * `other-binary` hands on to the next one. Any other result ends the loop.
+ * A result that the loop does not know, or only `other-binary` results,
+ * print `fail stop` and exit 3, so the caller never goes on past a runner
+ * that may still run.
+ */
+const STOP_LOOP = `ROOT="$HOME/${REMOTE_FOLDER}"
+stop_runner() {
+  others=0
+  for bin in "$ROOT"/versions/*/agents-runner; do
+    [ -x "$bin" ] || continue
+    line=$("$bin" stop --json 2>/dev/null)
+    case "$line" in
+      *'"stopped":true'*) printf 'stopped\\n'; return 0 ;;
+      *'"reason":"other-binary"'*) others=$((others + 1)) ;;
+      *'"managed":"other"'*) printf 'other\\n'; return 0 ;;
+      *'"ok":true'*) return 0 ;;
+      *) printf 'fail stop %s\\n' "\${line:-The stop of $bin printed nothing.}"; exit 3 ;;
+    esac
+  done
+  if [ "$others" -gt 0 ]; then
+    printf 'fail stop No runner version on the host stops the runner that its run file names.\\n'
+    exit 3
+  fi
+  return 0
+}`
+
+/**
+ * Stops the runner, then removes the runner binaries. The data folder, with
+ * the store, stays. `removed` comes only after a checked stop.
  */
 export const REMOVE_SCRIPT = `set -u
 [ -n "\${HOME:-}" ] || { printf 'fail other HOME is not set.\\n'; exit 3; }
-ROOT="$HOME/${REMOTE_FOLDER}"
-for bin in "$ROOT"/versions/*/agents-runner; do
-  [ -x "$bin" ] || continue
-  line=$("$bin" stop --json 2>/dev/null)
-  case "$line" in
-    *'"stopped":true'*) printf 'stopped\\n' ;;
-    *'"managed":"other"'*) printf 'other\\n' ;;
-    *'"ok":false'*) printf 'fail stop %s\\n' "$line"; exit 3 ;;
-  esac
-done
+${STOP_LOOP}
+stop_runner
 rm -rf "$ROOT"
 printf 'removed\\n'
 `
 
 /** Stops the runner and leaves its binaries, before the app forgets it. */
 export const STOP_SCRIPT = `set -u
-[ -n "\${HOME:-}" ] || exit 3
-for bin in "$HOME/${REMOTE_FOLDER}"/versions/*/agents-runner; do
-  [ -x "$bin" ] && "$bin" stop --json
-done
+[ -n "\${HOME:-}" ] || { printf 'fail other HOME is not set.\\n'; exit 3; }
+${STOP_LOOP}
+stop_runner
 exit 0
 `
 
@@ -275,6 +324,9 @@ export const startLineSchema = z.discriminatedUnion("status", [
     status: z.literal("up"),
     managed: z.enum(["plain", "other"]),
     started: z.boolean(),
+    // An older runner gives neither field.
+    stale: z.boolean().default(false),
+    binary: z.string().nullable().default(null),
     socket: z.string(),
     id: z.string(),
     build: z.string().nullable(),
