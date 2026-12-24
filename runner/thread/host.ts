@@ -939,10 +939,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     commands(list) {
       if (closed) return
       const next = cleanCommands(list)
+      options.commandCache?.set(facts.provider, facts.place.folder, next)
       // Only a new list is news (the ACP agent of Claude does the same).
       if (commands !== null && sameCommands(commands, next)) return
       commands = next
-      options.commandCache?.set(facts.provider, facts.place.folder, next)
       options.onChange?.()
     },
   }

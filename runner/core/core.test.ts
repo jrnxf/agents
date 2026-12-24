@@ -3309,7 +3309,7 @@ describe("the task turn", () => {
     expect(runner.state(other.thread)?.commands).toEqual(second)
   })
 
-  // The Claude driver sends its list on each turn, often twice, and an ACP
+  // The Claude driver sends its list again at the init of each turn, and an ACP
   // agent may send the same list again. Only a new list is news, as in the
   // Claude ACP adapter, so a repeated list must not wake the hub line.
   test("a repeated identical list of the driver changes nothing", async () => {
