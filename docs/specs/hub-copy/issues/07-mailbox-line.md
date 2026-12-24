@@ -1,6 +1,6 @@
 # The mailbox through the line
 
-Status: not built.
+Status: built in PR 786.
 
 Wave 4. Spec: [the hub copy and the mailbox](../spec.md), section 5.8, rules 4 and 5, the owner's picks 6.1.3 and 6.1.4, decisions 6.2 items 1 and 5, and "done when" item 3.
 
