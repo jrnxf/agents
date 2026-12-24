@@ -655,10 +655,23 @@ export function openHubLine(options: HubLineOptions): HubLine {
 
   /**
    * A line that the hub closed within `BACKOFF_RESET_MS` of its `welcome`
-   * joins the run of short lines. Only the first one of a run logs.
+   * joins the run of short lines. Only the first one of a run logs. A line
+   * that lived that long ends the run and logs its count: at its steady
+   * timer, or at its close when the timer has not fired yet (a late timer
+   * or a jump of the clock).
    */
   function noteShort(line: Connection, at: number): void {
-    if (line.welcomedAt === null || at - line.welcomedAt >= BACKOFF_RESET_MS) {
+    if (line.welcomedAt === null) return
+    if (at - line.welcomedAt >= BACKOFF_RESET_MS) {
+      if (shortLines === 0) return
+      const lines =
+        shortLines === 1
+          ? "1 line that closed right after it opened"
+          : `${shortLines} lines that closed right after they opened`
+      log(
+        `The line to the hub ${line.paired.hub.name} is open, after ${lines}.`,
+      )
+      shortLines = 0
       return
     }
     shortLines++
@@ -984,9 +997,12 @@ export function openHubLine(options: HubLineOptions): HubLine {
       line.steady = timers.setTimeout(() => {
         line.steady = null
         if (current !== line) return
-        const lines = shortLines === 1 ? "1 line" : `${shortLines} lines`
+        const lines =
+          shortLines === 1
+            ? "1 line that closed right after it opened"
+            : `${shortLines} lines that closed right after they opened`
         log(
-          `The line to the hub ${line.paired.hub.name} is open, after ${lines} that closed right after they opened.`,
+          `The line to the hub ${line.paired.hub.name} is open, after ${lines}.`,
         )
         shortLines = 0
       }, BACKOFF_RESET_MS)

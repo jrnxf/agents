@@ -1007,7 +1007,8 @@ test("an image waits while the line is down and goes after the next welcome", as
 })
 
 // Bug: a hub that welcomes each line and closes it at once logged "open" at
-// each try, about 1,440 lines an hour at the 5s cap.
+// each try: at the 5s cap, about 720 an hour here, and about 720 to 1,440
+// by the jitter.
 test("a hub that closes each line at once after welcome logs once, and the line that stays open logs the count", async () => {
   const { line, clock, sockets, logs } = startLine()
   await settle()
@@ -1028,6 +1029,28 @@ test("a hub that closes each line at once after welcome logs once, and the line 
   await clock.advance(5_000)
   expect(logs.slice(2)).toEqual([
     "The line to the hub Hub is open, after 20 lines that closed right after they opened.",
+  ])
+  // That line lives on and closes: the next welcome logs "open" at once,
+  // and the next short line starts a new run.
+  await clock.advance(10_000)
+  last(sockets).on.close(1000, true)
+  await settle()
+  await clock.advance(5_000)
+  await answer(last(sockets), welcome)
+  last(sockets).on.close(1000, true)
+  await settle()
+  expect(logs.slice(3)).toEqual([
+    "The line to the hub Hub is open.",
+    "The hub Hub closed the line right after it opened. The runner tries again with the backoff, and logs again when a line stays open.",
+  ])
+  // The clock jumps 6s while the steady timer waits: the close ends the run.
+  await clock.advance(5_000)
+  await answer(last(sockets), welcome)
+  clock.sleep(6_000)
+  last(sockets).on.close(1000, true)
+  await settle()
+  expect(logs.slice(5)).toEqual([
+    "The line to the hub Hub is open, after 1 line that closed right after it opened.",
   ])
   await line.stop()
 })
