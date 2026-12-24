@@ -1,6 +1,7 @@
 # 0020: Runners on other machines
 
 Status: the owner picked each option on 2026-12-24. The first pull request of the build (PR 805) added the release assets. The add over SSH and the `start` and `stop` commands come in the pull request that adds this file ([desktop shell issue 19](../specs/desktop-shell/issues/19-ssh-machine.md)). The tunnel, the automatic reconnect, the update at connect, the hub pairing and the folder of a new thread come in the next pull request.
+Option 2 changed on 2026-12-24 after a measurement: linger does not keep the runner (runner spec 5.19).
 
 ## Question
 
