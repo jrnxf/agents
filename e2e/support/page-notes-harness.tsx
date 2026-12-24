@@ -90,12 +90,14 @@ function Harness() {
   return (
     <ThreadActionsProvider client={{} as ProtocolClient} threadId={THREAD}>
       <main className="flex flex-col gap-3 p-4">
-        <PageFrame
-          html={agentPage}
-          title="May report"
-          page={{ attachment: "att_report" }}
-          className="h-72"
-        />
+        {/* oxlint-disable-next-line shadcn/no-inline-styles -- Tailwind does not scan e2e/, so a class such as h-72 is not in the CSS the harness loads */}
+        <div style={{ display: "grid", height: 288 }}>
+          <PageFrame
+            html={agentPage}
+            title="May report"
+            page={{ attachment: "att_report" }}
+          />
+        </div>
         <Composer />
       </main>
     </ThreadActionsProvider>
