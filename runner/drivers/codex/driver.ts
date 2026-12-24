@@ -9,10 +9,10 @@
 // or a cancel: a stop, a closed card and a lost answer never let a command
 // run.
 
-import { realpathSync } from "node:fs"
+import { readFileSync, realpathSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { dirname, join, resolve, sep } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { basename, dirname, join, resolve, sep } from "node:path"
 
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
@@ -27,6 +27,7 @@ import {
   type DriverSink,
   type ToolServerAccess,
 } from "../../queue/types"
+import { findRepository } from "../../repositories/git-config"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup } from "../claude/process"
 import {
@@ -329,11 +330,11 @@ function mcpConfig(
  * command outside it. With no decision, `codex app-server` trusts the
  * project by itself and writes that to `CODEX_HOME/config.toml`, the owner's
  * file. So each folder above the thread folder is untrusted, and the thread
- * folder is trusted unless `inside`. Both the given path and its real path
- * get an entry. The key is the one word `projects` with a table: a dotted
- * key splits the path at its dots.
+ * folder is trusted unless `untrusted` (`inside`, or `ownerUntrusts`). Both
+ * the given path and its real path get an entry. The key is the one word
+ * `projects` with a table: a dotted key splits the path at its dots.
  */
-function trustConfig(cwd: string, inside: boolean): Record<string, unknown> {
+function trustConfig(cwd: string, untrusted: boolean): Record<string, unknown> {
   const starts = [resolve(cwd)]
   try {
     starts.push(realpathSync(cwd))
@@ -347,9 +348,77 @@ function trustConfig(cwd: string, inside: boolean): Record<string, unknown> {
       if (dirname(at) === at) break
     }
   }
-  const level = inside ? "untrusted" : "trusted"
+  const level = untrusted ? "untrusted" : "trusted"
   for (const start of starts) projects[start] = { trust_level: level }
   return { projects }
+}
+
+/**
+ * True when the owner's own Codex config marks the thread folder untrusted.
+ * The table of `trustConfig` wins over the owner's file, so without this
+ * read the runner would trust a folder that the owner told Codex not to
+ * trust. It reads `config.toml` in the folder that Codex itself reads:
+ * `CODEX_HOME` of `env`, the env that the driver gives Codex, relative to the
+ * thread folder, which is the cwd of Codex; or `~/.codex` when `CODEX_HOME`
+ * is unset or empty (`find_codex_home` in `codex-rs/utils/home-dir`). It
+ * reads only the `trust_level` of `projects`. It looks the folder
+ * up as Codex does (`ProjectTrustContext::decision_for_dir` in
+ * `codex-rs/config/src/loader/mod.rs`): the folder of the thread, then the
+ * root of its checkout, then, for a linked worktree, its main checkout. Each
+ * one by its real path first, then by its given path, with exact, case
+ * sensitive keys. The first entry with a `trust_level` decides. A missing
+ * file, a file that does not parse, or no entry gives false: the thread
+ * folder is trusted. The file can hold tokens, so no other value of it, and
+ * no parse error, leaves this function.
+ */
+function ownerUntrusts(cwd: string, env: NodeJS.ProcessEnv): boolean {
+  const given = env["CODEX_HOME"]
+  const home = given
+    ? resolve(cwd, given)
+    : join(env["HOME"] || homedir(), ".codex")
+  let projects: unknown
+  try {
+    const parsed: unknown = Bun.TOML.parse(
+      readFileSync(join(home, "config.toml"), "utf8"),
+    )
+    projects =
+      typeof parsed === "object" && parsed !== null
+        ? (parsed as Record<string, unknown>)["projects"]
+        : undefined
+  } catch {
+    return false
+  }
+  if (typeof projects !== "object" || projects === null) return false
+  const table = projects as Record<string, unknown>
+  const folders = [resolve(cwd)]
+  const repository = findRepository(cwd)
+  if (typeof repository === "object" && repository !== null) {
+    if (repository.top !== null) folders.push(repository.top)
+    // A linked worktree: Codex looks up its main checkout as well.
+    if (
+      repository.gitDir !== repository.common &&
+      basename(repository.common) === ".git"
+    ) {
+      folders.push(dirname(repository.common))
+    }
+  }
+  for (const folder of folders) {
+    const keys: string[] = []
+    try {
+      keys.push(realpathSync(folder))
+    } catch {
+      // A folder that is gone keeps only its given path.
+    }
+    keys.push(folder)
+    for (const key of keys) {
+      if (!Object.hasOwn(table, key)) continue
+      const entry = table[key]
+      if (typeof entry !== "object" || entry === null) continue
+      const level = (entry as Record<string, unknown>)["trust_level"]
+      if (typeof level === "string") return level === "untrusted"
+    }
+  }
+  return false
 }
 
 function input(text: string) {
@@ -445,6 +514,11 @@ export function makeCodexDriver(
     log,
   })
   let proc: Proc | null = null
+  // The owner's own Codex trust of the thread folder (`ownerUntrusts`), read
+  // once, at the first process start of the driver: the `thread/start` of a
+  // new thread, or the first `thread/resume` after a restart of the runner.
+  // `inside` is read again at each process start.
+  let ownerUntrusted: boolean | null = null
   let live: Turn | null = null
   const turns = new Map<string, Turn>()
   // The Codex turns that ended. A notification of one of them is late.
@@ -909,11 +983,12 @@ export function makeCodexDriver(
     if (proc !== null && !proc.gone) return proc
     let p: Proc | null = null
     const temp = await makeTemp()
+    const env = { ...process.env, TMPDIR: temp.path }
     let rpc: Rpc
     try {
       rpc = startCodex(config.path, {
         cwd: config.cwd,
-        env: { ...process.env, TMPDIR: temp.path },
+        env,
         handle: (message) => (p === null ? false : handle(p, message)),
         log,
       })
@@ -950,6 +1025,8 @@ export function makeCodexDriver(
       if (refused !== null) throw new Error(refused.reason)
       const { model, mode } = turn.options
       const preset = presetOf(mode)
+      ownerUntrusted ??= ownerUntrusts(config.cwd, env)
+      const untrusted = (config.inside?.() ?? true) || ownerUntrusted
       const common = {
         cwd: config.cwd,
         ...(model === "" ? {} : { model }),
@@ -958,7 +1035,7 @@ export function makeCodexDriver(
         config: {
           ...sandboxConfig,
           ...mcpConfig(config.threadTools),
-          ...trustConfig(config.cwd, config.inside?.() ?? true),
+          ...trustConfig(config.cwd, untrusted),
         },
       }
       const opened =

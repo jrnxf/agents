@@ -1,6 +1,8 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   realpathSync,
@@ -33,6 +35,17 @@ import { codexServerName } from "./map"
 
 const folders: string[] = []
 const drivers: { dispose(): Promise<void> }[] = []
+
+// Each driver reads the owner's Codex config (`ownerUntrusts`). The tests
+// give it a throwaway `CODEX_HOME`, never the real `~/.codex`.
+const codexHome = mkdtempSync(join(tmpdir(), "codex-home-"))
+const savedCodexHome = process.env["CODEX_HOME"]
+process.env["CODEX_HOME"] = codexHome
+afterAll(() => {
+  if (savedCodexHome === undefined) delete process.env["CODEX_HOME"]
+  else process.env["CODEX_HOME"] = savedCodexHome
+  rmSync(codexHome, { recursive: true, force: true })
+})
 
 afterEach(async () => {
   for (const driver of drivers.splice(0)) await driver.dispose()
@@ -920,6 +933,131 @@ test("a Codex thread tells Codex which folders to trust, and trusts no folder ab
   expect(levels(projectsOf(inner.dir, "thread/start"))).toEqual(
     expected(inner.dir, "untrusted"),
   )
+
+  // A thread whose folder comes to lie inside the folder of another thread
+  // between two turns trusts no folder at its next process start.
+  let flag = false
+  const later = recordingSink()
+  const flipped = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      ...boot("resume"),
+      startTurn("t2", answer("t2", "Back.")),
+    ],
+    later.sink,
+    { inside: () => flag },
+  )
+  await flipped.driver.start("turn-1", draft("d1", "Say hi."))
+  await later.ended("turn-1")
+  flipped.clock.advance(120_000)
+  const flipDeadline = Date.now() + 5_000
+  while (!later.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > flipDeadline) throw new Error("No exit.")
+    await Bun.sleep(10)
+  }
+  flag = true
+  await flipped.driver.start("turn-2", draft("d2", "Back?"))
+  await later.ended("turn-2")
+  expect(levels(projectsOf(flipped.dir, "thread/resume"))).toEqual(
+    expected(flipped.dir, "untrusted"),
+  )
+})
+
+// Bug: the trust table of the runner wins over the owner's own Codex config,
+// so a thread trusts a folder that the owner marked untrusted for Codex, and
+// its `.codex/config.toml` loads and starts an MCP command.
+test("a Codex thread keeps the owner's untrusted mark for its folder, matched as Codex matches it", async () => {
+  // The level that `thread/start` gives the thread folder, for the owner's
+  // config that `owner` writes, with the thread in `at` of a new repository.
+  const ownLevel = async (
+    owner: (dir: string) => string,
+    at = (dir: string) => dir,
+    into = codexHome,
+  ) => {
+    const dir = folder()
+    mkdirSync(join(dir, "sub"))
+    spawnSync("git", ["init", "-q", dir])
+    writeFileSync(join(into, "config.toml"), owner(dir))
+    const record = recordingSink()
+    const cwd = at(dir)
+    const made = make(
+      [...boot(), startTurn("t1", answer("t1", "Hi."))],
+      record.sink,
+      { inside: () => false, cwd },
+    )
+    await made.driver.start("turn-1", draft("d1", "Say hi."))
+    await record.ended("turn-1")
+    rmSync(join(into, "config.toml"))
+    const start = receivedBy(made.dir).find(
+      (one) => one.method === "thread/start",
+    )
+    const params = start?.params as
+      | { config?: Record<string, unknown> }
+      | undefined
+    const config = params?.config
+    const projects = (config?.["projects"] ?? {}) as Record<
+      string,
+      { trust_level?: string }
+    >
+    return projects[cwd]?.trust_level
+  }
+  const entry = (path: string, level: string) =>
+    `model = "x"\n[projects."${path}"]\ntrust_level = "${level}"\n`
+
+  // The real path, as Codex writes the key, and the given path.
+  expect(await ownLevel((dir) => entry(realpathSync(dir), "untrusted"))).toBe(
+    "untrusted",
+  )
+  expect(await ownLevel((dir) => entry(dir, "untrusted"))).toBe("untrusted")
+  // The root of the checkout, for a thread in a subfolder.
+  expect(
+    await ownLevel(
+      (dir) => entry(realpathSync(dir), "untrusted"),
+      (dir) => join(dir, "sub"),
+    ),
+  ).toBe("untrusted")
+  // An entry of the thread folder wins over one of the checkout root.
+  expect(
+    await ownLevel(
+      (dir) =>
+        entry(realpathSync(dir), "untrusted") +
+        entry(join(realpathSync(dir), "sub"), "trusted"),
+      (dir) => join(dir, "sub"),
+    ),
+  ).toBe("trusted")
+  // Codex matches keys exactly: a trailing slash is another folder.
+  expect(await ownLevel((dir) => entry(`${dir}/`, "untrusted"))).toBe("trusted")
+  // A file that does not parse counts as no entry.
+  expect(await ownLevel((dir) => entry(dir, "untrusted") + "[projects\n")).toBe(
+    "trusted",
+  )
+  // With CODEX_HOME unset or empty, the file is in `~/.codex` of the env that
+  // Codex gets, as Codex finds it.
+  const home = folder()
+  mkdirSync(join(home, ".codex"))
+  const saved = { codex: process.env["CODEX_HOME"], home: process.env["HOME"] }
+  process.env["HOME"] = home
+  try {
+    for (const unset of [undefined, ""]) {
+      if (unset === undefined) delete process.env["CODEX_HOME"]
+      else process.env["CODEX_HOME"] = unset
+      const level = await ownLevel(
+        (dir) => entry(dir, "untrusted"),
+        undefined,
+        join(home, ".codex"),
+      )
+      expect(level).toBe("untrusted")
+    }
+  } finally {
+    for (const [key, value] of [
+      ["CODEX_HOME", saved.codex],
+      ["HOME", saved.home],
+    ] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })
 
 // Bug: a start of Codex that throws before the spawn, as a missing

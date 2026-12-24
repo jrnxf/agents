@@ -34,7 +34,7 @@ Each run used a throwaway home folder, `CODEX_HOME` and git config, and made no 
 
 | Option | Result | Who does this |
 |---|---|---|
-| The runner sends a `projects` table at each `thread/start` and `thread/resume`: untrusted above the folder of the thread, trusted for that folder unless it lies inside the folder of another thread or the thread has no folder | Closes case 1 and the trust write on both systems. Keeps `AGENTS.md` and the top config. Case 2 waits for issue 29, step 4 | Codex CLI asks the user and keeps the answer in the same table. Claude Code keeps a trust mark for each folder |
+| The runner sends a `projects` table at each `thread/start` and `thread/resume`: untrusted above the folder of the thread, trusted for that folder unless it lies inside the folder of another thread, the thread has no folder, or the owner's own Codex config marks it untrusted | Closes case 1 and the trust write on both systems. Keeps `AGENTS.md` and the top config, and the owner's untrusted mark. Case 2 waits for issue 29, step 4 | Codex CLI asks the user and keeps the answer in the same table. Claude Code keeps a trust mark for each folder |
 | Every folder untrusted | Closes case 1 and case 2. No Codex thread reads `AGENTS.md` or a project config | Codex CLI in a folder marked untrusted |
 | A `CODEX_HOME` of the runner | Moves the trust line only. The nested config still loads. Loses the login and the settings of the owner | No data |
 | A deny rule for `**/.codex` in a permission profile | Holds on macOS. On Linux, a new `.codex` folder at any depth passes | The sandbox runtime of Claude Code protects its names at any depth, on Linux also a path that does not exist yet |
@@ -42,14 +42,15 @@ Each run used a throwaway home folder, `CODEX_HOME` and git config, and made no 
 
 ## What it does
 
-1. The Codex driver sends a `projects` table in the `config` of each `thread/start` and `thread/resume` (`trustConfig` in `runner/drivers/codex/driver.ts`). Each folder above the thread folder, up to `/`, is untrusted, for the given path and its real path. The thread folder is trusted, unless `inside` says it is not.
+1. The Codex driver sends a `projects` table in the `config` of each `thread/start` and `thread/resume` (`trustConfig` in `runner/drivers/codex/driver.ts`). Each folder above the thread folder, up to `/`, is untrusted, for the given path and its real path. The thread folder is trusted, unless `inside` says it is not, or the owner's own Codex config marks it untrusted (`ownerUntrusts`). The driver reads that config once, at its first process start, and only the `trust_level` of `projects`. It looks the folder up as Codex does: the thread folder, then the root of its checkout, then the main checkout of a linked worktree, each by its real path and then its given path, with exact keys. It finds the file as Codex does: in `CODEX_HOME` of the env that the driver gives Codex, or in `~/.codex` when `CODEX_HOME` is unset or empty. A missing file, a file that does not parse, or no entry leaves the thread folder trusted. The driver does not follow custom `project_root_markers` in the owner's config, so an `untrusted` on a custom project root does not carry to the thread.
 2. The core gives each driver `insideOtherThread` (`runner/core/core.ts`): true when the real folder of the thread is gone, or lies strictly inside the folder of another thread that is not archived (`threadFolders` and `writerOf` of `runner/repositories/thread-folders.ts`). `runner/main.ts` passes `inside` to the Codex driver: true for a thread with no folder, else `insideOtherThread`.
 3. The Claude driver denies `**/.codex/config.toml`, `**/.codex/hooks.json` and `**/.codex/rules/**` at any depth, and the same three in `~/.codex` and `CODEX_HOME` (case 3).
+   - A known gap, from the code only, not measured: the rules name files, so a rename may get past them. A thread runs `mkdir x`, writes `x/config.toml`, then runs `mv x .codex`. Issue 34, case 3, has the same gap for the git rules.
 
 ## Not in this issue
 
 - Case 2 closes with issue 29, step 4 (where a thread with no folder runs). If the owner picks "every folder untrusted", it closes here, at the price of `AGENTS.md`: a one-word change in `trustConfig`.
-- A thread that was deleted or archived leaves no folder in the store, so a `.codex` it wrote earlier counts for nothing.
+- An archived thread stays in the store, but `threadFolders` (`runner/repositories/thread-folders.ts`) skips it on purpose. So a `.codex/config.toml` that it wrote in `W/sub` is trusted by a later Codex thread in `W/sub`. A deleted thread leaves no row at all, with the same result. This gap is open. Its fix is not in this issue.
 - An ACP thread has no deny list (issue 24).
 - The owner's own `codex` in a subfolder loads a nested config when the owner trusted the repository there. Only Codex can protect a nested `.codex`.
 - The trusted lines that Codex wrote so far in the owner's `~/.codex/config.toml`. Only the owner can read that file.
