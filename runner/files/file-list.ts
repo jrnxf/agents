@@ -14,10 +14,14 @@
 //    `.git` part, and is a file or a folder (the rule of T3 Code). A path
 //    whose folder is not at its own real path is dropped, so nothing below
 //    a link is listed, even when a folder became a link after git ran.
+//    A path of git with an empty, `.`, `..` or `.git` part (in any case),
+//    a control or format character, or more than 4096 UTF-16 units, is
+//    dropped: an index that git did not write can hold such paths.
 // 3. 25,000 paths at most, 8 MiB of git output at most, and 5s for git.
 // 4. One list for each folder, kept 10s.
 import {
   FILE_LIST_MAX,
+  FILE_PATH_MAX,
   FILE_ROWS_MAX,
   fileQuerySchema,
   type FileAnswer,
@@ -279,6 +283,27 @@ async function lsFiles(
   }
 }
 
+/**
+ * A control or format character, such as a tab or a right-to-left
+ * override: the row would show a name that is not its path.
+ */
+const HIDDEN_CHARACTER = /[\p{Cc}\p{Cf}]/u
+
+/**
+ * Whether a path of git is a plain path inside the folder: no empty, `.`,
+ * `..` or `.git` part, in any case (the Mac folds case). An absolute path
+ * starts with an empty part. The rule of `submodulePaths`
+ * (runner/github/git.ts), but it drops a path that it would change, so a
+ * row is always the path that git gave, and it looks for `.git` in each
+ * part, as the link rule below does.
+ */
+function plainPath(path: string): boolean {
+  return path.split("/").every((part) => {
+    const lower = part.toLowerCase()
+    return lower !== "" && lower !== "." && lower !== ".." && lower !== ".git"
+  })
+}
+
 /** Whether `path` is a real path strictly inside the real folder `root`. */
 function inside(root: string, path: string): boolean {
   const base = root.endsWith(sep) ? root : root + sep
@@ -315,7 +340,8 @@ async function keep(
   async function kindOf(raw: string): Promise<FileRow | null> {
     // git ends a nested repository that it does not go into with `/`.
     const path = raw.endsWith("/") ? raw.slice(0, -1) : raw
-    if (path === "" || !(await plainParent(path))) return null
+    if (path.length > FILE_PATH_MAX || HIDDEN_CHARACTER.test(path)) return null
+    if (!plainPath(path) || !(await plainParent(path))) return null
     const full = join(folder, path)
     const info = await lstat(full).catch(() => null)
     if (info === null) return null

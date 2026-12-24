@@ -1,6 +1,7 @@
 // The tests of the file list of the @ list (thread protocol spec 5.25): each
 // one lists a folder of its own in a temp folder.
 import { afterEach, describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import {
   existsSync,
   mkdirSync,
@@ -85,6 +86,43 @@ function rows(answer: FileAnswer): string[] {
   return answer.files.map((row) => `${row.path} ${row.kind}`)
 }
 
+/** A big-endian number of `size` bytes, for the git index. */
+function number(value: number, size: 2 | 4): Buffer {
+  const bytes = Buffer.alloc(size)
+  if (size === 2) bytes.writeUInt16BE(value)
+  else bytes.writeUInt32BE(value)
+  return bytes
+}
+
+/**
+ * Writes a git index (version 2) that holds each name, with the blob of
+ * `ok.txt`. git refuses such names in `add`, `update-index` and
+ * `read-tree`, so the test writes the bytes.
+ */
+function writeIndex(folder: string, names: string[]) {
+  const hashed = Bun.spawnSync(["git", "hash-object", "-w", "ok.txt"], {
+    cwd: folder,
+    stdout: "pipe",
+  })
+  const blob = Buffer.from(hashed.stdout.toString().trim(), "hex")
+  const sorted = names.map((name) => Buffer.from(name)).toSorted(Buffer.compare)
+  const parts = [Buffer.from("DIRC"), number(2, 4), number(sorted.length, 4)]
+  for (const name of sorted) {
+    const entry = Buffer.concat([
+      Buffer.alloc(24),
+      number(0o100644, 4),
+      Buffer.alloc(12),
+      blob,
+      number(name.length, 2),
+      name,
+    ])
+    parts.push(entry, Buffer.alloc(8 - (entry.length % 8)))
+  }
+  const body = Buffer.concat(parts)
+  const sum = createHash("sha1").update(body).digest()
+  writeFileSync(join(folder, ".git", "index"), Buffer.concat([body, sum]))
+}
+
 describe("the file list", () => {
   test("lists the tracked and the untracked files, not the ignored or deleted ones", async () => {
     const folder = tempFolder()
@@ -143,6 +181,32 @@ describe("the file list", () => {
       "src folder",
       "src/x.ts file",
     ])
+  })
+
+  test("drops an index path that leaves the folder or names .git, and a name with a hidden character", async () => {
+    const outer = tempFolder()
+    const folder = join(outer, "repo")
+    write(outer, { "outside/secret.txt": "s" })
+    write(folder, {
+      "a.txt": "a",
+      "ok.txt": "ok",
+      "sub/.git/config": "c",
+      // A right-to-left override shows this name as "evilhs.txt".
+      "evil‮txt.sh": "e",
+      "tab\tname.txt": "t",
+    })
+    git(folder, "init", "--quiet")
+    writeIndex(folder, [
+      "../outside/secret.txt",
+      "sub/../../outside/secret.txt",
+      ".git/config",
+      ".GIT/config",
+      "sub/.git/config",
+      "./a.txt",
+      "a.txt",
+    ])
+
+    expect(rows(await find(folder))).toEqual(["a.txt file", "ok.txt file"])
   })
 
   test("runs no file system monitor and writes no trace2 file of the config", async () => {
