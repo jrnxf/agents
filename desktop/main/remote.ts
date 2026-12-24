@@ -5,6 +5,7 @@
 // The tunnel to its socket and the pairing with the hub come later, so the
 // card shows the result of the last connect.
 
+import { STOP_WAIT_MS } from "@jrnxf/agents/runner/launchd"
 import { dialog, type MessageBoxOptions } from "electron"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
@@ -50,8 +51,15 @@ import { fingerprintShaped, readHostKey, trustHostKey } from "./remote/trust"
 // The build (desktop/build.ts) sets it from the package.json of the repository.
 declare const AGENTS_VERSION: string
 
-/** How long "Remove from this Mac" waits for a stop before it forgets. */
-const FORGET_STOP_MS = 15_000
+/** The ssh `ConnectTimeout` of 10s, plus 5s for the script on the host. */
+const CONNECT_MARGIN_MS = 15_000
+
+/**
+ * How long "Remove from this Mac" waits for a stop before it forgets. It
+ * covers the whole wait of `stop` on the host, so a host that answers is
+ * never forgotten while its runner still stops.
+ */
+const FORGET_STOP_MS = STOP_WAIT_MS + CONNECT_MARGIN_MS
 
 /**
  * How long the install may take. The Mac binary is 225MB (measured, runner

@@ -34,6 +34,7 @@ import { parseStart, psEnv, sameStart } from "../drivers/claude/process"
 import { defaultDataFolder, SOCKET_FILE } from "../launchd/paths"
 import { readSmallFile } from "../launchd/starts"
 import { systemTool } from "../system/tools"
+import { STOP_WAIT_MS } from "./limits"
 
 /** The run file in the data folder. */
 export const RUN_FILE = "runner.json"
@@ -43,9 +44,6 @@ export const PLAIN_ENV = "AGENTS_RUNNER_PLAIN"
 
 /** How long `start` waits for the socket of a new runner. */
 export const START_WAIT_MS = 15_000
-
-/** How long `stop` waits, as `TimeoutStopSec=30` of the service (spec 5.18). */
-export const STOP_WAIT_MS = 30_000
 
 /** How long one read of `GET /v1/info` may take. The first one waits 3s. */
 const INFO_TIMEOUT_MS = 5_000
