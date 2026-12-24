@@ -374,6 +374,14 @@ test("the push texts of a runner thread", () => {
       { key: "entry:log-1:3", title: "Fix the login", body: "Failed" },
     ],
     [
+      "an answered approval, then a host stop with no result",
+      base([approval("a1", "Bash"), answered("a1")], {
+        state: "failed",
+        needsYou: true,
+      }),
+      null,
+    ],
+    [
       "a thread with no title",
       base([result("error")], {
         state: "failed",
