@@ -1360,6 +1360,10 @@ describe("the trust mark", () => {
     git(top, "config", "-f", oldConfig, "core.hooksPath", ".husky/_")
     expect(kind(top)).toBe("trusted")
     git(top, "config", "-f", oldConfig, "--unset", "core.hooksPath")
+    const away = relative(old, join(shared, "x.git"))
+    git(top, "config", "-f", oldConfig, "remote.origin.url", away)
+    expect(kind(top)).toBe("untrusted")
+    git(top, "config", "-f", oldConfig, "--unset", "remote.origin.url")
     git(
       top,
       "config",
@@ -2052,6 +2056,34 @@ describe("a git folder that another thread can write", () => {
     expect(h.core.log(inFolder.thread)).toBeNull()
   })
 
+  // An old remote file has no key, so the text names the file.
+  test("thread.create in a repository whose old remote file names a path in another thread's folder names the file", async () => {
+    const h = harness()
+    const writable = repository(tempFolder("runner-trust-writable-"))
+    await trust(h, writable)
+    expect((await h.core.command(create(h.core, writable))).state).toBe(
+      "accepted",
+    )
+    const folder = repository(tempFolder("runner-trust-repo-"))
+    mkdirSync(join(folder, ".git", "remotes"))
+    writeFileSync(
+      join(folder, ".git", "remotes", "leg"),
+      `URL: ${join(writable, "l.git")}\n`,
+    )
+    await trust(h, folder)
+
+    const inFolder = create(h.core, folder)
+    expect(await h.core.command(inFolder)).toEqual({
+      command: inFolder.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitFolderExposed,
+        message: `A thread in ${writable} can write the repository that .git/remotes/leg names as a remote. Archive or delete that thread, or remove that file.`,
+      },
+    })
+    expect(h.core.log(inFolder.thread)).toBeNull()
+  })
+
   // Git keeps the spelling of `--separate-git-dir`, and a macOS disk takes
   // a folder name in another case. A case-sensitive disk has no such path.
   const caseless = (() => {
@@ -2235,10 +2267,35 @@ describe("a git folder that another thread can write", () => {
       (writable) => [["branch.main.pushRemote", join(writable, "bare.git")]],
       () => "branch.main.pushremote",
     ],
+    // Bug: a remote could name the `.git` of a thread folder, which the
+    // sandbox guards only once it exists, and git takes `<path>.git` for
+    // `<path>`. Git decodes a `file://` address before it finds the path.
+    [
+      "the .git of another thread's folder",
+      (writable) => [["remote.origin.url", join(writable, ".git")]],
+      () => "remote.origin.url",
+    ],
+    [
+      "a path that git ends with .git",
+      (writable) => [["remote.origin.url", writable.slice(0, -".git".length)]],
+      () => "remote.origin.url",
+    ],
+    [
+      "a file:// remote with each / as %2F",
+      (writable) => [
+        [
+          "remote.origin.url",
+          `file://${join(writable, "a.git").replaceAll("/", "%2F")}`,
+        ],
+      ],
+      () => "remote.origin.url",
+    ],
   ]
   for (const [label, config, key] of remotes) {
     test(`a config that names a path in another thread's folder is refused (${label})`, () => {
-      const writable = tempFolder("runner-trust-writable-")
+      // A thread folder whose name ends with `.git`, as git adds it.
+      const writable = join(tempFolder("runner-trust-writable-"), "w.git")
+      mkdirSync(writable)
       const folder = repository(tempFolder("runner-trust-repo-"))
       for (const [name, value] of config(writable, folder)) {
         git(folder, "config", name, value)
@@ -2265,6 +2322,82 @@ describe("a git folder that another thread can write", () => {
     const { store, repositories } = marked(folder)
     addThread(store, folder)
     expect(repositories.trusted(folder).kind).toBe("trusted")
+  })
+
+  // Bug: git follows a `gitdir:` file at the path of a remote, and runs the
+  // hooks of the common git folder that `commondir` names, which could be
+  // in the folder of another thread.
+  test("a remote whose gitdir file or commondir leads into another thread's folder is refused", () => {
+    const writable = tempFolder("runner-trust-writable-")
+    const elsewhere = tempFolder("runner-trust-elsewhere-")
+    mkdirSync(join(elsewhere, "w"))
+    writeFileSync(
+      join(elsewhere, "w", ".git"),
+      `gitdir: ${join(writable, "w.git")}\n`,
+    )
+    mkdirSync(join(elsewhere, "c.git"))
+    writeFileSync(
+      join(elsewhere, "c.git", "commondir"),
+      `${join(writable, "c.git")}\n`,
+    )
+    for (const remote of ["w", "c.git"]) {
+      const folder = repository(tempFolder("runner-trust-repo-"))
+      git(folder, "config", "remote.origin.url", join(elsewhere, remote))
+      const { store, repositories } = marked(folder)
+      addThread(store, folder)
+      expect(repositories.trusted(folder).kind).toBe("trusted")
+      addThread(store, writable)
+      expect(repositories.trusted(folder)).toEqual({
+        kind: "exposed",
+        folder,
+        writer: writable,
+        key: "remote.origin.url",
+      })
+    }
+  })
+
+  // Bug: git 2.54 still reads a remote from an old `remotes/<name>` or
+  // `branches/<name>` file of the git folder, which the rule did not read.
+  test("an old remote file that names a path in another thread's folder is refused", () => {
+    const writable = tempFolder("runner-trust-writable-")
+    for (const [name, text] of [
+      ["remotes/leg", `URL: ${join(writable, "l.git")}\nPush: HEAD\n`],
+      ["branches/old", `${join(writable, "b.git")}#main\n`],
+    ] as const) {
+      const folder = repository(tempFolder("runner-trust-repo-"))
+      const file = join(folder, ".git", name)
+      mkdirSync(dirname(file))
+      writeFileSync(file, text)
+      const { store, repositories } = marked(folder)
+      addThread(store, folder)
+      expect(repositories.trusted(folder).kind).toBe("trusted")
+      addThread(store, writable)
+      expect(repositories.trusted(folder)).toEqual({
+        kind: "exposed",
+        folder,
+        writer: writable,
+        key: null,
+        file: join(".git", name),
+      })
+    }
+  })
+
+  // The rule cannot read an old remote folder that is a file, or one with
+  // more entries than it reads, so it does not trust the repository.
+  test("an old remote folder that the rule cannot read is not trusted", () => {
+    const unread = repository(tempFolder("runner-trust-repo-"))
+    writeFileSync(join(unread, ".git", "remotes"), "")
+    const many = repository(tempFolder("runner-trust-repo-"))
+    mkdirSync(join(many, ".git", "branches"))
+    for (let at = 0; at <= 64; at++) {
+      writeFileSync(join(many, ".git", "branches", `b${at}`), "")
+    }
+    const { store, repositories } = marked(unread, many)
+    addThread(store, unread)
+    expect(repositories.trusted(unread).kind).toBe("untrusted")
+    expect(repositories.trusted(many).kind).toBe("untrusted")
+    rmSync(join(many, ".git", "branches", "b64"))
+    expect(repositories.trusted(many).kind).toBe("trusted")
   })
 
   // A folderless thread runs in the home folder, so as a writer it would

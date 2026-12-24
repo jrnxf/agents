@@ -3,6 +3,7 @@
 import {
   lstatSync,
   opendirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -10,7 +11,15 @@ import {
   type Stats,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path"
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path"
 
 import {
   configPaths,
@@ -70,7 +79,8 @@ const MAX_HOPS = 40
  * null for them when the check cannot read them. `writerOf` gives the
  * folder of a thread whose agent can write a real path (`WriterOf`), and
  * `writer` keeps the one that the git check found, with `key`, the config
- * key that names the path, or null for a path of the git folder.
+ * key that names the path, or null for a path of the git folder, and
+ * `file`, the old remote file that names a remote with no key, or null.
  */
 type Check = {
   seen: Seen[]
@@ -81,6 +91,7 @@ type Check = {
   writerOf: WriterOf
   writer: string | null
   key: string | null
+  file: string | null
 }
 
 /**
@@ -104,6 +115,7 @@ function newCheck(writerOf: WriterOf = noWriter): Check {
     writerOf,
     writer: null,
     key: null,
+    file: null,
   }
 }
 
@@ -466,6 +478,24 @@ function ownSearch(
 const POINTER_LIMIT = 4096
 
 /**
+ * The path that the pointer file `file` names after `prefix`, with no line
+ * end, or null when it is not a file of `POINTER_LIMIT` bytes or less that
+ * starts with `prefix` and names a path.
+ */
+function pointerText(file: Seen, prefix: string): string | null {
+  if (!file.stat.isFile() || file.stat.size > POINTER_LIMIT) return null
+  let text: string
+  try {
+    text = readFileSync(file.path, "utf8")
+  } catch {
+    return null
+  }
+  if (!text.startsWith(prefix)) return null
+  const named = text.slice(prefix.length).replace(/[\r\n]+$/, "")
+  return named === "" ? null : named
+}
+
+/**
  * True when the pointer file `file` leads to the real folder `to` by a way
  * that no other user can change: git reads its text (after `prefix`, with
  * no line end), a path absolute or relative to the real folder `from`, and
@@ -481,16 +511,8 @@ function ownPointer(
   to: string,
   check: Check,
 ): boolean {
-  if (!file.stat.isFile() || file.stat.size > POINTER_LIMIT) return false
-  let text: string
-  try {
-    text = readFileSync(file.path, "utf8")
-  } catch {
-    return false
-  }
-  if (!text.startsWith(prefix)) return false
-  const named = text.slice(prefix.length).replace(/[\r\n]+$/, "")
-  if (named === "") return false
+  const named = pointerText(file, prefix)
+  if (named === null) return false
   const found = targetOf(from, named, check)
   if (found === null || found === "missing" || !found.stat.isDirectory()) {
     return false
@@ -628,11 +650,128 @@ function climbs(path: string): boolean {
 }
 
 /**
+ * The thread folder that holds the real path `path`, its top `.git`
+ * included: the writer of the path, or of the nearest folder above it that
+ * has one, as `writerOf` leaves out the `.git` of a thread folder.
+ */
+function threadOf(path: string, check: Check): string | null {
+  for (let at = path; ; at = dirname(at)) {
+    const writer = check.writerOf(at)
+    if (writer !== null || dirname(at) === at) return writer
+  }
+}
+
+/** The path `path` with its stat, which follows a link, or null. */
+function statOf(path: string): Seen | null {
+  try {
+    return { path, stat: statSync(path) }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The paths whose hooks git can run when it takes the absolute path `path`
+ * as a repository (`enter_repo`): the first of `<path>/.git`, `<path>`,
+ * `<path>.git/.git` and `<path>.git` that is a file or a git folder, the git
+ * folder that a `gitdir:` file there names, and the common git folder that
+ * the `commondir` of that git folder names. Each of the four counts, as an
+ * agent can make one that comes first later. A file that names no git
+ * folder adds nothing: git stops there.
+ */
+function repositoryWays(path: string): string[] {
+  const ways: string[] = []
+  for (const way of [
+    join(path, ".git"),
+    path,
+    `${path}.git/.git`,
+    `${path}.git`,
+  ]) {
+    ways.push(way)
+    const found = statOf(way)
+    if (found === null) continue
+    let gitDir = way
+    if (found.stat.isFile()) {
+      const named = pointerText(found, "gitdir: ")
+      if (named === null) continue
+      gitDir = resolve(dirname(way), named)
+      ways.push(gitDir)
+    } else if (!found.stat.isDirectory()) continue
+    const pointer = statOf(join(gitDir, "commondir"))
+    const common = pointer === null ? null : pointerText(pointer, "")
+    if (common !== null) ways.push(resolve(gitDir, common))
+  }
+  return ways
+}
+
+/** The most entries of an old remote folder that the rule reads. */
+const LEGACY_LIMIT = 64
+
+/**
+ * The old remote files of the common git folder `common` (`files`), and
+ * each address in them with its file, as git 2.54 reads them (remote.c):
+ * each `URL:` line of `remotes/<name>`, and the first line of
+ * `branches/<name>` up to a `#`. Git reads them for a remote that the
+ * config does not name. A file that is gone (a link to no file) names no
+ * address. Null when a folder holds more than `LEGACY_LIMIT` entries, or
+ * when the rule cannot read one.
+ */
+function legacyRemotes(
+  common: string,
+): { files: string[]; addresses: [string, string][] } | null {
+  const files: string[] = []
+  const addresses: [string, string][] = []
+  for (const kind of ["remotes", "branches"]) {
+    const folder = join(common, kind)
+    let names: string[]
+    try {
+      names = readdirSync(folder)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
+      return null
+    }
+    if (names.length > LEGACY_LIMIT) return null
+    for (const name of names) {
+      const file = join(folder, name)
+      files.push(file)
+      let text: string
+      try {
+        const stat = statSync(file)
+        // Git reads nothing from a folder.
+        if (!stat.isFile()) continue
+        if (stat.size > POINTER_LIMIT) return null
+        text = readFileSync(file, "utf8")
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
+        return null
+      }
+      // Text that is not UTF-8 names a path that the rule cannot spell.
+      if (text.includes("\uFFFD")) return null
+      const lines = text.split("\n")
+      if (kind === "branches") {
+        const line = (lines[0] ?? "").replaceAll(/^[\t-\r ]+|[\t-\r ]+$/g, "")
+        const address = line.split("#")[0] ?? ""
+        if (address !== "") addresses.push([address, file])
+        continue
+      }
+      // Git trims the space of C (`isspace`) after `URL:` and at the end.
+      for (const line of lines) {
+        const url = /^URL:[\t-\r ]*([^]*?)[\t-\r ]*$/.exec(line)?.[1]
+        if (url !== undefined) addresses.push([url, file])
+      }
+    }
+  }
+  return { files, addresses }
+}
+
+/**
  * True when each file and folder that the config of the git folder `gitDir`
  * names, read with git in the folder `base`, is the owner's alone: each
  * config file that git reads, each included file, each entry below
  * `core.hooksPath`, and each program that a command of the config names by
- * its path, and no thread can write a local repository that a remote names.
+ * its path, and no thread can write a local repository that a remote names
+ * (each path that git can take there, `repositoryWays`) or an old remote
+ * file of the common git folder `common` (`legacyRemotes`).
  * A relative program word counts from each folder in `from`.
  * In the config of a git folder that no work tree uses (`unused`), git
  * reads a relative `core.hooksPath` in the work tree that a later `git
@@ -647,13 +786,16 @@ function climbs(path: string): boolean {
 function ownConfig(
   base: string,
   gitDir: string,
+  common: string,
   from: ReadonlySet<string>,
   check: Check,
   unused = false,
 ): boolean {
   const text = readConfig(base, gitDir)
   if (text === null) return false
-  const named = configPaths(text, homedir())
+  const legacy = legacyRemotes(common)
+  if (legacy === null) return false
+  const named = configPaths(text, homedir(), legacy.addresses)
   if (named.unsafe) return false
   if (
     unused &&
@@ -672,7 +814,12 @@ function ownConfig(
   // folder. An included file or a program there does not: it can name any
   // command after the check, and the runner turns off only some of them.
   const work = spelled(base)
-  const exposed = (from: string, name: string, hooks = false): boolean => {
+  const exposed = (
+    from: string,
+    name: string,
+    hooks = false,
+    anyGit = false,
+  ): boolean => {
     const path = resolve(from, name)
     const ways = [spelled(path)]
     for (let at = path; dirname(at) !== at; at = dirname(at)) {
@@ -685,9 +832,10 @@ function ownConfig(
     }
     for (const way of ways) {
       if (hooks && covers(work, way)) continue
-      check.writer = check.writerOf(way)
+      check.writer = anyGit ? threadOf(way, check) : check.writerOf(way)
       if (check.writer !== null) {
         check.key = named.keys.get(name) ?? null
+        check.file = null
         return true
       }
     }
@@ -701,12 +849,29 @@ function ownConfig(
     if (exposed(base, hooks, true)) return false
     if (!ownFoundTree(targetOf(base, hooks, check), check)) return false
   }
-  // The owner's push to a local remote runs the hooks of that repository,
-  // which no option of the push turns off (`--no-verify`, `-c
-  // core.hooksPath`), so a remote counts as a hooks folder: one in the work
-  // tree is the threads' by design.
+  // Git reads an old remote file as it reads the config.
+  for (const file of legacy.files) {
+    if (exposed(base, file)) return false
+  }
+  // The owner's push to a local remote runs the hooks of the repository
+  // that git takes there, which no option of the push turns off
+  // (`--no-verify`, `-c core.hooksPath`). A thread folder must hold none of
+  // the paths that git can take (`repositoryWays`), its top `.git` included:
+  // the sandbox guards that `.git` only once it exists. A remote counts as a
+  // hooks folder: one in the work tree is the threads' by design.
   for (const remote of named.remotes) {
-    if (exposed(base, remote, true)) return false
+    for (const way of repositoryWays(resolve(base, remote))) {
+      if (!exposed(base, way, true, true)) continue
+      check.key = named.keys.get(remote) ?? null
+      const file = check.key === null ? named.legacy.get(remote) : undefined
+      check.file =
+        file === undefined
+          ? null
+          : covers(base, file)
+            ? relative(base, file)
+            : file
+      return false
+    }
   }
   for (const program of named.programs) {
     for (const folder of from) {
@@ -797,6 +962,7 @@ function ownGit(
       // disk spells it too (`spelled`).
       check.writer = check.writerOf(spelled(path))
       check.key = null
+      check.file = null
       if (check.writer !== null) return false
     }
   }
@@ -826,7 +992,9 @@ function ownGit(
   // alias with `!`), so a relative word counts from both.
   const base = top ?? own
   if (late(modules)) return false
-  if (!ownConfig(base, repository.gitDir, new Set([real, base]), check)) {
+  if (
+    !ownConfig(base, repository.gitDir, common, new Set([real, base]), check)
+  ) {
     return false
   }
   modules.configured.add(own)
@@ -844,7 +1012,9 @@ function ownGit(
     if (!modules.configured.has(root)) {
       if (late(modules)) return false
       modules.configured.add(root)
-      if (!ownConfig(root, root, new Set([real, base, root]), check, true)) {
+      if (
+        !ownConfig(root, root, root, new Set([real, base, root]), check, true)
+      ) {
         return false
       }
     }
@@ -908,7 +1078,12 @@ function ownAbove(real: string, check: Check): boolean {
  */
 export type Owned =
   | { own: true }
-  | { own: false; writer: string | null; key: string | null }
+  | {
+      own: false
+      writer: string | null
+      key: string | null
+      file?: string
+    }
 
 /**
  * Whether the mark on `mark` still trusts the real folder `real` below
@@ -940,7 +1115,12 @@ export function ownPath(
   if (ownAbove(mark, check) && ownGit(real, check) && !aclWrite(check.seen)) {
     return { own: true }
   }
-  return { own: false, writer: check.writer, key: check.key }
+  return {
+    own: false,
+    writer: check.writer,
+    key: check.key,
+    ...(check.file === null ? {} : { file: check.file }),
+  }
 }
 
 /**

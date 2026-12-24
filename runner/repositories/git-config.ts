@@ -33,7 +33,8 @@ import { ownerTool, trustedPath } from "../system/tools"
  * spells it (`core.hookspath`, `filter.LFSx.clean`). Git folds an old-style
  * subsection (`[filter.LFSx]`) to lower case, and the key follows git.
  * `remotes` gives each local repository that a remote of the config names
- * (`localPath`), absolute or relative to the root of the work tree.
+ * (`localPath`), absolute or relative to the root of the work tree, and
+ * `legacy` gives the old remote file that names a remote with no key.
  */
 export type ConfigPaths = {
   files: string[]
@@ -43,6 +44,7 @@ export type ConfigPaths = {
   commands: boolean
   keys: Map<string, string>
   remotes: string[]
+  legacy: Map<string, string>
 }
 
 /**
@@ -257,29 +259,35 @@ const REMOTE_KEY =
  * The path of the local repository that a remote address names, or null
  * for an address of the network or of a remote helper (`<name>::`). Git
  * takes an address with no `:`, or with a `/` before its first `:`, as a
- * path from the root of the work tree, and expands `~/`. A `file://`
- * address names the path from the `/` after its host, with each `%xx`
- * decoded. False when the rule cannot know the path: a `~name`, or a
- * `%xx` that is not UTF-8.
+ * path from the root of the work tree, and expands `~` and `~/`. Git
+ * decodes each `%xx` of a `file://` address first, and then takes the path
+ * from the first `/` after its host (`parse_connect_url`). False when the
+ * rule cannot know the path: a `~name`, a `%xx` that is not UTF-8, and a
+ * `file://` address with a `[` (a host that git reads another way) or a
+ * `%00` (which git keeps as it is).
  */
 function localPath(address: string, home: string): string | null | false {
   if (/^[a-z][a-z0-9+.-]*::/i.test(address)) return null
   const at = address.indexOf("://")
   if (at >= 0) {
-    const slash = address.indexOf("/", at + 3)
-    if (address.slice(0, at) !== "file" || slash < 0) return null
+    if (address.slice(0, at) !== "file") return null
+    let rest: string
     try {
-      return decodeURIComponent(
-        address.slice(slash).replaceAll(/%(?![0-9a-f]{2})/gi, "%25"),
+      rest = decodeURIComponent(
+        address.slice(at + 3).replaceAll(/%(?![0-9a-f]{2})/gi, "%25"),
       )
     } catch {
       return false
     }
+    if (rest.includes("[") || address.includes("%00")) return false
+    const slash = rest.indexOf("/")
+    return slash < 0 ? null : rest.slice(slash)
   }
   const colon = address.indexOf(":")
   const slash = address.indexOf("/")
   if (colon >= 0 && (slash < 0 || slash > colon)) return null
   if (/^~[^/]/.test(address)) return false
+  if (address === "~") return home
   return expandHome(address, home)
 }
 
@@ -288,16 +296,25 @@ function localPath(address: string, home: string): string | null | false {
  * --list` names. Each record is `file:<origin>`, a NUL, then the key, a
  * newline and the value, and a NUL. An include path is relative to the file
  * that holds it. `core.hooksPath` is relative to the work tree. An origin
- * that is not a file (`command line:`) names no path.
+ * that is not a file (`command line:`) names no path. Each address of an
+ * old remote file of the git folder (`legacy`, with its file) counts too.
  */
-export function configPaths(text: string, home: string): ConfigPaths {
+export function configPaths(
+  text: string,
+  home: string,
+  legacy: readonly (readonly [string, string])[] = [],
+): ConfigPaths {
   const fields = text.split("\0")
   const files = new Set<string>()
   const hooks = new Set<string>()
   const programs = new Set<string>()
   const keys = new Map<string, string>()
   const remotes = new Set<string>()
-  const addresses: [string, string][] = []
+  // Each address with the key that names it, or the old remote file.
+  const addresses: [string, string, boolean][] = legacy.map(
+    ([address, file]) => [address, file, true],
+  )
+  const legacyFiles = new Map<string, string>()
   const rewrites: [string, string, string][] = []
   const keyOf = (paths: Iterable<string>, key: string) => {
     for (const path of paths) if (!keys.has(path)) keys.set(path, key)
@@ -354,7 +371,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     // A push to a local repository runs its hooks. Git rewrites an address
     // that starts with the value of an `insteadOf` (an empty one matches
     // each address) to start with its base.
-    if (REMOTE_KEY.test(key)) addresses.push([value, named])
+    if (REMOTE_KEY.test(key)) addresses.push([value, named, false])
     if (base !== undefined) rewrites.push([base, value, named])
     if (value === "") continue
     // Git runs `git-remote-<vcs>` for a remote with a `vcs`, and a name with
@@ -403,24 +420,30 @@ export function configPaths(text: string, home: string): ConfigPaths {
   }
   // Each address counts as it is and with each rewrite, and so does each
   // base, as the rest of an address may come from another config.
-  const candidates: [string, string][] = [
-    ...addresses.flatMap(([address, key]) => [
-      [address, key] as [string, string],
+  const candidates: [string, string, boolean][] = [
+    ...addresses.flatMap(([address, key, old]) => [
+      [address, key, old] as [string, string, boolean],
       ...rewrites
         .filter(([, prefix]) => address.startsWith(prefix))
-        .map(([base, prefix, rewrite]): [string, string] => [
+        .map(([base, prefix, rewrite]): [string, string, boolean] => [
           base + address.slice(prefix.length),
           rewrite,
+          false,
         ]),
     ]),
-    ...rewrites.map(([base, , key]): [string, string] => [base, key]),
+    ...rewrites.map(([base, , key]): [string, string, boolean] => [
+      base,
+      key,
+      false,
+    ]),
   ]
-  for (const [address, key] of candidates) {
+  for (const [address, key, old] of candidates) {
     const path = localPath(address, home)
     if (path === false) unsafe = true
     else if (path !== null) {
       remotes.add(path)
-      keyOf([path], key)
+      if (!old) keyOf([path], key)
+      else if (!legacyFiles.has(path)) legacyFiles.set(path, key)
     }
   }
   return {
@@ -431,6 +454,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     commands,
     keys,
     remotes: [...remotes],
+    legacy: legacyFiles,
   }
 }
 
