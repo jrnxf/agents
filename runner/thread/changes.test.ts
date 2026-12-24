@@ -3,11 +3,14 @@
 import { afterEach, describe, expect, jest, test } from "bun:test"
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   utimesSync,
   watch,
@@ -121,15 +124,202 @@ describe("readChanges", () => {
   test("a read writes no index and lists no file whose only change is its time", async () => {
     // `GIT_OPTIONAL_LOCKS=0` does not stop the write of `git diff`.
     const folder = repository()
+    // Git gives a binary file counts of `-`, changed or not.
+    writeFileSync(join(folder, "b.bin"), Buffer.from([0, 1, 2]))
+    writeFileSync(join(folder, "c.bin"), Buffer.from([0, 1, 2]))
+    git(folder, "add", "b.bin", "c.bin")
+    git(folder, "commit", "-q", "-m", "binaries")
     const past = new Date(1_000_000_000_000)
     utimesSync(join(folder, "a.txt"), past, past)
+    utimesSync(join(folder, "b.bin"), past, past)
+    writeFileSync(join(folder, "c.bin"), Buffer.from([0, 1, 3]))
     const index = readFileSync(join(folder, ".git", "index"))
 
     const changes = await readChanges(folder)
 
-    expect(changes?.uncommitted.files).toEqual([])
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "c.bin", added: 0, removed: 0, binary: true },
+    ])
     expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(true)
   })
+
+  test("keeps a touched binary file whose eol conversion changes it, and runs no clean filter", async () => {
+    // `git diff` applies the conversion of the `text` attribute, so a hash of
+    // the raw bytes matches the old blob and would drop a real change.
+    const folder = repository()
+    writeFileSync(join(folder, "b.norm"), Buffer.from("\0a\r\nb\r\n"))
+    git(folder, "add", "b.norm")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.norm text filter=x\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    const marker = join(folder, ".git", "filter-ran")
+    git(folder, "config", "filter.x.clean", `touch "${marker}" && cat`)
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "b.norm"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "b.norm", added: 0, removed: 0, binary: true },
+    ])
+    expect(existsSync(marker)).toBe(false)
+    // The filter is live: a plain hash-object runs it.
+    git(folder, "hash-object", "b.norm")
+    expect(existsSync(marker)).toBe(true)
+  })
+
+  test("keeps a touched binary file whose index copy holds CRLF over an LF commit", async () => {
+    // `git hash-object` loads no index, so with `text=auto` it turns CRLF
+    // into LF, where the diff keeps the CR of the index copy.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\nb\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "lf")
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text=auto\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes", "--", ".gitattributes")
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
+  test("keeps a touched binary file when a .gitattributes that the index holds is gone", async () => {
+    // `git diff` reads the attributes of the index copy, and
+    // `git hash-object` does not.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    rmSync(join(folder, ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 0, removed: 1, deleted: true },
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
+  test("keeps a touched binary file when a staged .gitattributes that the diff does not list is gone", async () => {
+    // HEAD and the work tree have no `a/b/.gitattributes`, so the diff lists
+    // no row for it, but it reads the attributes of the index copy.
+    const folder = repository()
+    mkdirSync(join(folder, "a", "b"), { recursive: true })
+    writeFileSync(join(folder, "a", "b", "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "a/b/f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(
+      join(folder, "a", "b", ".gitattributes"),
+      "*.dat -diff text\n",
+    )
+    git(folder, "add", "a/b/.gitattributes")
+    rmSync(join(folder, "a", "b", ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "a", "b", "f.dat"), past, past)
+    // A literal pathspec would make `*/.gitattributes` miss the nested file.
+    const literal = process.env.GIT_LITERAL_PATHSPECS
+    process.env.GIT_LITERAL_PATHSPECS = "1"
+    try {
+      const changes = await readChanges(folder)
+
+      expect(changes?.uncommitted.files).toEqual([
+        { path: "a/b/f.dat", added: 0, removed: 0, binary: true },
+      ])
+    } finally {
+      if (literal === undefined) delete process.env.GIT_LITERAL_PATHSPECS
+      else process.env.GIT_LITERAL_PATHSPECS = literal
+    }
+  })
+
+  test("keeps a touched binary file when a sparse checkout leaves out a .gitattributes", async () => {
+    // Git reads the index copy of a skip-worktree file, and
+    // `git ls-files --deleted` does not list it.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    git(folder, "sparse-checkout", "set", "--no-cone", "/*", "!/.gitattributes")
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
+  test("keeps a touched binary file when a .gitattributes is a link", async () => {
+    // Git opens a `.gitattributes` without following a link, and reads the
+    // index copy instead.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    renameSync(join(folder, ".gitattributes"), join(folder, "shared"))
+    symlinkSync("shared", join(folder, ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 1, removed: 1 },
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+      { path: "shared", added: 1, removed: 0, new: true },
+    ])
+  })
+
+  // Root reads a file of mode 000.
+  test.skipIf(process.getuid?.() === 0)(
+    "keeps a touched binary file when a .gitattributes cannot be read",
+    async () => {
+      // Git reads the index copy when it cannot open the file. An old time and
+      // `core.trustctime=false` keep the index entry clean, so the diff lists
+      // no row for the file.
+      const folder = repository()
+      writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+      git(folder, "add", "f.dat")
+      git(folder, "commit", "-q", "-m", "crlf")
+      const attributes = join(folder, ".gitattributes")
+      const past = new Date(1_000_000_000_000)
+      writeFileSync(attributes, "*.dat -diff text\n")
+      utimesSync(attributes, past, past)
+      git(folder, "add", ".gitattributes")
+      git(folder, "commit", "-q", "-m", "attributes")
+      git(folder, "config", "core.trustctime", "false")
+      utimesSync(join(folder, "f.dat"), past, past)
+      chmodSync(attributes, 0o000)
+      try {
+        const changes = await readChanges(folder)
+
+        expect(changes?.uncommitted.files).toEqual([
+          { path: "f.dat", added: 0, removed: 0, binary: true },
+        ])
+      } finally {
+        chmodSync(attributes, 0o644)
+      }
+    },
+  )
 
   test("after a commit, the branch view keeps the file and the uncommitted view empties", async () => {
     const folder = repository()
