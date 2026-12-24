@@ -19,6 +19,7 @@ import {
   replayQuestions,
   type ResultEvent,
   type ThreadSummary,
+  turnFailed,
 } from "@jrnxf/agents/chat/protocol"
 
 import { readCopyRow, readPushEntries } from "../db/copy-reads"
@@ -134,6 +135,29 @@ function openCardIn(entries: readonly Entry[]): OpenCard | null {
 }
 
 /**
+ * Whether the last turn failed, by the rule that sets the state `failed` on
+ * the runner (`lastTurnFailed`). The summary facts follow that rule: no
+ * `lastResult` while the newest turn has none. A source with no facts
+ * leaves it to the status of the last result.
+ */
+function lastTurnFailedIn(summary: ThreadSummary, result: Entry): boolean {
+  const last = summary.lastResult
+  if (last === undefined) {
+    return (result.event as ResultEvent).status === "error"
+  }
+  return (
+    last !== null &&
+    turnFailed({
+      status: last.status,
+      subtype: last.subtype,
+      cancelled: last.cancelled === true,
+      denied: summary.lastCardAnswer?.answer === "deny",
+      limited: summary.limit !== null && summary.limit !== undefined,
+    })
+  )
+}
+
+/**
  * The push that a copy asks for now, or null. The same copy gives the same
  * key, so the claim sends each fact once.
  */
@@ -149,16 +173,25 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
 
   const result = entries.findLast((entry) => entry.event.type === "result")
   const card = openCardIn(entries)
-  // A failed turn comes first when its result is newer than the card: that
-  // card waits no more, even when no update closed it. A host stop fails a
-  // thread with no result, so a card after the last result still pushes.
-  if (
-    summary.needsYou &&
-    summary.state === "failed" &&
-    result !== undefined &&
-    (card === null || result.seq > card.entry.seq)
-  ) {
-    return push(result, PUSH_TEXT.failed)
+  // A card older than the last result waits no more, even when no update
+  // closed it. A card after the last result still pushes.
+  const cardWaits =
+    card !== null && (result === undefined || card.entry.seq > result.seq)
+  if (summary.needsYou && summary.state === "failed" && !cardWaits) {
+    if (result !== undefined && lastTurnFailedIn(summary, result)) {
+      return push(result, PUSH_TEXT.failed)
+    }
+    // A host stop writes no entry, and nor does a provider that is gone.
+    // The fact is the failed state after the last entry of the copy, at the
+    // time that the state took its name.
+    const at = summary.stateSince ?? summary.lastAt
+    return at === null || now - at > PUSH_MAX_AGE_MS
+      ? null
+      : {
+          key: `stop:${input.logId}:${summary.seq}`,
+          title,
+          body: PUSH_TEXT.failed,
+        }
   }
   if (summary.needsYou && card !== null) {
     // The tool name only: an argument of the tool can hold a secret, and a

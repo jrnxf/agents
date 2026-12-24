@@ -298,11 +298,11 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 |---|---|---|
 | `needsYou` became true: an approval | Title, then "Wants to <tool summary>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
 | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
-| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes (a failed turn pushes even when a card from before its result is still open) | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
+| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a host stop, a cut turn that waits, a limit stop, or a failed check that no agent fixes (a failed turn or a host stop pushes even when a card from before the last result is still open) | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
-- One push for each fact: the key is the thread id and the `seq` of the entry that made it.
+- One push for each fact: the key is the thread id and the `seq` of the entry that made it. A host stop writes no entry, so its key is `stop:<log id>:<seq>`, with the `seq` of the last entry at the stop, and its age is from `stateSince`.
 - The hub sends no push while an app streams that thread on the hub. The owner is looking at it.
 - The URL opens the thread: `/threads/:thread`.
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).

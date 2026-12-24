@@ -374,12 +374,45 @@ test("the push texts of a runner thread", () => {
       { key: "entry:log-1:3", title: "Fix the login", body: "Failed" },
     ],
     [
-      "an answered approval, then a host stop with no result",
+      "a host stop with no result",
       base([approval("a1", "Bash"), answered("a1")], {
         state: "failed",
         needsYou: true,
+        stateSince: now - HOUR,
       }),
-      null,
+      { key: "stop:log-1:3", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      "a host stop after a good turn",
+      base([result("success")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now - HOUR,
+        lastResult: {
+          turn: "turn-1",
+          status: "success",
+          subtype: "success",
+          at: now - HOUR,
+        },
+      }),
+      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      // The first stop pushed stop:log-1:2. The new turn has no result, so
+      // the facts give no last result.
+      "a second stop after a new turn",
+      base(
+        [result("success")],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR,
+          lastResult: null,
+          seq: 5,
+        },
+        { seq: 5 },
+      ),
+      { key: "stop:log-1:5", title: "Fix the login", body: "Failed" },
     ],
     [
       "a thread with no title",
