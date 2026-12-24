@@ -663,15 +663,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
   function noteShort(line: Connection, at: number): void {
     if (line.welcomedAt === null) return
     if (at - line.welcomedAt >= BACKOFF_RESET_MS) {
-      if (shortLines === 0) return
-      const lines =
-        shortLines === 1
-          ? "1 line that closed right after it opened"
-          : `${shortLines} lines that closed right after they opened`
-      log(
-        `The line to the hub ${line.paired.hub.name} is open, after ${lines}.`,
-      )
-      shortLines = 0
+      endRun(line)
       return
     }
     shortLines++
@@ -679,6 +671,17 @@ export function openHubLine(options: HubLineOptions): HubLine {
     log(
       `The hub ${line.paired.hub.name} closed the line right after it opened. The runner tries again with the backoff, and logs again when a line stays open.`,
     )
+  }
+
+  /** Ends a run of short lines, and logs its count. */
+  function endRun(line: Connection): void {
+    if (shortLines === 0) return
+    const lines =
+      shortLines === 1
+        ? "1 line that closed right after it opened"
+        : `${shortLines} lines that closed right after they opened`
+    log(`The line to the hub ${line.paired.hub.name} is open, after ${lines}.`)
+    shortLines = 0
   }
 
   async function frame(line: Connection, text: string): Promise<void> {
@@ -857,9 +860,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
         idle = timers.setTimeout(() => stop.abort(), idleMs)
       }
       touch()
+      const signals = [lineAbort.signal, stop.signal]
+      if (init?.signal) signals.push(init.signal)
       const response = await fetch(input, {
         ...init,
-        signal: AbortSignal.any([lineAbort.signal, stop.signal]),
+        signal: AbortSignal.any(signals),
       })
       touch()
       if (response.body === null) return response
@@ -997,14 +1002,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       line.steady = timers.setTimeout(() => {
         line.steady = null
         if (current !== line) return
-        const lines =
-          shortLines === 1
-            ? "1 line that closed right after it opened"
-            : `${shortLines} lines that closed right after they opened`
-        log(
-          `The line to the hub ${line.paired.hub.name} is open, after ${lines}.`,
-        )
-        shortLines = 0
+        endRun(line)
       }, BACKOFF_RESET_MS)
     }
     const items: IndexThread[] = []

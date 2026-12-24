@@ -19,6 +19,7 @@ import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { repositoryKey, type GithubClient } from "../github/client"
 import { ownerCommit } from "../github/commit"
+import { EXIT_TIMEOUT_S } from "../launchd/plist"
 import { providerModes } from "../providers"
 import {
   makeAcpAgents,
@@ -146,12 +147,13 @@ export type RunnerOptions = {
 
 /**
  * The longest time that a thread keeps its state from before a failed step
- * while it opens again (runner spec rule 3). It is the time that the launch
- * agent gives a stop of the runner (`ExitTimeOut`, 30s), which closes each
- * host by the same stop as a failed step. A stop and restart check that
- * take longer in total show the failure.
+ * while it opens again (runner spec rule 3). It is the stop time that the
+ * launch agent and the systemd unit give the runner (`EXIT_TIMEOUT_S`:
+ * `ExitTimeOut`, `TimeoutStopSec`), which closes each host by the same stop
+ * as a failed step. A stop and restart check that take longer in total show
+ * the failure.
  */
-export const REOPEN_HOLD_MS = 30_000
+export const REOPEN_HOLD_MS = EXIT_TIMEOUT_S * 1_000
 
 export type Runner = {
   /** The id of the runner, from the store (runner spec 5.2). */
@@ -707,10 +709,11 @@ export function startRunner(options: RunnerOptions): Runner {
       },
       onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
-        // The thread opens again next and resumes its turn, so the list
-        // keeps the state from before the failure. A failure inside the
-        // restart check leaves the thread stopped, and a failed delete
-        // resumes no turn: both show at once.
+        // The thread opens again next. Its restart rule resumes the turn
+        // when the setting of its place allows it (`resumesCutTurn`). Until
+        // the new host settles, the list keeps the state from before the
+        // failure. A failure inside the restart check leaves the thread
+        // stopped, and a failed delete resumes no turn: both show at once.
         if (hosts.get(thread) === host) {
           if (!recovering && resume) hold(thread)
           show(thread)
