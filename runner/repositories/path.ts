@@ -651,14 +651,47 @@ function ownConfig(
   const named = configPaths(text, homedir())
   if (named.unsafe) return false
   if (unused && (named.commands || named.hooks.some(climbs))) return false
+  // The agent of a thread can write each path in the folder of that thread
+  // (`writerOf`), and git reads or runs what the config names outside the
+  // sandbox. A path counts by its spelling on the disk, and so does each
+  // link on the way: the agent of a thread can swap a link in its folder.
+  // A hooks folder below `base` (the work tree, or a git folder that the
+  // check of the git folder read) counts as that check says: the threads
+  // write the work tree by design (`core.hooksPath=.husky`), and each git
+  // call of the runner turns the hooks off. An included file or a program
+  // there does not: it can name any command after the check, and the
+  // runner turns off only some of them.
+  const work = spelled(base)
+  const exposed = (from: string, name: string, hooks = false): boolean => {
+    const path = resolve(from, name)
+    if (hooks && covers(work, spelled(path))) return false
+    const ways = [spelled(path)]
+    for (let at = path; dirname(at) !== at; at = dirname(at)) {
+      try {
+        if (!lstatSync(at).isSymbolicLink()) continue
+      } catch {
+        continue
+      }
+      ways.push(join(spelled(dirname(at)), basename(at)))
+    }
+    for (const way of ways) {
+      if (hooks && covers(work, way)) continue
+      check.writer = check.writerOf(way)
+      if (check.writer !== null) return true
+    }
+    return false
+  }
   for (const file of named.files) {
+    if (exposed(base, file)) return false
     if (!ownFound(targetOf(base, file, check), check)) return false
   }
   for (const hooks of named.hooks) {
+    if (exposed(base, hooks, true)) return false
     if (!ownFoundTree(targetOf(base, hooks, check), check)) return false
   }
   for (const program of named.programs) {
     for (const folder of from) {
+      if (exposed(folder, program)) return false
       if (!ownProgram(folder, program, check)) return false
     }
   }
@@ -739,7 +772,11 @@ function ownGit(
   if (inside === null) {
     const paths = [own, common, ...(top === null ? [] : [join(top, ".git")])]
     for (const path of paths) {
-      check.writer = check.writerOf(path)
+      // The thread folders are real paths, as the disk spells them. Git
+      // keeps the spelling that it was given (`--separate-git-dir=/A/x`
+      // on a disk that spells the folder `a`), so the path counts as the
+      // disk spells it too (`spelled`).
+      check.writer = check.writerOf(spelled(path))
       if (check.writer !== null) return false
     }
   }

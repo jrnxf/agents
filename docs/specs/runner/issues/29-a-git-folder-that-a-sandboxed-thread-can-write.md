@@ -30,7 +30,11 @@ The live proof, before the fix (Linux, Codex CLI 0.172.0, git 2.54.0, a throwawa
 
 Variant 3 needs no second thread, and no trust rule can close it, as the read runs between two checks. PR 769 closed it in the runner's own read of the changes: that read now runs no command of the git config. After 769 the runner's read wrote no marker in any of the three variants.
 
-The fix of case 1 is in the trust rule (spec section 5.11). The rule refuses a repository when the folder of another thread that is not archived holds its git folder, its common git folder or the `.git` at the root of its work tree, outside the `.git` at the top of that folder. `threadFolders` and `writerOf` in `runner/repositories/thread-folders.ts` give the folders and the test. The refusal is `git_folder_exposed`. The code is not released yet: the owner confirms the name before the next release.
+The fix of case 1 is in the trust rule (spec section 5.11). The rule refuses a repository when the folder of a thread that is not archived holds its git folder, its common git folder or the `.git` at the root of its work tree, outside the `.git` at the top of that folder. `threadFolders` and `writerOf` in `runner/repositories/thread-folders.ts` give the folders and the test. The refusal is `git_folder_exposed`. The security review of the first round added three cases:
+
+- The rule compares each git path as the disk spells it. Git keeps the spelling of `--separate-git-dir=/A/sep.git`, and a macOS disk takes it for the folder `a`, so the plain compare of the strings missed it.
+- The folder of the thread itself counts, also at `thread.create`. The agent of a thread in a bare repository (`x.git`) writes its config and hooks. Before, such a thread was accepted at its create and refused at its next turn. The refusal then says "This thread".
+- A file, a hooks folder or a program that the config of the repository names (`include.path`, `core.hooksPath`, a command) counts too, and so does each link on the way to it, as the agent can swap a link in its folder. A hooks folder in the work tree of the repository counts as before, so `core.hooksPath=.husky` stays trusted: each git call of the runner sets `core.hooksPath=/dev/null`. An included file or a program in the work tree is refused, also for the thread itself. Its agent can rewrite the file after the check with any command, and the runner turns off only the hooks, the file system monitor, maintenance and gc on each call (`SAFE_CONFIG`), plus diff programs, text conversion and filters in its read of the changes. Nothing skips includes. The code is not released yet: the owner confirms the name before the next release.
 
 The same steps on the fix, with the network blocked: the trust rule refused thread B in variants 1 and 2 before the plant, as `git_folder_exposed` with the folder of A. In variant 3 it refused the repository at the check after the plant. The runner's read wrote no marker in any variant. The owner's own `git status` in the folder of B still ran the marker in each variant.
 
@@ -38,6 +42,9 @@ What stays open:
 
 - The rule knows no history. After thread A is archived or deleted, the repository is trusted again, with what A changed. The owner's own git in a shell or an editor, and a later thread with no sandbox that runs git there, can then run it.
 - A thread whose repository becomes exposed is refused at its next turn, not at the start of the other thread.
+- A link on the way to a path that the config names counts only when it is on the path as the config spells it. A link that the owner made from a folder of the owner's to a link in the folder of a thread is not followed hop by hop.
+- The test of the spelling runs only on a disk that takes a name in another case (macOS). It skips on Linux and in CI.
+- A command of the repository config with a quoted word that holds a `/` and does not start with `/` refuses its own thread, as the rule reads that word as a path in the work tree. An example is a local alias `!sh -c 'git log origin/main'`. The rule reads only the repository config, not the global one.
 - Case 2.
 - A follow-up: a Codex permission profile with each known nested `.git` as read-only. Codex 0.172.0 takes an exact path (`"sub/.git" = "read"`) and refuses a glob for anything but `deny`, and a `deny` glob blocked nothing in the probe. It would also guard the owner's own git for the known folders. It needs a new way to send the mode of each turn, and a check on Codex 0.167.1 and macOS.
 

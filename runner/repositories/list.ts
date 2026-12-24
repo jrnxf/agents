@@ -172,8 +172,11 @@ export function makeRepositories(
       // above the mark, must be the owner's alone, now: another user could
       // have opened one, or made one again, since the mark (`ownPath`). No
       // other thread may write its git folder: a thread can have started in
-      // a folder above it since the last check.
-      const folders = threadFolders(store)
+      // a folder above it since the last check. The folder of this thread
+      // counts first, also before the thread exists (`thread.create`): its
+      // own agent can write a git folder below it, as of a bare repository.
+      const others = threadFolders(store).filter((folder) => folder !== real)
+      const folders = [real, ...others]
       const writer = (path: string) => writerOf(folders, path)
       let exposed: string | null = null
       for (const row of store.repositories()) {

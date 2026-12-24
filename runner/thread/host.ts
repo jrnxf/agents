@@ -682,9 +682,16 @@ const missingRefusal: Refusal = {
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
   if (trust.kind === "untrusted") return untrustedRefusal
+  if (trust.writer === trust.folder) {
+    return {
+      code: REFUSAL.gitFolderExposed,
+      message:
+        "This thread can write the git folder of its repository, or a file that its git config names. Start the thread in the work tree of the repository instead.",
+    }
+  }
   return {
     code: REFUSAL.gitFolderExposed,
-    message: `A thread in ${trust.writer} can write the git folder of this repository. Archive or delete that thread, or move the repository out of that folder.`,
+    message: `A thread in ${trust.writer} can write the git folder of this repository, or a file that its git config names. Archive or delete that thread, or move the repository and its git files out of that folder.`,
   }
 }
 
