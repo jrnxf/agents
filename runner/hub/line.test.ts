@@ -8,7 +8,13 @@
 //
 // A fake socket, a fake hub pairing with the rules of `pairing.ts`, and a
 // fake clock whose timers fire only when a test moves it.
-import { PROTOCOL_VERSION, REFUSAL } from "@jrnxf/agents/chat/protocol"
+import {
+  type Entry,
+  type Log,
+  PROTOCOL_VERSION,
+  REFUSAL,
+  type ThreadSummary,
+} from "@jrnxf/agents/chat/protocol"
 import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -16,6 +22,7 @@ import { join } from "node:path"
 
 import { makeAttachmentStore } from "../attachments/store"
 import { openStore } from "../store/store"
+import { FILE_RETRY, HUB_OWNER } from "./files"
 import {
   openHubLine,
   type Connect,
@@ -541,28 +548,76 @@ test("a read of before that finds no hub keeps the wake timer of a new pairing",
   await line.stop()
 })
 
+type FileRoute = (request: Request) => Response | Promise<Response>
+
 /**
  * A line with a real attachment store, paired with a local hub whose file
  * route is `files`. Its core refuses a message whose file the Mac does not
- * hold, as the thread host does.
+ * hold, as the thread host does. `other` is the file route of a second hub,
+ * `hub-2`, that the runner can pair with.
  */
-function startFileLine(
-  files: (request: Request) => Response | Promise<Response>,
-) {
+function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
   const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: files })
+  const other =
+    input.other === undefined
+      ? null
+      : Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: input.other })
   const folder = mkdtempSync(join(tmpdir(), "runner-line-files-"))
   const rows = openStore({ folder })
   const attachments = makeAttachmentStore({ folder, rows: rows.attachments })
-  const paired: PairedFile = { ...PAIRED, url: hub.url.origin }
+  const idAt = (url: string) =>
+    other !== null && url === other.url.origin ? "hub-2" : PAIRED.hub.id
+  let paired: PairedFile | null = { ...PAIRED, url: hub.url.origin }
   const pairing: HubPairing = {
     ...fakePairing().pairing,
+    state: async () =>
+      paired === null
+        ? { state: "none" }
+        : { state: "paired", url: paired.url, hub: paired.hub, line: false },
+    pair: async (body) => {
+      const url = new URL(body.url).origin
+      paired = {
+        ...PAIRED,
+        url,
+        hub: { id: idAt(url), name: "Hub" },
+        credential: "agr_other",
+      }
+      return pairing.state()
+    },
+    leave: async () => {
+      paired = null
+      return { state: "none" }
+    },
     line: async () => paired,
+    hubIdAt: async (url) => idAt(url),
   }
   const sent: unknown[] = []
   const sockets: FakeSocket[] = []
   const clock = fakeClock()
+  // The logs of the threads of the Mac, by thread id.
+  const logs = new Map<string, Log>()
+  const summaryOf = (thread: string, log: Log): ThreadSummary => ({
+    id: thread,
+    runner: core.id,
+    state: "idle",
+    needsYou: false,
+    place: {},
+    provider: "claude",
+    model: "model",
+    firstAt: null,
+    lastAt: null,
+    seq: log.entries.length,
+    archived: false,
+  })
   const withFiles: LineCore = {
     ...core,
+    threads: () => [...logs].map(([thread, log]) => summaryOf(thread, log)),
+    logAfter: (thread, after, limit) => {
+      const log = logs.get(thread)
+      return log === undefined
+        ? null
+        : { id: log.id, entries: log.entries.slice(after, after + limit) }
+    },
     attachments,
     command: async (command) => {
       const named =
@@ -601,8 +656,38 @@ function startFileLine(
     answer(last(sockets), {
       type: "welcome",
       version: PROTOCOL_VERSION,
-      hub: PAIRED.hub.id,
+      hub: paired?.hub.id,
     })
+  /** A thread of the Mac whose log holds `entries`. */
+  const thread = (entries: Entry[]) => {
+    const id = crypto.randomUUID()
+    logs.set(id, { id: `log-${id}`, entries })
+    return id
+  }
+  const hear = async (frame: Record<string, unknown>) => {
+    last(sockets).on.message(JSON.stringify(frame))
+    await settle()
+  }
+  /** The hub asks for the log of `id` after `seq`. */
+  const want = (id: string, seq = 0) => hear({ type: "want", thread: id, seq })
+  /**
+   * The hub acks the last batch of `id` that the line sent, up to its last
+   * entry, or up to `seq` of `log` when the test names them.
+   */
+  const ack = async (id: string, at: { seq?: number; log?: string } = {}) => {
+    const batch = sent.findLast(
+      (frame) =>
+        (frame as { type?: unknown }).type === "entries" &&
+        (frame as { thread?: unknown }).thread === id,
+    ) as { log: string; entries: Entry[] } | undefined
+    if (batch === undefined) throw new Error("The line sent no batch.")
+    await hear({
+      type: "ack",
+      thread: id,
+      log: at.log ?? batch.log,
+      seq: at.seq ?? batch.entries.at(-1)?.seq ?? 0,
+    })
+  }
   /** Sends a `message.send` of `thread` down the line, with these files. */
   const command = (thread: string, files: { id: string; bytes: number }[]) => {
     const id = crypto.randomUUID()
@@ -646,8 +731,22 @@ function startFileLine(
     rows.close()
     rmSync(folder, { recursive: true, force: true })
     await hub.stop(true)
+    await other?.stop(true)
   }
-  return { clock, sockets, welcome, command, receipt, stop }
+  return {
+    line,
+    clock,
+    sockets,
+    attachments,
+    other,
+    welcome,
+    thread,
+    want,
+    ack,
+    command,
+    receipt,
+    stop,
+  }
 }
 
 // Bug: the hub keeps the file of a phone message, and the line passed the
@@ -706,6 +805,201 @@ test("a file that the hub never sends stops its thread after the line closes", a
       thread,
       receipt: { command: next, state: "accepted" },
     })
+  } finally {
+    await files.stop()
+  }
+})
+
+/** An entry of a message of the owner with this image. */
+function imageEntry(seq: number, file: { id: string; bytes: number }): Entry {
+  return {
+    seq,
+    at: seq,
+    event: {
+      type: "user.message",
+      text: "Look at this.",
+      attachments: [{ ...file, name: "photo.png", kind: "image" }],
+    },
+  }
+}
+
+/** Waits up to 2s for `done`. */
+async function until(done: () => boolean) {
+  for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(5)
+}
+
+const photo = () => new TextEncoder().encode("the bytes of a photo")
+
+// Bug: no code sent the files of a copied thread to the hub, so the phone
+// showed "On the Mac. Not copied yet." for each image of a Mac thread, even
+// while the Mac was awake (hub copy spec 5.10).
+test("an image of a copied thread reaches the hub after its batch is acked", async () => {
+  const puts: { path: string; auth: string | null; body: string }[] = []
+  const files = startFileLine(async (request) => {
+    puts.push({
+      path: new URL(request.url).pathname,
+      auth: request.headers.get("authorization"),
+      body: await request.text(),
+    })
+    return new Response("{}", { status: 201 })
+  })
+  try {
+    const image = await files.attachments.put(photo(), "photo.png")
+    const thread = files.thread([imageEntry(1, image)])
+    await settle()
+    await files.welcome()
+    await files.want(thread)
+    // The batch is out, and the copy does not hold it yet.
+    await Bun.sleep(50)
+    expect(puts).toEqual([])
+    await files.ack(thread)
+    await until(() => puts.length > 0)
+
+    expect(puts).toEqual([
+      {
+        path: `/v1/runner/files/${image.id}`,
+        auth: `Bearer ${PAIRED.credential}`,
+        body: "the bytes of a photo",
+      },
+    ])
+  } finally {
+    await files.stop()
+  }
+})
+
+// The owner removed the hub: its files must not go to it after the leave,
+// and the hub holds none of them in the store of the Mac.
+test("the files of a runner that leaves the hub stay on the Mac", async () => {
+  let puts = 0
+  const files = startFileLine(() => {
+    puts += 1
+    return new Response("", { status: 503 })
+  })
+  try {
+    const image = await files.attachments.put(photo(), "photo.png")
+    const thread = files.thread([imageEntry(1, image)])
+    await settle()
+    await files.welcome()
+    await files.want(thread)
+    await files.ack(thread)
+    await until(() => puts > 0)
+    await files.line.leave()
+    // The next try of the file would come after the first wait.
+    await Bun.sleep(FILE_RETRY.firstMs + 500)
+
+    expect(puts).toBe(1)
+    expect(files.attachments.held(HUB_OWNER)).toEqual([])
+  } finally {
+    await files.stop()
+  }
+})
+
+// The owner paired with another hub while a put to the first hub hung: the
+// file must go to the new hub, and nothing more to the first one.
+test("a runner that pairs with another hub sends its files to that hub only", async () => {
+  let first = 0
+  const asked = Promise.withResolvers<void>()
+  const second: { auth: string | null; body: string }[] = []
+  const files = startFileLine(
+    () => {
+      first += 1
+      asked.resolve()
+      return new Promise<Response>(() => {})
+    },
+    {
+      other: async (request) => {
+        second.push({
+          auth: request.headers.get("authorization"),
+          body: await request.text(),
+        })
+        return new Response("{}", { status: 201 })
+      },
+    },
+  )
+  try {
+    const other = files.other
+    if (other === null) throw new Error("No second hub.")
+    const image = await files.attachments.put(photo(), "photo.png")
+    const thread = files.thread([imageEntry(1, image)])
+    await settle()
+    await files.welcome()
+    await files.want(thread)
+    await files.ack(thread)
+    await asked.promise
+    await files.line.pair({ url: other.url.origin, code: "123456" })
+    await settle()
+    await files.welcome()
+    await files.want(thread)
+    await files.ack(thread)
+    await until(() => second.length > 0)
+
+    expect(second).toEqual([
+      { auth: "Bearer agr_other", body: "the bytes of a photo" },
+    ])
+    expect(first).toBe(1)
+  } finally {
+    await files.stop()
+  }
+})
+
+// A put must wait while no line got `welcome`, and go after the next one.
+// Only the entries that an ack of their own log covers name files for the
+// hub.
+test("an image waits while the line is down and goes after the next welcome", async () => {
+  const puts: {
+    path: string
+    status: number
+    auth: string | null
+    body: string
+  }[] = []
+  const files = startFileLine(async (request) => {
+    const status = puts.length === 0 ? 503 : 201
+    puts.push({
+      path: new URL(request.url).pathname,
+      status,
+      auth: request.headers.get("authorization"),
+      body: await request.text(),
+    })
+    return new Response("{}", { status })
+  })
+  try {
+    const first = await files.attachments.put(photo(), "a.png")
+    const second = await files.attachments.put(
+      new TextEncoder().encode("the bytes of another photo"),
+      "b.png",
+    )
+    const thread = files.thread([imageEntry(1, first), imageEntry(2, second)])
+    await settle()
+    await files.welcome()
+    await files.want(thread)
+    // The hub holds the first entry of the batch, not the second.
+    await files.ack(thread, { seq: 1 })
+    await until(() => puts.length > 0)
+    files.sockets.at(-1)?.on.close(1006, true)
+    // A new socket opens, and it gets no `welcome` yet.
+    await files.clock.advance(60_000)
+    expect(files.sockets.length).toBeGreaterThan(1)
+    // The try after the first wait finds no line that got `welcome`.
+    await Bun.sleep(FILE_RETRY.firstMs + 500)
+    expect(puts).toHaveLength(1)
+    expect(files.attachments.held(HUB_OWNER)).toEqual([first.id])
+
+    // The `welcome` alone sends the file: no new ack.
+    await files.welcome()
+    await until(() => puts.length > 1)
+    await until(() => files.attachments.held(HUB_OWNER).length === 0)
+    expect(files.attachments.held(HUB_OWNER)).toEqual([])
+    // The batch of the second entry, then an ack of another log.
+    await files.want(thread, 1)
+    await files.ack(thread, { log: "log-other", seq: 2 })
+    await Bun.sleep(200)
+
+    const path = `/v1/runner/files/${first.id}`
+    const auth = `Bearer ${PAIRED.credential}`
+    expect(puts).toEqual([
+      { path, status: 503, auth, body: "the bytes of a photo" },
+      { path, status: 201, auth, body: "the bytes of a photo" },
+    ])
   } finally {
     await files.stop()
   }
