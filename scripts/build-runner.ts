@@ -1,20 +1,24 @@
 // Builds the runner binary (runner issue 07, item 2): one executable for
-// each Mac CPU, with `bun build --compile`. The desktop app carries it, and
-// the shell copies it to `bin/agents-runner` in the data folder.
+// each target, with `bun build --compile`. The desktop app carries the Mac
+// binary of its CPU, and the shell copies it to `bin/agents-runner` in the
+// data folder. A Linux binary runs on a machine that the Mac app adds over
+// SSH (runner spec 5.18). It needs glibc: a musl system such as Alpine is
+// out of scope.
 //
-//   bun scripts/build-runner.ts [--out dist/runner] [--target arm64|x64]
-//     [--build <id>]
+//   bun scripts/build-runner.ts [--out dist/runner]
+//     [--target arm64|x64|linux-x64|linux-arm64] [--build <id>]
 //
-// With no `--target`, it builds both. `--build` names the build in the log
-// of the runner. It defaults to the commit of the checkout.
+// `arm64` and `x64` are the Mac targets. With no `--target`, it builds both
+// Mac targets. `--build` names the build in the log of the runner. It
+// defaults to the commit of the checkout.
 //
 // The Agent SDK finds its Claude Code CLI with `require.resolve`, which
 // fails inside a compiled binary: measured on 2026-12-20, the binary threw
 // "Native CLI binary for darwin-arm64 not found". So each binary embeds the
-// CLI of the SDK's own platform package (the SDK's README, "Compiled
-// binaries"), and `runner/main.ts` extracts it at start. A package that
-// `bun install` skipped for this CPU comes from the npm registry, checked
-// against the integrity hash of `bun.lock`.
+// CLI of the SDK's package for its own OS and CPU (the SDK's README,
+// "Compiled binaries"), and `runner/main.ts` extracts it at start. A
+// package that `bun install` skipped for this machine comes from the npm
+// registry, checked against the integrity hash of `bun.lock`.
 //
 // The embed is zstd-compressed, as the vendor ships the same CLI
 // (`claude.zst`). Level 19 gives the vendor's size: 125 MiB for the 366 MiB
@@ -34,8 +38,16 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 
-const targets = { arm64: "bun-darwin-arm64", x64: "bun-darwin-x64" } as const
-type Cpu = keyof typeof targets
+type Os = "darwin" | "linux"
+type Cpu = "arm64" | "x64"
+
+/** The targets with no OS name are the Mac ones, as the desktop pack asks. */
+const targets: Record<string, { os: Os; cpu: Cpu }> = {
+  arm64: { os: "darwin", cpu: "arm64" },
+  x64: { os: "darwin", cpu: "x64" },
+  "linux-x64": { os: "linux", cpu: "x64" },
+  "linux-arm64": { os: "linux", cpu: "arm64" },
+}
 
 const root = resolve(import.meta.dir, "..")
 
@@ -50,13 +62,19 @@ async function commit(): Promise<string> {
   return (await run.exited) === 0 && out !== "" ? out : "dev"
 }
 
-/** The name and the version of the CLI package of one CPU, from bun.lock. */
-function cliPackage(cpu: Cpu): {
+/**
+ * The name and the version of the CLI package of one OS and CPU, from
+ * bun.lock. On Linux it is the glibc package.
+ */
+function cliPackage(
+  os: Os,
+  cpu: Cpu,
+): {
   name: string
   version: string
   sha512: string
 } {
-  const name = `@anthropic-ai/claude-agent-sdk-darwin-${cpu}`
+  const name = `@anthropic-ai/claude-agent-sdk-${os}-${cpu}`
   const lock = readFileSync(join(root, "bun.lock"), "utf8")
   const line = lock
     .split("\n")
@@ -69,19 +87,19 @@ function cliPackage(cpu: Cpu): {
 }
 
 /**
- * The path of the Claude Code CLI for one CPU: the installed package, or a
- * copy from the registry with the hash of bun.lock.
+ * The path of the Claude Code CLI for one OS and CPU: the installed
+ * package, or a copy from the registry with the hash of bun.lock.
  */
-async function cliFile(cpu: Cpu, scratch: string): Promise<string> {
+async function cliFile(os: Os, cpu: Cpu, scratch: string): Promise<string> {
   const installed = join(
     root,
     "node_modules",
     "@anthropic-ai",
-    `claude-agent-sdk-darwin-${cpu}`,
+    `claude-agent-sdk-${os}-${cpu}`,
     "claude",
   )
   if (existsSync(installed)) return installed
-  const { name, version, sha512 } = cliPackage(cpu)
+  const { name, version, sha512 } = cliPackage(os, cpu)
   const base = name.split("/")[1] ?? name
   const url = `https://registry.npmjs.org/${name}/-/${base}-${version}.tgz`
   const response = await fetch(url)
@@ -91,7 +109,7 @@ async function cliFile(cpu: Cpu, scratch: string): Promise<string> {
   if (got !== sha512) {
     throw new Error(`${url} does not match the hash of bun.lock.`)
   }
-  const folder = join(scratch, cpu)
+  const folder = join(scratch, `${os}-${cpu}`)
   mkdirSync(folder, { recursive: true })
   const tarball = join(folder, "package.tgz")
   await Bun.write(tarball, bytes)
@@ -146,17 +164,19 @@ async function compressedCli(
   return { file, sha256, size: plain.length }
 }
 
-/** Builds one binary. It gives back its path. */
+/** Builds one binary, for macOS unless `os` says Linux. It gives back its path. */
 export async function buildRunner(options: {
   out: string
+  os?: Os
   cpu: Cpu
   build: string
 }): Promise<string> {
-  const file = join(options.out, `agents-runner-darwin-${options.cpu}`)
+  const os = options.os ?? "darwin"
+  const file = join(options.out, `agents-runner-${os}-${options.cpu}`)
   const scratch = mkdtempSync(join(tmpdir(), "runner-build-"))
   try {
-    const cli = await cliFile(options.cpu, scratch)
-    return await compile(file, options, cli, scratch)
+    const cli = await cliFile(os, options.cpu, scratch)
+    return await compile(file, { ...options, os }, cli, scratch)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -164,7 +184,7 @@ export async function buildRunner(options: {
 
 async function compile(
   file: string,
-  options: { cpu: Cpu; build: string },
+  options: { os: Os; cpu: Cpu; build: string },
   cli: string,
   scratch: string,
 ): Promise<string> {
@@ -175,7 +195,7 @@ async function compile(
       "build",
       join(root, "runner", "main.ts"),
       "--compile",
-      `--target=${targets[options.cpu]}`,
+      `--target=bun-${options.os}-${options.cpu}`,
       `--outfile=${file}`,
       `--define=RUNNER_BUILD=${JSON.stringify(options.build)}`,
       `--define=RUNNER_CLI_SHA256=${JSON.stringify(packed.sha256)}`,
@@ -204,17 +224,19 @@ if (import.meta.main) {
       build: { type: "string" },
     },
   })
-  const cpus: Cpu[] =
-    values.target === undefined
-      ? ["arm64", "x64"]
-      : values.target === "arm64" || values.target === "x64"
-        ? [values.target]
-        : (() => {
-            throw new Error(`--target is arm64 or x64, not ${values.target}.`)
-          })()
+  const names = values.target === undefined ? ["arm64", "x64"] : [values.target]
+  const chosen = names.map((name) => {
+    const target = targets[name]
+    if (target === undefined) {
+      throw new Error(
+        `--target is one of ${Object.keys(targets).join(", ")}, not ${name}.`,
+      )
+    }
+    return target
+  })
   const build = values.build ?? (await commit())
-  for (const cpu of cpus) {
-    const file = await buildRunner({ out: resolve(values.out), cpu, build })
+  for (const { os, cpu } of chosen) {
+    const file = await buildRunner({ out: resolve(values.out), os, cpu, build })
     console.log(file)
   }
 }

@@ -1,8 +1,9 @@
 // The tests of the keep-awake (runner issue 05). Each test gives a fake
 // process starter and a fake power reader, so none waits on real time.
-import { describe, expect, test } from "bun:test"
+import { describe, expect, jest, test } from "bun:test"
 
 import { makeKeepAwake } from "./keep-awake"
+import { pmsetPower, type StreamChild } from "./power"
 
 import type { PowerSource } from "./decide"
 import type { Child, Start } from "./holder"
@@ -51,6 +52,7 @@ function setup(source: PowerSource) {
     start: processes.start,
     readPower: power.readPower,
     pid: PID,
+    platform: "darwin",
   })
   return { awake, processes, power }
 }
@@ -108,6 +110,44 @@ describe("the keep-awake", () => {
 
     expect(processes.children).toHaveLength(1)
     expect(processes.alive()).toHaveLength(1)
+  })
+
+  test("a Linux runner starts no process for the keep-awake", async () => {
+    // Bug: Linux has no pmset, so the watch of the power source started a
+    // shell that ended at once, and started it again each second, for as
+    // long as the runner ran.
+    jest.useFakeTimers()
+    try {
+      const processes = fakeStart()
+      let watches = 0
+      const awake = makeKeepAwake({
+        start: processes.start,
+        readPower: pmsetPower((): StreamChild => {
+          watches++
+          return {
+            stdout: new ReadableStream({ start: (c) => c.close() }),
+            exited: Promise.resolve(127),
+            kill() {},
+          }
+        }),
+        pid: PID,
+        platform: "linux",
+      })
+      awake.setTurns(1)
+      for (let ms = 0; ms < 3_000; ms += 100) {
+        jest.advanceTimersByTime(100)
+        // The watch waits on its stream and its exit between two starts.
+        for (let i = 0; i < 5; i++) await Promise.resolve()
+      }
+      awake.stop()
+
+      expect({ watches, holds: processes.children.length }).toEqual({
+        watches: 0,
+        holds: 0,
+      })
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })
 

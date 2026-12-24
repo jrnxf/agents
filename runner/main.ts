@@ -11,6 +11,8 @@
 //
 // `runner mcp-bridge` runs the stdio bridge of the tools for threads
 // instead (`mcp-bridge/bridge.ts`), for an ACP agent that takes only stdio.
+// `runner service install|remove|status` installs the runner as a user
+// service (`service/cli.ts`, runner spec 5.18).
 import {
   approvalEventSchema,
   deltaEventSchema,
@@ -416,6 +418,11 @@ if (process.argv[2] === "mcp-bridge") {
   // stdout carries JSON-RPC only, so no log line goes there.
   const { runBridge } = await import("./mcp-bridge/bridge")
   process.exit(await runBridge())
+} else if (process.argv[2] === "service") {
+  const { runService } = await import("./service/cli")
+  // Only a compiled runner installs itself: from source, execPath is Bun.
+  const bundled = typeof RUNNER_BUILD === "string" ? process.execPath : null
+  process.exit(await runService(process.argv.slice(3), { bundled }))
 } else {
   try {
     await main()
