@@ -1120,9 +1120,9 @@ function Turns({
             )
           }
         >
-          {turns.map((turn) => (
+          {turns.map((turn, index) => (
             <ConversationItem key={turn.id} id={turn.id}>
-              <ThreadTurnView turn={turn} />
+              <ThreadTurnView turn={turn} last={index === turns.length - 1} />
             </ConversationItem>
           ))}
         </ConversationContent>
