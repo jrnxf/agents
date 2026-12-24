@@ -84,6 +84,10 @@ describe("the deny rules of the places that run code later", () => {
           ...[".bashrc", ".bash_profile", ".bash_login", ".profile"].map(
             (name) => join(home, name),
           ),
+          ...[".xsession", ".xsessionrc", ".xprofile", ".xinitrc"].map((name) =>
+            join(home, name),
+          ),
+          join(home, ".bashrc.d", "x.sh"),
           join(home, "zsh", ".zshenv"),
           join(home, ".config", "fish", "config.fish"),
           join(dotfiles, "zshrc"),
@@ -95,22 +99,53 @@ describe("the deny rules of the places that run code later", () => {
     }
   })
 
-  test("a thread cannot write a launch agent, an SSH key or the logs of the runner", () => {
-    // Bug: a thread writes a launch agent that runs at the next login, or a
-    // key in `authorized_keys` that lets someone sign in.
+  test("a thread cannot write a launch agent, a systemd unit or drop-in, a D-Bus service, an SSH key or the logs of the runner", () => {
+    // Bug: a thread writes a launch agent or a systemd user unit that runs
+    // at the next login, or a drop-in in `~/.local/share/systemd/user` that
+    // merges into the unit of the runner, or a key in `authorized_keys` that
+    // lets someone sign in.
     const rules = denyLaterRun(HOME, { AGENTS_RUNNER_LOGS: `${HOME}/logs` })
 
     expect(
       uncovered(rules, [
         `${HOME}/Library/LaunchAgents/com.example.job.plist`,
+        `${HOME}/.config/systemd/user/agents-runner.service`,
+        `${HOME}/.config/environment.d/50-path.conf`,
+        `${HOME}/.config/autostart/job.desktop`,
+        `${HOME}/.local/share/systemd/user/agents-runner.service.d/x.conf`,
+        `${HOME}/.local/share/dbus-1/services/org.example.Job.service`,
         `${HOME}/.ssh/authorized_keys`,
         `${HOME}/.ssh/config`,
         `${HOME}/logs/runner.log`,
       ]),
     ).toEqual([])
     expect(
-      covers(denyLaterRun(HOME, {}), `${HOME}/Library/Logs/agents/runner.log`),
-    ).toBe(true)
+      uncovered(
+        denyLaterRun(HOME, {
+          XDG_DATA_HOME: `${HOME}/data`,
+          XDG_RUNTIME_DIR: `${HOME}/run`,
+        }),
+        [
+          `${HOME}/data/systemd/user/agents-runner.service.d/x.conf`,
+          `${HOME}/run/systemd/user/job.service`,
+          `${HOME}/run/systemd/transient/job.service`,
+        ],
+      ),
+    ).toEqual([])
+    const uid = process.platform === "linux" ? process.getuid?.() : undefined
+    if (uid !== undefined) {
+      expect(
+        covers(
+          denyLaterRun(HOME, {}),
+          `/run/user/${uid}/systemd/user/job.service`,
+        ),
+      ).toBe(true)
+    }
+    const logs =
+      process.platform === "linux"
+        ? `${HOME}/.local/state/agents/logs`
+        : `${HOME}/Library/Logs/agents`
+    expect(covers(denyLaterRun(HOME, {}), `${logs}/runner.log`)).toBe(true)
   })
 
   test("a thread cannot write a git hook, a git config or a hook manager file in any checkout", () => {

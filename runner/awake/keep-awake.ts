@@ -1,6 +1,7 @@
 // The keep-awake of the runner (runner issue 05). It joins the decision, the
 // holder and the watch of the power source. The thread host tells it how
-// many turns run.
+// many turns run. It is for macOS only (runner spec 5.6): on another OS it
+// starts no process, as no pmset and no caffeinate exist there.
 import {
   type AwakeSetting,
   DEFAULT_AWAKE_SETTING,
@@ -26,9 +27,20 @@ export type KeepAwakeOptions = {
   readPower?: ReadPower
   /** The pid that caffeinate waits on. The default is the runner. */
   pid?: number
+  /** The default is the OS of the runner. */
+  platform?: NodeJS.Platform
+}
+
+/** The keep-awake off macOS: it holds nothing and starts nothing. */
+const idle: KeepAwake = {
+  setTurns() {},
+  setSetting() {},
+  holding: false,
+  stop() {},
 }
 
 export function makeKeepAwake(options: KeepAwakeOptions = {}): KeepAwake {
+  if ((options.platform ?? process.platform) !== "darwin") return idle
   const holder = makeHolder({
     start: options.start ?? spawnChild,
     pid: options.pid,
