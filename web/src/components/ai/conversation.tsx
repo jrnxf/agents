@@ -22,17 +22,20 @@ import { cn } from "@/lib/utils"
 export type ConversationFollow = "end" | "owner" | "jump"
 
 /**
- * What moves the view: a wheel, a touch or a scroll key of the owner
- * ("owner"), a jump to a message ("jump"), a scroll to the end ("end"), and a
- * scroll that lands at the end ("at-end").
+ * What moves the view: a wheel, a touch or a scroll key of the owner, or a
+ * scroll up while the owner holds a press on the view, as on its scrollbar,
+ * overlay or not ("owner"), a jump to a message ("jump"), a scroll to the end
+ * ("end"), and a scroll down that lands at the end ("at-end").
  */
 export type FollowEvent = "owner" | "jump" | "end" | "at-end"
 
 /**
- * The next mode, as the scroller sets it. The owner stops the follow at
- * once, before the view moves. A scroll that lands at the end starts it
- * again, but not after a jump: the jump holds its message until the owner
- * scrolls or something scrolls to the end.
+ * The next mode, as the scroller sets it (with the patch of the scroller in
+ * `patches/`). The owner stops the follow at once, before the view moves. A
+ * scroll down that lands at the end starts it again, but not after a jump:
+ * the jump holds its message until the owner scrolls or something scrolls
+ * to the end. Only a scroll down counts, so the late scroll event of a
+ * follow scroll does not start the follow again after the owner scrolled up.
  */
 export function nextFollow(
   mode: ConversationFollow,
@@ -66,6 +69,9 @@ const SCROLL_KEYS = new Set([
   "PageUp",
   " ",
 ])
+
+// The scroll keys that move the view down. Space moves it up with Shift.
+const DOWN_KEYS = new Set(["ArrowDown", "End", "PageDown"])
 
 const FollowContext =
   React.createContext<React.RefObject<ConversationFollow> | null>(null)
@@ -182,19 +188,99 @@ export function ConversationContent({
   // goes above that part, not between it and the messages. An auto margin,
   // not justify-end, so the start of a tall thread stays in reach.
   const above = before !== undefined && before !== null && before !== false
+  // The scroll position of the last scroll event, or of the moment of an
+  // input of the owner that does not move down, so a scroll event can tell a
+  // move up or down.
+  const lastTop = React.useRef(0)
+  // A main-button press on the view itself, such as on its scrollbar, until
+  // its release. Its signal removes the window listeners of the release.
+  const held = React.useRef<AbortController | null>(null)
+  React.useEffect(() => () => held.current?.abort(), [])
+  // A wheel can move the view before its event comes, and the scroll event
+  // comes after it. So an input that moves down keeps the last position, and
+  // its scroll event still reads as a move down, which can land at the end.
+  const owner = (view: HTMLElement, down = false) => {
+    if (!down) lastTop.current = view.scrollTop
+    note("owner")
+  }
   return (
     <MessageScrollerViewport
       ref={viewportRef}
       aria-label={label}
-      onWheel={() => note("owner")}
-      onTouchMove={() => note("owner")}
+      onWheel={(event) => owner(event.currentTarget, event.deltaY > 0)}
+      onTouchMove={(event) => owner(event.currentTarget)}
       onKeyDown={(event) => {
-        if (SCROLL_KEYS.has(event.key)) note("owner")
+        if (!SCROLL_KEYS.has(event.key)) return
+        const down =
+          DOWN_KEYS.has(event.key) || (event.key === " " && !event.shiftKey)
+        owner(event.currentTarget, down)
+      }}
+      onPointerDown={(event) => {
+        // An overlay scrollbar takes no width, so a press on the view itself
+        // holds, and a scroll up while it holds is the owner's.
+        const view = event.currentTarget
+        if (event.button !== 0 || event.target !== view) return
+        held.current?.abort()
+        const release = new AbortController()
+        const end = () => {
+          release.abort()
+          if (held.current === release) held.current = null
+        }
+        const on = { capture: true, signal: release.signal }
+        window.addEventListener("pointerup", end, on)
+        window.addEventListener("pointercancel", end, on)
+        // A press can lose its pointerup, out of the window or under a
+        // context menu. So a move with no button held ends it. No such move
+        // comes during a scrollbar drag.
+        window.addEventListener(
+          "pointermove",
+          (move) => {
+            if (move.buttons === 0) end()
+          },
+          on,
+        )
+        // A ctrl+press gives a menu of the main button at once, and its drag
+        // can go on. So the press stops holding, and a scroll up counts only
+        // after a move of the pointer since the last scroll event, and when
+        // the view is not at its end after it. A right press or the menu key
+        // during a drag gives a menu of another button.
+        window.addEventListener(
+          "contextmenu",
+          (menu) => {
+            if (menu.button !== 0 || held.current !== release) return
+            held.current = null
+            let top = view.scrollTop
+            // A move with no button held ends the press, so a move here is
+            // a drag. A scroll that the layout makes comes with no move.
+            let moved = false
+            window.addEventListener(
+              "pointermove",
+              () => {
+                moved = true
+              },
+              on,
+            )
+            const scroll = () => {
+              const end = view.scrollHeight - view.clientHeight - view.scrollTop
+              if (moved && view.scrollTop < top - 0.5 && end > 0.5) owner(view)
+              moved = false
+              top = view.scrollTop
+            }
+            view.addEventListener("scroll", scroll, { signal: release.signal })
+          },
+          on,
+        )
+        held.current = release
+        lastTop.current = view.scrollTop
       }}
       onScroll={(event) => {
         const view = event.currentTarget
+        const up = view.scrollTop < lastTop.current - 0.5
+        const down = view.scrollTop > lastTop.current + 0.5
+        lastTop.current = view.scrollTop
+        if (held.current !== null && up) note("owner")
         const gap = view.scrollHeight - view.scrollTop - view.clientHeight
-        if (gap <= END_SLACK_PX) note("at-end")
+        if (gap <= END_SLACK_PX && down) note("at-end")
       }}
       className={cn(
         "px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5",
