@@ -191,8 +191,9 @@ describe("the file list", () => {
       "a.txt": "a",
       "ok.txt": "ok",
       "sub/.git/config": "c",
+      "sub/.Git/config": "C",
       // A right-to-left override shows this name as "evilhs.txt".
-      "evil‮txt.sh": "e",
+      "evil\u202Etxt.sh": "e",
       "tab\tname.txt": "t",
     })
     git(folder, "init", "--quiet")
@@ -202,6 +203,7 @@ describe("the file list", () => {
       ".git/config",
       ".GIT/config",
       "sub/.git/config",
+      "sub/.Git/config",
       "./a.txt",
       "a.txt",
     ])

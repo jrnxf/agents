@@ -14,9 +14,10 @@
 //    `.git` part, and is a file or a folder (the rule of T3 Code). A path
 //    whose folder is not at its own real path is dropped, so nothing below
 //    a link is listed, even when a folder became a link after git ran.
-//    A path of git with an empty, `.`, `..` or `.git` part (in any case),
-//    a control or format character, or more than 4096 UTF-16 units, is
-//    dropped: an index that git did not write can hold such paths.
+//    After one trailing `/` is stripped, a path of git with an empty, `.`,
+//    `..` or `.git` part (in any case), a control or format character, or
+//    more than 4096 UTF-16 units, is dropped: an index that git did not
+//    write can hold such paths.
 // 3. 25,000 paths at most, 8 MiB of git output at most, and 5s for git.
 // 4. One list for each folder, kept 10s.
 import {
