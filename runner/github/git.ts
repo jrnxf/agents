@@ -104,7 +104,7 @@ const OFF_KEY_BYTES = 82
 
 /** The refusal when the off keys of the hooks do not fit in one exec. */
 export const TOO_MANY_HOOKS =
-  "The git config of this folder names more hooks than the runner can turn off. Remove the `hook.*` keys that you do not need."
+  "The git config of this folder names more hooks, or longer hook names, than the runner can turn off. Remove the `hook.*` keys that you do not need."
 
 /**
  * The hook names of the output of `HOOK_LIST`, read chunk by chunk, so the
