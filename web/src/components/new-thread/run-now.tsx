@@ -113,8 +113,8 @@ function ChipBar({ children }: { children: React.ReactNode }) {
 /**
  * The row while the agents load. At the width of the last visit it draws
  * the chips of that visit, each as a ChipBar, so each bar has the place and
- * the width of the real chip. Else three bars that fit the narrowest row.
- * The layout effect picks before the first paint, so no frame shows the
+ * the width of the real chip. Else three bars that shrink to fit a narrow
+ * row. The layout effect picks before the first paint, so no frame shows the
  * bars first.
  */
 export function RunNowSkeleton() {
@@ -138,7 +138,7 @@ export function RunNowSkeleton() {
         ["w-26", "w-31", "w-21"].map((width) => (
           <div
             key={width}
-            className={cn("h-7 shrink-0 overflow-hidden rounded-full", width)}
+            className={cn("h-7 min-w-0 overflow-hidden rounded-full", width)}
           >
             <Skeleton className="size-full" />
           </div>
@@ -218,6 +218,9 @@ export function RunNow({
     observer.observe(node)
     return () => observer.disconnect()
   }, [agents.length])
+  // The row that this tab wrote last, or the stored row at mount. Two tabs
+  // at two widths then do not write over each other at each minute.
+  const written = React.useRef<string | null>(null)
   React.useLayoutEffect(() => {
     const node = row.current
     if (node === null || fit.shown === 0) return
@@ -233,8 +236,8 @@ export function RunNow({
       setFit({ shown: fit.shown - 1 })
       return
     }
-    // The skeleton of the next visit draws this row. Only a row that
-    // changed is written, not the same row at each minute.
+    // The skeleton of the next visit draws this row. Only a row that this
+    // tab has not written yet is written, not the same row at each minute.
     const rest = agents.length - fit.shown
     const settled: RunNowRow = {
       width: node.clientWidth,
@@ -246,7 +249,10 @@ export function RunNow({
       }),
       more: rest,
     }
-    if (JSON.stringify(recall(RUN_NOW_ROW)) !== JSON.stringify(settled)) {
+    written.current ??= JSON.stringify(recall(RUN_NOW_ROW))
+    const text = JSON.stringify(settled)
+    if (written.current !== text) {
+      written.current = text
       remember(RUN_NOW_ROW, settled)
     }
     const names = Array.from(
