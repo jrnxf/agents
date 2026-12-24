@@ -20,6 +20,7 @@ import {
   type ComposerBox,
 } from "@/components/new-thread/composer"
 import { Chevron, monoName } from "@/components/new-thread/pickers"
+import { RunNowSkeleton } from "@/components/new-thread/run-now"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { expectedRepository } from "@/components/repository-field"
@@ -297,16 +298,7 @@ export function NewThreadSkeleton({ agent }: { agent?: string }) {
               options={NEW_THREAD_OPTIONS}
             />
           </div>
-          <div className="flex justify-center gap-2">
-            {["w-28", "w-32", "w-24"].map((width) => (
-              <div
-                key={width}
-                className={cn("h-7 overflow-hidden rounded-full", width)}
-              >
-                <Skeleton className="size-full" />
-              </div>
-            ))}
-          </div>
+          <RunNowSkeleton />
         </div>
       </div>
     </div>
