@@ -25,6 +25,8 @@ import {
   type CheckAcpAgent,
 } from "../providers/acp"
 import { makeRepositories, type Repositories } from "../repositories/list"
+import { realFolder } from "../repositories/path"
+import { threadFolders, writerOf } from "../repositories/thread-folders"
 import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
@@ -87,6 +89,12 @@ export type RunnerOptions = {
       files: string
       /** The ACP agents of the owner (more drivers spec 5.10). */
       agents: AcpAgents
+      /**
+       * True when the folder of the place is gone, or lies inside the folder
+       * of another thread, whose agent can write it (runner issue 33). False
+       * for a place with no folder. Read at each start of an agent.
+       */
+      insideOtherThread: () => boolean
     },
   ) => Driver
   /**
@@ -350,6 +358,22 @@ export function keyedSettingsPatch(
   return { ...patch, repositories }
 }
 
+/**
+ * True when the real path of `folder` is gone, or lies strictly inside the
+ * folder of another thread that is not archived (runner issue 33). A thread
+ * in the same folder does not count. False for no folder.
+ */
+function insideOtherThread(
+  store: Pick<Store, "threads">,
+  folder: string | undefined,
+): boolean {
+  if (folder === undefined) return false
+  const real = realFolder(folder)
+  if (real === null) return true
+  const others = threadFolders(store).filter((other) => other !== real)
+  return writerOf(others, real) !== null
+}
+
 export function startRunner(options: RunnerOptions): Runner {
   // Private to the runner, not in a shared temp folder (runner spec 5.3).
   const records = join(options.folder, "shells")
@@ -590,6 +614,7 @@ export function startRunner(options: RunnerOptions): Runner {
           records,
           files: copies.folder(thread),
           agents: acpAgents,
+          insideOtherThread: () => insideOtherThread(store, input.place.folder),
         })
         modes.set(thread, providerModes(input.provider, driver.modes))
         models.set(thread, driver.models)

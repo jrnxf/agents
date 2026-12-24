@@ -13,6 +13,7 @@ import { statSync } from "node:fs"
 import { formatRepository } from "../github/client"
 import { originOf } from "../github/git"
 import { canHoldMark, ownPath, realFolder } from "./path"
+import { threadFolders, writerOf } from "./thread-folders"
 
 import type { Repository } from "@jrnxf/agents/chat/protocol"
 
@@ -48,11 +49,14 @@ export class FolderTooWide extends Error {
 
 /**
  * What the trust rule says about a folder: a mark covers it (with its real
- * path), no mark covers it, or it is not a folder on the Mac.
+ * path), no mark covers it, the agent of another thread can write the git
+ * folder of its repository (with the real folder of that thread as
+ * `writer`), or it is not a folder on the Mac.
  */
 export type Trust =
   | { kind: "trusted"; folder: string }
   | { kind: "untrusted" }
+  | { kind: "exposed"; folder: string; writer: string }
   | { kind: "missing" }
 
 /** The `owner/name` of the `origin` remote of a folder, or null. */
@@ -166,11 +170,24 @@ export function makeRepositories(
       if (real === null) return { kind: "missing" }
       // Each folder from the thread's folder up to the mark, and each one
       // above the mark, must be the owner's alone, now: another user could
-      // have opened one, or made one again, since the mark (`ownPath`).
-      const marked = store
-        .repositories()
-        .some((row) => row.trustedAt !== null && ownPath(real, row.folder))
-      return marked ? { kind: "trusted", folder: real } : { kind: "untrusted" }
+      // have opened one, or made one again, since the mark (`ownPath`). No
+      // other thread may write its git folder: a thread can have started in
+      // a folder above it since the last check. The folder of this thread
+      // counts first, also before the thread exists (`thread.create`): its
+      // own agent can write a git folder below it, as of a bare repository.
+      const others = threadFolders(store).filter((folder) => folder !== real)
+      const folders = [real, ...others]
+      const writer = (path: string) => writerOf(folders, path)
+      let exposed: string | null = null
+      for (const row of store.repositories()) {
+        if (row.trustedAt === null) continue
+        const owned = ownPath(real, row.folder, writer)
+        if (owned.own) return { kind: "trusted", folder: real }
+        exposed ??= owned.writer
+      }
+      return exposed === null
+        ? { kind: "untrusted" }
+        : { kind: "exposed", folder: real, writer: exposed }
     },
 
     // The row comes first, and the read of git after it only updates it:

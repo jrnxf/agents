@@ -395,6 +395,7 @@ Each source serves the same paths. An app has one client code and a base URL for
 | `GET /v1/threads/events` | The summaries that change | Yes | Yes |
 | `GET /v1/threads/:thread/events` | The stream of a thread | Yes | Yes, from the copy |
 | `GET /v1/threads/:thread/history` | A page of older entries | Yes | Yes, from the copy |
+| `GET /v1/threads/:thread/files?q=` | The files of the thread's folder for the @ list (section 5.25) | Yes | No (phone PR) |
 | `POST /v1/threads/:thread/commands` | A command | Answers with the receipt | Answers with `waiting` |
 | `DELETE /v1/threads/:thread/mailbox/:command` | Takes a waiting command back | No | Yes |
 | `PUT /v1/threads/:thread/seen` | The seen mark | Yes | Yes |
@@ -682,6 +683,23 @@ Reversible: a new path. A reader that does not know it never calls it, and the i
 7. The default list leaves out archived threads, and the Archived view lists them.
 8. Each new field and frame has fixtures in `tests/fixtures/protocol/`, and a reader of today skips each one.
 9. `bun preflight` passes.
+
+### 5.25 The file list of a thread
+
+Reversible: a new path. A reader that does not know it never calls it, and the runner keeps no state for it past 10s. The picks are in decision 0019.
+
+- `GET /v1/threads/:thread/files?q=<text>`: the best files and folders of the thread's folder for `q`, for the @ list of the composer (thread screens spec section 5.17). The answer is `{ files, truncated }`. A row is `{ path, kind }`: the path from the folder, with `/` between the parts, and `file` or `folder`. At most 50 rows, best first.
+- `q` is 0 to 200 characters, with no control character. Another `q` answers 400 `query_invalid`. An empty `q` gives the first 50 rows in path order. An unknown thread answers 404 `thread_unknown`.
+- The folder is the folder of the thread's place, at its real path. A thread with no place folder, or whose folder is gone, gets an empty list. The home folder of such a thread is not listed.
+- The list holds the files that git does not ignore: `git ls-files -z --cached --others --exclude-standard --deduplicate`. A folder that is in no work tree gets the same walk with an empty repository of the runner, so its `.gitignore` still counts. A tracked file that is gone from the disk is not listed. A folder row comes from the paths below it.
+- git runs with the safe config of the runner (`SAFE_CONFIG`) and no trace2 target (`NO_TRACE`). An agent can write `.git/config`, so the list runs no file system monitor, hook or trace2 target of it.
+- git never goes into a link: it lists a link as one path. The runner keeps a link only when its real path is inside the real folder, with no `.git` part, and is a file or a folder. The row has the kind of the target. A path whose folder is not at its own real path is not listed.
+- The runner first strips one trailing `/` from each path of git: git ends a nested repository that it does not go into with `/`. Then it drops each path with an empty, `.`, `..` or `.git` part, in any case: an index that git did not write can hold such paths, and git lists them. It also drops a path with a control or format character (`\p{Cc}`, `\p{Cf}`), such as a right-to-left override, and a path longer than 4096 UTF-16 units (`FILE_PATH_MAX`).
+- At most 25,000 paths, 8 MiB of git output and 5s. Past a limit, the runner stops git, and the answer says `truncated: true`, with rows from the part that git listed. After 5s the list is empty.
+- The runner keeps one list of each folder for 10s. Two reads in the 10s share one git run.
+- The runner ranks the rows with fuzzysort 4.0.2 by the path. The web bundle does not grow, and each app gets the same rows.
+- A pick puts the path in the message as text, so no message of the protocol changes. The hub path is the phone PR. Until then, the hub has no such path. The app takes a 404 as an empty list, and shows only threads.
+- Claude Code, Codex, T3 Code, Zed and Cursor all leave out git-ignored files by default. Only T3 Code states a rule for links, and this is that rule (decision 0019).
 
 ## 6. The owner's decisions
 
