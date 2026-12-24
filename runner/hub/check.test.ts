@@ -231,7 +231,7 @@ test("a 401 from another server says that the hub removed this Mac", async () =>
   expect(runner.hub.infoAuth).toEqual([null])
 })
 
-test("a runner tries again after a 401", async () => {
+test("a runner tries again after a 403, and stops after a 401", async () => {
   const runner = await pairedRunner()
 
   // A 403 is the peer rule of the hub: the runner stays paired and tries
