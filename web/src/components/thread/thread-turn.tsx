@@ -1092,11 +1092,14 @@ export function ThreadTurnView({
           turn.lines.length > 0 ||
           turn.failed !== null) && (
           <div data-slot="thread-end-lines" className="flex flex-col gap-2">
-            {turn.cut !== null && (
-              <EndLine last={last}>
+            {turn.cut !== null &&
+              (turn.lineEnds ? (
                 <CutTurnLine turn={turn.id} line={turn.cut} />
-              </EndLine>
-            )}
+              ) : (
+                <EndLine last={last}>
+                  <CutTurnLine turn={turn.id} line={turn.cut} />
+                </EndLine>
+              ))}
             {turn.lines.map((line, index) =>
               turn.lineEnds &&
               turn.cut === null &&
