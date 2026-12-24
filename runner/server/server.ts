@@ -35,6 +35,7 @@ import { join } from "node:path"
 
 import { AttachmentRefused, type RefusedCode } from "../attachments/store"
 import { HostStopped, SettingsInvalid, type Runner } from "../core/core"
+import { openFileLists } from "../files/file-list"
 import {
   HUB_FILE,
   HubPairingError,
@@ -283,7 +284,7 @@ function cursorOf(request: Request, url: URL): string | null {
  */
 const INFO_WAIT_MS = 3_000
 
-const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history)$/
+const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history|files)$/
 const REPOSITORY_PATH = /^\/v1\/repositories\/([^/]+)$/
 
 function repositoryMissing(): Response {
@@ -543,6 +544,20 @@ export function startServer(options: ServerOptions): RunnerServer {
     return Response.json(page)
   }
 
+  const fileLists = openFileLists({ data: folder, core })
+
+  /** The file list of a thread for the @ list (thread protocol 5.25). */
+  async function files(url: URL, thread: string): Promise<Response> {
+    const found = await fileLists.find(thread, url.searchParams.get("q"))
+    if (found.kind === "unknown") {
+      return problem(404, "thread_unknown", "This runner holds no such thread.")
+    }
+    if (found.kind === "invalid") {
+      return problem(400, "query_invalid", found.message)
+    }
+    return Response.json(found.answer)
+  }
+
   function events(request: Request, url: URL, thread: string) {
     const text = cursorOf(request, url)
     const cursor = text === null ? null : parseCursor(text)
@@ -765,6 +780,9 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       if (match[2] === "history" && method === "GET") {
         return history(url, thread)
+      }
+      if (match[2] === "files" && method === "GET") {
+        return files(url, thread)
       }
     }
     // Thread protocol issue 09: the seen mark.

@@ -2,6 +2,7 @@
 // starts the core with the fake driver in a folder of its own, serves it on
 // a socket there, and talks to it with `fetch` and `unix`, as the app does.
 import {
+  fileAnswerSchema,
   firstGap,
   PROTOCOL_VERSION,
   searchAnswerSchema,
@@ -35,6 +36,7 @@ import {
   type FakeDriver,
   type FakeTurn,
 } from "../drivers/fake"
+import { markableTempdir } from "../repositories/markable-temp"
 import {
   guardFolder,
   SOCKET_FILE,
@@ -1245,5 +1247,51 @@ describe("the attachment paths", () => {
     expect((await upload(h, ".gitignore", new Uint8Array([1]))).status).toBe(
       201,
     )
+  })
+})
+
+describe("the file list", () => {
+  test("a thread lists the files of its folder that git does not ignore", async () => {
+    const h = harness()
+    // A trust mark refuses a folder in the temp folder (runner spec 5.11).
+    const place = mkdtempSync(join(markableTempdir(), "runner-server-place-"))
+    cleanups.push(() => rmSync(place, { recursive: true, force: true }))
+    Bun.spawnSync(["git", "init", "--quiet"], { cwd: place })
+    writeFileSync(join(place, ".gitignore"), "*.log\n")
+    writeFileSync(join(place, "notes.md"), "n")
+    writeFileSync(join(place, "debug.log"), "d")
+    const thread = crypto.randomUUID()
+    await h.core.repositories.add(place, true)
+    const made = await h.post(`/v1/threads/${thread}/commands`, {
+      ...create(thread, "a"),
+      place: { folder: place },
+    })
+    expect(await made.json()).toMatchObject({ state: "accepted" })
+
+    const answer = await h.get(`/v1/threads/${thread}/files?q=`)
+    expect(answer.status).toBe(200)
+    expect(fileAnswerSchema.parse(await answer.json())).toEqual({
+      files: [
+        { path: ".gitignore", kind: "file" },
+        { path: "notes.md", kind: "file" },
+      ],
+      truncated: false,
+    })
+  })
+
+  test("a thread with no place folder gets an empty list", async () => {
+    const h = harness()
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+
+    const answer = await h.get(`/v1/threads/${thread}/files?q=a`)
+    expect(await answer.json()).toEqual({ files: [], truncated: false })
+  })
+
+  test("an unknown thread is a 404", async () => {
+    const h = harness()
+    const answer = await h.get(`/v1/threads/${crypto.randomUUID()}/files?q=a`)
+    expect(answer.status).toBe(404)
+    expect(await answer.json()).toMatchObject({ code: "thread_unknown" })
   })
 })

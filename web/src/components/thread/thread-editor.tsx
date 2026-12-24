@@ -14,6 +14,7 @@ import * as React from "react"
 
 import { CommandRow, filterCommands, slashQuery } from "./command-menu"
 import { fieldHeight } from "./composer-frame"
+import { FileRow, fileText, useFileMatches, type FileMatch } from "./file-menu"
 import { chipClass, chipTitle, linkText, pastedText } from "./thread-reference"
 import { useThreadTitles } from "@/app/thread-list"
 import { cn } from "@/lib/utils"
@@ -139,6 +140,8 @@ type Props = {
   threadId?: string
   /** The rows of the slash menu. With none, `/` opens no menu. */
   commands?: readonly SlashCommand[]
+  /** The files of the thread's folder for the @ list. With none, only threads show. */
+  findFiles?(q: string, signal: AbortSignal): Promise<FileMatch[]>
 }
 
 export function ThreadEditor(props: Props) {
@@ -177,7 +180,11 @@ export function ThreadEditor(props: Props) {
     if (!match || match.kind !== "command" || disabled) return []
     return filterCommands(props.commands ?? [], match.query)
   }, [props.commands, match, disabled])
-  const count = choices.length + commands.length
+  const files = useFileMatches(
+    match?.kind === "reference" && !disabled ? match.query : null,
+    props.findFiles,
+  )
+  const count = choices.length + files.length + commands.length
   const active = index < count ? index : 0
   const open = count > 0
 
@@ -186,6 +193,7 @@ export function ThreadEditor(props: Props) {
     const range = { from: match.from, to: match.to }
     const command = commands[i]
     const item = choices[i]
+    const file = files[i - choices.length]
     if (command !== undefined) {
       editor.current.commands.insertContentAt(range, {
         type: "text",
@@ -195,6 +203,11 @@ export function ThreadEditor(props: Props) {
       editor.current.commands.insertContentAt(range, {
         type: "reference",
         attrs: item,
+      })
+    } else if (file !== undefined) {
+      editor.current.commands.insertContentAt(range, {
+        type: "text",
+        text: fileText(file),
       })
     } else return
     editor.current.view.focus()
@@ -388,14 +401,20 @@ export function ThreadEditor(props: Props) {
               finalFocus={false}
               className={cn(
                 "rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10",
-                commands.length > 0
+                commands.length > 0 || files.length > 0
                   ? "w-[min(32rem,calc(100vw-2rem))]"
                   : "w-72",
               )}
             >
               <div
                 role="listbox"
-                aria-label={commands.length > 0 ? "Commands" : "Threads"}
+                aria-label={
+                  commands.length > 0
+                    ? "Commands"
+                    : files.length > 0
+                      ? "Threads and files"
+                      : "Threads"
+                }
                 id={menu}
                 data-slot={commands.length > 0 ? "command-menu" : undefined}
                 className="max-h-56 overflow-y-auto"
@@ -431,6 +450,22 @@ export function ThreadEditor(props: Props) {
                   >
                     <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="truncate">{item.title}</span>
+                  </button>
+                ))}
+                {files.map((file, j) => (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    key={file.path}
+                    id={`${menu}-${choices.length + j}`}
+                    role="option"
+                    aria-selected={choices.length + j === active}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-ui aria-selected:bg-accent aria-selected:text-accent-foreground"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseMove={() => setIndex(choices.length + j)}
+                    onClick={() => pick(choices.length + j)}
+                  >
+                    <FileRow file={file} />
                   </button>
                 ))}
               </div>

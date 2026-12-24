@@ -600,6 +600,16 @@ Each gap is additive under protocol rule 7. Each issue file builds its part on a
 - **[The Needs you sidebar](../needs-you-sidebar/spec.md).** Its rows, groups and menus belong to the shell spec. Its state words (Answer, Offer, Failed, New host) are for host runs. Where a screen of a thread shows who owns the next step, the owner label of section 5.8 replaces them.
 - **The run page of today.** A host run keeps the run page until the host runner moves to the thread protocol (decision 0014, item 4). These screens show the threads of the thread protocol. The parts are the same registry parts, so a host thread moves to these screens with its runner.
 
+### 5.17 Files in the @ list
+
+Built in [issue 18](issues/18-file-mentions.md). The picks are in decision 0019.
+
+- The `@` list shows the files and folders of the thread's folder after the thread rows, in the one list. Each row has a file or folder icon, the name in full colour, and its folder dimmed. The list gets the width of the slash menu when it holds a file row.
+- The rows come from the runner: `GET /v1/threads/:thread/files?q=` (thread protocol section 5.25). The composer asks 80ms after the last key press. The last rows stay while the next ask runs. A failed ask, or a source with no such path, gives no file rows, and the list shows only threads.
+- A pick puts `@`, the path and a space in the text, as Claude Code does. A folder ends with `/`. A path with a space goes in quotes. It is text, not a chip, so the message and the wire do not change.
+- A thread with no place folder shows no file rows. The list leaves out the files that git ignores, such as `.env`.
+- The phone gets the rows through the hub in a later change. Until then, the phone list shows only threads.
+
 ## 6. Decisions
 
 ### 6.1 Settled by round 12 of the mocks

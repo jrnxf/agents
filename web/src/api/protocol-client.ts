@@ -12,6 +12,7 @@ import {
   PROTOCOL_VERSION_HEADER,
   REFUSAL,
   commandAnswerSchema,
+  fileAnswerSchema,
   SessionGoneError,
   sourceInfoSchema,
   threadSummarySchema,
@@ -22,6 +23,7 @@ import {
   historyPageSchema,
   VIEW_TAIL,
   type Cursor,
+  type FileAnswer,
   type HistoryPage,
   type PlanLimits,
   type ProviderInfo,
@@ -76,6 +78,12 @@ export type ProtocolClient = {
     before: Cursor,
     signal?: AbortSignal,
   ): Promise<HistoryPage>
+  /**
+   * The best files of the thread's folder for `q`, for the @ list
+   * (`GET /v1/threads/:thread/files`, thread protocol 5.25). A source with
+   * no such path gives no files.
+   */
+  files(thread: string, q: string, signal?: AbortSignal): Promise<FileAnswer>
   /**
    * Sends the bytes of a file (`POST /v1/attachments`), and gives back the
    * reference that a draft holds.
@@ -238,6 +246,16 @@ export function makeProtocolClient(
         signal === undefined ? {} : { signal },
       )
       return historyPageSchema.parse(page)
+    },
+    async files(thread, q, signal) {
+      const response = await request(
+        `/v1/threads/${encodeURIComponent(thread)}/files?q=${encodeURIComponent(q)}`,
+        signal === undefined ? {} : { signal },
+      )
+      // An old runner or a hub with no such path: no files, only threads.
+      if (response.status === 404) return { files: [], truncated: false }
+      if (!response.ok) throw await failure(response)
+      return fileAnswerSchema.parse(await response.json())
     },
     async attachmentText(id, signal) {
       const response = await request(

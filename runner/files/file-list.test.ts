@@ -1,0 +1,218 @@
+// The tests of the file list of the @ list (thread protocol spec 5.25): each
+// one lists a folder of its own in a temp folder.
+import { afterEach, describe, expect, test } from "bun:test"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+
+import { openFileLists } from "./file-list"
+
+import type { FileAnswer } from "@jrnxf/agents/chat/protocol"
+
+const folders: string[] = []
+const env = new Map<string, string | undefined>()
+
+afterEach(() => {
+  for (const [key, value] of env) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  env.clear()
+  for (const folder of folders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+/** Sets `process.env[key]` until the end of the test. */
+function setEnv(key: string, value: string) {
+  if (!env.has(key)) env.set(key, process.env[key])
+  process.env[key] = value
+}
+
+function tempFolder(): string {
+  const folder = mkdtempSync(join(tmpdir(), "runner-file-list-"))
+  folders.push(folder)
+  return folder
+}
+
+function git(cwd: string, ...args: string[]) {
+  const run = Bun.spawnSync(
+    ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+    { cwd, stdout: "pipe", stderr: "pipe" },
+  )
+  if (run.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")}: ${run.stderr.toString()}`)
+  }
+}
+
+/** Writes each file, with its folders. */
+function write(folder: string, files: Record<string, string>) {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(folder, path)), { recursive: true })
+    writeFileSync(join(folder, path), text)
+  }
+}
+
+/** The answer for `q` of the thread `t`, whose place folder is `folder`. */
+async function find(folder: string, q = ""): Promise<FileAnswer> {
+  const lists = openFileLists({
+    data: tempFolder(),
+    core: {
+      state: (thread) => (thread === "t" ? ({} as never) : null),
+      shows: {
+        folders: async () => ({ cwd: folder, roots: [folder], data: "" }),
+        put: () => Promise.reject(new Error("no put")),
+        discard: async () => false,
+        record: async () => false,
+      },
+    },
+  })
+  const found = await lists.find("t", q)
+  if (found.kind !== "list") throw new Error(`no list: ${found.kind}`)
+  return found.answer
+}
+
+/** The rows of the answer as `path kind`. */
+function rows(answer: FileAnswer): string[] {
+  return answer.files.map((row) => `${row.path} ${row.kind}`)
+}
+
+describe("the file list", () => {
+  test("lists the tracked and the untracked files, not the ignored or deleted ones", async () => {
+    const folder = tempFolder()
+    git(folder, "init", "--quiet")
+    write(folder, {
+      ".gitignore": "*.log\ndist/\n",
+      "src/a.ts": "a",
+      "gone.ts": "g",
+    })
+    git(folder, "add", ".")
+    git(folder, "commit", "--quiet", "-m", "one")
+    unlinkSync(join(folder, "gone.ts"))
+    write(folder, { "src/new.ts": "n", "out.log": "l", "dist/x.js": "x" })
+
+    const answer = await find(folder)
+
+    expect(rows(answer)).toEqual([
+      ".gitignore file",
+      "src folder",
+      "src/a.ts file",
+      "src/new.ts file",
+    ])
+    expect(answer.truncated).toBe(false)
+  })
+
+  test("keeps a link only when its real path is inside the folder, through `..` and nested links", async () => {
+    const outside = tempFolder()
+    write(outside, { "secret.txt": "s" })
+    const folder = tempFolder()
+    git(folder, "init", "--quiet")
+    write(folder, { "src/x.ts": "x" })
+    mkdirSync(join(folder, "a"))
+    mkdirSync(join(folder, "b"))
+    mkdirSync(join(folder, "c"))
+    mkdirSync(join(folder, "d"))
+    // A link to a folder inside, through `..`: listed as a folder, and
+    // nothing below it.
+    symlinkSync("../src", join(folder, "a/link"))
+    // Two links in a row to a file inside.
+    symlinkSync("l2", join(folder, "b/l1"))
+    symlinkSync("../src/x.ts", join(folder, "b/l2"))
+    // Two links in a row out of the folder: the first one points inside.
+    symlinkSync("l2", join(folder, "c/l1"))
+    symlinkSync(join(outside, "secret.txt"), join(folder, "c/l2"))
+    // Inside, but in the git folder.
+    symlinkSync("../.git/config", join(folder, "d/config"))
+
+    const answer = await find(folder)
+
+    expect(rows(answer)).toEqual([
+      "a folder",
+      "a/link folder",
+      "b folder",
+      "b/l1 file",
+      "b/l2 file",
+      "src folder",
+      "src/x.ts file",
+    ])
+  })
+
+  test("runs no file system monitor and writes no trace2 file of the config", async () => {
+    const folder = tempFolder()
+    git(folder, "init", "--quiet")
+    write(folder, { "a.ts": "a" })
+    const marks = tempFolder()
+    const marker = join(marks, "monitor-ran")
+    const trace = join(marks, "trace.json")
+    const monitor = join(marks, "monitor.sh")
+    writeFileSync(monitor, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 })
+    git(folder, "config", "core.fsmonitor", monitor)
+    const global = join(marks, "gitconfig")
+    writeFileSync(global, `[trace2]\n\teventTarget = ${trace}\n`)
+    setEnv("GIT_CONFIG_GLOBAL", global)
+    setEnv("GIT_CONFIG_NOSYSTEM", "1")
+
+    const answer = await find(folder)
+
+    expect(rows(answer)).toEqual(["a.ts file"])
+    expect(existsSync(marker)).toBe(false)
+    expect(existsSync(trace)).toBe(false)
+  })
+
+  test("honors .gitignore in a folder that is in no repository", async () => {
+    const folder = tempFolder()
+    write(folder, {
+      ".gitignore": "build/\n",
+      "app/main.ts": "m",
+      "build/out.js": "o",
+    })
+
+    const answer = await find(folder)
+
+    expect(rows(answer)).toEqual([
+      ".gitignore file",
+      "app folder",
+      "app/main.ts file",
+    ])
+  })
+
+  test("stops at 25,000 paths and says so", async () => {
+    const folder = tempFolder()
+    git(folder, "init", "--quiet")
+    mkdirSync(join(folder, "f"))
+    for (let i = 0; i <= 25_000; i += 1) {
+      writeFileSync(join(folder, "f", `${i}.txt`), "")
+    }
+
+    const answer = await find(folder)
+
+    expect(answer.truncated).toBe(true)
+    expect(answer.files).toHaveLength(50)
+  }, 30_000)
+
+  test("gives the best 50 matches, with runner/queue/types.ts first for qtyp", async () => {
+    const folder = tempFolder()
+    git(folder, "init", "--quiet")
+    const files: Record<string, string> = {
+      "runner/queue/types.ts": "",
+      "runner/queue/queue.ts": "",
+      "runner/types.ts": "",
+      "web/src/query/typography.ts": "",
+    }
+    for (let i = 0; i < 60; i += 1) files[`runner/queue/t${i}/type.ts`] = ""
+    write(folder, files)
+
+    const answer = await find(folder, "qtyp")
+
+    expect(answer.files[0]?.path).toBe("runner/queue/types.ts")
+    expect(answer.files.length).toBeLessThanOrEqual(50)
+  })
+})
