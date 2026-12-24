@@ -3,6 +3,7 @@
 
 import { alertsFeature } from "./alerts"
 import { appIconFeature } from "./app-icon"
+import { editorFeature } from "./editor"
 import { externalFeature } from "./external"
 import { type Feature } from "./feature"
 import { folderFeature } from "./folder"
@@ -22,6 +23,7 @@ export const features: readonly Feature[] = [
   externalFeature,
   themeFeature,
   folderFeature,
+  editorFeature,
   alertsFeature,
   runnerFeature,
   updateFeature,
