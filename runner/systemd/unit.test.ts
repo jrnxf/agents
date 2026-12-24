@@ -77,7 +77,7 @@ test("a path with a $, a quote, a backslash or a line separator fails with a cle
   // Bug: systemd refuses a quote or a backslash in the program path, and it
   // does not expand a $ there, so the runner never starts, and the error
   // blames the user manager. A line separator breaks the read-back of the folders.
-  for (const name of ["a$b", 'a"b', "a\\b", "a'b", "a b"]) {
+  for (const name of ["a$b", 'a"b', "a\\b", "a'b", "a\u2028b"]) {
     const { unit, calls } = setup(tempHome(name))
 
     await expect(unit.install()).rejects.toThrow(
