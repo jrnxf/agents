@@ -85,7 +85,7 @@ import {
   type CutPart,
 } from "./cut"
 import { endIfSame, type ProcessTable } from "./process"
-import { cleanCommands } from "./slash-commands"
+import { cleanCommands, sameCommands } from "./slash-commands"
 import { trackOpen } from "./snapshot"
 
 import type { AttachmentCopies } from "../attachments/copies"
@@ -938,8 +938,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     },
     commands(list) {
       if (closed) return
-      commands = cleanCommands(list)
-      options.commandCache?.set(facts.provider, facts.place.folder, commands)
+      const next = cleanCommands(list)
+      options.commandCache?.set(facts.provider, facts.place.folder, next)
+      // Only a new list is news (the ACP agent of Claude does the same).
+      if (commands !== null && sameCommands(commands, next)) return
+      commands = next
       options.onChange?.()
     },
   }
