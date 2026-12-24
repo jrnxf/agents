@@ -49,6 +49,7 @@ import {
 } from "../db/hub-line"
 import { HttpError, type Route } from "../http/router"
 import { type CopyBus, createCopyBus } from "./bus"
+import { createHubMailbox, type HubMailbox } from "./mailbox"
 
 import type { CheckedCredential } from "../access/credential"
 import type { Db } from "../db/pool"
@@ -230,8 +231,15 @@ export type LineServer = {
   onReady(listener: (runner: string) => void): () => void
   /** True while the runner has a welcomed line. */
   isOpen(runner: string): boolean
+  /**
+   * True while the runner has a welcomed line that takes a command now: it
+   * waits for no `drain`.
+   */
+  isReady(runner: string): boolean
   /** Wakes the copy streams after each write of the copy that a frame made. */
   readonly bus: CopyBus
+  /** The delivery of the mailbox down the lines (spec 5.8). */
+  readonly mailbox: HubMailbox
   /** Closes each line with 1001, for a stop of the hub, and waits for them. */
   close(): Promise<void>
 }
@@ -279,6 +287,30 @@ export function createLineServer(options: LineServerOptions): LineServer {
   let closedAll: (() => void) | null = null
   // True from the start of `close()`: an upgrade then gets a 503.
   let stopping = false
+
+  function isReady(runner: string): boolean {
+    const line = lines.get(runner)
+    return line !== undefined && !line.closed && !line.held
+  }
+
+  function sendCommand(runner: string, command: Command): CommandSend {
+    const line = lines.get(runner)
+    if (line === undefined || line.closed) return "offline"
+    if (line.held) return "held"
+    const status = send(line, { type: "command", command })
+    // 0: Bun dropped the frame, for a socket that closes.
+    if (status === 0) return "offline"
+    // -1: Bun keeps the frame and asks the sender to wait for `drain`.
+    if (status === -1) line.held = true
+    return "sent"
+  }
+
+  const mailbox = createHubMailbox({
+    db,
+    line: { isReady, sendCommand },
+    bus,
+    log,
+  })
 
   function logOnce(line: Line, cause: string, message: string): void {
     if (line.logged.has(cause) || line.logged.size >= LOGGED_CAUSES_MAX) return
@@ -365,6 +397,10 @@ export function createLineServer(options: LineServerOptions): LineServer {
     line.runner = frame.runner
     line.heardAt = at.getTime()
     send(line, { type: "welcome", version, hub })
+    // The waiting commands go before the hub reads the next frame of the
+    // line, as its `index` (spec 5.8, item 4).
+    await mailbox.opened(frame.runner)
+    if (line.closed) return
     ready(frame.runner)
   }
 
@@ -544,7 +580,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
       case "pong":
         return
       case "receipt":
-        // The mailbox line (hub copy issue 07) takes receipts.
+        // Only a command of this runner settles (spec 5.8).
+        await mailbox.receipt(runner, each.thread, each.receipt)
         return
       default:
         // Only a second `hello` is left: one `hello` for each line.
@@ -637,6 +674,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
       const line = socket.data
       if (!line.held || line.runner === null) return
       line.held = false
+      mailbox.kick(line.runner)
       ready(line.runner)
     },
     close(socket) {
@@ -647,6 +685,9 @@ export function createLineServer(options: LineServerOptions): LineServer {
       line.leave()
       if (line.runner !== null && lines.get(line.runner) === line) {
         lines.delete(line.runner)
+        // A line that a newer one replaced drops nothing: the open of the
+        // newer line dropped its sends already.
+        mailbox.closed(line.runner)
       }
       if (sockets.size === 0) closedAll?.()
     },
@@ -723,17 +764,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
       const line = lineOfThread(thread)
       if (line !== null) send(line, { type: "seen", thread, seq })
     },
-    sendCommand(runner, command) {
-      const line = lines.get(runner)
-      if (line === undefined || line.closed) return "offline"
-      if (line.held) return "held"
-      const status = send(line, { type: "command", command })
-      // 0: Bun dropped the frame, for a socket that closes.
-      if (status === 0) return "offline"
-      // -1: Bun keeps the frame and asks the sender to wait for `drain`.
-      if (status === -1) line.held = true
-      return "sent"
-    },
+    sendCommand,
     onReady(listener) {
       readyListeners.add(listener)
       return () => readyListeners.delete(listener)
@@ -742,22 +773,28 @@ export function createLineServer(options: LineServerOptions): LineServer {
       const line = lines.get(runner)
       return line !== undefined && !line.closed
     },
+    isReady,
     bus,
+    mailbox,
     async close() {
       stopping = true
-      if (sockets.size === 0) return
-      const done = new Promise<void>((resolve) => {
-        closedAll = resolve
-      })
-      for (const line of sockets) closeLine(line, LINE_CLOSE_RESTART)
-      let timer: ReturnType<typeof setTimeout> | undefined
-      await Promise.race([
-        done,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, CLOSE_WAIT_MS)
-        }),
-      ])
-      clearTimeout(timer)
+      // Ends each wait of a command route at once.
+      const quiet = mailbox.close()
+      if (sockets.size > 0) {
+        const done = new Promise<void>((resolve) => {
+          closedAll = resolve
+        })
+        for (const line of sockets) closeLine(line, LINE_CLOSE_RESTART)
+        let timer: ReturnType<typeof setTimeout> | undefined
+        await Promise.race([
+          done,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, CLOSE_WAIT_MS)
+          }),
+        ])
+        clearTimeout(timer)
+      }
+      await quiet
     },
   }
 }
