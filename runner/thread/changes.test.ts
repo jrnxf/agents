@@ -188,6 +188,21 @@ describe("readChanges", () => {
     )
   }
 
+  // Bug risk: when the hook list call fails, no hook is known, so none is
+  // turned off. The read must stop there, before any other git call.
+  test("a read stops when git cannot list the hooks of the config", async () => {
+    const folder = repository()
+    writeFileSync(
+      join(folder, ".git", "config"),
+      '[hook "h"]\n\tcommand = true\n\tevent = post-index-change\n[bad\n',
+      { flag: "a" },
+    )
+
+    await expect(readChanges(folder)).rejects.toThrow(
+      "git config ended with code 128.",
+    )
+  })
+
   test("a read writes no index and lists no file whose only change is its time", async () => {
     // `GIT_OPTIONAL_LOCKS=0` does not stop the write of `git diff`.
     const folder = repository()
