@@ -51,7 +51,7 @@ import type {
 
 import type { RepositoryMode, StartAgent } from "@/api/new-thread-view"
 
-function Chevron() {
+export function Chevron() {
   return <ChevronDownIcon aria-hidden className="size-3.5 opacity-60" />
 }
 
@@ -61,7 +61,7 @@ const fixedLabel =
 
 /** The mono name of an agent or a repository in a picker. */
 // oxlint-disable-next-line shadcn/no-arbitrary-values -- the mono face at 11px reads as large as the 12px sans of the foot
-const monoName = "truncate font-mono text-[0.6875rem]"
+export const monoName = "truncate font-mono text-[0.6875rem]"
 
 export function AgentPicker({
   agents,

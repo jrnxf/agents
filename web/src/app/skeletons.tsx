@@ -2,8 +2,13 @@
 // (the header, the paddings, the borders) and puts skeleton blocks where the
 // data goes, so nothing moves when the data comes in.
 
+import { useQueryClient } from "@tanstack/react-query"
+import { BotIcon, FolderGit2Icon } from "lucide-react"
+
 import { nowLabel } from "@/api/home-view"
-import { useAgents } from "@/api/queries"
+import { recentQuery, useAgents } from "@/api/queries"
+import { lastRepository } from "@/api/repository-view"
+import { PromptInputButton } from "@/components/ai/prompt-input"
 import {
   FINDING_GROUPS,
   findingButtons,
@@ -14,6 +19,7 @@ import {
   COMPOSER_BOX,
   type ComposerBox,
 } from "@/components/new-thread/composer"
+import { Chevron, monoName } from "@/components/new-thread/pickers"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
@@ -31,6 +37,8 @@ import {
 } from "@/routes/repository-profile"
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 import { ticketsBody, ticketsWidth } from "@/routes/tickets"
+
+import type { ReactNode } from "react"
 
 /** Gives the skeleton the height that the section had at this width on the last visit. */
 function keepTicketsHeight(el: HTMLElement | null) {
@@ -136,6 +144,39 @@ function FootBar({ bar }: { bar: string }) {
 }
 
 /**
+ * A bar in the shape of a picker of the new thread foot: the real button,
+ * with its icon, its name and its chevron in clear text under a skeleton.
+ * It has the width of the real picker and shrinks as the real one does, so
+ * the foot wraps where the real foot wraps. It is inert: no focus, and no
+ * screen reader reads it.
+ */
+function PickBar({
+  icon,
+  name,
+  mono,
+}: {
+  icon: ReactNode
+  name: string
+  mono: boolean
+}) {
+  return (
+    <PromptInputButton
+      size="pick"
+      render={<span />}
+      nativeButton={false}
+      inert
+      aria-hidden
+      className="relative min-w-0 shrink text-transparent"
+    >
+      {icon}
+      <span className={mono ? monoName : "truncate"}>{name}</span>
+      <Chevron />
+      <Skeleton className="absolute inset-0" />
+    </PromptInputButton>
+  )
+}
+
+/**
  * The box of the composer while its page loads, in the shape of
  * ComposerShell (components/chat/composer.tsx) at each width, so the page
  * does not move when the composer comes. The field holds the placeholder of
@@ -149,8 +190,8 @@ function ComposerSkeleton({
   options,
 }: {
   placeholder: string
-  /** The bars of the tools after the plus. */
-  tools: readonly string[]
+  /** The bars of the tools after the plus, each with its key. */
+  tools: readonly ReactNode[]
   /** The bars of the options before Send. */
   options: readonly string[]
 }) {
@@ -177,9 +218,7 @@ function ComposerSkeleton({
                 {plus}
               </span>
               <div className="flex min-h-8 min-w-7 flex-wrap items-center gap-1 [&>:first-child]:ml-8">
-                {tools.map((bar) => (
-                  <FootBar key={bar} bar={bar} />
-                ))}
+                {tools}
               </div>
             </>
           )}
@@ -209,9 +248,30 @@ const NEW_THREAD_OPTIONS = ["w-22 rounded-md", "w-20 rounded-md"]
 
 /**
  * The new thread page while the agents load: the hero, the box of the
- * composer with its foot, and one row of chips.
+ * composer with its foot, and one row of chips. While the page waits for
+ * the repository list, `agent` names the agent that the composer opens on.
+ * The foot then draws its picker and the repository of its last run at
+ * their real widths, from the runs that the loader read, so a long name
+ * wraps the foot here as it does in the real composer.
  */
-export function NewThreadSkeleton() {
+export function NewThreadSkeleton({ agent }: { agent?: string }) {
+  const client = useQueryClient()
+  let tools: ReactNode[]
+  if (agent === undefined) {
+    tools = NEW_THREAD_TOOLS.map((bar) => <FootBar key={bar} bar={bar} />)
+  } else {
+    const runs = client.getQueryData(recentQuery(agent).queryKey)?.runs ?? []
+    const repository = lastRepository(runs)
+    tools = [
+      <PickBar key="agent" icon={<BotIcon />} name={agent} mono />,
+      <PickBar
+        key="repository"
+        icon={<FolderGit2Icon />}
+        name={repository ?? "Select repository"}
+        mono={repository !== null}
+      />,
+    ]
+  }
   return (
     <div
       data-screen="new-thread"
@@ -230,7 +290,7 @@ export function NewThreadSkeleton() {
           >
             <ComposerSkeleton
               placeholder="Ask an agent to do something"
-              tools={NEW_THREAD_TOOLS}
+              tools={tools}
               options={NEW_THREAD_OPTIONS}
             />
           </div>
