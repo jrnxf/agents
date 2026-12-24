@@ -26,8 +26,8 @@ import {
   type PlaceChanges,
   type PlaceFile,
 } from "@jrnxf/agents/chat/protocol"
-import { watch, type FSWatcher } from "node:fs"
-import { lstat, open } from "node:fs/promises"
+import { constants, watch, type FSWatcher } from "node:fs"
+import { access, lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
@@ -433,17 +433,17 @@ const ATTRIBUTES_LIMIT_BYTES = 100 * 1024 * 1024
  * `--no-filters`, and a row drops only when both hashes match. Second, it
  * misses the attributes of a `.gitattributes` that the index holds, which
  * git reads in place of the work tree file when that file is missing (also
- * for a skip-worktree or sparse entry), is a link, or is
+ * for a skip-worktree or sparse entry), is a link, cannot be read, or is
  * `ATTRIBUTES_LIMIT_BYTES` or more, whether the diff lists that file or
  * not. So when a file that `git ls-files` names is in such a state, or is
  * not a plain file or a folder, every row stays. Git reads no attributes
- * from a folder, and neither does `hash-object`. No filter driver runs,
- * because `config` turns the drivers off, as for the diff. Only plain
- * files at or under `COUNT_LIMIT_BYTES` are hashed, `COUNT_BUDGET_BYTES`
- * in all, so a big file cannot make each read time out. Every other file
- * keeps its row. So does a path that `--stdin-paths` cannot take: one that
- * starts with `"`, holds a line break or ends in a CR. When a git call
- * fails, every row stays.
+ * from a folder that it can open, and neither does `hash-object`. No
+ * filter driver runs, because `config` turns the drivers off, as for the
+ * diff. Only plain files at or under `COUNT_LIMIT_BYTES` are hashed,
+ * `COUNT_BUDGET_BYTES` in all, so a big file cannot make each read time
+ * out. Every other file keeps its row. So does a path that `--stdin-paths`
+ * cannot take: one that starts with `"`, holds a line break or ends in a
+ * CR. When a git call fails, every row stays.
  */
 async function dropSameBinaries(
   top: string,
@@ -494,7 +494,17 @@ async function dropSameBinaries(
   if (held.code !== 0) return
   const attributes = held.out.split("\0").filter((path) => path !== "")
   const found = await Promise.all(
-    attributes.map((path) => lstat(join(top, path)).catch(() => null)),
+    attributes.map(async (path) => {
+      // Git reads the index copy when it cannot open the file or folder.
+      const full = join(top, path)
+      const info = await lstat(full).catch(() => null)
+      if (info === null || !(info.isFile() || info.isDirectory())) return info
+      const readable = await access(full, constants.R_OK).then(
+        () => true,
+        () => false,
+      )
+      return readable ? info : null
+    }),
   )
   if (signal.aborted) throw new ChangesTimeout()
   for (const info of found) {

@@ -288,6 +288,38 @@ describe("readChanges", () => {
     ])
   })
 
+  // Root reads a file of mode 000.
+  test.skipIf(process.getuid?.() === 0)(
+    "keeps a touched binary file when a .gitattributes cannot be read",
+    async () => {
+      // Git reads the index copy when it cannot open the file. An old time and
+      // `core.trustctime=false` keep the index entry clean, so the diff lists
+      // no row for the file.
+      const folder = repository()
+      writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+      git(folder, "add", "f.dat")
+      git(folder, "commit", "-q", "-m", "crlf")
+      const attributes = join(folder, ".gitattributes")
+      const past = new Date(1_000_000_000_000)
+      writeFileSync(attributes, "*.dat -diff text\n")
+      utimesSync(attributes, past, past)
+      git(folder, "add", ".gitattributes")
+      git(folder, "commit", "-q", "-m", "attributes")
+      git(folder, "config", "core.trustctime", "false")
+      utimesSync(join(folder, "f.dat"), past, past)
+      chmodSync(attributes, 0o000)
+      try {
+        const changes = await readChanges(folder)
+
+        expect(changes?.uncommitted.files).toEqual([
+          { path: "f.dat", added: 0, removed: 0, binary: true },
+        ])
+      } finally {
+        chmodSync(attributes, 0o644)
+      }
+    },
+  )
+
   test("after a commit, the branch view keeps the file and the uncommitted view empties", async () => {
     const folder = repository()
     git(folder, "switch", "-q", "-c", "feature")
