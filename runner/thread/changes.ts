@@ -414,6 +414,15 @@ const PATHSPEC_DEFAULT = {
 }
 
 /**
+ * The size at which git stops reading a `.gitattributes` file of the work
+ * tree and reads the index copy instead: `ATTR_MAX_FILE_SIZE` at attr.h:120
+ * of git 2.54.0, checked as `st.st_size >= ATTR_MAX_FILE_SIZE` at
+ * attr.c:717. Measured on git 2.54.0: a file of 100 MiB falls back, and a
+ * file of one byte less does not.
+ */
+const ATTRIBUTES_LIMIT_BYTES = 100 * 1024 * 1024
+
+/**
  * Drops each binary row whose work tree file hashes to its old blob: its
  * only change is its time. One `git hash-object` call hashes them all, with
  * the conversions (eol, ident, encoding) that the `.gitattributes` files of
@@ -422,15 +431,19 @@ const PATHSPEC_DEFAULT = {
  * keeps the CR, as for a `text=auto` file whose index copy holds a CR. So a
  * second call hashes the raw bytes of each path that matched, with
  * `--no-filters`, and a row drops only when both hashes match. Second, it
- * misses the attributes of a `.gitattributes` that the index holds and the
- * work tree lost, whether the diff lists that file or not. So when
- * `git ls-files --deleted` names one, every row stays. No filter driver
- * runs, because `config` turns the drivers off, as for the diff. Only
- * plain files at or under `COUNT_LIMIT_BYTES` are hashed,
- * `COUNT_BUDGET_BYTES` in all, so a big file cannot make each read time
- * out. Every other file keeps its row. So does a path that `--stdin-paths`
- * cannot take: one that starts with `"`, holds a line break or ends in a
- * CR. When a git call fails, every row stays.
+ * misses the attributes of a `.gitattributes` that the index holds, which
+ * git reads in place of the work tree file when that file is missing (also
+ * for a skip-worktree or sparse entry), is a link, or is
+ * `ATTRIBUTES_LIMIT_BYTES` or more, whether the diff lists that file or
+ * not. So when a file that `git ls-files` names is in such a state, or is
+ * not a plain file or a folder, every row stays. Git reads no attributes
+ * from a folder, and neither does `hash-object`. No filter driver runs,
+ * because `config` turns the drivers off, as for the diff. Only plain
+ * files at or under `COUNT_LIMIT_BYTES` are hashed, `COUNT_BUDGET_BYTES`
+ * in all, so a big file cannot make each read time out. Every other file
+ * keeps its row. So does a path that `--stdin-paths` cannot take: one that
+ * starts with `"`, holds a line break or ends in a CR. When a git call
+ * fails, every row stays.
  */
 async function dropSameBinaries(
   top: string,
@@ -465,18 +478,11 @@ async function dropSameBinaries(
     list.push(path)
   }
   if (list.length === 0) return
-  let lost: { code: number; out: string }
+  let held: { code: number; out: string }
   try {
-    lost = await git(
+    held = await git(
       top,
-      [
-        "ls-files",
-        "-z",
-        "--deleted",
-        "--",
-        ".gitattributes",
-        "*/.gitattributes",
-      ],
+      ["ls-files", "-z", "--", ".gitattributes", "*/.gitattributes"],
       signal,
       undefined,
       PATHSPEC_DEFAULT,
@@ -485,7 +491,17 @@ async function dropSameBinaries(
     if (error instanceof ChangesTimeout) throw error
     return
   }
-  if (lost.code !== 0 || lost.out !== "") return
+  if (held.code !== 0) return
+  const attributes = held.out.split("\0").filter((path) => path !== "")
+  const found = await Promise.all(
+    attributes.map((path) => lstat(join(top, path)).catch(() => null)),
+  )
+  if (signal.aborted) throw new ChangesTimeout()
+  for (const info of found) {
+    if (info === null) return
+    if (info.isDirectory()) continue
+    if (!info.isFile() || info.size >= ATTRIBUTES_LIMIT_BYTES) return
+  }
   // The hash of each path, or null when git fails: every row then stays.
   const hashAll = async (
     paths: readonly string[],

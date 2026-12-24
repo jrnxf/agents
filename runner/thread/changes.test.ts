@@ -8,7 +8,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   utimesSync,
   watch,
@@ -226,11 +228,63 @@ describe("readChanges", () => {
     rmSync(join(folder, "a", "b", ".gitattributes"))
     const past = new Date(1_000_000_000_000)
     utimesSync(join(folder, "a", "b", "f.dat"), past, past)
+    // A literal pathspec would make `*/.gitattributes` miss the nested file.
+    const literal = process.env.GIT_LITERAL_PATHSPECS
+    process.env.GIT_LITERAL_PATHSPECS = "1"
+    try {
+      const changes = await readChanges(folder)
+
+      expect(changes?.uncommitted.files).toEqual([
+        { path: "a/b/f.dat", added: 0, removed: 0, binary: true },
+      ])
+    } finally {
+      if (literal === undefined) delete process.env.GIT_LITERAL_PATHSPECS
+      else process.env.GIT_LITERAL_PATHSPECS = literal
+    }
+  })
+
+  test("keeps a touched binary file when a sparse checkout leaves out a .gitattributes", async () => {
+    // Git reads the index copy of a skip-worktree file, and
+    // `git ls-files --deleted` does not list it.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    git(folder, "sparse-checkout", "set", "--no-cone", "/*", "!/.gitattributes")
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
 
     const changes = await readChanges(folder)
 
     expect(changes?.uncommitted.files).toEqual([
-      { path: "a/b/f.dat", added: 0, removed: 0, binary: true },
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
+  test("keeps a touched binary file when a .gitattributes is a link", async () => {
+    // Git opens a `.gitattributes` without following a link, and reads the
+    // index copy instead.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    renameSync(join(folder, ".gitattributes"), join(folder, "shared"))
+    symlinkSync("shared", join(folder, ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 1, removed: 1 },
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+      { path: "shared", added: 1, removed: 0, new: true },
     ])
   })
 
