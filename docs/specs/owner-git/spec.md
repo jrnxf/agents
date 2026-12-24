@@ -98,6 +98,7 @@ A thread with no place, or on the default branch, shows no step. The agent push 
 4. The runner checks `head`, then checks each path with `git check-attr filter`. A path whose filter names a driver with a `clean` or `process` command refuses the command (section 6.2.2).
 5. The runner makes the commit:
    - It reads `user.name` and `user.email` with `git config --global --includes --get`, then `git config --system --includes --get`, and never from the repo's config, because an agent can write `.git/config`. `--includes` follows the `include.path` lines of those files. Without it, a name that the owner keeps in an included file reads as missing.
+   - If `user.name` or `user.email` is missing from both, the commit refuses with `git_failed`.
    - An agent that can write the global git config can still change the author name. That change runs no program.
    - The name and email go in the environment keys `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, not in `-c` values. An `author.name` or `committer.name` in the repo's config wins over `-c user.name`. The environment keys win over both.
    - It runs `git add -N` for new files, then `git commit --only --no-verify --no-gpg-sign -F - -- <paths>`, with `SAFE_CONFIG`, `NO_TRACE` and `GIT_LITERAL_PATHSPECS=1`.
