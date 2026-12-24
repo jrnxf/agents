@@ -26,6 +26,8 @@ import {
 } from "../test/fake-runner"
 import { startHiddenApp, type HiddenApp } from "./app"
 
+import type { ServerResponse } from "node:http"
+
 const LONG = "5c1e4a7b-2d3f-4e8a-9b6c-0f1a2b3c4d5e"
 const SHORT = "6d2f5b8c-3e4a-4f9b-8c7d-1a2b3c4d5e6f"
 const MODEL = "claude-opus-5-5"
@@ -130,6 +132,9 @@ function summary(id: string, title: string, minutes: number): ThreadSummary {
   })
 }
 
+/** The open event stream of each thread, for an entry that comes later. */
+const streams = new Map<string, ServerResponse>()
+
 /**
  * `GET /v1/threads/:thread/events`: the state, each entry, then `live`. The
  * stream stays open, as the runner keeps it.
@@ -180,6 +185,52 @@ const threadEvents: FakeRoute = {
       )
     }
     response.write(sse("live", { type: "live" }))
+    streams.set(id, response)
+  },
+}
+
+/**
+ * `POST /v1/threads/:thread/commands`: accepts each command. A sent message
+ * comes back on the open stream as the `user.message` of its draft, as the
+ * runner writes it.
+ */
+const commands: FakeRoute = {
+  method: "POST",
+  path: /^\/v1\/threads\/([^/]+)\/commands$/,
+  handle: ({ request, response, match }) => {
+    const id = match[1] ?? ""
+    const body = JSON.parse(request.body) as {
+      id: string
+      type: string
+      draft?: { id: string; text: string }
+    }
+    response.writeHead(200, { "content-type": "application/json" })
+    response.end(JSON.stringify({ command: body.id, state: "accepted" }))
+    const entries = LOGS.get(id)
+    if (
+      body.type !== "message.send" ||
+      body.draft === undefined ||
+      entries === undefined
+    ) {
+      return
+    }
+    const turn = `t${entries.length}`
+    const event = {
+      type: "user.message",
+      text: body.draft.text,
+      draftId: body.draft.id,
+    }
+    entries.push({ turn, event })
+    const seq = entries.length
+    streams
+      .get(id)
+      ?.write(
+        sse(
+          event.type,
+          { ...event, seq, loggedAt: START + seq * 1000, turnId: turn },
+          formatCursor({ log: id, seq }),
+        ),
+      )
   },
 }
 
@@ -189,7 +240,7 @@ let page: Page
 
 test.beforeAll(async () => {
   runner = await startFakeRunner({
-    routes: [threadEvents],
+    routes: [threadEvents, commands],
     script: true,
     threads: [
       summary(LONG, "A long thread", 2),
@@ -294,6 +345,60 @@ test("a thread opens at the message the owner left at the top", async () => {
   // goes out, past the 2s of a write that waits (protocol 5.16).
   await page.waitForTimeout(2500)
   expect(seenWrites(LONG)).toEqual(seenBefore)
+})
+
+// Value 74: the owner reads up a long thread, types, then sends. Typing must
+// not move the view, and the send must show the new message at the end, as
+// comparable chats do. Only a real layout proves it: the scroller stops
+// following the end when the owner scrolls up. The thread opens at the place
+// the owner left, so the view is the one of a restored place.
+test("a send while scrolled up must show the new message at the end", async () => {
+  await page.goto(`app://app/threads/${LONG}`)
+  const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
+  const items = view.locator("[data-message-id]")
+  await expect(items).toHaveCount(24)
+  await view.hover()
+  await using scroll = await view.evaluateHandle((element) => ({
+    ended: new Promise<void>((resolve) => {
+      element.addEventListener("scrollend", () => resolve(), { once: true })
+    }),
+  }))
+  await page.mouse.wheel(0, -2000)
+  await scroll.evaluate(({ ended }) => ended)
+  const left = await topMessage()
+  await page
+    .getByRole("link", { name: /A short thread/ })
+    .first()
+    .click()
+  await page.waitForURL(`app://app/threads/${SHORT}`)
+  await page
+    .getByRole("link", { name: /A long thread/ })
+    .first()
+    .click()
+  await page.waitForURL(`app://app/threads/${LONG}`)
+  await expect.poll(topMessage).toBe(left)
+
+  const gap = () =>
+    view.evaluate((element) =>
+      Math.round(
+        element.scrollHeight - element.scrollTop - element.clientHeight,
+      ),
+    )
+  const field = page.getByRole("textbox", { name: "Message" })
+  await field.click()
+  await field.pressSequentially("Does the timer stop now?")
+  expect(await topMessage()).toBe(left)
+
+  await field.press("Enter")
+  await expect(items).toHaveCount(25)
+  await expect(items.last()).toContainText("Does the timer stop now?")
+  await expect(items.last()).toBeInViewport()
+  await expect.poll(gap).toBeLessThanOrEqual(8)
+
+  // Leave the runner as the next tests expect it: no entry and no request
+  // of this send.
+  LOGS.get(LONG)?.pop()
+  runner.requests.splice(0)
 })
 
 // Value 82: cross the real editor, picker and command boundary. Losing the
