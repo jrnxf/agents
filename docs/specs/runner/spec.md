@@ -167,7 +167,7 @@ hub ◀────── one line ──────────────│
 
 ### 5.2 The store
 
-The store is one SQLite database for each runner. It lives in the data folder of the runner: `~/Library/Application Support/agents/runner/store.db` on macOS. The name "agents" stays until the final name (decision 0014, decision 7). An environment variable can set another folder, for tests.
+The store is one SQLite database for each runner. It lives in the data folder of the runner: `~/Library/Application Support/agents/runner/store.db` on macOS, and `$XDG_DATA_HOME/agents/runner/store.db` (by default `~/.local/share/agents/runner/store.db`) on Linux. The name "agents" stays until the final name (decision 0014, decision 7). An environment variable can set another folder, for tests.
 
 **Durability.** The store survives a kill of the process and a loss of power. It runs in WAL mode with `synchronous=FULL`, `fullfsync=ON` and `checkpoint_fullfsync=ON`. On macOS, `fsync` alone does not flush the cache of the drive, so a loss of power can lose a committed row (section 2). A lost receipt breaks protocol rule 6: a retry of its command would run a second time. A reversible pick of the coordinator. The owner may change it.
 
@@ -691,6 +691,21 @@ New tables, with Drizzle, in `runner/store/` (AGENTS.md):
 - The `settings` table of the tools spec gets `paused` (0 or 1, default 0).
 - A `thread.delete` removes its rows of `attachment_refs` and `worktrees` in the same transaction.
 
+### 5.18 The service command
+
+A machine with no Mac app of its own, such as a machine that the Mac app adds over SSH, installs the runner with the runner binary itself: `agents-runner service install`, `service remove` and `service status`. No step needs sudo. Claude Code desktop and T3 Code also install their remote part in the home folder of the user, with no sudo.
+
+- **On macOS** it installs the launch agent of [issue 07](issues/07-launch-agent.md), as the Mac app does: it copies the running binary to `bin/agents-runner` in the data folder, writes the plist and loads it.
+- **On Linux** it writes a systemd user unit, `$XDG_CONFIG_HOME/systemd/user/agents-runner.service` (by default `~/.config/systemd/user/`), then runs `systemctl --user daemon-reload`, `enable` and `restart`. The restart makes a runner that runs already run the new binary, so a second install still leaves one runner. The unit has `Restart=on-failure`, `KillMode=mixed` and `TimeoutStopSec=30`, as the plist has `KeepAlive` on a failed exit and an `ExitTimeOut` of 30s. It names the binary by its real path, in double quotes, and holds no `Environment=` line: the runner reads the `PATH` of the login shell itself ([issue 07](issues/07-launch-agent.md), item 7).
+- The data folder on Linux is `$XDG_DATA_HOME/agents/runner`, and the log folder is `$XDG_STATE_HOME/agents/logs` (by default `~/.local/state/agents/logs`). A relative value counts as unset, as the XDG base directory spec says.
+- `service remove` stops and disables the service, and removes the unit or the plist and the binary. The store stays, as for a remove in the Mac app.
+- `--json` prints exactly one JSON line: `ok`, the action, the OS, `installed`, `status` (`up`, `starting` or `down`), the socket path and, on Linux, `linger`. On a failure: `ok: false` and the error. The Mac app reads this line over SSH.
+- A user manager runs only while the user has a session, unless linger is on. The command does not turn linger on: `status` reports it, so the Mac app can say that a logout stops the runner. Claude Code desktop documents the same limit for a Linux remote machine ([desktop-ssh](https://code.claude.com/docs/en/desktop-ssh)).
+- Only a compiled runner installs itself. From source, the running program is Bun, so `install` refuses.
+- The binary needs glibc. A musl system such as Alpine is out of scope.
+- The keep-awake does nothing off macOS (section 5.6).
+- A thread may not write the places where Linux runs a file later: the `systemd`, `environment.d` and `autostart` folders of the config home. The user manager runs each unit there at the next login, the unit of the runner too. This is the Linux twin of the launch agents folder ([issue 26](issues/26-auto-run-files-outside-the-data-folder.md)).
+
 ## 6. Decisions
 
 ### The runner is plain TypeScript
@@ -935,4 +950,4 @@ The second round is done when these are true too:
 - `Range` reads of an attachment, and video.
 - The host runner and its move to rule 1 of the protocol: a spec of its own (decision 0014, decision 4).
 - A move of a thread to another runner, and a restore of a log from its copy.
-- A runner on Linux or Windows. The keep-awake and the data folder are for macOS.
+- A runner on Windows, or on a Linux with musl. The keep-awake is for macOS (sections 5.6 and 5.18).

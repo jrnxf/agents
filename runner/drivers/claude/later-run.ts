@@ -187,10 +187,17 @@ export function denyLaterRun(home = homedir(), env: Env = process.env) {
   // its program, the plist of the runner too. A key in `authorized_keys`
   // lets someone sign in, and `ProxyCommand` in `config` runs at the next
   // `ssh`. The logs of the runner run nothing, but the owner reads them
-  // after an incident.
+  // after an incident. On Linux the systemd user manager runs each unit of
+  // `systemd/user` (the runner's unit too) and reads `environment.d` for
+  // each of them, and a desktop session runs each entry of `autostart`.
   folders.push(defaultAgentsFolder(home))
   folders.push(join(home, ".ssh"))
-  folders.push(env.AGENTS_RUNNER_LOGS ?? defaultLogFolder(home))
+  folders.push(
+    env.AGENTS_RUNNER_LOGS ?? defaultLogFolder(home, process.platform, env),
+  )
+  for (const name of ["systemd", "environment.d", "autostart"]) {
+    folders.push(...configHomes.map((folder) => join(folder, name)))
+  }
 
   // The global and system git config: `core.hooksPath`, `core.fsmonitor`,
   // `core.pager` or a `!` alias runs a command in each checkout. Git reads
