@@ -148,8 +148,8 @@ export type RunnerOptions = {
  * The longest time that a thread keeps its state from before a failed step
  * while it opens again (runner spec rule 3). It is the time that the launch
  * agent gives a stop of the runner (`ExitTimeOut`, 30s), which closes each
- * host by the same stop as a failed step. A stop that takes longer shows
- * the failure.
+ * host by the same stop as a failed step. A stop and restart check that
+ * take longer in total show the failure.
  */
 export const REOPEN_HOLD_MS = 30_000
 
