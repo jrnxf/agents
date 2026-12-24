@@ -97,6 +97,9 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
     // Never listed: the hub holds it, and no frame shows it yet. Listed and
     // gone with no `DELETE` of this device: the runner accepted it, and the
     // line stays "Sent" until the queue or the conversation shows it.
+    // A refused command that the hub deleted past the newest 1,000 refused
+    // commands of its runner (hub copy spec 5.8) shows "Sent" too: this
+    // device cannot tell it from an accepted one.
     return sent.listed
       ? { kind: "sent", text: `Sent to ${MAC}` }
       : { kind: "waiting", text: `Waiting for ${MAC}` }
