@@ -42,8 +42,33 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkflowLine, WorkflowLineSkeleton } from "@/components/workflow-line"
 import { useMinute } from "@/hooks/use-minute"
+import { recall, remember } from "@/lib/remember"
 
 import type { ApiNetworkLevel, ApiRepository } from "@platform/http/api-types"
+
+/**
+ * Where the browser keeps, for each agent, the repository that its form
+ * opened on the last time the list loaded: `from` is the repository of the
+ * newest run, and `name` what the list found for it (null when the list did
+ * not have it).
+ */
+const OPENED_REPOSITORIES = "opened-repositories"
+type OpenedRepository = { from: string; name: string | null }
+
+/**
+ * The repository that the form of the agent will open on, before the list
+ * loads: the repository of its newest run, unless the last list did not
+ * have it. A newer run on another repository counts over the last list.
+ */
+export function expectedRepository(
+  agentId: string,
+  wanted: string | null,
+): string | null {
+  if (wanted === null) return null
+  const opened = recall<Record<string, OpenedRepository>>(OPENED_REPOSITORIES)
+  const last = opened?.[agentId]
+  return last?.from === wanted ? last.name : wanted
+}
 
 export type RepositoryPick = ReturnType<typeof useRepositoryPick>
 
@@ -71,12 +96,31 @@ export function useRepositoryPick(
   } | null>(null)
   const repositories = list.data
   const wanted = preferred ?? lastRepository(recent.data?.runs ?? [])
+  const found = findRepository(repositories, wanted)?.name ?? null
   const value =
-    picked !== null && picked.agentId === agentId
-      ? picked.name
-      : (findRepository(repositories, wanted)?.name ?? null)
+    picked !== null && picked.agentId === agentId ? picked.name : found
+  // The skeleton of the next visit opens on what this list found. Only a
+  // list that loaded counts: a failed one says nothing about the name.
+  const loaded = list.isSuccess && preferred === undefined
+  React.useEffect(() => {
+    if (!loaded || agentId === undefined || wanted === null) return
+    const opened =
+      recall<Record<string, OpenedRepository>>(OPENED_REPOSITORIES) ?? {}
+    remember(OPENED_REPOSITORIES, {
+      ...opened,
+      [agentId]: { from: wanted, name: found },
+    })
+  }, [loaded, agentId, wanted, found])
   return {
     list,
+    /**
+     * The repository that the form will likely open on, to draw while the
+     * list loads. It is never the value: only the list confirms a name.
+     */
+    expected:
+      list.isPending && agentId !== undefined && preferred === undefined
+        ? expectedRepository(agentId, wanted)
+        : null,
     // When the runs fail to load, the picker starts empty.
     pending: list.isPending || (preferred === undefined && recent.isPending),
     // Whether the form will open on a repository, so the skeleton holds its

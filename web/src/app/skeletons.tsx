@@ -22,6 +22,7 @@ import {
 import { Chevron, monoName } from "@/components/new-thread/pickers"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
+import { expectedRepository } from "@/components/repository-field"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -261,7 +262,8 @@ export function NewThreadSkeleton({ agent }: { agent?: string }) {
     tools = NEW_THREAD_TOOLS.map((bar) => <FootBar key={bar} bar={bar} />)
   } else {
     const runs = client.getQueryData(recentQuery(agent).queryKey)?.runs ?? []
-    const repository = lastRepository(runs)
+    // A repository that the last list did not have draws as no pick.
+    const repository = expectedRepository(agent, lastRepository(runs))
     tools = [
       <PickBar key="agent" icon={<BotIcon />} name={agent} mono />,
       <PickBar
