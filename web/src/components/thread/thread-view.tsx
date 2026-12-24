@@ -58,6 +58,7 @@ import {
   ConversationProvider,
   END_SLACK_PX,
   useConversationScroller,
+  useEndInFrame,
 } from "@/components/ai/conversation"
 import { FileLinkContext } from "@/components/ai/markdown"
 import { SidebarButton } from "@/components/page"
@@ -868,6 +869,21 @@ function turnOfSeq(
   )
 }
 
+/**
+ * Keeps the end in the frame that a streamed reply grows, as the run view
+ * does. A part inside the provider, so it reads the follow mode.
+ */
+function EndInFrame({
+  content,
+  viewport,
+}: {
+  content: React.RefObject<HTMLDivElement | null>
+  viewport: React.RefObject<HTMLDivElement | null>
+}) {
+  useEndInFrame(content, viewport)
+  return null
+}
+
 /** Gives `AfterComposer` the scroll to the end of the conversation. */
 function EndScroll({
   scrollRef,
@@ -956,6 +972,7 @@ function Turns({
     threadId === undefined ? undefined : scrollAnchors.get(threadId),
   )
   const viewport = React.useRef<HTMLDivElement>(null)
+  const content = React.useRef<HTMLDivElement>(null)
   // The view opens at a hit of the log search, else at a kept message.
   const opensAt = jump !== undefined || restore !== undefined
   // No page of earlier turns loads by itself until the scroller has seen
@@ -1109,6 +1126,7 @@ function Turns({
         <ConversationContent
           className={cn(COLUMN, AT_END)}
           label="Thread"
+          ref={content}
           viewportRef={viewport}
           before={
             earlier !== null && (
@@ -1140,6 +1158,7 @@ function Turns({
         />
       )}
       {!opensAt && <EndScroll scrollRef={endScrollRef} />}
+      <EndInFrame content={content} viewport={viewport} />
     </ConversationProvider>
   )
 }

@@ -26,8 +26,8 @@ import {
   type PlaceChanges,
   type PlaceFile,
 } from "@jrnxf/agents/chat/protocol"
-import { watch, type FSWatcher } from "node:fs"
-import { lstat, open } from "node:fs/promises"
+import { constants, watch, type FSWatcher } from "node:fs"
+import { access, lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
@@ -184,8 +184,9 @@ async function gitOnce(
     env,
   })
   if (typeof input === "string" && child.stdin !== undefined) {
-    void child.stdin.write(input)
-    void child.stdin.end()
+    // Git can exit before it reads all of its input. The EPIPE is no crash.
+    void Promise.resolve(child.stdin.write(input)).catch(() => {})
+    void Promise.resolve(child.stdin.end()).catch(() => {})
   }
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
@@ -455,6 +456,13 @@ function aheadOf(top: string, since: string | null, signal: AbortSignal) {
 type DiffFile = Omit<PlaceFile, "uncommitted"> & {
   /** The blob of a deleted file, to tell an untracked copy that is the same. */
   before?: string
+  /**
+   * The old blob of a binary file whose mode is the same and whose new id
+   * is all zeros: git did not hash the work tree file. The read hashes it,
+   * and drops the row when the two match, as for a text file whose only
+   * change is its time.
+   */
+  binaryFrom?: string
 }
 
 /**
@@ -468,6 +476,8 @@ export function parseDiff(out: string): Map<string, DiffFile> {
   // file whose only change is its time as `M` with no count line, because
   // the index is not refreshed.
   const statOnly = new Set<string>()
+  // The old blob of each such file, for a binary file, which has a count line.
+  const unhashed = new Map<string, string>()
   const parts = out.split("\0")
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i] ?? ""
@@ -477,8 +487,10 @@ export function parseDiff(out: string): Map<string, DiffFile> {
       const fields = part.split(" ")
       const status = fields.at(-1) ?? ""
       const file = files.get(path) ?? { path, added: 0, removed: 0 }
-      if (status === "M" && fields[0] === `:${fields[1] ?? ""}`)
+      if (status === "M" && fields[0] === `:${fields[1] ?? ""}`) {
         statOnly.add(path)
+        if (/^0+$/.test(fields[3] ?? "")) unhashed.set(path, fields[2] ?? "")
+      }
       if (status === "A") file.new = true
       if (status === "D") {
         file.deleted = true
@@ -493,6 +505,8 @@ export function parseDiff(out: string): Map<string, DiffFile> {
     const file = files.get(path) ?? { path, added: 0, removed: 0 }
     if (added === "-" || removed === "-") {
       file.binary = true
+      const from = unhashed.get(path)
+      if (from !== undefined) file.binaryFrom = from
     } else {
       file.added = Number(added)
       file.removed = Number(removed)
@@ -501,6 +515,163 @@ export function parseDiff(out: string): Map<string, DiffFile> {
   }
   for (const path of statOnly) files.delete(path)
   return files
+}
+
+/**
+ * The default pathspec mode, in which `*` also matches `/`, whatever the
+ * environment of the runner sets. `GIT_LITERAL_PATHSPECS`,
+ * `GIT_GLOB_PATHSPECS` or `GIT_NOGLOB_PATHSPECS` would make the pattern of
+ * a nested `.gitattributes` miss it.
+ */
+const PATHSPEC_DEFAULT = {
+  GIT_LITERAL_PATHSPECS: "0",
+  GIT_GLOB_PATHSPECS: "0",
+  GIT_NOGLOB_PATHSPECS: "0",
+  GIT_ICASE_PATHSPECS: "0",
+}
+
+/**
+ * The size at which git stops reading a `.gitattributes` file of the work
+ * tree and reads the index copy instead: `ATTR_MAX_FILE_SIZE` at attr.h:120
+ * of git 2.54.0, checked as `st.st_size >= ATTR_MAX_FILE_SIZE` at
+ * attr.c:717. Measured on git 2.54.0: a file of 100 MiB falls back, and a
+ * file of one byte less does not.
+ */
+const ATTRIBUTES_LIMIT_BYTES = 100 * 1024 * 1024
+
+/**
+ * Drops each binary row whose work tree file hashes to its old blob: its
+ * only change is its time. One `git hash-object` call hashes them all, with
+ * the conversions (eol, ident, encoding) that the `.gitattributes` files of
+ * the work tree name. That call loads no index, so it misses two things
+ * that the diff reads there. First, it can turn CRLF into LF where the diff
+ * keeps the CR, as for a `text=auto` file whose index copy holds a CR. So a
+ * second call hashes the raw bytes of each path that matched, with
+ * `--no-filters`, and a row drops only when both hashes match. Second, it
+ * misses the attributes of a `.gitattributes` that the index holds, which
+ * git reads in place of the work tree file when that file is missing (also
+ * for a skip-worktree or sparse entry), is a link, cannot be read, or is
+ * `ATTRIBUTES_LIMIT_BYTES` or more, whether the diff lists that file or
+ * not. So when a file that `git ls-files` names is in such a state, or is
+ * not a plain file or a folder, every row stays. Git reads no attributes
+ * from a folder that it can open, and neither does `hash-object`. No
+ * filter driver runs, because `config` turns the drivers off, as for the
+ * diff. Only plain files at or under `COUNT_LIMIT_BYTES` are hashed,
+ * `COUNT_BUDGET_BYTES` in all, so a big file cannot make each read time
+ * out. Every other file keeps its row. So does a path that `--stdin-paths`
+ * cannot take: one that starts with `"`, holds a line break or ends in a
+ * CR. When a git call fails, every row stays.
+ */
+async function dropSameBinaries(
+  top: string,
+  diffs: readonly (Map<string, DiffFile> | null)[],
+  signal: AbortSignal,
+  config: Record<string, string>,
+): Promise<void> {
+  const paths = new Set<string>()
+  for (const diff of diffs) {
+    for (const file of diff?.values() ?? []) {
+      if (file.binaryFrom === undefined) continue
+      const { path } = file
+      if (path.startsWith('"') || path.includes("\n") || path.endsWith("\r"))
+        continue
+      paths.add(path)
+    }
+  }
+  if (paths.size === 0) return
+  // As countAll does: plain files only, each within the size limit, and all
+  // within the byte budget.
+  const infos = await Promise.all(
+    [...paths].map((path) => lstat(join(top, path)).catch(() => null)),
+  )
+  if (signal.aborted) throw new ChangesTimeout()
+  const list: string[] = []
+  let budget = COUNT_BUDGET_BYTES
+  for (const [i, path] of [...paths].entries()) {
+    const info = infos[i]
+    if (info === null || info === undefined || !info.isFile()) continue
+    if (info.size > COUNT_LIMIT_BYTES || info.size > budget) continue
+    budget -= info.size
+    list.push(path)
+  }
+  if (list.length === 0) return
+  let held: { code: number; out: string }
+  try {
+    held = await git(
+      top,
+      ["ls-files", "-z", "--", ".gitattributes", "*/.gitattributes"],
+      signal,
+      undefined,
+      PATHSPEC_DEFAULT,
+    )
+  } catch (error) {
+    if (error instanceof ChangesTimeout) throw error
+    return
+  }
+  if (held.code !== 0) return
+  const attributes = held.out.split("\0").filter((path) => path !== "")
+  const found = await Promise.all(
+    attributes.map(async (path) => {
+      // Git reads the index copy when it cannot open the file or folder.
+      const full = join(top, path)
+      const info = await lstat(full).catch(() => null)
+      if (info === null || !(info.isFile() || info.isDirectory())) return info
+      const readable = await access(full, constants.R_OK).then(
+        () => true,
+        () => false,
+      )
+      return readable ? info : null
+    }),
+  )
+  if (signal.aborted) throw new ChangesTimeout()
+  for (const info of found) {
+    if (info === null) return
+    if (info.isDirectory()) continue
+    if (!info.isFile() || info.size >= ATTRIBUTES_LIMIT_BYTES) return
+  }
+  // The hash of each path, or null when git fails: every row then stays.
+  const hashAll = async (
+    paths: readonly string[],
+    flags: readonly string[],
+  ): Promise<Map<string, string> | null> => {
+    let hashed: { code: number; out: string }
+    try {
+      hashed = await git(
+        top,
+        ["hash-object", ...flags, "--stdin-paths"],
+        signal,
+        `${paths.join("\n")}\n`,
+        config,
+      )
+    } catch (error) {
+      if (error instanceof ChangesTimeout) throw error
+      return null
+    }
+    if (hashed.code !== 0) return null
+    const ids = hashed.out.split("\n")
+    return new Map(paths.map((path, i) => [path, ids[i] ?? ""]))
+  }
+  const sameIn = (hash: Map<string, string>, path: string) =>
+    diffs.some((diff) => {
+      const from = diff?.get(path)?.binaryFrom
+      return from !== undefined && hash.get(path) === from
+    })
+  const converted = await hashAll(list, [])
+  if (converted === null) return
+  const matched = list.filter((path) => sameIn(converted, path))
+  if (matched.length === 0) return
+  const raw = await hashAll(matched, ["--no-filters"])
+  if (raw === null) return
+  for (const diff of diffs) {
+    if (diff === null) continue
+    for (const file of diff.values()) {
+      const from = file.binaryFrom
+      if (from === undefined) continue
+      if (converted.get(file.path) === from && raw.get(file.path) === from) {
+        diff.delete(file.path)
+      }
+    }
+  }
 }
 
 /**
@@ -697,7 +868,7 @@ function countKey(row: Row): string {
 
 /** A row with its counts: the marks and fields of the wire only. */
 function finish(row: Row, counts: Map<string, Count>): PlaceFile {
-  const { before: _before, fresh, ...file } = row
+  const { before: _before, binaryFrom: _binaryFrom, fresh, ...file } = row
   if (fresh !== true) return file
   const count = counts.get(countKey(row))
   if (count === undefined) return file
@@ -791,11 +962,12 @@ export async function readChanges(
   const untracked = ok(others, "ls-files")
     .split("\0")
     .filter((path) => path !== "" && !path.endsWith("/"))
-  const uncommitted = rowsOf(parseDiff(ok(againstHead, "diff")), untracked)
-  const branch =
-    againstBase === null
-      ? null
-      : rowsOf(parseDiff(ok(againstBase, "diff")), untracked)
+  const headDiff = parseDiff(ok(againstHead, "diff"))
+  const baseDiff =
+    againstBase === null ? null : parseDiff(ok(againstBase, "diff"))
+  await dropSameBinaries(top, [headDiff, baseDiff], signal, config)
+  const uncommitted = rowsOf(headDiff, untracked)
+  const branch = baseDiff === null ? null : rowsOf(baseDiff, untracked)
   const views = {
     uncommitted: capped(uncommitted.values()),
     branch:
