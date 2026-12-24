@@ -117,6 +117,7 @@ export type ChangesMemo = {
     place: GitPlace
     base: Base | null
     current: string | null
+    remote: { ref: string; exists: boolean } | null
   } | null
   counts: Map<string, { size: number; mtimeMs: number; count: Count }>
 }
@@ -182,8 +183,8 @@ function ok(run: { code: number; out: string }, what: string): string {
 /** The keys of a filter driver that turn it off. */
 const FILTER_OFF = { clean: "", smudge: "", process: "", required: "false" }
 
-/** A config key of a filter driver, with the name of the driver. */
-const DRIVER_KEY = /^filter\.(.*)\.(?:clean|smudge|process|required)$/s
+/** A config key of a filter driver, with the name of the driver and the key. */
+const DRIVER_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/s
 
 /**
  * The config that turns off each filter driver of the place, as the
@@ -195,30 +196,51 @@ const DRIVER_KEY = /^filter\.(.*)\.(?:clean|smudge|process|required)$/s
  * environment, not in `-c`, as git splits `-c` at the first `=`, and the
  * name of a driver can hold one.
  *
+ * `drivers` holds each driver whose last `clean` or `process` value is a
+ * command: an owner commit refuses a path that one of them filters (owner
+ * git spec 5.2). A key with no value counts as a command.
+ *
  * The limit: git reads the config again in the next call. An agent that
  * adds a driver between the two calls can still run it.
  */
-async function noFilters(
+export async function noFilters(
   top: string,
   signal: AbortSignal,
-): Promise<Record<string, string>> {
+): Promise<{ config: Record<string, string>; drivers: Set<string> }> {
   const found = await git(
     top,
     [
       "config",
-      "--name-only",
+      "--null",
       "--get-regexp",
       String.raw`^filter\..*\.(clean|smudge|process|required)$`,
     ],
     signal,
   )
   // 1: no such key.
-  if (found.code === 1) return {}
+  if (found.code === 1) return { config: {}, drivers: new Set() }
   const names = new Set<string>()
-  for (const key of ok(found, "config").split("\n")) {
+  /** The last `clean` or `process` value of each driver, by its key. */
+  const commands = new Map<string, { name: string; value: string | null }>()
+  // Each entry is `key\nvalue`, or only `key` for a key with no value.
+  for (const entry of ok(found, "config").split("\0")) {
+    const end = entry.indexOf("\n")
+    const key = end === -1 ? entry : entry.slice(0, end)
+    const match = DRIVER_KEY.exec(key)
+    if (match === null) continue
     // The name can be empty: `[filter ""]`, which `filter=` names.
-    const name = DRIVER_KEY.exec(key)?.[1]
-    if (name !== undefined) names.add(name)
+    const [, name = "", kind] = match
+    names.add(name)
+    if (kind === "clean" || kind === "process") {
+      commands.set(key, {
+        name,
+        value: end === -1 ? null : entry.slice(end + 1),
+      })
+    }
+  }
+  const drivers = new Set<string>()
+  for (const { name, value } of commands.values()) {
+    if (value !== "") drivers.add(name)
   }
   // Keys that the environment of the runner holds already stay first.
   const start = Number(process.env.GIT_CONFIG_COUNT) || 0
@@ -232,7 +254,37 @@ async function noFilters(
     }
   }
   if (count > start) config.GIT_CONFIG_COUNT = String(count)
-  return config
+  return { config, drivers }
+}
+
+/**
+ * The paths whose git filter is one of `drivers`: a driver that runs a
+ * `clean` or `process` command. `git check-attr` reads the attributes and
+ * runs no program. A filter that is set with no driver name counts too, so
+ * the check fails closed.
+ */
+export async function filteredPaths(
+  top: string,
+  paths: readonly string[],
+  drivers: ReadonlySet<string>,
+  signal: AbortSignal,
+): Promise<string[]> {
+  if (drivers.size === 0 || paths.length === 0) return []
+  const run = await git(
+    top,
+    ["check-attr", "-z", "--stdin", "filter"],
+    signal,
+    paths.map((path) => `${path}\0`).join(""),
+  )
+  // Each answer is three fields: the path, `filter` and the value.
+  const fields = ok(run, "check-attr").split("\0")
+  const found: string[] = []
+  for (let at = 0; at + 2 < fields.length; at += 3) {
+    const path = fields[at] ?? ""
+    const value = fields[at + 2] ?? ""
+    if (drivers.has(value) || value === "set") found.push(path)
+  }
+  return found
 }
 
 /**
@@ -275,10 +327,14 @@ export async function locate(
  * `master`: the remote first, so a stale local `main` never wins. Never the
  * current branch.
  */
-async function refsOf(
+export async function refsOf(
   top: string,
   signal: AbortSignal,
-): Promise<{ base: Base | null; current: string | null }> {
+): Promise<{
+  base: Base | null
+  current: string | null
+  remote: { ref: string; exists: boolean } | null
+}> {
   const [refs, head] = await Promise.all([
     git(
       top,
@@ -302,13 +358,58 @@ async function refsOf(
     if (ref !== "") found.set(ref, symref)
   }
   const target = found.get("refs/remotes/origin/HEAD") ?? ""
+  let base: Base | null = null
   for (const ref of [target, ...BASE_REFS]) {
     if (ref === "" || ref === current) continue
     if (ref !== target && !found.has(ref)) continue
-    const name = ref.replace(/^refs\/(heads|remotes)\//, "")
-    return { base: { ref, name }, current }
+    base = { ref, name: ref.replace(/^refs\/(heads|remotes)\//, "") }
+    break
   }
-  return { base: null, current }
+  // The remote branch of the current branch: the ref that a push of the
+  // runner writes (`setUpstream` of git.ts). A pattern of `for-each-ref`
+  // matches a prefix, so only the exact line counts.
+  let remote: { ref: string; exists: boolean } | null = null
+  if (current !== null) {
+    const ref = current.replace(/^refs\/heads\//, "refs/remotes/origin/")
+    const has = await git(
+      top,
+      ["for-each-ref", "--format=%(refname)", ref],
+      signal,
+    )
+    remote = { ref, exists: ok(has, "for-each-ref").split("\n").includes(ref) }
+  }
+  return { base, current, remote }
+}
+
+/**
+ * A branch that an owner commit may change: a branch is checked out, and
+ * it is not the base branch (owner git spec 5.2). A local `main` or
+ * `master` always counts as the base.
+ */
+export function ownBranch(
+  base: { name: string } | null,
+  current: string | null,
+): boolean {
+  if (current === null || BASE_REFS.includes(current)) return false
+  return (
+    base === null ||
+    current !== `refs/heads/${base.name.replace(/^origin\//, "")}`
+  )
+}
+
+/** The commits of `HEAD` that `since` lacks, or all of them with none. */
+function aheadOf(top: string, since: string | null, signal: AbortSignal) {
+  return git(
+    top,
+    [
+      "rev-list",
+      "--count",
+      "--end-of-options",
+      "HEAD",
+      ...(since === null ? [] : [`^${since}`]),
+    ],
+    signal,
+  )
 }
 
 /** One record of `git diff --raw --numstat -z`, by path. */
@@ -588,12 +689,12 @@ export async function readChanges(
   if (known === null) {
     const place = await locate(folder, signal)
     if (place === null) return null
-    const { base, current } = await refsOf(place.top, signal)
-    known = { folder, place, base, current }
+    const { base, current, remote } = await refsOf(place.top, signal)
+    known = { folder, place, base, current, remote }
     if (memo.keepRefs && memo.epoch === epoch) memo.refs = known
   }
   const { top } = known.place
-  const { base } = known
+  const { base, current, remote } = known
   const head = await git(
     top,
     ["rev-parse", "-q", "--verify", "HEAD^{commit}"],
@@ -612,7 +713,8 @@ export async function readChanges(
     if (found.code > 1) ok(found, "merge-base")
     if (found.code === 0) mergeBase = found.out.trim()
   }
-  const config = await noFilters(top, signal)
+  const own = head.code === 0 && ownBranch(base, current)
+  const { config, drivers } = await noFilters(top, signal)
   const diff = (rev: string) =>
     git(
       top,
@@ -636,10 +738,13 @@ export async function readChanges(
       undefined,
       config,
     )
-  const [againstHead, againstBase, others] = await Promise.all([
+  const [againstHead, againstBase, others, ahead] = await Promise.all([
     diff(from),
     mergeBase === null ? null : diff(mergeBase),
     git(top, ["ls-files", "--others", "--exclude-standard", "-z"], signal),
+    own
+      ? aheadOf(top, remote?.exists === true ? remote.ref : mergeBase, signal)
+      : null,
   ])
 
   // The untracked files are in the work tree of both views. A nested
@@ -668,13 +773,23 @@ export async function readChanges(
 
   // The same path may have a different old blob in each view.
   const shown = [...views.uncommitted.files, ...(views.branch?.files ?? [])]
-  const counts = await countAll(
-    top,
-    shown.filter((row) => row.fresh === true),
-    memo,
-    signal,
-    config,
-  )
+  const [counts, filtered] = await Promise.all([
+    countAll(
+      top,
+      shown.filter((row) => row.fresh === true),
+      memo,
+      signal,
+      config,
+    ),
+    // Only the listed paths of the uncommitted view, so `filtered` never
+    // holds more than `PLACE_FILES_CAP` paths.
+    filteredPaths(
+      top,
+      views.uncommitted.files.slice(0, PLACE_FILES_CAP).map((row) => row.path),
+      drivers,
+      signal,
+    ),
+  ])
   if (signal.aborted) throw new ChangesTimeout()
   const listOf = (view: { files: Row[]; more: number }) => ({
     files: view.files.map((row) => finish(row, counts)),
@@ -685,6 +800,13 @@ export async function readChanges(
     ...(views.branch === null || base === null
       ? {}
       : { branch: { ...listOf(views.branch), base: base.name } }),
+    ...(current === null
+      ? {}
+      : { current: current.replace(/^refs\/heads\//, "") }),
+    ...(filtered.length === 0 ? {} : { filtered }),
+    ...(own && ahead !== null
+      ? { head: from, ahead: Number(ok(ahead, "rev-list").trim()) }
+      : {}),
   }
 }
 
@@ -976,6 +1098,7 @@ export function makeChangesWatch(options: {
     if (known === null) return true
     return (
       ref === known.current ||
+      ref === known.remote?.ref ||
       ref === known.base?.ref ||
       ref === "refs/remotes/origin/HEAD" ||
       BASE_REFS.includes(ref)

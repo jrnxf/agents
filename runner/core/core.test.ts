@@ -1534,6 +1534,36 @@ describe("the thread host", () => {
       store.close()
     }
   })
+
+  // Owner git spec 5.2: no owner commit lands in the middle of a turn.
+  test("a git command during a running turn runs", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const gitCommit = () =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "git.commit",
+        paths: ["a.txt"],
+        message: "Owner commit",
+        head: "0".repeat(40),
+      })
+
+    expect(await gitCommit()).toMatchObject({
+      state: "refused",
+      reason: { code: "turn_running" },
+    })
+
+    driver(h).release()
+    await stateIs(h, "idle")
+    // The thread has no folder: the core wired the owner commit.
+    expect(await gitCommit()).toMatchObject({
+      state: "refused",
+      reason: { code: "git_failed" },
+    })
+  })
 })
 
 describe("the runner core", () => {

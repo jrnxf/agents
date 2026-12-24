@@ -79,13 +79,15 @@ export class GitError extends Error {
   }
 }
 
-async function git(
+export async function git(
   folder: string,
   args: readonly string[],
   more: {
     limitMs?: number
     signal?: AbortSignal
     env?: Record<string, string>
+    /** Text for the stdin of git, such as a commit message. */
+    input?: string
   } = {},
 ): Promise<LimitedRun> {
   const limitMs = more.limitMs ?? LOCAL_LIMIT_MS
@@ -97,6 +99,7 @@ async function git(
       output: "pipe",
       tailBytes: OUTPUT_TAIL_BYTES,
       ...(more.signal === undefined ? {} : { signal: more.signal }),
+      ...(more.input === undefined ? {} : { input: more.input }),
       env: {
         ...process.env,
         // A runner started from another checkout must not inherit its

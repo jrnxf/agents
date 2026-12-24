@@ -1,0 +1,287 @@
+// The tests of the owner commit (owner git issue 02): each one commits in a
+// git repository of its own in a temp folder, with a global config of its
+// own and no system config.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { ownerCommit } from "./commit"
+
+import type { Command } from "@jrnxf/agents/chat/protocol"
+
+const folders: string[] = []
+const kept = {
+  global: process.env.GIT_CONFIG_GLOBAL,
+  noSystem: process.env.GIT_CONFIG_NOSYSTEM,
+}
+/** The global config of the test: the owner's name and email. */
+let global = ""
+
+function temp(name: string): string {
+  const folder = mkdtempSync(join(tmpdir(), `runner-commit-${name}-`))
+  folders.push(folder)
+  return folder
+}
+
+beforeEach(() => {
+  global = join(temp("home"), "gitconfig")
+  writeFileSync(global, "[user]\n\tname = Owner\n\temail = owner@example.com\n")
+  process.env.GIT_CONFIG_GLOBAL = global
+  process.env.GIT_CONFIG_NOSYSTEM = "1"
+})
+
+afterEach(() => {
+  for (const [key, value] of [
+    ["GIT_CONFIG_GLOBAL", kept.global],
+    ["GIT_CONFIG_NOSYSTEM", kept.noSystem],
+  ] as const) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  for (const folder of folders.splice(0)) {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+function git(cwd: string, ...args: string[]) {
+  const run = Bun.spawnSync(
+    ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+    { cwd, stdout: "pipe", stderr: "pipe" },
+  )
+  if (run.exitCode !== 0) {
+    throw new Error(`git ${args.join(" ")}: ${run.stderr.toString()}`)
+  }
+  return run.stdout.toString().trim()
+}
+
+/**
+ * A repository on `feat`, one commit past `main`, with `origin/main` as the
+ * base branch. `a.txt`, `b.txt` and `c.txt` are committed.
+ */
+function repository(): string {
+  const folder = temp("repo")
+  git(folder, "init", "-q", "-b", "main")
+  for (const name of ["a.txt", "b.txt", "c.txt"]) {
+    writeFileSync(join(folder, name), `${name}\n`)
+  }
+  git(folder, "add", "-A")
+  git(folder, "commit", "-q", "-m", "start")
+  git(folder, "update-ref", "refs/remotes/origin/main", "HEAD")
+  git(folder, "switch", "-q", "-c", "feat")
+  writeFileSync(join(folder, "a.txt"), "a.txt\nfeat\n")
+  git(folder, "commit", "-q", "-am", "feat")
+  return folder
+}
+
+function head(folder: string) {
+  return git(folder, "rev-parse", "HEAD")
+}
+
+/** The paths of the last commit. */
+function committed(folder: string) {
+  return git(folder, "show", "--name-only", "--format=", "HEAD")
+    .split("\n")
+    .filter((path) => path !== "")
+    .toSorted()
+}
+
+function command(
+  folder: string,
+  paths: string[],
+  at = head(folder),
+): Extract<Command, { type: "git.commit" }> {
+  return {
+    id: crypto.randomUUID(),
+    thread: crypto.randomUUID(),
+    type: "git.commit",
+    paths,
+    message: "Owner commit",
+    head: at,
+  }
+}
+
+function commit(
+  folder: string,
+  paths: string[],
+  at?: string,
+): ReturnType<typeof ownerCommit> {
+  return ownerCommit(command(folder, paths, at), { folder })
+}
+
+/** A script that writes a marker file of its name in `marks`. */
+function marker(marks: string, name: string, body = "exit 0") {
+  const path = join(marks, `${name}.sh`)
+  writeFileSync(path, `#!/bin/sh\ntouch '${join(marks, name)}'\n${body}\n`)
+  chmodSync(path, 0o755)
+  return path
+}
+
+function marked(marks: string) {
+  return readdirSync(marks).filter((name) => !name.endsWith(".sh"))
+}
+
+describe("the owner commit", () => {
+  test("an owner commit runs a hook or a clean filter of the folder config", async () => {
+    const folder = repository()
+    const marks = temp("marks")
+    // `--no-verify` stops only the first two: the rest need the hooks path
+    // of SAFE_CONFIG.
+    const hooks = join(folder, "hooks")
+    mkdirSync(hooks)
+    for (const name of [
+      "pre-commit",
+      "commit-msg",
+      "prepare-commit-msg",
+      "post-commit",
+      "reference-transaction",
+    ]) {
+      const path = join(hooks, name)
+      writeFileSync(path, `#!/bin/sh\ntouch '${join(marks, name)}'\n`)
+      chmodSync(path, 0o755)
+    }
+    git(folder, "config", "core.hooksPath", hooks)
+    git(folder, "config", "commit.gpgSign", "true")
+    git(folder, "config", "gpg.program", marker(marks, "gpg", "exit 1"))
+    git(folder, "config", "filter.x.clean", marker(marks, "clean", "cat"))
+    git(folder, "config", "filter.x.process", marker(marks, "process"))
+    writeFileSync(
+      join(folder, ".git", "info", "attributes"),
+      "*.bin filter=x\n",
+    )
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    writeFileSync(join(folder, "s.bin"), "secret\n")
+
+    expect(await commit(folder, ["b.txt"])).toBeNull()
+    expect(committed(folder)).toEqual(["b.txt"])
+    expect(marked(marks)).toEqual([])
+
+    const before = head(folder)
+    expect(await commit(folder, ["s.bin"])).toMatchObject({
+      code: "clean_filter",
+    })
+    expect(head(folder)).toBe(before)
+    expect(marked(marks)).toEqual([])
+  })
+
+  test("an owner commit takes a file the owner did not pick", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    writeFileSync(join(folder, "c.txt"), "c.txt\nnot ticked\n")
+    writeFileSync(join(folder, "n.txt"), "new\n")
+
+    expect(await commit(folder, ["b.txt", "n.txt"])).toBeNull()
+    expect(committed(folder)).toEqual(["b.txt", "n.txt"])
+    expect(git(folder, "status", "--porcelain")).toBe("M c.txt")
+  })
+
+  test("an owner commit with a stale head moves the branch", async () => {
+    const folder = repository()
+    const seen = git(folder, "rev-parse", "HEAD~1")
+    const before = head(folder)
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+
+    expect(await commit(folder, ["b.txt"], seen)).toMatchObject({
+      code: "head_moved",
+    })
+    expect(head(folder)).toBe(before)
+  })
+
+  test("a repo config name changes the author of an owner commit", async () => {
+    const folder = repository()
+    // The owner keeps the name in a file that the global config includes.
+    const named = join(temp("include"), "identity")
+    writeFileSync(
+      named,
+      "[user]\n\tname = Owner\n\temail = owner@example.com\n",
+    )
+    writeFileSync(global, `[include]\n\tpath = ${named}\n`)
+    for (const [key, value] of [
+      ["user.name", "Agent"],
+      ["user.email", "agent@example.com"],
+      ["author.name", "Agent"],
+      ["author.email", "agent@example.com"],
+      ["committer.name", "Agent"],
+      ["committer.email", "agent@example.com"],
+    ] as const) {
+      git(folder, "config", key, value)
+    }
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+
+    expect(await commit(folder, ["b.txt"])).toBeNull()
+    expect(git(folder, "log", "-1", "--format=%an <%ae>|%cn <%ce>")).toBe(
+      "Owner <owner@example.com>|Owner <owner@example.com>",
+    )
+
+    // No name in the owner's config: the repo's name never fills in.
+    writeFileSync(global, "")
+    writeFileSync(join(folder, "c.txt"), "c.txt\nowner\n")
+    const before = head(folder)
+    expect(await commit(folder, ["c.txt"])).toMatchObject({
+      code: "git_failed",
+    })
+    expect(head(folder)).toBe(before)
+  })
+
+  test("a ticked path with glob characters commits other files", async () => {
+    const folder = repository()
+    for (const name of ["[id].tsx", "i.tsx", "d.tsx"]) {
+      writeFileSync(join(folder, name), `${name}\n`)
+    }
+
+    expect(await commit(folder, ["[id].tsx"])).toBeNull()
+    expect(committed(folder)).toEqual(["[id].tsx"])
+  })
+
+  test("an owner commit on the base branch or a detached HEAD commits", async () => {
+    const folder = repository()
+    git(folder, "switch", "-q", "main")
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const main = head(folder)
+
+    expect(await commit(folder, ["b.txt"])).toMatchObject({
+      code: "head_moved",
+    })
+    expect(head(folder)).toBe(main)
+
+    git(folder, "switch", "-q", "--detach", "feat")
+    const detached = head(folder)
+    expect(await commit(folder, ["b.txt"])).toMatchObject({
+      code: "head_moved",
+    })
+    expect(head(folder)).toBe(detached)
+  })
+
+  test("an owner commit takes a path outside the work tree", async () => {
+    const outer = temp("outer")
+    const folder = join(outer, "repo")
+    mkdirSync(folder)
+    git(folder, "init", "-q", "-b", "main")
+    writeFileSync(join(folder, "a.txt"), "a\n")
+    git(folder, "add", "-A")
+    git(folder, "commit", "-q", "-m", "start")
+    git(folder, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(folder, "switch", "-q", "-c", "feat")
+    writeFileSync(join(outer, "x"), "outside\n")
+    writeFileSync(join(folder, "-x"), "dash\n")
+    const before = head(folder)
+
+    for (const path of ["../x", "-x", join(outer, "x")]) {
+      expect(await commit(folder, [path])).toMatchObject({
+        code: "git_failed",
+      })
+    }
+    expect(head(folder)).toBe(before)
+    expect(readFileSync(join(outer, "x"), "utf8")).toBe("outside\n")
+    expect(existsSync(join(folder, "-x"))).toBe(true)
+  })
+})
