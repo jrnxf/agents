@@ -2,19 +2,54 @@ import {
   RUNNER_DATA_FOLDER,
   RUNNER_SOCKET_FILE,
 } from "@jrnxf/agents/chat/protocol"
-// The folders of the runner on a Mac. The data folder and the socket name
-// come from the chat protocol, which the shell reads too.
+// The folders of the runner. On a Mac, the data folder and the socket name
+// come from the chat protocol, which the shell reads too. On Linux they
+// follow the XDG base directory spec (runner spec 5.18).
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
+
+type Env = Readonly<Record<string, string | undefined>>
+
+/**
+ * An XDG base folder: the variable when it holds an absolute path, else the
+ * default under the home folder. The spec says to ignore a relative path.
+ */
+function xdgFolder(
+  env: Env,
+  name: string,
+  home: string,
+  ...fallback: string[]
+): string {
+  const set = env[name]
+  return set !== undefined && isAbsolute(set) ? set : join(home, ...fallback)
+}
 
 /** The data folder of runner spec 5.2: the store, the socket, the binary. */
-export function defaultDataFolder(home = homedir()): string {
-  return join(home, ...RUNNER_DATA_FOLDER)
+export function defaultDataFolder(
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+  env: Env = process.env,
+): string {
+  if (platform !== "linux") return join(home, ...RUNNER_DATA_FOLDER)
+  return join(
+    xdgFolder(env, "XDG_DATA_HOME", home, ".local", "share"),
+    "agents",
+    "runner",
+  )
 }
 
 /** The log folder of issue 07, item 6. */
-export function defaultLogFolder(home = homedir()): string {
-  return join(home, "Library", "Logs", "agents")
+export function defaultLogFolder(
+  home = homedir(),
+  platform: NodeJS.Platform = process.platform,
+  env: Env = process.env,
+): string {
+  if (platform !== "linux") return join(home, "Library", "Logs", "agents")
+  return join(
+    xdgFolder(env, "XDG_STATE_HOME", home, ".local", "state"),
+    "agents",
+    "logs",
+  )
 }
 
 /** The folder of per-user launch agents (`launchd.plist(5)`, "FILES"). */

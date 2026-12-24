@@ -41,6 +41,7 @@ import {
   type InfoNext,
   type WelcomeNext,
 } from "./check"
+import { FILE_RETRY, fetchCommandFiles, HubFilesUnavailable } from "./files"
 import {
   type LineWatch,
   MACHINE_EVERY_MS,
@@ -98,7 +99,10 @@ export type LineCore = Pick<
   | "markSeen"
   | "watch"
   | "logAfter"
->
+> &
+  // The store of the files that a command of the hub names. With none, the
+  // line gets no files.
+  Partial<Pick<Runner, "attachments">>
 
 /** One WebSocket of the line. */
 export type LineSocket = {
@@ -680,7 +684,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         }
         return
       case "command":
-        runCommand(each.command)
+        runCommand(line, each.command)
         return
       case "ping":
         send(line, { type: "pong" })
@@ -690,11 +694,23 @@ export function openHubLine(options: HubLineOptions): HubLine {
     }
   }
 
-  function runCommand(command: Command): void {
+  function runCommand(line: Connection, command: Command): void {
     const { thread } = command
     const next = (commands.get(thread) ?? Promise.resolve()).then(async () => {
       try {
-        const receipt = await core.command(command)
+        // The files that the command names come from the hub first (hub
+        // copy spec 5.10). A file that the hub lacks refuses the command.
+        const files = await commandFiles(line, command)
+        // The line closed first: the hub sends the command again.
+        if (files === "closed") return
+        const receipt =
+          files.kind === "refused"
+            ? {
+                command: command.id,
+                state: "refused" as const,
+                reason: files.reason,
+              }
+            : await core.command(command)
         // The receipt goes on the line of now, which may be a newer one.
         if (current?.welcomed === true) {
           send(current, { type: "receipt", thread, receipt })
@@ -707,6 +723,97 @@ export function openHubLine(options: HubLineOptions): HubLine {
     void next.then(() => {
       if (commands.get(thread) === next) commands.delete(thread)
     })
+  }
+
+  /**
+   * Gets the files of a command from the hub. It tries again, with longer
+   * waits, while the hub does not answer and the line of the command is
+   * open. `closed`: that line closed, so the hub sends the command again on
+   * the next line. A fetch stops when its line closes, or after 60s with
+   * no byte from the hub, and then tries again. The tries hold the later
+   * commands of the thread while the line is open, and end when it closes.
+   */
+  async function commandFiles(
+    line: Connection,
+    command: Command,
+  ): Promise<Awaited<ReturnType<typeof fetchCommandFiles>> | "closed"> {
+    const store = core.attachments
+    if (store === undefined) return { kind: "ready" }
+    const hub = { url: line.paired.url, credential: line.paired.credential }
+    // The line has no close hook here, so a check in steps of the first wait
+    // stops the fetch soon after the line closes or a new line replaces it.
+    const lineAbort = new AbortController()
+    const watch = timers.setInterval(() => {
+      if (current !== line) lineAbort.abort()
+    }, FILE_RETRY.firstMs)
+    // The idle limit starts again with each chunk of a file, so a large file
+    // on a slow link gets through, and a hub that stops sending does not.
+    const idleMs = 60_000
+    let idle: unknown = null
+    const fetchIdle = async (
+      input: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const stop = new AbortController()
+      const touch = () => {
+        if (idle !== null) timers.clearTimeout(idle)
+        idle = timers.setTimeout(() => stop.abort(), idleMs)
+      }
+      touch()
+      const response = await fetch(input, {
+        ...init,
+        signal: AbortSignal.any([lineAbort.signal, stop.signal]),
+      })
+      touch()
+      if (response.body === null) return response
+      const body = response.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, out) {
+            touch()
+            out.enqueue(chunk)
+          },
+        }),
+      )
+      return new Response(body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      })
+    }
+    try {
+      let delay: number = FILE_RETRY.firstMs
+      for (;;) {
+        if (current !== line) return "closed"
+        try {
+          return await fetchCommandFiles(command, {
+            store,
+            hub,
+            fetch: fetchIdle,
+          })
+        } catch (error) {
+          // An abort comes back as `HubFilesUnavailable` too.
+          if (!(error instanceof HubFilesUnavailable)) throw error
+          if (current !== line) return "closed"
+          logOnce(
+            line,
+            "files",
+            `The files of a command did not come from the hub. The line tries again. ${error.message}`,
+          )
+        }
+        // The wait goes in steps of the first wait, so a closed line ends
+        // the tries soon.
+        for (let waited = 0; waited < delay && current === line;) {
+          await new Promise<void>((resolve) => {
+            timers.setTimeout(resolve, FILE_RETRY.firstMs)
+          })
+          waited += FILE_RETRY.firstMs
+        }
+        delay = Math.min(delay * 2, FILE_RETRY.maxMs)
+      }
+    } finally {
+      timers.clearInterval(watch)
+      if (idle !== null) timers.clearTimeout(idle)
+    }
   }
 
   /**

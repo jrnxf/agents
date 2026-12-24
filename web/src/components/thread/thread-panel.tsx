@@ -1055,6 +1055,7 @@ export function ThreadPanel({
     [entries],
   )
   const turn = running?.id ?? null
+  const toEnd = view?.toEnd
   const prs = summaries.find((summary) => summary.id === threadId)?.pullRequests
   const panel = React.useMemo(
     () => pullRequestPanel(prs ?? [], { picked, running }),
@@ -1095,6 +1096,9 @@ export function ThreadPanel({
       inFlight.current = true
       setFailure(null)
       setPending(true)
+      // "Ask to fix" is a send, so it shows at the end, as one from the
+      // composer does (spec 5.3).
+      if (command.type === "message.send") toEnd?.()
       ;(fixOff === null ? Promise.resolve(null) : client.command(fixOff))
         // A refused turn-off shows as the refusal, and the fix turn runs
         // on: a cancel would only let the next fix turn start.
@@ -1122,7 +1126,7 @@ export function ThreadPanel({
           setPending(false)
         })
     },
-    [client, threadId, turn],
+    [client, threadId, turn, toEnd],
   )
   const stopChild = React.useCallback(
     (child: ThreadRow, turn: string) => {

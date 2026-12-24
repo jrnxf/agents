@@ -2,6 +2,7 @@
 import {
   decide,
   type Draft,
+  isDeviceFrom,
   isThreadFrom,
   isWatchFrom,
   type KeptCommand,
@@ -75,6 +76,11 @@ async function request(doing: Doing, call: () => Promise<void>) {
   } catch (error) {
     throw new DriverFailed(error)
   }
+}
+
+/** True for the owner's words: no `from`, or a device of the owner. */
+function ownerOf(from: MessageFrom | undefined): boolean {
+  return from === undefined || isDeviceFrom(from)
 }
 
 /**
@@ -211,8 +217,11 @@ export function makeQueue(options: {
    * A block for each thread link follows the text (spec 5.10). The log
    * keeps the text as sent.
    */
-  function forDriver(draft: Draft, from: MessageFrom | undefined): Draft {
+  function forDriver(draft: Draft, sender: MessageFrom | undefined): Draft {
     const { titleOf } = options
+    // A message from a device of the owner is the owner's words (hub copy
+    // spec 6.1.4): no heading, and no escape.
+    const from = ownerOf(sender) ? undefined : sender
     const parts = [
       ...(from === undefined ? [] : [fromHeading(from, titleOf)]),
       from === undefined ? draft.text : agentText(draft.text),
@@ -319,9 +328,10 @@ export function makeQueue(options: {
         }
         // A steer has no `from` in the log, so a message of an agent or of
         // the runner never steers: it waits as `auto` does, and reads as
-        // a notice when its turn starts.
+        // a notice when its turn starts. A message from a device of the
+        // owner steers, as the owner's words do.
         const how =
-          command.from !== undefined && command.how === "steer"
+          !ownerOf(command.from) && command.how === "steer"
             ? "auto"
             : sendHow(command.how, turn !== null)
         if (turn === null) {

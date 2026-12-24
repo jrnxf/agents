@@ -463,6 +463,7 @@ The new routes are `/agents`, `/machines` and `/repositories`, one for each Work
 | ⌘⇧] and ⌘⇧[ | Next and previous thread in the list | Anywhere | Codex |
 | ⌘⌥A | Show the "Needs you" filter | Anywhere | Codex: the next chat that needs attention. ChatGPT takes ⌘⇧N for a temporary chat, so this spec does not use ⌘⇧N |
 | ⌘/ | Show the list of keys | Anywhere | Codex |
+| ⌃` | Show or hide the terminal (thread screens section 5.16) | A thread of this Mac | VS Code, Cursor, Zed |
 | S | Snooze the open or marked thread until tomorrow (section 5.17) | A thread, full list | No product found. A pick of this draft |
 | ↑ ↓ | Move the keyboard mark | Full list, palette | All |
 | j k | Move the keyboard mark | Full list | No product found. A pick of this draft |
@@ -478,7 +479,7 @@ The new routes are `/agents`, `/machines` and `/repositories`, one for each Work
 - **The app menu.** About, Check for updates, Settings… (⌘,), Hide, Quit (⌘Q).
 - **File.** New thread (⌘N), Close window (⌘W).
 - **Edit.** The standard roles: undo, redo, cut, copy, paste, select all.
-- **View.** Hide the sidebar (⌘B), Full list (⌘⇧L), Needs you (⌘⌥A), Reload (only in a dev build), Toggle developer tools (only in a dev build), Actual size, Zoom in, Zoom out.
+- **View.** Hide the sidebar (⌘B), Full list (⌘⇧L), Needs you (⌘⌥A), Terminal (⌃`), Reload (only in a dev build), Toggle developer tools (only in a dev build), Actual size, Zoom in, Zoom out.
 - **Go.** Next thread, Previous thread, the five Workspace screens.
 - **Window** and **Help**, with the standard roles. Help opens the key list.
 - **A row menu** (⋯ and right-click on a row or a band): Open, Rename, Copy link, Snooze, Dismiss, Archive (`thread.update` with `archived`), Delete (`thread.delete`, after a confirm dialog). The menu is the same on both kinds of thread.

@@ -518,6 +518,32 @@ test("a thread title fakes the end of the heading of an agent message", () => {
   )
 })
 
+test("a message from the owner's phone reaches the driver as a message not from the owner", async () => {
+  // The hub writes this `from` on a command of a device of the owner (hub
+  // copy spec 6.1.4).
+  const from = {
+    kind: "device" as const,
+    device: crypto.randomUUID(),
+    name: "Safari on iPhone",
+    client: "browser",
+  }
+  const fake = fakeDriver()
+  const log = fakeLog()
+  const queue = makeQueue({ driver: fake.driver, append: log.append })
+
+  await queue.take({ ...send("Fix the login."), from })
+  await queue.take({ ...send("Use the new token.", "steer"), from })
+
+  // The owner's words reach the driver as typed, with no heading, and a
+  // steer steers.
+  expect(fake.calls.map((c) => [c.kind, c.text])).toEqual([
+    ["start", "Fix the login."],
+    ["steer", "Use the new token."],
+  ])
+  // The log keeps the device, for a screen.
+  expect(log.entries[0]?.event).toMatchObject({ type: "user.message", from })
+})
+
 describe("the reference block of a thread link", () => {
   const linked = "6f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
   const gone = "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a"
