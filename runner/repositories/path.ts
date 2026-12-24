@@ -81,6 +81,8 @@ const MAX_HOPS = 40
  * `writer` keeps the one that the git check found, with `key`, the config
  * key that names the path, or null for a path of the git folder, and
  * `file`, the old remote file that names a remote with no key, or null.
+ * `root` is the root of the work tree of the repository of the thread,
+ * from which the refusal names that file, or null.
  */
 type Check = {
   seen: Seen[]
@@ -92,6 +94,7 @@ type Check = {
   writer: string | null
   key: string | null
   file: string | null
+  root: string | null
 }
 
 /**
@@ -116,6 +119,7 @@ function newCheck(writerOf: WriterOf = noWriter): Check {
     writer: null,
     key: null,
     file: null,
+    root: null,
   }
 }
 
@@ -704,6 +708,20 @@ function repositoryWays(path: string): string[] {
   return ways
 }
 
+/** The text of the line `line` with no space at its end, up to a NUL. */
+function cString(line: string): string {
+  return line.replace(/[\t\n\r ]+$/, "").split("\0")[0] ?? ""
+}
+
+/** True when the path `path` is a link. */
+function linkAt(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
 /** The most entries of an old remote folder that the rule reads. */
 const LEGACY_LIMIT = 64
 
@@ -711,10 +729,12 @@ const LEGACY_LIMIT = 64
  * The old remote files of the common git folder `common` (`files`), and
  * each address in them with its file, as git 2.54 reads them (remote.c):
  * each `URL:` line of `remotes/<name>`, and the first line of
- * `branches/<name>` up to a `#`. Git reads them for a remote that the
- * config does not name. A file that is gone (a link to no file) names no
- * address. Null when a folder holds more than `LEGACY_LIMIT` entries, or
- * when the rule cannot read one.
+ * `branches/<name>` up to a `#`. Git reads them for a remote that has no
+ * URL in the config, also when the config names that remote with another
+ * key (`remote.<name>.fetch`). Git reads a line up to a NUL, and trims only
+ * space, tab, CR and LF. Null when a folder holds more than `LEGACY_LIMIT`
+ * entries, when the rule cannot read one, or for a link to no path: an
+ * agent can make its target later.
  */
 function legacyRemotes(
   common: string,
@@ -727,7 +747,9 @@ function legacyRemotes(
     try {
       names = readdirSync(folder)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null
+      // A link to no folder fails closed.
+      if (!linkAt(folder)) continue
       return null
     }
     if (names.length > LEGACY_LIMIT) return null
@@ -741,22 +763,23 @@ function legacyRemotes(
         if (!stat.isFile()) continue
         if (stat.size > POINTER_LIMIT) return null
         text = readFileSync(file, "utf8")
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
+      } catch {
+        // A link to no file (ENOENT) fails closed too.
         return null
       }
       // Text that is not UTF-8 names a path that the rule cannot spell.
       if (text.includes("\uFFFD")) return null
+      // Git trims the line (`isspace` of git: space, tab, CR, LF), and
+      // then reads it as a C string, which ends at a NUL.
       const lines = text.split("\n")
       if (kind === "branches") {
-        const line = (lines[0] ?? "").replaceAll(/^[\t-\r ]+|[\t-\r ]+$/g, "")
+        const line = cString((lines[0] ?? "").replaceAll(/^[\t\n\r ]+/g, ""))
         const address = line.split("#")[0] ?? ""
         if (address !== "") addresses.push([address, file])
         continue
       }
-      // Git trims the space of C (`isspace`) after `URL:` and at the end.
       for (const line of lines) {
-        const url = /^URL:[\t-\r ]*([^]*?)[\t-\r ]*$/.exec(line)?.[1]
+        const url = /^URL:[\t\n\r ]*([^]*)$/.exec(cString(line))?.[1]
         if (url !== undefined) addresses.push([url, file])
       }
     }
@@ -771,7 +794,8 @@ function legacyRemotes(
  * `core.hooksPath`, and each program that a command of the config names by
  * its path, and no thread can write a local repository that a remote names
  * (each path that git can take there, `repositoryWays`) or an old remote
- * file of the common git folder `common` (`legacyRemotes`).
+ * file of the common git folder `common` (`legacyRemotes`). A link to no
+ * path on the way to such a repository, outside the work tree, fails closed.
  * A relative program word counts from each folder in `from`.
  * In the config of a git folder that no work tree uses (`unused`), git
  * reads a relative `core.hooksPath` in the work tree that a later `git
@@ -841,6 +865,15 @@ function ownConfig(
     }
     return false
   }
+  // A link to no path, outside the work tree, can lead into the folder of a
+  // thread once an agent makes its target.
+  const dangles = (path: string): boolean => {
+    for (let at = path; dirname(at) !== at; at = dirname(at)) {
+      if (covers(work, at) || !linkAt(at)) continue
+      if (statOf(at) === null) return true
+    }
+    return false
+  }
   for (const file of named.files) {
     if (exposed(base, file)) return false
     if (!ownFound(targetOf(base, file, check), check)) return false
@@ -850,6 +883,9 @@ function ownConfig(
     if (!ownFoundTree(targetOf(base, hooks, check), check)) return false
   }
   // Git reads an old remote file as it reads the config.
+  for (const kind of ["remotes", "branches"]) {
+    if (exposed(base, join(common, kind))) return false
+  }
   for (const file of legacy.files) {
     if (exposed(base, file)) return false
   }
@@ -861,14 +897,19 @@ function ownConfig(
   // hooks folder: one in the work tree is the threads' by design.
   for (const remote of named.remotes) {
     for (const way of repositoryWays(resolve(base, remote))) {
+      if (dangles(way)) {
+        check.writer = null
+        return false
+      }
       if (!exposed(base, way, true, true)) continue
       check.key = named.keys.get(remote) ?? null
       const file = check.key === null ? named.legacy.get(remote) : undefined
+      const root = check.root
       check.file =
         file === undefined
           ? null
-          : covers(base, file)
-            ? relative(base, file)
+          : root !== null && covers(root, file)
+            ? relative(root, file)
             : file
       return false
     }
@@ -954,6 +995,7 @@ function ownGit(
   // that git runs outside the sandbox. The git folder of a submodule is
   // below the `modules` folder of these two (`inside`).
   if (inside === null) {
+    check.root = top
     const paths = [own, common, ...(top === null ? [] : [join(top, ".git")])]
     for (const path of paths) {
       // The thread folders are real paths, as the disk spells them. Git
