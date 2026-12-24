@@ -86,11 +86,10 @@ export type ProfileRead =
 /**
  * Reads, checks and hashes the profile files of one commit. `exists` asks
  * about the folder before the rename, and only when `.tiller/` has no file.
- * With none, the loader does not ask, and that folder does not count.
  */
 export async function readProfile(
   read: ReadRepositoryFiles,
-  exists?: RepositoryPathsExist,
+  exists: RepositoryPathsExist,
 ): Promise<ProfileRead> {
   const names = [...PROFILE_FILE_NAMES, CONTAINERFILE_NAME]
   const [jsonc = null, json = null, image = null] = await read(
@@ -112,10 +111,9 @@ export async function readProfile(
         : null
   if (found === null) {
     if (image === null) {
-      const old =
-        exists === undefined
-          ? []
-          : await exists(names.map((name) => `${OLD_PROFILE_DIR}/${name}`))
+      const old = await exists(
+        names.map((name) => `${OLD_PROFILE_DIR}/${name}`),
+      )
       if (!old.includes(true)) return { kind: "none" }
       return {
         kind: "invalid",

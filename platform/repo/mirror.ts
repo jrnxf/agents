@@ -261,10 +261,9 @@ export type Mirrors = {
    * submodule. It reads only the tree, with `git ls-tree`, and no bytes of a
    * file, so it never throws for what is at a path. The profile loader asks
    * it about the folder before the rename (tiller identifiers spec, section
-   * 5.8). Optional, so a fake mirror that does not model it has no entry at
-   * any path.
+   * 5.8).
    */
-  exists?(
+  exists(
     repository: string,
     commit: string,
     paths: readonly string[],
