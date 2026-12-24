@@ -1,6 +1,12 @@
 // The tests of the owner commit (owner git issue 02): each one commits in a
 // git repository of its own in a temp folder, with a global config of its
 // own and no system config.
+
+import {
+  COMMIT_MESSAGE_MAX,
+  gitCommitSchema,
+  type Command,
+} from "@jrnxf/agents/chat/protocol"
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import {
   chmodSync,
@@ -16,8 +22,6 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { ownerCommit } from "./commit"
-
-import type { Command } from "@jrnxf/agents/chat/protocol"
 
 const folders: string[] = []
 const kept = {
@@ -154,6 +158,16 @@ describe("the owner commit", () => {
     git(folder, "config", "gpg.program", marker(marks, "gpg", "exit 1"))
     git(folder, "config", "filter.x.clean", marker(marks, "clean", "cat"))
     git(folder, "config", "filter.x.process", marker(marks, "process"))
+    // Git 2.54 runs a hook of the config despite the hooks path.
+    for (const event of [
+      "prepare-commit-msg",
+      "post-commit",
+      "post-index-change",
+      "reference-transaction",
+    ]) {
+      git(folder, "config", `hook.c-${event}.command`, marker(marks, event))
+      git(folder, "config", `hook.c-${event}.event`, event)
+    }
     writeFileSync(
       join(folder, ".git", "info", "attributes"),
       "*.bin filter=x\n",
@@ -259,6 +273,45 @@ describe("the owner commit", () => {
       code: "head_moved",
     })
     expect(head(folder)).toBe(detached)
+  })
+
+  test("a .git file that names another repository is refused", async () => {
+    const folder = repository()
+    const other = repository()
+    const before = head(other)
+    rmSync(join(folder, ".git"), { recursive: true, force: true })
+    writeFileSync(join(folder, ".git"), `gitdir: ${join(other, ".git")}\n`)
+    writeFileSync(join(folder, "b.txt"), "b.txt\nagent\n")
+
+    expect(await commit(folder, ["b.txt"], before)).toMatchObject({
+      code: "git_failed",
+    })
+    expect(head(other)).toBe(before)
+  })
+
+  test("a message at the cap commits, and one over it is refused", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const long = {
+      ...command(folder, ["b.txt"]),
+      message: "x".repeat(COMMIT_MESSAGE_MAX),
+    }
+
+    expect(await ownerCommit(long, { folder })).toBeNull()
+    expect(git(folder, "log", "-1", "--format=%s")).toBe(long.message)
+    const over = { ...long, message: `${long.message}x` }
+    expect(gitCommitSchema.safeParse(over).success).toBe(false)
+  })
+
+  test("a message with trailing spaces and blank lines commits as git stripspace gives it", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const message = "\n\nsubject  \n\n\n\nbody line \t\n\n"
+
+    expect(
+      await ownerCommit({ ...command(folder, ["b.txt"]), message }, { folder }),
+    ).toBeNull()
+    expect(git(folder, "log", "-1", "--format=%B")).toBe("subject\n\nbody line")
   })
 
   test("an owner commit takes a path outside the work tree", async () => {

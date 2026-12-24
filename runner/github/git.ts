@@ -397,7 +397,7 @@ async function push(bare: Bare, { url, branch }: Push, sha: string) {
 // A linked worktree is vouched for by its entry in the outside clone.
 // Comparing the resolved target to the literal .git under the real folder
 // also rejects a .git symlink to a different checkout.
-async function objectStore(folder: string, paths: string) {
+export async function objectStore(folder: string, paths: string) {
   const lines = paths.split("\n")
   const [gitPath, commonPath] = lines
   if (

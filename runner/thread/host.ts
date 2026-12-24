@@ -1751,7 +1751,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   /**
    * A git command of the owner (owner git spec 5.2). It is refused while a
    * turn runs or waits for an answer, so no owner commit lands in the
-   * middle of a turn. The lane holds it, so no turn starts during it.
+   * middle of a turn, and in a folder that no mark covers, as a message is.
+   * The lane holds it, so no turn starts during it.
    */
   async function ownerGit(
     command: Extract<Command, { type: "git.commit" }>,
@@ -1767,7 +1768,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
               code: REFUSAL.turnRunning,
               message: "A turn runs. Commit when it ends.",
             }
-          : await options.git(command, facts.place)
+          : (untrusted() ?? (await options.git(command, facts.place)))
     const receipt: Receipt = reason
       ? refused(command, reason)
       : { command: command.id, state: "accepted" }
