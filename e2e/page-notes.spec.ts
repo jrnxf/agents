@@ -68,6 +68,12 @@ async function openHarness(page: Page, script: string): Promise<Frame> {
   await expect.poll(() => page.frame({ url: "about:srcdoc" })).not.toBeNull()
   const frame = page.frame({ url: "about:srcdoc" })
   if (frame === null) throw new Error("The frame did not load.")
+  // Wait until the parser has read the whole page. An expect that finds no
+  // element takes an aria snapshot of the body in a second step, and the
+  // parser can add the form in between. The form hides parentElement, so
+  // the snapshot of Playwright 1.65 recurses until the stack overflows, and
+  // the expect fails with no retry.
+  await frame.waitForLoadState("domcontentloaded")
   await expect(frame.locator("#title")).toHaveText("May report")
   return frame
 }

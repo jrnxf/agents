@@ -274,7 +274,13 @@ export function openHubLine(options: HubLineOptions): HubLine {
   const timers = options.timers ?? systemTimers
   const log = options.log ?? console.log
 
-  const backoff = makeBackoff()
+  let backoff = makeBackoff()
+  /**
+   * A 403 on the upgrade logs once for each run of them: a hub that keeps
+   * answering 403 would log at each try. A `welcome` or a new pairing ends
+   * the run.
+   */
+  let forbiddenLogged = false
   let running = false
   let halt: LineHalt | null = null
   /** A newer line of the same runner took over (4409): no tries from here. */
@@ -579,6 +585,14 @@ export function openHubLine(options: HubLineOptions): HubLine {
           if (next === "stop") {
             endWake()
             return
+          }
+          if (status === 403 && !forbiddenLogged) {
+            // The peer rule and the Host check of the guard both answer 403
+            // `forbidden`, so the log names no cause.
+            forbiddenLogged = true
+            log(
+              `The hub at ${line.paired.url} refused the line (403). The runner is still paired, and tries again with the backoff.`,
+            )
           }
         }
         schedule()
@@ -929,6 +943,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     // The first frame that counts. Each bad `welcome` returned above.
     line.watch?.heard()
     backoff.opened(timers.now())
+    forbiddenLogged = false
     log(`The line to the hub ${line.paired.hub.name} is open.`)
     const items: IndexThread[] = []
     for (const summary of core.threads()) {
@@ -1161,6 +1176,9 @@ export function openHubLine(options: HubLineOptions): HubLine {
     pairings++
     if (current !== null) close(current, 1000, "pairing")
     clearWait()
+    // The tries of the pairing of before count no more.
+    backoff = makeBackoff()
+    forbiddenLogged = false
     halt = null
     replaced = false
     void open()

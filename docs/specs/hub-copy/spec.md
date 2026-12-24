@@ -404,7 +404,7 @@ Reversible. Each one has its reason.
 
 1. **The hub answers a command with its receipt when it comes within 5s** (section 5.8). One round trip in the common case. `commandAnswerSchema` takes both forms already.
 2. **The runner pings each 20s, the hub closes after 60s idle, and a wake reconnects at once** (section 5.3). The checks catch a socket that died in a sleep. No data gives the numbers.
-3. **The backoff is jittered, capped at 60s, and resets after 60s up**, as T3 Code (section 2.5).
+3. **The backoff is jittered, capped at 5s, and resets at `welcome` for a line that stayed open 5s**, as socket.io and Phoenix (section 5.3).
 4. **The hub picks the highest version that both sides speak** (section 5.4). An old runner keeps working on a new hub until a release drops its version.
 5. **Any signed-in device can take back a waiting command** (section 5.8). One owner holds each device.
 6. **The hub works out the gap fields from the copy** (section 5.6). The phone list then shows the same parts as the Mac list, with the pure functions that exist.

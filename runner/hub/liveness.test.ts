@@ -146,6 +146,7 @@ function startLine(
   } = {},
 ) {
   const clock = fakeClock()
+  const logs: string[] = []
   const sockets: FakeSocket[] = []
   const connect: Connect = (_url, _authorization, on) => {
     const socket: FakeSocket = {
@@ -176,10 +177,10 @@ function startLine(
     probe: async () =>
       typeof input.probe === "function" ? input.probe() : (input.probe ?? null),
     timers: clock.timers,
-    log: () => {},
+    log: (message) => logs.push(message),
   })
   line.start()
-  return { line, clock, sockets, refused }
+  return { line, clock, sockets, refused, logs }
 }
 
 function last(sockets: FakeSocket[]): FakeSocket {
@@ -379,6 +380,29 @@ test("the backoff resets at welcome", async () => {
   await line.stop()
 })
 
+// Bug: a new pairing kept the failure count of the pairing before, so its
+// first retry could wait 5s.
+test("a new pairing starts the backoff and the 403 log again", async () => {
+  const { line, clock, sockets, logs } = startLine({ probe: 403 })
+  const refusals = () =>
+    logs.filter((message) => message.includes("(403)")).length
+  await settle()
+  for (let i = 0; i < 8; i++) {
+    await refuseUpgrade(sockets)
+    await waitForConnect(clock, sockets)
+  }
+  expect(refusals()).toBe(1)
+  // The owner pairs again: the new line connects at once.
+  const before = sockets.length
+  await line.pair({ url: PAIRED.url, code: "123456" })
+  await settle()
+  expect(sockets.length).toBe(before + 1)
+  await refuseUpgrade(sockets)
+  expect(refusals()).toBe(2)
+  expect(await waitForConnect(clock, sockets)).toBe(999)
+  await line.stop()
+})
+
 test("a close with 4400 after welcome keeps the backoff", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
@@ -434,12 +458,25 @@ test("a runner that gets 4426 tries again", async () => {
   await line.stop()
 })
 
-test("a 401 on the upgrade keeps the runner knocking, and a 403 stops it", async () => {
+test("a 403 on the upgrade keeps the runner knocking and logs once, and a 401 stops it", async () => {
   const forbidden = startLine({ probe: 403 })
+  const refusals = () =>
+    forbidden.logs.filter((message) => message.includes("(403)")).length
   await settle()
-  await refuseUpgrade(forbidden.sockets)
-  await waitForConnect(forbidden.clock, forbidden.sockets)
+  // A hub that keeps answering 403 logs once, not at each try.
+  for (let i = 0; i < 3; i++) {
+    await refuseUpgrade(forbidden.sockets)
+    await waitForConnect(forbidden.clock, forbidden.sockets)
+  }
   expect(forbidden.refused).toEqual([])
+  expect(refusals()).toBe(1)
+  // After a `welcome`, the next run of 403 answers logs again.
+  await welcome(last(forbidden.sockets))
+  last(forbidden.sockets).on.close(1001, true)
+  await settle()
+  await waitForConnect(forbidden.clock, forbidden.sockets)
+  await refuseUpgrade(forbidden.sockets)
+  expect(refusals()).toBe(2)
   await forbidden.line.stop()
 
   const removed = startLine({ probe: 401 })
