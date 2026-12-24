@@ -14,7 +14,7 @@ Wave 2. Spec: [the owner's git buttons](../spec.md), sections 5.2 and 5.5, rules
    - It refuses a path that starts with `/` or `-`, or has a `..`, `.` or empty part, and more than `PLACE_FILES_CAP` paths (`git_failed`).
    - It refuses when `user.name` or `user.email` is missing from both (`git_failed`).
    - It runs `git add -N` for each new path, then `git commit --only --no-verify --no-gpg-sign -F - -- <paths>`, with `SAFE_CONFIG`, `NO_TRACE` and `GIT_LITERAL_PATHSPECS=1`. The name and email go in `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, not in `-c` values (spec section 5.2, step 5).
-2. `runner/thread/changes.ts` fills `ahead`, `filtered`, `head` and `current` of `PlaceChanges`. It leaves out `ahead` and `head` on the base branch, on a detached `HEAD`, and when the runner has no owner git. `filtered` comes from `git check-attr filter`, which runs no program, with `SAFE_CONFIG` and `NO_TRACE` like every other read.
+2. `runner/thread/changes.ts` fills `ahead`, `filtered`, `head` and `current` of `PlaceChanges`. It leaves out `ahead` and `head` on the base branch, on a detached `HEAD`, and when the runner has no owner git. `filtered` comes from `git check-attr filter`, with `SAFE_CONFIG` and `NO_TRACE` like every other read.
 3. `runner/thread/host.ts` gets a `HostOptions.git` next to `pullRequest`, and a `case` for the git commands. During a turn it refuses with `turn_running`. It keeps a receipt as the `pr.*` case does.
 4. `runner/core/core.ts` wires `git`, as it wires `pullRequest`.
 
