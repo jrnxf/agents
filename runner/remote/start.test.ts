@@ -3,7 +3,15 @@
 // store, a stop that ends a runner of a service, and a stop that signals a
 // process that a stale or planted run file names.
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -13,6 +21,7 @@ import {
   processStart,
   readRunFile,
   RUN_FILE,
+  startRunner,
   stopRunner,
   writeRunFile,
 } from "./start"
@@ -73,8 +82,9 @@ function runnerEnv() {
 async function cli(
   action: "start" | "stop",
   env: Record<string, string | undefined>,
+  binary = "bun",
 ) {
-  const child = Bun.spawn(["bun", MAIN, action, "--json"], {
+  const child = Bun.spawn([binary, MAIN, action, "--json"], {
     env,
     stdout: "pipe",
     stderr: "pipe",
@@ -162,7 +172,15 @@ test("stop refuses a runner that start did not start, and start reports it", asy
     if (chunk.done) throw new Error("The runner exited.")
     out += chunk.value
   }
-  void reader.cancel()
+  // The reader goes on: a runner whose stdout closes ends at its next log
+  // line (EPIPE), such as the gh sign-in line on a machine with no sign-in.
+  const drain = async () => {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+    }
+  }
+  void drain()
   expect(readRunFile(data)).toBeNull()
 
   const start = await cli("start", env)
@@ -177,6 +195,108 @@ test("stop refuses a runner that start did not start, and start reports it", asy
   expect(stop.line).toMatchObject({ ok: false, managed: "other" })
   expect(await answers(join(data, SOCKET_FILE))).toBe(start.line.id)
 }, 60_000)
+
+/** The pids of the processes whose command holds `text`. */
+async function processesWith(text: string): Promise<number[]> {
+  const ps = Bun.spawn(["ps", "-A", "-o", "pid=", "-o", "command="], {
+    stdout: "pipe",
+  })
+  const out = await new Response(ps.stdout).text()
+  await ps.exited
+  return out
+    .split("\n")
+    .filter((line) => line.includes(text))
+    .map((line) => Number.parseInt(line.trim(), 10))
+}
+
+test("start with B gives plain plus stale, and only the stop of A ends the runner of A", async () => {
+  const { data, env } = runnerEnv()
+  // Binary B: another version of the runner, as a new app installs it.
+  const other = mkdtempSync(join(tmpdir(), "rb-"))
+  cleanups.push(() => rmSync(other, { recursive: true, force: true }))
+  const binaryB = join(other, "bun")
+  copyFileSync(process.execPath, binaryB)
+  chmodSync(binaryB, 0o755)
+
+  const startA = await cli("start", env)
+  expect(startA.line).toMatchObject({ ok: true, status: "up", started: true })
+  const run = readRunFile(data)
+  if (run === null) throw new Error("No run file.")
+
+  const startB = await cli("start", env, binaryB)
+  expect(startB.line).toMatchObject({
+    ok: true,
+    status: "up",
+    managed: "plain",
+    started: false,
+    stale: true,
+    binary: run.binary,
+    id: startA.line.id,
+  })
+  expect(readRunFile(data)?.pid).toBe(run.pid)
+  expect(await processesWith(binaryB)).toEqual([])
+
+  // A runner of A that does not answer: B waits, then gives up, and starts
+  // no runner of its own.
+  process.kill(run.pid, "SIGSTOP")
+  try {
+    const waited = await startRunner({
+      folder: data,
+      command: [binaryB, MAIN],
+      execPath: binaryB,
+      startWaitMs: 500,
+    })
+    expect(waited).toMatchObject({
+      ok: true,
+      status: "down",
+      reason: "timeout",
+    })
+    expect(readRunFile(data)?.pid).toBe(run.pid)
+    expect(await processesWith(binaryB)).toEqual([])
+  } finally {
+    process.kill(run.pid, "SIGCONT")
+  }
+
+  const stopB = await cli("stop", env, binaryB)
+  expect(stopB.status).toBe(1)
+  expect(stopB.line).toMatchObject({ ok: false, reason: "other-binary" })
+  expect(readRunFile(data)?.pid).toBe(run.pid)
+  expect(await answers(run.socket)).toBe(startA.line.id)
+
+  const stopA = await cli("stop", env)
+  expect(stopA.line).toMatchObject({ ok: true, stopped: true })
+  expect(alive(run.pid)).toBe(false)
+  expect(readRunFile(data)).toBeNull()
+}, 60_000)
+
+test("start does not start a second runner while a process holds the socket", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  const data = join(folder, "data")
+  mkdirSync(data)
+  // A runner that starts or is busy: it takes each connection and answers
+  // none. No run file names it.
+  const holder = Bun.listen({
+    unix: join(data, SOCKET_FILE),
+    socket: {
+      open: (socket) => {
+        socket.end()
+      },
+      data: () => {},
+    },
+  })
+  cleanups.push(() => holder.stop(true))
+  const spawned = join(folder, "spawned")
+  const line = await startRunner({
+    folder: data,
+    command: ["sh", "-c", `touch '${spawned}'`],
+    execPath: process.execPath,
+    startWaitMs: 500,
+  })
+  expect(line).toMatchObject({ ok: true, status: "down", reason: "timeout" })
+  expect(existsSync(spawned)).toBe(false)
+  expect(readRunFile(data)).toBeNull()
+})
 
 test("a stale or planted run file gets no signal", async () => {
   const folder = mkdtempSync(join(tmpdir(), "rs-"))
@@ -197,9 +317,14 @@ test("a stale or planted run file gets no signal", async () => {
     socket: join(folder, SOCKET_FILE),
   }
 
-  // The pid and its start time match, but it runs another binary.
+  // The pid and its start time match, but it runs another binary. The run
+  // file stays: the stop of the binary that runs needs it.
   writeRunFile(folder, { ...planted, startedAt })
-  expect(await stopRunner(options)).toMatchObject({ ok: true, stopped: false })
+  expect(await stopRunner(options)).toMatchObject({
+    ok: false,
+    reason: "other-binary",
+  })
+  expect(existsSync(join(folder, RUN_FILE))).toBe(true)
   // The system gave the pid of a runner that ended to another process.
   writeRunFile(folder, { ...planted, startedAt: startedAt - 60_000 })
   expect(await stopRunner(options)).toMatchObject({ ok: true, stopped: false })

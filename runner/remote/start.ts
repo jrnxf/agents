@@ -15,7 +15,9 @@
 // `stop` sends SIGTERM only to the pid of the run file, and only while that
 // pid has the start time of the file and runs the same binary as `stop`
 // itself. A pid that the system gave to another process, or a run file that
-// names a process of the owner, gets no signal.
+// names a process of the owner, gets no signal. A live runner of another
+// binary (another version) keeps its run file, so the stop of its own
+// version still finds it.
 import { randomUUID } from "node:crypto"
 import {
   readlinkSync,
@@ -67,6 +69,10 @@ export type StartLine =
       managed: "plain" | "other"
       /** Whether this call started the runner. */
       started: boolean
+      /** A runner of the run file that runs another binary than this command. */
+      stale: boolean
+      /** The binary of the run file, or null with no run file. */
+      binary: string | null
       socket: string
       id: string
       build: string | null
@@ -78,7 +84,9 @@ export type StartLine =
       /**
        * `start-limit`: the runner failed to start 5 times in 5m and stops
        * the loop (runner issue 27). `exited`: it exited before it served.
-       * `timeout`: it did not serve in time, and `start` ended it.
+       * `timeout`: no runner answered in time. A runner that this call
+       * started is ended. A runner that runs already, or a process that
+       * holds the socket, is left, and no second runner starts.
        */
       reason: "start-limit" | "exited" | "timeout"
       error: string
@@ -88,6 +96,17 @@ export type StartLine =
 export type StopLine =
   | { ok: true; action: "stop"; status: "down"; stopped: boolean }
   | { ok: false; action: "stop"; managed?: "other"; error: string }
+  | {
+      ok: false
+      action: "stop"
+      /**
+       * The process of the run file runs another binary than this command,
+       * such as another version. `binary` is the one the run file names.
+       */
+      reason: "other-binary"
+      binary: string
+      error: string
+    }
 
 type Options = {
   /** The data folder: `AGENTS_RUNNER_DATA` or the default one. */
@@ -186,17 +205,30 @@ async function processBinary(pid: number): Promise<string | null> {
 }
 
 /**
- * Whether the runner of the run file still runs: the pid has the start time
- * of the file, and it runs `execPath`.
+ * The runner of the run file. `gone`: its pid ended, or the system gave it
+ * to a process with another start time. `ours`: it runs `execPath`.
+ * `other-binary`: it runs, with another binary, such as another version.
  */
+export type RunState = "gone" | "ours" | "other-binary"
+
+export async function runState(
+  run: RunFile,
+  execPath: string,
+): Promise<RunState> {
+  const started = await processStart(run.pid)
+  if (started === null || !sameStart(started, run.startedAt)) return "gone"
+  const binary = await processBinary(run.pid)
+  return binary !== null && binary === realPath(execPath)
+    ? "ours"
+    : "other-binary"
+}
+
+/** Whether the runner of the run file still runs `execPath`. */
 export async function runsStill(
   run: RunFile,
   execPath: string,
 ): Promise<boolean> {
-  const started = await processStart(run.pid)
-  if (started === null || !sameStart(started, run.startedAt)) return false
-  const binary = await processBinary(run.pid)
-  return binary !== null && binary === realPath(execPath)
+  return (await runState(run, execPath)) === "ours"
 }
 
 const infoSchema = z.object({ id: z.string() })
@@ -217,15 +249,31 @@ async function readInfo(socket: string): Promise<{ id: string } | null> {
   }
 }
 
+/** True when a process accepts a connection on `socket`, answer or not. */
+async function listens(socket: string): Promise<boolean> {
+  try {
+    const connection = await Bun.connect({
+      unix: socket,
+      socket: { data() {} },
+    })
+    connection.end()
+    return true
+  } catch {
+    return false
+  }
+}
+
 function socketOf(folder: string, run: RunFile | null): string {
   return run?.socket ?? join(folder, SOCKET_FILE)
 }
 
+/** `run` is null for a runner with no live run file: `start` did not start it. */
 function upLine(
   socket: string,
   id: string,
   run: RunFile | null,
   started: boolean,
+  stale: boolean,
 ): StartLine {
   return {
     ok: true,
@@ -233,6 +281,8 @@ function upLine(
     status: "up",
     managed: run === null ? "other" : "plain",
     started,
+    stale,
+    binary: run?.binary ?? null,
     socket,
     id,
     build: run?.build ?? null,
@@ -258,16 +308,21 @@ async function waitUp(
 
 export async function startRunner(options: Options): Promise<StartLine> {
   const { folder } = options
+  // One wait for the whole command, the reads of a runner that does not
+  // answer included.
+  const until = Date.now() + (options.startWaitMs ?? START_WAIT_MS)
   const run = readRunFile(folder)
   const socket = socketOf(folder, run)
-  const live = run !== null && (await runsStill(run, options.execPath))
+  const state = run === null ? "gone" : await runState(run, options.execPath)
+  const stale = state === "other-binary"
   const info = await readInfo(socket)
-  if (info !== null) return upLine(socket, info.id, live ? run : null, false)
-  const until = Date.now() + (options.startWaitMs ?? START_WAIT_MS)
-  if (live) {
-    // A runner of this command that does not answer yet: it starts.
+  if (info !== null)
+    return upLine(socket, info.id, state === "gone" ? null : run, false, stale)
+  if (run !== null && state !== "gone") {
+    // A runner of the run file that does not answer yet: it starts. A runner
+    // of another version too, so the store never gets a second runner.
     const up = await waitUp(folder, until, () => false)
-    if (up !== null) return upLine(up.socket, up.id, up.run, false)
+    if (up !== null) return upLine(up.socket, up.id, up.run, false, stale)
     return {
       ok: true,
       action: "start",
@@ -275,6 +330,23 @@ export async function startRunner(options: Options): Promise<StartLine> {
       reason: "timeout",
       error: `The runner with pid ${run.pid} runs but does not answer on ${socket}.`,
     }
+  }
+  // A process that holds the socket but does not answer: a runner that
+  // `start` did not start, and that starts or is busy. A second runner never
+  // starts on its store. A socket file with no process on it does not count.
+  while (await listens(socket)) {
+    if (Date.now() >= until) {
+      return {
+        ok: true,
+        action: "start",
+        status: "down",
+        reason: "timeout",
+        error: `A process listens on ${socket} but does not answer, so start does not start a second runner.`,
+      }
+    }
+    await pause(POLL_MS)
+    const later = await readInfo(socket)
+    if (later !== null) return upLine(socket, later.id, null, false, false)
   }
   let child: ReturnType<typeof Bun.spawn>
   try {
@@ -293,7 +365,7 @@ export async function startRunner(options: Options): Promise<StartLine> {
     exit = code
   })
   const up = await waitUp(folder, until, () => exit !== null)
-  if (up !== null) return upLine(up.socket, up.id, up.run, true)
+  if (up !== null) return upLine(up.socket, up.id, up.run, true, false)
   if (exit === 0) {
     // The runner exits 0 before it serves only when it stops the loop.
     return {
@@ -327,8 +399,18 @@ export async function startRunner(options: Options): Promise<StartLine> {
 export async function stopRunner(options: Options): Promise<StopLine> {
   const { folder } = options
   const run = readRunFile(folder)
-  const live = run !== null && (await runsStill(run, options.execPath))
-  if (run === null || !live) {
+  const state = run === null ? "gone" : await runState(run, options.execPath)
+  if (run !== null && state === "other-binary") {
+    // The run file stays: the stop of the version that runs needs it.
+    return {
+      ok: false,
+      action: "stop",
+      reason: "other-binary",
+      binary: run.binary,
+      error: `The process with pid ${run.pid} runs another binary than this command, so this command does not stop it. The run file names ${run.binary}.`,
+    }
+  }
+  if (run === null || state === "gone") {
     if (run !== null) rmSync(join(folder, RUN_FILE), { force: true })
     if ((await readInfo(socketOf(folder, run))) !== null) {
       return {
