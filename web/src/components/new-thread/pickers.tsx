@@ -226,9 +226,18 @@ export function RepositoryPicker({
         {trigger === undefined && (
           <>
             <FolderGit2Icon aria-hidden />
-            {picked === null ? (
-              <span className="truncate">Select repository</span>
-            ) : (
+            {picked === null && pick.expected !== null ? (
+              // The list loads: the name that it will likely confirm holds
+              // its width under a skeleton, so the foot does not wrap late.
+              // It is no pick: the value stays empty until the list has it.
+              <span
+                aria-hidden
+                className={cn(monoName, "relative text-transparent")}
+              >
+                {pick.expected}
+                <Skeleton className="absolute inset-0" />
+              </span>
+            ) : picked === null ? (
               <span className={monoName}>{picked.name}</span>
             )}
             <Chevron />
