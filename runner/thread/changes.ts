@@ -401,18 +401,36 @@ export function parseDiff(out: string): Map<string, DiffFile> {
 }
 
 /**
+ * The default pathspec mode, in which `*` also matches `/`, whatever the
+ * environment of the runner sets. `GIT_LITERAL_PATHSPECS`,
+ * `GIT_GLOB_PATHSPECS` or `GIT_NOGLOB_PATHSPECS` would make the pattern of
+ * a nested `.gitattributes` miss it.
+ */
+const PATHSPEC_DEFAULT = {
+  GIT_LITERAL_PATHSPECS: "0",
+  GIT_GLOB_PATHSPECS: "0",
+  GIT_NOGLOB_PATHSPECS: "0",
+  GIT_ICASE_PATHSPECS: "0",
+}
+
+/**
  * Drops each binary row whose work tree file hashes to its old blob: its
  * only change is its time. One `git hash-object` call hashes them all, with
- * the conversions of the diff (eol, ident, encoding). That call loads no
- * index, so it can turn CRLF into LF where the diff keeps the CR, as for a
- * `text=auto` file whose index copy holds a CR. So a second call hashes the
- * raw bytes of each path that matched, with `--no-filters`, and a row drops
- * only when both hashes match. No filter driver runs, because `config`
- * turns the drivers off, as for the diff. Only plain files at or under
- * `COUNT_LIMIT_BYTES` are hashed, `COUNT_BUDGET_BYTES` in all, so a big
- * file cannot make each read time out. Every other file keeps its row. So
- * does a path that `--stdin-paths` cannot take: one that starts with `"`,
- * holds a line break or ends in a CR. When git fails, every row stays.
+ * the conversions (eol, ident, encoding) that the `.gitattributes` files of
+ * the work tree name. That call loads no index, so it misses two things
+ * that the diff reads there. First, it can turn CRLF into LF where the diff
+ * keeps the CR, as for a `text=auto` file whose index copy holds a CR. So a
+ * second call hashes the raw bytes of each path that matched, with
+ * `--no-filters`, and a row drops only when both hashes match. Second, it
+ * misses the attributes of a `.gitattributes` that the index holds and the
+ * work tree lost, whether the diff lists that file or not. So when
+ * `git ls-files --deleted` names one, every row stays. No filter driver
+ * runs, because `config` turns the drivers off, as for the diff. Only
+ * plain files at or under `COUNT_LIMIT_BYTES` are hashed,
+ * `COUNT_BUDGET_BYTES` in all, so a big file cannot make each read time
+ * out. Every other file keeps its row. So does a path that `--stdin-paths`
+ * cannot take: one that starts with `"`, holds a line break or ends in a
+ * CR. When a git call fails, every row stays.
  */
 async function dropSameBinaries(
   top: string,
@@ -447,6 +465,27 @@ async function dropSameBinaries(
     list.push(path)
   }
   if (list.length === 0) return
+  let lost: { code: number; out: string }
+  try {
+    lost = await git(
+      top,
+      [
+        "ls-files",
+        "-z",
+        "--deleted",
+        "--",
+        ".gitattributes",
+        "*/.gitattributes",
+      ],
+      signal,
+      undefined,
+      PATHSPEC_DEFAULT,
+    )
+  } catch (error) {
+    if (error instanceof ChangesTimeout) throw error
+    return
+  }
+  if (lost.code !== 0 || lost.out !== "") return
   // The hash of each path, or null when git fails: every row then stays.
   const hashAll = async (
     paths: readonly string[],

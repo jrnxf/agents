@@ -188,6 +188,52 @@ describe("readChanges", () => {
     ])
   })
 
+  test("keeps a touched binary file when a .gitattributes that the index holds is gone", async () => {
+    // `git diff` reads the attributes of the index copy, and
+    // `git hash-object` does not.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    rmSync(join(folder, ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 0, removed: 1, deleted: true },
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
+  test("keeps a touched binary file when a staged .gitattributes that the diff does not list is gone", async () => {
+    // HEAD and the work tree have no `a/b/.gitattributes`, so the diff lists
+    // no row for it, but it reads the attributes of the index copy.
+    const folder = repository()
+    mkdirSync(join(folder, "a", "b"), { recursive: true })
+    writeFileSync(join(folder, "a", "b", "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "a/b/f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(
+      join(folder, "a", "b", ".gitattributes"),
+      "*.dat -diff text\n",
+    )
+    git(folder, "add", "a/b/.gitattributes")
+    rmSync(join(folder, "a", "b", ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "a", "b", "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "a/b/f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
   test("after a commit, the branch view keeps the file and the uncommitted view empties", async () => {
     const folder = repository()
     git(folder, "switch", "-q", "-c", "feature")
