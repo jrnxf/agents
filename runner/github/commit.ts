@@ -6,6 +6,11 @@
 //   head, `update-index` of the ticked paths, `write-tree` and
 //   `commit-tree`. Then `update-ref` moves the branch only if it is still at
 //   the checked head, so a branch that moved is refused, never overwritten.
+//   Plumbing runs no commit hook and reads no `commit.cleanup` or
+//   `commit.template`. `--no-gpg-sign` stops a signing program of the
+//   config. SAFE_CONFIG stops each hook of the hooks folder, and `hooksOff`
+//   in `git()` of git.ts turns off each hook of the config that its list
+//   call finds.
 // - The repository is the folder's own: a `.git` folder, or a linked
 //   worktree that its clone vouches for (`objectStore`, as for a push). The
 //   later calls name it with `GIT_DIR` and `GIT_WORK_TREE`, so a `.git` file
@@ -18,9 +23,11 @@
 // - A path whose filter runs a `clean` or `process` command is refused, and
 //   the `noFilters` keys turn off each driver for the calls that remain.
 //
-// The known limit: an agent process can still move `HEAD` between the head
-// check and the commit, and add a filter driver between the filter check and
-// the commit (as in the reads of changes.ts).
+// The known limits: an agent process can still add a filter driver between
+// the filter check and `update-index` (as in the reads of changes.ts). It
+// can also add a hook of the config between the list call and the real call
+// of `git()`, and that hook can then run (see the limit of `hooksOff` in
+// git.ts).
 
 import {
   PLACE_FILES_CAP,
