@@ -504,9 +504,9 @@ The rule has three limits:
   - Without the sandbox, a plain `mv .git g && mv g .git` in Bash passes, as does any Bash write that the permission check cannot read (the first limit above).
   - A file that an included file outside the home folder and the checkout names gets no rule: the read does not open such a file.
   - A program that a config command names by a path that a thread can write, such as `core.fsmonitor`, `core.sshCommand` or a filter driver, gets no rule.
-  - A submodule git folder under `.git/modules/` gets only the patterns at any depth. Its `config.worktree`, `worktrees/*/gitdir`, `branches/`, `remotes/` and `info/grafts` have no rule, and the folder can be renamed past the patterns. A folder that a thread moves in from outside, with a `.git` of its own, also gets past the nested patterns. With a new gitlink in the index and no `.gitmodules` entry, the superproject's `git status` then runs the `core.fsmonitor` of that `.git` (seen in a shell run).
+  - A submodule git folder under `.git/modules/` gets only the patterns at any depth. Its `config.worktree`, `worktrees/*/gitdir`, `branches/`, `remotes/` and `info/grafts` have no rule, and the folder can be renamed past the patterns. A folder that a thread moves in from outside, with a `.git` of its own, also gets past the nested patterns. With a new gitlink in the index and no `.gitmodules` entry, the superproject's `git status` then runs the `core.fsmonitor` of that `.git` (measured in issue 34).
   - A bare repository as the cwd gets no warning when its relative `core.hooksPath` gets no rule. A `gitdir: link/../x` line resolves `..` against the path as written, not after the link as the kernel does. A `.git` link that loops gets no rule.
-  - The round of the path helper of PR 549 closes the four gaps just above, the moved-in submodule folder first.
+  - [Issue 34](issues/34-four-gaps-of-the-git-deny-rules.md) tracks the four gaps just above.
 
 A review must catch any change that lets the agent write in `files`, in `threads/<thread>` or above, such as a narrower rule or a new folder in `additionalDirectories`. The Bash sandbox does not follow a link at `files`, but the file tools do: in the live check of issue 20 the Write tool wrote in the target of such a link with no approval. So a write in `threads/<thread>` opens the swap of `files` again. A Write through a link that Bash made inside `files` asked for approval in the probe of issue 21, but that rests on the checks of Claude Code, not on this rule.
 
@@ -676,6 +676,7 @@ The gaps of other specs that this round closes:
 | A worktree for a child thread (tools spec, section 10) | Section 5.12 |
 | The commits to push (thread screens 5.14). The full diff stays a gap | Section 5.12, the summary |
 | "Pause new runs" for This Mac (desktop shell 5.24, hub copy section 10) | Section 5.14 |
+| The terminal drawer (thread screens 5.16): `/v1/terminals/...`, on the socket only | `chat/protocol/terminal.ts`, section 5.17 |
 
 ### 5.16 The store of the second round
 
@@ -690,6 +691,16 @@ New tables, with Drizzle, in `runner/store/` (AGENTS.md):
 
 - The `settings` table of the tools spec gets `paused` (0 or 1, default 0).
 - A `thread.delete` removes its rows of `attachment_refs` and `worktrees` in the same transaction.
+
+### 5.17 The terminals of a thread
+
+- A terminal is a login shell of the owner (`os.userInfo().shell`, with `-l`) in a PTY of the runner (`Bun.spawn` with `terminal`, Bun 1.4.5). No native module. VS Code and T3 Code also keep the PTY out of the window.
+- It starts in the folder of the thread's place, or in the home folder when the place names none, as a driver does (`runner/main.ts`). A folder that is gone gets 409 `folder_missing`.
+- It runs as the owner, outside the sandbox of a thread, with an env from an allow-list: `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `TMPDIR`, the `PATH` of the login shell (issue 07, item 7), `TERM=xterm-256color` and `COLORTERM=truecolor`. No other key of the runner reaches it. [Decision 0018](../../decisions/0018-the-terminal-runs-as-the-owner.md).
+- Only the socket serves the paths of `chat/protocol/terminal.ts`. The file mode of the socket is the check of the owner (section 5.7). No hub frame names a terminal, so no phone and no hub reaches a shell. The tool server on TCP serves only `/mcp/*`, so an agent with a thread token reaches no shell either.
+- At most 4 terminals for each thread. The runner keeps the last 1,048,576 code units of output of each one, so a reader that comes back sees the screen again. A reader that falls that far behind is closed, and it reads again from the kept output.
+- A shell keeps running while the drawer is hidden. A `DELETE`, the archive or the delete of its thread, and the stop of the runner end it: SIGHUP to its group, then SIGKILL to the group when the shell still runs after 2s. A job that the shell put in a group of its own and that ignores SIGHUP lives on. No store table: a terminal does not outlive the runner.
+- A local socket path can run any command as the owner already (section 5.7). The new reach is a login shell in a folder that an agent can write. A login shell reads only the owner's rc files, not a file in the folder, unless the owner set up a tool such as direnv.
 
 ## 6. Decisions
 

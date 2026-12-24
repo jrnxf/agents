@@ -650,3 +650,76 @@ test("a thumb drag while the first page waits cancels the restore", async () => 
   expect(await topMessage()).not.toBe("t15")
   hold = null
 })
+
+// Value 66: a send while the first page waits ends the restore. The owner
+// sends from the composer before the jump to the kept message comes. With
+// no end of the restore, the page lands and the jump takes the view back to
+// turn 15, more than 2000px above the new message (the review measured it).
+// Only a real layout, a held page and a send prove it. It runs last: its
+// send stays in the composer, because this runner writes no entry for it.
+test("a send while the first page waits keeps the view at the end", async () => {
+  answerAll = true
+  await page.goto(`app://app/threads/${ID}`)
+  const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
+  const messages = view.locator("[data-message-id]")
+  // The owner reads turn 15, in the first page before the tail.
+  await expect(async () => {
+    await view.evaluate((element) => {
+      element.scrollTop = 0
+    })
+    await expect(messages).toHaveCount(TURNS, { timeout: 500 })
+  }).toPass()
+  await view.evaluate(async (element) => {
+    const item = element.querySelector<HTMLElement>('[data-message-id="t15"]')
+    if (item === null) return
+    const scrolled = new Promise((resolve) => {
+      element.addEventListener("scroll", resolve, { once: true })
+    })
+    element.scrollTop +=
+      item.getBoundingClientRect().top - element.getBoundingClientRect().top
+    await scrolled
+  })
+  await expect.poll(topMessage).toBe("t15")
+
+  // The view opens again at turn 15, and the first page waits.
+  holdPages(1)
+  await page.getByRole("link", { name: "Workspace" }).click()
+  await page.waitForURL("app://app/agents")
+  await page.getByRole("link", { name: /^Threads/ }).click()
+  await page.waitForURL(`app://app/threads/${ID}`)
+  await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)
+  await expect(messages).toHaveCount(2)
+
+  // The owner sends before the jump.
+  const sent = runner.requests.length
+  const field = page.getByRole("textbox", { name: "Message" })
+  await field.click()
+  await field.pressSequentially("Does the timer stop now?")
+  await field.press("Enter")
+  await expect
+    .poll(() =>
+      runner.requests
+        .slice(sent)
+        .some((r) => r.path === `/v1/threads/${ID}/commands`),
+    )
+    .toBe(true)
+
+  // The first page lands with turn 15 in it. With the restore still on, the
+  // jump to turn 15 comes in the frame of that page.
+  const gap = () =>
+    view.evaluate((element) =>
+      Math.round(
+        element.scrollHeight - element.scrollTop - element.clientHeight,
+      ),
+    )
+  openHold()
+  await expect(view.locator('[data-message-id="t15"]')).toBeAttached()
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  )
+  expect(await gap()).toBeLessThanOrEqual(8)
+  hold = null
+})
