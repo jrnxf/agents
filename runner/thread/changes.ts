@@ -31,7 +31,7 @@ import { lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
-import { NO_TRACE, SAFE_CONFIG } from "../github/git"
+import { HOOK_LIST, hooksOff, NO_TRACE, SAFE_CONFIG } from "../github/git"
 import { ownerTool, trustedPath } from "../system/tools"
 
 /**
@@ -128,9 +128,10 @@ export function newChangesMemo(): ChangesMemo {
 /**
  * Runs git, and gives its output. A code that is not 0 is for the caller.
  * It throws when git cannot start, and `ChangesTimeout` when `signal`
- * aborts. Each call takes `SAFE_CONFIG`, so no hook, file system monitor
- * or lazy fetch of the config of the place runs, and `NO_TRACE`, so git
- * writes no trace2 file. A call that reads files of the work tree takes
+ * aborts. Each call takes `SAFE_CONFIG`, so no hook of a hooks folder,
+ * file system monitor or lazy fetch of the config of the place runs,
+ * `hooksOff`, so no hook of the config runs, and `NO_TRACE`, so git writes
+ * no trace2 file. A call that reads files of the work tree takes
  * `noFilters` too, as `config`.
  */
 async function git(
@@ -140,6 +141,34 @@ async function git(
   input?: string | ReadableStream<Uint8Array>,
   config: Record<string, string> = {},
 ): Promise<{ code: number; out: string; err: string }> {
+  const env = {
+    ...process.env,
+    // A program that git runs comes from a trusted folder too.
+    PATH: trustedPath(),
+    // Git takes no optional lock of the index. `diff.autoRefreshIndex=false`
+    // stops the refresh write that `git diff` makes.
+    GIT_OPTIONAL_LOCKS: "0",
+    LC_ALL: "C",
+    ...NO_TRACE,
+    ...config,
+  }
+  const listed = await gitOnce(cwd, HOOK_LIST, signal, undefined, env)
+  // 1: no hook key.
+  if (listed.code !== 0 && listed.code !== 1) {
+    throw new Error(`git config ended with code ${listed.code}.`)
+  }
+  const off = hooksOff(listed.out, env)
+  return gitOnce(cwd, args, signal, input, { ...env, ...off })
+}
+
+/** One git call, with `SAFE_CONFIG` and the environment `env`. */
+async function gitOnce(
+  cwd: string,
+  args: readonly string[],
+  signal: AbortSignal,
+  input: string | ReadableStream<Uint8Array> | undefined,
+  env: Record<string, string | undefined>,
+): Promise<{ code: number; out: string; err: string }> {
   if (signal.aborted) throw new ChangesTimeout()
   const child = Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
     cwd,
@@ -147,17 +176,7 @@ async function git(
     stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
     stdout: "pipe",
     stderr: "pipe",
-    env: {
-      ...process.env,
-      // A program that git runs comes from a trusted folder too.
-      PATH: trustedPath(),
-      // Git takes no optional lock of the index. `diff.autoRefreshIndex=false`
-      // stops the refresh write that `git diff` makes.
-      GIT_OPTIONAL_LOCKS: "0",
-      LC_ALL: "C",
-      ...NO_TRACE,
-      ...config,
-    },
+    env,
   })
   if (typeof input === "string" && child.stdin !== undefined) {
     void child.stdin.write(input)

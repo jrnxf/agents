@@ -434,6 +434,22 @@ test("pr.open runs a pre-push hook that the agent wrote", async () => {
   expect(existsSync(mark)).toBe(false)
 })
 
+test("pr.open runs a config hook that the agent wrote", async () => {
+  // Bug: git 2.54 runs a hook of the config (`hook.<name>.command`) despite
+  // `core.hooksPath=/dev/null`, so the upstream ref write ran it.
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  const mark = join(s.root, "hook-ran")
+  git(s.work, "config", "hook.mark.command", `touch ${JSON.stringify(mark)}`)
+  git(s.work, "config", "hook.mark.event", "reference-transaction")
+
+  await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(tip(s.remote, "feature")).not.toBeNull()
+  expect(existsSync(mark)).toBe(false)
+})
+
 test("pr.open moves a branch of the remote that is not the default one", async () => {
   const s = setup()
   const id = await thread(s)
