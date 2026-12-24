@@ -45,7 +45,7 @@ import {
   type SshFault,
   type SshResult,
 } from "./remote/ssh"
-import { readHostKey, trustHostKey } from "./remote/trust"
+import { fingerprintShaped, readHostKey, trustHostKey } from "./remote/trust"
 
 // The build (desktop/build.ts) sets it from the package.json of the repository.
 declare const AGENTS_VERSION: string
@@ -468,6 +468,18 @@ export const remoteFeature: Feature = {
       const refused = refuseHost(value)
       if (refused !== null)
         return { ok: false, fault: fault("unreachable", "connect", refused) }
+      // The page sends the key, so the dialog shows only a key of the shape
+      // that ssh shows.
+      if (!fingerprintShaped(key)) {
+        return {
+          ok: false,
+          fault: fault(
+            "unknown-key",
+            "connect",
+            "The fingerprint has a wrong shape.",
+          ),
+        }
+      }
       // The owner says yes in a dialog of the system, which a page cannot
       // answer for them.
       const options: MessageBoxOptions = {

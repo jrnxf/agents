@@ -148,6 +148,11 @@ export async function readHostKey(call: TrustCall): Promise<ReadKeyResult> {
 
 export type TrustResult = { ok: true } | { ok: false; fault: SshFault }
 
+/** True for a fingerprint in the shape that ssh shows ("SHA256:<base64>"). */
+export function fingerprintShaped(value: string): boolean {
+  return /^SHA256:[A-Za-z0-9+/=]+$/.test(value)
+}
+
 /**
  * Connects once with the fingerprint that the owner saw, so ssh writes the
  * key to `known_hosts`. A key that differs from it is refused.
@@ -155,7 +160,7 @@ export type TrustResult = { ok: true } | { ok: false; fault: SshFault }
 export async function trustHostKey(
   call: TrustCall & { fingerprint: string },
 ): Promise<TrustResult> {
-  if (!/^SHA256:[A-Za-z0-9+/=]+$/.test(call.fingerprint)) {
+  if (!fingerprintShaped(call.fingerprint)) {
     return {
       ok: false,
       fault: {
