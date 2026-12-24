@@ -166,6 +166,28 @@ describe("readChanges", () => {
     expect(existsSync(marker)).toBe(true)
   })
 
+  test("keeps a touched binary file whose index copy holds CRLF over an LF commit", async () => {
+    // `git hash-object` loads no index, so with `text=auto` it turns CRLF
+    // into LF, where the diff keeps the CR of the index copy.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\nb\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "lf")
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text=auto\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes", "--", ".gitattributes")
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
   test("after a commit, the branch view keeps the file and the uncommitted view empties", async () => {
     const folder = repository()
     git(folder, "switch", "-q", "-c", "feature")

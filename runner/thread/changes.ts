@@ -403,13 +403,16 @@ export function parseDiff(out: string): Map<string, DiffFile> {
 /**
  * Drops each binary row whose work tree file hashes to its old blob: its
  * only change is its time. One `git hash-object` call hashes them all, with
- * the conversions of the diff (eol, ident, encoding). No filter driver
- * runs, because `config` turns the drivers off, as for the diff. Only plain
- * files at or under `COUNT_LIMIT_BYTES` are hashed, `COUNT_BUDGET_BYTES` in
- * all, so a big file cannot make each read time out. Every other file keeps
- * its row. So does a path that `--stdin-paths` cannot take: one that starts
- * with `"`, holds a line break or ends in a CR. When git fails, every row
- * stays.
+ * the conversions of the diff (eol, ident, encoding). That call loads no
+ * index, so it can turn CRLF into LF where the diff keeps the CR, as for a
+ * `text=auto` file whose index copy holds a CR. So a second call hashes the
+ * raw bytes of each path that matched, with `--no-filters`, and a row drops
+ * only when both hashes match. No filter driver runs, because `config`
+ * turns the drivers off, as for the diff. Only plain files at or under
+ * `COUNT_LIMIT_BYTES` are hashed, `COUNT_BUDGET_BYTES` in all, so a big
+ * file cannot make each read time out. Every other file keeps its row. So
+ * does a path that `--stdin-paths` cannot take: one that starts with `"`,
+ * holds a line break or ends in a CR. When git fails, every row stays.
  */
 async function dropSameBinaries(
   top: string,
@@ -444,27 +447,47 @@ async function dropSameBinaries(
     list.push(path)
   }
   if (list.length === 0) return
-  let hashed: { code: number; out: string }
-  try {
-    hashed = await git(
-      top,
-      ["hash-object", "--stdin-paths"],
-      signal,
-      `${list.join("\n")}\n`,
-      config,
-    )
-  } catch (error) {
-    if (error instanceof ChangesTimeout) throw error
-    return
+  // The hash of each path, or null when git fails: every row then stays.
+  const hashAll = async (
+    paths: readonly string[],
+    flags: readonly string[],
+  ): Promise<Map<string, string> | null> => {
+    let hashed: { code: number; out: string }
+    try {
+      hashed = await git(
+        top,
+        ["hash-object", ...flags, "--stdin-paths"],
+        signal,
+        `${paths.join("\n")}\n`,
+        config,
+      )
+    } catch (error) {
+      if (error instanceof ChangesTimeout) throw error
+      return null
+    }
+    if (hashed.code !== 0) return null
+    const ids = hashed.out.split("\n")
+    return new Map(paths.map((path, i) => [path, ids[i] ?? ""]))
   }
-  if (hashed.code !== 0) return
-  const ids = hashed.out.split("\n")
-  const hash = new Map(list.map((path, i) => [path, ids[i] ?? ""]))
+  const sameIn = (hash: Map<string, string>, path: string) =>
+    diffs.some((diff) => {
+      const from = diff?.get(path)?.binaryFrom
+      return from !== undefined && hash.get(path) === from
+    })
+  const converted = await hashAll(list, [])
+  if (converted === null) return
+  const matched = list.filter((path) => sameIn(converted, path))
+  if (matched.length === 0) return
+  const raw = await hashAll(matched, ["--no-filters"])
+  if (raw === null) return
   for (const diff of diffs) {
     if (diff === null) continue
     for (const file of diff.values()) {
-      if (file.binaryFrom === undefined) continue
-      if (hash.get(file.path) === file.binaryFrom) diff.delete(file.path)
+      const from = file.binaryFrom
+      if (from === undefined) continue
+      if (converted.get(file.path) === from && raw.get(file.path) === from) {
+        diff.delete(file.path)
+      }
     }
   }
 }
