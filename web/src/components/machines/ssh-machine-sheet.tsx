@@ -392,7 +392,7 @@ export function machineNotices(
   }
   if (machine.stopsAtLogout) {
     notices.push(
-      `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. Linger does not keep it. To keep it, set KillUserProcesses=no in /etc/systemd/logind.conf on the host.`,
+      `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. Linger does not keep it. To keep it, ask the host admin to set KillUserProcesses=no in a file under /etc/systemd/logind.conf.d/ and reload systemd-logind. This changes every user on the host.`,
     )
   }
   return notices
