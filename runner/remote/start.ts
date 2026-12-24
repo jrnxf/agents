@@ -259,14 +259,6 @@ async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
   )
 }
 
-/** Whether the runner of the run file still runs `execPath`. */
-export async function runsStill(
-  run: RunFile,
-  execPath: string,
-): Promise<boolean> {
-  return (await runState(run, execPath)) === "ours"
-}
-
 const infoSchema = z.object({ id: z.string() })
 
 /** The id of the runner that serves `socket`, or null when none answers. */
