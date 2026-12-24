@@ -308,7 +308,7 @@ describe("GitHub event fixtures", () => {
 // Bug: a recording of a thread tool call keeps the port of the tool server
 // and the bearer token of the thread, which name a real run.
 describe("the tool server in a recording", () => {
-  const token = "Zk3_q9-LmN0pQrStUvWxYz0123456789abcdefGHIJK"
+  const token = "Zk~3q9-~LmN0~pQrS~tUvW~xYz0~1234~5678~9abc~"
   const real = {
     url: "http://127.0.0.1:53211/mcp/thread",
     header: `Bearer ${token}`,
