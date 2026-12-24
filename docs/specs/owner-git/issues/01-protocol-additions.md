@@ -13,7 +13,7 @@ Wave 1. Spec: [the owner's git buttons](../spec.md), sections 5.4 and 5.7, rules
    - `pr.create`: `title`, `body`, `draft` and `head`.
 2. The session field `gitDraft` in `SessionInfo` (`chat/protocol/session.ts`) and `sessionInfoSchema` (`chat/protocol/schema.ts`): `kind`, `command`, `state` (`drafting`, `ready` or `failed`), `subject` or `title`, `body`, `paths`, `cut` (the files that were cut), `chars` and `model`.
 3. Four optional fields of `PlaceChanges` and `placeChangesSchema`: `ahead`, the count of commits that wait for a push; `filtered`, the changed paths that have a git filter; `head`, the full id of `HEAD`; and `current`, the short name of the current branch. The runner leaves out `ahead` and `head` on the base branch, on a detached `HEAD`, and when it has no owner git.
-4. The refusal codes `turn_running`, `head_moved` and `clean_filter`.
+4. The refusal codes `turn_running`, `head_moved`, `clean_filter` and `git_failed`.
 5. The rows of the four commands in the command table of the thread protocol spec, section 5.
 
 ## Why

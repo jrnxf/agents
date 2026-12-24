@@ -96,7 +96,14 @@ A thread with no place, or on the default branch, shows no step. The agent push 
 2. The dialog asks for a draft at once (section 5.4). A skeleton in the shape of the message shows while the draft runs.
 3. The owner edits the message and presses "Commit". The app sends `git.commit` with the ticked paths, the message and `head`.
 4. The runner checks `head`, then checks each path with `git check-attr filter`. A path whose filter names a driver with a `clean` or `process` command refuses the command (section 6.2.2).
-5. The runner reads `user.name` and `user.email` with `git config --global --get`, then `git config --system --get`, and never from the repo's config, because an agent can write `.git/config`. An agent that can write the global git config can still change the author name. That change runs no program. It runs `git add -N` for new files, then `git commit --only --no-verify --no-gpg-sign -F - -- <paths>` with `SAFE_CONFIG` and `NO_TRACE`, and the name and email as `-c` values.
+5. The runner makes the commit:
+   - It reads `user.name` and `user.email` with `git config --global --includes --get`, then `git config --system --includes --get`, and never from the repo's config, because an agent can write `.git/config`. `--includes` follows the `include.path` lines of those files. Without it, a name that the owner keeps in an included file reads as missing.
+   - If `user.name` or `user.email` is missing from both, the commit refuses with `git_failed`.
+   - An agent that can write the global git config can still change the author name. That change runs no program.
+   - The name and email go in the environment keys `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, not in `-c` values. An `author.name` or `committer.name` in the repo's config wins over `-c user.name`. The environment keys win over both.
+   - It runs `git add -N` for new files, then `git commit --only --no-verify --no-gpg-sign -F - -- <paths>`, with `SAFE_CONFIG`, `NO_TRACE` and `GIT_LITERAL_PATHSPECS=1`.
+   - `--no-verify` stops only the `pre-commit` and `commit-msg` hooks. `core.hooksPath=/dev/null` in `SAFE_CONFIG` stops the others too, such as `prepare-commit-msg`, `post-commit` and `reference-transaction`.
+   - `GIT_LITERAL_PATHSPECS=1` makes each path a plain name. Without it, a ticked `[id].tsx` is a glob, and the commit also takes `i.tsx` and `d.tsx`. Each owner git call that takes paths sets it.
 6. The dialog shows two fixed lines: "Repository hooks do not run for an owner commit. An agent can edit them. CI runs your checks after the push." and "This commit is not signed."
 
 ### 5.3 The push and the pull request
@@ -133,7 +140,7 @@ The phone shows the same panel in its sheet. The dialog footer stacks below 640p
 - Four commands in `commandSchema`: `git.draft`, `git.commit`, `git.push` and `pr.create`.
 - The session field `gitDraft`.
 - Four optional fields of `PlaceChanges`: `ahead` (commits that wait for a push), `filtered` (changed paths that have a git filter), `head` (the full id of `HEAD`, which each git command of the owner sends back) and `current` (the short name of the current branch). The runner leaves out `ahead` and `head` on the base branch, on a detached `HEAD`, and when it has no owner git. Then the app shows no git step.
-- The refusal codes `turn_running`, `head_moved` and `clean_filter`.
+- The refusal codes `turn_running`, `head_moved`, `clean_filter` and `git_failed`.
 
 ## 6. Decisions
 
