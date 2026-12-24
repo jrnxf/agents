@@ -79,7 +79,7 @@ export async function startHiddenApp(
   await page.waitForURL("app://app/**")
   // A quit that the check did not ask for. The time lets a reader match it
   // with a command of another process. SIGTERM or a quit event give code 0,
-  // a kill or a crash gives a signal.
+  // a kill or a crash of the main process gives a signal.
   let closing = false
   page.once("close", () => {
     if (closing) return
