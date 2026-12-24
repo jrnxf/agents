@@ -688,12 +688,17 @@ function scriptRoute(
   }
 }
 
-function readBody(request: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
+/**
+ * The body of a request, or null when its socket went before the end of the
+ * body, as `setReason` destroys it. A reject there would be an unhandled
+ * error in the test worker, which stops the test that runs.
+ */
+function readBody(request: IncomingMessage): Promise<string | null> {
+  return new Promise((resolve) => {
     const chunks: Buffer[] = []
     request.on("data", (chunk: Buffer) => chunks.push(chunk))
     request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")))
-    request.on("error", reject)
+    request.on("error", () => resolve(null))
   })
 }
 
@@ -820,11 +825,14 @@ export async function startFakeRunner(
         at: Date.now(),
       })
     })
+    const body = await readBody(incoming)
+    // The socket went with the body: no one reads an answer.
+    if (body === null) return
     const request: FakeRequest = {
       method: incoming.method ?? "GET",
       path: target,
       headers: incoming.headers,
-      body: await readBody(incoming),
+      body,
       at: Date.now(),
     }
     runner.requests.push(request)

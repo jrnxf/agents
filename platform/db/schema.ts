@@ -128,6 +128,17 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   deviceId: uuid("device_id"),
 })
 
+/** The pushes about runner threads that the hub claimed (hub copy spec 5.11). */
+export const threadPushClaims = pgTable(
+  "thread_push_claims",
+  {
+    threadId: uuid("thread_id").notNull(),
+    key: text("key").notNull(),
+    at: timestamp("at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.threadId, table.key] })],
+)
+
 export const missedSlots = pgTable("missed_slots", {
   id: uuid("id").defaultRandom().primaryKey(),
   agentId: text("agent_id").notNull(),

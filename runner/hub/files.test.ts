@@ -182,3 +182,96 @@ test("a file that a proxy refuses waits behind the others, for a few tries", asy
   expect(files.held(HUB_OWNER)).toEqual([])
   expect(logs.filter((line) => line.includes(big.id))).toHaveLength(1)
 })
+
+// Bug: the put followed a redirect of the hub, so Bun sent the bytes of the
+// file to the origin that the hub named, with no hub copy rule to stop it.
+test("a hub that redirects a put gets the file sent nowhere else", async () => {
+  const files = openFiles()
+  const file = await files.put(bytesOf("a photo of the owner"), "a.png")
+  const elsewhere: string[] = []
+  const other = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      elsewhere.push(await request.text())
+      return new Response("{}", { status: 201 })
+    },
+  })
+  cleanups.push(() => other.stop(true))
+  let puts = 0
+  const redirecting = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (request) => {
+      puts += 1
+      const path = new URL(request.url).pathname
+      return new Response(null, {
+        status: 307,
+        headers: { location: `${other.url.origin}${path}` },
+      })
+    },
+  })
+  cleanups.push(() => redirecting.stop(true))
+  const sender = createFileSender({
+    store: files,
+    hub: () => ({ url: redirecting.url.origin, credential: "agr_secret" }),
+    log: () => {},
+    retry: { firstMs: 1, maxMs: 1 },
+  })
+  cleanups.push(() => sender.stop())
+  sender.acked([entryNaming(1, file.id, file.bytes)])
+  // A second try shows that the first one ended.
+  for (let i = 0; i < 400 && puts < 2 && elsewhere.length === 0; i++) {
+    await Bun.sleep(5)
+  }
+  await sender.stop()
+
+  expect(elsewhere).toEqual([])
+  expect(puts).toBeGreaterThanOrEqual(2)
+  // The file waits for the hub: it keeps its hold.
+  expect(files.held(HUB_OWNER)).toEqual([file.id])
+})
+
+// Bug: a put read its abort signal only after the store opened the file. A
+// `forget` in that wait swapped in a new signal, so the put still went to
+// the hub of before, with its credential.
+test("a put that waits on the store when the runner leaves goes nowhere", async () => {
+  const files = openFiles()
+  const file = await files.put(bytesOf("a photo of the owner"), "a.png")
+  let puts = 0
+  const hubServer = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => {
+      puts += 1
+      return new Response("{}", { status: 201 })
+    },
+  })
+  cleanups.push(() => hubServer.stop(true))
+  const opening = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const sender = createFileSender({
+    store: {
+      open: async (id) => {
+        opening.resolve()
+        await gate.promise
+        return files.open(id)
+      },
+      hold: (owner, id) => files.hold(owner, id),
+      release: (owner, id) => files.release(owner, id),
+      held: (owner) => files.held(owner),
+    },
+    hub: () => ({ url: hubServer.url.origin, credential: "agr_secret" }),
+    log: () => {},
+  })
+  cleanups.push(() => sender.stop())
+  sender.acked([entryNaming(1, file.id, file.bytes)])
+  await opening.promise
+  sender.forget()
+  gate.resolve()
+  await sender.idle()
+  await Bun.sleep(50)
+
+  expect(puts).toBe(0)
+  expect(files.held(HUB_OWNER)).toEqual([])
+})

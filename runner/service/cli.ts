@@ -1,8 +1,8 @@
 // `agents-runner service install|remove|status [--json]` (runner spec 5.18).
-// A machine with no Mac app of its own, such as a machine that the Mac app
-// adds over SSH, installs the runner as a user service with it, with no
-// sudo: a launch agent on macOS, a systemd user unit on Linux. With
-// `--json`, it prints exactly one JSON line, for the Mac app to read.
+// The owner installs the runner as a user service with it on a machine with
+// no Mac app of its own, with no sudo: a launch agent on macOS, a systemd
+// user unit on Linux. The Mac app does not use it for a machine that it adds
+// over SSH. With `--json`, it prints exactly one JSON line, for a script.
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 

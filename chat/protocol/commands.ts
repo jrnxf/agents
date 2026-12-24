@@ -14,6 +14,7 @@ import {
   questionReplySchema,
   threadPlaceSchema,
 } from "./schema"
+import { PLACE_FILES_CAP } from "./session"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
@@ -219,12 +220,18 @@ export const gitDraftCommandSchema = z.looseObject({
   paths: z.array(z.string().min(1)).min(1).optional(),
 })
 
+/** The longest message of an owner commit, in characters. */
+export const COMMIT_MESSAGE_MAX = 65_536
+
 /** Commits the ticked paths with the owner's message. */
 export const gitCommitSchema = z.looseObject({
   ...base,
   type: z.literal("git.commit"),
-  paths: z.array(z.string().min(1)).min(1),
-  message: z.string().regex(/\S/, "The message is empty."),
+  paths: z.array(z.string().min(1)).min(1).max(PLACE_FILES_CAP),
+  message: z
+    .string()
+    .max(COMMIT_MESSAGE_MAX)
+    .regex(/\S/, "The message is empty."),
   /** The full id of `HEAD` that the owner saw. */
   head: commitShaSchema,
 })

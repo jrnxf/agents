@@ -68,6 +68,12 @@ async function openHarness(page: Page, script: string): Promise<Frame> {
   await expect.poll(() => page.frame({ url: "about:srcdoc" })).not.toBeNull()
   const frame = page.frame({ url: "about:srcdoc" })
   if (frame === null) throw new Error("The frame did not load.")
+  // Wait until the parser has read the whole page. An expect that finds no
+  // element takes an aria snapshot of the body in a second step, and the
+  // parser can add the form in between. The form hides parentElement, so
+  // the snapshot of Playwright 1.65 recurses until the stack overflows, and
+  // the expect fails with no retry.
+  await frame.waitForLoadState("domcontentloaded")
   await expect(frame.locator("#title")).toHaveText("May report")
   return frame
 }
@@ -197,7 +203,8 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   // A press in the clobbering form, with Pick on. The app stays responsive,
   // and the pick has a plain path. The form clobbers the checks of a
   // Playwright click too, so the mouse presses the box of the label. The
-  // frame is short, and the form can sit below its fold (on Linux it does).
+  // test first scrolls the label into view, in case a short frame puts the
+  // form below its fold.
   await frame.evaluate(() => {
     const label = document.querySelector("label")
     if (label === null) throw new Error("The page has no label.")

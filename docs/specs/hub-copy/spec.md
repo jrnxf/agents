@@ -296,17 +296,19 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 
 | What changed | Push text | Setting |
 |---|---|---|
-| `needsYou` became true: an approval | Title, then "Wants to <tool summary>" | "Push to the phone" |
+| `needsYou` became true: an approval | Title, then "Wants to <tool summary>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
 | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
-| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
+| `needsYou` became true with the state `failed` and no open card newer than the last result: a failed turn (a cut turn with no session to resume counts as one), a host stop, or a provider that is gone (a failed turn or a host stop pushes even when a card from before the last result is still open). A cut turn that waits and a limit stop do not fail the turn, and a failed check that no agent fixes does not set `needsYou`, so none of the three pushes. They wait on thread-protocol issue 11 | Title, then "Failed" | "Push to the phone" |
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
-- One push for each fact: the key is the thread id and the `seq` of the entry that made it.
+- One push for each fact: the key is the thread id and the `seq` of the entry that made it. A host stop writes no entry, so its key is `stop:<log id>:<seq>`, with the `seq` of the last entry at the stop, and its age is from `stateSince`, or from `lastAt` when the source sends no `stateSince`. A stop pushes only when the thread had an entry in the last 24h: a runner start marks each thread failed when its provider is gone or its restart check fails.
 - The hub sends no push while an app streams that thread on the hub. The owner is looking at it.
 - The URL opens the thread: `/threads/:thread`.
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).
 - The push of a new pairing stays with the sign-in spec.
+- No push for an entry older than 24h on the clock of the hub, the TTL of a push. A Mac with a long history that joins the hub sends no push for its old cards.
+- The key of an entry fact holds the log id too (`entry:<log id>:<seq>`): a log that the runner builds again starts its `seq` at 1, and its facts are new.
 
 **The Mac.** The Mac app shows its own alerts from the list stream while it runs (desktop shell spec section 5.18). With a hub, that list holds the copies of the other runners too, so the Mac alerts for a thread of another Mac. With the app quit, the Mac gets no alert, unless the owner turned on push in the web app in Safari on the Mac, which is one more Web Push device. A native push to the Mac app needs a signed app. It waits for the final name (decision 0014, item 7). Whether Safari on macOS takes Web Push from an installed web app is not checked yet.
 
@@ -402,7 +404,7 @@ Reversible. Each one has its reason.
 
 1. **The hub answers a command with its receipt when it comes within 5s** (section 5.8). One round trip in the common case. `commandAnswerSchema` takes both forms already.
 2. **The runner pings each 20s, the hub closes after 60s idle, and a wake reconnects at once** (section 5.3). The checks catch a socket that died in a sleep. No data gives the numbers.
-3. **The backoff is jittered, capped at 60s, and resets after 60s up**, as T3 Code (section 2.5).
+3. **The backoff is jittered, capped at 5s, and resets at `welcome` for a line that stayed open 5s**, as socket.io and Phoenix (section 5.3).
 4. **The hub picks the highest version that both sides speak** (section 5.4). An old runner keeps working on a new hub until a release drops its version.
 5. **Any signed-in device can take back a waiting command** (section 5.8). One owner holds each device.
 6. **The hub works out the gap fields from the copy** (section 5.6). The phone list then shows the same parts as the Mac list, with the pure functions that exist.

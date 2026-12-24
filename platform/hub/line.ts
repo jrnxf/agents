@@ -220,6 +220,8 @@ export type LineServer = {
    * the stream: the last one sends `watched: false`.
    */
   watch(thread: string, listener: (frame: LiveFrame) => void): () => void
+  /** True while an app stream of the thread is open on the hub. */
+  isWatched(thread: string): boolean
   /** A device raised the seen mark of a thread on the hub (protocol 5.16). */
   sendSeen(thread: string, seq: number): void
   /** Sends a command from the mailbox to its runner (spec 5.8). */
@@ -759,6 +761,9 @@ export function createLineServer(options: LineServerOptions): LineServer {
         const line = lineOfThread(thread)
         if (line !== null) send(line, { type: "watch", thread, watched: false })
       }
+    },
+    isWatched(thread) {
+      return watchers.has(thread)
     },
     sendSeen(thread, seq) {
       const line = lineOfThread(thread)

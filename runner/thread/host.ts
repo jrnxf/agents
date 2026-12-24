@@ -291,6 +291,15 @@ export type HostOptions = {
   pullRequest?: (
     command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
   ) => Promise<Refusal | null>
+  /**
+   * The owner's git commands (owner git spec 5.2). Left out, the changes
+   * leave out `ahead` and `head`, and each git command is refused with
+   * `command_unknown`.
+   */
+  git?: (
+    command: Extract<Command, { type: "git.commit" }>,
+    place: ThreadPlace,
+  ) => Promise<Refusal | null>
   store: Store
   /**
    * The trust rule (runner spec 5.11). `thread.create` in a folder that it
@@ -680,16 +689,22 @@ const missingRefusal: Refusal = {
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
   if (trust.kind === "untrusted") return untrustedRefusal
-  if (trust.writer === trust.folder) {
+  const { writer, key } = trust
+  if (writer === trust.folder) {
     return {
       code: REFUSAL.gitFolderExposed,
       message:
-        "This thread can write the git folder of its repository, or a file that its git config names. Remove the setting that names a file in this folder, move the git folder out of this folder, or start the thread in a work tree of the repository.",
+        key === null
+          ? "This thread can write the git folder of its repository, or one of its config files. Move them out of this folder, or start the thread in a work tree of the repository."
+          : `This thread can write a path that the git setting ${key} of its repository names. Remove ${key} from the repository config, or start the thread in a folder that does not hold that path.`,
     }
   }
   return {
     code: REFUSAL.gitFolderExposed,
-    message: `A thread in ${trust.writer} can write the git folder of this repository, or a file that its git config names. Archive or delete that thread, or move the repository and its git files out of that folder.`,
+    message:
+      key === null
+        ? `A thread in ${writer} can write the git folder of this repository, or one of its config files. Archive or delete that thread, or move the repository and its git files out of that folder.`
+        : `A thread in ${writer} can write a path that the git setting ${key} of this repository names. Archive or delete that thread, or remove ${key} from the repository config.`,
   }
 }
 
@@ -1239,7 +1254,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   function changesField(): Pick<ThreadState, "changes"> {
     const now = changes.current()
-    return now === null ? {} : { changes: now }
+    if (now === null) return {}
+    // With no owner git, the app shows no git step (owner git spec 5.2).
+    if (now === "reading" || options.git !== undefined) return { changes: now }
+    const { ahead: _ahead, head: _head, ...rest } = now
+    return { changes: rest }
   }
 
   function commandsField(): Pick<ThreadState, "commands"> {
@@ -1735,6 +1754,34 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     commit({ receipt: { command, receipt } }, [])
   }
 
+  /**
+   * A git command of the owner (owner git spec 5.2). It is refused while a
+   * turn runs or waits for an answer, so no owner commit lands in the
+   * middle of a turn, and in a folder that no mark covers, as a message is.
+   * The lane holds it, so no turn starts during it.
+   */
+  async function ownerGit(
+    command: Extract<Command, { type: "git.commit" }>,
+  ): Promise<Receipt> {
+    const reason: Refusal | null =
+      options.git === undefined
+        ? {
+            code: REFUSAL.commandUnknown,
+            message: `This runner does not know the command ${command.type}.`,
+          }
+        : queueState.turn !== null
+          ? {
+              code: REFUSAL.turnRunning,
+              message: "A turn runs. Commit when it ends.",
+            }
+          : (untrusted() ?? (await options.git(command, facts.place)))
+    const receipt: Receipt = reason
+      ? refused(command, reason)
+      : { command: command.id, state: "accepted" }
+    keepReceipt(command, receipt)
+    return receipt
+  }
+
   async function runQueue(
     command: Command,
     queued: QueueCommand,
@@ -2037,10 +2084,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         keepReceipt(command, receipt)
         return receipt
       }
-      // The owner's git buttons (owner git issue 01): the schemas come
-      // first. Owner git issues 02 to 04 add the handlers.
-      case "git.draft":
       case "git.commit":
+        return ownerGit(command)
+      // The owner's git buttons (owner git issue 01): owner git issues 03
+      // and 04 add these handlers.
+      case "git.draft":
       case "git.push":
       case "pr.create": {
         const receipt = refused(command, {
