@@ -53,7 +53,13 @@ import * as React from "react"
 
 import { ChildMark } from "./child-mark"
 import { holdLive, type LiveHold } from "./live-hold"
-import { liveWant, sameWords } from "./live-want"
+import {
+  drawnRow,
+  liveDraw,
+  liveWant,
+  sameWords,
+  type LiveDraw,
+} from "./live-want"
 import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
@@ -408,19 +414,6 @@ function SystemLine({ line }: { line: ThreadLine }) {
   )
 }
 
-/** What the live row draws: a label, its empty slot, or no row. */
-type LiveDraw = {
-  /**
-   * `live` draws the label. `slot` keeps the 22px of a label that faded
-   * out, as no step streams. `none` is no row: a text took its place, or
-   * the turn is quiet with no label before. `end` is no row once the turn
-   * ended or a card waits.
-   */
-  mode: "live" | "slot" | "none" | "end"
-  /** The label of `live`, else null. */
-  row: LiveRow | null
-}
-
 /**
  * The live row by the hold rule of `holdLive`. A timer draws the row again
  * when the state that waits can show. The state changes only when the row
@@ -462,17 +455,7 @@ function useLiveRow(turn: ThreadTurn): LiveDraw {
     })
     return () => cancelAnimationFrame(frame)
   }, [shownKey, shownKind])
-  const { key, value, kind, slot } = state.shown
-  if (kind === "end") return { mode: "end", row: null }
-  if (kind === "quiet") return { mode: slot ? "slot" : "none", row: null }
-  if (kind !== "label" || value === null) return { mode: "none", row: null }
-  if (key === want.key) return { mode: "live", row: want.value }
-  // A label that holds keeps the clock of the turn going while the next
-  // state waits.
-  return {
-    mode: "live",
-    row: want.value === null ? value : { ...value, ms: want.value.ms },
-  }
+  return liveDraw(state, want, turn.workMs)
 }
 
 /** How long the live row takes to open or close: its height, gap and fade. */
@@ -492,7 +475,8 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
   const { mode, row } = draw
   // The last label, drawn faded in the slot and while the row closes.
   const [last, setLast] = React.useState(row)
-  if (row !== null && row !== last) setLast(row)
+  const drawn = drawnRow(last, row)
+  if (drawn !== last) setLast(drawn)
   const up = mode === "live" || mode === "slot"
   const [was, setWas] = React.useState(mode)
   const [closing, setClosing] = React.useState(false)
@@ -505,23 +489,38 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
   // A row in the first draw of the turn, as a thread opens, shows at once.
   const [still, setStill] = React.useState(up)
   if (still && !up) setStill(false)
+  // The row goes when its height has closed (`onTransitionEnd`). The timer
+  // is the fallback: at once under reduced motion, as no transition runs,
+  // and after the close when no end event comes (a hidden tab). A timer of
+  // 220ms alone cut the row 152ms after its first closing frame, at 0.28px.
   React.useEffect(() => {
     if (!closing) return
     const timer = setTimeout(
       () => setClosing(false),
-      reducedMotion() ? 0 : LIVE_MOVE_MS,
+      reducedMotion() ? 0 : LIVE_MOVE_MS + 100,
     )
     return () => clearTimeout(timer)
   }, [closing])
-  const shown = row ?? last
+  const shown = drawn
   if ((!up && !closing) || shown === null) return null
   return (
     <div
       data-slot="thread-live-step"
       data-mode={closing ? "closing" : mode}
       aria-hidden={mode === "live" ? undefined : true}
+      onTransitionEnd={(event) => {
+        if (
+          closing &&
+          event.target === event.currentTarget &&
+          event.propertyName === "grid-template-rows"
+        ) {
+          setClosing(false)
+        }
+      }}
       className={cn(
-        "-mx-2 grid transition-all duration-220 ease-out-strong motion-reduce:transition-none",
+        "-mx-2 grid duration-220 ease-out-strong motion-reduce:transition-none",
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- only the height, the gap and the fade of the row move; transition-all also moved its colors on a theme switch
+        "transition-[grid-template-rows,margin-top,opacity]",
         !still && "starting:-mt-2 starting:grid-rows-[0fr] starting:opacity-0",
         closing ? "-mt-2 grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]",
       )}
@@ -966,9 +965,17 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   // fold says "Worked for" and the end lines show once it goes.
   const holding = live.mode === "live" && (!turn.running || turn.waiting)
   // A turn that ends with an end line has the line take the place of the
-  // row in one frame. Else the row closes.
+  // row in one frame. Else the row closes. A system line that showed while
+  // the turn ran (a cancelled merge) is no end line: with it, the row left
+  // in one frame and the turn moved 30px.
+  const [linesRunning, setLinesRunning] = React.useState(turn.lines.length)
+  if (turn.running && !turn.waiting && turn.lines.length !== linesRunning) {
+    setLinesRunning(turn.lines.length)
+  }
   const ended =
-    turn.cut !== null || turn.lines.length > 0 || turn.failed !== null
+    turn.cut !== null ||
+    turn.failed !== null ||
+    turn.lines.length > linesRunning
   return (
     // 8px between the blocks of the agent, as T3 Code spaces its rows.
     <div data-slot="thread-turn" className="flex flex-col gap-2">

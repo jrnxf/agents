@@ -8,8 +8,8 @@ Spec: [the screens of a thread](../spec.md), section 5.3, the live step items. T
 
 1. "Thinking" shows only while a thinking step streams. It never shows from the send, and it never fills a gap.
 2. A text takes the place of the row in one frame, at its first word, with no hold.
-3. A gap after a call or a thought fades the row out and keeps its slot. The next word, call or thought takes the slot with no move. A gap under 300ms keeps the row. A gap after a text, or before the first step, has no row.
-4. A turn that ends with no text after its last call or thought closes the row in 220ms. A card does the same. A cut, system or failed line takes the place of the row in one frame. With reduced motion, the row opens and closes at once.
+3. A gap after a call or a thought fades the row out and keeps its slot. The next word, call or thought takes the slot with no move. A gap under 300ms keeps the row. A gap after a text, or before the first step, has no row. The row opens in 220ms at the first thought or call, as in the picked mock `m-think-real`.
+4. A turn that ends with no text after its last call or thought closes the row in 220ms. A card does the same. A cut line, a system line that comes with the end, or a failed line takes the place of the row in one frame. A system line from earlier in the turn stays, and the row closes in 220ms. The slot and the close keep the time of the last live frame. With reduced motion, the row opens and closes at once.
 5. A call with no input yet shows no word. It shows when its input comes, with its 300ms reveal counted from its open.
 
 ## Why
@@ -30,4 +30,4 @@ Each for a named risk:
 
 1. `chat/client/thread-turns.test.ts`: "Thinking" only while a thought streams, and a call shows no word until its input comes (the row says "Thinking" when the model does not think).
 2. `web/src/components/thread/live-hold.test.ts`: a text takes the place of the row at once (the +30px, -30px bounce), and a gap keeps only the slot of a label (the turn moves by a line in a gap).
-3. `web/src/components/thread/live-row.test.ts`: the sweep of input times and clock phases (a call that lasts its reveal is lost, a label shows under a text, or "Thinking" outlives its thought).
+3. `web/src/components/thread/live-row.test.ts`: the sweep of input times and clock phases (a call that lasts its reveal is lost, a label shows under a text, "Thinking" outlives its thought, or the clock of the row goes back).

@@ -8,7 +8,7 @@ import {
 import { expect, test } from "bun:test"
 
 import { GIVE_WAY_MS, holdLive, type LiveHold } from "./live-hold"
-import { liveWant, sameWords } from "./live-want"
+import { drawnRow, liveDraw, liveWant, sameWords } from "./live-want"
 import { MIN_DISPLAY_MS, REVEAL_MS } from "@/components/chat/live-timing"
 
 // The bug: a fast call right after a text never showed in the live row. The
@@ -171,7 +171,10 @@ function apply(log: ThreadLog, event: Event, seq: number): ThreadLog {
 /**
  * What the row draws over time: each change, with its time. The view draws
  * again on each event, on each tick of its 1s clock (at `phase` in each
- * second), and when the timer of the hold wakes, 1ms past its edge.
+ * second), and when the timer of the hold wakes, 1ms past its edge. `times`
+ * is each draw of a label, its slot or its close, with the ms it shows.
+ * `held` is each draw of a label of a running turn that does not show the
+ * work time of the turn.
  */
 function play(textMs: number, inputMs: number, runMs: number, phase: number) {
   const { events, said, thinking, last } = turn(textMs, inputMs, runMs)
@@ -182,6 +185,9 @@ function play(textMs: number, inputMs: number, runMs: number, phase: number) {
   let index = 0
   let tick = phase
   const drawn: { at: number; label: string }[] = []
+  const times: { at: number; ms: number }[] = []
+  const held: string[] = []
+  let lastRow: LiveRow | null = null
   for (let at = 0; at <= last + 1000;) {
     while (index < events.length && (events[index]?.at ?? Infinity) <= at) {
       const event = events[index]
@@ -207,6 +213,21 @@ function play(textMs: number, inputMs: number, runMs: number, phase: number) {
     prev = state
     wake = wakeAt === null ? null : wakeAt + 1
     const { shown } = state
+    // The ms of the row, as the live step draws it: the label, the faded
+    // slot, or the row that closes at the end.
+    const draw = liveDraw(state, want, view.workMs)
+    lastRow = drawnRow(lastRow, draw.row)
+    if (draw.mode !== "none" && lastRow !== null) {
+      if (times.at(-1)?.ms !== lastRow.ms) times.push({ at, ms: lastRow.ms })
+    }
+    if (
+      draw.row !== null &&
+      view.running &&
+      !view.waiting &&
+      draw.row.ms !== view.workMs
+    ) {
+      held.push(`${at}: ${draw.row.ms} for ${view.workMs}`)
+    }
     const label =
       shown.kind === "label" && shown.value !== null
         ? `${shown.value.verb} ${shown.value.argument}`.trim()
@@ -214,24 +235,37 @@ function play(textMs: number, inputMs: number, runMs: number, phase: number) {
     if (drawn.at(-1)?.label !== label) drawn.push({ at, label })
     at = Math.min(events[index]?.at ?? Infinity, tick, wake ?? Infinity)
   }
-  return { drawn, said, thinking }
+  return { drawn, said, thinking, times, held }
 }
 
 // Value: the model, the want of the row and the hold rule each have tests,
 // but the call is lost only by how they meet: the clock of the model, the
 // wait after a text, and the holds. One timing passed while the band of
 // lost calls only moved, so this sweeps the input time and the clock phase.
-test("a call that lasts its reveal always shows, no label shows while a text streams, and Thinking only while a thought streams", () => {
+test("a call that lasts its reveal always shows, no label shows while a text streams, Thinking only while a thought streams, and the clock of the row never goes back", () => {
   const lost: string[] = []
   const short: string[] = []
   const overText: string[] = []
   const overThought: string[] = []
+  const back: string[] = []
+  const held: string[] = []
   for (const textMs of [0, 277, 2000]) {
     for (const runMs of [33, 97, 196, 354]) {
       for (let inputMs = 100; inputMs <= 3000; inputMs += 25) {
         for (let phase = 0; phase < 1000; phase += 100) {
-          const { drawn, said, thinking } = play(textMs, inputMs, runMs, phase)
+          const run = play(textMs, inputMs, runMs, phase)
+          const { drawn, said, thinking } = run
           const name = `text ${textMs}ms, input ${inputMs}ms, run ${runMs}ms, phase ${phase}ms`
+          // The clock of the row never goes back: not as a label holds in a
+          // gap, not in the faded slot, and not as the row closes at the end.
+          // A label that held drew the ms of its first show, 1-3s back.
+          for (const [i, { at, ms }] of run.times.entries()) {
+            const before = run.times[i - 1]
+            if (before !== undefined && ms < before.ms) {
+              back.push(`${name}: ${before.ms} to ${ms} at ${at}`)
+            }
+          }
+          held.push(...run.held.map((entry) => `${name}: ${entry}`))
           const read = drawn.some(({ label }) => label.startsWith("Read"))
           if (inputMs + runMs > REVEAL_MS && !read) lost.push(name)
           for (const [i, { at, label }] of drawn.entries()) {
@@ -279,4 +313,8 @@ test("a call that lasts its reveal always shows, no label shows while a text str
   expect(short).toEqual([])
   expect(overText).toEqual([])
   expect(overThought).toEqual([])
+  expect({ back: back.slice(0, 3), held: held.slice(0, 3) }).toEqual({
+    back: [],
+    held: [],
+  })
 })
