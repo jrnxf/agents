@@ -9,6 +9,10 @@
 // or a cancel: a stop, a closed card and a lost answer never let a command
 // run.
 
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve, sep } from "node:path"
+
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
   codexModes,
@@ -151,6 +155,8 @@ type Proc = {
   gone: boolean
   /** Resolves when the driver handled the exit. */
   handled: Promise<void>
+  /** The temp folder of the process (`makeTemp`). */
+  temp: Temp
 }
 
 /** A request of Codex that waits for the answer of the owner. */
@@ -204,6 +210,15 @@ type Preset = {
   sandboxPolicy: { [key: string]: unknown }
 }
 
+/**
+ * The workspace-write sandbox of Codex also lets the agent write `/tmp` and
+ * the `TMPDIR` of the Codex process, unless the policy leaves them out. A
+ * git config, hook or program that the agent puts in a shared temp folder
+ * runs outside the sandbox at the next git call there. So the policy leaves
+ * out `/tmp`, and keeps `TMPDIR`, which is the private folder of the process
+ * (`makeTemp`). The same two keys go in the `config` of `thread/start` and
+ * `thread/resume` (`sandboxConfig`), which take no sandbox policy.
+ */
 const autoPreset: Preset = {
   sandbox: "workspace-write",
   approvalPolicy: "on-request",
@@ -212,8 +227,41 @@ const autoPreset: Preset = {
     writableRoots: [],
     networkAccess: false,
     excludeTmpdirEnvVar: false,
-    excludeSlashTmp: false,
+    excludeSlashTmp: true,
   },
+}
+
+/** The temp keys of `autoPreset`, as `-c` overrides of the Codex CLI. */
+const sandboxConfig = {
+  "sandbox_workspace_write.exclude_slash_tmp": true,
+  "sandbox_workspace_write.exclude_tmpdir_env_var": false,
+}
+
+type Temp = {
+  /** The prefix that `mkdtemp` got. */
+  prefix: string
+  path: string
+}
+
+/**
+ * A new temp folder for one Codex process, mode 0700, in the temp folder of
+ * the runner. Codex gets it as its `TMPDIR`, so builds and test runners have
+ * a temp folder, and no other thread or user can write it. The runner never
+ * marks a folder in the temp folder as trusted (runner spec 5.11), so it runs
+ * no git call there. The driver removes it when the process exits. A crash of
+ * the runner leaves it behind.
+ */
+async function makeTemp(): Promise<Temp> {
+  const prefix = join(resolve(tmpdir()), "tiller-codex-")
+  return { prefix, path: await mkdtemp(prefix) }
+}
+
+/** Removes the folder of `makeTemp`, and only a path that it made. */
+async function removeTemp(temp: Temp) {
+  const { prefix, path } = temp
+  const rest = path.slice(prefix.length)
+  if (!path.startsWith(prefix) || rest === "" || rest.includes(sep)) return
+  await rm(path, { recursive: true, force: true }).catch(() => undefined)
 }
 
 /** The sandbox and the approval policy of each mode (spec section 5.2). */
@@ -247,7 +295,9 @@ const toolTimeoutSec = 3900
  * pre-approves the tools, as `allowedTools` does for Claude: the tool server
  * refuses a change in the narrowest mode itself.
  */
-function mcpConfig(tools: ToolServerAccess | undefined) {
+function mcpConfig(
+  tools: ToolServerAccess | undefined,
+): Record<string, unknown> {
   if (tools === undefined) return {}
   const server = (url: string) => ({
     url,
@@ -255,14 +305,12 @@ function mcpConfig(tools: ToolServerAccess | undefined) {
     tool_timeout_sec: toolTimeoutSec,
     default_tools_approval_mode: "approve",
   })
-  return {
-    config: Object.fromEntries(
-      TOOL_SERVERS.map((name) => [
-        `mcp_servers.${codexServerName(name)}`,
-        server(tools.urls[name]),
-      ]),
-    ),
-  }
+  return Object.fromEntries(
+    TOOL_SERVERS.map((name) => [
+      `mcp_servers.${codexServerName(name)}`,
+      server(tools.urls[name]),
+    ]),
+  )
 }
 
 function input(text: string) {
@@ -799,6 +847,7 @@ export function makeCodexDriver(
       until: at,
       ...(config.records === undefined ? {} : { records: config.records }),
     }).catch(() => [p.pid])
+    await removeTemp(p.temp)
     sink.exited(p.owner, p.pid, { at, gone: left.length === 0 })
     const turn = turnOn(p)
     if (turn === null) return
@@ -820,13 +869,24 @@ export function makeCodexDriver(
   async function ensure(turn: Turn): Promise<Proc> {
     if (proc !== null && !proc.gone) return proc
     let p: Proc | null = null
-    const rpc = startCodex(config.path, {
-      cwd: config.cwd,
-      handle: (message) => (p === null ? false : handle(p, message)),
-      log,
-    })
+    const temp = await makeTemp()
+    let rpc: Rpc
+    try {
+      rpc = startCodex(config.path, {
+        cwd: config.cwd,
+        env: { ...process.env, TMPDIR: temp.path },
+        handle: (message) => (p === null ? false : handle(p, message)),
+        log,
+      })
+    } catch (error) {
+      // Each throw before the spawn, such as an interpreter that the runner
+      // does not trust, would leave the folder.
+      await removeTemp(temp)
+      throw error
+    }
     if (rpc.pid === undefined) {
       await rpc.exited
+      await removeTemp(temp)
       throw new Error("Codex CLI did not start. Run `codex` in a terminal.")
     }
     const started: Proc = {
@@ -839,6 +899,7 @@ export function makeCodexDriver(
       owner: turn.id,
       gone: false,
       handled: Promise.resolve(),
+      temp,
     }
     p = started
     proc = started
@@ -855,7 +916,7 @@ export function makeCodexDriver(
         ...(model === "" ? {} : { model }),
         sandbox: preset.sandbox,
         approvalPolicy: preset.approvalPolicy,
-        ...mcpConfig(config.threadTools),
+        config: { ...sandboxConfig, ...mcpConfig(config.threadTools) },
       }
       const opened =
         threadId === null
