@@ -112,8 +112,9 @@ export type StopLine =
       ok: false
       action: "stop"
       /**
-       * The process of the run file runs the runner binary, but its start
-       * time differs from the file, such as after a step of the clock.
+       * The process of the run file runs the runner binary (or a binary that
+       * `stop` cannot read), but its start time differs from the file, such
+       * as after a step of the clock.
        * `stop` cannot tell that it is the runner, so it sends no signal and
        * keeps the run file.
        */
@@ -195,7 +196,8 @@ function realPath(path: string): string | null {
 /**
  * The real path of the binary that a process runs, or null. On Linux the
  * kernel gives it. On macOS the first text file of `lsof` is the binary,
- * which the process cannot change, as it can change its `argv[0]`.
+ * which the process cannot change, as it can change its `argv[0]`. A
+ * missing `lsof`, a failed one or one that prints no file gives null.
  */
 async function processBinary(pid: number): Promise<string | null> {
   if (process.platform === "linux") {
@@ -207,12 +209,17 @@ async function processBinary(pid: number): Promise<string | null> {
       return null
     }
   }
-  const lsof = Bun.spawn(
-    [systemTool("lsof"), "-a", "-p", String(pid), "-d", "txt", "-Fn"],
-    { stdout: "pipe", stderr: "ignore" },
-  )
-  const text = await new Response(lsof.stdout).text()
-  await lsof.exited
+  let text: string
+  try {
+    const lsof = Bun.spawn(
+      [systemTool("lsof"), "-a", "-p", String(pid), "-d", "txt", "-Fn"],
+      { stdout: "pipe", stderr: "ignore" },
+    )
+    text = await new Response(lsof.stdout).text()
+    await lsof.exited
+  } catch {
+    return null
+  }
   const line = text.split("\n").find((part) => part.startsWith("n"))
   return line === undefined ? null : realPath(line.slice(1))
 }
@@ -237,21 +244,20 @@ export async function runState(
 }
 
 /**
- * Whether the pid of the run file lives and runs the binary of this command
- * or of the run file. `ps -o lstart=` gives the start time from the wall
- * clock, so a step of the clock (NTP) can move it past the tolerance of
- * `sameStart` while the runner still runs. The binary check works on Linux
- * and macOS alike.
+ * Whether the pid of the run file lives and may run the runner: it runs the
+ * binary of this command or of the run file, or its binary is unknown.
+ * `ps -o lstart=` gives the start time from the wall clock, so a step of the
+ * clock (NTP) can move it past the tolerance of `sameStart` while the runner
+ * still runs. The binary check works on Linux and macOS alike. When it gives
+ * no binary (such as a failed `lsof`), the run file stays.
  */
-async function runsRunnerBinary(
-  run: RunFile,
-  execPath: string,
-): Promise<boolean> {
+async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
   if ((await processStart(run.pid)) === null) return false
   const binary = await processBinary(run.pid)
   return (
-    binary !== null &&
-    (binary === realPath(execPath) || binary === realPath(run.binary))
+    binary === null ||
+    binary === realPath(execPath) ||
+    binary === realPath(run.binary)
   )
 }
 
@@ -443,14 +449,14 @@ export async function stopRunner(options: Options): Promise<StopLine> {
     }
   }
   if (run !== null && state === "gone") {
-    if (await runsRunnerBinary(run, options.execPath)) {
+    if (await mayRunRunner(run, options.execPath)) {
       // Likely the runner, after a step of the clock. A removed run file
       // would make it a runner that `start` did not start.
       return {
         ok: false,
         action: "stop",
         reason: "start-changed",
-        error: `The process with pid ${run.pid} runs the runner binary, but its start time differs from the run file, so this command does not stop it. The run file stays.`,
+        error: `The process with pid ${run.pid} runs the runner binary, or a binary that this command cannot read, but its start time differs from the run file, so this command does not stop it. The run file stays.`,
       }
     }
     rmSync(join(folder, RUN_FILE), { force: true })

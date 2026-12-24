@@ -2,7 +2,7 @@
 // that ends with the SSH session that started it, a second runner on one
 // store, a stop that ends a runner of a service, and a stop that signals a
 // process that a stale or planted run file names.
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, mock, test } from "bun:test"
 import {
   chmodSync,
   copyFileSync,
@@ -17,6 +17,7 @@ import { join } from "node:path"
 
 import { stoppedResult } from "../drivers/fake"
 import { SOCKET_FILE } from "../launchd/paths"
+import * as tools from "../system/tools"
 import {
   processStart,
   readRunFile,
@@ -360,3 +361,53 @@ test("a live runner binary whose start time moved keeps its run file and gets no
   expect(existsSync(join(folder, RUN_FILE))).toBe(true)
   expect(alive(runner.pid)).toBe(true)
 }, 20_000)
+
+// On macOS the binary check reads `lsof`. When it cannot (no `lsof`, a
+// failed one, or one that prints no file), stop cannot tell the runner from
+// another process, so the run file must stay. Linux reads /proc instead.
+test.skipIf(process.platform !== "darwin")(
+  "a moved start time keeps the run file when lsof is missing, fails or prints nothing",
+  async () => {
+    const folder = mkdtempSync(join(tmpdir(), "rs-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    const failed = join(folder, "lsof-fails")
+    writeFileSync(failed, "#!/bin/sh\nexit 1\n")
+    const empty = join(folder, "lsof-empty")
+    writeFileSync(empty, "#!/bin/sh\nexit 0\n")
+    chmodSync(failed, 0o755)
+    chmodSync(empty, 0o755)
+    const other = Bun.spawn(["sleep", "60"], {
+      stdout: "ignore",
+      stderr: "ignore",
+    })
+    cleanups.push(() => kill(other.pid))
+    const startedAt = await processStart(other.pid)
+    if (startedAt === null) throw new Error("No start time.")
+    const real = { ...tools }
+    const path = join(import.meta.dir, "..", "system", "tools.ts")
+    try {
+      for (const lsof of [join(folder, "no-lsof"), failed, empty]) {
+        void mock.module(path, () => ({
+          ...real,
+          systemTool: (name: string) =>
+            name === "lsof" ? lsof : real.systemTool(name),
+        }))
+        writeRunFile(folder, {
+          pid: other.pid,
+          startedAt: startedAt - 60_000,
+          build: "source",
+          binary: process.execPath,
+          socket: join(folder, SOCKET_FILE),
+        })
+        expect(
+          await stopRunner({ folder, command: [], execPath: process.execPath }),
+        ).toMatchObject({ ok: false, reason: "start-changed" })
+        expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+      }
+    } finally {
+      void mock.module(path, () => real)
+    }
+    expect(alive(other.pid)).toBe(true)
+  },
+  20_000,
+)
