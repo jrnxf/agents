@@ -247,10 +247,18 @@ export async function runState(
  * `ps -o lstart=` gives the start time from the wall clock, so a step of the
  * clock (NTP) can move it past the tolerance of `sameStart` while the runner
  * still runs. The binary check works on Linux and macOS alike. When it gives
- * no binary (such as a failed `lsof`), the run file stays.
+ * no binary (such as a failed `lsof`), the run file stays. When `ps` gives
+ * no start time, signal 0 tells whether the pid lives: only ESRCH means that
+ * it is gone. EPERM is a live process of another user.
  */
 async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
-  if ((await processStart(run.pid)) === null) return false
+  if ((await processStart(run.pid)) === null) {
+    try {
+      process.kill(run.pid, 0)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
+    }
+  }
   const binary = await processBinary(run.pid)
   return (
     binary === null ||

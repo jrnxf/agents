@@ -464,3 +464,60 @@ test.skipIf(process.platform !== "darwin")(
   },
   20_000,
 )
+
+// A ps that fails after the signal must not count as a stop while the pid
+// still lives. Else the run file goes and a remove deletes the binary of a
+// runner that runs.
+test("a runner that ignores the signal keeps its run file when ps fails after the signal", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  const mark = join(folder, "ps-ran")
+  const ps = join(folder, "ps-once")
+  writeFileSync(
+    ps,
+    `#!/bin/sh\nif [ -e '${mark}' ]; then exit 1; fi\n: > '${mark}'\nexec '${tools.systemTool("ps")}' "$@"\n`,
+  )
+  chmodSync(ps, 0o755)
+  const runner = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)",
+    ],
+    { stdout: "pipe", stderr: "ignore" },
+  )
+  cleanups.push(() => kill(runner.pid))
+  // The handler is on before the signal: the runner says so first.
+  const reader = runner.stdout.getReader()
+  await reader.read()
+  reader.releaseLock()
+  const startedAt = await processStart(runner.pid)
+  if (startedAt === null) throw new Error("No start time.")
+  writeRunFile(folder, {
+    pid: runner.pid,
+    startedAt,
+    build: "source",
+    binary: process.execPath,
+    socket: join(folder, SOCKET_FILE),
+  })
+  const real = { ...tools }
+  const path = join(import.meta.dir, "..", "system", "tools.ts")
+  void mock.module(path, () => ({
+    ...real,
+    systemTool: (name: string) => (name === "ps" ? ps : real.systemTool(name)),
+  }))
+  try {
+    const line = await stopRunner({
+      folder,
+      command: [],
+      execPath: process.execPath,
+      stopWaitMs: 500,
+    })
+    expect(existsSync(mark)).toBe(true)
+    expect(line).toMatchObject({ ok: false, action: "stop" })
+    expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+  } finally {
+    void mock.module(path, () => real)
+  }
+  expect(alive(runner.pid)).toBe(true)
+}, 20_000)
