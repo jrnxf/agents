@@ -668,10 +668,13 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
     last(sockets).on.message(JSON.stringify(frame))
     await settle()
   }
-  /** The hub asks for the log of `id` from its start. */
-  const want = (id: string) => hear({ type: "want", thread: id, seq: 0 })
-  /** The hub acks the last batch of `id` that the line sent. */
-  const ack = async (id: string) => {
+  /** The hub asks for the log of `id` after `seq`. */
+  const want = (id: string, seq = 0) => hear({ type: "want", thread: id, seq })
+  /**
+   * The hub acks the last batch of `id` that the line sent, up to its last
+   * entry, or up to `seq` of `log` when the test names them.
+   */
+  const ack = async (id: string, at: { seq?: number; log?: string } = {}) => {
     const batch = sent.findLast(
       (frame) =>
         (frame as { type?: unknown }).type === "entries" &&
@@ -681,8 +684,8 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
     await hear({
       type: "ack",
       thread: id,
-      log: batch.log,
-      seq: batch.entries.at(-1)?.seq ?? 0,
+      log: at.log ?? batch.log,
+      seq: at.seq ?? batch.entries.at(-1)?.seq ?? 0,
     })
   }
   /** Sends a `message.send` of `thread` down the line, with these files. */
@@ -934,6 +937,56 @@ test("a runner that pairs with another hub sends its files to that hub only", as
       { auth: "Bearer agr_other", body: "the bytes of a photo" },
     ])
     expect(first).toBe(1)
+  } finally {
+    await files.stop()
+  }
+})
+
+// A put must wait while no line got `welcome`, and go after the next one.
+// Only the entries that an ack of their own log covers name files for the
+// hub.
+test("an image waits while the line is down and goes after the next welcome", async () => {
+  const puts: { path: string; status: number; body: string }[] = []
+  const files = startFileLine(async (request) => {
+    const status = puts.length === 0 ? 503 : 201
+    puts.push({
+      path: new URL(request.url).pathname,
+      status,
+      body: await request.text(),
+    })
+    return new Response("{}", { status })
+  })
+  try {
+    const first = await files.attachments.put(photo(), "a.png")
+    const second = await files.attachments.put(
+      new TextEncoder().encode("the bytes of another photo"),
+      "b.png",
+    )
+    const thread = files.thread([imageEntry(1, first), imageEntry(2, second)])
+    await settle()
+    await files.welcome()
+    await files.want(thread)
+    // The hub holds the first entry of the batch, not the second.
+    await files.ack(thread, { seq: 1 })
+    await until(() => puts.length > 0)
+    files.sockets.at(-1)?.on.close(1006, true)
+    // The try after the first wait finds no line.
+    await Bun.sleep(FILE_RETRY.firstMs + 500)
+    expect(puts).toHaveLength(1)
+
+    await files.clock.advance(60_000)
+    await files.welcome()
+    await until(() => puts.length > 1)
+    // The batch of the second entry, then an ack of another log.
+    await files.want(thread, 1)
+    await files.ack(thread, { log: "log-other", seq: 2 })
+    await Bun.sleep(200)
+
+    const path = `/v1/runner/files/${first.id}`
+    expect(puts).toEqual([
+      { path, status: 503, body: "the bytes of a photo" },
+      { path, status: 201, body: "the bytes of a photo" },
+    ])
   } finally {
     await files.stop()
   }

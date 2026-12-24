@@ -1,6 +1,6 @@
 # Send the files of copied threads to the hub
 
-Status: not built.
+Status: in review as a pull request (PR 804).
 
 Spec: [the hub copy and the mailbox](../spec.md), section 5.10, rule 3, and the owner's pick 6.1.5. Issue 10 built the sender as functions. This issue wires the sender into the line.
 
