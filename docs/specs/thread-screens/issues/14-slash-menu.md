@@ -1,6 +1,6 @@
 # The slash menu
 
-Status: built in this issue's pull request.
+Status: built. A repeated identical list wakes no watcher.
 
 Spec: [the screens of a thread](../spec.md), section 5.6. The list travels in the `session` frame: [thread protocol](../../thread-protocol/spec.md) section 5.3. The owner picked one menu for the commands and the skills, a cache for each folder, and `/clear` only if a measure shows that it works.
 
