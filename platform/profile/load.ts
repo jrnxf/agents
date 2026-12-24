@@ -38,7 +38,7 @@ export const OLD_PROFILE_DIR = ".agents"
 // A profile with no image file keeps its hash after the move, because the
 // hash does not cover the folder. An image file must change its base line,
 // so its hash changes.
-export const MOVE_PROFILE_ERROR = `The profile files are in ${OLD_PROFILE_DIR}/, and tiller reads only ${PROFILE_DIR}/: move them to ${PROFILE_DIR}/. A profile with an image file also needs TILLER_BASE and a new approval.`
+export const MOVE_PROFILE_ERROR = `A profile entry is in ${OLD_PROFILE_DIR}/, and tiller reads only ${PROFILE_DIR}/: move the profile files to ${PROFILE_DIR}/. For a profile with an image file, also change \`ARG AGENTS_BASE\` to \`ARG TILLER_BASE\`, then approve it again`
 
 /**
  * The bytes of files of the repository at the commit that the caller reads,
