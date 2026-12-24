@@ -70,7 +70,7 @@ Inside this spec:
 
 Across specs:
 
-- The hub copy spec, section 5.6: the hub fills the four facts with `summaryFacts` of `chat/protocol`, `stateSince` from the `since` of the `state` frame, and `seenSeq` from `thread_seen`. Its push words `latestEvent` with `latestLineOf`. That is a change to hub copy issue 02. PR 673 made it: the hub folds the four facts at each batch (`foldGaps` in `platform/db/copy-reads.ts`).
+- The hub copy spec, section 5.6: the hub fills the four facts with `summaryFacts` of `chat/protocol`, `stateSince` from the `since` of the `state` frame, and `seenSeq` from `thread_seen`. Its push words `latestEvent` with `latestLineOf`. That is a change to hub copy issue 02. PR 673 made the fold: the hub folds the four facts at each batch that changes the copy (`foldGaps` in `platform/db/copy-reads.ts`). The push does not use `latestLineOf`. It sends fixed texts (`PUSH_TEXT` in `platform/notify/thread-push.ts`).
 - The desktop shell spec (its section 5.24) and the thread screens spec (its section 5.14) close their gaps of these fields when this issue lands.
 
 ## What it does not do
@@ -87,7 +87,7 @@ Across specs:
 - The schema keeps a kind of `latestEvent` and an `answer` that it does not know, as they came (rule 7: the fixture test parses each valid line back to itself). `latestLineOf` and `ownerOf` read them as absent.
 - Tests 4 and 5 keep their names. Test 4 checks that a restart that keeps the state name keeps `stateSince`, and that a new name starts a new time. Test 5 checks that a thread of a store from before the step gets each fact.
 - The hub stores the `since` of a `state` frame in `thread_copies.state_since` (migration 0085), so hub copy issue 02 needs no new column.
-- The runner sends `since` in each `state` frame, from `stateSince` of the summary (`sendState` in `runner/hub/line.ts`, PR 664). The hub reads `thread_copies.state_since` into the `stateSince` of the copy summary (`copySummary` in `platform/http/routes/threads.ts`, PR 673), and the thread push reads it for a host stop.
+- The runner sends `since` in each `state` frame, from `stateSince` of the summary (`sendState` in `runner/hub/line.ts`, PR 664). The hub reads `thread_copies.state_since` into the `stateSince` of the copy summary (`copySummary` in `platform/http/routes/threads.ts`, PR 673). For a host stop, the thread push takes `stateSince` from the summary of the `index` frame in `thread_copies.summary` (`threadPushOf` in `platform/notify/thread-push.ts`, PR 808).
 - Until the restart rule ran, the host gives the stored `stateSince`. Before it, the queue has no turn, so a turn that the restart cut read idle, and a running row read "Running 0s" after each restart (fix round 1 of the review).
 - A host that stopped shows `failed` with the time that it stopped, not the time of the state before. It does not store that mark, so the next start reads the stored name again.
 - The reply counts only when its turn is the turn of the `result` (fix round 2): a turn cut with no `result` leaves its text, and the next turn must not show it. The latest line drops inline markdown marks, because 5 of 23 done turns in a sample had code spans, bold or links in the first line.
