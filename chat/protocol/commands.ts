@@ -388,6 +388,11 @@ export const REFUSAL = {
    * command. An owner commit runs no program of the repository.
    */
   cleanFilter: "clean_filter",
+  /**
+   * A git step of the owner failed: no `user.name` or `user.email`, or git
+   * gave an error. The message says what failed.
+   */
+  gitFailed: "git_failed",
 } as const
 
 /**

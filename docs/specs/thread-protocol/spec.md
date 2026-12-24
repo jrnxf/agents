@@ -226,7 +226,7 @@ The owner's git buttons (owner git spec 5.7) add five optional fields. An app th
 
 - `changes` gets `ahead` (the commits that wait for a push), `filtered` (the changed paths that have a git filter), `head` (the full id of `HEAD`) and `current` (the short name of the current branch). The runner leaves `ahead` and `head` out on the base branch, on a detached `HEAD`, and when it has no owner git.
 - The `session` frame can carry `gitDraft`, the last draft that a `git.draft` asked for: `kind`, `command`, `state` (`drafting`, `ready` or `failed`), and the text fields. A `gitDraft` that an app cannot read counts as no draft. The schema is `gitDraftSchema` in `chat/protocol/schema.ts`.
-- The refusal codes `turn_running`, `head_moved` and `clean_filter` are in `REFUSAL` of `chat/protocol/commands.ts`.
+- The refusal codes `turn_running`, `head_moved`, `clean_filter` and `git_failed` are in `REFUSAL` of `chat/protocol/commands.ts`.
 
 ### 5.4 How an app reads a thread
 
