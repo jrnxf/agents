@@ -976,16 +976,14 @@ test("an image waits while the line is down and goes after the next welcome", as
     await files.ack(thread, { seq: 1 })
     await until(() => puts.length > 0)
     files.sockets.at(-1)?.on.close(1006, true)
-    // The try after the first wait finds no line.
+    // A new socket opens, and it gets no `welcome` yet.
+    await files.clock.advance(60_000)
+    expect(files.sockets.length).toBeGreaterThan(1)
+    // The try after the first wait finds no line that got `welcome`.
     await Bun.sleep(FILE_RETRY.firstMs + 500)
     expect(puts).toHaveLength(1)
     expect(files.attachments.held(HUB_OWNER)).toEqual([first.id])
 
-    // A new socket, and no `welcome` yet: still no put.
-    await files.clock.advance(60_000)
-    expect(files.sockets.length).toBeGreaterThan(1)
-    await Bun.sleep(100)
-    expect(puts).toHaveLength(1)
     // The `welcome` alone sends the file: no new ack.
     await files.welcome()
     await until(() => puts.length > 1)
