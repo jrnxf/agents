@@ -1,0 +1,163 @@
+// The runner version of a machine over SSH (desktop shell spec 5.26), with
+// a fake ssh that runs the real start script of the app in a temp home. The
+// home holds fake runner binaries in `~/.tiller/runner/versions/`, as an
+// install leaves them.
+
+import { afterAll, expect, test } from "bun:test"
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { type RemoteMachine } from "../contract"
+import { installElectron } from "../test/electron-mock"
+import { REMOTE_FOLDER, versionOf } from "./remote/install"
+import { readMachines, writeMachines } from "./remote/machines"
+
+// remote.ts imports `electron` for its trust dialog: the fake comes first.
+installElectron()
+const { reconnectMachine } = await import("./remote")
+
+const roots: string[] = []
+
+afterAll(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true })
+})
+
+/** A temp home, a data folder of the app and an ssh that runs in the home. */
+function host() {
+  const root = mkdtempSync(join(tmpdir(), "remote-"))
+  roots.push(root)
+  const home = join(root, "home")
+  const folder = join(root, "app")
+  mkdirSync(home)
+  mkdirSync(folder)
+  const ssh = join(root, "ssh")
+  writeFileSync(
+    ssh,
+    `#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  shift
+done
+shift
+exec env -i HOME='${home}' PATH=/usr/bin:/bin "$@"
+`,
+  )
+  chmodSync(ssh, 0o755)
+  return { home, folder, ssh }
+}
+
+/** A runner binary of `version` whose `start --json` prints `line`. */
+function runner(home: string, version: string, line: object) {
+  const folder = join(home, REMOTE_FOLDER, "versions", version)
+  mkdirSync(folder, { recursive: true })
+  const bin = join(folder, "agents-runner")
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(line)}'\n`)
+  chmodSync(bin, 0o755)
+}
+
+const UP = {
+  ok: true,
+  action: "start",
+  status: "up",
+  managed: "plain",
+  started: false,
+  socket: "/home/user/.local/state/agents-runner/runner.sock",
+  id: "runner-1",
+  build: null,
+}
+
+async function known(folder: string, version: string): Promise<RemoteMachine> {
+  const machine: RemoteMachine = {
+    id: "m1",
+    host: "dev@build-box",
+    os: "Linux",
+    cpu: "x86_64",
+    version,
+    runnerId: null,
+    state: "up",
+    managed: "plain",
+    agents: [],
+    stopsAtLogout: false,
+    fault: null,
+    checkedAt: 0,
+  }
+  await writeMachines(folder, [machine])
+  return machine
+}
+
+const deps = (folder: string, ssh: string, version: string) => ({
+  folder,
+  ssh,
+  version,
+  emit: () => undefined,
+})
+
+// After an app update, the host still holds only the runner of the add.
+// A Reconnect that started the version of the app would fail with "The
+// runner is not on the host". The saved version is the one that the card
+// compares with the app for its version notice.
+test("Reconnect after an app update starts the runner version on the host and keeps that version", async () => {
+  const { home, folder, ssh } = host()
+  runner(home, "0.1.0-pre.9", UP)
+  await known(folder, "0.1.0-pre.9")
+
+  const result = await reconnectMachine(deps(folder, ssh, "0.1.0-pre.10"), "m1")
+  expect(result).toMatchObject({
+    ok: true,
+    machine: { state: "up", version: "0.1.0-pre.9", managed: "plain" },
+  })
+  const [saved] = readMachines(folder)
+  expect(saved?.version).toBe("0.1.0-pre.9")
+})
+
+// A runner of another binary keeps serving (runner spec 5.19). The machine
+// must carry the version that serves, or count as a runner that the app did
+// not start.
+test("a runner of another binary shows its own version from the versions folder, and counts as not started by the app outside it", async () => {
+  const { home, folder, ssh } = host()
+  const older = join(
+    home,
+    REMOTE_FOLDER,
+    "versions",
+    "0.1.0-pre.8",
+    "agents-runner",
+  )
+  runner(home, "0.1.0-pre.10", { ...UP, stale: true, binary: older })
+  await known(folder, "0.1.0-pre.10")
+  const call = deps(folder, ssh, "0.1.0-pre.10")
+
+  const inside = await reconnectMachine(call, "m1")
+  expect(inside.machine).toMatchObject({
+    version: "0.1.0-pre.8",
+    managed: "plain",
+  })
+
+  // The saved version is now pre.8, so the next Reconnect starts that one.
+  runner(home, "0.1.0-pre.8", {
+    ...UP,
+    stale: true,
+    binary: "/opt/agents-runner",
+  })
+  const outside = await reconnectMachine(call, "m1")
+  // The version that the app installed stays for Reconnect. The card hides it.
+  expect(outside.machine).toMatchObject({
+    version: "0.1.0-pre.8",
+    managed: "other",
+  })
+
+  for (const path of [
+    "/opt/agents-runner",
+    `/home/user/${REMOTE_FOLDER}/versions/0.1.0-pre.8/agents-runner/x`,
+    `/home/user/${REMOTE_FOLDER}/versions/../agents-runner`,
+    `/home/user/${REMOTE_FOLDER}/versions/0.1.0-pre.8/other`,
+  ]) {
+    expect(versionOf(path)).toBeNull()
+  }
+})
