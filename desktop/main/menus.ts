@@ -57,9 +57,12 @@ export type MenuActions = {
 
 /**
  * An accelerator of the key table: ⌘, then Alt and Shift if any, then one
- * key. A key with no ⌘ would take a plain key from the page on a Mac.
+ * key. A key with no ⌘ would take a plain key from the page on a Mac. The
+ * one Control key, ⌃` for the terminal, is no plain key either, as in VS
+ * Code.
  */
-const ACCELERATOR = /^CmdOrCtrl\+(Alt\+)?(Shift\+)?([A-Z0-9]|[,./[\]])$/
+const ACCELERATOR =
+  /^(CmdOrCtrl\+(Alt\+)?(Shift\+)?([A-Z0-9]|[,./[\]])|Ctrl\+`)$/
 
 /** The keys of the window, checked: an unknown command or key is dropped. */
 export function readMenuKeys(value: unknown): MenuKeys {
@@ -149,6 +152,7 @@ export function appMenuTemplate(options: {
         item("Hide the sidebar", "sidebar"),
         item("Full list", "full-list"),
         item("Needs you", "needs-you"),
+        item("Terminal", "terminal"),
         { type: "separator" },
         ...(options.dev
           ? ([
