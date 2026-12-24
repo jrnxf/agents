@@ -729,7 +729,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
    * Gets the files of a command from the hub. It tries again, with longer
    * waits, while the hub does not answer and the line of the command is
    * open. `closed`: that line closed, so the hub sends the command again on
-   * the next line.
+   * the next line. A fetch stops when its line closes and after 60s, so a
+   * hub that never answers cannot hold the commands of the thread for good.
    */
   async function commandFiles(
     line: Connection,
@@ -738,28 +739,47 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const store = core.attachments
     if (store === undefined) return { kind: "ready" }
     const hub = { url: line.paired.url, credential: line.paired.credential }
-    let delay: number = FILE_RETRY.firstMs
-    for (;;) {
-      if (current !== line) return "closed"
-      try {
-        return await fetchCommandFiles(command, { store, hub })
-      } catch (error) {
-        if (!(error instanceof HubFilesUnavailable)) throw error
-        logOnce(
-          line,
-          "files",
-          `The files of a command did not come from the hub. The line tries again. ${error.message}`,
-        )
+    // The line has no close hook here, so a check in steps of the first wait
+    // stops the fetch soon after the line closes or a new line replaces it.
+    const lineAbort = new AbortController()
+    const watch = timers.setInterval(() => {
+      if (current !== line) lineAbort.abort()
+    }, FILE_RETRY.firstMs)
+    try {
+      let delay: number = FILE_RETRY.firstMs
+      for (;;) {
+        if (current !== line) return "closed"
+        try {
+          return await fetchCommandFiles(command, {
+            store,
+            hub,
+            signal: AbortSignal.any([
+              lineAbort.signal,
+              AbortSignal.timeout(60_000),
+            ]),
+          })
+        } catch (error) {
+          // An abort comes back as `HubFilesUnavailable` too.
+          if (!(error instanceof HubFilesUnavailable)) throw error
+          if (current !== line) return "closed"
+          logOnce(
+            line,
+            "files",
+            `The files of a command did not come from the hub. The line tries again. ${error.message}`,
+          )
+        }
+        // The wait goes in steps of the first wait, so a closed line ends
+        // the tries soon.
+        for (let waited = 0; waited < delay && current === line;) {
+          await new Promise<void>((resolve) => {
+            timers.setTimeout(resolve, FILE_RETRY.firstMs)
+          })
+          waited += FILE_RETRY.firstMs
+        }
+        delay = Math.min(delay * 2, FILE_RETRY.maxMs)
       }
-      // The wait goes in steps of the first wait, so a closed line ends the
-      // tries soon.
-      for (let waited = 0; waited < delay && current === line;) {
-        await new Promise<void>((resolve) => {
-          timers.setTimeout(resolve, FILE_RETRY.firstMs)
-        })
-        waited += FILE_RETRY.firstMs
-      }
-      delay = Math.min(delay * 2, FILE_RETRY.maxMs)
+    } finally {
+      timers.clearInterval(watch)
     }
   }
 

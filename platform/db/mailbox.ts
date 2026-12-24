@@ -40,12 +40,18 @@ type MailboxRow = typeof mailboxCommands.$inferSelect
  *   one that this event cannot see: a receipt changes nothing, and a take
  *   back gets `mailbox_unknown`.
  * - cap: a store is refused with `mailbox_full` when the runner holds this
- *   many commands already, in any state.
+ *   many commands already, waiting or sent. A refused command does not
+ *   count: it waits only until its sender reads the refusal.
+ * - lock: runs first in the transaction. A store locks the row of its runner
+ *   here, so the stores of one runner run in line: the row locks of the
+ *   commands do not stop two inserts, and each would count the rows before
+ *   the other wrote.
  */
 export type MoveOptions = {
   device?: string
   guard?: { runner?: string; thread?: string }
   cap?: number
+  lock?: (tx: Orm) => Promise<void>
 }
 
 /** Moves the mailbox for one event, in one transaction. */
@@ -56,6 +62,7 @@ export async function moveMailboxRows(
 ): Promise<MailboxResult> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
+    await options.lock?.(tx)
     const id = commandOf(event)
     const runner =
       event.type === "store" || event.type === "drop"
@@ -81,7 +88,9 @@ export async function moveMailboxRows(
     if (
       event.type === "store" &&
       options.cap !== undefined &&
-      rows.filter((row) => row.runnerId === event.runner).length >= options.cap
+      rows.filter(
+        (row) => row.runnerId === event.runner && row.state !== "refused",
+      ).length >= options.cap
     ) {
       return {
         kind: "refused",

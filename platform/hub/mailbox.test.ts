@@ -18,12 +18,14 @@ import { join } from "node:path"
 import { openRunner } from "../db/hub-line"
 import { moveMailboxRows, readHeldCommand } from "../db/mailbox"
 import { migrate } from "../db/migrate"
-import { createDb, type Db } from "../db/pool"
+import { createDb, run, type Db } from "../db/pool"
+import { mailboxCommands } from "../db/schema"
 import { startServer, type HttpServer } from "../http/server"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { connectFakeRunner, type FakeLineRunner } from "./fake-runner"
 import { createLineServer, LINE_PATH, type LineServer } from "./line"
+import { MAILBOX_CAP } from "./mailbox"
 import { loadConfig, type Config } from "@/platform/config"
 import { loadRegistry, type Registry } from "@/platform/registry"
 import {
@@ -313,6 +315,55 @@ test("a runner settles a command of another runner", async () => {
   })
   line.close()
   other.close()
+})
+
+/** A runner whose mailbox holds `held` commands in `state` already. */
+async function filled(held: number, state: string): Promise<string> {
+  const runner = `mac-${crypto.randomUUID()}`
+  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  const rows = Array.from({ length: held }, () => {
+    const command = create(runner)
+    return {
+      id: command.id,
+      threadId: command.thread,
+      runnerId: runner,
+      command,
+      state,
+      ...(state === "refused"
+        ? { reason: { code: "thread_unknown", message: "No such thread." } }
+        : {}),
+      at: 1,
+    }
+  })
+  await run(db.orm.insert(mailboxCommands).values(rows))
+  return runner
+}
+
+function store(runner: string, device: SignedIn) {
+  const command = create(runner) as unknown as Command
+  return hub.mailbox.store({ command, runner, device: device.id, at: 2 })
+}
+
+// Bug: stores of one runner at once each counted the rows before any of
+// them wrote, so a burst of 8 at one under the cap stored 7 past it.
+test("a burst of stores passes the mailbox cap", async () => {
+  const device = await signIn(db)
+  const runner = await filled(MAILBOX_CAP - 1, "waiting")
+
+  const results = await Promise.all(
+    Array.from({ length: 8 }, () => store(runner, device)),
+  )
+
+  expect(results.filter((result) => result.kind === "moved")).toHaveLength(1)
+})
+
+// Bug: a refused command stays in the mailbox until its sender sees it, so
+// 1,000 refused commands closed the mailbox of the Mac for good.
+test("refused commands fill the mailbox for good", async () => {
+  const device = await signIn(db)
+  const runner = await filled(MAILBOX_CAP, "refused")
+
+  expect((await store(runner, device)).kind).toBe("moved")
 })
 
 // Bug: a hub that stopped with a command sent and no receipt kept it sent

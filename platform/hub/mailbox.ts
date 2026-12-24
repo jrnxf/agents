@@ -27,6 +27,7 @@ import {
   waitingFor,
 } from "@jrnxf/agents/chat/protocol"
 
+import { lockRunner } from "../db/hub-line"
 import {
   moveMailboxRows,
   readMailbox,
@@ -67,7 +68,8 @@ export type HubMailbox = {
   /**
    * Stores a command as waiting, with the device that sent it, in one
    * transaction. Then it sends it when the line of the runner is ready.
-   * `cap` refuses a store past `MAILBOX_CAP` commands of the runner.
+   * It refuses a store past `MAILBOX_CAP` waiting and sent commands of the
+   * runner. The stores of one runner run in line, under a lock of its row.
    */
   store(input: {
     command: Command
@@ -192,7 +194,11 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
       const result = await moveMailboxRows(
         db,
         { type: "store", command, runner, at },
-        { device, cap: MAILBOX_CAP },
+        {
+          device,
+          cap: MAILBOX_CAP,
+          lock: (tx) => lockRunner(tx, runner),
+        },
       )
       publish(result)
       return result

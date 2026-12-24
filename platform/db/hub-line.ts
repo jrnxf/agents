@@ -81,6 +81,20 @@ export async function readRunnerRemoval(
   return row ?? null
 }
 
+/**
+ * Locks the row of a runner until the end of the transaction of `tx`, so
+ * that the stores of its mailbox run in line (hub copy spec 5.8).
+ */
+export async function lockRunner(tx: Db["orm"], runner: string): Promise<void> {
+  await run(
+    tx
+      .select({ id: hubRunners.id })
+      .from(hubRunners)
+      .where(eq(hubRunners.id, runner))
+      .for("update"),
+  )
+}
+
 /** The seen mark of the hub for each of these threads that has one. */
 export async function readSeenMarks(
   db: Db,

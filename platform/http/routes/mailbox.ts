@@ -212,6 +212,18 @@ export function mailboxRoutes(deps: { db: Db; line: LineServer }): Route[] {
         commandErrorMessage(bare, parsed.error),
       )
     }
+    // The code is the one that the runner gives (`HOST_REFUSAL` of
+    // runner/thread/host.ts). A copy that is gone counts: its id is used.
+    if (
+      parsed.data.type === "thread.create" &&
+      (await readCopyRow(db, thread)) !== null
+    ) {
+      return problem(
+        409,
+        "thread_exists",
+        "The hub holds a copy of this thread already.",
+      )
+    }
     const runner = await runnerOf(parsed.data)
     if (runner === null) return threadUnknown()
     const removal = await readRunnerRemoval(db, runner)
