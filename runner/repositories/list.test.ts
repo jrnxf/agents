@@ -1972,15 +1972,71 @@ describe("a git folder that another thread can write", () => {
     expect(h.core.log(inBare.thread)).toBeNull()
   })
 
-  test("thread.create in a repository whose config names a path in another thread's folder names the key", async () => {
+  // The refusal names the key as git spells it: the section and the name in
+  // lower case, and the subsection as the config spells it. `git config
+  // --unset` exits 5 on any other spelling.
+  const keyed: [string, string, string, (writable: string) => string][] = [
+    [
+      "an include path",
+      "include.path",
+      "include.path",
+      (writable) => join(writable, "x.inc"),
+    ],
+    [
+      "a filter with a subsection in mixed case",
+      "Filter.LFSx.Clean",
+      "filter.LFSx.clean",
+      (writable) => join(writable, "clean.sh"),
+    ],
+    [
+      "a credential helper of an address in mixed case",
+      "credential.https://Ex.com/Path.Helper",
+      "credential.https://Ex.com/Path.helper",
+      (writable) => join(writable, "helper.sh"),
+    ],
+  ]
+  for (const [label, set, said, value] of keyed) {
+    test(`thread.create in a repository whose config names a path in another thread's folder names the key (${label})`, async () => {
+      const h = harness()
+      const writable = repository(tempFolder("runner-trust-writable-"))
+      await trust(h, writable)
+      expect((await h.core.command(create(h.core, writable))).state).toBe(
+        "accepted",
+      )
+      const folder = repository(tempFolder("runner-trust-repo-"))
+      git(folder, "config", set, value(writable))
+      await trust(h, folder)
+
+      const inFolder = create(h.core, folder)
+      const answer = await h.core.command(inFolder)
+      const message = answer.state === "refused" ? answer.reason.message : ""
+      const shown = /the git setting (\S+) of/.exec(message)?.[1] ?? ""
+      const unset = spawnSync(
+        "git",
+        ["-C", folder, "config", "--unset", shown],
+        {
+          env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+        },
+      )
+      expect(unset.status).toBe(0)
+      expect(answer).toEqual({
+        command: inFolder.id,
+        state: "refused",
+        reason: {
+          code: REFUSAL.gitFolderExposed,
+          message: `A thread in ${writable} can write a path that the git setting ${said} of this repository names. Archive or delete that thread, or remove ${said} from the repository config.`,
+        },
+      })
+      expect(h.core.log(inFolder.thread)).toBeNull()
+    })
+  }
+
+  // The agent can rewrite an included file of its own work tree.
+  test("thread.create in a repository whose config includes a file of its own work tree names the key", async () => {
     const h = harness()
-    const writable = repository(tempFolder("runner-trust-writable-"))
-    await trust(h, writable)
-    expect((await h.core.command(create(h.core, writable))).state).toBe(
-      "accepted",
-    )
-    const folder = repository(tempFolder("runner-trust-repo-"))
-    git(folder, "config", "include.path", join(writable, "x.inc"))
+    const folder = repository(tempFolder("runner-trust-include-"))
+    writeFileSync(join(folder, "x.inc"), "")
+    git(folder, "config", "include.path", "../x.inc")
     await trust(h, folder)
 
     const inFolder = create(h.core, folder)
@@ -1989,7 +2045,8 @@ describe("a git folder that another thread can write", () => {
       state: "refused",
       reason: {
         code: REFUSAL.gitFolderExposed,
-        message: `A thread in ${writable} can write a path that the git setting include.path of this repository names. Archive or delete that thread, or remove include.path from the repository config.`,
+        message:
+          "This thread can write a path that the git setting include.path of its repository names. Remove include.path from the repository config, or start the thread in a folder that does not hold that path.",
       },
     })
     expect(h.core.log(inFolder.thread)).toBeNull()

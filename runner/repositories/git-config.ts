@@ -29,7 +29,8 @@ import { ownerTool, trustedPath } from "../system/tools"
  * as a path. `commands` is true when the config holds a command: a key
  * whose value git runs, or an `ext::` address, whose words git runs.
  * `keys` gives the first key that names each path, as git spells it: the
- * section and the name in lower case (`core.hookspath`).
+ * section and the name in lower case, and the subsection as the config spells
+ * it (`core.hookspath`, `filter.LFSx.clean`).
  */
 export type ConfigPaths = {
   files: string[]
@@ -267,6 +268,8 @@ export function configPaths(text: string, home: string): ConfigPaths {
     const cut = entry.indexOf("\n")
     // Git gives the section and the name in lower case, and the subsection
     // (`url.<base>.insteadOf`) as the config spells it.
+    // The rule matches `key`, and `keys` keeps `named`, the spelling that
+    // `git config --unset` takes.
     const named = cut < 0 ? entry : entry.slice(0, cut)
     const key = named.toLowerCase()
     const value = cut < 0 ? "" : entry.slice(cut + 1)
@@ -298,7 +301,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     if (ext !== null) {
       const words = extWordsOf(ext.slice(EXT.length))
       if (words === null || !addPrograms(words, home, programs)) unsafe = true
-      keyOf(programs, key)
+      keyOf(programs, named)
       commands = true
       continue
     }
@@ -330,10 +333,10 @@ export function configPaths(text: string, home: string): ConfigPaths {
     if (key === "include.path") {
       const included = path.startsWith("/") ? path : `${folderOf(file)}/${path}`
       files.add(included)
-      keyOf([included], key)
+      keyOf([included], named)
     } else if (key === "core.hookspath") {
       hooks.add(path)
-      keyOf([path], key)
+      keyOf([path], named)
     } else if (
       COMMAND_KEY.test(key) ||
       (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
@@ -343,7 +346,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
       if (/^[%:]\(/.test(value) || !addCommand(value, home, programs)) {
         unsafe = true
       }
-      keyOf(programs, key)
+      keyOf(programs, named)
       commands = true
     }
   }
