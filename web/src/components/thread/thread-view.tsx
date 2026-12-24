@@ -29,6 +29,7 @@ import {
 import * as React from "react"
 
 import { ThreadComposerSkeleton } from "./composer-frame"
+import { OpenInEditor } from "./open-in-editor"
 import {
   PanelPlaceContext,
   ThreadViewProvider,
@@ -58,6 +59,7 @@ import {
   END_SLACK_PX,
   useConversationScroller,
 } from "@/components/ai/conversation"
+import { FileLinkContext } from "@/components/ai/markdown"
 import { SidebarButton } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { Button } from "@/components/ui/button"
@@ -69,6 +71,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { OpenPathContext, type OpenTarget, useOpenInEditor } from "@/lib/editor"
+import { shell } from "@/lib/shell"
 import { setThreadAtEnd } from "@/lib/thread-at-end"
 import { cn } from "@/lib/utils"
 
@@ -333,6 +337,7 @@ function TopBar({
   reconnecting,
   panel,
   pending = false,
+  openIn = null,
 }: {
   title: string
   repository: string | undefined
@@ -349,6 +354,8 @@ function TopBar({
   /** The stream dropped, and the view shows the turns it had. */
   reconnecting: boolean
   panel: { open: boolean; toggle: () => void } | null
+  /** The thread that "Open in" opens: in the shell, a thread of this Mac. */
+  openIn?: string | null
 }) {
   return (
     <header
@@ -359,6 +366,7 @@ function TopBar({
       {label !== null && <PlaceMark label={label} repository={repository} />}
       <h1 className="min-w-0 truncate text-sm font-semibold">{title}</h1>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {openIn !== null && <OpenInEditor thread={openIn} />}
         {/* The agent pill waits on the gap of the agent (spec 5.14). */}
         {place === null ? (
           <PillShape>
@@ -1096,6 +1104,28 @@ function Turns({
   )
 }
 
+/**
+ * The contexts of the view, with the file opener of "Open in" (desktop
+ * shell issue 17): a Changes row and a link of a message read it.
+ */
+function ViewContexts({
+  view,
+  openPath,
+  children,
+}: {
+  view: React.ComponentProps<typeof ThreadViewProvider>["value"]
+  openPath: React.ContextType<typeof OpenPathContext>
+  children: React.ReactNode
+}) {
+  return (
+    <ThreadViewProvider value={view}>
+      <OpenPathContext value={openPath}>
+        <FileLinkContext value={openPath}>{children}</FileLinkContext>
+      </OpenPathContext>
+    </ThreadViewProvider>
+  )
+}
+
 export function ThreadView({
   source,
   history,
@@ -1177,6 +1207,25 @@ export function ThreadView({
   // "This Mac" for a thread of the own runner. Else "Mac": each thread of
   // the protocol runs on a Mac until the host runner moves to it (5.2).
   const place = placeOf(runner, info)
+  // "Open in" needs the shell and a folder of a thread of this Mac. The main
+  // process takes the folder from the runner again (desktop shell 17).
+  const thread = threadId ?? summary?.id
+  const openIn =
+    shell !== undefined &&
+    place === "This Mac" &&
+    thread !== undefined &&
+    threadPlace?.folder !== undefined
+      ? thread
+      : null
+  const { openLast } = useOpenInEditor(openIn ?? "")
+  const openPath = React.useMemo(
+    () =>
+      openIn === null
+        ? null
+        : (target: OpenTarget & { path: string }) =>
+            openLast({ base: "folder", ...target }),
+    [openIn, openLast],
+  )
 
   if (connection === "not_found") return <ThreadGone />
   if (!log.live && log.entries.length === 0) {
@@ -1199,7 +1248,7 @@ export function ThreadView({
   const status = log.state === null ? null : threadStatus(log, turns)
 
   return (
-    <ThreadViewProvider value={context}>
+    <ViewContexts view={context} openPath={openPath}>
       <ThreadViewContext value={slotState}>
         <ThreadLogContext value={log}>
           <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
@@ -1243,6 +1292,7 @@ export function ThreadView({
                     ? null
                     : { open: panelOpen, toggle: togglePanel }
                 }
+                openIn={openIn}
               />
             )}
             <div className="flex min-h-0 flex-1">
@@ -1290,6 +1340,6 @@ export function ThreadView({
           </div>
         </ThreadLogContext>
       </ThreadViewContext>
-    </ThreadViewProvider>
+    </ViewContexts>
   )
 }
