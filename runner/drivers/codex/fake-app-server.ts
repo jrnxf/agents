@@ -8,6 +8,7 @@
 // an earlier one left. Each message that came is a line of `received.jsonl`.
 // The Codex turns that it reported open and not yet completed are in
 // `open-turns.json`, written before the line that changes them goes out.
+// The `TMPDIR` of each process is a line of `env.jsonl`.
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -67,6 +68,18 @@ export function receivedBy(folder: string): Record<string, unknown>[] {
     .map((line) => JSON.parse(line) as Record<string, unknown>)
 }
 
+/** The `TMPDIR` of each process that the fake Codex of the folder ran. */
+export function tempsOf(folder: string): (string | null)[] {
+  try {
+    return readFileSync(join(folder, "env.jsonl"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => (JSON.parse(line) as { TMPDIR: string | null }).TMPDIR)
+  } catch {
+    return []
+  }
+}
+
 /**
  * The Codex turns that the fake reported open: a `turn/start` answer or a
  * `turn/started`, with no `turn/completed` after it. A process that was
@@ -119,6 +132,10 @@ if (import.meta.main) {
   const script = process.argv[2]
   if (!script || process.argv[3] !== "app-server") process.exit(2)
   const folder = dirname(script)
+  appendFileSync(
+    join(folder, "env.jsonl"),
+    JSON.stringify({ TMPDIR: process.env.TMPDIR ?? null }) + "\n",
+  )
   const usedPath = join(folder, "used")
   const steps = readFileSync(script, "utf8")
     .split("\n")
