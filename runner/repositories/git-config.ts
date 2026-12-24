@@ -267,8 +267,9 @@ export function configPaths(text: string, home: string): ConfigPaths {
     const file = origin.slice("file:".length)
     files.add(file)
     const cut = entry.indexOf("\n")
-    // Git gives the section and the name in lower case, and the subsection
-    // (`url.<base>.insteadOf`) as the config spells it.
+    // Git gives the section and the name in lower case, and a quoted
+    // subsection (`url.<base>.insteadOf`) as the config spells it. Git folds
+    // an old-style subsection (`[filter.LFSx]`) to lower case.
     // The rule matches `key`, and `keys` keeps `named`, the spelling that
     // `git config --unset` takes.
     const named = cut < 0 ? entry : entry.slice(0, cut)
