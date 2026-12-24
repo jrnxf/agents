@@ -1,6 +1,6 @@
 // The owner commit (owner git spec 5.2, issue 02): the runner commits the
 // ticked paths of a place with the owner's name, and runs no program of the
-// folder.
+// folder, but for the known limits below.
 //
 // - The commit is plumbing on a temporary index: `read-tree` of the checked
 //   head, `update-index` of the ticked paths, `write-tree` and
@@ -13,8 +13,9 @@
 //   the config that its list call finds.
 // - The repository is the folder's own: a `.git` folder, or a linked
 //   worktree that its clone vouches for (`objectStore`, as for a push). The
-//   later calls name it with `GIT_DIR` and `GIT_WORK_TREE`, so a `.git` file
-//   that changes after the check moves no read and not the commit.
+//   later calls name it with `GIT_DIR` and `GIT_WORK_TREE`, so the `.git`
+//   file of a linked worktree that changes after the check moves no read and
+//   not the commit.
 // - The name and email come from the global, then the system config, never
 //   from the repo's config, which an agent can write. They go in the
 //   environment keys, which win over an `author.name` of the repo.
@@ -27,7 +28,10 @@
 // the filter check and `update-index` (as in the reads of changes.ts). It
 // can also add a hook of the config between the list call and the real call
 // of `git()`, and that hook can then run (see the limit of `hooksOff` in
-// git.ts).
+// git.ts). In a regular clone, `GIT_DIR` names `<top>/.git`, a path in the
+// folder. An agent process that swaps that `.git` folder for a link or
+// another folder after the check still moves the later calls and the
+// commit. Only a sandbox that keeps the top `.git` read-only stops it.
 
 import {
   PLACE_FILES_CAP,

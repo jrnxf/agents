@@ -320,6 +320,9 @@ describe("the owner commit", () => {
       expect(await commit(folder, ["b.txt"], before)).toMatchObject({
         code: "clean_filter",
       })
+      expect(readFileSync(join(folder, ".git"), "utf8")).toBe(
+        `gitdir: ${join(other, ".git")}\n`,
+      )
     } finally {
       mock.module("./git", () => real)
     }
