@@ -35,7 +35,7 @@ export type FollowEvent = "owner" | "jump" | "end" | "at-end"
  * scroll down that lands at the end starts it again, but not after a jump:
  * the jump holds its message until the owner scrolls or something scrolls
  * to the end. Only a scroll down counts, so the late scroll event of a
- * follow scroll does not start the follow again after the owner scrolled.
+ * follow scroll does not start the follow again after the owner scrolled up.
  */
 export function nextFollow(
   mode: ConversationFollow,
@@ -69,6 +69,9 @@ const SCROLL_KEYS = new Set([
   "PageUp",
   " ",
 ])
+
+// The scroll keys that move the view down. Space moves it up with Shift.
+const DOWN_KEYS = new Set(["ArrowDown", "End", "PageDown"])
 
 const FollowContext =
   React.createContext<React.RefObject<ConversationFollow> | null>(null)
@@ -185,25 +188,32 @@ export function ConversationContent({
   // goes above that part, not between it and the messages. An auto margin,
   // not justify-end, so the start of a tall thread stays in reach.
   const above = before !== undefined && before !== null && before !== false
-  // The scroll position of the last scroll event, or of the moment the owner
-  // scrolled or pressed, so a scroll event can tell a move up or down.
+  // The scroll position of the last scroll event, or of the moment of an
+  // input of the owner that does not move down, so a scroll event can tell a
+  // move up or down.
   const lastTop = React.useRef(0)
   // A main-button press on the view itself, such as on its scrollbar, until
   // its release. Its signal removes the window listeners of the release.
   const held = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => held.current?.abort(), [])
-  const owner = (view: HTMLElement) => {
-    lastTop.current = view.scrollTop
+  // A wheel can move the view before its event comes, and the scroll event
+  // comes after it. So an input that moves down keeps the last position, and
+  // its scroll event still reads as a move down, which can land at the end.
+  const owner = (view: HTMLElement, down = false) => {
+    if (!down) lastTop.current = view.scrollTop
     note("owner")
   }
   return (
     <MessageScrollerViewport
       ref={viewportRef}
       aria-label={label}
-      onWheel={(event) => owner(event.currentTarget)}
+      onWheel={(event) => owner(event.currentTarget, event.deltaY > 0)}
       onTouchMove={(event) => owner(event.currentTarget)}
       onKeyDown={(event) => {
-        if (SCROLL_KEYS.has(event.key)) owner(event.currentTarget)
+        if (!SCROLL_KEYS.has(event.key)) return
+        const down =
+          DOWN_KEYS.has(event.key) || (event.key === " " && !event.shiftKey)
+        owner(event.currentTarget, down)
       }}
       onPointerDown={(event) => {
         // An overlay scrollbar takes no width, so a press on the view itself
@@ -231,20 +241,18 @@ export function ConversationContent({
         )
         // A ctrl+press gives a menu of the main button at once, and its drag
         // can go on. So the press stops holding, and a scroll up counts only
-        // when the content did not shrink. A right press or the menu key
-        // during a drag gives a menu of another button.
+        // when the view is not at its end after it. A right press or the menu
+        // key during a drag gives a menu of another button.
         window.addEventListener(
           "contextmenu",
           (menu) => {
             if (menu.button !== 0 || held.current !== release) return
             held.current = null
             let top = view.scrollTop
-            let height = view.scrollHeight
             const scroll = () => {
-              const shrank = view.scrollHeight < height - 0.5
-              if (view.scrollTop < top - 0.5 && !shrank) owner(view)
+              const end = view.scrollHeight - view.clientHeight - view.scrollTop
+              if (view.scrollTop < top - 0.5 && end > 0.5) owner(view)
               top = view.scrollTop
-              height = view.scrollHeight
             }
             view.addEventListener("scroll", scroll, { signal: release.signal })
           },
