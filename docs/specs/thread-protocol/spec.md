@@ -257,7 +257,9 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `pr.ready` | `repository` and `number`. The pull request leaves the draft state | New (tools for threads spec 5.9) |
 | `pr.fix` | `repository`, `number` and `on`, a boolean: auto-fix of the pull request on or off | New (tools for threads spec 5.9) |
 
-The three `pr.*` commands have their own schema, `prCommandSchema` in `chat/protocol/commands.ts`. No runner runs them yet, so they are not in `commandSchema`: a runner of today answers each one with a refused receipt, code `command_unknown`. The task that adds their handler moves them into `commandSchema`. Only the tool server, the watch and the hub may set `from`. The hub sets only the `device` kind (section 5.2), from the credential of the command. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
+The three watch commands `pr.merge`, `pr.ready` and `pr.fix` are in `commandSchema`, and `prCommandSchema` in `chat/protocol/commands.ts` also holds them alone. The thread host runs them through the pull request watch. A runner with no watch refuses each one with the code `github_unavailable`. Only the tool server, the watch and the hub may set `from`. The hub sets only the `device` kind (section 5.2), from the credential of the command. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
+
+The [owner's git buttons spec](../owner-git/spec.md) adds four commands, `git.draft`, `git.commit`, `git.push` and `pr.create`, and the session field `gitDraft` (its section 5.7).
 
 A receipt is `{ command, state, reason?, seq? }`. The state is `accepted` or `refused`. A refusal has a code and a message. `seq` is the last entry that the command wrote, when it wrote one.
 

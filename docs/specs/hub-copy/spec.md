@@ -258,6 +258,8 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 
 Comparable products do the same. Happy stores each message on its server, and the machine reads from its last `seq`. T3 Code keeps a durable outbox with retries. Happy writes `sentFrom` on each message, and Paseo keeps the author in its queue rows.
 
+The owner's git buttons on the phone send their commands through this route ([the owner's git buttons spec](../owner-git/spec.md), issue 06).
+
 ### 5.9 A removed runner
 
 The sign-in spec removes the credential and closes the line. This spec adds:
