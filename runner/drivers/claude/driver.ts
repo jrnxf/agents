@@ -1421,17 +1421,19 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           isClaudeMode(mode) &&
           mode !== q.options.mode
         ) {
-          // The agent leaves plan for the mode before plan, as Claude Code
-          // does with `prePlanMode`. So a later change of the owner compares
-          // with the true mode. A process that started with no mode and
-          // leaves the plan mode that it took goes back to no mode, as the
-          // setting does. So the next message of the owner joins it, and
-          // its tasks live on.
+          // The options take the mode that Claude Code reports, so a later
+          // change of the owner compares with the true mode. A process that
+          // started with no mode and leaves the plan mode that it took goes
+          // back to no mode, as the setting does, unless the owner gave it a
+          // mode before that plan (`prePlan`). So the next message of the
+          // owner joins it, and its tasks live on.
           const { mode: was, ...noMode } = q.options
           let next: ClaudeThreadOptions["mode"] = mode
           if (mode === "plan") q.prePlan = was
           else if (was === "plan") {
-            next = q.prePlan ?? (options.mode === undefined ? undefined : mode)
+            if (q.prePlan === undefined && options.mode === undefined) {
+              next = undefined
+            }
             q.prePlan = undefined
           }
           q.options = next === undefined ? noMode : { ...noMode, mode: next }
