@@ -207,21 +207,21 @@ export function NewThreadComposer({
 
   // The agent, model and repository of the next visit are not the ones
   // picked here by hand, and an error line or a file adds rows. In pick mode
-  // the repository sets the shape, so the box waits for it, and a failed
-  // list saves nothing. The hold ends at the first failure, so a list that
-  // fails shows the short composer at once. (A query that is off stays
-  // pending, so only pick mode counts.)
+  // the repository sets the shape, so the box waits for it. A list that
+  // failed every read saves its short box: the next skeleton opens on no
+  // repository too. The hold ends at the first failure, so a list that fails
+  // shows the short composer at once. (A query that is off stays pending, so
+  // only pick mode counts.)
   const pickMode = mode.kind === "pick"
   const listLate =
     pickMode && repositoryPick.pending && repositoryPick.list.failureCount === 0
-  const listShort =
-    pickMode && (repositoryPick.pending || repositoryPick.list.isError)
+  const listPending = pickMode && repositoryPick.pending
   useRestingBox(
     field,
     picked === null &&
       choice === null &&
       !repoPicked &&
-      !listShort &&
+      !listPending &&
       text === "" &&
       files.uploads.length === 0 &&
       refusal === null &&
