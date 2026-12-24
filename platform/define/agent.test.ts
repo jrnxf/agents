@@ -315,7 +315,7 @@ describe("defineAgent workspace", () => {
     )
     expect(message).toContain("daily-digest")
     expect(message).toContain("workspace.limits")
-    expect(message).toContain(".agents/profile.jsonc")
+    expect(message).toContain(".tiller/profile.jsonc")
     // The defaults of M4 6.8.
     expect(defineAgent({ ...base, workspace }).workspace).toEqual({
       repository: "example/project",

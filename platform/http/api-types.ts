@@ -322,10 +322,10 @@ export type RepositoryWorkflowsResponse = {
 // The run profile of a repository (docs/specs/run-profile/spec.md 3.2). The
 // text of its two files, as the profiles table keeps it.
 export type ApiProfileFiles = {
-  // `profile.jsonc` or `profile.json`, in `.agents/`.
+  // `profile.jsonc` or `profile.json`, in `.tiller/`.
   fileName: "profile.jsonc" | "profile.json"
   profile: string
-  // Null when the repository has no `.agents/Containerfile`.
+  // Null when the repository has no `.tiller/Containerfile`.
   containerfile: string | null
 }
 // The limits of a profile, with the platform default for each missing one.

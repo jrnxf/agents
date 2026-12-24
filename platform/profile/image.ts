@@ -2,7 +2,7 @@
 //
 // The service builds the image file of an approved profile on top of the
 // base image, with an empty folder as the build context. The base goes in
-// by its image id, as the build argument AGENTS_BASE, so the profile cannot
+// by its image id, as the build argument TILLER_BASE, so the profile cannot
 // name another base, and a new base makes a new build.
 //
 // The tag is `agents-profile:<first 16 characters of the build key>`. The
@@ -106,7 +106,7 @@ export function profileBuildArgs(build: {
     build.tag,
     "--file",
     build.containerfilePath,
-    `--build-arg=AGENTS_BASE=${build.baseImageId}`,
+    `--build-arg=TILLER_BASE=${build.baseImageId}`,
     build.contextDir,
   ]
 }

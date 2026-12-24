@@ -1,5 +1,5 @@
 // The run profile of a repository (docs/specs/run-profile/spec.md 3.1): the
-// limits of its sandbox and its check command, in `.agents/profile.jsonc`.
+// limits of its sandbox and its check command, in `.tiller/profile.jsonc`.
 //
 // This zod schema is the one source of truth. The JSON Schema in
 // schemas/run-profile.v1.schema.json is written from it for the editor, and a

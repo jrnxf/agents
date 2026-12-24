@@ -31,8 +31,8 @@ const BASE_OLD = "1".repeat(64)
 const BASE_NEW = "2".repeat(64)
 const INSTANCE = "db-0123456789ab"
 
-const CONTAINERFILE = `ARG AGENTS_BASE
-FROM \${AGENTS_BASE}
+const CONTAINERFILE = `ARG TILLER_BASE
+FROM \${TILLER_BASE}
 RUN echo hi
 `
 
@@ -91,7 +91,7 @@ test("the build gets the base by id, an empty context and no host path or proxy"
       "localhost/agents-profile:0123456789abcdef",
       "--file",
       build.containerfilePath,
-      `--build-arg=AGENTS_BASE=${BASE_OLD}`,
+      `--build-arg=TILLER_BASE=${BASE_OLD}`,
       build.contextDir,
     ])
   } finally {

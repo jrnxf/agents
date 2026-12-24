@@ -211,7 +211,7 @@ export function RepositoryProfileScreen({
               )}
               {profile.status === "none" && (
                 <p className="border-t px-3.5 py-3 text-xs text-muted-foreground">
-                  The default branch has no .agents/profile.jsonc. Runs use the
+                  The default branch has no .tiller/profile.jsonc. Runs use the
                   default sandbox.
                 </p>
               )}

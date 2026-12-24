@@ -486,12 +486,12 @@ test("the card names a change to the run profile and to a file of the check", ()
         "src/a.ts",
         "scripts-old/x.ts",
         "scripts/lint.ts",
-        ".agents/Containerfile",
+        ".tiller/Containerfile",
       ].map(file),
       checkFiles,
     ),
   ).toEqual([
-    "This pull request changes the run profile: `.agents/Containerfile`. It applies only after you merge it and approve it.",
+    "This pull request changes the run profile: `.tiller/Containerfile`. It applies only after you merge it and approve it.",
     "This pull request changes a file of the check: `scripts/lint.ts`.",
   ])
   expect(profileLines([file("src/a.ts")], checkFiles)).toEqual([])

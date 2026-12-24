@@ -92,7 +92,7 @@ export function limitRows(
 }
 
 export type FileView = {
-  /** `.agents/profile.jsonc`. */
+  /** `.tiller/profile.jsonc`. */
   path: string
   /**
    * `new`: no approved text to compare. `same`: the approved text. `changed`:
@@ -162,14 +162,14 @@ export function fileViews(profile: RepositoryProfileResponse): FileView[] {
     head === null
       ? null
       : fileView(
-          `.agents/${head.fileName}`,
+          `.tiller/${head.fileName}`,
           head.profile,
           before(approved?.profile),
         ),
     head === null
       ? null
       : fileView(
-          ".agents/Containerfile",
+          ".tiller/Containerfile",
           head.containerfile,
           before(approved?.containerfile ?? null),
         ),
