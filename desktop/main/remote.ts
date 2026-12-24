@@ -230,7 +230,8 @@ async function probe(deps: RemoteDeps, host: string): Promise<ProbeResult> {
  * The machine after a start. `version` is the one that the call ran. A
  * runner of another binary keeps serving (runner spec 5.19): the card shows
  * its version when it runs from the versions folder, else it counts as a
- * runner that the app did not start.
+ * runner that the app did not start. Such a runner keeps the version that the
+ * app installed, which Reconnect starts, and the card does not show it.
  */
 function machineOf(
   deps: RemoteDeps,

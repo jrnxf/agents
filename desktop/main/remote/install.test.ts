@@ -218,3 +218,29 @@ test("a remove from a newer app stops the runner of an older version, and a runn
     true,
   )
 })
+
+// A runner that serves with no run file answers `managed: "other"` to every
+// stop. A remove that went on would delete the binaries under a live runner,
+// and the card would say "Runner removed" while it still serves.
+test("a runner that no version started stops the remove, and its binaries stay", () => {
+  const { home, run } = setup({ sum: "none" })
+  versionRunner(home, "0.1.0-pre.9", {
+    ok: false,
+    action: "stop",
+    managed: "other",
+    error: "A runner that `start` did not start serves this data folder.",
+  })
+  for (const script of [REMOVE_SCRIPT, STOP_SCRIPT]) {
+    const failed = run(script)
+    expect(failed.status).toBe(3)
+    expect(failed.stdout).toStartWith(
+      "fail stop A runner that this app did not start",
+    )
+    expect(failed.stdout).not.toContain("removed")
+  }
+  expect(
+    existsSync(
+      join(home, REMOTE_FOLDER, "versions", "0.1.0-pre.9", "agents-runner"),
+    ),
+  ).toBe(true)
+})

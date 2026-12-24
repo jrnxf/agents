@@ -271,9 +271,9 @@ exec ${bin} start --json
  * Stops the runner with each version on the host. A runner runs one binary,
  * and `stop` acts only on a runner of its own binary: a version that gives
  * `other-binary` hands on to the next one. Any other result ends the loop.
- * A result that the loop does not know, or only `other-binary` results,
- * print `fail stop` and exit 3, so the caller never goes on past a runner
- * that may still run.
+ * A runner that no version started (`managed: "other"`), a result that
+ * the loop does not know, or only `other-binary` results print `fail stop`
+ * and exit 3, so the caller never goes on past a runner that may still run.
  */
 const STOP_LOOP = `ROOT="$HOME/${REMOTE_FOLDER}"
 stop_runner() {
@@ -284,13 +284,18 @@ stop_runner() {
     case "$line" in
       *'"stopped":true'*) printf 'stopped\\n'; return 0 ;;
       *'"reason":"other-binary"'*) others=$((others + 1)) ;;
-      *'"managed":"other"'*) printf 'other\\n'; return 0 ;;
+      *'"reason":"start-changed"'*)
+        printf 'fail stop The start time of the runner differs from its run file, such as after a step of the clock, so the app leaves the host as it is.\\n'
+        exit 3 ;;
+      *'"managed":"other"'*)
+        printf 'fail stop A runner that this app did not start serves the host, so the app leaves the host as it is. Stop it with the tool that started it.\\n'
+        exit 3 ;;
       *'"ok":true'*) return 0 ;;
       *) printf 'fail stop %s\\n' "\${line:-The stop of $bin printed nothing.}"; exit 3 ;;
     esac
   done
   if [ "$others" -gt 0 ]; then
-    printf 'fail stop No runner version on the host stops the runner that its run file names.\\n'
+    printf 'fail stop No runner version on the host stops the runner that its run file names, so the app leaves the host as it is.\\n'
     exit 3
   fi
   return 0

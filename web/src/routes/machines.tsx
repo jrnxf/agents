@@ -357,12 +357,15 @@ function hostName(host: string): string {
   return host.replace(/^.*@/, "")
 }
 
-/** "dev@build-box · Linux · x86_64 · runner 0.1.0-pre.35". */
+/**
+ * "dev@build-box · Linux · x86_64 · runner 0.1.0-pre.35". A runner that the
+ * app did not start shows no version: the app does not know it.
+ */
 function remoteSub(machine: RemoteMachine): string {
   const os = machine.os === "Darwin" ? "macOS" : machine.os
-  return [machine.host, os, machine.cpu, `runner ${machine.version}`].join(
-    " · ",
-  )
+  const runner =
+    machine.managed === "other" ? [] : [`runner ${machine.version}`]
+  return [machine.host, os, machine.cpu, ...runner].join(" · ")
 }
 
 /** The short state of a machine over SSH, from its last connect. */
@@ -607,7 +610,7 @@ function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
             <AlertDialogDescription>
               {confirm === "runner"
                 ? "The app stops the runner and deletes its files from the host. The threads on the host stay. The card stays, so you can install the runner again."
-                : "The app stops the runner on the host if it can reach it, then forgets the machine. The runner files and the threads stay on the host."}
+                : "The app stops the runner on the host if it can reach it, then forgets the machine. The runner files and the threads stay on the host. If the host answers and its runner does not stop, the app keeps the machine and leaves the host as it is."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
