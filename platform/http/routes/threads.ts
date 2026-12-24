@@ -721,13 +721,17 @@ function defaultMaxAgeMs(): number {
 /** The most bytes of a seen body. `{ "seq": n }` takes about 30. */
 const SEEN_BODY_MAX_BYTES = 1024
 
-const noStoreHeaders = { "Cache-Control": "no-store" }
+export const noStoreHeaders = { "Cache-Control": "no-store" }
 
-function problem(status: number, code: string, message: string): Response {
+export function problem(
+  status: number,
+  code: string,
+  message: string,
+): Response {
   return Response.json({ code, message }, { status, headers: noStoreHeaders })
 }
 
-const threadUnknown = () =>
+export const threadUnknown = () =>
   problem(404, "thread_unknown", "The hub holds no copy of this thread.")
 
 const wholeNumber = /^(0|[1-9]\d*)$/
@@ -753,7 +757,7 @@ function readCapped(text: string, max: number): number | null {
  * The refusal of a request whose `Protocol-Version` the hub does not speak
  * (protocol 5.10), as a runner gives it, or null.
  */
-function versionRefusal(context: RouteContext): Response | null {
+export function versionRefusal(context: RouteContext): Response | null {
   const version = readRequestVersion(context.request.headers)
   return version.ok
     ? null

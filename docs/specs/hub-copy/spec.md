@@ -231,11 +231,13 @@ The browser build and the phone read the hub at the same origin with the cookie.
 
 A command reaches the hub with `POST /v1/threads/:thread/commands`.
 
-1. The hub checks the credential, the schema, and that the runner of the thread is known and not removed.
-2. It stores the command in `mailbox_commands` as `waiting`, with the id of the device that sent it (rule 4).
-3. When the line of the runner is open, the hub sends it and waits up to 5s for the receipt. A receipt in time is the answer. Else the answer is `{ command, state: "waiting" }`, and the receipt settles the row later.
+1. The hub checks the credential (a device credential only), the `Protocol-Version` header, a body of at most 128 KiB, the schema, and that the runner of the thread is known and not removed. The runner of a `thread.create` is the runner that it names. Any other command finds its runner by the copy of the thread, else by a `thread.create` of the thread that waits in the mailbox.
+2. It stores the command in `mailbox_commands` as `waiting`, with the id of the device that sent it (rule 4). The mailbox holds at most 1,000 waiting and sent commands for each runner, and a refused command does not count. One more gets 429 `mailbox_full`. Each store also deletes the oldest refused commands of the runner past the newest 1,000, so the mailbox keeps at most 1,000 refused rows for each runner.
+3. When the line of the runner is open, the hub sends it and waits up to 5s for the receipt. A receipt in time is the answer. Else the answer is `{ command, state: "waiting" }`, and the receipt settles the row later. A closed line gives that answer at once. One credential holds at most 32 waits at once. One more stores its command and gets the `waiting` answer at once.
 4. When the line opens, the hub sends each waiting command of the runner in `position` order, after `welcome` and before `index`.
-5. A `drop` of the line puts each `sent` command with no receipt back to `waiting` (`moveMailbox`). The runner answers a repeat with its first receipt (protocol rule 6).
+5. A `drop` puts each `sent` command with no receipt back to `waiting` (`moveMailbox`): when the line closes, when a new line opens (before its first send), and once at the start of the hub. The runner answers a repeat with its first receipt (protocol rule 6).
+6. Only a receipt on the line of the runner of the command settles it. A receipt from another runner changes nothing.
+7. A repeat of a command id with the same body goes on to the wait, or gets the refusal that the runner gave. The same id with another body gets a refused receipt with `id_reused`.
 
 The answer in step 3 gives the common case one round trip: the phone shows "Taken by the Mac" at once when the Mac is awake. The 5s has no data behind it.
 
@@ -250,7 +252,11 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 
 **Take back.** `DELETE /v1/threads/:thread/mailbox/:command`, from any signed-in device, not only the sender. One owner holds each device. The hub refuses a command that it sent (`mailbox_sent`).
 
-**The device of a message.** Section 6.1.4 holds the costly choice. The pick: the hub writes `from` on each command that it takes, and the runner keeps it on the `user.message` that the command writes.
+**The device of a message.** Section 6.1.4 holds the costly choice. The pick: the hub writes `from` on each command that it takes, and the runner keeps it on the `user.message` that the command writes. The hub drops any `from` of the body. It writes `{ kind: "device", device, name, client }` from the credential and its device row, on the commands whose schema has `from` (`thread.create`, `message.send` and `pr.fix`). The name has at most 100 characters, so the field adds at most about 0.5 KiB to a message. The runner takes the `device` kind as the owner's words: no heading for the agent, and a steer steers.
+
+**The files of a command.** Before the runner runs a command from the line, it gets each file that the command names and that it lacks from the hub (section 5.10). A file that the hub lacks refuses the command with `attachment_unknown`. While the hub does not answer, the runner tries again with longer waits until the line closes. Then the hub sends the command again on the next line.
+
+Comparable products do the same. Happy stores each message on its server, and the machine reads from its last `seq`. T3 Code keeps a durable outbox with retries. Happy writes `sentFrom` on each message, and Paseo keeps the author in its queue rows.
 
 The owner's git buttons on the phone send their commands through this route ([the owner's git buttons spec](../owner-git/spec.md), issue 06).
 
