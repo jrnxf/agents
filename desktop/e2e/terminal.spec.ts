@@ -196,6 +196,18 @@ test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it, also af
     Menu.getApplicationMenu()?.getMenuItemById("terminal")?.click()
   })
   await expect(drawer).toBeVisible()
+  // A hide while the focus is outside the drawer leaves it there.
+  const sidebarButton = page.getByRole("button", { name: "Hide the sidebar" })
+  await sidebarButton.focus()
+  await hidden.app.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()?.getMenuItemById("terminal")?.click()
+  })
+  await expect(drawer).toBeHidden()
+  await expect(sidebarButton).toBeFocused()
+  await hidden.app.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()?.getMenuItemById("terminal")?.click()
+  })
+  await expect(drawer).toBeVisible()
   await expect.poll(() => screen.innerText()).toMatch(/echo hi\s+hi\s/)
   expect(creates()).toBe(1)
   expect(runner.requests.some(({ method }) => method === "DELETE")).toBe(false)

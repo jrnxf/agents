@@ -147,16 +147,24 @@ export function TerminalDrawer({
     hideTerminal(threadId)
   }, [threadId])
   // A hide gives the focus to the composer, as VS Code gives it to the
-  // editor when its panel hides.
+  // editor when its panel hides. A focus outside the drawer, such as in a
+  // dialog, stays where it is.
   const field = useThreadActions()?.field
+  const section = React.useRef<HTMLElement>(null)
   const wasOpen = React.useRef(open)
   React.useLayoutEffect(() => {
-    if (wasOpen.current && !open) field?.current?.focus()
+    const now = document.activeElement
+    const lost =
+      now === null ||
+      now === document.body ||
+      section.current?.contains(now) === true
+    if (wasOpen.current && !open && lost) field?.current?.focus()
     wasOpen.current = open
   }, [open, field])
   if (first === null) return null
   return (
     <section
+      ref={section}
       data-slot="terminal-drawer"
       aria-label="Terminal"
       hidden={!open}

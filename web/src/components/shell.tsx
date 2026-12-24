@@ -510,7 +510,12 @@ function ShellBody() {
   React.useEffect(() => {
     if (!shell) return
     void shell.setMenuKeys(menuKeys())
-    return shell.onMenu((command) => runCommandRef.current(command))
+    return shell.onMenu((command) => {
+      // As with its key, a menu item does nothing under an open layer, so
+      // it cannot change the page behind a dialog. The key list still opens.
+      if (command !== "key-list" && layerOpen()) return
+      runCommandRef.current(command)
+    })
   }, [])
 
   // The sheet is for a narrow window. It closes when the window gets wide.
