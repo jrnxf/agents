@@ -57,7 +57,7 @@ New: `runner/worktrees/git.ts`, `runner/worktrees/place.ts`. Changed: `runner/st
 
 Inside this spec: issue 12 (the trust mark). Issue 14 builds the lifetime of a worktree on this issue.
 
-Across specs: tools issue 03 (the tool `thread.start`, built in PR 522). The default of the app, when it sends `worktree`, belongs to the thread screens spec. The place pill belongs to the thread screens spec too.
+Across specs: tools issue 03 (the tool `thread.start`, built). The default of the app, when it sends `worktree`, belongs to the thread screens spec. The place pill belongs to the thread screens spec too.
 
 ## What it does not do
 
