@@ -97,6 +97,9 @@ const PASSED_KEYS = [
   "LANG",
   "TMPDIR",
   "PATH",
+  // The socket of the owner's SSH agent, so git over SSH works in the shell,
+  // as VS Code passes it. A path only: no key or token of the runner.
+  "SSH_AUTH_SOCK",
 ] as const
 
 /** The wait for the end of the PTY output after the shell exits, in ms. */
