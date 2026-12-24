@@ -1098,7 +1098,9 @@ export function ThreadTurnView({
               </EndLine>
             )}
             {turn.lines.map((line, index) =>
-              turn.lineEnds && index === turn.lines.length - 1 ? (
+              turn.lineEnds &&
+              turn.cut === null &&
+              index === turn.lines.length - 1 ? (
                 <EndLine key={index} last={last}>
                   <SystemLine line={line} />
                 </EndLine>

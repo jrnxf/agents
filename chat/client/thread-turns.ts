@@ -222,8 +222,9 @@ export type ThreadTurn = {
   /** The refusal lines, the merge lines, the limit line and the stop line, in that order. */
   lines: ThreadLine[]
   /**
-   * The last of `lines` came with the end of the turn: the limit line or
-   * the stop line. A merge line can show while the turn runs.
+   * The last of `lines` ends the turn: the limit line or the stop line. The
+   * stop line can show before the result comes, and it still ends the turn.
+   * A merge line can show while the turn runs, and it does not end it.
    */
   lineEnds: boolean
   /** The pull requests that the turn opened or linked, in log order. */
