@@ -72,7 +72,8 @@ async function openHarness(page: Page, script: string): Promise<Frame> {
   // element takes an aria snapshot of the body in a second step, and the
   // parser can add the form in between. The form hides parentElement, so
   // the snapshot of Playwright 1.65 recurses until the stack overflows, and
-  // the expect fails with no retry.
+  // the expect fails with no retry. A later check of the frame uses
+  // expect.poll of frame.evaluate, which takes no snapshot.
   await frame.waitForLoadState("domcontentloaded")
   await expect(frame.locator("#title")).toHaveText("May report")
   return frame
