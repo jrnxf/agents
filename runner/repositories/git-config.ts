@@ -29,8 +29,9 @@ import { ownerTool, trustedPath } from "../system/tools"
  * as a path. `commands` is true when the config holds a command: a key
  * whose value git runs, or an `ext::` address, whose words git runs.
  * `keys` gives the first key that names each path, as git spells it: the
- * section and the name in lower case, and the subsection as the config spells
- * it (`core.hookspath`, `filter.LFSx.clean`).
+ * section and the name in lower case, and a quoted subsection as the config
+ * spells it (`core.hookspath`, `filter.LFSx.clean`). Git folds an old-style
+ * subsection (`[filter.LFSx]`) to lower case, and the key follows git.
  */
 export type ConfigPaths = {
   files: string[]
