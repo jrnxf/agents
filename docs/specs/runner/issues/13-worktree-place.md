@@ -63,5 +63,5 @@ Across specs: tools issue 03 (the tool `thread.start`, built in PR 522). The def
 
 - The archive, the unarchive, the delete of a worktree and a worktree removed by hand: issue 14.
 - A setting that changes the root for new worktrees. The `worktrees` table keeps the folder of each worktree, so a later setting moves no worktree that exists (spec section 5.12).
-- A setup script and a copy of ignored files such as `.env` into a new worktree (spec section 10).
+- A setup script and a copy of ignored files such as `.env` into a new worktree: [issue 30](30-worktree-setup.md).
 - The full diff of a worktree: the spec of the review of changes.
