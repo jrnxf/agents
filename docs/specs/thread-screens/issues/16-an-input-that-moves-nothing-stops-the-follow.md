@@ -15,7 +15,7 @@ After such an input, a reply that grows stays below the fold, although the owner
 
 ## Evidence
 
-- Re-check 5 of PR 761 gave each input 10 times at the end while a reply streams, on the head of that PR (1efba144) and on main (2a550303). The view still followed the reply 400ms after the input in:
+- Re-check 5 of PR 761 gave each input 10 times at the end while a reply streams, on the head of that PR (1efba144) and on main (2a550303). The view still followed the reply from 0.7s to 2.4s after the input in:
 
 | Input at the end | 1efba144 | main |
 | --- | --- | --- |
