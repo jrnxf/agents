@@ -25,6 +25,7 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 
 import { APP_ID, APP_NAME, LINK_SCHEME } from "../identity"
+import { buildDockTile, DOCK_TILE_PLUGIN } from "./dock-tile"
 
 const desktop = join(import.meta.dir, "..")
 const root = join(desktop, "..")
@@ -89,6 +90,9 @@ if (!values["no-runner"]) {
   await rm(built, { recursive: true, force: true })
 }
 
+// The Dock tile plug-in draws the chosen app icon while the app is closed.
+const dockTile = await buildDockTile(stage, cpu)
+
 /**
  * The files of desktop/ that the app needs: the bundles, package.json, the
  * template image of the menu bar item and the Dock tiles of the app icon.
@@ -132,6 +136,7 @@ const [app] = await packager({
   ],
   protocols: [{ name: APP_NAME, schemes: [LINK_SCHEME] }],
   darwinDarkModeSupport: true,
+  extendInfo: { NSDockTilePlugIn: DOCK_TILE_PLUGIN },
   // The icon of the bundle, for Finder, Launchpad and the Dock of a closed
   // app: the default tile of the app icon setting. Make it again with:
   //   mkdir icon.iconset; for s in 16 32 128 256 512; do
@@ -141,9 +146,13 @@ const [app] = await packager({
   icon: join(desktop, "assets", "icon.icns"),
 })
 if (app === undefined) throw new Error("The packager made no app.")
-await rm(stage, { recursive: true, force: true })
 
 const bundle = join(app, `${APP_NAME}.app`)
+const plugIns = join(bundle, "Contents", "PlugIns")
+await mkdir(plugIns, { recursive: true })
+await cp(dockTile, join(plugIns, DOCK_TILE_PLUGIN), { recursive: true })
+await rm(stage, { recursive: true, force: true })
+
 if (values.sign === "adhoc") {
   await run(["codesign", "--force", "--deep", "--sign", "-", bundle])
 }

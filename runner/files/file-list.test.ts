@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -181,6 +182,20 @@ describe("the file list", () => {
       "src folder",
       "src/x.ts file",
     ])
+  })
+
+  test("drops a link into the git folder whose name has another case on disk", async () => {
+    const folder = tempFolder()
+    git(folder, "init", "--quiet")
+    // The Mac folds case, so git still finds this folder as `.git`, and its
+    // real path keeps the case on disk. On Linux it is a plain folder.
+    renameSync(join(folder, ".git"), join(folder, "git-folder"))
+    renameSync(join(folder, "git-folder"), join(folder, ".GIT"))
+    write(folder, { "ok.txt": "ok" })
+    mkdirSync(join(folder, "d"))
+    symlinkSync("../.GIT/config", join(folder, "d/config"))
+
+    expect(rows(await find(folder))).toEqual(["ok.txt file"])
   })
 
   test("drops an index path that leaves the folder or names .git, and a name with a hidden character", async () => {

@@ -62,11 +62,13 @@ test("an icon that is not in the list changes neither the Dock nor the copy", as
     await setAppIcon(shell, icon)
   }
   expect(electron.dock.icon).toBeNull()
+  expect(electron.userDefaults.size).toBe(0)
   expect(readAppIcon(shell.dataDir)).toBe("dark-on-green")
 })
 
 // The bug: macOS puts the icon of the bundle back at each start, so the
-// owner's pick is gone after a restart.
+// owner's pick is gone after a restart. The Dock tile plug-in, which draws
+// the tile of the closed app, reads the pick from the user defaults.
 test("the saved icon goes on the Dock again at the next start", async () => {
   const shell = context()
   await setAppIcon(shell, "white-on-dark")
@@ -75,6 +77,7 @@ test("the saved icon goes on the Dock again at the next start", async () => {
   electron.reset()
   appIconFeature.start?.(shell)
   expect(electron.dock.icon?.buffer).toEqual(tile("white-on-dark"))
+  expect(electron.userDefaults.get("AppIcon")).toBe("white-on-dark")
 })
 
 // The bug: the window sends its icon again while the first write is still
