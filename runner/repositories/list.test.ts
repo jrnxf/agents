@@ -2414,14 +2414,19 @@ describe("a git folder that another thread can write", () => {
     addThread(store, unread)
     expect(repositories.trusted(unread).kind).toBe("untrusted")
     expect(repositories.trusted(many).kind).toBe("untrusted")
-    for (const [label, folder] of [
-      ["big", big],
-      ["latin", latin],
-      ["loop", loop],
-    ] as const) {
-      const kind = repositories.trusted(folder).kind
-      expect([label, kind]).toEqual([label, "untrusted"])
-    }
+    // One expect for all cases, so that a failure shows each case that fails.
+    const kinds = (
+      [
+        ["big", big],
+        ["latin", latin],
+        ["loop", loop],
+      ] as const
+    ).map(([label, folder]) => [label, repositories.trusted(folder).kind])
+    expect(kinds).toEqual([
+      ["big", "untrusted"],
+      ["latin", "untrusted"],
+      ["loop", "untrusted"],
+    ])
     rmSync(join(many, ".git", "branches", "b64"))
     expect(repositories.trusted(many).kind).toBe("trusted")
   })
@@ -2461,26 +2466,31 @@ describe("a git folder that another thread can write", () => {
       "URL: https://example.com/org/repo.git\n",
     )
     mkdirSync(join(writable, "rem"))
-    for (const [name, target] of [
-      ["remotes/leg", join(writable, "evil")],
-      ["remotes", join(writable, "rem")],
-    ] as const) {
+    const results = (
+      [
+        ["remotes/leg", join(writable, "evil")],
+        ["remotes", join(writable, "rem")],
+      ] as const
+    ).map(([name, target]) => {
       const folder = repository(tempFolder("runner-trust-repo-"))
       const link = join(folder, ".git", name)
       mkdirSync(dirname(link), { recursive: true })
       symlinkSync(target, link)
       const { store, repositories } = marked(folder)
       addThread(store, folder)
-      expect([name, repositories.trusted(folder).kind]).toEqual([
+      const before = repositories.trusted(folder).kind
+      addThread(store, writable)
+      const after = repositories.trusted(folder)
+      return [name, before, after, folder] as const
+    })
+    expect(results).toEqual(
+      results.map(([name, , , folder]) => [
         name,
         "trusted",
-      ])
-      addThread(store, writable)
-      expect([name, repositories.trusted(folder)]).toEqual([
-        name,
         { kind: "exposed", folder, writer: writable, key: null },
-      ])
-    }
+        folder,
+      ]),
+    )
   })
 
   // Bug: a link to no path could lead into another thread's folder once its
@@ -2525,15 +2535,15 @@ describe("a git folder that another thread can write", () => {
         },
       ],
     ]
-    for (const [label, plant] of cases) {
+    const kinds = cases.map(([label, plant]) => {
       const folder = repository(tempFolder("runner-trust-repo-"))
       plant(folder)
       const { store, repositories } = marked(folder)
       addThread(store, folder)
       addThread(store, writable)
-      const kind = repositories.trusted(folder).kind
-      expect([label, kind]).toEqual([label, "untrusted"])
-    }
+      return [label, repositories.trusted(folder).kind]
+    })
+    expect(kinds).toEqual(cases.map(([label]) => [label, "untrusted"]))
   })
 
   // Git reads a line of an old remote file up to a NUL, and trims only
@@ -2542,10 +2552,12 @@ describe("a git folder that another thread can write", () => {
     const writable = tempFolder("runner-trust-writable-")
     const vertical = join(tempFolder("runner-trust-writable-"), "w\v")
     mkdirSync(vertical)
-    for (const [name, text, writer] of [
-      ["remotes/leg", `URL: ${writable}\0x\n`, writable],
-      ["branches/old", `${vertical}\n`, vertical],
-    ] as const) {
+    const results = (
+      [
+        ["remotes/leg", `URL: ${writable}\0x\n`, writable],
+        ["branches/old", `${vertical}\n`, vertical],
+      ] as const
+    ).map(([name, text, writer]) => {
       const folder = repository(tempFolder("runner-trust-repo-"))
       const file = join(folder, ".git", name)
       mkdirSync(dirname(file))
@@ -2553,7 +2565,10 @@ describe("a git folder that another thread can write", () => {
       const { store, repositories } = marked(folder)
       addThread(store, folder)
       addThread(store, writer)
-      expect([name, repositories.trusted(folder)]).toEqual([
+      return [name, repositories.trusted(folder), folder, writer] as const
+    })
+    expect(results).toEqual(
+      results.map(([name, , folder, writer]) => [
         name,
         {
           kind: "exposed",
@@ -2562,8 +2577,10 @@ describe("a git folder that another thread can write", () => {
           key: null,
           file: join(".git", name),
         },
-      ])
-    }
+        folder,
+        writer,
+      ]),
+    )
   })
 
   // A folderless thread runs in the home folder, so as a writer it would
