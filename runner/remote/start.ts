@@ -331,7 +331,7 @@ async function waitUp(
   until: number,
   gone: () => boolean,
 ): Promise<{ socket: string; id: string; run: RunFile } | null> {
-  while (Date.now() < until && !gone()) {
+  while (performance.now() < until && !gone()) {
     const run = readRunFile(folder)
     if (run !== null) {
       const info = await readInfo(run.socket)
@@ -346,7 +346,7 @@ export async function startRunner(options: Options): Promise<StartLine> {
   const { folder } = options
   // One wait for the whole command, the reads of a runner that does not
   // answer included.
-  const until = Date.now() + (options.startWaitMs ?? START_WAIT_MS)
+  const until = performance.now() + (options.startWaitMs ?? START_WAIT_MS)
   const run = readRunFile(folder)
   const socket = socketOf(folder, run)
   const state = run === null ? "gone" : await runState(run, options.execPath)
@@ -371,7 +371,7 @@ export async function startRunner(options: Options): Promise<StartLine> {
   // `start` did not start, and that starts or is busy. A second runner never
   // starts on its store. A socket file with no process on it does not count.
   while (await listens(socket)) {
-    if (Date.now() >= until) {
+    if (performance.now() >= until) {
       return {
         ok: true,
         action: "start",
