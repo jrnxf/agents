@@ -298,11 +298,11 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 |---|---|---|
 | `needsYou` became true: an approval | Title, then "Wants to <tool summary>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
 | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
-| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes (a failed turn pushes even when a card from before its result is still open) | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
+| `needsYou` became true with the state `failed` and no open card newer than the last result: a failed turn (a cut turn with no session to resume counts as one), a host stop, or a provider that is gone (a failed turn or a host stop pushes even when a card from before the last result is still open). A cut turn that waits and a limit stop do not fail the turn, and a failed check that no agent fixes does not set `needsYou`, so none of the three pushes. They wait on thread-protocol issue 11 | Title, then "Failed" | "Push to the phone" |
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
-- One push for each fact: the key is the thread id and the `seq` of the entry that made it.
+- One push for each fact: the key is the thread id and the `seq` of the entry that made it. A host stop writes no entry, so its key is `stop:<log id>:<seq>`, with the `seq` of the last entry at the stop, and its age is from `stateSince`, or from `lastAt` when the source sends no `stateSince`. A stop pushes only when the thread had an entry in the last 24h: a runner start marks each thread failed when its provider is gone or its restart check fails.
 - The hub sends no push while an app streams that thread on the hub. The owner is looking at it.
 - The URL opens the thread: `/threads/:thread`.
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).

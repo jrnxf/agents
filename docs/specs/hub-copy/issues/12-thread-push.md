@@ -12,7 +12,7 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.11, decision
    |---|---|---|
    | `needsYou` is true with an open approval | Title, then "Wants to <tool name>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
    | `needsYou` is true with an open question | Title, then "Asks a question" | "Push to the phone" |
-   | The state became `failed` when no open card is newer than the last result | Title, then "Failed" | "Push to the phone" |
+   | The state became `failed` when no open card is newer than the last result: a failed turn, or a host stop | Title, then "Failed" | "Push to the phone" |
    | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends": off, see below |
    | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
@@ -20,7 +20,7 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.11, decision
 
    The push title is the thread title, as spec 5.11 says. With no set title, that is the first line of the first message (`chat/protocol/title.ts`), or "New thread" when no message has words. The phone's own setting "Show previews: when unlocked" hides it on the lock screen.
 
-2. One push for each fact: the key is the thread id and `entry:<log id>:<seq>` of the entry that made it, or `command:<id>` for a refused command. The hub claims the key in `thread_push_claims` before it sends, so a batch that comes again, or a restart of the hub, sends no second push. A claim goes after 48h.
+2. One push for each fact: the key is the thread id and `entry:<log id>:<seq>` of the entry that made it, `stop:<log id>:<seq>` for a failed state that no entry made (a host stop, or a provider that is gone), with the `seq` of the last entry and its age from `stateSince`, or from `lastAt` when the source sends no `stateSince` (a stop pushes only when the thread had an entry in the last 24h), or `command:<id>` for a refused command. The hub claims the key in `thread_push_claims` before it sends, so a batch that comes again, or a restart of the hub, sends no second push. A claim goes after 48h.
 3. No push while an app streams that thread on the hub. The hub still claims the fact, so the push does not go when the stream closes.
 4. The URL opens the thread: `/threads/:thread`. The web app shows a hub thread there only after hub copy issue 15.
 5. The push of host runs stays as it is (`platform/notify/notifier.ts`).
