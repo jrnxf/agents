@@ -225,10 +225,16 @@ const DRIVER_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/s
  *
  * The limit: git reads the config again in the next call. An agent that
  * adds a driver between the two calls can still run it.
+ *
+ * `pin` names the repository with `GIT_DIR` and `GIT_WORK_TREE`, as an
+ * owner commit does after its check, so a `.git` file that changes reads
+ * no other repository. The same holds for `pin` of `filteredPaths` and
+ * `refsOf`.
  */
 export async function noFilters(
   top: string,
   signal: AbortSignal,
+  pin: Record<string, string> = {},
 ): Promise<{ config: Record<string, string>; drivers: Set<string> }> {
   const found = await git(
     top,
@@ -239,6 +245,8 @@ export async function noFilters(
       String.raw`^filter\..*\.(clean|smudge|process|required)$`,
     ],
     signal,
+    undefined,
+    pin,
   )
   // 1: no such key.
   if (found.code === 1) return { config: {}, drivers: new Set() }
@@ -291,6 +299,7 @@ export async function filteredPaths(
   paths: readonly string[],
   drivers: ReadonlySet<string>,
   signal: AbortSignal,
+  pin: Record<string, string> = {},
 ): Promise<string[]> {
   if (drivers.size === 0 || paths.length === 0) return []
   const run = await git(
@@ -298,6 +307,7 @@ export async function filteredPaths(
     ["check-attr", "-z", "--stdin", "filter"],
     signal,
     paths.map((path) => `${path}\0`).join(""),
+    pin,
   )
   // Each answer is three fields: the path, `filter` and the value.
   const fields = ok(run, "check-attr").split("\0")
@@ -353,6 +363,7 @@ export async function locate(
 export async function refsOf(
   top: string,
   signal: AbortSignal,
+  pin: Record<string, string> = {},
 ): Promise<{
   base: Base | null
   current: string | null
@@ -368,8 +379,10 @@ export async function refsOf(
         ...BASE_REFS,
       ],
       signal,
+      undefined,
+      pin,
     ),
-    git(top, ["symbolic-ref", "-q", "HEAD"], signal),
+    git(top, ["symbolic-ref", "-q", "HEAD"], signal, undefined, pin),
   ])
   ok(refs, "for-each-ref")
   // 1: `HEAD` is detached, so no branch is current.
@@ -399,6 +412,8 @@ export async function refsOf(
       top,
       ["for-each-ref", "--format=%(refname)", ref],
       signal,
+      undefined,
+      pin,
     )
     remote = { ref, exists: ok(has, "for-each-ref").split("\n").includes(ref) }
   }

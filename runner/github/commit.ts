@@ -7,14 +7,14 @@
 //   `commit-tree`. Then `update-ref` moves the branch only if it is still at
 //   the checked head, so a branch that moved is refused, never overwritten.
 //   Plumbing runs no commit hook and reads no `commit.cleanup` or
-//   `commit.template`. `--no-gpg-sign` stops a signing program of the
-//   config. SAFE_CONFIG stops each hook of the hooks folder, and `hooksOff`
-//   in `git()` of git.ts turns off each hook of the config that its list
-//   call finds.
+//   `commit.template`. `commit-tree` reads no `commit.gpgSign`, and
+//   `--no-gpg-sign` is a second guard. SAFE_CONFIG stops each hook of the
+//   hooks folder, and `hooksOff` in `git()` of git.ts turns off each hook of
+//   the config that its list call finds.
 // - The repository is the folder's own: a `.git` folder, or a linked
 //   worktree that its clone vouches for (`objectStore`, as for a push). The
 //   later calls name it with `GIT_DIR` and `GIT_WORK_TREE`, so a `.git` file
-//   that changes after the check does not move the commit.
+//   that changes after the check moves no read and not the commit.
 // - The name and email come from the global, then the system config, never
 //   from the repo's config, which an agent can write. They go in the
 //   environment keys, which win over an `author.name` of the repo.
@@ -89,16 +89,37 @@ export function cleanMessage(text: string): string {
   return kept.length === 0 ? "" : `${kept.join("\n")}\n`
 }
 
+/**
+ * The longest subject in the reflog entry, in bytes. `git commit` writes
+ * the whole subject, but `update-ref` takes it as one argument, and Linux
+ * refuses an argument of 131,072 bytes or more.
+ */
+const REFLOG_SUBJECT_BYTES = 65_536
+
+/** The subject, cut at a whole character to `REFLOG_SUBJECT_BYTES`. */
+function reflogSubject(subject: string): string {
+  let bytes = 0
+  let end = 0
+  for (const char of subject) {
+    bytes += Buffer.byteLength(char)
+    if (bytes > REFLOG_SUBJECT_BYTES) break
+    end += char.length
+  }
+  return subject.slice(0, end)
+}
+
 /** The first value of a key in the global, then the system config. */
-async function ownerValue(folder: string, key: string): Promise<string | null> {
+async function ownerValue(
+  folder: string,
+  key: string,
+  env: Record<string, string>,
+): Promise<string | null> {
   for (const scope of ["--global", "--system"]) {
-    const found = await git(folder, [
-      "config",
-      scope,
-      "--includes",
-      "--get",
-      key,
-    ])
+    const found = await git(
+      folder,
+      ["config", scope, "--includes", "--get", key],
+      { env },
+    )
     const value = found.out.trim()
     if (found.code === 0 && value !== "") return value
   }
@@ -167,7 +188,7 @@ async function commit(
       message: "The branch moved since you looked. Look at the changes again.",
     }
   }
-  const { base, current } = await refsOf(top, signal)
+  const { base, current } = await refsOf(top, signal, repository)
   // HEAD can name any ref under `refs/`: the commit moves only a branch.
   if (
     current === null ||
@@ -180,8 +201,14 @@ async function commit(
         "HEAD is on the base branch or detached, so the runner does not commit here.",
     }
   }
-  const { config, drivers } = await noFilters(top, signal)
-  const [filtered] = await filteredPaths(top, paths, drivers, signal)
+  const { config, drivers } = await noFilters(top, signal, repository)
+  const [filtered] = await filteredPaths(
+    top,
+    paths,
+    drivers,
+    signal,
+    repository,
+  )
   if (filtered !== undefined) {
     return {
       code: REFUSAL.cleanFilter,
@@ -189,8 +216,8 @@ async function commit(
     }
   }
 
-  const name = await ownerValue(top, "user.name")
-  const email = await ownerValue(top, "user.email")
+  const name = await ownerValue(top, "user.name", repository)
+  const email = await ownerValue(top, "user.email", repository)
   if (name === null || email === null) {
     return failed(
       "Set user.name and user.email in your global git config, then commit again.",
@@ -255,7 +282,7 @@ async function commit(
       [
         "update-ref",
         "-m",
-        `commit: ${subject}`,
+        `commit: ${reflogSubject(subject)}`,
         current,
         made.out.trim(),
         command.head,
@@ -263,6 +290,8 @@ async function commit(
       { env },
     )
     if (moved.code !== 0) {
+      // The new commit stays with no ref. `git gc` prunes it once it is
+      // older than `gc.pruneExpire`, two weeks by default.
       return {
         code: REFUSAL.headMoved,
         message:
@@ -284,6 +313,7 @@ async function commit(
     }
     return null
   } finally {
-    await rm(scratch, { recursive: true, force: true })
+    // A failed removal leaves a temp folder, and must not replace the result.
+    await rm(scratch, { recursive: true, force: true }).catch(() => {})
   }
 }

@@ -7,7 +7,7 @@ import {
   gitCommitSchema,
   type Command,
 } from "@jrnxf/agents/chat/protocol"
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import {
   chmodSync,
   existsSync,
@@ -22,6 +22,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { ownerCommit } from "./commit"
+import * as gitModule from "./git"
 
 const folders: string[] = []
 const kept = {
@@ -289,6 +290,43 @@ describe("the owner commit", () => {
     expect(head(other)).toBe(before)
   })
 
+  test("a .git file that changes after the check moves no read to another repository", async () => {
+    const clone = repository()
+    const folder = join(temp("linked"), "work")
+    git(clone, "worktree", "add", "-q", "-b", "work", folder, "feat")
+    // The other repository is on its base branch, and has no filter.
+    const other = repository()
+    git(other, "switch", "-q", "main")
+    const marks = temp("marks")
+    git(clone, "config", "filter.evil.clean", marker(marks, "clean", "cat"))
+    mkdirSync(join(clone, ".git", "info"), { recursive: true })
+    writeFileSync(
+      join(clone, ".git", "info", "attributes"),
+      "b.txt filter=evil\n",
+    )
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const before = head(folder)
+    // The swap comes after the check, as an agent process can make it.
+    const real = { ...gitModule }
+    mock.module("./git", () => ({
+      ...real,
+      objectStore: async (...args: Parameters<typeof real.objectStore>) => {
+        const vouched = await real.objectStore(...args)
+        writeFileSync(join(folder, ".git"), `gitdir: ${join(other, ".git")}\n`)
+        return vouched
+      },
+    }))
+    try {
+      expect(await commit(folder, ["b.txt"], before)).toMatchObject({
+        code: "clean_filter",
+      })
+    } finally {
+      mock.module("./git", () => real)
+    }
+    expect(marked(marks)).toEqual([])
+    expect(git(clone, "rev-parse", "feat", "work")).toBe(`${before}\n${before}`)
+  })
+
   test("a message at the cap commits, and one over it is refused", async () => {
     const folder = repository()
     writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
@@ -301,6 +339,22 @@ describe("the owner commit", () => {
     expect(git(folder, "log", "-1", "--format=%s")).toBe(long.message)
     const over = { ...long, message: `${long.message}x` }
     expect(gitCommitSchema.safeParse(over).success).toBe(false)
+  })
+
+  test("a subject longer than one argument commits, with a cut subject in the reflog", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    // 196,608 bytes: Linux refuses an argument of 131,072 bytes or more.
+    const message = "€".repeat(COMMIT_MESSAGE_MAX)
+
+    expect(
+      await ownerCommit({ ...command(folder, ["b.txt"]), message }, { folder }),
+    ).toBeNull()
+    expect(git(folder, "log", "-1", "--format=%s")).toBe(message)
+    // 21,845 characters of 3 bytes: the most that fits in 65,536 bytes.
+    expect(git(folder, "reflog", "-1", "--format=%gs", "feat")).toBe(
+      `commit: ${"€".repeat(21_845)}`,
+    )
   })
 
   test("a message with trailing spaces and blank lines commits as git stripspace gives it", async () => {
