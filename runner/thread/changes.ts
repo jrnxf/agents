@@ -941,12 +941,18 @@ const DIFF_ARGS = [
  * 644) stays, with no counts and no `deleted` mark: git lists it as
  * deleted, but cannot tell. A commit can change the file, so the row never
  * drops.
+ *
+ * With `head`, a second diff of the commits `rev` and `head`, which reads
+ * no work tree, adds each committed path that the work tree diff lacks,
+ * with no counts. Git lists no row for a file that is new in a commit in a
+ * folder that it cannot search, yet a push sends the file.
  */
 async function readDiff(
   top: string,
   rev: string,
   signal: AbortSignal,
   config: Record<string, string>,
+  head?: string,
 ): Promise<Map<string, DiffFile>> {
   const run = (more: readonly string[]) =>
     git(top, [...DIFF_ARGS, ...more], signal, undefined, config)
@@ -969,6 +975,14 @@ async function readDiff(
     for (const file of blocked) files.set(file.path, file)
   }
   await uncountUnsearchable(top, files)
+  if (head !== undefined) {
+    const parts = ok(await run([rev, head]), "diff").split("\0")
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const path = parts[i + 1] ?? ""
+      if (path === "" || files.has(path)) continue
+      files.set(path, { path, added: 0, removed: 0, uncounted: true })
+    }
+  }
   if (signal.aborted) throw new ChangesTimeout()
   return files
 }
@@ -976,7 +990,9 @@ async function readDiff(
 /**
  * The rows of a `--raw -z` diff whose work tree file git has to read, as
  * its new id is all zeros, and that the runner cannot open: each with no
- * counts. A deleted file, a link and a submodule need no read.
+ * counts. A deleted file, a link and a submodule need no read. A path that
+ * is not a regular file or a link in the work tree (a FIFO, for example)
+ * counts as one that the runner cannot open: git cannot hash it.
  */
 async function unreadable(top: string, out: string): Promise<DiffFile[]> {
   const parts = out.split("\0")
@@ -996,12 +1012,18 @@ async function unreadable(top: string, out: string): Promise<DiffFile[]> {
     })
   }
   const open = await Promise.all(
-    read.map((file) =>
-      access(join(top, file.path), constants.R_OK).then(
-        () => true,
-        () => false,
-      ),
-    ),
+    read.map(async (file) => {
+      const path = join(top, file.path)
+      try {
+        const stat = await lstat(path)
+        if (stat.isSymbolicLink()) return true
+        if (!stat.isFile()) return false
+        await access(path, constants.R_OK)
+        return true
+      } catch {
+        return false
+      }
+    }),
   )
   return read.filter((_, i) => open[i] === false)
 }
@@ -1086,10 +1108,12 @@ export async function readChanges(
   }
   const own = head.code === 0 && ownBranch(base, current)
   const { config, drivers } = await noFilters(top, signal)
-  const diff = (rev: string) => readDiff(top, rev, signal, config)
+  const diff = (rev: string, head?: string) =>
+    readDiff(top, rev, signal, config, head)
   const [headDiff, baseDiff, others, ahead] = await Promise.all([
     diff(from),
-    mergeBase === null ? null : diff(mergeBase),
+    // The branch view adds the committed paths: a push sends them.
+    mergeBase === null ? null : diff(mergeBase, from),
     git(top, ["ls-files", "--others", "--exclude-standard", "-z"], signal),
     own
       ? aheadOf(top, remote?.exists === true ? remote.ref : mergeBase, signal)
