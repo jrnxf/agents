@@ -379,6 +379,7 @@ test("the push texts of a runner thread", () => {
         state: "failed",
         needsYou: true,
         stateSince: now - HOUR,
+        lastAt: now - HOUR,
       }),
       { key: "stop:log-1:3", title: "Fix the login", body: "Failed" },
     ],
@@ -388,6 +389,7 @@ test("the push texts of a runner thread", () => {
         state: "failed",
         needsYou: true,
         stateSince: now - HOUR,
+        lastAt: now - HOUR,
         lastResult: {
           turn: "turn-1",
           status: "success",
@@ -407,12 +409,83 @@ test("the push texts of a runner thread", () => {
           state: "failed",
           needsYou: true,
           stateSince: now - HOUR,
+          lastAt: now - HOUR,
           lastResult: null,
           seq: 5,
         },
         { seq: 5 },
       ),
       { key: "stop:log-1:5", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      // A runner start with no provider marks each thread failed, now.
+      "a provider gone on an old thread",
+      base([result("success")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now,
+        lastAt: now - 25 * HOUR,
+      }),
+      null,
+    ],
+    [
+      "a failed turn, by the facts",
+      base(
+        [result("error")],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR,
+          lastAt: now - HOUR,
+          lastResult: {
+            turn: "turn-1",
+            status: "error",
+            subtype: "error",
+            at: now - HOUR,
+          },
+          seq: 5,
+        },
+        { seq: 5 },
+      ),
+      { key: "entry:log-1:2", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      "a host stop from 2 days ago",
+      base([result("success")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now - 48 * HOUR,
+        lastAt: now - HOUR,
+      }),
+      null,
+    ],
+    [
+      "a host stop with an open card and no result",
+      base([approval("a1", "Bash")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now - HOUR,
+        lastAt: now - HOUR,
+      }),
+      { key: "entry:log-1:2", title: "Fix the login", body: "Wants to Bash" },
+    ],
+    [
+      // The owner stopped the turn: it did not fail, so the stop made the state.
+      "a cancelled turn, then a host stop",
+      base([result("error")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now - HOUR,
+        lastAt: now - HOUR,
+        lastResult: {
+          turn: "turn-1",
+          status: "error",
+          subtype: "error",
+          at: now - HOUR,
+          cancelled: true,
+        },
+      }),
+      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
     ],
     [
       "a thread with no title",
