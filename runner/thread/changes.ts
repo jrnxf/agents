@@ -388,9 +388,10 @@ export async function refsOf(
     base = { ref, name: ref.replace(/^refs\/(heads|remotes)\//, "") }
     break
   }
-  // The remote branch of the current branch: the ref that a push of the
-  // runner writes (`setUpstream` of git.ts). A pattern of `for-each-ref`
-  // matches a prefix, so only the exact line counts.
+  // The remote branch of the current branch, as the last fetch saw it. A
+  // push of the runner writes no ref (`setUpstream` of git.ts), so until
+  // the next fetch the count uses the merge base. A pattern of
+  // `for-each-ref` matches a prefix, so only the exact line counts.
   let remote: { ref: string; exists: boolean } | null = null
   if (current !== null) {
     const ref = current.replace(/^refs\/heads\//, "refs/remotes/origin/")
