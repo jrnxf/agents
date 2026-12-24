@@ -220,6 +220,14 @@ The `session` frame can carry `commands`: the commands and skills that the agent
 - A pick puts `/name ` in the draft. The agent expands the command itself, so the app sends plain text.
 - An app that does not know the field ignores it (rule 7).
 
+#### The owner's git fields
+
+The owner's git buttons (owner git spec 5.7) add five optional fields. An app that does not know them ignores them (rule 7).
+
+- `changes` gets `ahead` (the commits that wait for a push), `filtered` (the changed paths that have a git filter), `head` (the full id of `HEAD`) and `current` (the short name of the current branch). The runner leaves `ahead` and `head` out on the base branch, on a detached `HEAD`, and when it has no owner git.
+- The `session` frame can carry `gitDraft`, the last draft that a `git.draft` asked for: `kind`, `command`, `state` (`drafting`, `ready` or `failed`), and the text fields. A `gitDraft` that an app cannot read counts as no draft. The schema is `gitDraftSchema` in `chat/protocol/schema.ts`.
+- The refusal codes `turn_running`, `head_moved` and `clean_filter` are in `REFUSAL` of `chat/protocol/commands.ts`.
+
 ### 5.4 How an app reads a thread
 
 An app reads a thread from a source with one call, as today: `GET /v1/threads/:thread/events`, an SSE stream. The frames are the session frames of today: `clock`, `session`, each entry as an `event` frame with its cursor, `snapshot`, `live`, the deltas, and `reset`.
@@ -256,6 +264,10 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `pr.merge` | `repository`, `number` and `when`: `now`, `green` (merge when the checks pass) or `off` (take back "merge when green"). Optional: `head`, the head commit that the owner saw. The runner then merges only that commit | New (tools for threads spec 5.9) |
 | `pr.ready` | `repository` and `number`. The pull request leaves the draft state | New (tools for threads spec 5.9) |
 | `pr.fix` | `repository`, `number` and `on`, a boolean: auto-fix of the pull request on or off | New (tools for threads spec 5.9) |
+| `git.draft` | `kind`: `commit` or `pr`. For a commit, `paths`, the ticked paths. The answer comes in the session field `gitDraft` | New (owner git spec 5.4). The runner refuses it with `command_unknown` until owner git issue 04 |
+| `git.commit` | `paths` (one or more), `message` and `head`, the full id of `HEAD` that the owner saw | New (owner git spec 5.2). Refused with `command_unknown` until owner git issue 02 |
+| `git.push` | `head` | New (owner git spec 5.3). Refused with `command_unknown` until owner git issue 03 |
+| `pr.create` | `title`, `body`, `draft` (a boolean) and `head` | New (owner git spec 5.3). Refused with `command_unknown` until owner git issue 03 |
 
 The three `pr.*` commands have their own schema, `prCommandSchema` in `chat/protocol/commands.ts`. No runner runs them yet, so they are not in `commandSchema`: a runner of today answers each one with a refused receipt, code `command_unknown`. The task that adds their handler moves them into `commandSchema`. Only the tool server, the watch and the hub may set `from`. The hub sets only the `device` kind (section 5.2), from the credential of the command. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
 

@@ -1234,10 +1234,14 @@ describe("the thread host", () => {
       kind: "start",
       message: { attachments: [{ id: small.id }, { id: big.id }] },
     })
-    const over = (attachments: AttachmentRef[]): Command => ({
-      ...send(h, "over"),
-      draft: { id: crypto.randomUUID(), text: "over", attachments },
-    })
+    const over = (attachments: AttachmentRef[]): Command => {
+      const command = send(h, "over")
+      if (command.type !== "message.send") throw new Error("Not a send.")
+      return {
+        ...command,
+        draft: { id: crypto.randomUUID(), text: "over", attachments },
+      }
+    }
     for (const [attachments, code] of [
       [Array.from({ length: 101 }, () => small), REFUSAL.attachmentsTooLarge],
       // 81 MiB in all, from the sizes of the rows.

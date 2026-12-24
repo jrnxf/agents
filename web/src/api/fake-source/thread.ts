@@ -491,6 +491,10 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       return accepted(command)
     case "turn.retry":
     case "thread.delete":
+    case "git.draft":
+    case "git.commit":
+    case "git.push":
+    case "pr.create":
       return notYet(command)
   }
 }

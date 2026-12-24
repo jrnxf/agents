@@ -502,10 +502,24 @@ export type PlaceFileList = { files: PlaceFile[]; more: number }
  * - branch: the work tree against the merge-base of `HEAD` with the base
  *   branch, so a commit does not empty it. `base` names that branch. Left
  *   out when the place has no base branch: the two views would be the same.
+ * - ahead: the commits that wait for a push: those of the current branch
+ *   that its remote branch does not have, or, with no remote branch, those
+ *   since the merge-base with the base branch.
+ * - filtered: the changed paths that have a git filter, which an owner
+ *   commit refuses (owner git spec 5.2).
+ * - head: the full id of `HEAD`. Each git command of the owner sends it back.
+ * - current: the short name of the current branch, such as `feat/zones`.
+ *
+ * The runner leaves `ahead` and `head` out on the base branch, on a detached
+ * `HEAD`, and when it has no owner git. Then the app shows no git step.
  */
 export type PlaceChanges = {
   uncommitted: PlaceFileList
   branch?: PlaceFileList & { base: string }
+  ahead?: number
+  filtered?: string[]
+  head?: string
+  current?: string
 }
 
 /** The most files of one view of `PlaceChanges`. */
@@ -525,6 +539,31 @@ export type SlashCommand = {
   description: string
   hint?: string
   source: "agent" | "repository" | "user" | "plugin" | "skill"
+}
+
+/**
+ * The draft of a commit message or of a pull request text, for the dialog
+ * of the owner's git buttons (owner git spec 5.4). Not in the log.
+ * - command: the id of the `git.draft` command that asked for it, so a
+ *   dialog fills only from its own ask.
+ * - subject (a commit) or title (a pull request), and body: the text, when
+ *   the state is `ready`.
+ * - paths: the ticked paths that the model read, for a commit.
+ * - cut: the files whose text was cut to its cap.
+ * - chars: the characters of diff that the model read.
+ * - model: the id of the model, such as `claude-haiku-5-5`.
+ */
+export type GitDraft = {
+  kind: "commit" | "pr"
+  command: string
+  state: "drafting" | "ready" | "failed"
+  subject?: string
+  title?: string
+  body?: string
+  paths?: string[]
+  cut?: string[]
+  chars?: number
+  model?: string
 }
 
 /** The state of the session, as the `session` frame gives it. */
@@ -551,6 +590,11 @@ export type SessionInfo = {
    * menu. Not in the log. Left out when the driver gave none yet.
    */
   commands?: SlashCommand[]
+  /**
+   * The last draft that a `git.draft` of the thread asked for (owner git
+   * spec 5.4). Not in the log. Left out when the thread has no draft.
+   */
+  gitDraft?: GitDraft
 }
 
 /** The block of text or thinking that is open now. */

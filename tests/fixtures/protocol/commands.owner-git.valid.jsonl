@@ -1,0 +1,4 @@
+{"id":"7a1c3e5f-2b4d-4f6a-8c0e-1d3f5a7b9ce0","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"git.draft","kind":"commit","paths":["src/a.ts"]}
+{"id":"7a1c3e5f-2b4d-4f6a-8c0e-1d3f5a7b9ce1","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"git.commit","paths":["src/a.ts"],"message":"Fix the zone\n\nBody","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"id":"7a1c3e5f-2b4d-4f6a-8c0e-1d3f5a7b9ce2","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"git.push","head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"id":"7a1c3e5f-2b4d-4f6a-8c0e-1d3f5a7b9ce3","thread":"0b9f5c1e-8c0e-4f43-9a51-3f1f1d6c2a10","type":"pr.create","title":"Fix the zone","body":"","draft":true,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
