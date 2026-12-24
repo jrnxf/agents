@@ -250,8 +250,9 @@ describe("threadTurns", () => {
       body: "On the",
       streaming: true,
     })
-    // The text shows the work, so no row shows under it.
+    // The text shows the work, so it takes the place of the row.
     expect(streaming?.liveStep).toBeNull()
+    expect(streaming?.liveText).toBe(true)
     expect(streaming?.steps).toEqual([])
 
     // A call after the text keeps the text in view, above the call.
@@ -282,49 +283,74 @@ describe("threadTurns", () => {
     expect(called?.liveStep?.verb).toBe("Run")
   })
 
-  test("the live row stays until the first word, then waits 750ms after a text", () => {
+  test("the live row says Thinking only while a thinking step streams", () => {
+    // The owner's bug: "Thinking" showed from Send and in each gap, then
+    // went away when a word or a call came, so it showed only to go away.
     const start: Line[] = [
       { turn: "a", at: 0, body: message("Which is least loved?") },
       { turn: "a", at: 0, body: runStart() },
     ]
-    // No step yet: the row says Thinking.
+    // No step yet: no row.
     const [fresh] = threadTurns({ log: play(start), now: 1 * s, clock })
-    expect(fresh?.liveStep?.verb).toBe("Thinking")
-    // A text with no word yet keeps the row, so the row and the first line
-    // swap in one frame.
-    const opened: Line[] = [
+    expect(fresh?.liveStep).toBeNull()
+    expect(fresh?.liveText).toBe(false)
+    // A thinking step streams: Thinking.
+    const thinks: Line[] = [
       ...start,
       {
         turn: "a",
         at: 1 * s,
-        body: { type: "step.start", step: 1, kind: "text" },
+        body: { type: "step.start", step: 1, kind: "thinking" },
       },
     ]
-    const [empty] = threadTurns({ log: play(opened), now: 2 * s, clock })
-    expect(empty?.liveStep?.verb).toBe("Thinking")
-    // After the text ends, a short pause shows no word, then Thinking.
-    const ended = play([
-      ...opened,
+    const [thinking] = threadTurns({ log: play(thinks), now: 2 * s, clock })
+    expect(thinking?.liveStep?.verb).toBe("Thinking")
+    // The thought ends and a text opens with no word yet: no row, and the
+    // text has not taken its place yet.
+    const opened: Line[] = [
+      ...thinks,
       {
         turn: "a",
         at: 3 * s,
         body: {
           type: "step.end",
           step: 1,
-          kind: "text",
+          kind: "thinking",
           status: "done",
           durationMs: 2 * s,
+        },
+      },
+      {
+        turn: "a",
+        at: 3 * s,
+        body: { type: "step.start", step: 2, kind: "text" },
+      },
+    ]
+    const [empty] = threadTurns({ log: play(opened), now: 3 * s, clock })
+    expect(empty?.liveStep).toBeNull()
+    expect(empty?.liveText).toBe(false)
+    // After the text ends, no Thinking fills the gap.
+    const ended = play([
+      ...opened,
+      {
+        turn: "a",
+        at: 4 * s,
+        body: {
+          type: "step.end",
+          step: 2,
+          kind: "text",
+          status: "done",
+          durationMs: 1 * s,
           text: "Let me look.",
         },
       },
     ])
-    const quiet = threadTurns({ log: ended, now: 3 * s + 500, clock })[0]
-    expect(quiet?.liveStep).toBeNull()
-    const later = threadTurns({ log: ended, now: 3 * s + 800, clock })[0]
-    expect(later?.liveStep?.verb).toBe("Thinking")
+    const [gap] = threadTurns({ log: ended, now: 9 * s, clock })
+    expect(gap?.liveStep).toBeNull()
+    expect(gap?.liveText).toBe(false)
   })
 
-  test("a call says Thinking until its input comes, never a bare verb", () => {
+  test("a call shows no word until its input comes, never a bare verb", () => {
     // A real Claude call opens its step before its input, and the model
     // writes the input for 444ms to 6.9s. The verb and the argument come
     // from the input, so the row said a bare "Run" in that time.
@@ -335,9 +361,9 @@ describe("threadTurns", () => {
       { turn: "a", at: 0, body: runStart() },
       open,
     ]
-    const [bare] = threadTurns({ log: play(start), now: 1 * s, clock })
-    expect(bare?.liveStep?.key).toBe("thinking")
-    expect(bare?.liveStep?.verb).toBe("Thinking")
+    const [bare] = threadTurns({ log: play(start), now: 3 * s, clock })
+    expect(bare?.liveStep).toBeNull()
+    expect(bare?.liveText).toBe(false)
     // The row counts the reveal of the call from here, so a call that ends
     // soon after its input still shows.
     expect(bare?.liveOpening).toBe("step:1")
@@ -372,36 +398,6 @@ describe("threadTurns", () => {
     expect(turn?.liveStep?.key).toBe("step:1")
     expect(turn?.liveStep?.argument).toContain("bun test long")
     expect(turn?.liveOpening).toBe("step:2")
-  })
-
-  test("a call right after a text keeps no row until its input comes", () => {
-    // A text cleared the row, the next call opened with no input, and
-    // "Thinking" showed at 300ms and held 600ms. So a call whose input came
-    // 1.1s after its open and that ran 196ms never showed.
-    const [open, input] = bash("a", 2, "bun run lint", 3 * s)
-    if (open === undefined || input === undefined) throw new Error("no call")
-    const start: Line[] = [
-      { turn: "a", at: 0, body: message("Lint it") },
-      { turn: "a", at: 0, body: runStart() },
-      ...say("a", 1, "I run the lint now.", 2 * s - 3),
-      open,
-    ]
-    const [quiet] = threadTurns({ log: play(start), now: 3 * s + 900, clock })
-    expect(quiet?.liveStep).toBeNull()
-    // The row still counts the reveal of the call from its open.
-    expect(quiet?.liveOpening).toBe("step:2")
-    // A "Thinking" that still shows keeps its place in the wait.
-    expect(quiet?.liveQuiet).toBe(true)
-    const [full] = threadTurns({
-      log: play([...start, { ...input, at: 3 * s + 950 }]),
-      now: 3 * s + 950,
-      clock,
-    })
-    expect(full?.liveStep?.key).toBe("step:2")
-    // With no input after the wait, the row says Thinking.
-    const [late] = threadTurns({ log: play(start), now: 4 * s, clock })
-    expect(late?.liveStep?.verb).toBe("Thinking")
-    expect(late?.liveQuiet).toBe(false)
   })
 
   test("a waiting question shows once: no live row repeats the card", () => {
