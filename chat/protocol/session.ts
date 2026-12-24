@@ -506,7 +506,9 @@ export type PlaceFileList = { files: PlaceFile[]; more: number }
  *   that its remote branch does not have, or, with no remote branch, those
  *   since the merge-base with the base branch.
  * - filtered: the changed paths that have a git filter, which an owner
- *   commit refuses (owner git spec 5.2).
+ *   commit refuses (owner git spec 5.2). Only paths of the listed files of
+ *   the `uncommitted` view, so it never holds more than `PLACE_FILES_CAP`
+ *   paths.
  * - head: the full id of `HEAD`. Each git command of the owner sends it back.
  * - current: the short name of the current branch, such as `feat/zones`.
  *
