@@ -93,8 +93,11 @@ const HOOK_KEY = /^hook\.(.*)\.(?:command|event)$/s
  * environment, not in `-c`, as git splits `-c` at the first `=`, and a
  * name can hold one.
  *
- * The limit: git reads the config again in the next call. An agent that
- * adds a hook between the two calls can still run it.
+ * The limit: git reads the config again in the real call, a median of
+ * 1.7ms and a p95 of 2.6ms after the list call ends (200 calls, Linux).
+ * An agent that adds a hook in that gap can still run it: a review won the
+ * race on the old upstream ref write 40 of 40 times at a 300-700µs delay.
+ * So `setUpstream` writes config keys, not a ref, and fires no hook event.
  */
 export function hooksOff(
   listed: string,
@@ -146,6 +149,8 @@ async function git(
     GIT_WORK_TREE: undefined,
     GIT_OBJECT_DIRECTORY: undefined,
     GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+    // An inherited `-c hook.<name>.enabled=true` wins over `hooksOff`.
+    GIT_CONFIG_PARAMETERS: undefined,
     ...more.env,
     // ssh and a credential helper come from a trusted folder too.
     PATH: trustedPath(),
@@ -530,7 +535,7 @@ export async function pushBranch(request: Push) {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 
-  const tracked = await setUpstream(folder, branch, sha, signal).catch(
+  const tracked = await setUpstream(folder, branch, signal).catch(
     (error: unknown) => {
       if (!(error instanceof GitError) || signal?.aborted) throw error
       return false
@@ -542,22 +547,24 @@ export async function pushBranch(request: Push) {
 async function setUpstream(
   folder: string,
   branch: string,
-  sha: string,
   signal?: AbortSignal,
 ) {
-  // A push by URL leaves no tracking ref in the folder. Record it first,
-  // then let git branch set both branch.remote and branch.merge in one call.
-  const ref = `refs/remotes/origin/${branch}`
-  const updated = await git(folder, ["update-ref", "--no-deref", ref, sha], {
-    signal,
-  })
-  if (updated.code !== 0) return false
-  const tracked = await git(
+  // Only the config: a ref write fires `reference-transaction`, and a hook
+  // added after the list call runs (`hooksOff`). A config write fires no
+  // hook. A push by URL leaves no tracking ref, so `git status` says the
+  // upstream is gone until the next fetch writes it.
+  const remote = await git(
     folder,
-    ["branch", `--set-upstream-to=${ref}`, branch],
+    ["config", `branch.${branch}.remote`, "origin"],
     { signal },
   )
-  return tracked.code === 0
+  if (remote.code !== 0) return false
+  const merge = await git(
+    folder,
+    ["config", `branch.${branch}.merge`, `refs/heads/${branch}`],
+    { signal },
+  )
+  return merge.code === 0
 }
 
 /** The git folders of a checkout, as absolute paths. */

@@ -413,9 +413,14 @@ test("pr.open runs the SSH command of the folder", async () => {
 
   expect(existsSync(mark)).toBe(false)
   expect(tip(s.remote, "feature")).toBe(git(s.work, "rev-parse", "HEAD"))
-  expect(git(s.work, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe(
-    "origin/feature",
-  )
+  expect(
+    git(
+      s.work,
+      "for-each-ref",
+      "--format=%(upstream:short)",
+      "refs/heads/feature",
+    ),
+  ).toBe("origin/feature")
 })
 
 test("pr.open runs a pre-push hook that the agent wrote", async () => {
@@ -436,7 +441,8 @@ test("pr.open runs a pre-push hook that the agent wrote", async () => {
 
 test("pr.open runs a config hook that the agent wrote", async () => {
   // Bug: git 2.54 runs a hook of the config (`hook.<name>.command`) despite
-  // `core.hooksPath=/dev/null`, so the upstream ref write ran it.
+  // `core.hooksPath=/dev/null`, so the upstream ref write ran it. A hook
+  // added after the list call still runs, so the runner writes no ref.
   const s = setup()
   const id = await thread(s)
   feature(s)
@@ -448,6 +454,7 @@ test("pr.open runs a config hook that the agent wrote", async () => {
 
   expect(tip(s.remote, "feature")).not.toBeNull()
   expect(existsSync(mark)).toBe(false)
+  expect(git(s.work, "for-each-ref", "refs/remotes/origin/feature")).toBe("")
 })
 
 test("pr.open moves a branch of the remote that is not the default one", async () => {
@@ -608,7 +615,8 @@ test("a failure to set the upstream after a push blocks pull request creation", 
   const s = setup()
   const id = await thread(s)
   feature(s)
-  git(s.work, "config", "--unset-all", "remote.origin.fetch")
+  // A held lock of the config fails the upstream write, after the push.
+  writeFileSync(join(s.work, ".git", "config.lock"), "")
 
   const opened = await call(s, id, "open", { title: "Fix the widgets" })
 
