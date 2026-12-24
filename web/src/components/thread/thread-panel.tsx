@@ -65,6 +65,7 @@ import {
 } from "@/components/ui/collapsible"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { OpenPathContext } from "@/lib/editor"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -588,10 +589,14 @@ function FileMark({
 function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   const { name, folder } = splitPath(file.path)
   const open = view === "branch" && file.uncommitted
+  // "Open in" (desktop shell issue 17): in the shell, for a thread of this
+  // Mac. The path is relative to the top of the repository. A click on the
+  // row stays free for the full-screen review.
+  const openPath = React.useContext(OpenPathContext)
   return (
     <li
       title={open ? `${file.path} · not committed` : file.path}
-      className="-mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
+      className="group/file -mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
       <span className="max-w-[62%] shrink-0 truncate font-mono text-xs">
         {name}
@@ -616,6 +621,22 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       ) : (
         <Counts added={file.added} removed={file.removed} className={COUNTS} />
       )}
+      {openPath !== null &&
+        (file.isDeleted ? (
+          <span aria-hidden className="size-6 shrink-0" />
+        ) : (
+          <span className="flex shrink-0 opacity-0 group-hover/file:opacity-100 focus-within:opacity-100">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              data-slot="thread-panel-open-file"
+              aria-label={`Open ${name} in the editor`}
+              onClick={() => openPath({ path: file.path, base: "top" })}
+            >
+              <ExternalLinkIcon />
+            </Button>
+          </span>
+        ))}
     </li>
   )
 }

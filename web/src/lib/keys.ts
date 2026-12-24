@@ -145,6 +145,15 @@ export const keyTable = [
     action: "Snooze until tomorrow",
     places: ["thread", "full-list"],
   },
+  // "Open in" of the thread view (desktop shell issue 17): the split button
+  // binds it. A browser has no way to start an editor.
+  {
+    id: "open-in-editor",
+    chord: { key: "o", mod: true },
+    action: "Open the folder in the editor",
+    places: ["thread"],
+    shellOnly: true,
+  },
   {
     id: "list-up",
     chord: { key: "arrowup" },
