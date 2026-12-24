@@ -51,12 +51,13 @@ export class FolderTooWide extends Error {
  * What the trust rule says about a folder: a mark covers it (with its real
  * path), no mark covers it, the agent of another thread can write the git
  * folder of its repository (with the real folder of that thread as
- * `writer`), or it is not a folder on the Mac.
+ * `writer`, and the config key that names the path it can write as `key`,
+ * or null), or it is not a folder on the Mac.
  */
 export type Trust =
   | { kind: "trusted"; folder: string }
   | { kind: "untrusted" }
-  | { kind: "exposed"; folder: string; writer: string }
+  | { kind: "exposed"; folder: string; writer: string; key: string | null }
   | { kind: "missing" }
 
 /** The `owner/name` of the `origin` remote of a folder, or null. */
@@ -178,16 +179,18 @@ export function makeRepositories(
       const others = threadFolders(store).filter((folder) => folder !== real)
       const folders = [real, ...others]
       const writer = (path: string) => writerOf(folders, path)
-      let exposed: string | null = null
+      let exposed: { writer: string; key: string | null } | null = null
       for (const row of store.repositories()) {
         if (row.trustedAt === null) continue
         const owned = ownPath(real, row.folder, writer)
         if (owned.own) return { kind: "trusted", folder: real }
-        exposed ??= owned.writer
+        if (exposed === null && owned.writer !== null) {
+          exposed = { writer: owned.writer, key: owned.key }
+        }
       }
       return exposed === null
         ? { kind: "untrusted" }
-        : { kind: "exposed", folder: real, writer: exposed }
+        : { kind: "exposed", folder: real, ...exposed }
     },
 
     // The row comes first, and the read of git after it only updates it:

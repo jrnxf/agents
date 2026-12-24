@@ -28,6 +28,10 @@ import { ownerTool, trustedPath } from "../system/tools"
  * `remote.<name>.vcs` holds a `/`, which makes git run `git-remote-<vcs>`
  * as a path. `commands` is true when the config holds a command: a key
  * whose value git runs, or an `ext::` address, whose words git runs.
+ * `keys` gives the first key that names each path, as git spells it: the
+ * section and the name in lower case, and a quoted subsection as the config
+ * spells it (`core.hookspath`, `filter.LFSx.clean`). Git folds an old-style
+ * subsection (`[filter.LFSx]`) to lower case, and the key follows git.
  */
 export type ConfigPaths = {
   files: string[]
@@ -35,6 +39,7 @@ export type ConfigPaths = {
   programs: string[]
   unsafe: boolean
   commands: boolean
+  keys: Map<string, string>
 }
 
 /**
@@ -249,6 +254,10 @@ export function configPaths(text: string, home: string): ConfigPaths {
   const files = new Set<string>()
   const hooks = new Set<string>()
   const programs = new Set<string>()
+  const keys = new Map<string, string>()
+  const keyOf = (paths: Iterable<string>, key: string) => {
+    for (const path of paths) if (!keys.has(path)) keys.set(path, key)
+  }
   let unsafe = false
   let commands = false
   for (let at = 0; at + 1 < fields.length; at += 2) {
@@ -258,8 +267,11 @@ export function configPaths(text: string, home: string): ConfigPaths {
     const file = origin.slice("file:".length)
     files.add(file)
     const cut = entry.indexOf("\n")
-    // Git gives the section and the name in lower case, and the subsection
-    // (`url.<base>.insteadOf`) as the config spells it.
+    // Git gives the section and the name in lower case, and a quoted
+    // subsection (`url.<base>.insteadOf`) as the config spells it. Git folds
+    // an old-style subsection (`[filter.LFSx]`) to lower case.
+    // The rule matches `key`, and `keys` keeps `named`, the spelling that
+    // `git config --unset` takes.
     const named = cut < 0 ? entry : entry.slice(0, cut)
     const key = named.toLowerCase()
     const value = cut < 0 ? "" : entry.slice(cut + 1)
@@ -291,6 +303,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     if (ext !== null) {
       const words = extWordsOf(ext.slice(EXT.length))
       if (words === null || !addPrograms(words, home, programs)) unsafe = true
+      keyOf(programs, named)
       commands = true
       continue
     }
@@ -320,9 +333,12 @@ export function configPaths(text: string, home: string): ConfigPaths {
     }
     const path = expandHome(value, home)
     if (key === "include.path") {
-      files.add(path.startsWith("/") ? path : `${folderOf(file)}/${path}`)
+      const included = path.startsWith("/") ? path : `${folderOf(file)}/${path}`
+      files.add(included)
+      keyOf([included], named)
     } else if (key === "core.hookspath") {
       hooks.add(path)
+      keyOf([path], named)
     } else if (
       COMMAND_KEY.test(key) ||
       (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
@@ -332,6 +348,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
       if (/^[%:]\(/.test(value) || !addCommand(value, home, programs)) {
         unsafe = true
       }
+      keyOf(programs, named)
       commands = true
     }
   }
@@ -341,6 +358,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     programs: [...programs],
     unsafe,
     commands,
+    keys,
   }
 }
 
