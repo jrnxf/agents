@@ -238,6 +238,8 @@ export function RepositoryPicker({
                 <Skeleton className="absolute inset-0" />
               </span>
             ) : picked === null ? (
+              <span className="truncate">Select repository</span>
+            ) : (
               <span className={monoName}>{picked.name}</span>
             )}
             <Chevron />
