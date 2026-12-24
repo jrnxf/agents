@@ -174,10 +174,8 @@ export async function checkUpgrade(
   }
   if (status === 403) {
     // The peer rule and the Host check of the guard both answer 403
-    // `forbidden`, so the log names no cause.
-    log(
-      `The hub at ${paired.url} refused the line (403). The runner is still paired, and tries again with the backoff.`,
-    )
+    // `forbidden`. No log here: the line client logs once for each run of
+    // them, as a hub that keeps answering 403 gets a try at most each 5s.
     return "retry"
   }
   return "other"
