@@ -28,6 +28,7 @@ import { createFakeRunner } from "../runtime/fake-runner"
 import {
   startThreadPush,
   threadPushOf,
+  type ThreadPush,
   type ThreadPushInput,
 } from "./thread-push"
 import { loadConfig } from "@/platform/config"
@@ -327,7 +328,7 @@ test("the push texts of a runner thread", () => {
     state: "pending",
   }
   const waiting = { state: "waiting", needsYou: true } as const
-  const cases: [string, ThreadPushInput, unknown][] = [
+  const cases: [string, ThreadPushInput, ThreadPush | null][] = [
     [
       "an approval: the tool name only",
       base([secret], waiting),
