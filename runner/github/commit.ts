@@ -1,0 +1,323 @@
+// The owner commit (owner git spec 5.2, issue 02): the runner commits the
+// ticked paths of a place with the owner's name, and runs no program of the
+// folder, but for the known limits below.
+//
+// - The commit is plumbing on a temporary index: `read-tree` of the checked
+//   head, `update-index` of the ticked paths, `write-tree` and
+//   `commit-tree`. Then `update-ref` moves the branch only if it is still at
+//   the checked head, so a branch that moved is refused, never overwritten.
+//   Plumbing runs no commit hook and reads no `commit.cleanup` or
+//   `commit.template`. `commit-tree` reads no `commit.gpgSign`, and
+//   `--no-gpg-sign` is a second guard. SAFE_CONFIG stops each hook of the
+//   hooks folder, and `hooksOff` in `git()` of git.ts turns off each hook of
+//   the config that its list call finds.
+// - The repository is the folder's own: a `.git` folder, or a linked
+//   worktree that its clone vouches for (`objectStore`, as for a push). The
+//   later calls name it with `GIT_DIR` and `GIT_WORK_TREE`, so the `.git`
+//   file of a linked worktree that changes after the check moves no read and
+//   not the commit.
+// - The name and email come from the global, then the system config, never
+//   from the repo's config, which an agent can write. They go in the
+//   environment keys, which win over an `author.name` of the repo.
+// - `GIT_LITERAL_PATHSPECS=1` makes each path a plain name, so a ticked
+//   `[id].tsx` is not a glob.
+// - A path whose filter runs a `clean` or `process` command is refused, and
+//   the `noFilters` keys turn off each driver for the calls that remain.
+//
+// The known limits: an agent process can still add a filter driver between
+// the filter check and `update-index` (as in the reads of changes.ts). It
+// can also add a hook of the config between the list call and the real call
+// of `git()`, and that hook can then run (see the limit of `hooksOff` in
+// git.ts). In a regular clone, `GIT_DIR` names `<top>/.git`, a path in the
+// folder. An agent process that swaps that `.git` folder for a link or
+// another folder after the check still moves the later calls and the
+// commit. Only a sandbox that keeps the top `.git` read-only stops it.
+
+import {
+  PLACE_FILES_CAP,
+  REFUSAL,
+  type Command,
+  type Refusal,
+  type ThreadPlace,
+} from "@jrnxf/agents/chat/protocol"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import {
+  CHANGES_LIMIT_MS,
+  filteredPaths,
+  locate,
+  noFilters,
+  ownBranch,
+  refsOf,
+} from "../thread/changes"
+import { git, GitError, objectStore } from "./git"
+
+/** A refusal of a failed git step, with the sentence for the owner. */
+function failed(message: string): Refusal {
+  return { code: REFUSAL.gitFailed, message }
+}
+
+/**
+ * Why a ticked path cannot go to git, or null. A path comes from the top of
+ * the work tree, as the changes list it: never absolute, never an option,
+ * and with no `..`, `.` or empty part.
+ */
+function pathProblem(path: string): string | null {
+  const outside = path.startsWith("/") || path.includes("\0")
+  const parts = path.split("/")
+  if (
+    outside ||
+    path.startsWith("-") ||
+    parts.some((part) => part === "" || part === "." || part === "..")
+  ) {
+    return `A ticked path is outside the work tree: ${path}.`
+  }
+  return null
+}
+
+/**
+ * The message as `git commit -F` cleans it (`git stripspace`): no space at
+ * the end of a line, no blank line at either end, no two blank lines in a
+ * row, and a new line at the end. It is empty when only space is left.
+ */
+export function cleanMessage(text: string): string {
+  const kept: string[] = []
+  for (const line of text.split("\n")) {
+    const bare = line.replace(/[ \t\r]+$/, "")
+    if (bare === "" && (kept.length === 0 || kept.at(-1) === "")) continue
+    kept.push(bare)
+  }
+  while (kept.at(-1) === "") kept.pop()
+  return kept.length === 0 ? "" : `${kept.join("\n")}\n`
+}
+
+/**
+ * The longest subject in the reflog entry, in bytes. `git commit` writes
+ * the whole subject, but `update-ref` takes it as one argument, and Linux
+ * refuses an argument of 131,072 bytes or more.
+ */
+const REFLOG_SUBJECT_BYTES = 65_536
+
+/** The subject, cut at a whole character to `REFLOG_SUBJECT_BYTES`. */
+function reflogSubject(subject: string): string {
+  let bytes = 0
+  let end = 0
+  for (const char of subject) {
+    bytes += Buffer.byteLength(char)
+    if (bytes > REFLOG_SUBJECT_BYTES) break
+    end += char.length
+  }
+  return subject.slice(0, end)
+}
+
+/** The first value of a key in the global, then the system config. */
+async function ownerValue(
+  folder: string,
+  key: string,
+  env: Record<string, string>,
+): Promise<string | null> {
+  for (const scope of ["--global", "--system"]) {
+    const found = await git(
+      folder,
+      ["config", scope, "--includes", "--get", key],
+      { env },
+    )
+    const value = found.out.trim()
+    if (found.code === 0 && value !== "") return value
+  }
+  return null
+}
+
+/**
+ * Makes an owner commit of the ticked paths of the place. It gives null when
+ * the commit landed, and a refusal otherwise. It never throws: a throw would
+ * stop the host.
+ */
+export async function ownerCommit(
+  command: Extract<Command, { type: "git.commit" }>,
+  place: ThreadPlace,
+): Promise<Refusal | null> {
+  try {
+    return await commit(command, place)
+  } catch (error) {
+    return failed(
+      error instanceof GitError
+        ? error.message
+        : "The owner commit failed. Look at the changes again.",
+    )
+  }
+}
+
+async function commit(
+  command: Extract<Command, { type: "git.commit" }>,
+  place: ThreadPlace,
+): Promise<Refusal | null> {
+  const { folder } = place
+  if (folder === undefined) return failed("This thread has no folder.")
+  const paths = [...new Set(command.paths)]
+  for (const path of paths) {
+    const problem = pathProblem(path)
+    if (problem !== null) return failed(problem)
+  }
+  if (paths.length > PLACE_FILES_CAP) {
+    return failed(`Tick at most ${PLACE_FILES_CAP} files.`)
+  }
+
+  const signal = AbortSignal.timeout(CHANGES_LIMIT_MS)
+  const tree = await locate(folder, signal)
+  if (tree === null) {
+    return failed("The folder of this thread is in no git work tree.")
+  }
+  const { top } = tree
+  const vouched = await objectStore(
+    top,
+    `${tree.gitDir}\n${tree.commonDir}\n`,
+  ).catch(() => null)
+  if (vouched === null) {
+    return failed(
+      "Use a regular clone or a linked git worktree for this folder.",
+    )
+  }
+  const repository = { GIT_DIR: tree.gitDir, GIT_WORK_TREE: top }
+  const head = await git(
+    top,
+    ["rev-parse", "-q", "--verify", "HEAD^{commit}"],
+    { env: repository },
+  )
+  if (head.code !== 0 || head.out.trim() !== command.head) {
+    return {
+      code: REFUSAL.headMoved,
+      message: "The branch moved since you looked. Look at the changes again.",
+    }
+  }
+  const { base, current } = await refsOf(top, signal, repository)
+  // HEAD can name any ref under `refs/`: the commit moves only a branch.
+  if (
+    current === null ||
+    !current.startsWith("refs/heads/") ||
+    !ownBranch(base, current)
+  ) {
+    return {
+      code: REFUSAL.headMoved,
+      message:
+        "HEAD is on the base branch or detached, so the runner does not commit here.",
+    }
+  }
+  const { config, drivers } = await noFilters(top, signal, repository)
+  const [filtered] = await filteredPaths(
+    top,
+    paths,
+    drivers,
+    signal,
+    repository,
+  )
+  if (filtered !== undefined) {
+    return {
+      code: REFUSAL.cleanFilter,
+      message: `${filtered} uses a git filter. Commit it from a terminal.`,
+    }
+  }
+
+  const name = await ownerValue(top, "user.name", repository)
+  const email = await ownerValue(top, "user.email", repository)
+  if (name === null || email === null) {
+    return failed(
+      "Set user.name and user.email in your global git config, then commit again.",
+    )
+  }
+
+  const env = {
+    ...config,
+    ...repository,
+    GIT_LITERAL_PATHSPECS: "1",
+    GIT_AUTHOR_NAME: name,
+    GIT_AUTHOR_EMAIL: email,
+    GIT_COMMITTER_NAME: name,
+    GIT_COMMITTER_EMAIL: email,
+  }
+  const message = cleanMessage(command.message)
+  const subject = message.split("\n")[0] ?? ""
+  if (subject === "") return failed("The message is empty.")
+  const scratch = await mkdtemp(join(tmpdir(), "owner-commit-"))
+  try {
+    const index = { ...env, GIT_INDEX_FILE: join(scratch, "index") }
+    const read = await git(top, ["read-tree", command.head], { env: index })
+    if (read.code !== 0) return failed("git read-tree failed.")
+    // A missing path leaves the index, a new one joins it. A folder that is
+    // not a submodule fails: git takes no folder in `update-index`.
+    const updated = await git(
+      top,
+      ["update-index", "--add", "--remove", "-z", "--stdin"],
+      { env: index, input: paths.map((path) => `${path}\0`).join("") },
+    )
+    if (updated.code !== 0) {
+      return failed(
+        "A ticked path is a folder, or git cannot read it. Tick the files in a folder.",
+      )
+    }
+    const written = await git(top, ["write-tree"], { env: index })
+    const before = await git(top, ["rev-parse", `${command.head}^{tree}`], {
+      env,
+    })
+    if (written.code !== 0 || before.code !== 0) {
+      return failed("git write-tree failed.")
+    }
+    if (written.out.trim() === before.out.trim()) {
+      return failed("No ticked file has a change to commit.")
+    }
+    const made = await git(
+      top,
+      [
+        "commit-tree",
+        "--no-gpg-sign",
+        written.out.trim(),
+        "-p",
+        command.head,
+        "-F",
+        "-",
+      ],
+      { env, input: message },
+    )
+    if (made.code !== 0) return failed("git commit-tree failed.")
+    const moved = await git(
+      top,
+      [
+        "update-ref",
+        "-m",
+        `commit: ${reflogSubject(subject)}`,
+        current,
+        made.out.trim(),
+        command.head,
+      ],
+      { env },
+    )
+    if (moved.code !== 0) {
+      // The new commit stays with no ref. `git gc` prunes it once it is
+      // older than `gc.pruneExpire`, two weeks by default.
+      return {
+        code: REFUSAL.headMoved,
+        message:
+          "The branch moved since you looked. Look at the changes again.",
+      }
+    }
+    // The index takes the committed files, as `git commit --only` does.
+    const reset = await git(
+      top,
+      ["reset", "-q", made.out.trim(), "--", ...paths],
+      {
+        env,
+      },
+    )
+    if (reset.code !== 0) {
+      return failed(
+        "The commit landed, but git could not update the index, as another git command holds it. Run git status in a terminal.",
+      )
+    }
+    return null
+  } finally {
+    // A failed removal leaves a temp folder, and must not replace the result.
+    await rm(scratch, { recursive: true, force: true }).catch(() => {})
+  }
+}

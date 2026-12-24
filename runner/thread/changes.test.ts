@@ -106,6 +106,7 @@ describe("readChanges", () => {
     const changes = await readChanges(folder)
 
     expect(changes).toEqual({
+      current: "main",
       uncommitted: {
         files: [
           { path: "a.txt", added: 2, removed: 1 },
@@ -152,6 +153,9 @@ describe("readChanges", () => {
     const after = await readChanges(folder)
 
     expect(after).toEqual({
+      current: "feature",
+      head: git(folder, "rev-parse", "HEAD"),
+      ahead: 2,
       uncommitted: { files: [], more: 0 },
       branch: {
         base: "main",
@@ -172,6 +176,7 @@ describe("readChanges", () => {
     const changes = await readChanges(folder)
 
     expect(changes).toEqual({
+      current: "main",
       uncommitted: {
         files: [{ path: "a.txt", added: 0, removed: 1 }],
         more: 0,
@@ -315,6 +320,65 @@ describe("readChanges", () => {
     writeFileSync(join(folder, "a.txt"), "a\n")
 
     expect(await readChanges(folder)).toBeNull()
+  })
+
+  // Owner git spec 5.2: with no `head`, the app shows no git step, so no
+  // owner commit lands on the base branch or on a detached HEAD.
+  test("head and ahead show on the base branch or a detached HEAD", async () => {
+    const folder = repository()
+    git(folder, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(folder, "switch", "-q", "-c", "feat")
+    for (const text of ["one", "two"]) {
+      writeFileSync(join(folder, "a.txt"), `${text}\n`)
+      git(folder, "commit", "-q", "-am", text)
+    }
+
+    const sha = git(folder, "rev-parse", "HEAD")
+    expect(await readChanges(folder)).toMatchObject({
+      head: sha,
+      ahead: 2,
+      current: "feat",
+    })
+
+    // A remote branch counts only the commits that it lacks.
+    git(folder, "update-ref", "refs/remotes/origin/feat", "HEAD~1")
+    expect((await readChanges(folder))?.ahead).toBe(1)
+
+    for (const args of [
+      ["switch", "-q", "main"],
+      ["switch", "-q", "--detach", "feat"],
+    ]) {
+      git(folder, ...args)
+      const changes = await readChanges(folder)
+      expect(changes?.head).toBeUndefined()
+      expect(changes?.ahead).toBeUndefined()
+    }
+  })
+
+  test("filtered names more than PLACE_FILES_CAP paths", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const clean = join(marks, "clean.sh")
+    writeFileSync(clean, `#!/bin/sh\ntouch '${join(marks, "clean")}'\ncat\n`)
+    chmodSync(clean, 0o755)
+    git(folder, "config", "filter.x.clean", clean)
+    writeFileSync(
+      join(folder, ".git", "info", "attributes"),
+      "*.bin filter=x\n",
+    )
+    // 5 more files than the cap of the view (`PLACE_FILES_CAP`, 200).
+    for (let i = 0; i < 205; i++) {
+      writeFileSync(join(folder, `f${String(i).padStart(3, "0")}.bin`), "x\n")
+    }
+
+    const changes = await readChanges(folder)
+    expect(changes?.uncommitted.more).toBe(5)
+    expect(changes?.filtered).toHaveLength(
+      changes?.uncommitted.files.length ?? -1,
+    )
+    expect(changes?.filtered?.[0]).toBe("f000.bin")
+    expect(readdirSync(marks)).toEqual(["clean.sh"])
   })
 })
 
@@ -541,7 +605,10 @@ describe("the watch", () => {
     await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
 
     await w.watch.idle()
-    expect(w.watch.current()).toEqual({ uncommitted: { files: [], more: 0 } })
+    expect(w.watch.current()).toEqual({
+      current: "main",
+      uncommitted: { files: [], more: 0 },
+    })
     w.watch.leave()
     expect(w.watch.watching).toBe(WATCHERS)
     w.watch.leave()

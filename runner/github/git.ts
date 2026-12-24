@@ -133,13 +133,15 @@ export class GitError extends Error {
   }
 }
 
-async function git(
+export async function git(
   folder: string,
   args: readonly string[],
   more: {
     limitMs?: number
     signal?: AbortSignal
     env?: Record<string, string>
+    /** Text for the stdin of git, such as a commit message. */
+    input?: string
   } = {},
 ): Promise<LimitedRun> {
   const env = {
@@ -164,7 +166,11 @@ async function git(
     LC_ALL: "C",
     ...NO_TRACE,
   }
-  const listed = await gitOnce(folder, HOOK_LIST, env, more)
+  // The list call reads no stdin: `input` goes to the real call only.
+  const listed = await gitOnce(folder, HOOK_LIST, env, {
+    ...more,
+    input: undefined,
+  })
   // 1: no hook key.
   if (listed.code !== 0 && listed.code !== 1) {
     throw new GitError("git cannot read the config of this folder.")
@@ -177,7 +183,7 @@ async function gitOnce(
   folder: string,
   args: readonly string[],
   env: Record<string, string | undefined>,
-  more: { limitMs?: number; signal?: AbortSignal },
+  more: { limitMs?: number; signal?: AbortSignal; input?: string },
 ): Promise<LimitedRun> {
   const limitMs = more.limitMs ?? LOCAL_LIMIT_MS
   let done: LimitedRun
@@ -188,6 +194,7 @@ async function gitOnce(
       output: "pipe",
       tailBytes: OUTPUT_TAIL_BYTES,
       ...(more.signal === undefined ? {} : { signal: more.signal }),
+      ...(more.input === undefined ? {} : { input: more.input }),
       env,
     })
   } catch (error) {
@@ -390,7 +397,7 @@ async function push(bare: Bare, { url, branch }: Push, sha: string) {
 // A linked worktree is vouched for by its entry in the outside clone.
 // Comparing the resolved target to the literal .git under the real folder
 // also rejects a .git symlink to a different checkout.
-async function objectStore(folder: string, paths: string) {
+export async function objectStore(folder: string, paths: string) {
   const lines = paths.split("\n")
   const [gitPath, commonPath] = lines
   if (

@@ -18,6 +18,7 @@ import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { repositoryKey, type GithubClient } from "../github/client"
+import { ownerCommit } from "../github/commit"
 import { providerModes } from "../providers"
 import {
   makeAcpAgents,
@@ -603,6 +604,7 @@ export function startRunner(options: RunnerOptions): Runner {
   function makeHost(thread: string): ThreadHost {
     const host = makeThreadHost({
       ...(watch ? { pullRequest: watch.command } : {}),
+      git: ownerCommit,
       store,
       repositories,
       files: attachments,
