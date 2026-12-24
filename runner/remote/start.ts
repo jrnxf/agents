@@ -481,8 +481,8 @@ export async function stopRunner(options: Options): Promise<StopLine> {
   // After the signal, a binary check that gives no binary (a failed `lsof`)
   // or a step of the clock must not count as a stop: the run file stays, so
   // a remove does not delete the binary of a runner that still runs.
-  const until = Date.now() + (options.stopWaitMs ?? STOP_WAIT_MS)
-  while (Date.now() < until) {
+  const until = performance.now() + (options.stopWaitMs ?? STOP_WAIT_MS)
+  while (performance.now() < until) {
     if (!(await mayRunRunner(run, options.execPath))) break
     await pause(POLL_MS)
   }
