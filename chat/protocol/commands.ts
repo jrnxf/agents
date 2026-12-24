@@ -366,6 +366,14 @@ export const REFUSAL = {
   folderUntrusted: "folder_untrusted",
   /** The folder of the thread is not a folder on the Mac. */
   folderMissing: "folder_missing",
+  /**
+   * The agent of another thread can write the git folder of the repository
+   * of the folder: it is below the folder of that thread, outside the
+   * `.git` at its top, which is all that a sandbox guards. On
+   * `thread.create`, and on each command that starts a turn (runner issue
+   * 29).
+   */
+  gitFolderExposed: "git_folder_exposed",
   // Protocol issue 08: the size limit of an entry.
   /**
    * The `user.message` of the draft would be over the size limit of an
