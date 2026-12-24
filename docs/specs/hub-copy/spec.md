@@ -303,7 +303,7 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
-- One push for each fact: the key is the thread id and the `seq` of the entry that made it. A host stop writes no entry, so its key is `stop:<log id>:<seq>`, with the `seq` of the last entry at the stop, and its age is from `stateSince`, or from `lastAt` when the source sends no `stateSince`. A stop pushes only when the thread had an entry in the last 24h: a runner start marks each thread failed when its provider is gone or its restart check fails.
+- One push for each fact: the key is the thread id and the `seq` of the entry that made it. A host stop writes no entry, so its key is `stop:<log id>:<seq>`, with the `seq` of the last entry at the stop, and its age is from `stateSince` when the source sends it. A stop pushes only when the thread had an entry in the last 24h: a runner start marks each thread failed when its provider is gone or its restart check fails.
 - The hub sends no push while an app streams that thread on the hub. The owner is looking at it.
 - The URL opens the thread: `/threads/:thread`.
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).

@@ -9,7 +9,7 @@
 // The hub is a small fake on loopback, as in `pairing.test.ts`. The tests
 // read the state through `GET /v1/hub` on the real socket of a runner.
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
-import { afterEach, expect, mock, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -231,7 +231,7 @@ test("a 401 from another server says that the hub removed this Mac", async () =>
   expect(runner.hub.infoAuth).toEqual([null])
 })
 
-test("a runner tries again after a 401", async () => {
+test("a runner tries again after a 403, and stops after a 401", async () => {
   const runner = await pairedRunner()
 
   // A 403 is the peer rule of the hub: the runner stays paired and tries
@@ -284,16 +284,13 @@ test("a check throws when hub.json cannot be written", async () => {
   // pairing sets 0700 on its folder again, and root writes past the mode.
   // So the rename of the temp file onto `hub.json` fails, as on a full
   // disk, and the rest of `node:fs/promises` stays real.
-  const real = { ...fs }
-  mock.module("node:fs/promises", () => ({
-    ...real,
-    rename: () =>
-      Promise.reject(
-        Object.assign(new Error("ENOSPC: no space left on device"), {
-          code: "ENOSPC",
-        }),
-      ),
-  }))
+  const rename = spyOn(fs, "rename").mockImplementation(() =>
+    Promise.reject(
+      Object.assign(new Error("ENOSPC: no space left on device"), {
+        code: "ENOSPC",
+      }),
+    ),
+  )
   try {
     // Each check decides first. A failed write is logged, and the line
     // stops.
@@ -307,7 +304,7 @@ test("a check throws when hub.json cannot be written", async () => {
       "stop",
     )
   } finally {
-    mock.module("node:fs/promises", () => real)
+    rename.mockRestore()
   }
   expect(logs[0]).toBe(
     "The runner stopped the line (hub_mismatch), but could not record it in hub.json: ENOSPC: no space left on device",
@@ -346,15 +343,17 @@ test("a check throws when hub.json cannot be written", async () => {
   if (again === null) throw new Error("The runner did not pair again.")
   const failing = (message: string) => () =>
     Promise.reject(Object.assign(new Error(message), { code: "EROFS" }))
-  mock.module("node:fs/promises", () => ({
-    ...real,
-    rename: failing("EROFS: read-only file system, rename"),
-    unlink: failing("EROFS: read-only file system, unlink"),
-  }))
+  const renames = spyOn(fs, "rename").mockImplementation(
+    failing("EROFS: read-only file system, rename"),
+  )
+  const unlinks = spyOn(fs, "unlink").mockImplementation(
+    failing("EROFS: read-only file system, unlink"),
+  )
   try {
     expect(await checkUpgrade(runner.pairing, again, 401, push)).toBe("stop")
   } finally {
-    mock.module("node:fs/promises", () => real)
+    unlinks.mockRestore()
+    renames.mockRestore()
   }
   expect(readFileSync(runner.file, "utf8")).toContain(again.credential)
   expect(await runner.pairing.line()).toBeNull()
