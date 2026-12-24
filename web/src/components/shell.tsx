@@ -511,8 +511,10 @@ function ShellBody() {
     if (!shell) return
     void shell.setMenuKeys(menuKeys())
     return shell.onMenu((command) => {
-      // As with its key, a menu item does nothing under an open layer, so
-      // it cannot change the page behind a dialog. The key list still opens.
+      // A command of the key table that comes through onMenu does nothing
+      // under an open layer, as its key does, so it cannot change the page
+      // behind a dialog. The key list still opens. A Go screen or a Dock
+      // thread comes through onGo, and this check does not cover it.
       if (command !== "key-list" && layerOpen()) return
       runCommandRef.current(command)
     })
