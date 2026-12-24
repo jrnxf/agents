@@ -156,6 +156,11 @@ export type ClaudeDriverOptions = {
   folder?: string
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
+  /**
+   * The mode that the owner set last. The setting can hold a plan mode
+   * that the agent took by itself, so only this tells them apart.
+   */
+  ownerMode?: () => string
   /** The saved data of the thread, from the store. */
   data?: ClaudeData
   /** The query of the SDK. The tests pass a fake that plays recordings. */
@@ -627,6 +632,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         }
       }
       if (toolName === ASK_TOOL) return question(turn, input, options)
+      // The setting never goes past the plan mode that the owner set, so an
+      // approved ExitPlanMode would change nothing. Claude Code takes a
+      // deny of it as "keep planning". A plan that the agent took by itself
+      // still asks: `q.options.mode` follows the agent, the owner mode not.
+      if (toolName === "ExitPlanMode" && config.ownerMode?.() === "plan") {
+        return {
+          behavior: "deny",
+          message:
+            "The owner set this thread to plan mode, so stay in plan mode. Give your plan as text and end your turn. Do not call ExitPlanMode again: the owner changes the mode to leave plan.",
+          toolUseID: options.toolUseID,
+        }
+      }
       const ask: ApprovalAsk = {
         step: turn.steps.get(options.toolUseID) ?? null,
         toolName,
