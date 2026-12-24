@@ -70,7 +70,7 @@ Inside this spec:
 
 Across specs:
 
-- The hub copy spec, section 5.6: the hub fills the four facts with `summaryFacts` of `chat/protocol`, `stateSince` from the `since` of the `state` frame, and `seenSeq` from `thread_seen`. Its push words `latestEvent` with `latestLineOf`. That is a change to hub copy issue 02. PR 673 made the fold: the hub folds the four facts at each batch that changes the copy (`foldGaps` in `platform/db/copy-reads.ts`). The push does not use `latestLineOf`. It sends fixed texts (`PUSH_TEXT` in `platform/notify/thread-push.ts`).
+- The hub copy spec, section 5.6: the hub fills the four facts with `summaryFacts` of `chat/protocol`, `stateSince` from the `since` of the `state` frame, and `seenSeq` from `thread_seen`. The plan was that its push words `latestEvent` with `latestLineOf`. That is a change to hub copy issue 02. PR 673 made the fold: the hub folds the four facts at each batch that changes the copy (`foldGaps` in `platform/db/copy-reads.ts`). The push does not use `latestLineOf`. It sends fixed texts, or the tool name of an approval (`PUSH_TEXT` and `approvalText` in `platform/notify/thread-push.ts`).
 - The desktop shell spec (its section 5.24) and the thread screens spec (its section 5.14) close their gaps of these fields when this issue lands.
 
 ## What it does not do
