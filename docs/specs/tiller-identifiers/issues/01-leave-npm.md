@@ -29,4 +29,4 @@ None new. `scripts/pack-check.ts` already installs the packed file into copies o
 
 ## Dependencies
 
-The config folder (issue 05). Lands with issues 02, 03 and 06 before the tag `v0.1.0-pre.36`.
+The config folder (issue 05). Lands with issues 02, 03, 05 and 06 before the tag `v0.1.0-pre.36`.

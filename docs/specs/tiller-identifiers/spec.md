@@ -19,7 +19,7 @@ The spec is a success when all of these are true:
 
 ## 2. Facts
 
-All read on 2026-12-22, on `main` at `d252056c` unless the row says otherwise.
+All read on 2026-12-22 unless the row says otherwise. The line refs of this spec and of its issues point at `main` at `42880947` (checked 2026-12-24).
 
 ### 2.1 The repositories and the tags
 
@@ -38,7 +38,7 @@ All read on 2026-12-22, on `main` at `d252056c` unless the row says otherwise.
 | Fact | Source |
 |---|---|
 | `@jrnxf/agents` has 28 versions on npm. `latest` and `next` are `0.1.0-pre.35` | The npm registry |
-| The release workflow publishes the packed `.tgz` file to npm through trusted publishing (OIDC), in the GitHub environment `npm`, then moves `latest` | `.github/workflows/release.yml` lines 1 to 17, 47 to 54, 164 to 211. `docs/release.md` lines 110 to 152 |
+| The release workflow publishes the packed `.tgz` file to npm through trusted publishing (OIDC), in the GitHub environment `npm`, then moves `latest` | `.github/workflows/release.yml` lines 1 to 17, 47 to 55, 164 to 211. `docs/release.md` lines 110 to 152 |
 | The same workflow already makes a GitHub release that carries the same `.tgz` file, and never replaces a release file | `.github/workflows/release.yml`, `docs/release.md` line 134 |
 | The owner's private project pins `@jrnxf/agents` from npm at an exact version, and its host deploys from its `main` | The owner's notes |
 | The examples pin `@jrnxf/agents` `0.1.0-pre.35` from npm | `examples/starter/package.json:13`, `examples/daily-digest/package.json:13` |
@@ -51,14 +51,14 @@ All read on 2026-12-22, on `main` at `d252056c` unless the row says otherwise.
 
 | Fact | Source |
 |---|---|
-| `app.setName(APP_NAME)` runs before any path read, so the Electron `userData` folder is `~/Library/Application Support/Agents` | `desktop/main/index.ts` lines 23 to 31, `desktop/identity.ts:8` |
+| `app.setName(APP_NAME)` runs before any path read, so the Electron `userData` folder is `~/Library/Application Support/Agents` | `desktop/main/index.ts` lines 23 to 32, `desktop/identity.ts:8` |
 | The runner data folder is `~/Library/Application Support/agents/runner` | `chat/protocol/runner.ts` lines 10 to 15 |
 | The volume of the owner's Mac does not tell case apart, so `Agents` and `agents` are one folder. It holds the Chromium data of the window (`Local Storage` among it), `theme.json`, `window.json`, `show-in.json` and `runner/` | `diskutil info /`, a listing of the folder |
 | The runner store on the owner's Mac holds 6 threads and 509 entries. No entry holds the text `agents://threads/` | A read-only `sqlite3` count |
 | The launch agent plist names the label `com.github.jrnxf.agents.runner`, the program `…/agents/runner/bin/agents-runner` and `AssociatedBundleIdentifiers` `com.github.jrnxf.agents`. The job was not loaded | `~/Library/LaunchAgents`, `launchctl print` |
 | `~/Library/Logs/agents` holds `runner.log`, `runner.log.1` and `runner.stderr.log` | A listing |
 | `/Applications` holds `Agents.app`, and `~/Library/Preferences/com.github.jrnxf.agents.plist` exists | A listing |
-| `install()` of the launch agent boots out each label of `OLD_LABELS` and removes its plist. The list is empty | `runner/launchd/plist.ts:18`, `runner/launchd/agent.ts:458` |
+| `install()` of the launch agent boots out each label of `OLD_LABELS` and removes its plist. The list is empty | `runner/launchd/plist.ts:18`, `runner/launchd/agent.ts:458-461` |
 | The window origin is `app://app`. It does not hold the app name, so `localStorage` stays with the data folder | `desktop/contract.ts:249` |
 | Codex uses `clientInfo.name` as the originator for attribution and as the client id in the OpenAI Compliance Logs. `title` is the display name | [Codex app-server docs](https://developers.openai.com/codex/app-server) |
 | Codex reads skills from `.agents/skills` in each folder from the working folder up to the repository root | [Codex docs: skills](https://developers.openai.com/codex/skills) |
@@ -162,7 +162,7 @@ Each row: the value now, the new value, every place that reads it, the pick and 
 | The export condition | `agents-source` | `tiller-source` |
 | `repository.url` | `git+https://github.com/jrnxf/agents.git` | `git+https://github.com/jrnxf/tiller.git` |
 
-Where: `package.json` (the name, `repository`, 9 entries of `exports`), `tsconfig.json:17` (`customConditions`), `desktop/package.json:2`, `desktop/main/index.ts:21` (a comment), `scripts/lint/agents-plugin.ts:184-185, 465-466`, `scripts/lint/agents-plugin.test.ts`, `scripts/pack-check.ts:35`, `.github/workflows/release.yml:81, 85` (the file name `jrnxf-agents-<v>.tgz`), `registry.json`, `bun.lock` (3 lines), and the imports of 433 files: 165 in `web/`, 109 in `platform/`, 93 in `runner/`, 28 in `tests/`, 19 in `desktop/`, 9 in `examples/`, 3 in `scripts/`, 3 in `e2e/`, 2 in `docs/`, and `SPEC.md`, `README.md`. Docs that name the URL `github.com/jrnxf/agents`: `README.md:81, 123`, `examples/*/README.md`, `web/src/routes/agents.tsx:30`, `platform/profile/schema.ts:17` (the `$schema` URL of a run profile).
+Where: `package.json` (the name, `repository`, 9 entries of `exports`), `tsconfig.json:17` (`customConditions`), `desktop/package.json:2`, `desktop/main/index.ts:21` (a comment), `scripts/lint/agents-plugin.ts:184-185, 465-466`, `scripts/lint/agents-plugin.test.ts`, `scripts/pack-check.ts:35`, `.github/workflows/release.yml:81, 85` (the file name `jrnxf-agents-<v>.tgz`), `registry.json` (the registry name `"name": "agents"` at `registry.json:3`, and the dependencies), `bun.lock` (3 lines), and the imports of 433 files: 165 in `web/`, 109 in `platform/`, 93 in `runner/`, 28 in `tests/`, 19 in `desktop/`, 9 in `examples/`, 3 in `scripts/`, 3 in `e2e/`, 2 in `docs/`, and `SPEC.md`, `README.md`. Docs that name the URL `github.com/jrnxf/agents`: `README.md:81, 123`, `examples/*/README.md`, `web/src/routes/agents.tsx:30`, `platform/profile/schema.ts:17` (the `$schema` URL of a run profile).
 
 Pick: rename all of them in one change. The name stays scoped, because the unscoped `tiller` on npm is a MongoDB library and only the owner can publish under `@jrnxf` (decision 0016). `babel-eslint` and Biome moved to a scoped name (section 3). Only this repository sets the export condition, so its rename breaks no reader. The old `$schema` URL keeps working through the redirect (section 2.1), so a profile in another repository can move when it likes. Who: agent, issue 02.
 
@@ -184,9 +184,9 @@ Pick: the package ships only the bin `tiller` (the owner, 2026-12-24). No `agent
 | `DATA_FOLDER` | `Agents` | `tiller` |
 | `APP_ID` and `APP_BUNDLE_ID` | `com.github.jrnxf.agents` | `co.jrnxf.tiller` |
 
-Where: `desktop/identity.ts:8, 15, 21`, `runner/launchd/plist.ts:25`, `desktop/scripts/package.ts:27, 114, 133, 146` (the identity import, `appBundleId`, the protocol name, the `.app` folder from `APP_NAME`), `desktop/main/index.ts:23, 27-31` (`app.setName` and the data folder), `docs/desktop.md:5, 10, 11`.
+Where: `desktop/identity.ts:8, 15, 21`, `runner/launchd/plist.ts:25`, `desktop/scripts/package.ts:27, 114, 133, 146` (the identity import, `appBundleId`, the protocol name, the `.app` folder from `APP_NAME`), `desktop/main/index.ts:23, 27-32` (`app.setName` and the data folder), `docs/desktop.md:5, 10, 11`.
 
-`DATA_FOLDER` names the Electron `userData` folder, and `APP_NAME` names the menu and the Dock. `main` already sets `APP_NAME` to `tiller` and keeps the window data in `Agents` until the move (`desktop/main/index.ts:27-31`). The rename sets `DATA_FOLDER` to `tiller`, so the folder becomes `~/Library/Application Support/tiller`. Section 5.5 gives the data folder the same name, so the window data and the runner data stay in one folder on any volume. Today they share one folder only because the owner's volume does not tell case apart.
+`DATA_FOLDER` names the Electron `userData` folder, and `APP_NAME` names the menu and the Dock. `main` already sets `APP_NAME` to `tiller` and keeps the window data in `Agents` until the move (`desktop/main/index.ts:27-32`). The rename sets `DATA_FOLDER` to `tiller`, so the folder becomes `~/Library/Application Support/tiller`. Section 5.5 gives the data folder the same name, so the window data and the runner data stay in one folder on any volume. Today they share one folder only because the owner's volume does not tell case apart.
 
 Pick: change the bundle id to `co.jrnxf.tiller`, and the label of the launch agent to `co.jrnxf.tiller.runner` (the owner, 2026-12-24). The id is the reverse of the owner's domain, as Zed (`dev.zed.Zed`, [Cargo.toml](https://github.com/zed-industries/zed/blob/main/crates/zed/Cargo.toml)) and T3 Code (`com.t3tools.t3code`, [build script](https://github.com/pingdotgg/t3code/blob/main/scripts/build-desktop-artifact.ts)) use the reverse domain of their maker. Apple's page on `CFBundleIdentifier` says: "Typically, you use a reverse-DNS format for bundle ID strings." ([Apple docs](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleidentifier)). Element kept its id, Tabby changed it (section 3). A new id is a new app to macOS: the alert grant, the Login Items entry and the preferences start again. That cost falls on one Mac here, because no build has left it (desktop shell spec 5.19). Who: agent, issue 03. The alert grant: owner, when macOS asks.
 
@@ -196,7 +196,7 @@ Pick: change the bundle id to `co.jrnxf.tiller`, and the label of the launch age
 |---|---|
 | `LINK_SCHEME = "agents"` | `"tiller"` |
 
-Where: `chat/protocol/link-scheme.ts:3`, through `desktop/contract.ts:243` to `desktop/identity.ts:27`, `desktop/main/thread-links.ts` (the check and `setAsDefaultProtocolClient`), `desktop/scripts/package.ts:133` (`Info.plist`), `chat/protocol/thread-reference.ts:5` (`threadLinkPrefix`, which the runner tool of references and the title read), `web/src/components/row-menu.tsx:74` ("Copy link"), `web/src/router.tsx:821` (a comment), and the tests `desktop/main/thread-links.test.ts`, `desktop/e2e/thread-links.spec.ts`, `desktop/e2e/thread-scroll.spec.ts`, `chat/protocol/title.test.ts`, `web/src/components/thread/thread-reference.test.ts`, `runner/queue/queue.test.ts:551`. Docs: `docs/desktop.md:11`, desktop shell spec 5.19 and issue 13.
+Where: `chat/protocol/link-scheme.ts:3`, through `desktop/contract.ts:243` to `desktop/identity.ts:27`, `desktop/main/thread-links.ts` (the check and `setAsDefaultProtocolClient`), `desktop/scripts/package.ts:133` (`Info.plist`), `chat/protocol/thread-reference.ts:5` (`threadLinkPrefix`, which the runner tool of references and the title read), `web/src/components/row-menu.tsx:74` ("Copy link"), `web/src/router.tsx:822` (a comment), and the tests `desktop/main/thread-links.test.ts`, `desktop/e2e/thread-links.spec.ts`, `desktop/e2e/thread-scroll.spec.ts`, `chat/protocol/title.test.ts`, `web/src/components/thread/thread-reference.test.ts`, `runner/queue/queue.test.ts:551`. Docs: `docs/desktop.md:11`, desktop shell spec 5.19 and issue 13.
 
 Pick: register only `tiller`, and read no old prefix. Element replaced `riot` with `element` with no alias (section 3). The store on the owner's Mac holds no `agents://threads/` link (section 2.3), so nothing stored breaks. A link that the owner copied out of the app before the switch stops opening. Issue 04 counts the stored links again before the switch. Who: agent, issue 03.
 
@@ -248,9 +248,9 @@ Pick: change. Codex uses the name to attribute the requests and in the Complianc
 
 | Name | Pick | Reason | Who does this |
 |---|---|---|---|
-| The plugin `agents/*` and `scripts/lint/agents-plugin.ts` | Rename to `tiller/*` and `scripts/lint/tiller-plugin.ts` | AGENTS.md calls them "the rules of this repository", so the prefix names the repository. Lint fails on a disable comment that matches no rule, so a missed rename cannot pass. No product checked renamed a lint plugin. Where: `.oxlintrc.json:4, 125-128`, the disable comments of 9 files and of `AGENTS.md` | Agent, issue 02 |
+| The plugin `agents/*` and `scripts/lint/agents-plugin.ts` | Rename to `tiller/*` and `scripts/lint/tiller-plugin.ts` | AGENTS.md calls them "the rules of this repository", so the prefix names the repository. Lint fails on a disable comment that matches no rule, so a missed rename cannot pass. No product checked renamed a lint plugin. Where: `scripts/lint/agents-plugin.ts:532` (`meta: { name: "agents" }` sets the prefix `agents/`), `.oxlintrc.json:4, 125-128`, the disable comments of 9 files and of `AGENTS.md` | Agent, issue 02 |
 | The `.agents/` folder | Rename to `.tiller/`, with no read of `.agents/` (the owner's picks, 2026-12-23 and 2026-12-24) | The folder names the product. The service reads only `.tiller/Containerfile` and `.tiller/profile.jsonc` in each repository with a profile, and the PR tool counts only changes under `.tiller/` (`platform/profile/load.ts:15`, `platform/tools/pr.ts:408`). A repository that has only `.agents/` runs with no profile after the update, until its own PR moves the folder (section 7, step 6). Codex reads `.agents/skills` (section 2.3), so a repository that wants Codex skills keeps `.agents/skills` for Codex only, and tiller reads none of it | Agent, issue 02 |
-| The environment variables `AGENTS_*` (24 full names and the prefix `AGENTS_RUNNER_` in the code on `94cd4341`) | Rename to `TILLER_*` at once, with no read of `AGENTS_*` (the owner's picks, 2026-12-23 and 2026-12-24) | The names show in the owner's shells, the deploy vault and the docs, so they name the product. A release reads only `TILLER_*`, so the vault keys change in the deploy of that release (section 7, step 9), and the shells change when the owner installs it (step 10). Test-only names (`AGENTS_LAUNCHD_TEST`, `AGENTS_LIVE_*`) rename the same way | Agent, issue 02. Owner: the deploy vault and the shells (steps 9 and 10) |
+| The environment variables `AGENTS_*` (24 full names and the prefix `AGENTS_RUNNER_` in the code on `42880947`) | Rename to `TILLER_*` at once, with no read of `AGENTS_*` (the owner's picks, 2026-12-23 and 2026-12-24) | The names show in the owner's shells, the deploy vault and the docs, so they name the product. A release reads only `TILLER_*`, so the vault keys change in the deploy of that release (section 7, step 9), and the shells change when the owner installs it (step 10). Test-only names (`AGENTS_LAUNCHD_TEST`, `AGENTS_LIVE_*`) rename the same way | Agent, issue 02. Owner: the deploy vault and the shells (steps 9 and 10) |
 | `AGENTS.md` | Keep | The file name of agent instructions that many tools read. It is not the product name | Nobody |
 
 ### 5.9 The hidden names
@@ -262,6 +262,10 @@ These names never show to a person. The owner picked to rename all of them, with
 | The sandbox image tag | `agents-sandbox:2` | `tiller-sandbox:2` | `platform/define/agent.ts:135`, `platform/cli.ts:36` |
 | The profile image | `localhost/agents-profile` | `localhost/tiller-profile` | `platform/profile/image.ts:8, 33` |
 | The temporary folder prefix of a profile image build | `agents-profile-` | `tiller-profile-` | `platform/sandbox/podman-profile-image.ts:47` |
+| The temporary folder and file prefixes of the tools and the tests | `agents-pack-check-`, `agents-fake-runner-`, `agents-fake-hub-`, `agents-desktop-`, `agents-host-token-`, `agents-runs-copy-`, `agents-store-`, `agents-bundle-` | `tiller-*`, with the same suffixes | `scripts/pack-check.ts:121`, `desktop/test/fake-runner.ts:743`, `desktop/e2e/hub-list.spec.ts:44`, `desktop/e2e/hub.spec.ts:40`, `desktop/e2e/app.ts:46`, `platform/runs/host-token.test.ts:18`, `platform/runs/no-packages.test.ts:19`, `platform/runtime/session-store.test.ts:113`, `platform/repo/mirror.ts:871` (a bundle file of the service) |
+| The test cache folder | `~/.cache/agents-runner-tests` | `~/.cache/tiller-runner-tests` | `runner/repositories/markable-temp.ts:36` |
+| The Postgres test cluster prefixes | `agents-pg-<pid>-`, `agents-pg-test-` | `tiller-pg-<pid>-`, `tiller-pg-test-` | `platform/testing/postgres.ts:253`, `platform/testing/postgres.test.ts:15`, and the filter `startsWith("agents-pg-")` at `platform/testing/postgres.test.ts:33` |
+| The hub name of the runner tests | `agents-hub` | `tiller-hub` | `runner/hub/check.test.ts:44, 315`, `runner/hub/pairing.test.ts:52, 260, 301` |
 | The Podman name prefixes | `agents-run-`, `agents-scratch-`, `agents-egress-`, `agents-ws-` | `tiller-run-`, `tiller-scratch-`, `tiller-egress-`, `tiller-ws-` | `platform/sandbox/types.ts:405, 446`, `platform/sandbox/egress.ts:46`, the tests (`agents-ws-`) |
 | The Podman labels | `agents.claude`, `agents.live-output`, `agents.build`, `agents.tools`, `agents.instance`, `agents.image` | `tiller.*`, with the same suffixes | `platform/sandbox/types.ts:67, 73, 79, 388, 414`, `platform/sandbox/podman.ts:103` |
 | The slices | `agents.slice`, `agents-*.slice` | `tiller.slice`, `tiller-*.slice` | A comment in `platform/sandbox/pool.ts:34`, `docs/host.md:256` |
@@ -281,7 +285,8 @@ What the pick costs:
 2. The host has no `tiller-sandbox:2` image before the deploy. `tiller sandbox ensure` builds it.
 3. The new cookie name signs out each paired device once. Each one signs in again.
 4. The relay is a new Worker with a new queue, and the GitHub App gets the new route (section 7, step 12).
-5. `application_name`, the `LISTEN` channels, the page layer names, the example package names and the Vite plugin names hold no state, so they cost nothing. A channel carries only notes that the service hears while it runs (`platform/db/access.ts:285-288`, `platform/db/ticket-changes.ts:1-6`).
+5. The temporary folder and file prefixes, the test cache folder, the Postgres test cluster prefixes and the test hub name hold no state that a run needs. `platform/testing/postgres.test.ts:33` finds the clusters by the prefix that `platform/testing/postgres.ts:253` sets, so both change in one commit, or the test "a killed test run leaves no cluster" (`platform/testing/postgres.test.ts:78`) finds no cluster. The old `~/.cache/agents-runner-tests` folder stays on a machine that ran the tests.
+6. `application_name`, the `LISTEN` channels, the page layer names, the example package names and the Vite plugin names hold no state, so they cost nothing. A channel carries only notes that the service hears while it runs (`platform/db/access.ts:285-288`, `platform/db/ticket-changes.ts:1-6`).
 
 No product checked renamed such names (section 3). The pick rests on the owner's word. Who: agent, issue 06. The owner: steps 11 and 12.
 
@@ -306,7 +311,7 @@ Who: agent, issue 06, for the docs. The owner: the host, in the deploy of sectio
 
 The older specs, the closed issue files and the decisions get the new names too (the owner, 2026-12-24). This replaces the rule of decision 0016 that the older specs keep "agents" as a record of their time. Decision 0016, lines 42 and 43, says so too. Each issue changes the doc lines that name its own identifiers, and issue 02 also changes the lines that name the product in prose. This spec and its issues keep the old values in their "Now" columns, because they plan the change.
 
-The pattern in `sweep.pattern` of this folder finds each such line, with `git grep -n -P -f docs/specs/tiller-identifiers/sweep.pattern -- docs/specs docs/decisions ':(exclude)docs/specs/tiller-identifiers'`. On 2026-12-24 it printed 228 lines in 64 files on `main` at `94cd4341`, and 227 lines in 64 files after this spec's change of decision 0016 line 43 (measured). Seven lines stay: 0014:19, and 0016:7, 17, 19, 28, 37 and 45. Each one names the old name as the thing that was renamed, so a new name would make it false. Issues 02 and 06 list them.
+The pattern in `sweep.pattern` of this folder finds each such line, with `git grep -n -P -f docs/specs/tiller-identifiers/sweep.pattern -- docs/specs docs/decisions ':(exclude)docs/specs/tiller-identifiers'`. On 2026-12-24 it printed 228 lines in 64 files on `main` at `42880947`, and 227 lines in 64 files after this spec's change of decision 0016 line 43 (measured). Seven lines stay: 0014:19, and 0016:7, 17, 19, 28, 37 and 45. Each one names the old name as the thing that was renamed, so a new name would make it false. Issues 02 and 06 list them.
 
 "agents" also stays where it is the plural of agent, a folder of agent files, or a name of another tool: the "Agents" screen, `/api/agents`, the `agents/` folder of a project, `AGENTS.md`, `~/Library/LaunchAgents` and `.agents/skills` (section 6). It changes only where it names the product, the package, a binary, an environment variable, the repository or a machine id.
 
@@ -417,8 +422,8 @@ An agent:
 | # | Issue | Depends on |
 |---|---|---|
 | 01 | [Leave npm](issues/01-leave-npm.md) | The owner's pick of section 4.2, and issue 05 (the config folder) |
-| 02 | [The package, the CLI, the client name and the lint rules](issues/02-package-and-cli.md) | None. Lands with 01, 03 and 06 before the tag |
-| 03 | [The Mac identifiers](issues/03-mac-identifiers.md) | None. Lands with 01, 02 and 06 before the tag |
+| 02 | [The package, the CLI, the client name and the lint rules](issues/02-package-and-cli.md) | None. Lands with 01, 03, 05 and 06 before the tag |
+| 03 | [The Mac identifiers](issues/03-mac-identifiers.md) | None. Lands with 01, 02, 05 and 06 before the tag |
 | 04 | [Move the install on the owner's Mac](issues/04-move-the-mac-install.md) | 03, and the owner's go on the day |
-| 05 | [Load agents from a config folder](issues/05-config-folder.md) | 02 |
-| 06 | [The hidden names and the host names](issues/06-hidden-and-host-names.md) | None. Lands with 01, 02 and 03 before the tag |
+| 05 | [Load agents from a config folder](issues/05-config-folder.md) | 02. Lands with 01, 02, 03 and 06 before the tag |
+| 06 | [The hidden names and the host names](issues/06-hidden-and-host-names.md) | None. Lands with 01, 02, 03 and 05 before the tag |

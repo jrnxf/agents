@@ -34,4 +34,4 @@ The bundle id, the scheme and the label reach other machines once a build leaves
 
 ## Dependencies
 
-None. Lands with issues 01, 02 and 06 before the tag `v0.1.0-pre.36`. Issue 04 needs it.
+None. Lands with issues 01, 02, 05 and 06 before the tag `v0.1.0-pre.36`. Issue 04 needs it.

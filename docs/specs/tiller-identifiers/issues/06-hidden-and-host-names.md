@@ -40,4 +40,4 @@ None new. The current tests name these values and change with them.
 
 ## Dependencies
 
-None. Lands with issues 01, 02 and 03 before the tag `v0.1.0-pre.36`. The host steps 11 and 12 of spec section 7 come after the deploy.
+None. Lands with issues 01, 02, 03 and 05 before the tag `v0.1.0-pre.36`. The host steps 11 and 12 of spec section 7 come after the deploy.

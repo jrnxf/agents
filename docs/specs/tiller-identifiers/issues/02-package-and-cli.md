@@ -43,4 +43,4 @@ None new. The lint test already checks the package names that the rules read.
 
 ## Dependencies
 
-None. Lands with issues 01, 03 and 06 before the tag `v0.1.0-pre.36`.
+None. Lands with issues 01, 03, 05 and 06 before the tag `v0.1.0-pre.36`.
