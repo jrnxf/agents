@@ -1,44 +1,33 @@
 // What the live row of a thread turn wants to show, from the view model of
 // the turn, for the hold rule of `live-hold.ts`. No React, so `bun test`
 // covers the model, this step and the hold together.
-import {
-  thinkingRow,
-  type LiveRow,
-  type ThreadTurn,
-} from "@jrnxf/agents/chat/client"
+import type { LiveRow, ThreadTurn } from "@jrnxf/agents/chat/client"
 
 import type { LiveWant } from "./live-hold"
 
 /**
  * What the live row of the turn wants to show now: the call that runs or
- * "Thinking", no row while a text streams in its place, or the end once the
- * turn ended or a card waits. In the wait after a text, a "Thinking" that
- * shows stays. A call that waits for its input counts its reveal from its
- * open, under "Thinking" or under no row after a text, and those two stand
- * for it.
+ * "Thinking" while a thought streams, no row while a text streams in its
+ * place, a quiet gap while no step streams, or the end once the turn ended
+ * or a card waits. A call that waits for its input counts its reveal from
+ * its open, and the quiet gap stands for it.
  */
 export function liveWant(turn: ThreadTurn): LiveWant<LiveRow | null> {
   if (!turn.running || turn.waiting) {
     return { key: "end", value: null, kind: "end" }
   }
   const row = turn.liveStep
-  const thinking = thinkingRow(turn.workMs)
   const want: LiveWant<LiveRow | null> =
-    row === null
-      ? {
-          key: "blank",
-          value: null,
-          kind: "blank",
-          ...(turn.liveQuiet
-            ? { keep: { key: thinking.key, value: thinking } }
-            : {}),
-        }
-      : { key: row.key, value: row, kind: "label" }
+    row !== null
+      ? { key: row.key, value: row, kind: "label" }
+      : turn.liveText
+        ? { key: "text", value: null, kind: "text" }
+        : { key: "quiet", value: null, kind: "quiet" }
   if (turn.liveOpening === null) return want
   return {
     ...want,
     opening: turn.liveOpening,
-    ...(row === null || row.key === thinking.key ? { stands: true } : {}),
+    ...(want.kind === "quiet" ? { stands: true } : {}),
   }
 }
 
