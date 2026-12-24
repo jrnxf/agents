@@ -54,5 +54,8 @@ export * from "./files"
 // Chips follow-up: the rule of the hidden characters.
 export * from "./hidden"
 
+// Thread screens issue 17: the terminals of a thread.
+export * from "./terminal"
+
 // Thread screens issue 18: the files of the @ list.
 export * from "./file-list"

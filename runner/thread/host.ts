@@ -166,8 +166,6 @@ export const HOST_REFUSAL = {
   attachments: "attachments_unsupported",
   /** `option.set` names an option that the thread does not have, or a value that it does not take. */
   option: "option_unknown",
-  /** `turn.retry` while a turn runs. */
-  turnRuns: "turn_running",
   /** `turn.retry` in a thread with no message. */
   nothingToRetry: "nothing_to_retry",
   /** `thread.create` for a thread that the runner holds. */
@@ -943,6 +941,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // Only a new list is news (the ACP agent of Claude does the same).
       if (commands !== null && sameCommands(commands, next)) return
       commands = next
+      emit({ type: "state", state: state() })
       options.onChange?.()
     },
   }
@@ -1842,7 +1841,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       case "turn.retry": {
         if (queueState.turn !== null) {
           const receipt = refused(command, {
-            code: HOST_REFUSAL.turnRuns,
+            code: REFUSAL.turnRunning,
             message: "A turn runs. Cancel it before a retry.",
           })
           keepReceipt(command, receipt)
@@ -2022,6 +2021,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         const receipt: Receipt = reason
           ? refused(command, reason)
           : { command: command.id, state: "accepted" }
+        keepReceipt(command, receipt)
+        return receipt
+      }
+      // The owner's git buttons (owner git issue 01): the schemas come
+      // first. Owner git issues 02 to 04 add the handlers.
+      case "git.draft":
+      case "git.commit":
+      case "git.push":
+      case "pr.create": {
+        const receipt = refused(command, {
+          code: REFUSAL.commandUnknown,
+          message: `This runner does not know the command ${command.type}.`,
+        })
         keepReceipt(command, receipt)
         return receipt
       }

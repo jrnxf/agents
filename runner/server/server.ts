@@ -46,7 +46,9 @@ import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
 import { FolderMissing, FolderTooWide } from "../repositories/list"
+import { openTerminals, type Terminals } from "../terminal/terminals"
 import { runnerCommand } from "./runner-commands"
+import { terminalPaths } from "./terminal-paths"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
@@ -71,6 +73,11 @@ export type ServerOptions = {
    * data folder, with the id and the name of this runner.
    */
   hub?: HubPairing
+  /**
+   * The terminals of the threads (runner spec 5.17). By default a set on
+   * the core of this server. A test gives its own.
+   */
+  terminals?: Terminals
 }
 
 export type RunnerServer = {
@@ -454,6 +461,8 @@ export function startServer(options: ServerOptions): RunnerServer {
       file: join(folder, HUB_FILE),
       runner: { id: core.id, name: options.name },
     })
+  // It starts no shell and follows no list until the first create.
+  const terminals = options.terminals ?? openTerminals({ core })
 
   const info: SourceInfo = {
     kind: "runner",
@@ -763,6 +772,10 @@ export function startServer(options: ServerOptions): RunnerServer {
     if (attachment !== null) return attachment
     const paired = await hubPath(hub, request, url)
     if (paired !== null) return paired
+    // The terminals of a thread (runner spec 5.17), on the socket only: no
+    // hub frame names them.
+    const terminal = await terminalPaths(terminals, request, url)
+    if (terminal !== null) return terminal
     const match = THREAD_PATH.exec(url.pathname)
     if (match !== null) {
       let thread: string
@@ -817,6 +830,10 @@ export function startServer(options: ServerOptions): RunnerServer {
 
   return {
     path,
-    stop: () => server.stop(true),
+    // Each shell ends first, so no shell outlives the runner (spec 5.17).
+    stop: async () => {
+      await terminals.stopAll()
+      await server.stop(true)
+    },
   }
 }

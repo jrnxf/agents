@@ -175,7 +175,7 @@ From left to right, as round 12 shows it:
 
 ### 5.3 The conversation
 
-Classic: one column, the newest turn at the bottom. A thread opens scrolled to its end. The scroll stays at the end while the owner is there, and stays put when the owner scrolled up.
+Classic: one column, the newest turn at the bottom. A thread opens scrolled to its end. The scroll stays at the end while the owner is there, and stays put when the owner scrolled up. A send from the composer scrolls to the end again, so the new message shows, also after the owner scrolled up.
 
 **A turn** has these parts, in order:
 
@@ -599,6 +599,13 @@ Each gap is additive under protocol rule 7. Each issue file builds its part on a
 - **[The app shape](../app-shape/spec.md).** Its two-view sidebar and the swap row belong to the shell spec, which says what it keeps. This spec replaces its open question 6.1 (what the new thread page shows) and its rule 5 (the composer of the new thread page waits for a review): section 5.13 is that design. What the app opens on stays with the shell spec.
 - **[The Needs you sidebar](../needs-you-sidebar/spec.md).** Its rows, groups and menus belong to the shell spec. Its state words (Answer, Offer, Failed, New host) are for host runs. Where a screen of a thread shows who owns the next step, the owner label of section 5.8 replaces them.
 - **The run page of today.** A host run keeps the run page until the host runner moves to the thread protocol (decision 0014, item 4). These screens show the threads of the thread protocol. The parts are the same registry parts, so a host thread moves to these screens with its runner.
+
+### 5.16 The terminal drawer
+
+- A thread of this Mac gets a terminal drawer under the composer, toggled with ⌃` and View > Terminal, as VS Code, Cursor and Claude Code desktop do. Not in the browser, and not on a hub thread.
+- The drawer has tabs (at most 4), a + button and a hide button. It draws with @xterm/xterm 6.0.0 and @xterm/addon-fit 0.11.0, in the app's tokens for light and dark, loaded with the drawer.
+- Hide keeps the shells. A tab's X ends its shell. An ended shell shows its exit code and Restart.
+- The runner side is [runner spec](../runner/spec.md) section 5.17. [Issue 17](issues/17-terminal-drawer.md) builds it in two parts: the runner side first, then the drawer after the open-in-editor build lands.
 
 ### 5.17 Files in the @ list
 

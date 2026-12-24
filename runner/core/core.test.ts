@@ -1234,10 +1234,14 @@ describe("the thread host", () => {
       kind: "start",
       message: { attachments: [{ id: small.id }, { id: big.id }] },
     })
-    const over = (attachments: AttachmentRef[]): Command => ({
-      ...send(h, "over"),
-      draft: { id: crypto.randomUUID(), text: "over", attachments },
-    })
+    const over = (attachments: AttachmentRef[]): Command => {
+      const command = send(h, "over")
+      if (command.type !== "message.send") throw new Error("Not a send.")
+      return {
+        ...command,
+        draft: { id: crypto.randomUUID(), text: "over", attachments },
+      }
+    }
     for (const [attachments, code] of [
       [Array.from({ length: 101 }, () => small), REFUSAL.attachmentsTooLarge],
       // 81 MiB in all, from the sizes of the rows.
@@ -3329,6 +3333,37 @@ describe("the task turn", () => {
     stop()
     expect(changes).toBe(1)
     expect(runner.state(h.thread)?.commands).toEqual(list)
+  })
+
+  // Bug: a new list of the driver sent no state frame, so a client of the
+  // local stream saw the new menu only at the next commit of the thread.
+  test("a new list of the driver reaches an open stream at once", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const follow = runner.follow(h.thread, null)
+    if (follow === null) throw new Error("The core holds no such thread.")
+    const frames = follow.frames[Symbol.asyncIterator]()
+    for (;;) {
+      const next = await frames.next()
+      if (next.done === true) throw new Error("The stream ended.")
+      if (next.value.type === "live") break
+    }
+    const list = [
+      { name: "compact", description: "Compact.", source: "agent" as const },
+    ]
+    driver(h).reportCommands(list)
+    driver(h).reportCommands(list.map((row) => ({ ...row })))
+    follow.close()
+    const lists: unknown[] = []
+    for (let next = await frames.next(); next.done !== true;) {
+      const frame = next.value
+      if (frame.type === "state" && frame.state.commands !== undefined)
+        lists.push(frame.state.commands)
+      next = await frames.next()
+    }
+    expect(lists).toEqual([list])
   })
 
   // Bug: an OpenCode command file with a 5 MB description went whole into the
