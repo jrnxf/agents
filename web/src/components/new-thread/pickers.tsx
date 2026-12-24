@@ -217,7 +217,9 @@ export function RepositoryPicker({
             <PromptInputButton
               size="pick"
               className="min-w-0 shrink"
-              data-need={picked === null ? "" : undefined}
+              data-need={
+                picked === null && pick.expected === null ? "" : undefined
+              }
               data-chosen={picked === null ? undefined : ""}
             />
           )

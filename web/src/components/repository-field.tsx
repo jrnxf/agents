@@ -116,9 +116,13 @@ export function useRepositoryPick(
     /**
      * The repository that the form will likely open on, to draw while the
      * list loads. It is never the value: only the list confirms a name.
+     * It goes at the first failed read, when the router stops its wait.
      */
     expected:
-      list.isPending && agentId !== undefined && preferred === undefined
+      list.isPending &&
+      list.failureCount === 0 &&
+      agentId !== undefined &&
+      preferred === undefined
         ? expectedRepository(agentId, wanted)
         : null,
     // When the runs fail to load, the picker starts empty.

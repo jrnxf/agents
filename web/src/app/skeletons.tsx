@@ -146,7 +146,7 @@ function FootBar({ bar }: { bar: string }) {
 
 /**
  * A bar in the shape of a picker of the new thread foot: the real button,
- * with its icon, its name and its chevron in clear text under a skeleton.
+ * with its icon, its name and its chevron in transparent text under a skeleton.
  * It has the width of the real picker and shrinks as the real one does, so
  * the foot wraps where the real foot wraps. It is inert: no focus, and no
  * screen reader reads it.
