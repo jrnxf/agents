@@ -658,13 +658,12 @@ function ownConfig(
   // A hooks folder below `base` (the work tree, or a git folder that the
   // check of the git folder read) counts as that check says: the threads
   // write the work tree by design (`core.hooksPath=.husky`), and each git
-  // call of the runner turns the hooks off. An included file or a program
-  // there does not: it can name any command after the check, and the
-  // runner turns off only some of them.
+  // call of the runner that can run a hook turns off the hooks of a hooks
+  // folder. An included file or a program there does not: it can name any
+  // command after the check, and the runner turns off only some of them.
   const work = spelled(base)
   const exposed = (from: string, name: string, hooks = false): boolean => {
     const path = resolve(from, name)
-    if (hooks && covers(work, spelled(path))) return false
     const ways = [spelled(path)]
     for (let at = path; dirname(at) !== at; at = dirname(at)) {
       try {

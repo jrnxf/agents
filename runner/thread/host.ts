@@ -684,7 +684,7 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
     return {
       code: REFUSAL.gitFolderExposed,
       message:
-        "This thread can write the git folder of its repository, or a file that its git config names. Start the thread in the work tree of the repository instead.",
+        "This thread can write the git folder of its repository, or a file that its git config names. Remove the setting that names a file in this folder, move the git folder out of this folder, or start the thread in a work tree of the repository.",
     }
   }
   return {
