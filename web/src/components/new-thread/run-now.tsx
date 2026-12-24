@@ -126,6 +126,7 @@ function ChipBar({
  */
 export function RunNowSkeleton() {
   const row = React.useRef<HTMLDivElement>(null)
+  const now = useMinute()
   const [saved, setSaved] = React.useState<RunNowRow | null>(null)
   React.useLayoutEffect(() => {
     const node = row.current
@@ -160,7 +161,7 @@ export function RunNowSkeleton() {
                 // shows no time until the next settle writes the time.
                 at={
                   typeof chip.atMs === "number"
-                    ? whenLabel(chip.atMs, Date.now())
+                    ? whenLabel(chip.atMs, now)
                     : undefined
                 }
               />
@@ -283,7 +284,7 @@ export function RunNow({
         ? was
         : new Set(names),
     )
-  }, [fit, agents, next, now])
+  }, [fit, agents, next])
 
   if (agents.length === 0) return null
   const rest = agents.slice(shown)
