@@ -174,6 +174,8 @@ export function TerminalView({
         try {
           let first = true
           for await (const frame of client.attach(thread, id, stop.signal)) {
+            // A frame that comes after the cleanup has no terminal to go to.
+            if (stop.signal.aborted) break
             if (frame.type === "exit") {
               ended = true
               exitRef.current(frame.code)

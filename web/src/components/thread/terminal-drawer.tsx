@@ -8,6 +8,7 @@ import { TERMINALS_PER_THREAD } from "@jrnxf/agents/chat/protocol"
 import { ChevronDownIcon, PlusIcon, RotateCcwIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
+import { useThreadActions } from "./thread-actions"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -145,6 +146,14 @@ export function TerminalDrawer({
     setFirst(null)
     hideTerminal(threadId)
   }, [threadId])
+  // A hide gives the focus to the composer, as VS Code gives it to the
+  // editor when its panel hides.
+  const field = useThreadActions()?.field
+  const wasOpen = React.useRef(open)
+  React.useLayoutEffect(() => {
+    if (wasOpen.current && !open) field?.current?.focus()
+    wasOpen.current = open
+  }, [open, field])
   if (first === null) return null
   return (
     <section
@@ -320,11 +329,17 @@ async function loadFirst(
   let rows: Tab[] = []
   let error: string | null = null
   try {
-    rows = (await client.list(thread)).map((row, index) => ({
-      id: row.id,
-      n: index + 1,
-      exit: row.exit,
-    }))
+    const listed = await client.list(thread)
+    // A shell that exited with code 0 while no view read it: its tab is
+    // closed, so the runner ends it too, and it frees its place.
+    await Promise.all(
+      listed
+        .filter((row) => row.exit === 0)
+        .map((row) => client.end(thread, row.id).catch(() => undefined)),
+    )
+    rows = listed
+      .filter((row) => row.exit !== 0)
+      .map((row, index) => ({ id: row.id, n: index + 1, exit: row.exit }))
     if (rows.length === 0) {
       const id = await client.create(thread, START_SIZE)
       rows = [{ id, n: 1, exit: null }]
@@ -481,9 +496,14 @@ function DrawerBody({
                   thread={thread}
                   id={tab.id}
                   active={open && tab.id === active}
-                  onExit={(code) =>
+                  onExit={(code) => {
+                    // The runner keeps an ended shell, and counts it toward
+                    // the limit, until a DELETE.
+                    if (code === 0) {
+                      client.end(thread, tab.id).catch(() => undefined)
+                    }
                     dispatch({ type: "exit", id: tab.id, code })
-                  }
+                  }}
                   onGone={() => dispatch({ type: "drop", id: tab.id })}
                 />
                 {tab.exit !== null && (

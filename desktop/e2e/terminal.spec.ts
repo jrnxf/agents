@@ -31,11 +31,14 @@ type FakeTerminal = {
   kept: string
   line: string
   readers: Set<ServerResponse>
+  /** The exit code once `exit` ran, as the runner lists it. */
+  exit: number | null
 }
 
 const PROMPT = "$ "
 const OTHER = "00000000-0000-4000-8000-000000000002"
 const terminals = new Map<string, FakeTerminal>()
+let made = 0
 
 function output(terminal: FakeTerminal, data: string) {
   terminal.kept += data
@@ -50,6 +53,13 @@ function typeKeys(terminal: FakeTerminal, data: string) {
     if (key === "\r") {
       const { line } = terminal
       terminal.line = ""
+      if (line === "exit") {
+        terminal.exit = 0
+        for (const reader of terminal.readers) {
+          reader.write(sse("exit", { type: "exit", code: 0 }))
+        }
+        return
+      }
       const said = line.startsWith("echo ") ? `${line.slice(5)}\r\n` : ""
       output(terminal, `\r\n${said}${PROMPT}`)
     } else {
@@ -76,9 +86,9 @@ test.beforeAll(async () => {
           response.writeHead(200, { "content-type": "application/json" })
           response.end(
             JSON.stringify({
-              terminals: [...terminals.keys()].map((id) => ({
+              terminals: [...terminals].map(([id, { exit }]) => ({
                 id,
-                exit: null,
+                exit,
               })),
             }),
           )
@@ -88,8 +98,14 @@ test.beforeAll(async () => {
         method: "POST",
         path: new RegExp(`${base}$`),
         handle: ({ response }) => {
-          const id = `terminal-${terminals.size + 1}`
-          terminals.set(id, { kept: PROMPT, line: "", readers: new Set() })
+          made += 1
+          const id = `terminal-${made}`
+          terminals.set(id, {
+            kept: PROMPT,
+            line: "",
+            readers: new Set(),
+            exit: null,
+          })
           response.writeHead(201, { "content-type": "application/json" })
           response.end(JSON.stringify({ id }))
         },
@@ -129,6 +145,14 @@ test.beforeAll(async () => {
           response.writeHead(204).end()
         },
       },
+      {
+        method: "DELETE",
+        path: new RegExp(`${base}/([^/]+)$`),
+        handle: ({ response, match }) => {
+          terminals.delete(match[1] ?? "")
+          response.writeHead(204).end()
+        },
+      },
     ],
   })
   hidden = await startHiddenApp({
@@ -148,7 +172,7 @@ const creates = () =>
       method === "POST" && path === `/v1/terminals/${FAKE_THREAD}`,
   ).length
 
-test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it, also after a visit to another thread", async () => {
+test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it, also after a visit to another thread, and exit 0 ends it", async () => {
   await page.goto(`app://app/threads/${FAKE_THREAD}`)
   await expect(page.getByRole("textbox")).toBeVisible()
   const drawer = page.locator('[data-slot="terminal-drawer"]')
@@ -162,9 +186,11 @@ test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it, also af
   await page.keyboard.press("Enter")
   await expect.poll(() => screen.innerText()).toMatch(/echo hi\s+hi\s/)
 
-  // ⌃` from the shell hides the drawer: xterm leaves the key to the app.
+  // ⌃` from the shell hides the drawer: xterm leaves the key to the app,
+  // and the composer gets the focus.
   await page.keyboard.press("Control+Backquote")
   await expect(drawer).toBeHidden()
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused()
 
   await hidden.app.evaluate(({ Menu }) => {
     Menu.getApplicationMenu()?.getMenuItemById("terminal")?.click()
@@ -189,4 +215,27 @@ test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it, also af
   await expect(drawer).toBeVisible()
   await expect.poll(() => screen.innerText()).toMatch(/echo hi\s+hi\s/)
   expect(creates()).toBe(1)
+
+  // `exit` ends the shell with code 0: the tab closes, the composer gets
+  // the focus, the runner ends the shell, and the next ⌃` starts a new one.
+  await expect(
+    drawer.getByRole("textbox", { name: "Terminal input" }),
+  ).toBeFocused()
+  await page.keyboard.type("exit")
+  await page.keyboard.press("Enter")
+  await expect(drawer).toHaveCount(0)
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeFocused()
+  await expect
+    .poll(() =>
+      runner.requests.some(
+        ({ method, path }) =>
+          method === "DELETE" &&
+          path === `/v1/terminals/${FAKE_THREAD}/terminal-1`,
+      ),
+    )
+    .toBe(true)
+  await page.keyboard.press("Control+Backquote")
+  await expect(drawer).toBeVisible()
+  await expect(screen).toContainText(PROMPT.trim())
+  expect(creates()).toBe(2)
 })
