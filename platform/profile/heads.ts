@@ -128,7 +128,7 @@ export function subscribeProfileChanges(listener: Listener): () => void {
 
 export function createProfileHeads(deps: {
   db: Db
-  mirrors: Pick<Mirrors, "head" | "files">
+  mirrors: Pick<Mirrors, "head" | "files" | "exists">
   /** SANDBOX_MEMORY_TOTAL_MB. */
   poolMb: number
   /**
@@ -175,12 +175,16 @@ export function createProfileHeads(deps: {
     signal: AbortSignal | undefined,
   ): Promise<ProfileRead> {
     let read: ProfileRead
+    const exists = mirrors.exists?.bind(mirrors)
+    const options = signal === undefined ? {} : { signal }
     try {
-      read = await readProfile((paths) =>
-        mirrors.files(repository, commit, paths, {
-          maxBytes: PROFILE_FILE_MAX_BYTES,
-          ...(signal === undefined ? {} : { signal }),
-        }),
+      read = await readProfile(
+        (paths) =>
+          mirrors.files(repository, commit, paths, {
+            maxBytes: PROFILE_FILE_MAX_BYTES,
+            ...options,
+          }),
+        exists && ((paths) => exists(repository, commit, paths, options)),
       )
     } catch (error) {
       if (!(error instanceof UnreadableFileError)) throw error

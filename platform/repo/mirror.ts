@@ -255,6 +255,21 @@ export type Mirrors = {
     paths: readonly string[],
     options: { maxBytes: number; signal?: AbortSignal },
   ): Promise<(Uint8Array | null)[]>
+  /**
+   * Whether a commit of the mirror has an entry at each path from the root,
+   * in the order of `paths`. Any entry counts: a file, a link, a folder or a
+   * submodule. It reads only the tree, with `git ls-tree`, and no bytes of a
+   * file, so it never throws for what is at a path. The profile loader asks
+   * it about the folder before the rename (tiller identifiers spec, section
+   * 5.8). Optional, so a fake mirror that does not model it has no entry at
+   * any path.
+   */
+  exists?(
+    repository: string,
+    commit: string,
+    paths: readonly string[],
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean[]>
 }
 
 export type MirrorOptions = {
@@ -1487,6 +1502,37 @@ export function createMirrors(options: MirrorOptions): Mirrors {
     return found
   }
 
+  async function exists(
+    repository: string,
+    commit: string,
+    paths: readonly string[],
+    signal: AbortSignal | undefined,
+  ): Promise<boolean[]> {
+    signal?.throwIfAborted()
+    if (!/^[0-9a-f]{40}$/.test(commit)) {
+      throw new Error(`"${commit}" is not a commit id.`)
+    }
+    if (paths.length === 0) return []
+    // Literal paths, as in `files`. No `-r`: a folder lists as one entry.
+    const names = new Set(
+      treeEntries(
+        await runGit(
+          [
+            `--git-dir=${mirrorPath(dir, repository)}`,
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            commit,
+            "--",
+            ...paths,
+          ],
+          { timeoutMs, signal },
+        ),
+      ).map((entry) => entry.name),
+    )
+    return paths.map((path) => names.has(path))
+  }
+
   // The refs of a run, by kind. The run id is the third part of each name.
   const runRefs = ["refs/runs/", "refs/calls/", "refs/imports/", "refs/extra/"]
 
@@ -1653,6 +1699,13 @@ export function createMirrors(options: MirrorOptions): Mirrors {
           files(repository, commit, paths, maxBytes, signal),
         ),
         signal,
+      ),
+    exists: (repository, commit, paths, options = {}) =>
+      untilAborted(
+        inTurn(mirrorPath(dir, repository), () =>
+          exists(repository, commit, paths, options.signal),
+        ),
+        options.signal,
       ),
   }
 }
