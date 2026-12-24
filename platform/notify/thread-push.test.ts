@@ -301,6 +301,7 @@ test("the push texts of a runner thread", () => {
       },
       logId: "log-1",
       seq: entries.length + 1,
+      stopSeq: more.seq ?? entries.length + 1,
       entries,
       now,
       threadEnd: false,
@@ -397,6 +398,27 @@ test("the push texts of a runner thread", () => {
           at: now - HOUR,
         },
       }),
+      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      // A rename on a host with no provider writes an entry, but no new fact.
+      "a rename after a host stop",
+      base(
+        [result("success"), { type: "thread.update", title: "Fix the login" }],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR,
+          lastAt: now - HOUR,
+          lastResult: {
+            turn: "turn-1",
+            status: "success",
+            subtype: "success",
+            at: now - HOUR,
+          },
+        },
+        { stopSeq: 2 },
+      ),
       { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
     ],
     [
@@ -619,6 +641,52 @@ test("a thread that an app streams still pushes", async () => {
     nextApproval(runner, thread, "git.push", "pr.open")
     await fake.waitFor((n) => n.body === "Wants to pr.open")
     expect(fake.sent.map(pushOf)).toEqual(["Watched: Wants to pr.open"])
+    runner.close()
+  } finally {
+    await watch.stop()
+  }
+})
+
+// Bug: the provider of a stopped thread is gone, the owner renames the
+// thread, and the phone shows "Failed" a second time.
+test("a rename on a stopped thread pushes Failed once", async () => {
+  const fake = fakeChannel()
+  const recent = Date.now() - HOUR
+  const thread = threadOf(
+    "mac-rename",
+    "Stopped",
+    [{ at: recent, event: result("success") }],
+    { state: "failed", needsYou: true },
+  )
+  Object.assign(thread.summary, { lastAt: recent, stateSince: recent })
+  const watch = startThreadPush({
+    db,
+    line,
+    channel: fake.channel,
+    log: () => {},
+  })
+  try {
+    const runner = await connect("mac-rename", [thread])
+    await fake.waitFor((n) => n.body === "Failed")
+    append(runner, thread, [{ type: "thread.update", title: "Stopped" }], {
+      state: "failed",
+      needsYou: true,
+    })
+    // The copy holds the rename while the thread is still failed.
+    const renamed = thread.log.entries.length
+    await runner.next(
+      "ack",
+      (a) => a.thread === thread.summary.id && a.seq === renamed,
+    )
+    append(runner, thread, [approval("a1", "pr.open")], {
+      state: "waiting",
+      needsYou: true,
+    })
+    await fake.waitFor((n) => n.body === "Wants to pr.open")
+    expect(fake.sent.map(pushOf)).toEqual([
+      "Stopped: Failed",
+      "Stopped: Wants to pr.open",
+    ])
     runner.close()
   } finally {
     await watch.stop()
