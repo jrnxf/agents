@@ -949,6 +949,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // Only a new list is news (the ACP agent of Claude does the same).
       if (commands !== null && sameCommands(commands, next)) return
       commands = next
+      emit({ type: "state", state: state() })
       options.onChange?.()
     },
   }
