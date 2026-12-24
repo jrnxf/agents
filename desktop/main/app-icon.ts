@@ -1,24 +1,26 @@
-// The app icon setting (desktop shell spec 5.25). The Dock shows the chosen
-// icon while the app runs: `app.dock.setIcon` changes the icon of the
-// running app only, so Finder, Launchpad and the Dock of a closed app keep
-// the icon of the bundle. The choice lives in the localStorage of the
-// window, as the theme does. So the main process keeps a copy in a file of
-// its own, and sets the Dock again at each start, before the window shows.
+// The app icon setting (desktop shell spec 5.25). `app.dock.setIcon`
+// changes the icon of the running app only. The Dock of a closed app shows
+// what the Dock tile plug-in draws (desktop/dock-tile), so the main process
+// also writes the choice to the user defaults of the app, where the plug-in
+// reads it, and posts a notification so that the plug-in draws it at once.
+// Finder and Launchpad keep the icon of the bundle. The choice lives in the
+// localStorage of the window, as the theme does. So the main process keeps
+// a copy in a file of its own, and sets the Dock again at each start, before
+// the window shows.
 //
 // The tiles are PNGs at the largest Dock size, 256 pt at 2x
 // (desktop/assets/dock, made from the SVG beside each one).
 
-import { app, nativeImage, type NativeImage } from "electron"
+import { app, nativeImage, systemPreferences, type NativeImage } from "electron"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { APP_ICONS, type AppIcon } from "../contract"
+import { APP_ICONS, DEFAULT_APP_ICON, type AppIcon } from "../contract"
+import { APP_ID } from "../identity"
 import { type Feature, type ShellContext } from "./feature"
 import { save } from "./save"
 
 const FILE = "app-icon.json"
-
-const DEFAULT_APP_ICON: AppIcon = "dark-on-green"
 
 function isAppIcon(value: unknown): value is AppIcon {
   return APP_ICONS.some((icon) => icon === value)
@@ -47,10 +49,32 @@ function imageOf(icon: AppIcon): NativeImage {
 /** The icon that the Dock shows now. */
 let current: AppIcon = DEFAULT_APP_ICON
 
+/** The key of the user defaults that the Dock tile plug-in reads. */
+export const DOCK_TILE_KEY = "AppIcon"
+
+/** The notification that tells the plug-in to draw the tile again. */
+export const DOCK_TILE_NOTE = `${APP_ID}.app-icon`
+
+/**
+ * Hands the icon to the Dock tile plug-in, for the Dock of the closed app.
+ * A failure leaves the plug-in on the last icon, or on the default.
+ */
+function tellDockTile(icon: AppIcon): void {
+  // `app.dock` and these calls exist on macOS only.
+  if (app.dock === undefined) return
+  try {
+    systemPreferences.setUserDefault(DOCK_TILE_KEY, "string", icon)
+    systemPreferences.postNotification(DOCK_TILE_NOTE, {}, true)
+  } catch (error) {
+    console.warn(`[app-icon] could not tell the Dock tile: ${String(error)}`)
+  }
+}
+
 /** Sets the Dock tile. `app.dock` exists on macOS only. */
 function showIcon(icon: AppIcon): void {
   app.dock?.setIcon(imageOf(icon))
   current = icon
+  tellDockTile(icon)
 }
 
 /**

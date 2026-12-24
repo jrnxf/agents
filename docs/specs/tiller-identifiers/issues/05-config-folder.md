@@ -33,4 +33,4 @@ No project pins the app, so a release needs no pin PR in the private project (sp
 
 ## Dependencies
 
-Issue 02 (the package name that the plugin maps).
+Issue 02 (the package name that the plugin maps). Lands with issues 01, 02, 03 and 06 before the tag `v0.1.0-pre.36`.

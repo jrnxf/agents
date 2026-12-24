@@ -85,7 +85,8 @@ export type ShowIn = (typeof SHOW_IN)[number]
 /**
  * The app icon: the dark leaf on the green tile (the default), the green
  * leaf on the dark tile, or the white leaf on the dark tile. The web UI sets
- * the favicon with it, and the shell sets the Dock tile while the app runs.
+ * the favicon with it. The shell sets the Dock tile, and its Dock tile
+ * plug-in draws the tile while the app is closed.
  */
 export const APP_ICONS = [
   "dark-on-green",
@@ -94,6 +95,9 @@ export const APP_ICONS = [
 ] as const
 
 export type AppIcon = (typeof APP_ICONS)[number]
+
+/** The icon of the bundle, and the tile when no choice is saved. */
+export const DEFAULT_APP_ICON: AppIcon = "dark-on-green"
 
 /**
  * An app of "Open in" (desktop shell issue 17): an installed editor, or

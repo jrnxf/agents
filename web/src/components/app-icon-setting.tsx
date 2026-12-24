@@ -42,7 +42,7 @@ export function AppIconSetting() {
       title="App icon"
       description={
         shell
-          ? "The Dock shows it while tiller runs. Finder keeps the default."
+          ? "The Dock shows it. Finder keeps the default."
           : "The browser tab shows it. A Home Screen app keeps the icon it had when you added it."
       }
     >

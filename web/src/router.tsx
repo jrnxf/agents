@@ -197,7 +197,8 @@ function NewThreadBody({
   data: NewThreadData
 }) {
   // The composer takes its shape from the agent it opens on, so only that
-  // agent makes the page wait.
+  // agent makes the page wait. The skeleton draws that agent and the
+  // repository of its last run.
   const wanted = useWantedDefaults()
   const opening = openingAgent(texts, agent, wanted.agent)
   const waiting = useListWait(
@@ -215,7 +216,7 @@ function NewThreadBody({
       />
     )
   }
-  if (waiting) return <NewThreadSkeleton />
+  if (waiting) return <NewThreadSkeleton agent={opening?.id} />
   return <NewThreadScreen agent={agent} />
 }
 
