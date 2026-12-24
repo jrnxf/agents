@@ -332,3 +332,31 @@ test("a stale or planted run file gets no signal", async () => {
   expect(alive(other.pid)).toBe(true)
   expect(existsSync(join(folder, RUN_FILE))).toBe(false)
 }, 20_000)
+
+// `ps -o lstart=` reads the wall clock, so an NTP step moves the start time
+// of a live runner. A stop that removed its run file then would turn it into
+// a runner that `start` did not start, and a remove would go on past it.
+test("a live runner binary whose start time moved keeps its run file and gets no signal", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  // A process of the runner binary, as the runner of the run file is.
+  const runner = Bun.spawn(
+    [process.execPath, "-e", "setTimeout(() => {}, 60_000)"],
+    { stdout: "ignore", stderr: "ignore" },
+  )
+  cleanups.push(() => kill(runner.pid))
+  const startedAt = await processStart(runner.pid)
+  if (startedAt === null) throw new Error("No start time.")
+  writeRunFile(folder, {
+    pid: runner.pid,
+    startedAt: startedAt - 60_000,
+    build: "source",
+    binary: process.execPath,
+    socket: join(folder, SOCKET_FILE),
+  })
+  expect(
+    await stopRunner({ folder, command: [], execPath: process.execPath }),
+  ).toMatchObject({ ok: false, reason: "start-changed" })
+  expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+  expect(alive(runner.pid)).toBe(true)
+}, 20_000)

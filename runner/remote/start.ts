@@ -17,7 +17,8 @@
 // itself. A pid that the system gave to another process, or a run file that
 // names a process of the owner, gets no signal. A live runner of another
 // binary (another version) keeps its run file, so the stop of its own
-// version still finds it.
+// version still finds it. A live process of the runner binary with another
+// start time (a step of the clock) keeps it too, and gets no signal.
 import { randomUUID } from "node:crypto"
 import {
   readlinkSync,
@@ -105,6 +106,18 @@ export type StopLine =
        */
       reason: "other-binary"
       binary: string
+      error: string
+    }
+  | {
+      ok: false
+      action: "stop"
+      /**
+       * The process of the run file runs the runner binary, but its start
+       * time differs from the file, such as after a step of the clock.
+       * `stop` cannot tell that it is the runner, so it sends no signal and
+       * keeps the run file.
+       */
+      reason: "start-changed"
       error: string
     }
 
@@ -221,6 +234,25 @@ export async function runState(
   return binary !== null && binary === realPath(execPath)
     ? "ours"
     : "other-binary"
+}
+
+/**
+ * Whether the pid of the run file lives and runs the binary of this command
+ * or of the run file. `ps -o lstart=` gives the start time from the wall
+ * clock, so a step of the clock (NTP) can move it past the tolerance of
+ * `sameStart` while the runner still runs. The binary check works on Linux
+ * and macOS alike.
+ */
+async function runsRunnerBinary(
+  run: RunFile,
+  execPath: string,
+): Promise<boolean> {
+  if ((await processStart(run.pid)) === null) return false
+  const binary = await processBinary(run.pid)
+  return (
+    binary !== null &&
+    (binary === realPath(execPath) || binary === realPath(run.binary))
+  )
 }
 
 /** Whether the runner of the run file still runs `execPath`. */
@@ -410,8 +442,20 @@ export async function stopRunner(options: Options): Promise<StopLine> {
       error: `The process with pid ${run.pid} runs another binary than this command, so this command does not stop it. The run file names ${run.binary}.`,
     }
   }
+  if (run !== null && state === "gone") {
+    if (await runsRunnerBinary(run, options.execPath)) {
+      // Likely the runner, after a step of the clock. A removed run file
+      // would make it a runner that `start` did not start.
+      return {
+        ok: false,
+        action: "stop",
+        reason: "start-changed",
+        error: `The process with pid ${run.pid} runs the runner binary, but its start time differs from the run file, so this command does not stop it. The run file stays.`,
+      }
+    }
+    rmSync(join(folder, RUN_FILE), { force: true })
+  }
   if (run === null || state === "gone") {
-    if (run !== null) rmSync(join(folder, RUN_FILE), { force: true })
     if ((await readInfo(socketOf(folder, run))) !== null) {
       return {
         ok: false,
