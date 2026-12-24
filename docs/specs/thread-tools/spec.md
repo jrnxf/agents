@@ -336,7 +336,7 @@ The new commands `pr.merge`, `pr.ready` and `pr.fix` hold the thread, the reposi
 
 **The form.** A reference is the link of a thread in the text of a message, as a Markdown link with the title as its label: `[Fix the login bug](<scheme>://threads/<thread id>)`. The scheme is `LINK_SCHEME` of the desktop shell, until the task of the final name.
 
-- The composer gets a mention picker: `@` opens a list of threads by title, from the joined list of the desktop shell. A pick puts the link in the text. The composer and the message show it as a chip with the title.
+- The composer gets a mention picker: `@` opens a list of threads by title, from the joined list of the desktop shell. A pick puts the link in the text. The composer and the message show it as a chip with the title. The list shows the files of the thread's folder after the threads (thread screens spec 5.17). A file goes into the text as its path, not as a chip.
 - A link that the owner pastes becomes a chip too, as T3 Code does (section 2.4).
 - The text of the message is what the owner wrote. The wire gets no new field.
 

@@ -607,6 +607,16 @@ Each gap is additive under protocol rule 7. Each issue file builds its part on a
 - Hide keeps the shells. A tab's X ends its shell. A shell that exits with code 0 closes its tab, as in Windows Terminal. A shell that fails shows its exit code and Restart.
 - The runner side is [runner spec](../runner/spec.md) section 5.17. [Issue 17](issues/17-terminal-drawer.md) builds it in two parts: the runner side first, then the drawer after the open-in-editor build lands.
 
+### 5.17 Files in the @ list
+
+Built in [issue 18](issues/18-file-mentions.md). The picks are in decision 0019.
+
+- The `@` list shows the files and folders of the thread's folder after the thread rows, in the one list. Each row has a file or folder icon, the name in full colour, and its folder dimmed. The list gets the width of the slash menu when it holds a file row.
+- The rows come from the runner: `GET /v1/threads/:thread/files?q=` (thread protocol section 5.25). The composer asks 80ms after the last key press. The last rows stay while the next ask runs. A failed ask, or a source with no such path, gives no file rows, and the list shows only threads.
+- A pick puts `@`, the path and a space in the text, as Claude Code does. A folder ends with `/`. A path with a space goes in quotes. It is text, not a chip, so the message and the wire do not change.
+- A thread with no place folder shows no file rows. The list leaves out the files that git ignores, such as `.env`.
+- The phone gets the rows through the hub in a later change. Until then, the phone list shows only threads.
+
 ## 6. Decisions
 
 ### 6.1 Settled by round 12 of the mocks
