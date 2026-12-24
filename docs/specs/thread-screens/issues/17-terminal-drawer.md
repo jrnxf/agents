@@ -1,6 +1,6 @@
 # The terminal drawer
 
-Status: part A (the runner side) built in this issue's first pull request. Part B (the drawer) built in its second pull request, on top of the first.
+Status: part A (the runner side) built. Part B (the drawer) built in its own pull request.
 
 Spec: [the screens of a thread](../spec.md), section 5.16. The runner side: [runner spec](../../runner/spec.md), section 5.17. [Decision 0018](../../../decisions/0018-the-terminal-runs-as-the-owner.md). The owner picked the PTY in the runner, a shell as the owner, a shell that keeps running while hidden, and xterm.js.
 

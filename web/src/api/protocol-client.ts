@@ -325,10 +325,21 @@ export function makeProtocolClient(
   }
 }
 
+/**
+ * One segment of a terminal path. A "." or ".." segment passes
+ * `encodeURIComponent` as it is, and the URL then resolves to another path.
+ */
+function segment(value: string): string {
+  if (value === "." || value === "..") {
+    throw new Error(`"${value}" is not a terminal path segment.`)
+  }
+  return encodeURIComponent(value)
+}
+
 /** The path of the terminals of a thread, or of one terminal. */
 function terminalPath(thread: string, id?: string): string {
-  const tail = id === undefined ? "" : `/${encodeURIComponent(id)}`
-  return `/v1/terminals/${encodeURIComponent(thread)}${tail}`
+  const tail = id === undefined ? "" : `/${segment(id)}`
+  return `/v1/terminals/${segment(thread)}${tail}`
 }
 
 /** The body of a size: a new terminal, or a resize. */

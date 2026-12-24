@@ -12,6 +12,7 @@ import { expect, test, type Page } from "@playwright/test"
 
 import {
   FAKE_THREAD,
+  fakeSummary,
   sse,
   startFakeRunner,
   type FakeRunner,
@@ -33,6 +34,7 @@ type FakeTerminal = {
 }
 
 const PROMPT = "$ "
+const OTHER = "00000000-0000-4000-8000-000000000002"
 const terminals = new Map<string, FakeTerminal>()
 
 function output(terminal: FakeTerminal, data: string) {
@@ -62,6 +64,10 @@ const base = `^/v1/terminals/${FAKE_THREAD}`
 test.beforeAll(async () => {
   runner = await startFakeRunner({
     script: true,
+    threads: [
+      fakeSummary(),
+      fakeSummary({ id: OTHER, title: "Add a dark mode" }),
+    ],
     routes: [
       {
         method: "GET",
@@ -142,7 +148,7 @@ const creates = () =>
       method === "POST" && path === `/v1/terminals/${FAKE_THREAD}`,
   ).length
 
-test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it", async () => {
+test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it, also after a visit to another thread", async () => {
   await page.goto(`app://app/threads/${FAKE_THREAD}`)
   await expect(page.getByRole("textbox")).toBeVisible()
   const drawer = page.locator('[data-slot="terminal-drawer"]')
@@ -154,7 +160,6 @@ test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it", async 
   // The shell takes the keys once it is focused.
   await page.keyboard.type("echo hi")
   await page.keyboard.press("Enter")
-  await expect(screen).toContainText("echo hi")
   await expect.poll(() => screen.innerText()).toMatch(/echo hi\s+hi\s/)
 
   // ⌃` from the shell hides the drawer: xterm leaves the key to the app.
@@ -168,4 +173,20 @@ test("⌃` opens a shell, a hide keeps it, and View > Terminal shows it", async 
   await expect.poll(() => screen.innerText()).toMatch(/echo hi\s+hi\s/)
   expect(creates()).toBe(1)
   expect(runner.requests.some(({ method }) => method === "DELETE")).toBe(false)
+
+  // Another thread, then back: the drawer of this thread still shows.
+  await page
+    .getByRole("link", { name: /Add a dark mode/ })
+    .first()
+    .click()
+  await page.waitForURL(`app://app/threads/${OTHER}`)
+  await expect(drawer).toHaveCount(0)
+  await page
+    .getByRole("link", { name: /Fix the login form/ })
+    .first()
+    .click()
+  await page.waitForURL(`app://app/threads/${FAKE_THREAD}`)
+  await expect(drawer).toBeVisible()
+  await expect.poll(() => screen.innerText()).toMatch(/echo hi\s+hi\s/)
+  expect(creates()).toBe(1)
 })

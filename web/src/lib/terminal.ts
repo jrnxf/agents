@@ -55,7 +55,9 @@ export function useTerminalOpen(thread: string): boolean {
 
 /**
  * Marks the thread as one with a drawer, while the caller is on the page.
- * `onOpen` runs in the event that shows the drawer, before it renders.
+ * `onOpen` runs in the event that shows the drawer, before it renders. A
+ * host that mounts on a thread whose drawer shows, such as on a return to
+ * the thread, runs `onOpen` at once.
  */
 export function useTerminalHost(thread: string, onOpen: () => void) {
   const latest = React.useRef(onOpen)
@@ -67,6 +69,7 @@ export function useTerminalHost(thread: string, onOpen: () => void) {
     const drawers = hosts.get(thread) ?? new Set()
     drawers.add(opened)
     hosts.set(thread, drawers)
+    if (open.has(thread)) opened()
     return () => {
       drawers.delete(opened)
       if (drawers.size === 0 && hosts.get(thread) === drawers) {
@@ -120,7 +123,8 @@ export function inputPieces(
   while (from < data.length) {
     let to = Math.min(from + max, data.length)
     const last = data.charCodeAt(to - 1)
-    if (to < data.length && last >= 0xd8_00 && last <= 0xdb_ff) to -= 1
+    if (to < data.length && to - 1 > from && last >= 0xd8_00 && last <= 0xdb_ff)
+      to -= 1
     pieces.push(data.slice(from, to))
     from = to
   }
@@ -134,10 +138,10 @@ export function inputPieces(
  */
 export function inputQueue(send: (data: string) => Promise<void>) {
   let held = ""
-  let planned = false
+  let frame: number | null = null
   let chain = Promise.resolve()
   const flush = () => {
-    planned = false
+    frame = null
     const data = held
     held = ""
     for (const piece of inputPieces(data)) {
@@ -148,9 +152,14 @@ export function inputQueue(send: (data: string) => Promise<void>) {
   return {
     push(data: string) {
       held += data
-      if (planned) return
-      planned = true
-      requestAnimationFrame(flush)
+      if (frame !== null) return
+      frame = requestAnimationFrame(flush)
+    },
+    /** Drops the keys of the frame to come: the view goes. */
+    dispose() {
+      if (frame !== null) cancelAnimationFrame(frame)
+      frame = null
+      held = ""
     },
   }
 }

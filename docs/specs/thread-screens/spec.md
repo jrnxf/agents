@@ -604,7 +604,7 @@ Each gap is additive under protocol rule 7. Each issue file builds its part on a
 
 - A thread of this Mac gets a terminal drawer under the composer, toggled with ⌃` and View > Terminal, as VS Code, Cursor and Claude Code desktop do. Not in the browser, and not on a hub thread.
 - The drawer has tabs (at most 4), a + button and a hide button. It draws with @xterm/xterm 6.0.0 and @xterm/addon-fit 0.11.0, in the app's tokens for light and dark, loaded with the drawer.
-- Hide keeps the shells. A tab's X ends its shell. An ended shell shows its exit code and Restart.
+- Hide keeps the shells. A tab's X ends its shell. A shell that exits with code 0 closes its tab, as in Windows Terminal. A shell that fails shows its exit code and Restart.
 - The runner side is [runner spec](../runner/spec.md) section 5.17. [Issue 17](issues/17-terminal-drawer.md) builds it in two parts: the runner side first, then the drawer after the open-in-editor build lands.
 
 ## 6. Decisions

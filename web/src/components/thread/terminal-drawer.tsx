@@ -2,6 +2,7 @@
 // 17): login shells of the owner in the folder of the thread, under the
 // composer. ⌃` and View > Terminal show and hide it (`terminal` of the key
 // table). Hide keeps the shells and their screens. A tab's X ends its shell.
+// A shell that exits with code 0 closes its tab.
 
 import { TERMINALS_PER_THREAD } from "@jrnxf/agents/chat/protocol"
 import { ChevronDownIcon, PlusIcon, RotateCcwIcon, XIcon } from "lucide-react"
@@ -53,6 +54,72 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : "The terminal did not start."
 }
 
+type TabsState = {
+  tabs: Tab[]
+  active: string | null
+  /** A drop left no tab: the drawer closes. */
+  empty: boolean
+}
+
+type TabsAction =
+  | { type: "add"; id: string }
+  | { type: "replace"; old: string; id: string }
+  | { type: "pick"; id: string }
+  | { type: "exit"; id: string; code: number }
+  | { type: "drop"; id: string }
+
+/** Takes a tab away, and shows the tab that takes its place. */
+function dropTab(state: TabsState, id: string): TabsState {
+  const at = state.tabs.findIndex((tab) => tab.id === id)
+  if (at === -1) return state
+  const tabs = state.tabs.filter((tab) => tab.id !== id)
+  const active =
+    state.active === id
+      ? (tabs[Math.min(at, tabs.length - 1)]?.id ?? null)
+      : state.active
+  return { tabs, active, empty: tabs.length === 0 }
+}
+
+/**
+ * The tabs of the drawer. Each change starts from the state now, so two
+ * shells that end at once, as on a stop of the runner, both go.
+ */
+function tabsReducer(state: TabsState, action: TabsAction): TabsState {
+  switch (action.type) {
+    case "add":
+      return {
+        ...state,
+        tabs: [
+          ...state.tabs,
+          { id: action.id, n: lowestFree(state.tabs), exit: null },
+        ],
+        active: action.id,
+      }
+    case "replace":
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.id === action.old ? { id: action.id, n: tab.n, exit: null } : tab,
+        ),
+        active: action.id,
+      }
+    case "pick":
+      return { ...state, active: action.id }
+    case "exit":
+      // A shell that ended well closes its tab, as in Windows Terminal. A
+      // failure keeps the tab, its last lines and Restart.
+      if (action.code === 0) return dropTab(state, action.id)
+      return {
+        ...state,
+        tabs: state.tabs.map((tab) =>
+          tab.id === action.id ? { ...tab, exit: action.code } : tab,
+        ),
+      }
+    case "drop":
+      return dropTab(state, action.id)
+  }
+}
+
 export function TerminalDrawer({
   client,
   threadId,
@@ -88,15 +155,22 @@ export function TerminalDrawer({
       style={{ "--terminal-height": `${height}px` } as React.CSSProperties}
     >
       <HeightEdge height={height} onHeight={setHeight} />
-      <React.Suspense fallback={<DrawerSkeleton />}>
-        <DrawerBody
-          client={client.terminals}
-          thread={threadId}
-          open={open}
-          first={first}
-          onEmpty={onEmpty}
-        />
-      </React.Suspense>
+      <TerminalBoundary
+        onRetry={() => {
+          loading.current = null
+          onOpen()
+        }}
+      >
+        <React.Suspense fallback={<DrawerSkeleton />}>
+          <DrawerBody
+            client={client.terminals}
+            thread={threadId}
+            open={open}
+            first={first}
+            onEmpty={onEmpty}
+          />
+        </React.Suspense>
+      </TerminalBoundary>
     </section>
   )
 }
@@ -122,6 +196,11 @@ function HeightEdge({
     sized.observe(column)
     return () => sized.disconnect()
   }, [])
+  const endDrag = () => {
+    if (!dragging) return
+    setDragging(false)
+    writeHeight(height)
+  }
   return (
     <div
       ref={ref}
@@ -146,10 +225,9 @@ function HeightEdge({
         const { y, height: from } = start.current
         onHeight(clampHeight(from + y - event.clientY, room))
       }}
-      onPointerUp={() => {
-        setDragging(false)
-        writeHeight(height)
-      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
       onKeyDown={(event) => {
         const step =
           event.key === "ArrowUp"
@@ -165,6 +243,44 @@ function HeightEdge({
       }}
     />
   )
+}
+
+/**
+ * The drawer when its code did not load, as on a lost connection: the thread
+ * page stays, and Try again loads it once more.
+ */
+class TerminalBoundary extends React.Component<
+  { onRetry: () => void; children: React.ReactNode },
+  { failed: boolean }
+> {
+  override state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  override render() {
+    if (!this.state.failed) return this.props.children
+    return (
+      <div
+        data-slot="terminal-error"
+        role="alert"
+        className="flex items-center gap-3 px-3 py-2 text-ui text-muted-foreground"
+      >
+        <span className="me-auto">The terminal did not load.</span>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            this.props.onRetry()
+            this.setState({ failed: false })
+          }}
+        >
+          Try again
+        </Button>
+      </div>
+    )
+  }
 }
 
 /** The shape of the drawer while its shells and xterm load. */
@@ -234,10 +350,14 @@ function DrawerBody({
 }) {
   const first = React.use(firstPromise)
   const { TerminalView } = first.view
-  const [tabs, setTabs] = React.useState<Tab[]>(first.rows)
-  const [active, setActive] = React.useState<string | null>(
-    first.rows.at(-1)?.id ?? null,
-  )
+  const [{ tabs, active, empty }, dispatch] = React.useReducer(tabsReducer, {
+    tabs: first.rows,
+    active: first.rows.at(-1)?.id ?? null,
+    empty: false,
+  })
+  React.useLayoutEffect(() => {
+    if (empty) onEmpty()
+  }, [empty, onEmpty])
   const [error, setError] = React.useState<string | null>(first.error)
   const [starting, setStarting] = React.useState(false)
 
@@ -251,14 +371,11 @@ function DrawerBody({
         await client.end(thread, replace.id).catch(() => undefined)
       }
       const id = await client.create(thread, START_SIZE)
-      setTabs((old) =>
+      dispatch(
         replace === undefined
-          ? [...old, { id, n: lowestFree(old), exit: null }]
-          : old.map((tab) =>
-              tab.id === replace.id ? { id, n: tab.n, exit: null } : tab,
-            ),
+          ? { type: "add", id }
+          : { type: "replace", old: replace.id, id },
       )
-      setActive(id)
     } catch (failure) {
       setError(messageOf(failure))
     } finally {
@@ -266,27 +383,9 @@ function DrawerBody({
     }
   }
 
-  const drop = (id: string) => {
-    const at = tabs.findIndex((tab) => tab.id === id)
-    const left = tabs.filter((tab) => tab.id !== id)
-    if (left.length === 0) {
-      onEmpty()
-      return
-    }
-    setTabs(left)
-    if (active === id)
-      setActive(left[Math.min(at, left.length - 1)]?.id ?? null)
-  }
-
   const end = (id: string) => {
     client.end(thread, id).catch(() => undefined)
-    drop(id)
-  }
-
-  const exited = (id: string, code: number) => {
-    setTabs((old) =>
-      old.map((tab) => (tab.id === id ? { ...tab, exit: code } : tab)),
-    )
+    dispatch({ type: "drop", id })
   }
 
   const full = tabs.length >= TERMINALS_PER_THREAD
@@ -295,7 +394,7 @@ function DrawerBody({
   return (
     <Tabs
       value={active}
-      onValueChange={(value: string) => setActive(value)}
+      onValueChange={(value: string) => dispatch({ type: "pick", id: value })}
       className="min-h-0 flex-1"
     >
       <div className="flex min-h-0 flex-1 flex-col">
@@ -376,31 +475,35 @@ function DrawerBody({
               keepMounted
               className="absolute inset-0"
             >
-              <TerminalView
-                client={client}
-                thread={thread}
-                id={tab.id}
-                active={open && tab.id === active}
-                onExit={(code) => exited(tab.id, code)}
-                onGone={() => drop(tab.id)}
-              />
-              {tab.exit !== null && (
-                <div
-                  data-slot="terminal-ended"
-                  className="absolute inset-x-0 bottom-0 flex items-center gap-3 border-t bg-background px-3 py-2 text-ui text-muted-foreground"
-                >
-                  <span className="me-auto">Exited with code {tab.exit}</span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={starting}
-                    onClick={() => void start(tab)}
+              <div className="flex size-full flex-col">
+                <TerminalView
+                  client={client}
+                  thread={thread}
+                  id={tab.id}
+                  active={open && tab.id === active}
+                  onExit={(code) =>
+                    dispatch({ type: "exit", id: tab.id, code })
+                  }
+                  onGone={() => dispatch({ type: "drop", id: tab.id })}
+                />
+                {tab.exit !== null && (
+                  <div
+                    data-slot="terminal-ended"
+                    className="flex shrink-0 items-center gap-3 border-t bg-background px-3 py-2 text-ui text-muted-foreground"
                   >
-                    <RotateCcwIcon />
-                    Restart
-                  </Button>
-                </div>
-              )}
+                    <span className="me-auto">Exited with code {tab.exit}</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={starting}
+                      onClick={() => void start(tab)}
+                    >
+                      <RotateCcwIcon />
+                      Restart
+                    </Button>
+                  </div>
+                )}
+              </div>
             </TabsPanel>
           ))}
           {error !== null && (

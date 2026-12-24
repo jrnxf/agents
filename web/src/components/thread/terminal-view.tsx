@@ -16,6 +16,7 @@ import type { TerminalClient } from "@/api/protocol-client"
 const RESIZE_WAIT_MS = 100
 /** How long a stream that broke waits before it reads again. */
 const RETRY_MS = 1000
+const FONT_SIZE = 12
 
 /**
  * The ANSI colors on a light page: those of the light theme of VS Code. The
@@ -38,7 +39,7 @@ const LIGHT_ANSI: ITheme = {
   brightBlue: "#0451a5",
   brightMagenta: "#bc05bc",
   brightCyan: "#0598bc",
-  brightWhite: "#a5a5a5",
+  brightWhite: "#737373",
 }
 
 /** The colors of the app's tokens, for the theme of the page now. */
@@ -90,19 +91,22 @@ export function TerminalView({
   const termRef = React.useRef<Terminal | null>(null)
   const exitRef = React.useRef(onExit)
   const goneRef = React.useRef(onGone)
+  const activeRef = React.useRef(active)
   React.useEffect(() => {
     exitRef.current = onExit
     goneRef.current = onGone
-  }, [onExit, onGone])
+    activeRef.current = active
+  }, [onExit, onGone, active])
 
   React.useEffect(() => {
     const element = ref.current
     if (element === null) return
+    const family = getComputedStyle(element)
+      .getPropertyValue("--font-mono")
+      .trim()
     const term = new Terminal({
-      fontFamily: getComputedStyle(element)
-        .getPropertyValue("--font-mono")
-        .trim(),
-      fontSize: 12,
+      fontFamily: family,
+      fontSize: FONT_SIZE,
       cursorBlink: true,
       // The 5,000 lines of T3 Code.
       scrollback: 5000,
@@ -111,8 +115,6 @@ export function TerminalView({
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.attachCustomKeyEventHandler((event) => !appKey(event))
-    term.open(element)
-    termRef.current = term
 
     const input = inputQueue((data) => client.write(thread, id, data))
     const typed = term.onData((data) => input.push(data))
@@ -121,8 +123,14 @@ export function TerminalView({
     let sent = { cols: 0, rows: 0 }
     let wait: ReturnType<typeof setTimeout> | undefined
     const resize = () => {
-      // A hidden tab has no size.
-      if (element.clientWidth === 0 || element.clientHeight === 0) return
+      // A hidden tab has no size, and a terminal that is not open yet none.
+      if (
+        term.element === undefined ||
+        element.clientWidth === 0 ||
+        element.clientHeight === 0
+      ) {
+        return
+      }
       fit.fit()
       clearTimeout(wait)
       wait = setTimeout(() => {
@@ -144,9 +152,22 @@ export function TerminalView({
       attributeFilter: ["class"],
     })
 
+    const stop = new AbortController()
+    // xterm measures a cell when it opens: with the font still on its way,
+    // it measures the fallback font, and the columns come out wrong.
+    void (async () => {
+      await document.fonts
+        .load(`${FONT_SIZE}px ${family}`)
+        .catch(() => undefined)
+      if (stop.signal.aborted) return
+      term.open(element)
+      termRef.current = term
+      resize()
+      if (activeRef.current) term.focus()
+    })()
+
     // The output. Each read starts with the kept output, so the screen
     // starts again from it.
-    const stop = new AbortController()
     void (async () => {
       while (!stop.signal.aborted) {
         let ended = false
@@ -176,6 +197,7 @@ export function TerminalView({
 
     return () => {
       stop.abort()
+      input.dispose()
       clearTimeout(wait)
       sized.disconnect()
       themed.disconnect()
@@ -193,7 +215,7 @@ export function TerminalView({
     <div
       ref={ref}
       data-slot="terminal-view"
-      className="size-full min-h-0 bg-background px-2 pt-1"
+      className="min-h-0 w-full flex-1 bg-background px-2 pt-1"
     />
   )
 }
