@@ -296,9 +296,9 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 
 | What changed | Push text | Setting |
 |---|---|---|
-| `needsYou` became true: an approval | Title, then "Wants to <tool summary>" | "Push to the phone" |
+| `needsYou` became true: an approval | Title, then "Wants to <tool summary>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
 | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
-| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
+| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes (a failed turn pushes even when a card from before its result is still open) | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
@@ -307,6 +307,8 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 - The URL opens the thread: `/threads/:thread`.
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).
 - The push of a new pairing stays with the sign-in spec.
+- No push for an entry older than 24h on the clock of the hub, the TTL of a push. A Mac with a long history that joins the hub sends no push for its old cards.
+- The key of an entry fact holds the log id too (`entry:<log id>:<seq>`): a log that the runner builds again starts its `seq` at 1, and its facts are new.
 
 **The Mac.** The Mac app shows its own alerts from the list stream while it runs (desktop shell spec section 5.18). With a hub, that list holds the copies of the other runners too, so the Mac alerts for a thread of another Mac. With the app quit, the Mac gets no alert, unless the owner turned on push in the web app in Safari on the Mac, which is one more Web Push device. A native push to the Mac app needs a signed app. It waits for the final name (decision 0014, item 7). Whether Safari on macOS takes Web Push from an installed web app is not checked yet.
 
