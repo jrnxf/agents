@@ -689,8 +689,10 @@ function scriptRoute(
 }
 
 /**
- * The body of a request, or null when its socket went before the end of the
- * body, as `setReason` destroys it. A reject there would be an unhandled
+ * The body of a request, or null when the request fails before the end of
+ * its body. That happens when a socket closes while the body still arrives:
+ * `setReason` with a reason, and `close` (through `restart`, `down` and
+ * `stop`), destroy every open socket. A reject there would be an unhandled
  * error in the test worker, which stops the test that runs.
  */
 function readBody(request: IncomingMessage): Promise<string | null> {
