@@ -949,37 +949,37 @@ describe("the Claude driver", () => {
     [
       "a password",
       proxy("http://user:fixture-secret@proxy.example.com:99999"),
-      `${head}[redacted]@proxy.example.com:99999${tail}`,
+      `${head}[redacted]${tail}`,
     ],
     [
       "no scheme",
       proxy("user:fixture-secret@proxy.example.com:8080"),
-      `${head}[redacted]@proxy.example.com:8080${tail}`,
+      `${head}[redacted]${tail}`,
     ],
     [
       "a / in the password",
       proxy("http://user:fixture/secret@proxy.example.com:8080"),
-      `${head}[redacted]@proxy.example.com:8080${tail}`,
+      `${head}[redacted]${tail}`,
     ],
     [
       "an @ in the password",
       proxy("http://user:fixture@secret@proxy.example.com:8080"),
-      `${head}[redacted]@proxy.example.com:8080${tail}`,
+      `${head}[redacted]${tail}`,
     ],
     [
       'a " in the password',
       proxy('http://user:fixture"secret@proxy.example.com:8080'),
-      `${head}[redacted]@proxy.example.com:8080${tail}`,
+      `${head}[redacted]${tail}`,
     ],
     [
       "a \\ in the password",
       proxy("http://user:fixture\\secret@proxy.example.com:8080"),
-      `${head}[redacted]@proxy.example.com:8080${tail}`,
+      `${head}[redacted]${tail}`,
     ],
     [
       "the closing text in the password",
       proxy(`http://user:fixture${tail}secret@proxy.example.com:8080`),
-      `${head}[redacted]@proxy.example.com:8080${tail}`,
+      `${head}[redacted]${tail}`,
     ],
     [
       "a line that ends in the quotes",
@@ -996,7 +996,12 @@ describe("the Claude driver", () => {
       proxy(
         "http://user:fixture-pw@proxy.example.com:99999/?token=fixture-secret",
       ),
-      `${head}[redacted]@proxy.example.com:99999${tail}`,
+      `${head}[redacted]${tail}`,
+    ],
+    [
+      "an @ in the query",
+      proxy("http://user:pw@127.0.0.1:99999/?t=a@fixture-secret"),
+      `${head}[redacted]${tail}`,
     ],
     [
       "a value with no @",
@@ -1006,7 +1011,7 @@ describe("the Claude driver", () => {
     [
       "a lowercase key",
       proxy("http://user:fixture/secret@proxy.example.com:8080", "https_proxy"),
-      `${headOf("https_proxy")}[redacted]@proxy.example.com:8080${tail}`,
+      `${headOf("https_proxy")}[redacted]${tail}`,
     ],
     [
       "a URL password outside the proxy line",

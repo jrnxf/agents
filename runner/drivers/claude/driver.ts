@@ -413,21 +413,17 @@ function causeOf(error: unknown): string {
 }
 
 /**
- * Keeps only the host of a bad proxy value: all text up to its last `@` goes,
- * and so do a path, a query and a fragment after the host, as a token in a
- * query can be a secret. The whole value goes when it has no `@`, or when the
- * line ends before the closing quote.
+ * Redacts the whole value of a bad proxy setting and keeps its key name, as an
+ * `@` can sit in a password, a path or a query. When the line ends before the
+ * closing quote, all text after the opening quote goes.
  */
 function hideProxyUser(line: string): string {
   const head = proxyHead.exec(line)
   if (head === null) return line
   const start = head.index + head[0].length
   const end = line.lastIndexOf(proxyTail)
-  if (end < start) return `${line.slice(0, start)}[redacted]`
-  const at = line.slice(start, end).lastIndexOf("@")
-  const host =
-    at === -1 ? "" : line.slice(start + at, end).replace(/[/?#].*$/s, "")
-  return `${line.slice(0, start)}[redacted]${host}${line.slice(end)}`
+  const rest = end < start ? "" : line.slice(end)
+  return `${line.slice(0, start)}[redacted]${rest}`
 }
 
 /** The result of a turn that ended with no result from Claude Code. */
