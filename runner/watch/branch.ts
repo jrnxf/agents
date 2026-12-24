@@ -9,6 +9,7 @@ import {
   repositoryOfRemote,
   type Repository,
 } from "../github/client"
+import { NO_TRACE, SAFE_CONFIG } from "../github/git"
 import { runLimited } from "../github/limited"
 import { ownerTool, trustedPath } from "../system/tools"
 
@@ -19,10 +20,14 @@ const GIT_LIMIT_MS = 5_000
 
 export type PlaceBranch = { repository: Repository; branch: string }
 
-/** Runs git in a folder. Null when it fails, times out or cannot start. */
+/**
+ * Runs git in a folder, with no hook, file system monitor or lazy fetch of
+ * its config (`SAFE_CONFIG`) and no trace2 file (`NO_TRACE`). Null when it
+ * fails, times out or cannot start.
+ */
 async function git(folder: string, args: readonly string[]) {
   try {
-    const done = await runLimited([ownerTool("git"), ...args], {
+    const done = await runLimited([ownerTool("git"), ...SAFE_CONFIG, ...args], {
       limitMs: GIT_LIMIT_MS,
       cwd: folder,
       output: "pipe",
@@ -36,6 +41,7 @@ async function git(folder: string, args: readonly string[]) {
         GIT_OPTIONAL_LOCKS: "0",
         GIT_TERMINAL_PROMPT: "0",
         LC_ALL: "C",
+        ...NO_TRACE,
       },
     })
     return done.code === 0 ? done.out.trim() : null
