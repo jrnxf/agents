@@ -1,0 +1,429 @@
+// The terminal drawer of a thread of this Mac (thread screens 5.16, issue
+// 17): login shells of the owner in the folder of the thread, under the
+// composer. ⌃` and View > Terminal show and hide it (`terminal` of the key
+// table). Hide keeps the shells and their screens. A tab's X ends its shell.
+
+import { TERMINALS_PER_THREAD } from "@jrnxf/agents/chat/protocol"
+import { ChevronDownIcon, PlusIcon, RotateCcwIcon, XIcon } from "lucide-react"
+import * as React from "react"
+
+import { Button } from "@/components/ui/button"
+import { Kbd } from "@/components/ui/kbd"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import { keyAria, keyLabel, keyRow } from "@/lib/keys"
+import {
+  clampHeight,
+  hideTerminal,
+  readHeight,
+  TERMINAL_HEIGHT_MIN,
+  useTerminalHost,
+  useTerminalOpen,
+  writeHeight,
+} from "@/lib/terminal"
+
+import type * as TerminalViewModule from "./terminal-view"
+import type { ProtocolClient, TerminalClient } from "@/api/protocol-client"
+
+/** The size of a new shell until the view fits it to the drawer. */
+const START_SIZE = { cols: 80, rows: 24 }
+/** The step of an arrow key on the edge. */
+const HEIGHT_STEP = 16
+
+type Tab = {
+  id: string
+  /** The number in its name: the lowest free one when it started. */
+  n: number
+  /** The exit code once the shell ended, else null. */
+  exit: number | null
+}
+
+function lowestFree(tabs: readonly Tab[]): number {
+  let n = 1
+  while (tabs.some((tab) => tab.n === n)) n += 1
+  return n
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : "The terminal did not start."
+}
+
+export function TerminalDrawer({
+  client,
+  threadId,
+}: {
+  client: ProtocolClient
+  threadId: string
+}) {
+  const open = useTerminalOpen(threadId)
+  const [height, setHeight] = React.useState(readHeight)
+  // The shells and the xterm code load on an open of a drawer with no
+  // shell. After that the drawer stays: a hide keeps the screens.
+  const [first, setFirst] = React.useState<Promise<First> | null>(null)
+  const loading = React.useRef<Promise<First> | null>(null)
+  const onOpen = React.useCallback(() => {
+    if (loading.current !== null) return
+    loading.current = loadFirst(client.terminals, threadId)
+    setFirst(loading.current)
+  }, [client, threadId])
+  useTerminalHost(threadId, onOpen)
+  // The last tab ended: the drawer closes, and the next open starts again.
+  const onEmpty = React.useCallback(() => {
+    loading.current = null
+    setFirst(null)
+    hideTerminal(threadId)
+  }, [threadId])
+  if (first === null) return null
+  return (
+    <section
+      data-slot="terminal-drawer"
+      aria-label="Terminal"
+      hidden={!open}
+      className="relative flex h-(--terminal-height) max-h-[75%] shrink-0 flex-col border-t bg-background"
+      style={{ "--terminal-height": `${height}px` } as React.CSSProperties}
+    >
+      <HeightEdge height={height} onHeight={setHeight} />
+      <React.Suspense fallback={<DrawerSkeleton />}>
+        <DrawerBody
+          client={client.terminals}
+          thread={threadId}
+          open={open}
+          first={first}
+          onEmpty={onEmpty}
+        />
+      </React.Suspense>
+    </section>
+  )
+}
+
+/** The top edge of the drawer: a drag or an arrow key sets the height. */
+function HeightEdge({
+  height,
+  onHeight,
+}: {
+  height: number
+  onHeight: (height: number) => void
+}) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  const start = React.useRef({ y: 0, height: 0 })
+  const [dragging, setDragging] = React.useState(false)
+  // The height of the column that holds the drawer: the drawer takes at
+  // most 75% of it.
+  const [room, setRoom] = React.useState(0)
+  React.useEffect(() => {
+    const column = ref.current?.parentElement?.parentElement
+    if (column === null || column === undefined) return
+    const sized = new ResizeObserver(() => setRoom(column.clientHeight))
+    sized.observe(column)
+    return () => sized.disconnect()
+  }, [])
+  return (
+    <div
+      ref={ref}
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Height of the terminal"
+      aria-valuemin={TERMINAL_HEIGHT_MIN}
+      aria-valuemax={clampHeight(Number.POSITIVE_INFINITY, room)}
+      aria-valuenow={Math.round(height)}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a focusable separator with a value is the ARIA window splitter, and the arrow keys move it
+      tabIndex={0}
+      data-dragging={dragging ? "" : undefined}
+      className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize outline-none after:absolute after:inset-x-0 after:top-1/2 after:h-px after:-translate-y-1/2 hover:after:bg-ring focus-visible:after:bg-ring data-dragging:after:bg-ring"
+      onPointerDown={(event) => {
+        event.preventDefault()
+        event.currentTarget.setPointerCapture(event.pointerId)
+        start.current = { y: event.clientY, height }
+        setDragging(true)
+      }}
+      onPointerMove={(event) => {
+        if (!dragging) return
+        const { y, height: from } = start.current
+        onHeight(clampHeight(from + y - event.clientY, room))
+      }}
+      onPointerUp={() => {
+        setDragging(false)
+        writeHeight(height)
+      }}
+      onKeyDown={(event) => {
+        const step =
+          event.key === "ArrowUp"
+            ? HEIGHT_STEP
+            : event.key === "ArrowDown"
+              ? -HEIGHT_STEP
+              : 0
+        if (step === 0) return
+        event.preventDefault()
+        const next = clampHeight(height + step, room)
+        onHeight(next)
+        writeHeight(next)
+      }}
+    />
+  )
+}
+
+/** The shape of the drawer while its shells and xterm load. */
+function DrawerSkeleton() {
+  return (
+    <div
+      data-slot="terminal-drawer-skeleton"
+      aria-busy
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      <div className="flex h-10 shrink-0 items-center gap-1 px-2">
+        <Skeleton className="h-6.5 w-28" />
+      </div>
+      <div className="min-h-0 flex-1 px-3 pt-1">
+        <Skeleton className="h-3 w-40" />
+      </div>
+    </div>
+  )
+}
+
+type First = {
+  view: typeof TerminalViewModule
+  rows: Tab[]
+  /** The list or the start failed: the drawer says why. */
+  error: string | null
+}
+
+/**
+ * The shells that run for the thread, and the xterm code of the view. With
+ * no shell, it starts one, as VS Code and T3 Code do on an open.
+ */
+async function loadFirst(
+  client: TerminalClient,
+  thread: string,
+): Promise<First> {
+  const view = import("./terminal-view")
+  let rows: Tab[] = []
+  let error: string | null = null
+  try {
+    rows = (await client.list(thread)).map((row, index) => ({
+      id: row.id,
+      n: index + 1,
+      exit: row.exit,
+    }))
+    if (rows.length === 0) {
+      const id = await client.create(thread, START_SIZE)
+      rows = [{ id, n: 1, exit: null }]
+    }
+  } catch (failure) {
+    error = messageOf(failure)
+  }
+  return { view: await view, rows, error }
+}
+
+function DrawerBody({
+  client,
+  thread,
+  open,
+  first: firstPromise,
+  onEmpty,
+}: {
+  client: TerminalClient
+  thread: string
+  open: boolean
+  first: Promise<First>
+  onEmpty: () => void
+}) {
+  const first = React.use(firstPromise)
+  const { TerminalView } = first.view
+  const [tabs, setTabs] = React.useState<Tab[]>(first.rows)
+  const [active, setActive] = React.useState<string | null>(
+    first.rows.at(-1)?.id ?? null,
+  )
+  const [error, setError] = React.useState<string | null>(first.error)
+  const [starting, setStarting] = React.useState(false)
+
+  /** Starts a shell in a new tab, or in place of an ended one. */
+  const start = async (replace?: Tab) => {
+    if (starting) return
+    setStarting(true)
+    setError(null)
+    try {
+      if (replace !== undefined) {
+        await client.end(thread, replace.id).catch(() => undefined)
+      }
+      const id = await client.create(thread, START_SIZE)
+      setTabs((old) =>
+        replace === undefined
+          ? [...old, { id, n: lowestFree(old), exit: null }]
+          : old.map((tab) =>
+              tab.id === replace.id ? { id, n: tab.n, exit: null } : tab,
+            ),
+      )
+      setActive(id)
+    } catch (failure) {
+      setError(messageOf(failure))
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const drop = (id: string) => {
+    const at = tabs.findIndex((tab) => tab.id === id)
+    const left = tabs.filter((tab) => tab.id !== id)
+    if (left.length === 0) {
+      onEmpty()
+      return
+    }
+    setTabs(left)
+    if (active === id)
+      setActive(left[Math.min(at, left.length - 1)]?.id ?? null)
+  }
+
+  const end = (id: string) => {
+    client.end(thread, id).catch(() => undefined)
+    drop(id)
+  }
+
+  const exited = (id: string, code: number) => {
+    setTabs((old) =>
+      old.map((tab) => (tab.id === id ? { ...tab, exit: code } : tab)),
+    )
+  }
+
+  const full = tabs.length >= TERMINALS_PER_THREAD
+  const hideChord = keyRow("terminal").chord
+
+  return (
+    <Tabs
+      value={active}
+      onValueChange={(value: string) => setActive(value)}
+      className="min-h-0 flex-1"
+    >
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex h-10 shrink-0 items-center gap-1 px-2">
+          <TabsList size="sm" className="min-w-0">
+            {tabs.map((tab) => (
+              <div key={tab.id} className="relative flex items-center">
+                <TabsTab value={tab.id}>
+                  Terminal {tab.n}
+                  {/* Room for the X, which sits over the end of the tab. */}
+                  <span aria-hidden className="w-4" />
+                </TabsTab>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="absolute end-0.5"
+                        aria-label={`End Terminal ${tab.n}`}
+                        onClick={() => end(tab.id)}
+                      />
+                    }
+                  >
+                    <XIcon />
+                  </TooltipTrigger>
+                  <TooltipContent side="top">End the shell</TooltipContent>
+                </Tooltip>
+              </div>
+            ))}
+          </TabsList>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="New terminal"
+                  disabled={full || starting}
+                  onClick={() => void start()}
+                />
+              }
+            >
+              <PlusIcon />
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {full
+                ? `A thread holds at most ${TERMINALS_PER_THREAD} terminals`
+                : "New terminal"}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="ms-auto"
+                  aria-label="Hide the terminal"
+                  aria-keyshortcuts={keyAria(hideChord)}
+                  onClick={() => hideTerminal(thread)}
+                />
+              }
+            >
+              <ChevronDownIcon />
+            </TooltipTrigger>
+            <TooltipContent side="top" align="end">
+              Hide the terminal
+              <Kbd>{keyLabel(hideChord)}</Kbd>
+            </TooltipContent>
+          </Tooltip>
+        </div>
+        <div className="relative min-h-0 flex-1">
+          {tabs.map((tab) => (
+            <TabsPanel
+              key={tab.id}
+              value={tab.id}
+              keepMounted
+              className="absolute inset-0"
+            >
+              <TerminalView
+                client={client}
+                thread={thread}
+                id={tab.id}
+                active={open && tab.id === active}
+                onExit={(code) => exited(tab.id, code)}
+                onGone={() => drop(tab.id)}
+              />
+              {tab.exit !== null && (
+                <div
+                  data-slot="terminal-ended"
+                  className="absolute inset-x-0 bottom-0 flex items-center gap-3 border-t bg-background px-3 py-2 text-ui text-muted-foreground"
+                >
+                  <span className="me-auto">Exited with code {tab.exit}</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={starting}
+                    onClick={() => void start(tab)}
+                  >
+                    <RotateCcwIcon />
+                    Restart
+                  </Button>
+                </div>
+              )}
+            </TabsPanel>
+          ))}
+          {error !== null && (
+            <div
+              data-slot="terminal-error"
+              role="alert"
+              className="absolute inset-x-0 top-0 flex items-center gap-3 bg-background px-3 py-2 text-ui text-muted-foreground"
+            >
+              <span className="me-auto">{error}</span>
+              {!full && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={starting}
+                  onClick={() => void start()}
+                >
+                  Try again
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </Tabs>
+  )
+}

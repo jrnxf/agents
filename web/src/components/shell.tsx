@@ -67,6 +67,7 @@ import {
 } from "@/lib/keys"
 import { readsHost, shell } from "@/lib/shell"
 import { openLayer, shortcutKey } from "@/lib/shortcut"
+import { toggleTerminal } from "@/lib/terminal"
 import { useThreadAtEnd } from "@/lib/thread-at-end"
 import { cn } from "@/lib/utils"
 
@@ -404,6 +405,10 @@ function ShellBody() {
           return
         case "key-list":
           setKeysOpen((on) => !on)
+          return
+        case "terminal":
+          // Only a thread of this Mac has a drawer: elsewhere it does nothing.
+          if (open.thread !== undefined) toggleTerminal(open.thread)
           return
       }
     },

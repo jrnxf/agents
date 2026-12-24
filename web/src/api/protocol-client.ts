@@ -30,6 +30,12 @@ import {
   type SessionSource,
   type SourceInfo,
   type ThreadSummary,
+  terminalCreatedSchema,
+  terminalFrameSchema,
+  terminalListSchema,
+  type TerminalFrame,
+  type TerminalRow,
+  type TerminalSize,
 } from "@jrnxf/agents/chat/protocol"
 import { z } from "zod"
 
@@ -97,6 +103,31 @@ export type ProtocolClient = {
     bytes: boolean,
     signal?: AbortSignal,
   ): Promise<AttachmentFile>
+  /**
+   * The terminals of a thread (runner spec 5.17). Only the socket of a
+   * runner serves them: a hub answers 404.
+   */
+  terminals: TerminalClient
+}
+
+/** The calls of `/v1/terminals/:thread` (`chat/protocol/terminal.ts`). */
+export type TerminalClient = {
+  list(thread: string): Promise<TerminalRow[]>
+  /** Starts a shell, and gives back its id. */
+  create(thread: string, size: TerminalSize): Promise<string>
+  /**
+   * The frames of a terminal: the kept output first, then live output, and
+   * the exit last. It ends when the signal aborts.
+   */
+  attach(
+    thread: string,
+    id: string,
+    signal: AbortSignal,
+  ): AsyncGenerator<TerminalFrame>
+  write(thread: string, id: string, data: string): Promise<void>
+  resize(thread: string, id: string, size: TerminalSize): Promise<void>
+  /** Ends the shell and drops the terminal. */
+  end(thread: string, id: string): Promise<void>
 }
 
 /** What `attachmentFile` found. `blob` is null when no bytes were asked. */
@@ -290,5 +321,73 @@ export function makeProtocolClient(
         },
       }
     },
+    terminals: terminalClient(request, json),
+  }
+}
+
+/** The path of the terminals of a thread, or of one terminal. */
+function terminalPath(thread: string, id?: string): string {
+  const tail = id === undefined ? "" : `/${encodeURIComponent(id)}`
+  return `/v1/terminals/${encodeURIComponent(thread)}${tail}`
+}
+
+/** The body of a size: a new terminal, or a resize. */
+function sizeBody(size: TerminalSize): RequestInit {
+  return {
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cols: size.cols, rows: size.rows }),
+  }
+}
+
+/** The terminal calls on the request of a client. */
+function terminalClient(
+  request: (path: string, init?: RequestInit) => Promise<Response>,
+  json: (path: string, init?: RequestInit) => Promise<unknown>,
+): TerminalClient {
+  const send = async (url: string, init: RequestInit) => {
+    const response = await request(url, init)
+    if (!response.ok) throw await failure(response)
+    await response.body?.cancel().catch(() => undefined)
+  }
+  return {
+    async list(thread) {
+      return terminalListSchema.parse(await json(terminalPath(thread)))
+        .terminals
+    },
+    async create(thread, size) {
+      const answer = await json(terminalPath(thread), {
+        method: "POST",
+        ...sizeBody(size),
+      })
+      return terminalCreatedSchema.parse(answer).id
+    },
+    async *attach(thread, id, signal) {
+      const response = await request(terminalPath(thread, id), {
+        signal,
+        headers: { accept: "text/event-stream" },
+      })
+      if (!response.ok) throw await failure(response)
+      if (response.body === null) return
+      for await (const message of messages(response.body)) {
+        let data: unknown
+        try {
+          data = JSON.parse(message.data)
+        } catch {
+          continue
+        }
+        // A frame of a later runner that this app does not know is skipped.
+        const frame = terminalFrameSchema.safeParse(data)
+        if (frame.success) yield frame.data
+      }
+    },
+    write: (thread, id, data) =>
+      send(terminalPath(thread, id), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ data }),
+      }),
+    resize: (thread, id, size) =>
+      send(terminalPath(thread, id), { method: "PUT", ...sizeBody(size) }),
+    end: (thread, id) => send(terminalPath(thread, id), { method: "DELETE" }),
   }
 }
