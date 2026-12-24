@@ -696,7 +696,7 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
       message:
         key === null
           ? "This thread can write the git folder of its repository, or one of its config files. Move them out of this folder, or start the thread in a work tree of the repository."
-          : `This thread can write a path that the git setting ${key} of its repository names. Remove ${key} from the repository config, or start the thread in a folder that does not hold that path.`,
+          : `This thread can write a path that the git setting ${key} of its repository names. Remove each ${key} line from the repository config, or start the thread in a folder that does not hold that path.`,
     }
   }
   return {
@@ -704,7 +704,7 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
     message:
       key === null
         ? `A thread in ${writer} can write the git folder of this repository, or one of its config files. Archive or delete that thread, or move the repository and its git files out of that folder.`
-        : `A thread in ${writer} can write a path that the git setting ${key} of this repository names. Archive or delete that thread, or remove ${key} from the repository config.`,
+        : `A thread in ${writer} can write a path that the git setting ${key} of this repository names. Archive or delete that thread, or remove each ${key} line from the repository config.`,
   }
 }
 
