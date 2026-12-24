@@ -992,6 +992,13 @@ describe("the Claude driver", () => {
       `${failed}could not reach user:[redacted]@proxy.example.com:8080`,
     ],
     [
+      "a path and a query after the host",
+      proxy(
+        "http://user:fixture-pw@proxy.example.com:99999/?token=fixture-secret",
+      ),
+      `${head}[redacted]@proxy.example.com:99999${tail}`,
+    ],
+    [
       "a value with no @",
       proxy("http://proxy.example.com:99999/?token=fixture-secret"),
       `${head}[redacted]${tail}`,
