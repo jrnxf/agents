@@ -1,3 +1,4 @@
+import * as React from "react"
 import remarkBreaks from "remark-breaks"
 import {
   type Components,
@@ -41,15 +42,9 @@ const components: Components = {
       <table {...props} />
     </div>
   ),
-  // A link in the page (a footnote) stays in the tab.
-  a: ({ href, children }) =>
-    href?.startsWith("#") ? (
-      <a href={href}>{children}</a>
-    ) : (
-      <a href={safeHref(href)} target="_blank" rel="noreferrer">
-        {children}
-      </a>
-    ),
+  a: ({ href, children }) => (
+    <MarkdownLink href={href}>{children}</MarkdownLink>
+  ),
   blockquote: "blockquote",
   code: "code",
   h1: "h1",
@@ -73,6 +68,83 @@ const components: Components = {
   thead: "thead",
   tr: "tr",
   ul: "ul",
+}
+
+/**
+ * Opens a file that a link names. The app gives it where a file can open
+ * (the shell, for a thread of this Mac: "Open in", desktop shell issue 17).
+ * With no value, a link to a file stays a plain link.
+ */
+export const FileLinkContext = React.createContext<
+  ((target: { path: string; line?: number }) => void) | null
+>(null)
+
+/**
+ * The file and line of a link that names a local path (`web/a.ts`,
+ * `./a.ts:12`, `/abs/a.ts#L12`), or null for a link of a scheme, a link
+ * in the page, or a network path.
+ */
+export function localPathOf(
+  href: string | undefined,
+): { path: string; line?: number } | null {
+  if (href === undefined || href === "") return null
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return null
+  if (href.startsWith("#") || href.startsWith("?") || href.startsWith("//")) {
+    return null
+  }
+  let rest = href
+  let line: number | undefined
+  const anchor = /#L(\d+)(?:-L?\d+)?$/.exec(rest)
+  if (anchor !== null) {
+    line = Number(anchor[1])
+    rest = rest.slice(0, anchor.index)
+  } else {
+    const colon = /:(\d+)(?::\d+)?$/.exec(rest)
+    if (colon !== null) {
+      line = Number(colon[1])
+      rest = rest.slice(0, colon.index)
+    }
+  }
+  rest = rest.replace(/[?#].*$/, "")
+  let path: string
+  try {
+    path = decodeURIComponent(rest)
+  } catch {
+    return null
+  }
+  if (path === "" || path.includes("\0")) return null
+  return line === undefined || line < 1 ? { path } : { path, line }
+}
+
+// A link in the page (a footnote) stays in the tab. A link to a file
+// (`web/a.ts:12`) opens it through FileLinkContext, when the app gives one.
+function MarkdownLink({
+  href,
+  children,
+}: {
+  href: string | undefined
+  children?: React.ReactNode
+}) {
+  const openPath = React.useContext(FileLinkContext)
+  if (href?.startsWith("#") === true) return <a href={href}>{children}</a>
+  const local = openPath === null ? null : localPathOf(href)
+  if (openPath !== null && local !== null) {
+    return (
+      <button
+        type="button"
+        data-slot="markdown-file-link"
+        className="cursor-pointer text-left underline underline-offset-3"
+        onClick={() => openPath(local)}
+      >
+        {children}
+      </button>
+    )
+  }
+  return (
+    <a href={safeHref(href)} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  )
 }
 
 // Streamdown's default rehype plugins are rehype-raw, rehype-sanitize and
