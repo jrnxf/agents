@@ -74,6 +74,46 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The runner binaries for a Linux machine (runner spec 5.18). It builds both
+  # Linux targets with their SHA256SUMS, as the Release workflow does, and runs
+  # the x64 one, so a target that embeds the Claude Code of another platform
+  # fails here, before a thread on the remote fails at its first turn.
+  runner-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile
+
+      - name: Build the Linux runners and their checksums, run the x64 one, and run its Claude Code
+        env:
+          WORK: ${{ runner.temp }}/runner-check
+        run: |
+          set -eu
+          unset XDG_DATA_HOME XDG_STATE_HOME
+          mkdir -p "$WORK/home" "$WORK/cli"
+          bun scripts/build-runner.ts --target linux-x64 --target linux-arm64 --out "$WORK/dist" --sums
+          (cd "$WORK/dist" && sha256sum --strict -c SHA256SUMS)
+          [ "$(wc -l < "$WORK/dist/SHA256SUMS")" -eq 2 ]
+          bin="$WORK/dist/agents-runner-linux-x64"
+          HOME="$WORK/home" "$bin" service status --json | jq -e '.ok and (.installed | not)'
+          HOME="$WORK/home" CLAUDE_CODE_TMPDIR="$WORK/cli" "$bin" & pid=$!
+          sock="$WORK/home/.local/share/agents/runner/runner.sock"
+          served=no
+          for _ in $(seq 120); do [ -S "$sock" ] && served=yes && break; sleep 0.5; done
+          kill "$pid"; wait "$pid" || true
+          [ "$served" = yes ] || { echo "The runner never served $sock."; exit 1; }
+          "$WORK"/cli/claude-agent-sdk-*/agents-runner-cli-*/claude --version
+
   # The hidden Electron check of the desktop shell (desktop/e2e), beside the
   # check job. The check job downloads no Electron binary: the electron
   # package has no install script, and only this job runs Electron.

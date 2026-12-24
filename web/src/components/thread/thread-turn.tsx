@@ -53,7 +53,13 @@ import * as React from "react"
 
 import { ChildMark } from "./child-mark"
 import { holdLive, type LiveHold } from "./live-hold"
-import { liveWant, sameWords } from "./live-want"
+import {
+  drawnRow,
+  liveDraw,
+  liveWant,
+  sameWords,
+  type LiveDraw,
+} from "./live-want"
 import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
@@ -82,6 +88,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import { reducedMotion } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 import type { StepToggle } from "@/components/notes/step-diff"
@@ -408,12 +415,12 @@ function SystemLine({ line }: { line: ThreadLine }) {
 }
 
 /**
- * The live row by the hold rule of `holdLive`, or null for no row. A timer
- * draws the row again when the state that waits can show. The state changes
- * only when the row changes or a new state waits, so a tick of the clock of
- * the turn draws once.
+ * The live row by the hold rule of `holdLive`. A timer draws the row again
+ * when the state that waits can show. The state changes only when the row
+ * changes or a new state waits, so a tick of the clock of the turn draws
+ * once.
  */
-function useLiveRow(turn: ThreadTurn): LiveRow | null {
+function useLiveRow(turn: ThreadTurn): LiveDraw {
   // The browser clock of the edge that the last timer woke for, so a timer
   // that fires early still draws past its edge.
   const [clock, setClock] = React.useState(0)
@@ -448,20 +455,95 @@ function useLiveRow(turn: ThreadTurn): LiveRow | null {
     })
     return () => cancelAnimationFrame(frame)
   }, [shownKey, shownKind])
-  const { key, value } = state.shown
-  if (key === want.key) return want.value
-  if (key === want.keep?.key) return want.keep.value
-  // A label that holds keeps the clock of the turn going while the next
-  // label waits.
-  if (value === null || want.value === null) return value
-  return { ...value, ms: want.value.ms }
+  return liveDraw(state, want, turn.workMs)
 }
 
-/** The step that runs now, under the text, where new text comes. */
-function LiveStep({ step }: { step: LiveRow }) {
+/** How long the live row takes to open or close: its height, gap and fade. */
+const LIVE_MOVE_MS = 220
+
+/**
+ * The step that runs now, under the text, where new text comes. A text
+ * takes its place in one frame. In a quiet gap after a label the row fades
+ * out in 180ms and keeps its slot, so the next label takes the slot with no
+ * move. The row opens in 220ms at its first label, after a text and after a
+ * card, but at once in a thread that opens with a label up (`still`). It
+ * closes in 220ms (its height, the 8px gap and a fade) when the turn ends or a
+ * card shows with the row up (`close`). Under reduced motion it opens and
+ * closes at once. A turn that ends with an end line has `close` unset: the
+ * line takes the place of the row in one frame.
+ */
+function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
+  const { mode, row } = draw
+  // The last label, drawn faded in the slot and while the row closes.
+  const [last, setLast] = React.useState(row)
+  const drawn = drawnRow(last, row)
+  if (drawn !== last) setLast(drawn)
+  const up = mode === "live" || mode === "slot"
+  const [was, setWas] = React.useState(mode)
+  // The mode the row closes from. A close from the faded slot keeps its
+  // label hidden, so only the empty slot closes.
+  const [closing, setClosing] = React.useState<"live" | "slot" | null>(null)
+  if (mode !== was) {
+    setWas(mode)
+    setClosing(
+      !up && mode === "end" && close && (was === "live" || was === "slot")
+        ? was
+        : null,
+    )
+  }
+  // A row in the first draw of the turn, as a thread opens, shows at once.
+  const [still, setStill] = React.useState(up)
+  if (still && !up) setStill(false)
+  // The row goes when its height has closed (`onTransitionEnd`). The timer
+  // is the fallback: at once under reduced motion, as no transition runs,
+  // and after the close when no end event comes (a hidden tab). A timer of
+  // 220ms alone cut the row 152ms after its first closing frame, at 0.28px.
+  React.useEffect(() => {
+    if (!closing) return
+    const timer = setTimeout(
+      () => setClosing(null),
+      reducedMotion() ? 0 : LIVE_MOVE_MS + 100,
+    )
+    return () => clearTimeout(timer)
+  }, [closing])
+  const shown = drawn
+  if ((!up && !closing) || shown === null) return null
   return (
-    <div data-slot="thread-live-step" className="-mx-2 flex flex-col">
-      <StepRow verb={step.verb} argument={step.argument} ms={step.ms} live />
+    <div
+      data-slot="thread-live-step"
+      data-mode={closing ? "closing" : mode}
+      aria-hidden={mode === "live" ? undefined : true}
+      onTransitionEnd={(event) => {
+        if (
+          closing &&
+          event.target === event.currentTarget &&
+          event.propertyName === "grid-template-rows"
+        ) {
+          setClosing(null)
+        }
+      }}
+      className={cn(
+        "-mx-2 grid duration-220 ease-out-strong motion-reduce:transition-none",
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- only the height, the gap and the fade of the row move; transition-all also moved its colors on a theme switch
+        "transition-[grid-template-rows,margin-top,opacity]",
+        !still && "starting:-mt-2 starting:grid-rows-[0fr] starting:opacity-0",
+        closing ? "-mt-2 grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]",
+      )}
+    >
+      <div
+        className={cn(
+          "min-h-0 overflow-hidden",
+          (mode === "slot" || closing === "slot") &&
+            "opacity-0 transition-opacity duration-180 ease-out-strong motion-reduce:transition-none",
+        )}
+      >
+        <StepRow
+          verb={shown.verb}
+          argument={shown.argument}
+          ms={shown.ms}
+          live
+        />
+      </div>
     </div>
   )
 }
@@ -886,7 +968,19 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
   const live = useLiveRow(turn)
   // A label that holds past the end of the turn keeps the turn live: the
   // fold says "Worked for" and the end lines show once it goes.
-  const holding = live !== null && (!turn.running || turn.waiting)
+  const holding = live.mode === "live" && (!turn.running || turn.waiting)
+  // A turn that ends with an end line has the line take the place of the
+  // row in one frame. Else the row closes. A system line that showed while
+  // the turn ran (a cancelled merge) is no end line: with it, the row left
+  // in one frame and the turn moved 30px.
+  const [linesRunning, setLinesRunning] = React.useState(turn.lines.length)
+  if (turn.running && !turn.waiting && turn.lines.length !== linesRunning) {
+    setLinesRunning(turn.lines.length)
+  }
+  const ended =
+    turn.cut !== null ||
+    turn.failed !== null ||
+    turn.lines.length > linesRunning
   return (
     // 8px between the blocks of the agent, as T3 Code spaces its rows.
     <div data-slot="thread-turn" className="flex flex-col gap-2">
@@ -970,7 +1064,7 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
         />
       )}
       {/* Under the text, where new text comes, as Codex and Claude Code place their live line. */}
-      {live !== null && <LiveStep step={live} />}
+      <LiveStep draw={live} close={!ended} />
       {!holding && turn.cut !== null && (
         <CutTurnLine turn={turn.id} line={turn.cut} />
       )}

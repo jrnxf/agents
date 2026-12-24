@@ -39,11 +39,16 @@ const OUTPUT_TAIL_BYTES = 65_536
 
 /**
  * Config of each call. It wins over each file of the folder:
- * - no hook runs (`pre-push`, `reference-transaction`, `pre-auto-gc`);
+ * - no hook of a hooks folder runs (`pre-push`, `reference-transaction`,
+ *   `pre-auto-gc`). A hook of the config (`hook.<name>.command`) still
+ *   runs, so each call takes `hooksOff` too;
  * - no file system monitor runs;
- * - no `gc` or `maintenance` runs after a fetch.
+ * - no `gc` or `maintenance` runs after a fetch;
+ * - no missing object is fetched from a promisor remote, as a fetch runs
+ *   the `uploadpack` or `core.sshCommand` of the config.
  */
-const SAFE_CONFIG = [
+export const SAFE_CONFIG = [
+  "--no-lazy-fetch",
   "-c",
   "core.hooksPath=/dev/null",
   "-c",
@@ -53,6 +58,70 @@ const SAFE_CONFIG = [
   "-c",
   "gc.auto=0",
 ]
+
+/**
+ * The environment keys that turn off each trace2 target. Git reads a
+ * target from the global and system config too, and appends each call to
+ * that file, so a config line could make git write to any file of the
+ * owner. A key of the environment wins over the config.
+ */
+export const NO_TRACE = {
+  GIT_TRACE2: "0",
+  GIT_TRACE2_EVENT: "0",
+  GIT_TRACE2_PERF: "0",
+}
+
+/** The args of git that list each config key of a hook, each after a NUL. */
+export const HOOK_LIST = [
+  "config",
+  "--null",
+  "--name-only",
+  "--get-regexp",
+  String.raw`^hook\..*\.(command|event)$`,
+]
+
+/** A config key of a hook, with the name of the hook. */
+const HOOK_KEY = /^hook\.(.*)\.(?:command|event)$/s
+
+/**
+ * The environment keys that turn off each hook that `listed` names, the
+ * output of `HOOK_LIST`. Git 2.54 runs a hook of the config
+ * (`hook.<name>.command` with `hook.<name>.event`) despite
+ * `core.hooksPath=/dev/null`, and has no key that turns off all of them,
+ * so each name gets `hook.<name>.enabled=false`. The keys come after the
+ * `GIT_CONFIG_COUNT` keys that `env` holds already. They are in the
+ * environment, not in `-c`, as git splits `-c` at the first `=`, and a
+ * name can hold one.
+ *
+ * The limit: git reads the config again in the real call, a median of
+ * 1.7ms and a p95 of 2.6ms after the list call ends (200 calls, Linux).
+ * An agent that adds a hook in that gap can still run it: a review won the
+ * race on the old upstream ref write 40 of 40 times at a 300-700µs delay.
+ * So `setUpstream` writes config keys, not a ref, and fires no hook event.
+ * The `init` and `fetch` of the temporary bare repo still write refs, so a
+ * hook that an agent adds to the global config in the gap still runs.
+ */
+export function hooksOff(
+  listed: string,
+  env: Record<string, string | undefined>,
+): Record<string, string> {
+  const names = new Set<string>()
+  for (const key of listed.split("\0")) {
+    const name = HOOK_KEY.exec(key)?.[1]
+    if (name !== undefined) names.add(name)
+  }
+  if (names.size === 0) return {}
+  const start = Number(env.GIT_CONFIG_COUNT) || 0
+  const off: Record<string, string> = {}
+  let count = start
+  for (const name of names) {
+    off[`GIT_CONFIG_KEY_${count}`] = `hook.${name}.enabled`
+    off[`GIT_CONFIG_VALUE_${count}`] = "false"
+    count += 1
+  }
+  off.GIT_CONFIG_COUNT = String(count)
+  return off
+}
 
 const MISSING_OBJECTS =
   "The commit of this branch is not in this folder's own objects."
@@ -64,45 +133,70 @@ export class GitError extends Error {
   }
 }
 
-async function git(
+export async function git(
   folder: string,
   args: readonly string[],
   more: {
     limitMs?: number
     signal?: AbortSignal
     env?: Record<string, string>
+    /** Text for the stdin of git, such as a commit message. */
+    input?: string
   } = {},
+): Promise<LimitedRun> {
+  const env = {
+    ...process.env,
+    // A runner started from another checkout must not inherit its
+    // repository or object store.
+    GIT_DIR: undefined,
+    GIT_COMMON_DIR: undefined,
+    GIT_WORK_TREE: undefined,
+    GIT_OBJECT_DIRECTORY: undefined,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+    ...more.env,
+    // An inherited `-c hook.<name>.enabled=true` wins over `hooksOff`, and
+    // `GIT_CONFIG` points the list call of `git config` at another file.
+    GIT_CONFIG_PARAMETERS: undefined,
+    GIT_CONFIG: undefined,
+    // ssh and a credential helper come from a trusted folder too.
+    PATH: trustedPath(),
+    GIT_TERMINAL_PROMPT: "0",
+    // The Git Credential Manager opens no window.
+    GCM_INTERACTIVE: "never",
+    LC_ALL: "C",
+    ...NO_TRACE,
+  }
+  // The list call reads no stdin: `input` goes to the real call only.
+  const listed = await gitOnce(folder, HOOK_LIST, env, {
+    ...more,
+    input: undefined,
+  })
+  // 1: no hook key.
+  if (listed.code !== 0 && listed.code !== 1) {
+    throw new GitError("git cannot read the config of this folder.")
+  }
+  return gitOnce(folder, args, { ...env, ...hooksOff(listed.out, env) }, more)
+}
+
+/** One git call, with `SAFE_CONFIG` and the environment `env`. */
+async function gitOnce(
+  folder: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  more: { limitMs?: number; signal?: AbortSignal; input?: string },
 ): Promise<LimitedRun> {
   const limitMs = more.limitMs ?? LOCAL_LIMIT_MS
   let done: LimitedRun
   try {
-    done = await runLimited(
-      [ownerTool("git"), "--no-lazy-fetch", ...SAFE_CONFIG, ...args],
-      {
-        limitMs,
-        cwd: folder,
-        output: "pipe",
-        tailBytes: OUTPUT_TAIL_BYTES,
-        ...(more.signal === undefined ? {} : { signal: more.signal }),
-        env: {
-          ...process.env,
-          // A runner started from another checkout must not inherit its
-          // repository or object store.
-          GIT_DIR: undefined,
-          GIT_COMMON_DIR: undefined,
-          GIT_WORK_TREE: undefined,
-          GIT_OBJECT_DIRECTORY: undefined,
-          GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-          ...more.env,
-          // ssh and a credential helper come from a trusted folder too.
-          PATH: trustedPath(),
-          GIT_TERMINAL_PROMPT: "0",
-          // The Git Credential Manager opens no window.
-          GCM_INTERACTIVE: "never",
-          LC_ALL: "C",
-        },
-      },
-    )
+    done = await runLimited([ownerTool("git"), ...SAFE_CONFIG, ...args], {
+      limitMs,
+      cwd: folder,
+      output: "pipe",
+      tailBytes: OUTPUT_TAIL_BYTES,
+      ...(more.signal === undefined ? {} : { signal: more.signal }),
+      ...(more.input === undefined ? {} : { input: more.input }),
+      env,
+    })
   } catch (error) {
     if (error instanceof TimeLimitReached) {
       throw new GitError(`git took more than ${limitMs / 1000}s and stopped.`)
@@ -303,7 +397,7 @@ async function push(bare: Bare, { url, branch }: Push, sha: string) {
 // A linked worktree is vouched for by its entry in the outside clone.
 // Comparing the resolved target to the literal .git under the real folder
 // also rejects a .git symlink to a different checkout.
-async function objectStore(folder: string, paths: string) {
+export async function objectStore(folder: string, paths: string) {
   const lines = paths.split("\n")
   const [gitPath, commonPath] = lines
   if (
@@ -452,7 +546,7 @@ export async function pushBranch(request: Push) {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 
-  const tracked = await setUpstream(folder, branch, sha, signal).catch(
+  const tracked = await setUpstream(folder, branch, signal).catch(
     (error: unknown) => {
       if (!(error instanceof GitError) || signal?.aborted) throw error
       return false
@@ -464,20 +558,263 @@ export async function pushBranch(request: Push) {
 async function setUpstream(
   folder: string,
   branch: string,
-  sha: string,
   signal?: AbortSignal,
 ) {
-  // A push by URL leaves no tracking ref in the folder. Record it first,
-  // then let git branch set both branch.remote and branch.merge in one call.
-  const ref = `refs/remotes/origin/${branch}`
-  const updated = await git(folder, ["update-ref", "--no-deref", ref, sha], {
-    signal,
-  })
-  if (updated.code !== 0) return false
-  const tracked = await git(
+  // Only the config: a ref write fires `reference-transaction`, and a hook
+  // added after the list call runs (`hooksOff`). A config write fires no
+  // hook. A push by URL leaves no tracking ref, so `git status` says the
+  // upstream is gone until the next fetch writes it.
+  const remote = await git(
     folder,
-    ["branch", `--set-upstream-to=${ref}`, branch],
+    ["config", `branch.${branch}.remote`, "origin"],
     { signal },
   )
-  return tracked.code === 0
+  if (remote.code !== 0) return false
+  const merge = await git(
+    folder,
+    ["config", `branch.${branch}.merge`, `refs/heads/${branch}`],
+    { signal },
+  )
+  return merge.code === 0
+}
+
+/** The git folders of a checkout, as absolute paths. */
+export type GitFolders = {
+  /** The top folder of the work tree. */
+  top: string
+  /** The git folder of this work tree: `.git`, or the folder that a linked worktree's `.git` file names. */
+  gitDir: string
+  /** The folder that each work tree of the repository shares: its config and hooks. */
+  common: string
+}
+
+/**
+ * The git folders of the checkout that holds `folder`, else null: outside a
+ * checkout, in a bare repository, or when git does not run. The Claude
+ * driver reads them once as it starts, before the agent can point a `.git`
+ * file elsewhere (runner spec 5.9).
+ */
+export async function gitFolders(folder: string): Promise<GitFolders | null> {
+  const done = await git(folder, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--show-toplevel",
+    "--absolute-git-dir",
+    "--git-common-dir",
+  ]).catch(() => null)
+  if (done === null || done.code !== 0) return null
+  const [top, gitDir, common] = done.out.split("\n")
+  if (!top || !gitDir || !common) return null
+  return { top, gitDir, common }
+}
+
+/**
+ * The values of each `include.path` and `includeIf.<condition>.path` of one
+ * config file (`includes`), and of each `core.hooksPath` (`hooks`), as
+ * written: git does not follow or expand them in this read. Both lists are
+ * empty when the file does not exist or has none. `read` is false when git
+ * fails on the file, as on a bad line: its values are then unknown. The
+ * caller resolves `~/` and a relative path, and bounds the walk.
+ */
+export async function includePaths(
+  file: string,
+  limitMs = LOCAL_LIMIT_MS,
+): Promise<{ includes: string[]; hooks: string[]; read: boolean }> {
+  // From `/`: git looks for a repository in its cwd and the folders above
+  // it first, and a bad `.git` file there fails the read.
+  const done = await git(
+    "/",
+    [
+      "config",
+      "--file",
+      file,
+      "--null",
+      "--get-regexp",
+      String.raw`^(include(if\..*)?\.path|core\.hookspath)$`,
+    ],
+    {
+      limitMs,
+      // Only the file itself: git reads the global and system configs as
+      // it starts, and an include there that it cannot open stops the read.
+      env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    },
+  ).catch(() => null)
+  const includes: string[] = []
+  const hooks: string[] = []
+  if (done !== null && done.code > 1) return { includes, hooks, read: false }
+  // Exit 1: no key matches. git 2.54.0 also exits 1, with only a warning,
+  // for a file that it cannot open, so the caller checks that first.
+  if (done === null || done.code !== 0) return { includes, hooks, read: true }
+  // `--null` ends each entry with NUL, and puts a newline between the key
+  // and its value. A key with no value has no newline. Git prints each key
+  // in lower case. An empty `core.hooksPath` stays, so the caller can say
+  // that it gets no rule.
+  for (const entry of done.out.split("\0")) {
+    const end = entry.indexOf("\n")
+    if (end === -1) continue
+    const value = entry.slice(end + 1)
+    if (entry.slice(0, end) === "core.hookspath") hooks.push(value)
+    else if (value !== "") includes.push(value)
+  }
+  return { includes, hooks, read: true }
+}
+
+/** The system git config files, and whether git named them itself. */
+export type SystemConfig = { paths: string[]; named: boolean }
+
+/**
+ * The system git config file that git reads, as `git var GIT_CONFIG_SYSTEM`
+ * prints it: "The path to the system configuration file, if one is
+ * enabled" (git-var(1)). It follows `$GIT_CONFIG_SYSTEM` and the default
+ * that git was built with. When git prints nothing (`GIT_CONFIG_NOSYSTEM`
+ * is set, git is older than 2.42, or git does not run), it gives each
+ * default path that git may be built with instead (`defaultSystemConfigs`).
+ */
+export async function systemConfig(folder: string): Promise<SystemConfig> {
+  const done = await git(folder, ["var", "GIT_CONFIG_SYSTEM"]).catch(() => null)
+  const path = done?.code === 0 ? done.out.split("\n")[0] : undefined
+  if (path) return { paths: [path], named: true }
+  return { paths: await defaultSystemConfigs(folder), named: false }
+}
+
+/**
+ * Each path that git may be built to read as its system config:
+ * - `/etc/gitconfig`.
+ * - `<prefix>/etc/gitconfig`, with the prefix two folders above the first
+ *   `git` of `trustedPath()`, the folders that the runner runs git from.
+ *   The path is taken before any link: Homebrew's `/opt/homebrew/bin/git`
+ *   reads `/opt/homebrew/etc/gitconfig`, while its real path is in the
+ *   Cellar. This prefix only adds deny rules, so a wrong prefix cannot
+ *   widen what a thread can write.
+ * - `$(git --exec-path)/../../etc/gitconfig`, for a git built with a
+ *   runtime prefix.
+ */
+async function defaultSystemConfigs(folder: string): Promise<string[]> {
+  const paths = ["/etc/gitconfig"]
+  const onPath = Bun.which("git", { PATH: trustedPath() })
+  if (onPath !== null) {
+    const prefix = dirname(dirname(onPath))
+    paths.push(join(prefix, "etc", "gitconfig"))
+  }
+  const done = await git(folder, ["--exec-path"]).catch(() => null)
+  const execPath = done?.code === 0 ? done.out.split("\n")[0] : undefined
+  if (execPath) paths.push(join(execPath, "..", "..", "etc", "gitconfig"))
+  return [...new Set(paths)]
+}
+
+/**
+ * The `core.hooksPath` that git uses at a commit, as `hooksPath` reads it.
+ * `path` is null when no config file sets it.
+ */
+export type HooksPath =
+  | { read: true; path: string | null }
+  | { read: false; why: string }
+
+/**
+ * The `core.hooksPath` of the checkout that holds `folder`, as git reads it
+ * at a commit there: the last value of the system, global, repository and
+ * worktree configs and of each file that they include (`--includes`), with
+ * `~/` and `~user/` expanded as git expands them (`--type=path`). A relative
+ * path stays relative. The `-c` values of `SAFE_CONFIG` come back with the
+ * origin `command line:`, so the read skips each such entry: with no other
+ * entry, no config file sets the key. It reads the runner's environment, so
+ * a `HOME` or `GIT_CONFIG_GLOBAL` of the owner's shell that differs from the
+ * runner's is not seen.
+ *
+ * It reports `read: false` when git does not run or fails, and for a value
+ * that it cannot pin:
+ * - a value that git cannot expand, such as `~user/` of an unknown user;
+ * - `%(prefix)/`, which each git expands to its own prefix, while the
+ *   owner's commit may run another git;
+ * - an empty value, or output too long to keep whole.
+ * An `:(optional)` value with nothing at its path comes back as written,
+ * with its prefix: git runs the stock hooks until the path exists, and the
+ * value from then on, so the caller denies it anyway.
+ */
+export async function hooksPath(folder: string): Promise<HooksPath> {
+  const read = (type: string[]) =>
+    git(folder, [
+      "config",
+      "--includes",
+      "--show-origin",
+      "--null",
+      ...type,
+      "--get-all",
+      "core.hooksPath",
+    ]).catch(() => null)
+  const [raw, typed] = await Promise.all([read([]), read(["--type=path"])])
+  if (raw?.code !== 0) return { read: false, why: "git could not read it" }
+  if (typed?.code !== 0) return { read: false, why: "git could not expand it" }
+  if (raw.cut || typed.cut) return { read: false, why: "its output was cut" }
+  const written = fileValues(raw.out)
+  const expanded = fileValues(typed.out)
+  const last = written.at(-1)
+  if (last === undefined) return { read: true, path: null }
+  if (last.replace(/^:\(optional\)/, "").startsWith("%(prefix)/")) {
+    return { read: false, why: "each git expands %(prefix)/ in its own way" }
+  }
+  // git runs the stock hooks while an optional path is missing, and the
+  // value once it exists. So the caller gets the value as written.
+  if (expanded.length !== written.length && last.startsWith(":(optional)")) {
+    return { read: true, path: last }
+  }
+  const path = expanded.at(-1) ?? ""
+  if (path === "") return { read: false, why: "it is empty" }
+  return { read: true, path }
+}
+
+/** The values of `--show-origin --null` output that a config file sets. */
+function fileValues(out: string): string[] {
+  const parts = out.split("\0")
+  const values: string[] = []
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] !== "command line:") values.push(parts[i + 1] ?? "")
+  }
+  return values
+}
+
+/**
+ * The submodule paths that the `.gitmodules` file at the top of a work tree
+ * names (`submodule.<name>.path`), relative to the top, with each `.`, `..`
+ * and empty part resolved. A path that is absolute, that leaves the work
+ * tree, that is the top itself (`.`, `sub/..`), or that is in the top
+ * `.git` (`.git/x`, also `.GIT/x`, as a Mac disk ignores case) goes to
+ * `refused` as written. Both lists are empty when the file is missing or
+ * git fails.
+ */
+export async function submodulePaths(
+  top: string,
+): Promise<{ paths: string[]; refused: string[] }> {
+  const done = await git(top, [
+    "config",
+    "--file",
+    join(top, ".gitmodules"),
+    "--null",
+    "--get-regexp",
+    "^submodule\\..*\\.path$",
+  ]).catch(() => null)
+  const paths: string[] = []
+  const refused: string[] = []
+  if (done?.code !== 0) return { paths, refused }
+  for (const entry of done.out.split("\0")) {
+    const end = entry.indexOf("\n")
+    const value = end === -1 ? "" : entry.slice(end + 1)
+    if (value === "") continue
+    const parts: string[] = []
+    for (const part of value.split("/")) {
+      if (part === "" || part === ".") continue
+      if (part === ".." && parts.length > 0 && parts.at(-1) !== "..") {
+        parts.pop()
+      } else parts.push(part)
+    }
+    const first = parts[0]?.toLowerCase()
+    const inside =
+      !isAbsolute(value) &&
+      first !== undefined &&
+      first !== ".." &&
+      first !== ".git"
+    if (inside) paths.push(parts.join("/"))
+    else refused.push(value)
+  }
+  return { paths, refused }
 }

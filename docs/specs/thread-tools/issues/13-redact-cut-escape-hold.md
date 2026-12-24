@@ -1,6 +1,6 @@
 # A delta break inside an escape lets the token around it through, and two smaller redact fixes
 
-Status: not built. Found in the review of PR 710. Main has the same leak. PR 710 tried a fix in four rounds, and each round left a new leak. Its last re-check then found a leak in its two smaller fixes too, so PR 710 closed unmerged. This issue holds all three parts and what those rounds learned.
+Status: built in PR 764. Found in the review of PR 710. Main has the same leak. PR 710 tried a fix in four rounds, and each round left a new leak. Its last re-check then found a leak in its two smaller fixes too, so PR 710 closed unmerged. This issue holds all three parts and what those rounds learned.
 
 Follow-up of PR 696 and PR 710. Spec: [tools for threads](../spec.md), rule 3 (the token stays out of what the agent and the screens see) and the redact of the live text in `runner/mcp/redact.ts`.
 
@@ -72,3 +72,7 @@ A fix states, for each path of `heldOf`, `live()`, `tailAlone` and `out()`, why 
 ## Depends on
 
 Nothing. PR 710 closed unmerged. Issue 12 changes the same functions, so one writer can build both.
+
+## Follow-up: a fixed `~` in the token
+
+The window rule runs on each key of a stored value, so a prompt-injected agent cannot carry the token out as keys of 6 characters. But a token of 32 random bytes in base64url can hold a plain word ("output", "script") as a run of 6, and then the sink marks a field name or a command description. The runner now mints the token with a `~` at index 2, 7, ..., 42 (spec section 5.3), so each window holds a `~` and a word with no `~` never matches. The window rule on keys stays.

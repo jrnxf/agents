@@ -1,7 +1,17 @@
-import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import { afterAll, afterEach, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { makeTokenRegistry } from "../../mcp/registry"
 import { AskRefused, type DriverSink } from "../../queue/types"
@@ -18,12 +28,24 @@ import {
   makeFakeCodex,
   openTurnsOf,
   receivedBy,
+  tempsOf,
   type FakeCodexStep,
 } from "./fake-app-server"
 import { codexServerName } from "./map"
 
 const folders: string[] = []
 const drivers: { dispose(): Promise<void> }[] = []
+
+// Each driver reads the owner's Codex config (`ownerUntrusts`). The tests
+// give it a throwaway `CODEX_HOME`, never the real `~/.codex`.
+const codexHome = mkdtempSync(join(tmpdir(), "codex-home-"))
+const savedCodexHome = process.env["CODEX_HOME"]
+process.env["CODEX_HOME"] = codexHome
+afterAll(() => {
+  if (savedCodexHome === undefined) delete process.env["CODEX_HOME"]
+  else process.env["CODEX_HOME"] = savedCodexHome
+  rmSync(codexHome, { recursive: true, force: true })
+})
 
 afterEach(async () => {
   for (const driver of drivers.splice(0)) await driver.dispose()
@@ -778,6 +800,360 @@ test("a Codex CLI with no sign-in fails the turn with the line to sign in", asyn
   const exit = record.calls.findIndex((call) => call.kind === "exited")
   expect(exit).toBeGreaterThan(-1)
   expect(exit).toBeLessThan(end)
+})
+
+// Bug: a Codex thread in the auto mode can write the shared temp folders,
+// `$TMPDIR` and `/tmp`, so it can plant a git config or a hook outside its
+// folder, which git then runs outside the sandbox.
+test("a Codex thread can write the shared temp folder", async () => {
+  let mode = "read-only"
+  const record = recordingSink()
+  const { driver, clock, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      startTurn("t2", answer("t2", "Hi again.")),
+      ...boot("resume"),
+      startTurn("t3", answer("t3", "Back.")),
+    ],
+    record.sink,
+    { options: () => ({ model: "", mode }) },
+  )
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  // Codex makes its `TMPDIR` writable, so the process gets a folder of its
+  // own that no other user and no other thread can write.
+  const [temp = null] = tempsOf(dir)
+  expect(temp).not.toBeNull()
+  const own = temp ?? ""
+  expect(own.startsWith(join(tmpdir(), "tiller-codex-"))).toBe(true)
+  expect(statSync(own).mode & 0o777).toBe(0o700)
+  const params = (method: string) =>
+    receivedBy(dir)
+      .filter((one) => one.method === method)
+      .map((one) => one.params as Record<string, unknown>)
+  expect(params("thread/start")[0]?.config).toMatchObject({
+    "sandbox_workspace_write.exclude_slash_tmp": true,
+    "sandbox_workspace_write.exclude_tmpdir_env_var": false,
+  })
+  // A change to the auto mode in a running thread sends the same policy.
+  mode = "auto"
+  await driver.start("turn-2", draft("d2", "Say hi again."))
+  await record.ended("turn-2")
+  expect(params("turn/start")[1]?.sandboxPolicy).toMatchObject({
+    type: "workspaceWrite",
+    excludeTmpdirEnvVar: false,
+    excludeSlashTmp: true,
+  })
+  // The folder goes with the process.
+  clock.advance(120_000)
+  const deadline = Date.now() + 5_000
+  while (!record.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > deadline) throw new Error("No exit.")
+    await Bun.sleep(10)
+  }
+  expect(existsSync(own)).toBe(false)
+  // Each thread resumes after its idle exit, in a new process, so the
+  // `thread/resume` of the next turn sends the same keys.
+  await driver.start("turn-3", draft("d3", "Back?"))
+  await record.ended("turn-3")
+  expect(params("thread/resume")[0]?.config).toMatchObject({
+    "sandbox_workspace_write.exclude_slash_tmp": true,
+    "sandbox_workspace_write.exclude_tmpdir_env_var": false,
+  })
+})
+
+// Bug: the driver sends Codex no trust decision, so Codex trusts the folder
+// of each thread by itself and writes that to the owner's Codex config. A
+// `.codex/config.toml` that another thread wrote below its own folder then
+// loads, widens the sandbox and starts an MCP command (runner issue 33).
+test("a Codex thread tells Codex which folders to trust, and trusts no folder above its own", async () => {
+  const record = recordingSink()
+  const { driver, clock, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      ...boot("resume"),
+      startTurn("t2", answer("t2", "Back.")),
+    ],
+    record.sink,
+    { inside: () => false },
+  )
+  const projectsOf = (folder: string, method: string, at = 0) =>
+    (receivedBy(folder)
+      .filter((one) => one.method === method)
+      .map((one) => one.params as { config?: Record<string, unknown> })[at]
+      ?.config?.["projects"] ?? {}) as Record<string, { trust_level?: string }>
+  const levels = (projects: Record<string, { trust_level?: string }>) =>
+    Object.fromEntries(
+      Object.entries(projects).map(([key, value]) => [key, value.trust_level]),
+    )
+  const expected = (folder: string, level: string) => {
+    const own = [folder, realpathSync(folder)]
+    const table: Record<string, string> = {}
+    for (const start of own) {
+      for (let at = dirname(start); ; at = dirname(at)) {
+        table[at] = "untrusted"
+        if (dirname(at) === at) break
+      }
+    }
+    for (const path of own) table[path] = level
+    return table
+  }
+
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  const started = levels(projectsOf(dir, "thread/start"))
+  expect(started).toEqual(expected(dir, "trusted"))
+  expect(started["/"]).toBe("untrusted")
+  expect(started[dirname(dir)]).toBe("untrusted")
+
+  // After its idle exit the thread resumes in a new process, with the same
+  // decision: `thread/resume` loads the project layers again.
+  clock.advance(120_000)
+  const deadline = Date.now() + 5_000
+  while (!record.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > deadline) throw new Error("No exit.")
+    await Bun.sleep(10)
+  }
+  await driver.start("turn-2", draft("d2", "Back?"))
+  await record.ended("turn-2")
+  expect(levels(projectsOf(dir, "thread/resume"))).toEqual(started)
+
+  // A thread inside the folder of another thread, or with no folder, trusts
+  // no folder at all.
+  const nested = recordingSink()
+  const inner = make(
+    [...boot(), startTurn("t1", answer("t1", "Hi."))],
+    nested.sink,
+    { inside: () => true },
+  )
+  await inner.driver.start("turn-1", draft("d1", "Say hi."))
+  await nested.ended("turn-1")
+  expect(levels(projectsOf(inner.dir, "thread/start"))).toEqual(
+    expected(inner.dir, "untrusted"),
+  )
+
+  // A thread whose folder comes to lie inside the folder of another thread
+  // between two turns trusts no folder at its next process start.
+  let flag = false
+  const later = recordingSink()
+  const flipped = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      ...boot("resume"),
+      startTurn("t2", answer("t2", "Back.")),
+    ],
+    later.sink,
+    { inside: () => flag },
+  )
+  await flipped.driver.start("turn-1", draft("d1", "Say hi."))
+  await later.ended("turn-1")
+  flipped.clock.advance(120_000)
+  const flipDeadline = Date.now() + 5_000
+  while (!later.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > flipDeadline) throw new Error("No exit.")
+    await Bun.sleep(10)
+  }
+  flag = true
+  await flipped.driver.start("turn-2", draft("d2", "Back?"))
+  await later.ended("turn-2")
+  expect(levels(projectsOf(flipped.dir, "thread/resume"))).toEqual(
+    expected(flipped.dir, "untrusted"),
+  )
+})
+
+// Bug: the trust table of the runner wins over the owner's own Codex config,
+// so a thread trusts a folder that the owner marked untrusted for Codex, and
+// its `.codex/config.toml` loads and starts an MCP command.
+test("a Codex thread keeps the owner's untrusted mark for its folder, matched as Codex matches it", async () => {
+  // The level that `thread/start` gives the thread folder, for the owner's
+  // config that `owner` writes, with the thread in `at` of a new repository.
+  // An `owner` that gives null leaves the file as it is.
+  const ownLevel = async (
+    owner: (dir: string) => string | null,
+    at = (dir: string) => dir,
+    into = codexHome,
+  ) => {
+    const dir = folder()
+    mkdirSync(join(dir, "sub"))
+    spawnSync("git", ["init", "-q", dir])
+    const text = owner(dir)
+    if (text !== null) writeFileSync(join(into, "config.toml"), text)
+    const record = recordingSink()
+    const cwd = at(dir)
+    const made = make(
+      [...boot(), startTurn("t1", answer("t1", "Hi."))],
+      record.sink,
+      { inside: () => false, cwd },
+    )
+    await made.driver.start("turn-1", draft("d1", "Say hi."))
+    await record.ended("turn-1")
+    if (text !== null) rmSync(join(into, "config.toml"))
+    const start = receivedBy(made.dir).find(
+      (one) => one.method === "thread/start",
+    )
+    const params = start?.params as
+      | { config?: Record<string, unknown> }
+      | undefined
+    const config = params?.config
+    const projects = (config?.["projects"] ?? {}) as Record<
+      string,
+      { trust_level?: string }
+    >
+    return projects[cwd]?.trust_level
+  }
+  const entry = (path: string, level: string) =>
+    `model = "x"\n[projects."${path}"]\ntrust_level = "${level}"\n`
+
+  // The real path, as Codex writes the key, and the given path.
+  expect(await ownLevel((dir) => entry(realpathSync(dir), "untrusted"))).toBe(
+    "untrusted",
+  )
+  expect(await ownLevel((dir) => entry(dir, "untrusted"))).toBe("untrusted")
+  // The root of the checkout, for a thread in a subfolder.
+  expect(
+    await ownLevel(
+      (dir) => entry(realpathSync(dir), "untrusted"),
+      (dir) => join(dir, "sub"),
+    ),
+  ).toBe("untrusted")
+  // An entry of the thread folder wins over one of the checkout root.
+  expect(
+    await ownLevel(
+      (dir) =>
+        entry(realpathSync(dir), "untrusted") +
+        entry(join(realpathSync(dir), "sub"), "trusted"),
+      (dir) => join(dir, "sub"),
+    ),
+  ).toBe("trusted")
+  // Codex matches keys exactly: a trailing slash is another folder.
+  expect(await ownLevel((dir) => entry(`${dir}/`, "untrusted"))).toBe("trusted")
+  // A file that does not parse counts as no entry.
+  expect(await ownLevel((dir) => entry(dir, "untrusted") + "[projects\n")).toBe(
+    "trusted",
+  )
+  // The main checkout, for a thread in a linked worktree.
+  const quiet = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
+  expect(
+    await ownLevel(
+      (dir) => entry(realpathSync(dir), "untrusted"),
+      (dir) => {
+        const tree = join(folder(), "tree")
+        const me = ["-c", "user.name=x", "-c", "user.email=x@example.com"]
+        for (const args of [
+          [...me, "commit", "-q", "--allow-empty", "-m", "x"],
+          ["worktree", "add", "-q", tree],
+        ]) {
+          spawnSync("git", ["-C", dir, ...args], { env: quiet })
+        }
+        return tree
+      },
+    ),
+  ).toBe("untrusted")
+  // A FIFO counts as no file, and its open does not wait for a writer. A
+  // blocking open stops the whole test process, timers too, until the
+  // writer below opens the FIFO after 10s. The 5s test timeout then fails
+  // the row as soon as the open returns, so the suite goes on.
+  const fifo = join(codexHome, "config.toml")
+  spawnSync("mkfifo", [fifo])
+  const writers: { kill(): void }[] = []
+  try {
+    const began = performance.now()
+    const level = await ownLevel((dir) => {
+      const text = JSON.stringify(entry(dir, "untrusted"))
+      const write = `await Bun.sleep(10_000); require("node:fs").writeFileSync(${JSON.stringify(fifo)}, ${text})`
+      writers.push(Bun.spawn([process.execPath, "-e", write]))
+      return null
+    })
+    expect(level).toBe("trusted")
+    expect(performance.now() - began).toBeLessThan(5_000)
+  } finally {
+    for (const writer of writers) writer.kill()
+    rmSync(fifo, { force: true })
+  }
+  // With CODEX_HOME unset or empty, the file is in `~/.codex` of the env that
+  // Codex gets, as Codex finds it.
+  const home = folder()
+  mkdirSync(join(home, ".codex"))
+  const saved = { codex: process.env["CODEX_HOME"], home: process.env["HOME"] }
+  process.env["HOME"] = home
+  try {
+    for (const unset of [undefined, ""]) {
+      if (unset === undefined) delete process.env["CODEX_HOME"]
+      else process.env["CODEX_HOME"] = unset
+      const level = await ownLevel(
+        (dir) => entry(dir, "untrusted"),
+        undefined,
+        join(home, ".codex"),
+      )
+      expect(level).toBe("untrusted")
+    }
+  } finally {
+    for (const [key, value] of [
+      ["CODEX_HOME", saved.codex],
+      ["HOME", saved.home],
+    ] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  // A mark that the owner writes after the first start counts at the next
+  // start, as Codex reads its config again then.
+  const record = recordingSink()
+  const later = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      ...boot("resume"),
+      startTurn("t2", answer("t2", "Back.")),
+    ],
+    record.sink,
+    { inside: () => false },
+  )
+  await later.driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  writeFileSync(join(codexHome, "config.toml"), entry(later.dir, "untrusted"))
+  try {
+    later.clock.advance(120_000)
+    const deadline = Date.now() + 5_000
+    while (!record.calls.some((call) => call.kind === "exited")) {
+      if (Date.now() > deadline) throw new Error("No exit.")
+      await Bun.sleep(10)
+    }
+    await later.driver.start("turn-2", draft("d2", "Back?"))
+    await record.ended("turn-2")
+  } finally {
+    rmSync(join(codexHome, "config.toml"))
+  }
+  const resumed = receivedBy(later.dir).find(
+    (one) => one.method === "thread/resume",
+  )?.params as { config?: { projects?: Record<string, unknown> } } | undefined
+  expect(resumed?.config?.projects?.[later.dir]).toEqual({
+    trust_level: "untrusted",
+  })
+}, 5_000)
+
+// Bug: a start of Codex that throws before the spawn, as a missing
+// interpreter does, leaves its temp folder, one more at each turn.
+test("a Codex start that throws leaves no temp folder", async () => {
+  const record = recordingSink()
+  const path = join(folder(), "codex")
+  writeFileSync(path, "#!/does/not/exist/interp\n", { mode: 0o755 })
+  // The driver makes its temp folders in `tmpdir()`, which reads `TMPDIR`.
+  const { driver } = make([], record.sink, { path })
+  const temps = folder()
+  const before = process.env.TMPDIR
+  process.env.TMPDIR = temps
+  try {
+    await driver.start("turn-1", draft("d1", "Hi."))
+    expect((await record.ended("turn-1")).result.status).toBe("error")
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = before
+  }
+  expect(readdirSync(temps)).toEqual([])
 })
 
 // Bug: the driver gives Codex the token of another thread, or a token that

@@ -14,6 +14,7 @@ import {
   questionReplySchema,
   threadPlaceSchema,
 } from "./schema"
+import { PLACE_FILES_CAP } from "./session"
 
 // A reader keeps the fields it does not know (rule 7), so an older hub that
 // stores a parsed command keeps a newer optional field. Each schema of a
@@ -204,6 +205,59 @@ export const prFixSchema = z.looseObject({
   from: messageFromSchema.optional(),
 })
 
+/**
+ * The owner's git buttons (owner git spec 5.2 to 5.4). The runner refuses
+ * each one while a turn runs or waits with `turn_running`, and a `head` that
+ * is not the `HEAD` of the place now with `head_moved`.
+ */
+
+/** Asks for a drafted commit message or pull request text: `gitDraft`. */
+export const gitDraftCommandSchema = z.looseObject({
+  ...base,
+  type: z.literal("git.draft"),
+  kind: z.enum(["commit", "pr"]),
+  /** For a commit: the ticked paths, from the top of the work tree. */
+  paths: z.array(z.string().min(1)).min(1).optional(),
+})
+
+/** The longest message of an owner commit, in characters. */
+export const COMMIT_MESSAGE_MAX = 65_536
+
+/** Commits the ticked paths with the owner's message. */
+export const gitCommitSchema = z.looseObject({
+  ...base,
+  type: z.literal("git.commit"),
+  paths: z.array(z.string().min(1)).min(1).max(PLACE_FILES_CAP),
+  message: z
+    .string()
+    .max(COMMIT_MESSAGE_MAX)
+    .regex(/\S/, "The message is empty."),
+  /** The full id of `HEAD` that the owner saw. */
+  head: commitShaSchema,
+})
+
+/** Pushes the current branch, as the agent push does. */
+export const gitPushSchema = z.looseObject({
+  ...base,
+  type: z.literal("git.push"),
+  head: commitShaSchema,
+})
+
+/**
+ * Opens a pull request for the current branch, through the path of the
+ * agent's `pr_open` tool. It is not in `prCommandSchema`: it names no pull
+ * request, and the watch does not run it.
+ */
+export const prCreateSchema = z.looseObject({
+  ...base,
+  type: z.literal("pr.create"),
+  title: z.string().regex(/\S/, "The title is empty."),
+  body: z.string(),
+  /** Opens the pull request as a draft. */
+  draft: z.boolean(),
+  head: commitShaSchema,
+})
+
 export const prCommandSchema = z.discriminatedUnion("type", [
   prMergeSchema,
   prReadySchema,
@@ -227,6 +281,10 @@ export const commandSchema = z.discriminatedUnion("type", [
   prReadySchema,
   prFixSchema,
   taskStopSchema,
+  gitDraftCommandSchema,
+  gitCommitSchema,
+  gitPushSchema,
+  prCreateSchema,
 ])
 
 /** An invalid answer reaches the owner in the question card. */
@@ -306,6 +364,23 @@ export const REFUSAL = {
    * code and rule as `POST /v1/attachments` (runner spec 5.9).
    */
   nameInvalid: "name_invalid",
+  // The repository list and the trust mark (runner spec 5.11).
+  /**
+   * The folder of the thread has no trust mark, and no folder above it has
+   * one: on `thread.create`, and on each command that starts a turn. Only
+   * the Mac sets a mark (runner rule 9).
+   */
+  folderUntrusted: "folder_untrusted",
+  /** The folder of the thread is not a folder on the Mac. */
+  folderMissing: "folder_missing",
+  /**
+   * The agent of another thread can write the git folder of the repository
+   * of the folder: it is below the folder of that thread, outside the
+   * `.git` at its top, which is all that a sandbox guards. On
+   * `thread.create`, and on each command that starts a turn (runner issue
+   * 29).
+   */
+  gitFolderExposed: "git_folder_exposed",
   // Protocol issue 08: the size limit of an entry.
   /**
    * The `user.message` of the draft would be over the size limit of an
@@ -315,6 +390,24 @@ export const REFUSAL = {
   // More drivers issue 11: the ACP agents of the runner.
   /** The runner holds no ACP agent with this id. */
   agentUnknown: "agent_unknown",
+  // The owner's git buttons (owner git spec 5.7).
+  /**
+   * A turn runs or waits for an answer: on `turn.retry`, and on each git
+   * command of the owner.
+   */
+  turnRunning: "turn_running",
+  /** The `head` of a git command is not the `HEAD` of the place now. */
+  headMoved: "head_moved",
+  /**
+   * A ticked path has a git filter whose driver runs a `clean` or `process`
+   * command. An owner commit runs no program of the repository.
+   */
+  cleanFilter: "clean_filter",
+  /**
+   * A git step of the owner failed: no `user.name` or `user.email`, or git
+   * gave an error. The message says what failed.
+   */
+  gitFailed: "git_failed",
 } as const
 
 /**

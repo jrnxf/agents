@@ -14,7 +14,7 @@ import {
 } from "../contract"
 import { toolCallsOf } from "../fake-tool-call"
 import { calledAs, startFakeToolServer } from "../fake-tool-server"
-import { makeAcpDriver, scrubSecrets, type Timers } from "./driver"
+import { makeAcpDriver, type Timers } from "./driver"
 import {
   makeFakeAcp,
   openPromptsOf,
@@ -256,6 +256,36 @@ driverContract(
 )
 
 const draft = (id: string, text: string) => ({ id, text })
+
+// Bug: endTasks did nothing, so when the owner took a trust mark back the
+// ACP agent and its MCP servers ran on until the idle time (runner spec
+// 5.11).
+test("endTasks ends the kept ACP process before its idle time", async () => {
+  const record = recordingSink()
+  const { driver } = make(
+    [...boot(), prompt([say("Hi.")]), ...boot("load"), prompt([say("Back.")])],
+    record.sink,
+  )
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  await settle()
+  const started = record.calls.flatMap((call) =>
+    call.kind === "process" ? [call.pid] : [],
+  )
+  expect(started).toHaveLength(1)
+
+  await driver.endTasks()
+  await settle()
+  expect(record.calls).toContainEqual(
+    expect.objectContaining({ kind: "exited", pid: started[0] }),
+  )
+  // The next turn starts a new process.
+  await driver.start("turn-2", draft("d2", "Say hi again."))
+  expect((await record.ended("turn-2")).result).toMatchObject({
+    status: "success",
+    text: "Back.",
+  })
+})
 
 // Bug: the stop resolves before the agent answers the prompt `cancelled`,
 // so the next prompt goes into a session that still runs the last one.
@@ -636,44 +666,6 @@ test("a refused ACP ask makes a permanent rule and tells the owner nothing", asy
   expect(lines).toContain(why)
 })
 
-// Bug risk: the stderr tail of an agent goes into a failure line that the
-// owner can share, and the agent gets the keys of the runner.
-test("the stderr tail of an ACP agent shows no key of the runner or the agent", () => {
-  const tail = [
-    "401: bad key sk-test-runner-0123456789",
-    "using token agent-own-secret-value",
-    "HOME is /home/user, PATH=/usr/bin:/bin",
-    "mail login smtp-pass-0123456789 and pat-github-0123456789",
-    "remote https://ghp_tokenvalue1234567@github.com/o/r.git",
-    "db postgres://app:hunter2hunter2@db.example.com/main",
-    "proxy -https://u:dashpass99@proxy.example.com",
-    "remote ssh://git@github.com/o/r.git",
-  ].join("\n")
-  const clean = scrubSecrets(
-    tail,
-    {
-      OPENAI_API_KEY: "sk-test-runner-0123456789",
-      HOME: "/home/user",
-      PATH: "/usr/bin:/bin",
-      GH_TOKEN: "short",
-      SMTP_PASS: "smtp-pass-0123456789",
-      GITHUB_PAT: "pat-github-0123456789",
-    },
-    { AGENT_CONFIG: "agent-own-secret-value" },
-  )
-  expect(clean).not.toContain("sk-test-runner")
-  expect(clean).not.toContain("agent-own-secret")
-  expect(clean).not.toContain("smtp-pass")
-  expect(clean).not.toContain("pat-github")
-  expect(clean).not.toContain("ghp_tokenvalue")
-  expect(clean).not.toContain("hunter2")
-  expect(clean).toContain("postgres://app:[redacted]@db.example.com")
-  expect(clean).not.toContain("dashpass99")
-  expect(clean).toContain("ssh://git@github.com")
-  expect(clean).toContain("/home/user")
-  expect(clean).toContain("/usr/bin:/bin")
-})
-
 // Bug risk: the scrub exists but the failure line of an agent that exits
 // during a turn skips it.
 test("an ACP agent that exits during a turn leaves no key in the failure line", async () => {
@@ -887,3 +879,97 @@ test.each([
     }
   },
 )
+
+// --- The model and mode lists of the agent -------------------------------
+
+const VALUE_MAX = 256
+const LIST_BYTES_MAX = 128 * 1024
+
+/** The code points of the text. */
+const points = (text: string) => [...text].length
+
+// Bug: an OpenCode with a 5 MB model name in a repository `opencode.json`
+// gave a list that went whole into the store and into the state, and the
+// state frame closed the hub line with 1009 again and again.
+test("an ACP agent with a 5 MB model name gives a clean list", async () => {
+  const record = recordingSink()
+  const told: unknown[] = []
+  const sent = [
+    { value: "huge", name: "x".repeat(5_000_000) },
+    { value: "v".repeat(VALUE_MAX + 1), name: "A long id" },
+    { value: 7, name: "A number id" },
+    ...Array.from({ length: 1_200 }, (_, i) => ({
+      value: `provider/model-${i}`,
+      name: `Model ${i}`,
+    })),
+  ]
+  const { driver } = make(
+    [
+      ...boot().slice(0, 1),
+      {
+        method: "session/new",
+        result: {
+          sessionId: session,
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "provider/model-0",
+              options: sent,
+            },
+          ],
+        },
+      },
+      prompt([say("Hi.")]),
+    ],
+    record.sink,
+    { onSession: (lists) => told.push(lists) },
+  )
+  await driver.start("turn-1", draft("d1", "Hi."))
+  await record.ended("turn-1")
+
+  const kept = driver.models.slice(1)
+  expect(kept.length).toBeGreaterThan(0)
+  expect(kept.length).toBeLessThanOrEqual(1_000)
+  expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(
+    LIST_BYTES_MAX,
+  )
+  expect(kept[0]).toEqual({ value: "huge", label: "x".repeat(200) })
+  // A value is never cut: each kept value is one that the agent sent.
+  const values = new Set(sent.map((row) => row.value))
+  for (const row of kept) {
+    expect(values.has(row.value)).toBe(true)
+    expect(typeof row.value).toBe("string")
+    expect(points(row.value)).toBeLessThanOrEqual(VALUE_MAX)
+  }
+  // The store and the provider list get the same clean list.
+  const saved = record.calls.findLast((call) => call.kind === "saved")
+  expect(saved?.kind === "saved" ? saved.data["models"] : null).toEqual(kept)
+  expect(told.at(-1)).toEqual({ modes: [], models: kept })
+})
+
+// Bug: a store that already holds a 5 MB list keeps the loop after the
+// upgrade, because the driver reads the saved lists back on a restart.
+test("a saved list from before the fix is clean on restore", () => {
+  const { driver } = make([], recordingSink().sink, {
+    data: {
+      sessionId: session,
+      nextStep: 1,
+      models: [
+        { value: "huge", label: "x".repeat(5_000_000) },
+        { value: "v".repeat(VALUE_MAX + 1), label: "A long id" },
+        { value: "small", label: "Small" },
+      ],
+      modes: [{ value: "plan", label: "p".repeat(5_000_000) }],
+    },
+  })
+  expect(driver.models.slice(1)).toEqual([
+    { value: "huge", label: "x".repeat(200) },
+    { value: "small", label: "Small" },
+  ])
+  expect(driver.modes.modes.slice(1)).toEqual([
+    { value: "plan", label: "p".repeat(200) },
+  ])
+})

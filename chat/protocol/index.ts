@@ -36,6 +36,8 @@ export * from "./limits"
 
 // Sign-in, issue 03.
 export * from "./access"
+// The repository list and the trust mark (runner issue 12).
+export * from "./repositories"
 
 // Thread protocol issue 09: the seen mark.
 export * from "./seen"
@@ -51,3 +53,9 @@ export * from "./files"
 
 // Chips follow-up: the rule of the hidden characters.
 export * from "./hidden"
+
+// Thread screens issue 17: the terminals of a thread.
+export * from "./terminal"
+
+// Thread screens issue 18: the files of the @ list.
+export * from "./file-list"

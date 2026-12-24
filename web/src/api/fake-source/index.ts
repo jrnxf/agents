@@ -12,6 +12,7 @@ import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
 
 import { acpAgentsModule } from "./acp-agents"
 import { attachmentsModule, seedFile } from "./attachments"
+import { filesModule } from "./files"
 import { asleep } from "./fixtures/asleep"
 import { cards } from "./fixtures/cards"
 import { bugChild, childSteps, testsChild } from "./fixtures/child-steps"
@@ -60,6 +61,8 @@ const modules: FakeModule[] = [
   settingsModule,
   // The search of log text (thread protocol issue 14).
   searchModule,
+  // The files of the @ list (thread screens issue 18).
+  filesModule,
   // The plan limits of the runner (more drivers issue 10).
   limitsModule,
   // The ACP agents of the owner (more drivers issue 11).

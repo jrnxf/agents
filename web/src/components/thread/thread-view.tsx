@@ -29,6 +29,7 @@ import {
 import * as React from "react"
 
 import { ThreadComposerSkeleton } from "./composer-frame"
+import { OpenInEditor } from "./open-in-editor"
 import {
   PanelPlaceContext,
   ThreadViewProvider,
@@ -59,6 +60,7 @@ import {
   useConversationScroller,
   useEndInFrame,
 } from "@/components/ai/conversation"
+import { FileLinkContext } from "@/components/ai/markdown"
 import { SidebarButton } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { Button } from "@/components/ui/button"
@@ -70,6 +72,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { OpenPathContext, type OpenTarget, useOpenInEditor } from "@/lib/editor"
+import { shell } from "@/lib/shell"
 import { setThreadAtEnd } from "@/lib/thread-at-end"
 import { cn } from "@/lib/utils"
 
@@ -97,12 +101,22 @@ export type ThreadSlots = {
    * state of a runner that is down (desktop shell spec 5.5).
    */
   down?: React.ReactNode
+  /**
+   * The terminal drawer, under the composer (issue 17). It shows only for a
+   * thread of this Mac in the shell.
+   */
+  terminal?: React.ReactNode
 }
 
-/** What a slot reads of the thread: its log and its turns. */
+/** What a slot reads of the thread: its log, its turns and the end scroll. */
 export type ThreadViewState = {
   log: ThreadLog
   turns: readonly ThreadTurn[]
+  /**
+   * Scrolls the conversation to its end, where it follows the newest entry
+   * again. The composer calls it at each send, and the panel at "Ask to fix".
+   */
+  toEnd: () => void
 }
 
 const ThreadViewContext = React.createContext<ThreadViewState | null>(null)
@@ -334,6 +348,7 @@ function TopBar({
   reconnecting,
   panel,
   pending = false,
+  openIn = null,
 }: {
   title: string
   repository: string | undefined
@@ -350,6 +365,8 @@ function TopBar({
   /** The stream dropped, and the view shows the turns it had. */
   reconnecting: boolean
   panel: { open: boolean; toggle: () => void } | null
+  /** The thread that "Open in" opens: in the shell, a thread of this Mac. */
+  openIn?: string | null
 }) {
   return (
     <header
@@ -360,6 +377,7 @@ function TopBar({
       {label !== null && <PlaceMark label={label} repository={repository} />}
       <h1 className="min-w-0 truncate text-sm font-semibold">{title}</h1>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {openIn !== null && <OpenInEditor thread={openIn} />}
         {/* The agent pill waits on the gap of the agent (spec 5.14). */}
         {place === null ? (
           <PillShape>
@@ -901,12 +919,39 @@ function AfterComposer({
   return null
 }
 
+/**
+ * Gives the composer the scroll to the end, for a send. Comparable chats
+ * show a sent message at the end, also when the owner scrolled up. A send
+ * also ends the open at a kept place (`onSend`), so its jump does not come
+ * after the send.
+ */
+function SendScroll({
+  scrollRef,
+  onSend,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+  onSend: () => void
+}) {
+  const { scrollToEnd } = useConversationScroller()
+  React.useLayoutEffect(() => {
+    scrollRef.current = () => {
+      onSend()
+      scrollToEnd({ behavior: "auto" })
+    }
+    return () => {
+      scrollRef.current = null
+    }
+  }, [scrollRef, scrollToEnd, onSend])
+  return null
+}
+
 function Turns({
   turns,
   threadId,
   earlier,
   jump,
   endScrollRef,
+  sendScrollRef,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
@@ -918,6 +963,8 @@ function Turns({
    */
   jump: { turn: string | undefined; key: string } | undefined
   endScrollRef: React.RefObject<(() => void) | null>
+  /** Set to the scroll to the end of a send. */
+  sendScrollRef: React.RefObject<(() => void) | null>
 }) {
   // Read once: the view opens where the owner left it, or at the turn of a
   // hit of the log search.
@@ -1098,6 +1145,7 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
+      <SendScroll scrollRef={sendScrollRef} onSend={restored} />
       {opensAt && restoring && (
         <RestoreScroll
           anchor={jump === undefined ? restore : jump.turn}
@@ -1112,6 +1160,28 @@ function Turns({
       {!opensAt && <EndScroll scrollRef={endScrollRef} />}
       <EndInFrame content={content} viewport={viewport} />
     </ConversationProvider>
+  )
+}
+
+/**
+ * The contexts of the view, with the file opener of "Open in" (desktop
+ * shell issue 17): a Changes row and a link of a message read it.
+ */
+function ViewContexts({
+  view,
+  openPath,
+  children,
+}: {
+  view: React.ComponentProps<typeof ThreadViewProvider>["value"]
+  openPath: React.ContextType<typeof OpenPathContext>
+  children: React.ReactNode
+}) {
+  return (
+    <ThreadViewProvider value={view}>
+      <OpenPathContext value={openPath}>
+        <FileLinkContext value={openPath}>{children}</FileLinkContext>
+      </OpenPathContext>
+    </ThreadViewProvider>
   )
 }
 
@@ -1154,11 +1224,16 @@ export function ThreadView({
   const phone = useIsPhone()
   const [moreOpen, setMoreOpen] = React.useState(false)
   const moreButton = React.useRef<HTMLButtonElement>(null)
+  const sendScrollRef = React.useRef<(() => void) | null>(null)
+  const toEnd = React.useCallback(() => sendScrollRef.current?.(), [])
   const context = React.useMemo(
-    () => ({ log, info, now, turns }),
-    [log, info, now, turns],
+    () => ({ log, info, now, turns, toEnd }),
+    [log, info, now, turns, toEnd],
   )
-  const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
+  const slotState = React.useMemo(
+    () => ({ log, turns, toEnd }),
+    [log, turns, toEnd],
+  )
   const endScrollRef = React.useRef<(() => void) | null>(null)
   // A hit before the first entry of the log is in a page that has not
   // loaded (thread protocol 5.14): the jump has no turn until it does.
@@ -1196,6 +1271,28 @@ export function ThreadView({
   // "This Mac" for a thread of the own runner. Else "Mac": each thread of
   // the protocol runs on a Mac until the host runner moves to it (5.2).
   const place = placeOf(runner, info)
+  // "Open in" needs the shell and a folder of a thread of this Mac. The main
+  // process takes the folder from the runner again (desktop shell 17).
+  const thread = threadId ?? summary?.id
+  const openIn =
+    shell !== undefined &&
+    place === "This Mac" &&
+    thread !== undefined &&
+    threadPlace?.folder !== undefined
+      ? thread
+      : null
+  // The terminal needs the shell and a thread of this Mac (issue 17).
+  const terminalOn =
+    shell !== undefined && place === "This Mac" && thread !== undefined
+  const { openLast } = useOpenInEditor(openIn ?? "")
+  const openPath = React.useMemo(
+    () =>
+      openIn === null
+        ? null
+        : (target: OpenTarget & { path: string }) =>
+            openLast({ base: "folder", ...target }),
+    [openIn, openLast],
+  )
 
   if (connection === "not_found") return <ThreadGone />
   if (!log.live && log.entries.length === 0) {
@@ -1218,7 +1315,7 @@ export function ThreadView({
   const status = log.state === null ? null : threadStatus(log, turns)
 
   return (
-    <ThreadViewProvider value={context}>
+    <ViewContexts view={context} openPath={openPath}>
       <ThreadViewContext value={slotState}>
         <ThreadLogContext value={log}>
           <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
@@ -1262,6 +1359,7 @@ export function ThreadView({
                     ? null
                     : { open: panelOpen, toggle: togglePanel }
                 }
+                openIn={openIn}
               />
             )}
             <div className="flex min-h-0 flex-1">
@@ -1278,6 +1376,7 @@ export function ThreadView({
                     threadId={threadId}
                     earlier={earlier}
                     endScrollRef={endScrollRef}
+                    sendScrollRef={sendScrollRef}
                     jump={jump}
                   />
                 ) : (
@@ -1289,6 +1388,7 @@ export function ThreadView({
                 {slots.planLine}
                 {slots.composer}
                 {log.live && <AfterComposer scrollRef={endScrollRef} />}
+                {terminalOn && slots.terminal}
               </div>
               {!phone && panelOpen && slots.panel}
             </div>
@@ -1309,6 +1409,6 @@ export function ThreadView({
           </div>
         </ThreadLogContext>
       </ThreadViewContext>
-    </ThreadViewProvider>
+    </ViewContexts>
   )
 }

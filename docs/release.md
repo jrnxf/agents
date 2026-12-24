@@ -107,7 +107,7 @@ Run the GitHub credential check of the event watcher spec (section 2.1), a one-t
 
 ## Version and tag
 
-A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file, and the same file on npm as `@jrnxf/agents`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the release and publishes it when a version tag is pushed.
+A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file with the Linux runner binaries and their `SHA256SUMS`, and the same `.tgz` file on npm as `@jrnxf/agents`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the release and publishes it when a version tag is pushed.
 
 1. Bump `version` in `package.json` and in `examples/*/package.json` in its own pull request. Before 0.1.0, the version is `0.1.0-pre.<n>`, one more than the last release.
 2. Merge it. The tag waits for the owner. Wait for the Check workflow on the merge commit. It must pass.
@@ -121,8 +121,9 @@ A release is a version tag on `main`, a GitHub release that carries the packed a
 4. The push starts the Release workflow. It does these steps, and stops at the first that fails:
    1. It refuses a tag that is not on `main`, or whose `package.json` version is not the tag without its `v`.
    2. It packs the tag with `bun install --frozen-lockfile` and `bun pm pack`. The pack builds the console and the type declarations.
-   3. It makes the GitHub release with the `.tgz` file. A version with a `-`, such as `0.1.0-pre.7`, is marked as a pre-release.
-   4. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version.
+   3. It builds `agents-runner-linux-x64` and `agents-runner-linux-arm64` from the tag with `scripts/build-runner.ts --sums`, which also writes `SHA256SUMS` in the format that `sha256sum -c` reads (runner issue 35).
+   4. It makes the GitHub release with the `.tgz` file, the runner binaries and `SHA256SUMS`, in one call. A version with a `-`, such as `0.1.0-pre.7`, is marked as a pre-release.
+   5. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version.
 
    The publish uses npm trusted publishing, so no npm token is stored. When the run packed the file, npm adds a provenance statement that links the version to the run. Watch the run with `gh run watch`, or in the Actions tab.
 
@@ -134,7 +135,7 @@ Never replace the file of a release. npm never takes a version number twice, and
 
 ### Run a release again
 
-Run the workflow by hand for a tag that exists, for example after a failed publish. If the release already has the `.tgz` file, the run publishes that file with no provenance, because this run did not build it. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
+Run the workflow by hand for a tag that exists, for example after a failed publish. If the release already has the `.tgz` file, the run publishes that file with no provenance, because this run did not build it. It builds no runner binary: an immutable release takes no new file, so a release made without them stays without them. If npm already has the version with the same bytes, it skips the publish and only sets the dist-tags. Do a dry run first. It makes no release and runs `npm publish --dry-run`:
 
 ```sh
 gh workflow run release.yml -f tag=v0.1.0-pre.7 -f dry_run=true

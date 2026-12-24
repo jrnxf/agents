@@ -101,7 +101,7 @@
     "lint": "oxlint --max-warnings 574 --report-unused-disable-directives-severity=error --disable-nested-config",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
-    "test": "bun test --pass-with-no-tests",
+    "test": "bun test --isolate --pass-with-no-tests",
     "test:e2e": "bunx --bun playwright test",
     "sandbox:build": "bun platform/cli.ts sandbox build",
     "runner:build": "bun scripts/build-runner.ts",
@@ -136,6 +136,8 @@
     "@tiptap/pm": "3.35.2",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.3",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "ajv": "8.20.0",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
@@ -143,6 +145,7 @@
     "cronstrue": "^3.51.0",
     "diff": "8.0.4",
     "drizzle-orm": "0.45.4",
+    "fuzzysort": "4.0.2",
     "graphile-worker": "0.18.0",
     "ipaddr.js": "2.5.0",
     "jsonc-parser": "3.3.1",
@@ -189,5 +192,8 @@
   "engines": {
     "bun": ">=1.4.5"
   },
-  "packageManager": "bun@1.4.5"
+  "packageManager": "bun@1.4.5",
+  "patchedDependencies": {
+    "@shadcn/react@0.3.1": "patches/@shadcn%2Freact@0.3.1.patch"
+  }
 }

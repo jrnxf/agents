@@ -147,6 +147,8 @@ The terms of the protocol spec (section 3) and the runner spec (section 3) hold.
 | `onGo(callback)` | The main process tells the window to open a path: from an alert, the Dock menu, the menu bar item, a link or the global shortcut | 12. Issues 10, 11, 13 and 16 send it |
 | `onMenu(callback)` | The main process sends a menu command that the web UI does | 11 |
 | `chooseFolder()` | Opens the native folder dialog (`dialog.showOpenDialog` with `openDirectory`) on the window, and gives the picked path, or nothing on cancel. "Choose a folder" of the new thread page reads it ([thread screens](../thread-screens/spec.md) section 5.13) | 01. The thread screens issue 06 reads it |
+| `listEditors()` | The apps of "Open in" ([thread screens](../thread-screens/spec.md) section 5.2): VS Code, VS Code Insiders, Cursor and Zed when an app opens their scheme (`app.getApplicationInfoForProtocol`), then Finder. Each with the name and icon of the app | 17 |
+| `openInEditor({ thread, editor, path?, line?, base? })` | Opens the folder of a thread, or one file in it, in one of those apps. The main process takes the folder from `GET /v1/threads` of the runner of this Mac, never from the window, and refuses a real path outside the work tree of that folder, and a path that names a folder. It starts the app of its own table with `open -a <app> <path>`, and builds an editor URL (`vscode://file/<path>:<line>`) only for a line. Finder uses `shell.showItemInFolder`, never `shell.openPath` | 17 |
 | `startRunner()` | Calls `start()` of runner issue 07 | 03 adds the call. 15 makes it start the agent |
 | `stopRunner()` | Calls `stop()` of runner issue 07 | 15 |
 | `removeRunner()` | Calls `uninstall()` of runner issue 07 | 15 |
@@ -196,7 +198,7 @@ Three rules keep agent HTML and runner answers away from the app origin:
 
 - Agent HTML renders only in a sandboxed `iframe` without `allow-same-origin`, and never as a document of `app://app`. So its origin is opaque, and the bridge refuses it. Each screen that shows agent HTML follows this rule, the screens of the thread screens spec too. The component fetches the HTML through the bridge, and passes it to the frame as `srcdoc`. It never sets `src` to a runner URL, because the bridge and the navigation lock refuse that load.
 - The main process denies each `will-navigate` and each `will-frame-navigate` to a URL under `app://app/runner/`, in any frame. A link in the text of an agent to a runner path then opens nothing. The text of an agent is not trusted.
-- The main process denies each `will-navigate` to an origin other than `app://app`. `setWindowOpenHandler` denies each new window. Both paths hand the link to the same check as `openExternal` of the preload: only an `https:` or a `mailto:` link opens in the browser. The main process refuses and logs each other scheme, such as `file:`, `smb:` or the scheme of another app. Such a link can mount a share or start another app (section 2).
+- The main process denies each `will-navigate` to an origin other than `app://app`. `setWindowOpenHandler` denies each new window. Both paths hand the link to the same check as `openExternal` of the preload: only an `https:` or a `mailto:` link opens in the browser. The main process refuses and logs each other scheme, such as `file:`, `smb:` or the scheme of another app. Such a link can mount a share or start another app (section 2). `openInEditor` of the preload (issue 17) does not loosen this rule: the window names a thread and a path, never a URL or an app, and the main process takes the app and builds any editor URL from its own table.
 
 The main process also sets `setPermissionRequestHandler` and `setPermissionCheckHandler` on the default session. Both allow one permission: `clipboard-sanitized-write`, and only when it comes from the main frame of `app://app` (`details.requestingUrl` in the request handler, `requestingOrigin` in the check handler, and `details.isMainFrame` in both). The copy buttons and Copy link of the web UI write the clipboard with `navigator.clipboard.writeText`, and Electron sends that permission through the handlers. Both handlers deny each other permission, `clipboard-read` too. With no handler, Electron approves each request, `media` and `openExternal` among them (section 2). The alerts need no permission: they go through `notify` of the preload to the Electron `Notification` of the main process, not through the web `Notification` API.
 
@@ -461,6 +463,7 @@ The new routes are `/agents`, `/machines` and `/repositories`, one for each Work
 | ⌘⇧] and ⌘⇧[ | Next and previous thread in the list | Anywhere | Codex |
 | ⌘⌥A | Show the "Needs you" filter | Anywhere | Codex: the next chat that needs attention. ChatGPT takes ⌘⇧N for a temporary chat, so this spec does not use ⌘⇧N |
 | ⌘/ | Show the list of keys | Anywhere | Codex |
+| ⌃` | Show or hide the terminal (thread screens section 5.16) | A thread of this Mac | VS Code, Cursor, Zed |
 | S | Snooze the open or marked thread until tomorrow (section 5.17) | A thread, full list | No product found. A pick of this draft |
 | ↑ ↓ | Move the keyboard mark | Full list, palette | All |
 | j k | Move the keyboard mark | Full list | No product found. A pick of this draft |
@@ -476,7 +479,7 @@ The new routes are `/agents`, `/machines` and `/repositories`, one for each Work
 - **The app menu.** About, Check for updates, Settings… (⌘,), Hide, Quit (⌘Q).
 - **File.** New thread (⌘N), Close window (⌘W).
 - **Edit.** The standard roles: undo, redo, cut, copy, paste, select all.
-- **View.** Hide the sidebar (⌘B), Full list (⌘⇧L), Needs you (⌘⌥A), Reload (only in a dev build), Toggle developer tools (only in a dev build), Actual size, Zoom in, Zoom out.
+- **View.** Hide the sidebar (⌘B), Full list (⌘⇧L), Needs you (⌘⌥A), Terminal (⌃`), Reload (only in a dev build), Toggle developer tools (only in a dev build), Actual size, Zoom in, Zoom out.
 - **Go.** Next thread, Previous thread, the five Workspace screens.
 - **Window** and **Help**, with the standard roles. Help opens the key list.
 - **A row menu** (⋯ and right-click on a row or a band): Open, Rename, Copy link, Snooze, Dismiss, Archive (`thread.update` with `archived`), Delete (`thread.delete`, after a confirm dialog). The menu is the same on both kinds of thread.

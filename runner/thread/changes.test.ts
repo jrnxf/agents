@@ -1,8 +1,22 @@
 // The tests of the changes of a place (thread protocol spec 5.3): each one
 // reads a git repository of its own in a temp folder.
 import { afterEach, describe, expect, jest, test } from "bun:test"
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
-import { mkdirSync, watch, type FSWatcher } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  watch,
+  writeFileSync,
+  type FSWatcher,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
@@ -95,6 +109,7 @@ describe("readChanges", () => {
     const changes = await readChanges(folder)
 
     expect(changes).toEqual({
+      current: "main",
       uncommitted: {
         files: [
           { path: "a.txt", added: 2, removed: 1 },
@@ -105,6 +120,206 @@ describe("readChanges", () => {
       },
     })
   })
+
+  test("a read writes no index and lists no file whose only change is its time", async () => {
+    // `GIT_OPTIONAL_LOCKS=0` does not stop the write of `git diff`.
+    const folder = repository()
+    // Git gives a binary file counts of `-`, changed or not.
+    writeFileSync(join(folder, "b.bin"), Buffer.from([0, 1, 2]))
+    writeFileSync(join(folder, "c.bin"), Buffer.from([0, 1, 2]))
+    git(folder, "add", "b.bin", "c.bin")
+    git(folder, "commit", "-q", "-m", "binaries")
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "a.txt"), past, past)
+    utimesSync(join(folder, "b.bin"), past, past)
+    writeFileSync(join(folder, "c.bin"), Buffer.from([0, 1, 3]))
+    const index = readFileSync(join(folder, ".git", "index"))
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "c.bin", added: 0, removed: 0, binary: true },
+    ])
+    expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(true)
+  })
+
+  test("keeps a touched binary file whose eol conversion changes it, and runs no clean filter", async () => {
+    // `git diff` applies the conversion of the `text` attribute, so a hash of
+    // the raw bytes matches the old blob and would drop a real change.
+    const folder = repository()
+    writeFileSync(join(folder, "b.norm"), Buffer.from("\0a\r\nb\r\n"))
+    git(folder, "add", "b.norm")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.norm text filter=x\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    const marker = join(folder, ".git", "filter-ran")
+    git(folder, "config", "filter.x.clean", `touch "${marker}" && cat`)
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "b.norm"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "b.norm", added: 0, removed: 0, binary: true },
+    ])
+    expect(existsSync(marker)).toBe(false)
+    // The filter is live: a plain hash-object runs it.
+    git(folder, "hash-object", "b.norm")
+    expect(existsSync(marker)).toBe(true)
+  })
+
+  test("keeps a touched binary file whose index copy holds CRLF over an LF commit", async () => {
+    // `git hash-object` loads no index, so with `text=auto` it turns CRLF
+    // into LF, where the diff keeps the CR of the index copy.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\nb\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "lf")
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text=auto\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes", "--", ".gitattributes")
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
+  test("keeps a touched binary file when a .gitattributes that the index holds is gone", async () => {
+    // `git diff` reads the attributes of the index copy, and
+    // `git hash-object` does not.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    rmSync(join(folder, ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 0, removed: 1, deleted: true },
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
+  test("keeps a touched binary file when a staged .gitattributes that the diff does not list is gone", async () => {
+    // HEAD and the work tree have no `a/b/.gitattributes`, so the diff lists
+    // no row for it, but it reads the attributes of the index copy.
+    const folder = repository()
+    mkdirSync(join(folder, "a", "b"), { recursive: true })
+    writeFileSync(join(folder, "a", "b", "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "a/b/f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(
+      join(folder, "a", "b", ".gitattributes"),
+      "*.dat -diff text\n",
+    )
+    git(folder, "add", "a/b/.gitattributes")
+    rmSync(join(folder, "a", "b", ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "a", "b", "f.dat"), past, past)
+    // A literal pathspec would make `*/.gitattributes` miss the nested file.
+    const literal = process.env.GIT_LITERAL_PATHSPECS
+    process.env.GIT_LITERAL_PATHSPECS = "1"
+    try {
+      const changes = await readChanges(folder)
+
+      expect(changes?.uncommitted.files).toEqual([
+        { path: "a/b/f.dat", added: 0, removed: 0, binary: true },
+      ])
+    } finally {
+      if (literal === undefined) delete process.env.GIT_LITERAL_PATHSPECS
+      else process.env.GIT_LITERAL_PATHSPECS = literal
+    }
+  })
+
+  test("keeps a touched binary file when a sparse checkout leaves out a .gitattributes", async () => {
+    // Git reads the index copy of a skip-worktree file, and
+    // `git ls-files --deleted` does not list it.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    git(folder, "sparse-checkout", "set", "--no-cone", "/*", "!/.gitattributes")
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+    ])
+  })
+
+  test("keeps a touched binary file when a .gitattributes is a link", async () => {
+    // Git opens a `.gitattributes` without following a link, and reads the
+    // index copy instead.
+    const folder = repository()
+    writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+    git(folder, "add", "f.dat")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.dat -diff text\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    renameSync(join(folder, ".gitattributes"), join(folder, "shared"))
+    symlinkSync("shared", join(folder, ".gitattributes"))
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "f.dat"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 1, removed: 1 },
+      { path: "f.dat", added: 0, removed: 0, binary: true },
+      { path: "shared", added: 1, removed: 0, new: true },
+    ])
+  })
+
+  // Root reads a file of mode 000.
+  test.skipIf(process.getuid?.() === 0)(
+    "keeps a touched binary file when a .gitattributes cannot be read",
+    async () => {
+      // Git reads the index copy when it cannot open the file. An old time and
+      // `core.trustctime=false` keep the index entry clean, so the diff lists
+      // no row for the file.
+      const folder = repository()
+      writeFileSync(join(folder, "f.dat"), "a\r\nb\r\n")
+      git(folder, "add", "f.dat")
+      git(folder, "commit", "-q", "-m", "crlf")
+      const attributes = join(folder, ".gitattributes")
+      const past = new Date(1_000_000_000_000)
+      writeFileSync(attributes, "*.dat -diff text\n")
+      utimesSync(attributes, past, past)
+      git(folder, "add", ".gitattributes")
+      git(folder, "commit", "-q", "-m", "attributes")
+      git(folder, "config", "core.trustctime", "false")
+      utimesSync(join(folder, "f.dat"), past, past)
+      chmodSync(attributes, 0o000)
+      try {
+        const changes = await readChanges(folder)
+
+        expect(changes?.uncommitted.files).toEqual([
+          { path: "f.dat", added: 0, removed: 0, binary: true },
+        ])
+      } finally {
+        chmodSync(attributes, 0o644)
+      }
+    },
+  )
 
   test("after a commit, the branch view keeps the file and the uncommitted view empties", async () => {
     const folder = repository()
@@ -128,6 +343,9 @@ describe("readChanges", () => {
     const after = await readChanges(folder)
 
     expect(after).toEqual({
+      current: "feature",
+      head: git(folder, "rev-parse", "HEAD"),
+      ahead: 2,
       uncommitted: { files: [], more: 0 },
       branch: {
         base: "main",
@@ -148,6 +366,7 @@ describe("readChanges", () => {
     const changes = await readChanges(folder)
 
     expect(changes).toEqual({
+      current: "main",
       uncommitted: {
         files: [{ path: "a.txt", added: 0, removed: 1 }],
         more: 0,
@@ -291,6 +510,65 @@ describe("readChanges", () => {
     writeFileSync(join(folder, "a.txt"), "a\n")
 
     expect(await readChanges(folder)).toBeNull()
+  })
+
+  // Owner git spec 5.2: with no `head`, the app shows no git step, so no
+  // owner commit lands on the base branch or on a detached HEAD.
+  test("head and ahead show on the base branch or a detached HEAD", async () => {
+    const folder = repository()
+    git(folder, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(folder, "switch", "-q", "-c", "feat")
+    for (const text of ["one", "two"]) {
+      writeFileSync(join(folder, "a.txt"), `${text}\n`)
+      git(folder, "commit", "-q", "-am", text)
+    }
+
+    const sha = git(folder, "rev-parse", "HEAD")
+    expect(await readChanges(folder)).toMatchObject({
+      head: sha,
+      ahead: 2,
+      current: "feat",
+    })
+
+    // A remote branch counts only the commits that it lacks.
+    git(folder, "update-ref", "refs/remotes/origin/feat", "HEAD~1")
+    expect((await readChanges(folder))?.ahead).toBe(1)
+
+    for (const args of [
+      ["switch", "-q", "main"],
+      ["switch", "-q", "--detach", "feat"],
+    ]) {
+      git(folder, ...args)
+      const changes = await readChanges(folder)
+      expect(changes?.head).toBeUndefined()
+      expect(changes?.ahead).toBeUndefined()
+    }
+  })
+
+  test("filtered names more than PLACE_FILES_CAP paths", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const clean = join(marks, "clean.sh")
+    writeFileSync(clean, `#!/bin/sh\ntouch '${join(marks, "clean")}'\ncat\n`)
+    chmodSync(clean, 0o755)
+    git(folder, "config", "filter.x.clean", clean)
+    writeFileSync(
+      join(folder, ".git", "info", "attributes"),
+      "*.bin filter=x\n",
+    )
+    // 5 more files than the cap of the view (`PLACE_FILES_CAP`, 200).
+    for (let i = 0; i < 205; i++) {
+      writeFileSync(join(folder, `f${String(i).padStart(3, "0")}.bin`), "x\n")
+    }
+
+    const changes = await readChanges(folder)
+    expect(changes?.uncommitted.more).toBe(5)
+    expect(changes?.filtered).toHaveLength(
+      changes?.uncommitted.files.length ?? -1,
+    )
+    expect(changes?.filtered?.[0]).toBe("f000.bin")
+    expect(readdirSync(marks)).toEqual(["clean.sh"])
   })
 })
 
@@ -517,7 +795,10 @@ describe("the watch", () => {
     await waitFor(() => w.watch.watching === WATCHERS, "the watchers")
 
     await w.watch.idle()
-    expect(w.watch.current()).toEqual({ uncommitted: { files: [], more: 0 } })
+    expect(w.watch.current()).toEqual({
+      current: "main",
+      uncommitted: { files: [], more: 0 },
+    })
     w.watch.leave()
     expect(w.watch.watching).toBe(WATCHERS)
     w.watch.leave()
@@ -651,5 +932,121 @@ describe("the watch", () => {
     // The first read, then one more for the asks that came during it.
     expect(reads).toBe(2)
     expect(changed).toBe(1)
+  })
+})
+
+describe("the commands of the place", () => {
+  // The bug: a read of the changes runs a command that an agent wrote into
+  // the git config of the place, outside the sandbox of the agent.
+  test("a read runs no filter, monitor or submodule command of the place", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const script = (name: string, body: string) => {
+      const path = join(marks, `${name}.sh`)
+      writeFileSync(path, `#!/bin/sh\ntouch '${join(marks, name)}'\n${body}`)
+      chmodSync(path, 0o755)
+      return path
+    }
+    // A submodule with a dirty file and a filter of its own.
+    const inner = mkdtempSync(join(tmpdir(), "runner-inner-"))
+    folders.push(inner)
+    git(inner, "init", "-q", "-b", "main")
+    writeFileSync(join(inner, "f.txt"), "one\n")
+    git(inner, "add", "-A")
+    git(inner, "commit", "-q", "-m", "inner")
+    git(
+      folder,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      inner,
+      "inner",
+    )
+    writeFileSync(join(folder, "req.txt"), "one\n")
+    git(folder, "add", "req.txt")
+    git(folder, "commit", "-q", "-m", "submodule")
+    // Out of the index, so its count is against the old blob.
+    git(folder, "rm", "-q", "--cached", "b.txt")
+    writeFileSync(join(folder, "b.txt"), "gone\nback\n")
+    writeFileSync(join(folder, "a.txt"), "one\ntwo\nthree\n")
+    const sub = join(folder, "inner")
+    git(sub, "config", "filter.inner.clean", script("inner", "cat\n"))
+    writeFileSync(join(sub, ".gitattributes"), "f.txt filter=inner\n")
+    writeFileSync(join(sub, "f.txt"), "two\n")
+    // Git splits a `-c` option at the first `=`, so this name escapes one.
+    git(folder, "config", "filter.x=y.clean", script("clean", "cat\n"))
+    git(folder, "config", "filter.x=y.required", "true")
+    // A driver with no command that must run: git fails the diff.
+    git(folder, "config", "filter.req.required", "true")
+    writeFileSync(join(folder, "req.txt"), "one\ntwo\n")
+    git(folder, "config", "core.fsmonitor", script("monitor", ""))
+    // A driver in the owner's global config, which an agent can write too.
+    const home = mkdtempSync(join(tmpdir(), "runner-home-"))
+    folders.push(home)
+    // A driver with an empty name, which `.gitignore filter=` names.
+    writeFileSync(
+      join(home, "gitconfig"),
+      [
+        `[filter "g"]\n\tclean = ${script("global", "cat\n")}\n\trequired = true`,
+        `[filter ""]\n\tclean = ${script("empty", "cat\n")}\n\trequired = true`,
+        // Each git call writes a trace to these files.
+        `[trace2]\n\tnormalTarget = ${join(marks, "normal")}`,
+        `\teventTarget = ${join(marks, "event")}`,
+        `\tperfTarget = ${join(marks, "perf")}\n`,
+      ].join("\n"),
+    )
+    writeFileSync(join(folder, ".gitignore"), "ignored/\nmore/\n")
+    writeFileSync(
+      join(folder, ".gitattributes"),
+      "*.txt filter=x=y\na.txt filter=g\n.gitignore filter=\nreq.txt filter=req\n",
+    )
+
+    const global = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = join(home, "gitconfig")
+    let changes: PlaceChanges | null
+    try {
+      changes = await readChanges(folder)
+    } finally {
+      if (global === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = global
+    }
+
+    expect(readdirSync(marks).filter((name) => !name.endsWith(".sh"))).toEqual(
+      [],
+    )
+    // The submodule is out: its only change is in its work tree.
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 4, removed: 0, new: true },
+      { path: ".gitignore", added: 1, removed: 0 },
+      { path: "a.txt", added: 1, removed: 0 },
+      { path: "b.txt", added: 1, removed: 0 },
+      { path: "req.txt", added: 1, removed: 0 },
+    ])
+  })
+
+  // The bug: a read of a partial clone fetches a missing object, and the
+  // fetch runs the upload-pack command of the config of the place.
+  test("a read fetches no missing object", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const fetch = join(marks, "fetch.sh")
+    writeFileSync(fetch, `#!/bin/sh\ntouch '${join(marks, "fetch")}'\nexit 1\n`)
+    chmodSync(fetch, 0o755)
+    const blob = git(folder, "rev-parse", "HEAD:a.txt")
+    unlinkSync(join(folder, ".git/objects", blob.slice(0, 2), blob.slice(2)))
+    git(folder, "config", "extensions.partialClone", "origin")
+    git(folder, "config", "remote.origin.promisor", "true")
+    // A local promisor remote, so the test needs no network.
+    git(folder, "config", "remote.origin.url", `file://${marks}`)
+    git(folder, "config", "remote.origin.uploadpack", fetch)
+    writeFileSync(join(folder, "a.txt"), "one\ntwo\nthree\n")
+
+    // The old blob is gone, so git cannot count the change.
+    await expect(readChanges(folder)).rejects.toThrow()
+    expect(readdirSync(marks)).toEqual(["fetch.sh"])
   })
 })

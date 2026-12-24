@@ -22,11 +22,12 @@ export const COMMAND_ROWS_MAX = 500
 export const COMMAND_LIST_BYTES_MAX = 64 * 1024
 
 /**
- * A name with no space, no control character and no format character, as
- * `/name` needs. A format character (U+200B, U+200F, U+202E) hides in a name
- * that looks like another one.
+ * A name with no space, no control character and no character that shows
+ * nothing, as `/name` needs. A hidden character (U+200B, U+202E, U+3164,
+ * U+2800 or a lone surrogate) hides in a name that looks like another one.
+ * The set is the one of the thread names (`chat/server/name.ts`).
  */
-const NAME = /^[^\s\p{Cc}\p{Cf}]+$/u
+const NAME = /^[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800\p{Cs}]+$/u
 
 const SOURCES: readonly unknown[] = [
   "agent",
@@ -57,7 +58,7 @@ function sourceOf(value: unknown): SlashCommand["source"] {
 }
 
 /** The first `max` code points of the text. */
-function cut(text: string, max: number): string {
+export function cut(text: string, max: number): string {
   let count = 0
   let end = 0
   for (const point of text) {
@@ -86,9 +87,13 @@ export function cleanCommands(list: readonly SlashCommand[]): SlashCommand[] {
   let capped = false
   for (const row of ordered) {
     const { name } = row
+    // A driver row is not checked by a schema: a number would throw below.
+    if (typeof name !== "string" || typeof row.description !== "string")
+      continue
     if (!NAME.test(name) || longer(name, COMMAND_NAME_MAX)) continue
     if (names.has(name)) continue
-    const hint = row.hint === undefined ? "" : cut(row.hint, COMMAND_TEXT_MAX)
+    const hint =
+      typeof row.hint === "string" ? cut(row.hint, COMMAND_TEXT_MAX) : ""
     const clean: SlashCommand = {
       name,
       description: cut(row.description, COMMAND_TEXT_MAX),
@@ -114,4 +119,16 @@ export function cleanCommands(list: readonly SlashCommand[]): SlashCommand[] {
     )
   }
   return rows
+}
+
+/**
+ * Whether two cleaned lists are the same: the same rows in the same order,
+ * with the same fields. A row of the cleaner has a fixed key order, so the
+ * JSON text compares them whole.
+ */
+export function sameCommands(
+  a: readonly SlashCommand[],
+  b: readonly SlashCommand[],
+): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
 }

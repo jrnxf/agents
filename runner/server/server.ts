@@ -16,6 +16,8 @@ import {
   readSearchQuery,
   readTail,
   refuseUnknownCommand,
+  repositoryAddSchema,
+  repositoryPatchSchema,
   runnerHubPairSchema,
   runnerSettingsPatchSchema,
   seenBodySchema,
@@ -33,6 +35,7 @@ import { join } from "node:path"
 
 import { AttachmentRefused, type RefusedCode } from "../attachments/store"
 import { HostStopped, SettingsInvalid, type Runner } from "../core/core"
+import { openFileLists } from "../files/file-list"
 import {
   HUB_FILE,
   HubPairingError,
@@ -42,7 +45,10 @@ import {
 import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
+import { FolderMissing, FolderTooWide } from "../repositories/list"
+import { openTerminals, type Terminals } from "../terminal/terminals"
 import { runnerCommand } from "./runner-commands"
+import { terminalPaths } from "./terminal-paths"
 
 import type { ListFrame } from "../core/list"
 import type { StreamFrame } from "../thread/follow"
@@ -67,6 +73,11 @@ export type ServerOptions = {
    * data folder, with the id and the name of this runner.
    */
   hub?: HubPairing
+  /**
+   * The terminals of the threads (runner spec 5.17). By default a set on
+   * the core of this server. A test gives its own.
+   */
+  terminals?: Terminals
 }
 
 export type RunnerServer = {
@@ -280,7 +291,21 @@ function cursorOf(request: Request, url: URL): string | null {
  */
 const INFO_WAIT_MS = 3_000
 
-const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history)$/
+const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history|files)$/
+const REPOSITORY_PATH = /^\/v1\/repositories\/([^/]+)$/
+
+function repositoryMissing(): Response {
+  return problem(404, "repository_unknown", "The list holds no such folder.")
+}
+
+/** The JSON of a body, or undefined when it is not JSON. */
+async function jsonOf(request: Request): Promise<unknown> {
+  try {
+    return (await request.json()) as unknown
+  } catch {
+    return undefined
+  }
+}
 
 /** The seen path of a thread (protocol 5.16). */
 const SEEN_PATH = /^\/v1\/threads\/([^/]+)\/seen$/
@@ -436,6 +461,8 @@ export function startServer(options: ServerOptions): RunnerServer {
       file: join(folder, HUB_FILE),
       runner: { id: core.id, name: options.name },
     })
+  // It starts no shell and follows no list until the first create.
+  const terminals = options.terminals ?? openTerminals({ core })
 
   const info: SourceInfo = {
     kind: "runner",
@@ -526,6 +553,20 @@ export function startServer(options: ServerOptions): RunnerServer {
     return Response.json(page)
   }
 
+  const fileLists = openFileLists({ data: folder, core })
+
+  /** The file list of a thread for the @ list (thread protocol 5.25). */
+  async function files(url: URL, thread: string): Promise<Response> {
+    const found = await fileLists.find(thread, url.searchParams.get("q"))
+    if (found.kind === "unknown") {
+      return problem(404, "thread_unknown", "This runner holds no such thread.")
+    }
+    if (found.kind === "invalid") {
+      return problem(400, "query_invalid", found.message)
+    }
+    return Response.json(found.answer)
+  }
+
   function events(request: Request, url: URL, thread: string) {
     const text = cursorOf(request, url)
     const cursor = text === null ? null : parseCursor(text)
@@ -544,6 +585,76 @@ export function startServer(options: ServerOptions): RunnerServer {
     }
     const clock = sse("clock", { type: "clock", now: Date.now() })
     return stream(request, source, threadMessage, clock)
+  }
+
+  // The repository list and the trust marks (runner spec 5.11), on the
+  // socket only. Only these paths set a mark (rule 9): no command and no
+  // hub frame does.
+  async function repositoryPaths(
+    request: Request,
+    url: URL,
+  ): Promise<Response | null> {
+    const method = request.method
+    if (url.pathname === "/v1/repositories") {
+      if (method === "GET") {
+        return Response.json({ repositories: core.repositories.list() })
+      }
+      if (method !== "POST") return null
+      const body = await jsonOf(request)
+      const parsed = repositoryAddSchema.safeParse(body)
+      if (!parsed.success) {
+        return problem(
+          400,
+          "body_invalid",
+          "The body needs `folder` and `trust`.",
+        )
+      }
+      try {
+        return Response.json(
+          await core.repositories.add(parsed.data.folder, parsed.data.trust),
+        )
+      } catch (error) {
+        if (error instanceof FolderMissing) {
+          return problem(400, "folder_missing", error.message)
+        }
+        if (error instanceof FolderTooWide) {
+          return problem(400, "folder_too_wide", error.message)
+        }
+        throw error
+      }
+    }
+    const match = REPOSITORY_PATH.exec(url.pathname)
+    if (match === null) return null
+    let id: string
+    try {
+      id = decodeURIComponent(match[1] ?? "")
+    } catch {
+      return problem(404, "path_unknown", "No such path.")
+    }
+    if (method === "PATCH") {
+      const parsed = repositoryPatchSchema.safeParse(await jsonOf(request))
+      if (!parsed.success) {
+        return problem(400, "body_invalid", "The body needs `trust`.")
+      }
+      try {
+        const row = core.repositories.trust(id, parsed.data.trust)
+        return row === null ? repositoryMissing() : Response.json(row)
+      } catch (error) {
+        if (error instanceof FolderMissing) {
+          return problem(400, "folder_missing", error.message)
+        }
+        if (error instanceof FolderTooWide) {
+          return problem(400, "folder_too_wide", error.message)
+        }
+        throw error
+      }
+    }
+    if (method === "DELETE") {
+      return core.repositories.remove(id)
+        ? new Response(null, { status: 204 })
+        : repositoryMissing()
+    }
+    return null
   }
 
   /** `PUT /v1/threads/:thread/seen`: raises the seen mark (protocol 5.16). */
@@ -655,10 +766,16 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       return Response.json(core.search(query))
     }
+    const repositories = await repositoryPaths(request, url)
+    if (repositories !== null) return repositories
     const attachment = attachmentPath(core, request, url)
     if (attachment !== null) return attachment
     const paired = await hubPath(hub, request, url)
     if (paired !== null) return paired
+    // The terminals of a thread (runner spec 5.17), on the socket only: no
+    // hub frame names them.
+    const terminal = await terminalPaths(terminals, request, url)
+    if (terminal !== null) return terminal
     const match = THREAD_PATH.exec(url.pathname)
     if (match !== null) {
       let thread: string
@@ -676,6 +793,9 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       if (match[2] === "history" && method === "GET") {
         return history(url, thread)
+      }
+      if (match[2] === "files" && method === "GET") {
+        return files(url, thread)
       }
     }
     // Thread protocol issue 09: the seen mark.
@@ -710,6 +830,10 @@ export function startServer(options: ServerOptions): RunnerServer {
 
   return {
     path,
-    stop: () => server.stop(true),
+    // Each shell ends first, so no shell outlives the runner (spec 5.17).
+    stop: async () => {
+      await terminals.stopAll()
+      await server.stop(true)
+    },
   }
 }

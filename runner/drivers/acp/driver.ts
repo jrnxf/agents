@@ -30,8 +30,10 @@ import {
   shownPath,
   trustedFile,
 } from "../../system/tools"
+import { cleanChoices } from "../../thread/choices"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup, killGroup } from "../claude/process"
+import { scrubSecrets } from "../scrub"
 import { makeAcpMap, noTokens, type MapOut } from "./map"
 
 import type {
@@ -105,61 +107,6 @@ export type AcpAgent = {
   command: string
   args?: readonly string[]
   env?: Readonly<Record<string, string>>
-}
-
-/**
- * A name of an environment key that holds a secret, as `GEMINI_API_KEY`.
- * `PASS` also takes PASSWORD and PASSWD. `PAT` must stand as a word of the
- * name, as `GITHUB_PAT`, so that `PATH` stays.
- */
-const secretName =
-  /KEY|TOKEN|SECRET|PASS|CREDENTIAL|AUTH|COOKIE|DSN|(^|_)PAT($|_)/i
-
-// The user part of a URL, as `postgres://user:password@host` or a git
-// remote with a token in it. The scheme takes 32 characters at most, so
-// a long run of word characters stays linear.
-const urlUser = /([a-z][a-z0-9+.-]{0,31}:\/\/)([^\s:/@]*)(:[^\s@/]*)?@/gi
-
-// User names that name no one, as in `ssh://git@github.com`, stay.
-const plainUsers = new Set(["git", "anonymous"])
-
-/**
- * Removes secrets from the stderr tail of an agent before it goes into a
- * thread line that the owner can share. The agent gets the environment of
- * the runner, so its errors can repeat a key. Each value of the agent's own
- * env goes, and each value of a runner key whose name names a secret. The
- * password of each URL goes too, whatever the key, or the whole user part
- * when it has no password.
- */
-export function scrubSecrets(
-  text: string,
-  env: Readonly<Record<string, string | undefined>>,
-  own: Readonly<Record<string, string>> = {},
-): string {
-  const values = new Set<string>()
-  for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && secretName.test(name)) values.add(value)
-  }
-  for (const value of Object.values(own)) values.add(value)
-  // A short value matches common words, so only a value of 8 characters
-  // or more is removed. The longest goes first, so a value inside another
-  // does not leave a part of the other.
-  const secrets = [...values]
-    .filter((value) => value.length >= 8)
-    .toSorted((a, b) => b.length - a.length)
-  let clean = text
-  for (const secret of secrets) clean = clean.replaceAll(secret, "[redacted]")
-  // A password goes and its user name stays. A user part with no password
-  // can be a token, as `https://<token>@host`, so all of it goes.
-  return clean.replaceAll(
-    urlUser,
-    (_, scheme: string, user: string, password?: string) =>
-      password !== undefined
-        ? `${scheme}${user}:[redacted]@`
-        : plainUsers.has(user)
-          ? `${scheme}${user}@`
-          : `${scheme}[redacted]@`,
-  )
 }
 
 /** The picks of a thread. The empty value takes the default of the agent. */
@@ -361,15 +308,21 @@ function usageOf(response: unknown): TokenCounts | null {
   }
 }
 
-function selectValues(option: acp.SessionConfigOption): DriverChoice[] {
+function selectValues(
+  option: acp.SessionConfigOption,
+  from: Parameters<typeof cleanChoices>[1],
+): DriverChoice[] {
   if (option.type !== "select") return []
-  return option.options.flatMap((one) =>
-    "group" in one
-      ? one.options.map((choice) => ({
-          value: choice.value,
-          label: choice.name,
-        }))
-      : [{ value: one.value, label: one.name }],
+  return cleanChoices(
+    option.options.flatMap((one) =>
+      "group" in one
+        ? one.options.map((choice) => ({
+            value: choice.value,
+            label: choice.name,
+          }))
+        : [{ value: one.value, label: one.name }],
+    ),
+    from,
   )
 }
 
@@ -441,8 +394,14 @@ export function makeAcpDriver(
     log,
   })
   // The lists of the last session (spec section 5.7).
-  let modes: DriverChoice[] = config.data?.modes ?? []
-  let models: DriverChoice[] = config.data?.models ?? []
+  let modes: DriverChoice[] = cleanChoices(config.data?.modes ?? [], {
+    agent: agent.name,
+    list: "mode",
+  })
+  let models: DriverChoice[] = cleanChoices(config.data?.models ?? [], {
+    agent: agent.name,
+    list: "model",
+  })
   let toldLists: string | null = null
   let modeSetter: Setter | null = null
   let modelSetter: Setter | null = null
@@ -550,21 +509,24 @@ export function makeAcpDriver(
       const model = options.find((one) => one.category === "model")
       if (mode !== undefined && mode.type === "select") {
         modeSetter = { via: "config", id: mode.id }
-        modes = selectValues(mode)
+        modes = selectValues(mode, { agent: agent.name, list: "mode" })
         p.held.mode = mode.currentValue
       }
       if (model !== undefined && model.type === "select") {
         modelSetter = { via: "config", id: model.id }
-        models = selectValues(model)
+        models = selectValues(model, { agent: agent.name, list: "model" })
         p.held.model = model.currentValue
       }
     }
     if (modeSetter?.via !== "config" && session.modes) {
       modeSetter = { via: "mode" }
-      modes = session.modes.availableModes.map((one) => ({
-        value: one.id,
-        label: one.name,
-      }))
+      modes = cleanChoices(
+        session.modes.availableModes.map((one) => ({
+          value: one.id,
+          label: one.name,
+        })),
+        { agent: agent.name, list: "mode" },
+      )
       p.held.mode = session.modes.currentModeId
     }
   }
@@ -1188,10 +1150,15 @@ export function makeAcpDriver(
       }
       await turn.done.promise
     },
-    // The runner tracks no task of the agent in the background. The thread
-    // host ends the kept process group when it halts (runner spec 5.5), so
-    // nothing is left to end here.
-    async endTasks() {},
+    // The kept process and its MCP servers end now, not at the idle time:
+    // the thread host calls this when the owner takes a trust mark back
+    // (runner spec 5.11), at a delete and at a stop of the runner. The next
+    // turn starts a new process.
+    async endTasks() {
+      cancelIdle()
+      const p = proc
+      if (p !== null) await close(p)
+    },
     async dispose() {
       disposed = true
       cancelIdle()

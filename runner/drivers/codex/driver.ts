@@ -9,6 +9,18 @@
 // or a cancel: a stop, a closed card and a lost answer never let a command
 // run.
 
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
+import { homedir, tmpdir } from "node:os"
+import { basename, dirname, join, resolve, sep } from "node:path"
+
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
   codexModes,
@@ -22,6 +34,7 @@ import {
   type DriverSink,
   type ToolServerAccess,
 } from "../../queue/types"
+import { findRepository } from "../../repositories/git-config"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup } from "../claude/process"
 import {
@@ -127,6 +140,12 @@ export type CodexDriverOptions = {
    * gives it to Codex in its `config`, never on the command line.
    */
   threadTools?: ToolServerAccess
+  /**
+   * True when the thread has no folder, or its folder lies inside the folder
+   * of another thread. Codex then trusts no folder of the thread (runner
+   * issue 33). Read at each process start. Absent: true.
+   */
+  inside?: () => boolean
   now?: () => number
   timers?: Timers
   idleMs?: number
@@ -151,6 +170,8 @@ type Proc = {
   gone: boolean
   /** Resolves when the driver handled the exit. */
   handled: Promise<void>
+  /** The temp folder of the process (`makeTemp`). */
+  temp: Temp
 }
 
 /** A request of Codex that waits for the answer of the owner. */
@@ -204,6 +225,15 @@ type Preset = {
   sandboxPolicy: { [key: string]: unknown }
 }
 
+/**
+ * The workspace-write sandbox of Codex also lets the agent write `/tmp` and
+ * the `TMPDIR` of the Codex process, unless the policy leaves them out. A
+ * git config, hook or program that the agent puts in a shared temp folder
+ * runs outside the sandbox at the next git call there. So the policy leaves
+ * out `/tmp`, and keeps `TMPDIR`, which is the private folder of the process
+ * (`makeTemp`). The same two keys go in the `config` of `thread/start` and
+ * `thread/resume` (`sandboxConfig`), which take no sandbox policy.
+ */
 const autoPreset: Preset = {
   sandbox: "workspace-write",
   approvalPolicy: "on-request",
@@ -212,8 +242,41 @@ const autoPreset: Preset = {
     writableRoots: [],
     networkAccess: false,
     excludeTmpdirEnvVar: false,
-    excludeSlashTmp: false,
+    excludeSlashTmp: true,
   },
+}
+
+/** The temp keys of `autoPreset`, as `-c` overrides of the Codex CLI. */
+const sandboxConfig = {
+  "sandbox_workspace_write.exclude_slash_tmp": true,
+  "sandbox_workspace_write.exclude_tmpdir_env_var": false,
+}
+
+type Temp = {
+  /** The prefix that `mkdtemp` got. */
+  prefix: string
+  path: string
+}
+
+/**
+ * A new temp folder for one Codex process, mode 0700, in the temp folder of
+ * the runner. Codex gets it as its `TMPDIR`, so builds and test runners have
+ * a temp folder, and no other thread or user can write it. The runner never
+ * marks a folder in the temp folder as trusted (runner spec 5.11), so it runs
+ * no git call there. The driver removes it when the process exits. A crash of
+ * the runner leaves it behind.
+ */
+async function makeTemp(): Promise<Temp> {
+  const prefix = join(resolve(tmpdir()), "tiller-codex-")
+  return { prefix, path: await mkdtemp(prefix) }
+}
+
+/** Removes the folder of `makeTemp`, and only a path that it made. */
+async function removeTemp(temp: Temp) {
+  const { prefix, path } = temp
+  const rest = path.slice(prefix.length)
+  if (!path.startsWith(prefix) || rest === "" || rest.includes(sep)) return
+  await rm(path, { recursive: true, force: true }).catch(() => undefined)
 }
 
 /** The sandbox and the approval policy of each mode (spec section 5.2). */
@@ -247,7 +310,9 @@ const toolTimeoutSec = 3900
  * pre-approves the tools, as `allowedTools` does for Claude: the tool server
  * refuses a change in the narrowest mode itself.
  */
-function mcpConfig(tools: ToolServerAccess | undefined) {
+function mcpConfig(
+  tools: ToolServerAccess | undefined,
+): Record<string, unknown> {
   if (tools === undefined) return {}
   const server = (url: string) => ({
     url,
@@ -255,13 +320,134 @@ function mcpConfig(tools: ToolServerAccess | undefined) {
     tool_timeout_sec: toolTimeoutSec,
     default_tools_approval_mode: "approve",
   })
-  return {
-    config: Object.fromEntries(
-      TOOL_SERVERS.map((name) => [
-        `mcp_servers.${codexServerName(name)}`,
-        server(tools.urls[name]),
-      ]),
-    ),
+  return Object.fromEntries(
+    TOOL_SERVERS.map((name) => [
+      `mcp_servers.${codexServerName(name)}`,
+      server(tools.urls[name]),
+    ]),
+  )
+}
+
+/**
+ * The trust decision of the runner for each folder from the thread folder up
+ * to `/`, as a `projects` table in the `config` of `thread/start` and
+ * `thread/resume` (runner issue 33). Codex loads the `.codex/config.toml` of
+ * each folder from the project root down to the thread folder, only for a
+ * trusted folder, and such a file can widen the sandbox or start an MCP
+ * command outside it. With no decision, `codex app-server` trusts the
+ * project by itself and writes that to `CODEX_HOME/config.toml`, the owner's
+ * file. So each folder above the thread folder is untrusted, and the thread
+ * folder is trusted unless `untrusted` (`inside`, or `ownerUntrusts`). Both
+ * the given path and its real path get an entry. The key is the one word
+ * `projects` with a table: a dotted key splits the path at its dots.
+ */
+function trustConfig(cwd: string, untrusted: boolean): Record<string, unknown> {
+  const starts = [resolve(cwd)]
+  try {
+    starts.push(realpathSync(cwd))
+  } catch {
+    // A folder that is gone keeps only its given path.
+  }
+  const projects: Record<string, { trust_level: string }> = {}
+  for (const start of starts) {
+    for (let at = dirname(start); ; at = dirname(at)) {
+      projects[at] = { trust_level: "untrusted" }
+      if (dirname(at) === at) break
+    }
+  }
+  const level = untrusted ? "untrusted" : "trusted"
+  for (const start of starts) projects[start] = { trust_level: level }
+  return { projects }
+}
+
+/**
+ * True when the owner's own Codex config marks the thread folder untrusted.
+ * The table of `trustConfig` wins over the owner's file, so without this
+ * read the runner would trust a folder that the owner told Codex not to
+ * trust. It reads `config.toml` in the folder that Codex itself reads:
+ * `CODEX_HOME` of `env`, the env that the driver gives Codex, relative to the
+ * thread folder, which is the cwd of Codex; or `~/.codex` when `CODEX_HOME`
+ * is unset or empty (`find_codex_home` in `codex-rs/utils/home-dir`). It
+ * reads only the `trust_level` of `projects`. It looks the folder
+ * up as Codex does (`ProjectTrustContext::decision_for_dir` in
+ * `codex-rs/config/src/loader/mod.rs`): the folder of the thread, then the
+ * root of its checkout, then, for a linked worktree, its main checkout. Each
+ * one by its real path first, then by its given path, with exact, case
+ * sensitive keys. The first entry with a `trust_level` decides. A missing
+ * file, a file that is not a regular file (`readRegular`), a file that does
+ * not parse, or no entry gives false: the thread folder is trusted. The file
+ * can hold tokens, so no other value of it, and no parse error, leaves this
+ * function.
+ */
+function ownerUntrusts(cwd: string, env: NodeJS.ProcessEnv): boolean {
+  const given = env["CODEX_HOME"]
+  const home = given
+    ? resolve(cwd, given)
+    : join(env["HOME"] || homedir(), ".codex")
+  let projects: unknown
+  try {
+    const text = readRegular(join(home, "config.toml"))
+    if (text === null) return false
+    const parsed: unknown = Bun.TOML.parse(text)
+    projects =
+      typeof parsed === "object" && parsed !== null
+        ? (parsed as Record<string, unknown>)["projects"]
+        : undefined
+  } catch {
+    return false
+  }
+  if (typeof projects !== "object" || projects === null) return false
+  const table = projects as Record<string, unknown>
+  const folders = [resolve(cwd)]
+  const repository = findRepository(cwd)
+  if (typeof repository === "object" && repository !== null) {
+    if (repository.top !== null) folders.push(repository.top)
+    // A linked worktree: Codex looks up its main checkout as well.
+    if (
+      repository.gitDir !== repository.common &&
+      basename(repository.common) === ".git"
+    ) {
+      folders.push(dirname(repository.common))
+    }
+  }
+  for (const folder of folders) {
+    const keys: string[] = []
+    try {
+      keys.push(realpathSync(folder))
+    } catch {
+      // A folder that is gone keeps only its given path.
+    }
+    keys.push(folder)
+    for (const key of keys) {
+      if (!Object.hasOwn(table, key)) continue
+      const entry = table[key]
+      if (typeof entry !== "object" || entry === null) continue
+      const level = (entry as Record<string, unknown>)["trust_level"]
+      if (typeof level === "string") return level === "untrusted"
+    }
+  }
+  return false
+}
+
+/**
+ * The text of the file at `path`, or null when it is not a regular file (a
+ * FIFO, a device or a folder): a plain read of a FIFO blocks the runner until
+ * a writer opens it, and a read of `/dev/zero` never ends. Codex refuses the
+ * thread start for such a file too (`thread/start` fails with -32600). The
+ * open follows links, as Codex does, and
+ * does not block on a FIFO. The check reads the file that is open, so the
+ * path cannot change between the check and the read.
+ */
+function readRegular(path: string): string | null {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : null
+  } finally {
+    try {
+      closeSync(fd)
+    } catch {
+      // A failed close keeps the result: the file can only narrow trust.
+    }
   }
 }
 
@@ -799,6 +985,7 @@ export function makeCodexDriver(
       until: at,
       ...(config.records === undefined ? {} : { records: config.records }),
     }).catch(() => [p.pid])
+    await removeTemp(p.temp)
     sink.exited(p.owner, p.pid, { at, gone: left.length === 0 })
     const turn = turnOn(p)
     if (turn === null) return
@@ -820,13 +1007,25 @@ export function makeCodexDriver(
   async function ensure(turn: Turn): Promise<Proc> {
     if (proc !== null && !proc.gone) return proc
     let p: Proc | null = null
-    const rpc = startCodex(config.path, {
-      cwd: config.cwd,
-      handle: (message) => (p === null ? false : handle(p, message)),
-      log,
-    })
+    const temp = await makeTemp()
+    const env = { ...process.env, TMPDIR: temp.path }
+    let rpc: Rpc
+    try {
+      rpc = startCodex(config.path, {
+        cwd: config.cwd,
+        env,
+        handle: (message) => (p === null ? false : handle(p, message)),
+        log,
+      })
+    } catch (error) {
+      // Each throw before the spawn, such as an interpreter that the runner
+      // does not trust, would leave the folder.
+      await removeTemp(temp)
+      throw error
+    }
     if (rpc.pid === undefined) {
       await rpc.exited
+      await removeTemp(temp)
       throw new Error("Codex CLI did not start. Run `codex` in a terminal.")
     }
     const started: Proc = {
@@ -839,6 +1038,7 @@ export function makeCodexDriver(
       owner: turn.id,
       gone: false,
       handled: Promise.resolve(),
+      temp,
     }
     p = started
     proc = started
@@ -850,12 +1050,19 @@ export function makeCodexDriver(
       if (refused !== null) throw new Error(refused.reason)
       const { model, mode } = turn.options
       const preset = presetOf(mode)
+      // Both are read at each process start, as Codex reads its config.
+      const untrusted =
+        (config.inside?.() ?? true) || ownerUntrusts(config.cwd, env)
       const common = {
         cwd: config.cwd,
         ...(model === "" ? {} : { model }),
         sandbox: preset.sandbox,
         approvalPolicy: preset.approvalPolicy,
-        ...mcpConfig(config.threadTools),
+        config: {
+          ...sandboxConfig,
+          ...mcpConfig(config.threadTools),
+          ...trustConfig(config.cwd, untrusted),
+        },
       }
       const opened =
         threadId === null

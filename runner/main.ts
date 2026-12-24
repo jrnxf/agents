@@ -11,6 +11,8 @@
 //
 // `runner mcp-bridge` runs the stdio bridge of the tools for threads
 // instead (`mcp-bridge/bridge.ts`), for an ACP agent that takes only stdio.
+// `runner service install|remove|status` installs the runner as a user
+// service (`service/cli.ts`, runner spec 5.18).
 import {
   approvalEventSchema,
   deltaEventSchema,
@@ -209,7 +211,9 @@ async function makeDriver(
     settings,
     records,
     files,
+    trusted,
     agents,
+    insideOtherThread,
   }) => {
     if (script !== null && (provider === "fake" || provider === "claude")) {
       // The fake of a script starts no task turn: a task plays the start.
@@ -232,6 +236,9 @@ async function makeDriver(
         // A new driver of the thread gets a new token (tools for threads
         // spec, section 5.3).
         threadTools: tools.access(thread),
+        // A thread with no folder, or in the folder of another thread, gets
+        // no Codex trust for its folder (runner issue 33).
+        inside: () => place.folder === undefined || insideOtherThread(),
         options: () => codexThreadOptions(settings(), codexModels()),
         ...(data !== null && isCodexData(data) ? { data } : {}),
       })
@@ -245,6 +252,7 @@ async function makeDriver(
       data,
       settings,
       records,
+      trusted,
       agents,
       threadTools: () => tools.access(thread),
       bridge: bridgeCommand(),
@@ -255,7 +263,11 @@ async function makeDriver(
     if (!claude.ready) throw new UnknownProvider(provider, claude.reason)
     return makeClaudeDriver({
       sink,
+      // A thread with no folder runs in the home folder with no trust mark,
+      // so it loads no project or local settings there (runner spec 5.11).
+      // A folder loads them only while a mark covers it.
       cwd: place.folder ?? homedir(),
+      projectSettings: trusted,
       ...(place.folder === undefined ? {} : { folder: place.folder }),
       records,
       files,
@@ -268,6 +280,7 @@ async function makeDriver(
         ? {}
         : { pathToClaudeCodeExecutable: cli.path, beforeQuery: cli.restore }),
       options: () => claudeThreadOptions(settings()),
+      ownerMode: () => settings().ownerMode ?? "",
       ...(data !== null && isClaudeData(data) ? { data } : {}),
     })
   }
@@ -409,6 +422,11 @@ if (process.argv[2] === "mcp-bridge") {
   // stdout carries JSON-RPC only, so no log line goes there.
   const { runBridge } = await import("./mcp-bridge/bridge")
   process.exit(await runBridge())
+} else if (process.argv[2] === "service") {
+  const { runService } = await import("./service/cli")
+  // Only a compiled runner installs itself: from source, execPath is Bun.
+  const bundled = typeof RUNNER_BUILD === "string" ? process.execPath : null
+  process.exit(await runService(process.argv.slice(3), { bundled }))
 } else {
   try {
     await main()

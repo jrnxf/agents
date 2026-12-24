@@ -220,6 +220,15 @@ The `session` frame can carry `commands`: the commands and skills that the agent
 - A pick puts `/name ` in the draft. The agent expands the command itself, so the app sends plain text.
 - An app that does not know the field ignores it (rule 7).
 
+#### The owner's git fields
+
+The owner's git buttons ([owner git spec 5.7](../owner-git/spec.md#57-what-this-spec-asks-of-the-protocol-spec)) add five optional fields. An app that does not know them ignores them (rule 7).
+
+- `changes` gets `ahead` (the commits that wait for a push), `filtered` (the changed paths that have a git filter), `head` (the full id of `HEAD`) and `current` (the short name of the current branch). The runner leaves `ahead` and `head` out on the base branch, on a detached `HEAD`, and when it has no owner git.
+- The `session` frame can carry `gitDraft`, the last draft that a `git.draft` asked for: `kind`, `command`, `state` (`drafting`, `ready` or `failed`), and the text fields. A `gitDraft` that an app cannot read counts as no draft. The schema is `gitDraftSchema` in `chat/protocol/schema.ts`.
+- A hub that cannot parse a `gitDraft`, such as one with a newer `state`, drops it from its copy, and an app reads that as no draft. A hub from before this field passes it on as it came.
+- The refusal codes `turn_running`, `head_moved`, `clean_filter` and `git_failed` are in `REFUSAL` of `chat/protocol/commands.ts`.
+
 ### 5.4 How an app reads a thread
 
 An app reads a thread from a source with one call, as today: `GET /v1/threads/:thread/events`, an SSE stream. The frames are the session frames of today: `clock`, `session`, each entry as an `event` frame with its cursor, `snapshot`, `live`, the deltas, and `reset`.
@@ -256,8 +265,12 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `pr.merge` | `repository`, `number` and `when`: `now`, `green` (merge when the checks pass) or `off` (take back "merge when green"). Optional: `head`, the head commit that the owner saw. The runner then merges only that commit | New (tools for threads spec 5.9) |
 | `pr.ready` | `repository` and `number`. The pull request leaves the draft state | New (tools for threads spec 5.9) |
 | `pr.fix` | `repository`, `number` and `on`, a boolean: auto-fix of the pull request on or off | New (tools for threads spec 5.9) |
+| `git.draft` | `kind`: `commit` or `pr`. For a commit, `paths`, the ticked paths. The answer comes in the session field `gitDraft` | New ([owner git spec 5.4](../owner-git/spec.md#54-the-draft)). The runner refuses it with `command_unknown` until owner git issue 04 |
+| `git.commit` | `paths` (one or more), `message` and `head`, the full id of `HEAD` that the owner saw | New ([owner git spec 5.2](../owner-git/spec.md#52-the-commit)). Refused with `command_unknown` until owner git issue 02 |
+| `git.push` | `head` | New ([owner git spec 5.3](../owner-git/spec.md#53-the-push-and-the-pull-request)). Refused with `command_unknown` until owner git issue 03 |
+| `pr.create` | `title`, `body`, `draft` (a boolean) and `head` | New ([owner git spec 5.3](../owner-git/spec.md#53-the-push-and-the-pull-request)). Refused with `command_unknown` until owner git issue 03 |
 
-The three `pr.*` commands have their own schema, `prCommandSchema` in `chat/protocol/commands.ts`. No runner runs them yet, so they are not in `commandSchema`: a runner of today answers each one with a refused receipt, code `command_unknown`. The task that adds their handler moves them into `commandSchema`. Only the tool server, the watch and the hub may set `from`. The hub sets only the `device` kind (section 5.2), from the credential of the command. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
+The three watch commands `pr.merge`, `pr.ready` and `pr.fix` are in `commandSchema`, and `prCommandSchema` in `chat/protocol/commands.ts` also holds them alone. The thread host runs them through the pull request watch. A runner with no watch refuses each one with the code `github_unavailable`. Only the tool server, the watch and the hub may set `from`. The hub sets only the `device` kind (section 5.2), from the credential of the command. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
 
 A receipt is `{ command, state, reason?, seq? }`. The state is `accepted` or `refused`. A refusal has a code and a message. `seq` is the last entry that the command wrote, when it wrote one.
 
@@ -382,6 +395,7 @@ Each source serves the same paths. An app has one client code and a base URL for
 | `GET /v1/threads/events` | The summaries that change | Yes | Yes |
 | `GET /v1/threads/:thread/events` | The stream of a thread | Yes | Yes, from the copy |
 | `GET /v1/threads/:thread/history` | A page of older entries | Yes | Yes, from the copy |
+| `GET /v1/threads/:thread/files?q=` | The files of the thread's folder for the @ list (section 5.25) | Yes | No (phone PR) |
 | `POST /v1/threads/:thread/commands` | A command | Answers with the receipt | Answers with `waiting` |
 | `DELETE /v1/threads/:thread/mailbox/:command` | Takes a waiting command back | No | Yes |
 | `PUT /v1/threads/:thread/seen` | The seen mark | Yes | Yes |
@@ -413,7 +427,9 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `pairing_invalid` | 400 | The code is not a code of an open pairing of that kind. One code for a wrong, used and ended code |
   | `pairing_limit` | 429 | Too many failed redeems in the last minute |
   | `runner_mismatch` | 403 | The runner id of `hello` is not the id of the credential |
-  | `stream_limit` | 429 | Hub only: the credential holds 16 streams of the copy already. `Retry-After` gives the seconds to wait, 5 to 10. The app tries again with its backoff |
+  | `stream_limit` | 429 | Hub only: the credential holds 32 streams of the copy already. `Retry-After` gives the seconds to wait, 5 to 10. The app tries again with its backoff |
+  | `mailbox_full` | 429 | Hub only: the mailbox holds 1,000 waiting and sent commands for the runner of the thread already (hub copy spec 5.8). The app sends the command again later |
+  | `thread_exists` | 409 | Hub only: a `thread.create` names a thread whose copy is gone, or whose copy is on another runner. A `thread.create` of a live copy on the same runner goes to the runner: a repeat with the same ids gets the kept receipt (rule 6), and a new id gets this code from the runner |
 
 - The sign-in codes are `ACCESS_REFUSAL` in `chat/protocol/access.ts`. A reader that does not know one still reads the `{ code, message }` of the error.
 - The paths of sign-in and pairing (sign-in spec 5.5 to 5.8 and 5.10) are additions to this protocol. Their bodies and answers are the schemas of `chat/protocol/access.ts`: the pairings, `POST /v1/pair/redeem`, the access list of the hub (`/v1/devices` and `/v1/runners/access`), and `GET`, `PUT` and `DELETE /v1/hub` on the socket of a runner. Only the answer of a redeem holds a credential, and a browser gets that credential in its cookie, not in the body. The access lists and their rows, the state of a pairing and the hub state of a runner are plain objects: a parse drops each field that the schema does not name, so a secret that a hub puts in a row by mistake stays out of the state of the app. The real guard is what the hub sends. A dropped field is an ignored field, so this fits rule 7. Each URL of a hub that a credential goes to in these schemas is `https:`, or `http:` on a loopback address (127.0.0.0/8 or `[::1]`, never `localhost`) only, with no user name or password (sign-in spec 5.8). The `link` of a pairing follows the rule of `allowsOrigin` instead (sign-in spec 5.8), so it alone may use `http://localhost`, and it too has no user name or password.
@@ -667,6 +683,23 @@ Reversible: a new path. A reader that does not know it never calls it, and the i
 7. The default list leaves out archived threads, and the Archived view lists them.
 8. Each new field and frame has fixtures in `tests/fixtures/protocol/`, and a reader of today skips each one.
 9. `bun preflight` passes.
+
+### 5.25 The file list of a thread
+
+Reversible: a new path. A reader that does not know it never calls it, and the runner keeps no state for it past 10s. The picks are in decision 0019.
+
+- `GET /v1/threads/:thread/files?q=<text>`: the best files and folders of the thread's folder for `q`, for the @ list of the composer (thread screens spec section 5.17). The answer is `{ files, truncated }`. A row is `{ path, kind }`: the path from the folder, with `/` between the parts, and `file` or `folder`. At most 50 rows, best first.
+- `q` is 0 to 200 characters, with no control character. Another `q` answers 400 `query_invalid`. An empty `q` gives the first 50 rows in path order. An unknown thread answers 404 `thread_unknown`.
+- The folder is the folder of the thread's place, at its real path. A thread with no place folder, or whose folder is gone, gets an empty list. The home folder of such a thread is not listed.
+- The list holds the files that git does not ignore: `git ls-files -z --cached --others --exclude-standard --deduplicate`. A folder that is in no work tree gets the same walk with an empty repository of the runner, so its `.gitignore` still counts. A tracked file that is gone from the disk is not listed. A folder row comes from the paths below it.
+- git runs with the safe config of the runner (`SAFE_CONFIG`) and no trace2 target (`NO_TRACE`). An agent can write `.git/config`, so the list runs no file system monitor, hook or trace2 target of it.
+- git never goes into a link: it lists a link as one path. The runner keeps a link only when its real path is inside the real folder, with no `.git` part, and is a file or a folder. The row has the kind of the target. A path whose folder is not at its own real path is not listed.
+- The runner first strips one trailing `/` from each path of git: git ends a nested repository that it does not go into with `/`. Then it drops each path with an empty, `.`, `..` or `.git` part, in any case: an index that git did not write can hold such paths, and git lists them. It also drops a path with a control or format character (`\p{Cc}`, `\p{Cf}`), such as a right-to-left override, and a path longer than 4096 UTF-16 units (`FILE_PATH_MAX`).
+- At most 25,000 paths, 8 MiB of git output and 5s. Past a limit, the runner stops git, and the answer says `truncated: true`, with rows from the part that git listed. After 5s the list is empty.
+- The runner keeps one list of each folder for 10s. Two reads in the 10s share one git run.
+- The runner ranks the rows with fuzzysort 4.0.2 by the path. The web bundle does not grow, and each app gets the same rows.
+- A pick puts the path in the message as text, so no message of the protocol changes. The hub path is the phone PR. Until then, the hub has no such path. The app takes a 404 as an empty list, and shows only threads.
+- Claude Code, Codex, T3 Code, Zed and Cursor all leave out git-ignored files by default. Only T3 Code states a rule for links, and this is that rule (decision 0019).
 
 ## 6. The owner's decisions
 

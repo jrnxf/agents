@@ -22,6 +22,8 @@ export type KeyChord = {
   /** `KeyboardEvent.key` in lower case, such as `k` or `,`. */
   key: string
   mod?: boolean
+  /** The Control key on every system, also on a Mac, as ⌃` of VS Code. */
+  ctrl?: boolean
   shift?: boolean
   alt?: boolean
 }
@@ -145,6 +147,25 @@ export const keyTable = [
     action: "Snooze until tomorrow",
     places: ["thread", "full-list"],
   },
+  // "Open in" of the thread view (desktop shell issue 17): the split button
+  // binds it. A browser has no way to start an editor.
+  {
+    id: "open-in-editor",
+    chord: { key: "o", mod: true },
+    action: "Open the folder in the editor",
+    places: ["thread"],
+    shellOnly: true,
+  },
+  // The terminal drawer of a thread of this Mac (thread screens issue 17).
+  // VS Code, Cursor and Zed use ⌃` on a Mac too. The browser has no drawer.
+  {
+    id: "terminal",
+    chord: { key: "`", ctrl: true },
+    action: "Show or hide the terminal",
+    places: ["thread"],
+    menu: "terminal",
+    shellOnly: true,
+  },
   {
     id: "list-up",
     chord: { key: "arrowup" },
@@ -217,10 +238,10 @@ const NAMES: Record<string, string> = {
 export function keyLabel(chord: KeyChord): string {
   const name = NAMES[chord.key] ?? chord.key.toUpperCase()
   if (isMac) {
-    return `${chord.mod === true ? "⌘" : ""}${chord.alt === true ? "⌥" : ""}${chord.shift === true ? "⇧" : ""}${name}`
+    return `${chord.ctrl === true ? "⌃" : ""}${chord.mod === true ? "⌘" : ""}${chord.alt === true ? "⌥" : ""}${chord.shift === true ? "⇧" : ""}${name}`
   }
   return [
-    chord.mod === true ? "Ctrl" : null,
+    chord.mod === true || chord.ctrl === true ? "Ctrl" : null,
     chord.alt === true ? "Alt" : null,
     chord.shift === true ? "Shift" : null,
     name,
@@ -232,6 +253,7 @@ export function keyLabel(chord: KeyChord): string {
 /** The key as `aria-keyshortcuts` names it: "Meta+K". */
 export function keyAria(chord: KeyChord): string {
   return [
+    chord.ctrl === true ? "Control" : null,
     chord.mod === true ? (isMac ? "Meta" : "Control") : null,
     chord.alt === true ? "Alt" : null,
     chord.shift === true ? "Shift" : null,
@@ -344,8 +366,9 @@ export function matchesChord(event: KeyboardEvent, chord: KeyChord): boolean {
     ? event.metaKey && !event.ctrlKey
     : event.ctrlKey && !event.metaKey
   const plain = !event.metaKey && !event.ctrlKey
+  const ctrl = event.ctrlKey && !event.metaKey
   return (
-    (chord.mod === true ? mod : plain) &&
+    (chord.ctrl === true ? ctrl : chord.mod === true ? mod : plain) &&
     event.shiftKey === (chord.shift === true) &&
     event.altKey === (chord.alt === true)
   )
@@ -382,6 +405,7 @@ const ACCELERATOR_NAMES: Record<string, string> = {
 /** The chord as an Electron accelerator: "CmdOrCtrl+Shift+L". */
 export function accelerator(chord: KeyChord): string {
   return [
+    chord.ctrl === true ? "Ctrl" : null,
     chord.mod === true ? "CmdOrCtrl" : null,
     chord.alt === true ? "Alt" : null,
     chord.shift === true ? "Shift" : null,

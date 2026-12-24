@@ -1,6 +1,6 @@
 # Spec: the hub copy and the mailbox
 
-Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. 14 issue files are in `issues/`.
+Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. 17 issue files are in `issues/`.
 Date: 2026-12-21.
 
 This is one of the eight specs of decision [0014](../../decisions/0014-thread-system-plan.md), item 1. The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [sign-in spec](../sign-in/spec.md) and uses its credentials as they are.
@@ -168,11 +168,11 @@ The known flaw of a long socket is a socket that died in a sleep and gives no cl
 - **The hub** sets `idleTimeout: 60` on the WebSocket. Bun pings before the timeout and closes a line that gives no pong (section 2.4).
 - **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again. A frame before `welcome` does not count, so a line with no `welcome` 45s after the connect is dropped too.
 - **A wake.** The runner runs a timer each 5s. When the wall clock moved 15s more than the timer, the Mac slept. The runner then closes the line and connects at once, with no backoff. So a wake reconnects in about 5s, not 45s.
-- **The backoff.** 1s, then double, at most 60s, with full jitter. It resets after a line stays open for 60s. This follows T3 Code (section 2.5).
+- **The backoff.** 1s, then double, at most 5s. The jitter is full: each wait is a random time from 0 up to the cap of its step (1s, 2s, 4s, then 5s), so many runners do not connect in step after a restart. The backoff resets at `welcome`, as socket.io does in `onreconnect` ([manager.ts](https://github.com/socketio/socket.io/blob/main/packages/socket.io-client/lib/manager.ts)) and Phoenix in `onConnOpen` ([socket.js](https://github.com/phoenixframework/phoenix/blob/main/assets/js/phoenix/socket.js)). gRPC resets at the SETTINGS frame too ([connection-backoff.md](https://github.com/grpc/grpc/blob/master/doc/connection-backoff.md)). The reset needs a line that stayed open 5s from its `welcome`. So a hub that welcomes each line and closes it at once, with any code, gets the growing wait, not a try each 0.5s. Such a hub gets one try each 2.5s on average, and a single wait can be near 0. A hub that holds each line 5s before it closes it gets at most one try each 5s. A close with 4400 (`frame_invalid`) or 1013 (`busy`) keeps the backoff, even after 5s. The 5s cap follows socket.io (`reconnectionDelayMax`) and Phoenix (`reconnectAfterMs`). Issue 16 has the measures.
 - **What stops the tries**: 4401, 4403, 4426, and a 401 on the upgrade. The runner shows the reason in `GET /v1/hub` (sign-in spec section 5.8).
 - **After each connect**, the runner sends `hello`, then `index`. The copy rules do the rest (protocol section 5.7). No other state carries across a drop.
 
-No data gives the numbers 20s, 45s and 60s. They are constants in one file. The build adds a test with a fake clock for each one.
+No data gives the numbers 20s and 45s. They are constants in one file. The build adds a test with a fake clock for each one.
 
 ### 5.4 Versions on the line
 
@@ -220,7 +220,7 @@ The hub serves the paths of protocol section 5.11 from the copy, with a device c
 - `GET /v1/threads`: the summaries of `thread_copies` with no `gone_at`, newest `lastAt` first, 200 on a page. Each summary gets `owner` (with the runner name, section 5.13), `mailboxWaiting` and the gap fields.
 - `GET /v1/threads/events`: the changes after a `change` cursor, then `live`. A write wakes the streams through an in-process bus.
 - `GET /v1/threads/:thread/events`: the entries after the cursor from `thread_entries`, then each new entry, `state` and delta as it comes. `tail=<n>` and `GET …/history` read the index of the turn starts.
-- Each stream of the copy has three bounds, as Mercure has. It ends at its first quiet tick after 10 minutes plus up to 2 random minutes, and the reader reads again from its cursor. A credential holds at most 16 streams of the copy, and one more gets 429 `stream_limit` with `Retry-After`. The socket of a stream that takes no bytes for 60s closes, as nginx `send_timeout` does. A keepalive comment each 15s keeps a good stream open.
+- Each stream of the copy has three bounds, as Mercure has. It ends at its first quiet tick after 10 minutes plus up to 2 random minutes, and the reader reads again from its cursor. A credential holds at most 32 streams of the copy (one page opens up to 6, so 32 covers 5 tabs), and one more gets 429 `stream_limit` with `Retry-After`. The socket of a stream that takes no bytes for 60s closes, as nginx `send_timeout` does. A keepalive comment each 15s keeps a good stream open.
 - `PUT /v1/threads/:thread/seen`: the larger value wins.
 - `GET /v1/runners`: the runners for Machines (section 5.12).
 - `DELETE /v1/runners/:id/copy`: deletes the copy of a removed runner (section 5.9).
@@ -231,11 +231,13 @@ The browser build and the phone read the hub at the same origin with the cookie.
 
 A command reaches the hub with `POST /v1/threads/:thread/commands`.
 
-1. The hub checks the credential, the schema, and that the runner of the thread is known and not removed.
-2. It stores the command in `mailbox_commands` as `waiting`, with the id of the device that sent it (rule 4).
-3. When the line of the runner is open, the hub sends it and waits up to 5s for the receipt. A receipt in time is the answer. Else the answer is `{ command, state: "waiting" }`, and the receipt settles the row later.
+1. The hub checks the credential (a device credential only), the `Protocol-Version` header, a body of at most 128 KiB, the schema, and that the runner of the thread is known and not removed. The runner of a `thread.create` is the runner that it names. Any other command finds its runner by the copy of the thread, else by a `thread.create` of the thread that waits in the mailbox.
+2. It stores the command in `mailbox_commands` as `waiting`, with the id of the device that sent it (rule 4). The mailbox holds at most 1,000 waiting and sent commands for each runner, and a refused command does not count. One more gets 429 `mailbox_full`. Each store also deletes the oldest refused commands of the runner past the newest 1,000, so the mailbox keeps at most 1,000 refused rows for each runner.
+3. When the line of the runner is open, the hub sends it and waits up to 5s for the receipt. A receipt in time is the answer. Else the answer is `{ command, state: "waiting" }`, and the receipt settles the row later. A closed line gives that answer at once. One credential holds at most 32 waits at once. One more stores its command and gets the `waiting` answer at once.
 4. When the line opens, the hub sends each waiting command of the runner in `position` order, after `welcome` and before `index`.
-5. A `drop` of the line puts each `sent` command with no receipt back to `waiting` (`moveMailbox`). The runner answers a repeat with its first receipt (protocol rule 6).
+5. A `drop` puts each `sent` command with no receipt back to `waiting` (`moveMailbox`): when the line closes, when a new line opens (before its first send), and once at the start of the hub. The runner answers a repeat with its first receipt (protocol rule 6).
+6. Only a receipt on the line of the runner of the command settles it. A receipt from another runner changes nothing.
+7. A repeat of a command id with the same body goes on to the wait, or gets the refusal that the runner gave. The same id with another body gets a refused receipt with `id_reused`.
 
 The answer in step 3 gives the common case one round trip: the phone shows "Taken by the Mac" at once when the Mac is awake. The 5s has no data behind it.
 
@@ -250,7 +252,15 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 
 **Take back.** `DELETE /v1/threads/:thread/mailbox/:command`, from any signed-in device, not only the sender. One owner holds each device. The hub refuses a command that it sent (`mailbox_sent`).
 
-**The device of a message.** Section 6.1.4 holds the costly choice. The pick: the hub writes `from` on each command that it takes, and the runner keeps it on the `user.message` that the command writes.
+**The device of a message.** Section 6.1.4 holds the costly choice. The pick: the hub writes `from` on each command that it takes, and the runner keeps it on the `user.message` that the command writes. The hub drops any `from` of the body. It writes `{ kind: "device", device, name, client }` from the credential and its device row, on the commands whose schema has `from` (`thread.create`, `message.send` and `pr.fix`). The name has at most 100 characters, so the field adds at most about 0.5 KiB to a message. The runner takes the `device` kind as the owner's words: no heading for the agent, and a steer steers.
+
+**The permission mode of a thread.** The owner picked this on 2026-12-24: a phone may start a thread in every permission mode, also the mode that skips approvals. The hub and the runner put no limit on the mode of a `thread.create` from a device. The cost: a stolen device credential can start a thread that runs tools on the Mac with no approval. The bound is the removal of the credential: the hub then refuses its next request and closes its streams within 1s (sign-in spec section 5.10).
+
+**The files of a command.** Before the runner runs a command from the line, it gets each file that the command names and that it lacks from the hub (section 5.10). A file that the hub lacks refuses the command with `attachment_unknown`. While the hub does not answer, the runner tries again with longer waits until the line closes. Then the hub sends the command again on the next line.
+
+Comparable products do the same. Happy stores each message on its server, and the machine reads from its last `seq`. T3 Code keeps a durable outbox with retries. Happy writes `sentFrom` on each message, and Paseo keeps the author in its queue rows.
+
+The owner's git buttons on the phone send their commands through this route ([the owner's git buttons spec](../owner-git/spec.md), issue 06).
 
 ### 5.9 A removed runner
 
@@ -286,17 +296,19 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 
 | What changed | Push text | Setting |
 |---|---|---|
-| `needsYou` became true: an approval | Title, then "Wants to <tool summary>" | "Push to the phone" |
+| `needsYou` became true: an approval | Title, then "Wants to <tool summary>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
 | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
-| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
+| `needsYou` became true with the state `failed` and no open card newer than the last result: a failed turn (a cut turn with no session to resume counts as one), a host stop, or a provider that is gone (a failed turn or a host stop pushes even when a card from before the last result is still open). A cut turn that waits and a limit stop do not fail the turn, and a failed check that no agent fixes does not set `needsYou`, so none of the three pushes. They wait on thread-protocol issue 11 | Title, then "Failed" | "Push to the phone" |
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
-- One push for each fact: the key is the thread id and the `seq` of the entry that made it.
+- One push for each fact: the key is the thread id and the `seq` of the entry that made it. A host stop writes no entry, so its key is `stop:<log id>:<seq>`, with the `seq` of the last entry at the stop, and its age is from `stateSince`, or from `lastAt` when the source sends no `stateSince`. A stop pushes only when the thread had an entry in the last 24h: a runner start marks each thread failed when its provider is gone or its restart check fails.
 - The hub sends no push while an app streams that thread on the hub. The owner is looking at it.
 - The URL opens the thread: `/threads/:thread`.
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).
 - The push of a new pairing stays with the sign-in spec.
+- No push for an entry older than 24h on the clock of the hub, the TTL of a push. A Mac with a long history that joins the hub sends no push for its old cards.
+- The key of an entry fact holds the log id too (`entry:<log id>:<seq>`): a log that the runner builds again starts its `seq` at 1, and its facts are new.
 
 **The Mac.** The Mac app shows its own alerts from the list stream while it runs (desktop shell spec section 5.18). With a hub, that list holds the copies of the other runners too, so the Mac alerts for a thread of another Mac. With the app quit, the Mac gets no alert, unless the owner turned on push in the web app in Safari on the Mac, which is one more Web Push device. A native push to the Mac app needs a signed app. It waits for the final name (decision 0014, item 7). Whether Safari on macOS takes Web Push from an installed web app is not checked yet.
 
@@ -392,7 +404,7 @@ Reversible. Each one has its reason.
 
 1. **The hub answers a command with its receipt when it comes within 5s** (section 5.8). One round trip in the common case. `commandAnswerSchema` takes both forms already.
 2. **The runner pings each 20s, the hub closes after 60s idle, and a wake reconnects at once** (section 5.3). The checks catch a socket that died in a sleep. No data gives the numbers.
-3. **The backoff is jittered, capped at 60s, and resets after 60s up**, as T3 Code (section 2.5).
+3. **The backoff is jittered, capped at 5s, and resets at `welcome` for a line that stayed open 5s**, as socket.io and Phoenix (section 5.3).
 4. **The hub picks the highest version that both sides speak** (section 5.4). An old runner keeps working on a new hub until a release drops its version.
 5. **Any signed-in device can take back a waiting command** (section 5.8). One owner holds each device.
 6. **The hub works out the gap fields from the copy** (section 5.6). The phone list then shows the same parts as the Mac list, with the pure functions that exist.
@@ -412,7 +424,7 @@ Each one has a recommendation. None changes what gets built first.
 
 ## 8. Waves
 
-The 14 issue files are in `issues/`, one pull request each. No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
+The 17 issue files are in `issues/`, one pull request each. No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
 
 | Wave | What it builds |
 |---|---|

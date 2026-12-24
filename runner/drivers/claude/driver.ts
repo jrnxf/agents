@@ -81,15 +81,18 @@ import { redactedSink } from "../../mcp/redact"
 import { AskRefused, stoppedResult } from "../../queue/types"
 import { callerRank } from "../../tools/modes"
 import { TOOL_SERVERS } from "../../tools/tool"
+import { scrubSecrets } from "../scrub"
 import { claudeModelOptions, claudeModes, isClaudeMode } from "./choices"
 import { makeCommandList } from "./commands"
 import { isReadBack, makeInput, userContent, type Input } from "./input"
+import { denyLaterRun, readCheckoutDeny } from "./later-run"
 import {
   endProcessGroup,
   killGroup,
   spawnInGroup,
   type SpawnedGroup,
 } from "./process"
+import { globAbove, rulePath } from "./rule-path"
 import { quietExpectedShadow, THREAD_TOOL_RULES } from "./shadow-warning"
 
 import type {
@@ -140,12 +143,25 @@ export type ClaudeDriverOptions = {
   /** The folder of the thread. */
   cwd: string
   /**
+   * Loads the project and local settings of the folder: its hooks, its MCP
+   * servers and its permission rules. False for a thread with no folder,
+   * which runs in the home folder with no trust mark (runner spec 5.11), so
+   * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads, and for
+   * a folder whose mark the owner took back. Read at each query start.
+   */
+  projectSettings: () => boolean
+  /**
    * The folder the thread belongs to. A thread with no folder runs in the
    * home folder, and its commands are not commands of a repository.
    */
   folder?: string
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
+  /**
+   * The mode that the owner set last. The setting can hold a plan mode
+   * that the agent took by itself, so only this tells them apart.
+   */
+  ownerMode?: () => string
   /** The saved data of the thread, from the store. */
   data?: ClaudeData
   /** The query of the SDK. The tests pass a fake that plays recordings. */
@@ -268,8 +284,19 @@ type Live = {
    * and an approved ExitPlanMode.
    */
   mode: string | null
+  /**
+   * The mode of `options` when the agent took plan by itself in this
+   * process. When the agent leaves plan, `options` takes the mode that
+   * Claude Code reports. Only a process that started with no mode and has
+   * no `prePlan` goes back to no mode. In a process that started with no
+   * mode, a `prePlan` mode means the owner gave it a mode later, so the
+   * reported mode stays. It clears when the agent leaves plan.
+   */
+  prePlan?: ClaudeThreadOptions["mode"]
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
+  /** The process loaded the project and local settings of the folder. */
+  project: boolean
   input: Input<SDKUserMessage>
   abort: AbortController
   query: Query | null
@@ -364,13 +391,47 @@ function withoutSeq(event: StoredEvent): StoredEventBody {
   return body
 }
 
-function firstLine(error: unknown): string {
+// Claude Code repeats a bad proxy setting as it is, in quotes, with no escape
+// (claude 2.1.332): `Invalid proxy URL in HTTPS_PROXY: "<value>" cannot be
+// parsed as a URL.` The value can come from the Claude Code settings, so the
+// environment of the runner does not always hold it.
+const proxyHead = /Invalid proxy URL in [A-Za-z_][A-Za-z0-9_]*: "/
+const proxyTail = '" cannot be parsed as a URL.'
+// A `user:password@` with no `scheme://` in front. `git@host:org/repo` has
+// no colon before its `@`, and `ssh://git@host` fails the lookahead. The
+// bounds keep a long line linear: the open `\S*@` took 8s on 200k characters.
+const bareUser = /(^|[\s"'(=,;<[])([^\s:/@"'=]{1,1024}):(?!\/\/)\S{0,1024}@/g
+
+/**
+ * The first line of a failure of Claude Code or the SDK, with no secret:
+ * the owner reads it in the thread and can share it.
+ */
+function causeOf(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
-  return text.split("\n")[0] ?? text
+  const line = hideProxyUser(text.split("\n")[0] ?? text)
+  return scrubSecrets(line, process.env).replace(bareUser, "$1$2:[redacted]@")
+}
+
+/**
+ * Redacts the whole value of a bad proxy setting and keeps its key name, as an
+ * `@` can sit in a password, a path or a query. When the line ends before the
+ * closing quote, all text after the opening quote goes.
+ */
+function hideProxyUser(line: string): string {
+  const head = proxyHead.exec(line)
+  if (head === null) return line
+  const start = head.index + head[0].length
+  const end = line.lastIndexOf(proxyTail)
+  const rest = end < start ? "" : line.slice(end)
+  return `${line.slice(0, start)}[redacted]${rest}`
 }
 
 /** The result of a turn that ended with no result from Claude Code. */
-function endResult(subtype: string, error: string): ResultEvent {
+function endResult(
+  subtype: string,
+  error: string,
+  ...more: string[]
+): ResultEvent {
   return {
     type: "result",
     status: "error",
@@ -388,7 +449,7 @@ function endResult(subtype: string, error: string): ResultEvent {
     },
     text: null,
     structuredOutput: null,
-    errors: [error],
+    errors: [error, ...more],
   }
 }
 
@@ -431,6 +492,9 @@ function permissionModeOf(message: SDKMessage): string | null {
 
 /** The hook matcher of the runner tools: `mcp__thread__send` and the rest. */
 const TOOL_MATCHER = `^mcp__(${TOOL_SERVERS.join("|")})__`
+
+/** The plan mode of Claude Code. */
+const PLAN_MODE = "plan" satisfies PermissionMode
 
 /** The narrower of two modes. A mode with no rank counts as the narrowest. */
 function narrowest(known: string | null, mode: string): string {
@@ -615,6 +679,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         }
       }
       if (toolName === ASK_TOOL) return question(turn, input, options)
+      // The setting never goes past the plan mode that the owner set, so an
+      // approved ExitPlanMode would change nothing. Claude Code takes a
+      // deny of it as "keep planning". A plan that the agent took by itself
+      // still asks: options with no mode follow only plan, the owner mode not.
+      if (toolName === "ExitPlanMode" && config.ownerMode?.() === PLAN_MODE) {
+        return {
+          behavior: "deny",
+          message:
+            "The owner set this thread to plan mode, so stay in plan mode. Give your plan as text and end your turn. Do not call ExitPlanMode again: the owner changes the mode to leave plan.",
+          toolUseID: options.toolUseID,
+        }
+      }
       const ask: ApprovalAsk = {
         step: turn.steps.get(options.toolUseID) ?? null,
         toolName,
@@ -904,18 +980,29 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   /**
    * Whether a task turn can run in the live query. It applies the options
    * that a live process can take. Only an unsafe run gives false: a mode
-   * that Claude Code refused or did not take in time, or a link in place of
-   * the folder of the copies. The folder check runs after the changes, as
+   * that Claude Code refused or did not take in time, a link in place of
+   * the folder of the copies, or a mark that the owner took back from a
+   * process that loaded the settings of the folder. The folder check runs after the changes, as
    * in `joins`, so a swap during them counts. A change that needs a new
    * process waits for the next message of the owner (see `liveOptions`).
    */
   async function fits(q: Live): Promise<boolean> {
+    // A process that loaded the hooks of the folder runs no turn of its own
+    // after the owner took the mark back (runner spec 5.11): before the
+    // changes, which wait on the process, and after them.
+    if (!keepsMark(q)) return false
     const mode = () => ({ ...q.options, mode: live(q).mode })
     if (!(await settles(change(q, mode)))) return false
     // A model or an effort that Claude Code refused is no risk: the turn
     // runs with the value before.
     await settles(change(q, () => live(q)))
+    if (!keepsMark(q)) return false
     return filesFolder() === q.files
+  }
+
+  /** False when the process loaded the settings of a folder whose mark the owner took back. */
+  function keepsMark(q: Live): boolean {
+    return !q.project || config.projectSettings()
   }
 
   // Whether a change settled within the grace time.
@@ -1114,20 +1201,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // The turn fails and names each message that Claude Code never read.
+  // A failure of Claude Code comes first: the thread shows the first error,
+  // and Claude Code, the Agent SDK and Codex CLI each lead with the cause.
   function unanswered(turn: Turn, failure: unknown) {
     const missing = Array.from(turn.unread, ([uuid, id]) =>
       uuid === turn.prompt ? `Prompt ${id}` : `Steer ${id}`,
     )
-    const detail =
-      failure === null || turn.live.abort.signal.aborted
-        ? ""
-        : ` ${firstLine(failure)}`
+    const unread = `${missing.join(", ")} got no answer from Claude Code.`
     finish(
       turn,
-      endResult(
-        "driver_failed",
-        `${missing.join(", ")} got no answer from Claude Code.${detail}`,
-      ),
+      failure === null || turn.live.abort.signal.aborted
+        ? endResult("driver_failed", unread)
+        : endResult("driver_failed", causeOf(failure), unread),
     )
     // A Claude Code that did not read a message is stuck: the next message
     // starts a new one.
@@ -1158,7 +1243,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           "driver_failed",
           failure === null
             ? "The Claude Code process ended with no result."
-            : firstLine(failure),
+            : causeOf(failure),
         ),
       )
     }
@@ -1186,15 +1271,30 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 
   // Once for the driver: the data folder of the runner does not move while
-  // it runs.
-  const deny = denyWrite(config.dataFolder, config.realDataFolder)
+  // it runs. The places where a written file runs code later get their
+  // rules too (runner spec 5.9, issue 26). Their real paths are read as the
+  // driver of the thread starts, and the rule of each path as given holds
+  // whatever a link does later.
+  const fixedDeny = [
+    ...denyWrite(config.dataFolder, config.realDataFolder),
+    ...denyLaterRun(),
+  ]
+  // The git folders of the thread's checkout and the files that the global
+  // git config includes, read once with the runner's git as the driver
+  // starts. Each query awaits it. It rejects only for a git config that the
+  // runner cannot read, and then each turn ends with the reason.
+  const checkoutDeny = readCheckoutDeny(config.cwd)
+  // A rejection before the first query is not an unhandled one.
+  checkoutDeny.catch(() => undefined)
 
   function queryOptions(
     q: Live,
     resume: string | null,
     files: string | null,
+    deny: string[],
   ): Options {
     const thread = q.options
+    q.project = config.projectSettings()
     // The tool server (tools for threads spec, section 5.4). `initialize`
     // sends the servers with their header over stdin: the default `argv`
     // puts the token on the command line, where each user of the Mac reads
@@ -1213,9 +1313,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // flag settings join the settings of the owner, so their rules stay.
       settings: { permissions: { deny } },
       // The settings of the owner, as Claude Code in the same folder loads
-      // them. The default of the SDK, said out loud (runner spec 5.3).
-      settingSources: ["user", "project", "local"],
+      // them. The default of the SDK, said out loud (runner spec 5.3). A
+      // thread with no folder loads the user settings only (spec 5.11).
+      settingSources: q.project ? ["user", "project", "local"] : ["user"],
       includePartialMessages: true,
+      // Claude Code writes the cause of a failed start into an error result,
+      // which the SDK throws, and not only into stderr, which the spawn below
+      // leaves on the runner log (`CLAUDE_CODE_STARTUP_FAILURE_RESULTS` of
+      // `SDKResultError.startup_failure_reason`, SDK 0.3.332). A set `env`
+      // replaces the env of the process, and the SDK default is
+      // `process.env` (`Options.env`), so this keeps the env of the runner.
+      // The spawn adds its own keys on top of it.
+      env: { ...process.env, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: "1" },
       // Claude Code reads back each user message as it takes it into a turn.
       extraArgs: { "replay-user-messages": null },
       // No perTaskStopAffordance: with it, an interrupt spares background
@@ -1313,6 +1422,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       const files = filesFolder()
       q.files = files
       await config.beforeQuery?.()
+      const deny = [...fixedDeny, ...(await checkoutDeny)]
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
       // The query starts with the options of now. An option change between
@@ -1326,7 +1436,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       quietExpectedShadow()
       const running = query({
         prompt: q.input.iterable,
-        options: queryOptions(q, session?.sessionId ?? null, files),
+        options: queryOptions(q, session?.sessionId ?? null, files, deny),
       })
       q.query = running
       // The rows of the slash menu come from the start of the query, and
@@ -1357,14 +1467,26 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           isClaudeMode(mode) &&
           mode !== q.options.mode
         ) {
-          // A process that started with no mode and leaves the plan mode
-          // that it took goes back to no mode, as the setting does. So the
-          // next message of the owner joins it, and its tasks live on.
-          const { mode: plan, ...rest } = q.options
-          q.options =
-            plan === "plan" && options.mode === undefined
-              ? rest
-              : { ...q.options, mode }
+          // The options take the mode that Claude Code reports, so a later
+          // change of the owner compares with the true mode. Two cases keep
+          // no mode, as the setting does, so the next message of the owner
+          // joins the process, and its tasks live on. Options with no mode
+          // take only plan: Claude Code that its settings start in
+          // plan reports the mode that it leaves plan for (measured on
+          // claude 2.1.332). A process that started with no mode and leaves
+          // the plan mode that it took goes back to no mode, unless the
+          // owner gave it a mode before that plan (`prePlan`).
+          const { mode: was, ...noMode } = q.options
+          let next: ClaudeThreadOptions["mode"] = mode
+          if (mode === PLAN_MODE) q.prePlan = was
+          else if (was === undefined) next = undefined
+          else if (was === PLAN_MODE) {
+            if (q.prePlan === undefined && options.mode === undefined) {
+              next = undefined
+            }
+            q.prePlan = undefined
+          }
+          q.options = next === undefined ? noMode : { ...noMode, mode: next }
           sink.modeChanged(mode)
         }
         if (
@@ -1591,6 +1713,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       bypass: options.mode === "bypassPermissions",
       mode: null,
       files: null,
+      project: false,
       input: makeInput<SDKUserMessage>(),
       abort: new AbortController(),
       query: null,
@@ -1744,9 +1867,6 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   }
 }
 
-/** The characters that a rule of Claude Code reads as a glob. */
-const GLOB = /[*?[\]\\]/
-
 /**
  * A data folder that the deny rule cannot pin. A glob character in a folder
  * above the last one leaves that folder free to move: in a live run of
@@ -1781,29 +1901,7 @@ export function denyWrite(folder: string, real?: string): string[] {
     // The runner makes the data folder before a thread starts.
   }
   for (const path of paths) {
-    if (
-      path
-        .split("/")
-        .slice(0, -1)
-        .some((segment) => GLOB.test(segment))
-    ) {
-      throw new DataFolderRefused(path)
-    }
+    if (globAbove(path)) throw new DataFolderRefused(path)
   }
   return paths.map((path) => `Edit(/${rulePath(path)}/**)`)
-}
-
-/**
- * A path as the pattern of a rule. Claude Code reads an `Edit` rule as a
- * gitignore pattern, and gives it to the Bash sandbox as a glob, so a glob
- * character in the last folder would change what the rule names: a folder
- * `d[x]` would stay writable. A backslash escape holds for the Write tool
- * but not for the sandbox, so each such character becomes `?`, which both
- * read as one character (live runs of Claude Code 2.1.332: the Write tool,
- * a `touch` and a `mv` of the folder were all refused). The rule then also
- * covers a path that differs only in that character. `denyWrite` refuses a
- * glob character above the last folder.
- */
-export function rulePath(path: string): string {
-  return path.replace(new RegExp(GLOB.source, "g"), "?")
 }

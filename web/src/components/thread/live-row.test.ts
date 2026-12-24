@@ -8,18 +8,16 @@ import {
 import { expect, test } from "bun:test"
 
 import { GIVE_WAY_MS, holdLive, type LiveHold } from "./live-hold"
-import { liveWant, sameWords } from "./live-want"
-import { REVEAL_MS } from "@/components/chat/live-timing"
+import { drawnRow, liveDraw, liveWant, sameWords } from "./live-want"
+import { MIN_DISPLAY_MS, REVEAL_MS } from "@/components/chat/live-timing"
 
 // The bug: a fast call right after a text never showed in the live row. The
 // row said "Thinking" when the call opened, and held it 600ms, so a call
 // whose input came in that hold and that ran for less than the rest of it
 // was lost: the Read after a text in a real turn of seven calls, in 3 of 3
-// runs. A wait with no row after the text moved the lost inputs to 1.3s to
-// 2.7s after the open, as the 1s clock of the thread view sets when the
-// wait ends. So this plays the turn through the view model, the want of
-// the row and the hold rule, at each event, clock tick and timer, as the
-// view does, for each input time, run length and clock phase.
+// runs. So this plays the turn through the view model, the want of the row
+// and the hold rule, at each event, clock tick and timer, as the view does,
+// for each input time, run length and clock phase.
 
 type Body = { type: string } & Record<string, unknown>
 type Event = { at: number; body: Body } | { at: number; delta: string }
@@ -33,15 +31,30 @@ const tokens = {
 }
 
 /**
- * A thought, a text of `textMs`, a Read that opens 3ms after the text ends,
- * gets its input `inputMs` after its open and runs `runMs`, then a thought
- * and the end of the turn.
+ * A thought of 300ms, a text of `textMs` (none at 0), a Read that opens 3ms
+ * after the step before it ends, gets its input `inputMs` after its open and
+ * runs `runMs`, then a thought of 1997ms and the end of the turn.
  */
 function turn(textMs: number, inputMs: number, runMs: number) {
   const said = 300 + textMs
   const open = said + 3
   const input = open + inputMs
   const end = input + runMs
+  const text: Event[] = [
+    { at: 300, body: { type: "step.start", step: 2, kind: "text" } },
+    { at: 300, delta: "I read the file now." },
+    {
+      at: said,
+      body: {
+        type: "step.end",
+        step: 2,
+        kind: "text",
+        status: "done",
+        durationMs: textMs,
+        text: "I read the file now.",
+      },
+    },
+  ]
   const events: Event[] = [
     { at: 0, body: { type: "user.message", text: "Look at it" } },
     {
@@ -65,19 +78,7 @@ function turn(textMs: number, inputMs: number, runMs: number) {
         durationMs: 300,
       },
     },
-    { at: 300, body: { type: "step.start", step: 2, kind: "text" } },
-    { at: 300, delta: "I read the file now." },
-    {
-      at: said,
-      body: {
-        type: "step.end",
-        step: 2,
-        kind: "text",
-        status: "done",
-        durationMs: textMs,
-        text: "I read the file now.",
-      },
-    },
+    ...(textMs === 0 ? [] : text),
     {
       at: open,
       body: {
@@ -146,7 +147,11 @@ function turn(textMs: number, inputMs: number, runMs: number) {
       },
     },
   ]
-  return { events, said, last: end + 2030 }
+  const thinking: [number, number][] = [
+    [0, 300],
+    [end + 3, end + 2000],
+  ]
+  return { events, said, thinking, last: end + 2030 }
 }
 
 function apply(log: ThreadLog, event: Event, seq: number): ThreadLog {
@@ -166,28 +171,46 @@ function apply(log: ThreadLog, event: Event, seq: number): ThreadLog {
 /**
  * What the row draws over time: each change, with its time. The view draws
  * again on each event, on each tick of its 1s clock (at `phase` in each
- * second), and when the timer of the hold wakes, 1ms past its edge.
+ * second), and when the timer of the hold wakes, 1ms past its edge. `times`
+ * is each draw of a label, its slot or its close, with the ms it shows.
+ * `held` is each draw of a label of a running turn that does not show the
+ * work time of the turn.
+ * `lag` sets the clock of the page back by that much at the input of the
+ * call, as a clock frame that comes late does (`clockOffsetMs`).
  */
-function play(textMs: number, inputMs: number, runMs: number, phase: number) {
-  const { events, said, last } = turn(textMs, inputMs, runMs)
+function play(
+  textMs: number,
+  inputMs: number,
+  runMs: number,
+  phase: number,
+  lag = 0,
+) {
+  const { events, said, thinking, last } = turn(textMs, inputMs, runMs)
   let log = initialThreadLog()
   let clock = 0
   let prev: LiveHold<LiveRow | null> | null = null
   let wake: number | null = null
   let index = 0
   let tick = phase
+  let offset = 0
   const drawn: { at: number; label: string }[] = []
+  const times: { at: number; ms: number }[] = []
+  const held: string[] = []
+  let lastRow: LiveRow | null = null
   for (let at = 0; at <= last + 1000;) {
     while (index < events.length && (events[index]?.at ?? Infinity) <= at) {
       const event = events[index]
       index += 1
       if (event !== undefined) log = apply(log, event, index)
+      if (event !== undefined && "body" in event) {
+        if (event.body.type === "tool.input") offset = -lag
+      }
     }
     if (at >= tick) {
       clock = at
       tick += 1000
     }
-    const view = threadTurns({ log, now: clock }).at(-1)
+    const view = threadTurns({ log, now: clock + offset }).at(-1)
     if (view === undefined) throw new Error("no turn")
     const want = liveWant(view)
     const {
@@ -202,6 +225,21 @@ function play(textMs: number, inputMs: number, runMs: number, phase: number) {
     prev = state
     wake = wakeAt === null ? null : wakeAt + 1
     const { shown } = state
+    // The ms of the row, as the live step draws it: the label, the faded
+    // slot, or the row that closes at the end.
+    const draw = liveDraw(state, want, view.workMs)
+    lastRow = drawnRow(lastRow, draw.row)
+    if (draw.mode !== "none" && lastRow !== null) {
+      if (times.at(-1)?.ms !== lastRow.ms) times.push({ at, ms: lastRow.ms })
+    }
+    if (
+      draw.row !== null &&
+      view.running &&
+      !view.waiting &&
+      draw.row.ms !== view.workMs
+    ) {
+      held.push(`${at}: ${draw.row.ms} for ${view.workMs}`)
+    }
     const label =
       shown.kind === "label" && shown.value !== null
         ? `${shown.value.verb} ${shown.value.argument}`.trim()
@@ -209,37 +247,77 @@ function play(textMs: number, inputMs: number, runMs: number, phase: number) {
     if (drawn.at(-1)?.label !== label) drawn.push({ at, label })
     at = Math.min(events[index]?.at ?? Infinity, tick, wake ?? Infinity)
   }
-  return { drawn, said }
+  return { drawn, said, thinking, times, held }
 }
 
 // Value: the model, the want of the row and the hold rule each have tests,
 // but the call is lost only by how they meet: the clock of the model, the
 // wait after a text, and the holds. One timing passed while the band of
 // lost calls only moved, so this sweeps the input time and the clock phase.
-test("a call that lasts its reveal always shows, and the row does not leave in the wait after a text", () => {
+// About 3.5s on an idle machine and up to 7.6s at a load of about 20, past bun's 5s default.
+test("a call that lasts its reveal always shows, no label shows while a text streams, Thinking only while a thought streams, and the clock of the row never goes back", () => {
   const lost: string[] = []
   const short: string[] = []
-  const left: string[] = []
-  for (const textMs of [277, 2000]) {
+  const overText: string[] = []
+  const overThought: string[] = []
+  const back: string[] = []
+  const held: string[] = []
+  for (const textMs of [0, 277, 2000]) {
     for (const runMs of [33, 97, 196, 354]) {
       for (let inputMs = 100; inputMs <= 3000; inputMs += 25) {
         for (let phase = 0; phase < 1000; phase += 100) {
-          const { drawn, said } = play(textMs, inputMs, runMs, phase)
+          const run = play(textMs, inputMs, runMs, phase)
+          const { drawn, said, thinking } = run
           const name = `text ${textMs}ms, input ${inputMs}ms, run ${runMs}ms, phase ${phase}ms`
+          // The clock of the row never goes back: not as a label holds in a
+          // gap, not in the faded slot, and not as the row closes at the end.
+          // A label that held drew the ms of its first show, back by as long
+          // as it had been up.
+          for (const [i, { at, ms }] of run.times.entries()) {
+            const before = run.times[i - 1]
+            if (before !== undefined && ms < before.ms) {
+              back.push(`${name}: ${before.ms} to ${ms} at ${at}`)
+            }
+          }
+          held.push(...run.held.map((entry) => `${name}: ${entry}`))
           const read = drawn.some(({ label }) => label.startsWith("Read"))
           if (inputMs + runMs > REVEAL_MS && !read) lost.push(name)
-          // No label shows for less than one fixation.
           for (const [i, { at, label }] of drawn.entries()) {
             const after = drawn[i + 1]
-            if (label === "blank" || label === "end" || after === undefined) {
-              continue
+            // No label shows for less than one fixation.
+            const word = !["text", "quiet", "end"].includes(label)
+            if (word && after !== undefined && after.at - at < GIVE_WAY_MS) {
+              short.push(`${name}: ${label}`)
             }
-            if (after.at - at < GIVE_WAY_MS) short.push(`${name}: ${label}`)
-          }
-          // The row does not go empty from the end of the text to the end of
-          // the turn.
-          if (drawn.some(({ at, label }) => at >= said && label === "blank")) {
-            left.push(name)
+            // The text takes the place of the row in its first frame, and no
+            // label comes back while it streams.
+            if (textMs > 0 && at >= 300 && at < said) {
+              if (at !== 300 || label !== "text")
+                overText.push(`${name}: ${at}`)
+            }
+            // "Thinking" first draws while a thought streams, and leaves at
+            // most one hold after the last thought it spans ends. Two thoughts
+            // with a gap under the reveal between them keep one row.
+            if (label === "Thinking") {
+              const until = after?.at ?? Infinity
+              const start = thinking.some(([from, to]) => at >= from && at < to)
+              const spans = thinking.findLast(([from]) => from < until)
+              const gaps = thinking.some(
+                ([, to], j) =>
+                  to >= at &&
+                  to < until &&
+                  (thinking[j + 1]?.[0] ?? Infinity) - to > REVEAL_MS &&
+                  until > to + MIN_DISPLAY_MS,
+              )
+              if (
+                !start ||
+                gaps ||
+                spans === undefined ||
+                until > spans[1] + MIN_DISPLAY_MS
+              ) {
+                overThought.push(`${name}: ${at}-${until}`)
+              }
+            }
           }
         }
       }
@@ -247,5 +325,33 @@ test("a call that lasts its reveal always shows, and the row does not leave in t
   }
   expect(lost).toEqual([])
   expect(short).toEqual([])
-  expect(left).toEqual([])
+  expect(overText).toEqual([])
+  expect(overThought).toEqual([])
+  expect({ back: back.slice(0, 3), held: held.slice(0, 3) }).toEqual({
+    back: [],
+    held: [],
+  })
+}, 30_000)
+
+// Value: a clock frame that comes late sets the clock of the page back, and
+// the work time of the turn with it. The row keeps its highest time
+// (`drawnRow`), so its clock does not go back.
+test("the clock of the row never goes back when a late clock frame sets the clock of the page back", () => {
+  const back: string[] = []
+  for (const lag of [100, 400, 900]) {
+    for (const inputMs of [100, 700, 1500]) {
+      for (let phase = 0; phase < 1000; phase += 100) {
+        const run = play(277, inputMs, 1200, phase, lag)
+        for (const [i, { at, ms }] of run.times.entries()) {
+          const before = run.times[i - 1]
+          if (before !== undefined && ms < before.ms) {
+            back.push(
+              `lag ${lag}ms, input ${inputMs}ms, phase ${phase}ms: ${before.ms} to ${ms} at ${at}`,
+            )
+          }
+        }
+      }
+    }
+  }
+  expect(back.slice(0, 3)).toEqual([])
 })

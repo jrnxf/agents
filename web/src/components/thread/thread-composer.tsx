@@ -149,7 +149,7 @@ export function ThreadComposer({
   client: ProtocolClient
   threadId: string
 }) {
-  const { log, turns } = useThreadView()
+  const { log, turns, toEnd } = useThreadView()
   const state = log.state
   const controls = composerControls(state)
   const turn = cancelTurnOf(turns)
@@ -533,6 +533,8 @@ export function ThreadComposer({
       state: "sending",
       reason: null,
     })
+    // Comparable chats show a sent message at its end, also after a scroll up.
+    toEnd()
     field.current?.focus()
   }
 
@@ -711,6 +713,9 @@ export function ThreadComposer({
       onChange={setText}
       threadId={threadId}
       commands={state?.commands}
+      findFiles={(q, signal) =>
+        client.files(threadId, q, signal).then((answer) => answer.files)
+      }
       phone={phone}
       addFiles={addFiles}
       label="Message"
@@ -750,7 +755,11 @@ export function ThreadComposer({
                     }
                   : undefined
               }
-              onRetry={() => void dispatch(retryOutgoing(message))}
+              onRetry={() => {
+                // A retry is a send again, so it shows at the end too.
+                toEnd()
+                void dispatch(retryOutgoing(message))
+              }}
               onRemove={() => putBack(message)}
             />
           )

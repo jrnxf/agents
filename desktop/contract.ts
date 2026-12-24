@@ -95,6 +95,30 @@ export const APP_ICONS = [
 
 export type AppIcon = (typeof APP_ICONS)[number]
 
+/**
+ * An app of "Open in" (desktop shell issue 17): an installed editor, or
+ * Finder. `icon` is the app's own icon as a data URL, or null.
+ */
+export type Editor = { id: string; name: string; icon: string | null }
+
+/**
+ * What the window asks "Open in" to open. The main process takes the
+ * folder of the thread from the runner of this Mac, never from the window.
+ * With no `path` it opens that folder. `path` is relative to the top of the
+ * repository (`base: "top"`, a Changes row) or to the folder of the thread
+ * (`base: "folder"`, a link in a message), or absolute.
+ */
+export type OpenInEditorRequest = {
+  thread: string
+  editor: string
+  path?: string
+  line?: number
+  base?: "top" | "folder"
+}
+
+/** The answer of `openInEditor`. `code` says why nothing opened. */
+export type OpenInEditorResult = { ok: true } | { ok: false; code: string }
+
 /** Ends a subscription of an `on…` call. */
 export type Unsubscribe = () => void
 
@@ -183,6 +207,12 @@ export type ShellApi = {
   // The app icon setting (desktop shell spec 5.25).
   /** Sets the Dock tile to the icon, and keeps it for the next start. */
   setAppIcon(icon: AppIcon): Promise<void>
+
+  // Issue 17.
+  /** The apps of "Open in" on this Mac, in the order of the menu. */
+  listEditors(): Promise<Editor[]>
+  /** Opens the folder of a thread, or one file in it, in an app. */
+  openInEditor(request: OpenInEditorRequest): Promise<OpenInEditorResult>
 }
 
 /**
@@ -201,6 +231,7 @@ export const MENU_COMMANDS = [
   "back",
   "forward",
   "key-list",
+  "terminal",
 ] as const
 
 export type MenuCommand = (typeof MENU_COMMANDS)[number]

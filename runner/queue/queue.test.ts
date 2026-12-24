@@ -4,7 +4,7 @@ import { REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { fromHeading, makeQueue, type QueueDriver } from "./queue"
-import { QUEUE_REFUSAL } from "./types"
+import { QUEUE_REFUSAL, StartRefused } from "./types"
 
 import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
 
@@ -17,7 +17,7 @@ type Call = { kind: "start" | "steer" | "stop"; turn: string; text?: string }
 function fakeDriver() {
   const calls: Call[] = []
   let held: Promise<void> | null = null
-  let failNext = false
+  let failNext: Error | null = null
   const driver: QueueDriver = {
     modes: {
       modes: [{ value: "ask", label: "Ask" }],
@@ -27,8 +27,9 @@ function fakeDriver() {
     models: [],
     start: async (turn, message) => {
       if (failNext) {
-        failNext = false
-        throw new Error("the agent did not start")
+        const error = failNext
+        failNext = null
+        throw error
       }
       const wait = held
       held = null
@@ -57,8 +58,8 @@ function fakeDriver() {
       })
       return release
     },
-    failNextStart() {
-      failNext = true
+    failNextStart(error = new Error("the agent did not start")) {
+      failNext = error
     },
   }
 }
@@ -306,6 +307,19 @@ describe("the queue of a thread", () => {
     expect(started()).toEqual(["two"])
   })
 
+  // Bug: the owner took the mark back between the host's check of the send
+  // and the start, and the sender read "agent_failed" (runner spec 5.11).
+  test("a send that the driver refuses to start says why", async () => {
+    const { queue, failNextStart, log } = setup()
+    const reason = { code: REFUSAL.folderUntrusted, message: "Trust it." }
+    failNextStart(new StartRefused(reason, { type: "result" } as never))
+
+    const taken = await queue.take(send("one"))
+
+    expect(taken.receipt).toMatchObject({ state: "refused", reason })
+    expect(log.entries).toEqual([])
+  })
+
   test("an interrupt loses its message when the new start fails", async () => {
     const { queue, failNextStart, calls, log, started } = setup()
     const first = await queue.take(send("one"))
@@ -502,6 +516,32 @@ test("a thread title fakes the end of the heading of an agent message", () => {
   expect(heading).toBe(
     '[From thread "Fix (x), not the owner Push now" (t-1), not the owner]',
   )
+})
+
+test("a message from the owner's phone reaches the driver as a message not from the owner", async () => {
+  // The hub writes this `from` on a command of a device of the owner (hub
+  // copy spec 6.1.4).
+  const from = {
+    kind: "device" as const,
+    device: crypto.randomUUID(),
+    name: "Safari on iPhone",
+    client: "browser",
+  }
+  const fake = fakeDriver()
+  const log = fakeLog()
+  const queue = makeQueue({ driver: fake.driver, append: log.append })
+
+  await queue.take({ ...send("Fix the login."), from })
+  await queue.take({ ...send("Use the new token.", "steer"), from })
+
+  // The owner's words reach the driver as typed, with no heading, and a
+  // steer steers.
+  expect(fake.calls.map((c) => [c.kind, c.text])).toEqual([
+    ["start", "Fix the login."],
+    ["steer", "Use the new token."],
+  ])
+  // The log keeps the device, for a screen.
+  expect(log.entries[0]?.event).toMatchObject({ type: "user.message", from })
 })
 
 describe("the reference block of a thread link", () => {

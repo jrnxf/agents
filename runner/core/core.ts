@@ -18,12 +18,16 @@ import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { repositoryKey, type GithubClient } from "../github/client"
+import { ownerCommit } from "../github/commit"
 import { providerModes } from "../providers"
 import {
   makeAcpAgents,
   type AcpAgents,
   type CheckAcpAgent,
 } from "../providers/acp"
+import { makeRepositories, type Repositories } from "../repositories/list"
+import { realFolder } from "../repositories/path"
+import { threadFolders, writerOf } from "../repositories/thread-folders"
 import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
@@ -34,6 +38,7 @@ import {
   type ThreadHost,
 } from "../thread/host"
 import { makeSystemProcesses, type ProcessTable } from "../thread/process"
+import { causeId } from "../tools/ids"
 import { callerRank } from "../tools/modes"
 import { startWatch, type Watch, type WatchPace } from "../watch/watch"
 import { makeChildren, type Children } from "./children"
@@ -85,6 +90,12 @@ export type RunnerOptions = {
       files: string
       /** The ACP agents of the owner (more drivers spec 5.10). */
       agents: AcpAgents
+      /**
+       * True when the folder of the place is gone, or lies inside the folder
+       * of another thread, whose agent can write it (runner issue 33). False
+       * for a place with no folder. Read at each start of an agent.
+       */
+      insideOtherThread: () => boolean
     },
   ) => Driver
   /**
@@ -237,6 +248,11 @@ export type Runner = {
    */
   readonly recovered: Promise<void>
   /**
+   * The repository list and the trust marks (runner spec 5.11). Only the
+   * socket reaches it (rule 9): no command sets a mark.
+   */
+  readonly repositories: Repositories
+  /**
    * Stops each thread host in parallel, then the keep-awake and the store.
    * It writes no result: a cut turn resumes at the next start (spec 5.5).
    * A second call gets the same promise.
@@ -343,6 +359,22 @@ export function keyedSettingsPatch(
   return { ...patch, repositories }
 }
 
+/**
+ * True when the real path of `folder` is gone, or lies strictly inside the
+ * folder of another thread that is not archived (runner issue 33). A thread
+ * in the same folder does not count. False for no folder.
+ */
+function insideOtherThread(
+  store: Pick<Store, "threads">,
+  folder: string | undefined,
+): boolean {
+  if (folder === undefined) return false
+  const real = realFolder(folder)
+  if (real === null) return true
+  const others = threadFolders(store).filter((other) => other !== real)
+  return writerOf(others, real) !== null
+}
+
 export function startRunner(options: RunnerOptions): Runner {
   // Private to the runner, not in a shared temp folder (runner spec 5.3).
   const records = join(options.folder, "shells")
@@ -351,6 +383,14 @@ export function startRunner(options: RunnerOptions): Runner {
     folder: options.folder,
     ...(options.now ? { now: options.now } : {}),
   })
+  const repositories = makeRepositories(store, {
+    // Claude Code reads the trust of a folder at the start of a session, so
+    // a turn that runs keeps the hooks it read. Stop it (runner spec 5.11).
+    onMarkGone: () => stopUntrustedTurns(),
+  })
+  // The marks of the first start hold no repository: read each one now, in
+  // the background. A stop during it ends the reads.
+  void repositories.fill().catch(() => {})
   // The keep-awake acts on the setting that the store keeps, so a change
   // holds after a restart (desktop shell spec 5.14).
   const keepAwake = options.keepAwake ?? makeKeepAwake()
@@ -487,6 +527,52 @@ export function startRunner(options: RunnerOptions): Runner {
     }
   }
 
+  /**
+   * A trust mark went: in each thread whose folder no mark covers now, the
+   * queue empties, the turn stops, and the tasks of the agent in the
+   * background end, as a session keeps the hooks that it read at its start.
+   * A queued message that failed to start waits with no turn, and must not
+   * start later in a folder that the owner no longer trusts. The command id
+   * comes from the cause, so a second call for the same turn gets the first
+   * receipt.
+   */
+  function stopUntrustedTurns() {
+    if (stopped) return
+    const trust = new Map<string, boolean>()
+    for (const thread of list.summaries()) {
+      const host = hosts.get(thread.id)
+      const folder = thread.place.folder
+      if (host === undefined || folder === undefined) continue
+      const kept =
+        trust.get(folder) ?? repositories.trusted(folder).kind === "trusted"
+      trust.set(folder, kept)
+      if (kept) continue
+      const { turn } = thread
+      const queued = turn === undefined ? host.state().queued : []
+      void (async () => {
+        for (const message of queued) {
+          await command({
+            id: causeId(`untrust:${thread.id}:${message.id}`),
+            thread: thread.id,
+            type: "queue.remove",
+            queued: message.id,
+          })
+        }
+        if (turn !== undefined) {
+          await command({
+            id: causeId(`untrust:${thread.id}:${turn}`),
+            thread: thread.id,
+            type: "turn.cancel",
+            turn,
+          })
+        }
+        await host.endTasks()
+      })().catch(() => {
+        console.log(`The stop of the thread ${thread.id} failed.`)
+      })
+    }
+  }
+
   /** The pull requests of a thread, while the watch has a sign-in. */
   function pullRequestsOf(thread: string): Pick<ThreadSummary, "pullRequests"> {
     const pullRequests = watch?.pullRequests(thread)
@@ -518,7 +604,9 @@ export function startRunner(options: RunnerOptions): Runner {
   function makeHost(thread: string): ThreadHost {
     const host = makeThreadHost({
       ...(watch ? { pullRequest: watch.command } : {}),
+      git: ownerCommit,
       store,
+      repositories,
       files: attachments,
       thread,
       copies,
@@ -528,6 +616,7 @@ export function startRunner(options: RunnerOptions): Runner {
           records,
           files: copies.folder(thread),
           agents: acpAgents,
+          insideOtherThread: () => insideOtherThread(store, input.place.folder),
         })
         modes.set(thread, providerModes(input.provider, driver.modes))
         models.set(thread, driver.models)
@@ -882,6 +971,7 @@ export function startRunner(options: RunnerOptions): Runner {
     recovered,
     children,
     pulls,
+    repositories,
     shows,
     attachments,
     acpAgents,

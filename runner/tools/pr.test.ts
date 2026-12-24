@@ -17,7 +17,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { startRunner, type Runner } from "../core/core"
@@ -26,6 +25,7 @@ import { makeGithubClient } from "../github/client"
 import { makeFakeGh, type FakeGh } from "../github/fake-gh"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
+import { markableTempdir } from "../repositories/markable-temp"
 import { threadTools } from "./index"
 
 import type { Command } from "@jrnxf/agents/chat/protocol"
@@ -92,7 +92,7 @@ type Setup = {
  * ssh, and its fake ssh serves the bare repositories of `serve/`.
  */
 function setup(): Setup {
-  const root = mkdtempSync(join(tmpdir(), "pr-tools-"))
+  const root = mkdtempSync(join(markableTempdir(), "pr-tools-"))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   const serve = join(root, "serve")
   const remote = join(serve, "acme", "widgets.git")
@@ -212,6 +212,7 @@ async function waitFor(check: () => boolean, what: string) {
 /** A thread in the folder whose turn stands still. */
 async function thread(s: Setup, permissionMode = "default"): Promise<string> {
   const id = crypto.randomUUID()
+  await s.runner.repositories.add(s.work, true)
   const command: Command = {
     id: crypto.randomUUID(),
     thread: id,
@@ -412,9 +413,14 @@ test("pr.open runs the SSH command of the folder", async () => {
 
   expect(existsSync(mark)).toBe(false)
   expect(tip(s.remote, "feature")).toBe(git(s.work, "rev-parse", "HEAD"))
-  expect(git(s.work, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe(
-    "origin/feature",
-  )
+  expect(
+    git(
+      s.work,
+      "for-each-ref",
+      "--format=%(upstream:short)",
+      "refs/heads/feature",
+    ),
+  ).toBe("origin/feature")
 })
 
 test("pr.open runs a pre-push hook that the agent wrote", async () => {
@@ -431,6 +437,24 @@ test("pr.open runs a pre-push hook that the agent wrote", async () => {
   // The push itself goes through: only the hook must not run.
   expect(tip(s.remote, "feature")).not.toBeNull()
   expect(existsSync(mark)).toBe(false)
+})
+
+test("pr.open runs a config hook that the agent wrote", async () => {
+  // Bug: git 2.54 runs a hook of the config (`hook.<name>.command`) despite
+  // `core.hooksPath=/dev/null`, so the upstream ref write ran it. A hook
+  // added after the list call still runs, so the runner writes no ref.
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  const mark = join(s.root, "hook-ran")
+  git(s.work, "config", "hook.mark.command", `touch ${JSON.stringify(mark)}`)
+  git(s.work, "config", "hook.mark.event", "reference-transaction")
+
+  await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(tip(s.remote, "feature")).not.toBeNull()
+  expect(existsSync(mark)).toBe(false)
+  expect(git(s.work, "for-each-ref", "refs/remotes/origin/feature")).toBe("")
 })
 
 test("pr.open moves a branch of the remote that is not the default one", async () => {
@@ -591,7 +615,8 @@ test("a failure to set the upstream after a push blocks pull request creation", 
   const s = setup()
   const id = await thread(s)
   feature(s)
-  git(s.work, "config", "--unset-all", "remote.origin.fetch")
+  // A held lock of the config fails the upstream write, after the push.
+  writeFileSync(join(s.work, ".git", "config.lock"), "")
 
   const opened = await call(s, id, "open", { title: "Fix the widgets" })
 

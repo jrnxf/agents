@@ -34,6 +34,8 @@ import {
   type FakeTurn,
 } from "../drivers/fake"
 import { installCodex } from "../providers/codex"
+import { makeRepositories } from "../repositories/list"
+import { markableTempdir } from "../repositories/markable-temp"
 import { RESTART_SUBTYPE } from "../restart/rule"
 import { openStore, STORE_FILE, type Store } from "../store/store"
 import { HOST_REFUSAL, makeThreadHost, PAUSED_REASON } from "../thread/host"
@@ -424,6 +426,7 @@ describe("the thread host", () => {
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
+        projectSettings: () => true,
       })
     const runner = await h.start()
     const { permissionMode: _, ...noMode } = {
@@ -460,6 +463,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -1064,6 +1068,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -1229,10 +1234,14 @@ describe("the thread host", () => {
       kind: "start",
       message: { attachments: [{ id: small.id }, { id: big.id }] },
     })
-    const over = (attachments: AttachmentRef[]): Command => ({
-      ...send(h, "over"),
-      draft: { id: crypto.randomUUID(), text: "over", attachments },
-    })
+    const over = (attachments: AttachmentRef[]): Command => {
+      const command = send(h, "over")
+      if (command.type !== "message.send") throw new Error("Not a send.")
+      return {
+        ...command,
+        draft: { id: crypto.randomUUID(), text: "over", attachments },
+      }
+    }
     for (const [attachments, code] of [
       [Array.from({ length: 101 }, () => small), REFUSAL.attachmentsTooLarge],
       // 81 MiB in all, from the sizes of the rows.
@@ -1301,6 +1310,7 @@ describe("the thread host", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -1475,6 +1485,7 @@ describe("the thread host", () => {
     const drivers: FakeDriver[] = []
     const host = makeThreadHost({
       store: failing,
+      repositories: makeRepositories(store),
       thread,
       processes: fakeProcesses().table,
       makeDriver({ sink }) {
@@ -1522,6 +1533,36 @@ describe("the thread host", () => {
       await host.close()
       store.close()
     }
+  })
+
+  // Owner git spec 5.2: no owner commit lands in the middle of a turn.
+  test("a git command during a running turn runs", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const gitCommit = () =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "git.commit",
+        paths: ["a.txt"],
+        message: "Owner commit",
+        head: "0".repeat(40),
+      })
+
+    expect(await gitCommit()).toMatchObject({
+      state: "refused",
+      reason: { code: "turn_running" },
+    })
+
+    driver(h).release()
+    await stateIs(h, "idle")
+    // The thread has no folder: the core wired the owner commit.
+    expect(await gitCommit()).toMatchObject({
+      state: "refused",
+      reason: { code: "git_failed" },
+    })
   })
 })
 
@@ -1571,7 +1612,7 @@ describe("the runner core", () => {
   // edit: no frame carried the changes of its place.
   test("the stream of a thread in a git folder carries its changes, and the log does not", async () => {
     const h = harness()
-    const place = mkdtempSync(join(tmpdir(), "runner-core-place-"))
+    const place = mkdtempSync(join(markableTempdir(), "runner-core-place-"))
     folders.push(place)
     const git = (...args: string[]) =>
       Bun.spawnSync(
@@ -1583,6 +1624,7 @@ describe("the runner core", () => {
     git("add", "-A")
     git("commit", "-q", "-m", "start")
     const runner = await h.start()
+    await runner.repositories.add(place, true)
     await runner.command({ ...create(h, "edit"), place: { folder: place } })
     await driver(h).held()
 
@@ -1867,6 +1909,7 @@ describe("the runner core", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => ({}),
         query: sdk.query,
@@ -2905,6 +2948,7 @@ describe("the clean stop", () => {
     let stopAsked = false
     const host = makeThreadHost({
       store,
+      repositories: makeRepositories(store),
       thread,
       processes: fakeProcesses().table,
       makeDriver({ sink }) {
@@ -3090,6 +3134,42 @@ test("a create with an effort at the start of the runner is refused", async () =
   expect(receipt.state).toBe("accepted")
 })
 
+// Bug: a thread in a folder below the folder of another thread trusts its
+// folder for Codex, so a `.codex/config.toml` that the other thread wrote
+// there loads, widens the sandbox and starts an MCP command (runner issue
+// 33).
+test("a thread inside the folder of another thread is inside for its driver", async () => {
+  const h = harness()
+  const outer = mkdtempSync(join(markableTempdir(), "runner-core-outer-"))
+  folders.push(outer)
+  Bun.spawnSync(["git", "init", "-q"], { cwd: outer })
+  mkdirSync(join(outer, "sub"))
+  const inside = new Map<string, () => boolean>()
+  h.make = (input) => {
+    inside.set(input.thread, input.insideOtherThread)
+    const made = makeFakeDriver({ sink: input.sink, script: holdTurn })
+    h.drivers.push(made)
+    return made
+  }
+  const runner = await h.start()
+  await runner.repositories.add(outer, true)
+  const open = async (folder: string) => {
+    const thread = crypto.randomUUID()
+    const receipt = await runner.command({
+      ...create({ thread }, "Hi."),
+      place: { folder },
+    })
+    expect(receipt.state).toBe("accepted")
+    return inside.get(thread)?.() ?? null
+  }
+
+  expect(await open(outer)).toBe(false)
+  expect(await open(join(outer, "sub"))).toBe(true)
+  // A second thread in the same folder writes nothing that the first does
+  // not, so it does not count.
+  expect(await open(outer)).toBe(false)
+})
+
 describe("the task turn", () => {
   // Bug: a message of the owner during a turn that the agent started by
   // itself at the end of a task went into that turn, so two answers mixed
@@ -3159,6 +3239,7 @@ describe("the task turn", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -3204,6 +3285,7 @@ describe("the task turn", () => {
       makeClaudeDriver({
         sink,
         cwd: h.folder,
+        projectSettings: () => true,
         dataFolder: h.folder,
         options: () => claudeThreadOptions(settings()),
         query: sdk.query,
@@ -3295,6 +3377,59 @@ describe("the task turn", () => {
     await runner.command(create(other, "b"))
     await driver(h).held()
     expect(runner.state(other.thread)?.commands).toEqual(second)
+  })
+
+  // The Claude driver sends its list again at the init of each turn, and an ACP
+  // agent may send the same list again. Only a new list is news, as in the
+  // Claude ACP adapter, so a repeated list must not wake the hub line.
+  test("a repeated identical list of the driver changes nothing", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    let changes = 0
+    const stop = runner.watch(() => {
+      changes += 1
+    })
+    const list = [
+      { name: "compact", description: "Compact.", source: "agent" as const },
+    ]
+    driver(h).reportCommands(list)
+    driver(h).reportCommands(list.map((row) => ({ ...row })))
+    stop()
+    expect(changes).toBe(1)
+    expect(runner.state(h.thread)?.commands).toEqual(list)
+  })
+
+  // Bug: a new list of the driver sent no state frame, so a client of the
+  // local stream saw the new menu only at the next commit of the thread.
+  test("a new list of the driver reaches an open stream at once", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const follow = runner.follow(h.thread, null)
+    if (follow === null) throw new Error("The core holds no such thread.")
+    const frames = follow.frames[Symbol.asyncIterator]()
+    for (;;) {
+      const next = await frames.next()
+      if (next.done === true) throw new Error("The stream ended.")
+      if (next.value.type === "live") break
+    }
+    const list = [
+      { name: "compact", description: "Compact.", source: "agent" as const },
+    ]
+    driver(h).reportCommands(list)
+    driver(h).reportCommands(list.map((row) => ({ ...row })))
+    follow.close()
+    const lists: unknown[] = []
+    for (let next = await frames.next(); next.done !== true;) {
+      const frame = next.value
+      if (frame.type === "state" && frame.state.commands !== undefined)
+        lists.push(frame.state.commands)
+      next = await frames.next()
+    }
+    expect(lists).toEqual([list])
   })
 
   // Bug: an OpenCode command file with a 5 MB description went whole into the
@@ -3410,6 +3545,7 @@ describe("the summary facts", () => {
     ]) {
       side.exec(`DROP TABLE ${table}`)
     }
+    side.exec("DROP TABLE repositories")
     side.exec("DROP TABLE repository_settings")
     side.exec("ALTER TABLE settings DROP COLUMN keep_awake")
     side.exec("ALTER TABLE settings DROP COLUMN resume_cut_turn")
@@ -3438,5 +3574,168 @@ describe("the summary facts", () => {
       limit: null,
       stateSince: expect.any(Number),
     })
+  })
+})
+
+describe("the slash menu rows of a driver", () => {
+  // Bug: a driver row with a name or a description that is not a string
+  // threw in the cleaner of the slash menu, and a name of one invisible
+  // character showed a blank `/` row that can pass for another command.
+  test("a bad row of a driver neither throws nor shows", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const bad = (row: Record<string, unknown>) => row as unknown as SlashCommand
+    driver(h).reportCommands([
+      bad({ name: 5, description: "A number name.", source: "agent" }),
+      bad({ name: undefined, description: "No name.", source: "agent" }),
+      bad({ name: "number-text", description: 7, source: "agent" }),
+      bad({
+        name: "object-hint",
+        description: "Kept.",
+        hint: {},
+        source: "agent",
+      }),
+      { name: "ㅤ", description: "A Hangul filler.", source: "agent" },
+      { name: "a⠀b", description: "A braille blank.", source: "agent" },
+      { name: "a\uD800", description: "A lone surrogate.", source: "agent" },
+      { name: "plain", description: "A command.", source: "agent" },
+    ])
+    expect(runner.state(h.thread)?.commands).toEqual([
+      { name: "object-hint", description: "Kept.", source: "agent" },
+      { name: "plain", description: "A command.", source: "agent" },
+    ])
+  })
+})
+
+describe("the value cap of an option", () => {
+  // Bug: the runner took a model or a mode of any length, and the state
+  // carries it whole to the hub, which closes a frame over 4 MB. A value
+  // over the cap is refused whole, never cut.
+  test("a model or mode value over 256 code points is refused whole", async () => {
+    // Each emoji is two UTF-16 units and one code point.
+    const atCap = "\u{1F600}".repeat(256)
+    const overCap = `${atCap}\u{1F600}`
+    const h = harness()
+    const runner = await h.start()
+    const tooLong = await runner.command({ ...create(h, "a"), model: overCap })
+    expect(tooLong.state).toBe("refused")
+    const modeTooLong = await runner.command({
+      ...create(h, "a"),
+      permissionMode: overCap,
+    })
+    expect(modeTooLong.state).toBe("refused")
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const set = (value: string) =>
+      runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "option.set",
+        option: "model",
+        value,
+      })
+    const model = () =>
+      runner.state(h.thread)?.options.find((o) => o.id === "model")?.value
+    expect((await set(overCap)).state).toBe("refused")
+    expect(model()).toBe("m")
+    expect((await set(atCap)).state).not.toBe("refused")
+    expect(model()).toBe(atCap)
+  })
+
+  // Bug: a value saved before the cap came back whole on a restart, in the
+  // state and in the settings that the driver reads.
+  test("a saved value over the cap reads as the default of the agent", async () => {
+    const overCap = "\u{1F600}".repeat(257)
+    const h = harness()
+    // The settings function that the runner hands the driver.
+    let read = null as
+      | Parameters<RunnerOptions["makeDriver"]>[0]["settings"]
+      | null
+    h.make = ({ sink, settings }) => {
+      read = settings
+      const fake = makeFakeDriver({ sink, script: (r) => h.script(r) })
+      h.drivers.push(fake)
+      return fake
+    }
+    const runner = await h.start()
+    await runner.command(create(h, "first"))
+    await driver(h).held()
+    driver(h).release()
+    await waitFor(() => runner.state(h.thread)?.state === "idle", "a ends")
+    await h.runner.stop()
+    // The store as a runner before the cap left it.
+    const side = new Database(join(h.folder, STORE_FILE))
+    const rows = side
+      .query("SELECT seq, body FROM entries WHERE thread = ?")
+      .all(h.thread) as { seq: number; body: string }[]
+    for (const row of rows) {
+      const entry = JSON.parse(row.body) as Entry
+      if (entry.event.type !== "thread.start") continue
+      const event = { ...entry.event, model: overCap, permissionMode: overCap }
+      side
+        .query("UPDATE entries SET body = ? WHERE thread = ? AND seq = ?")
+        .run(JSON.stringify({ ...entry, event }), h.thread, row.seq)
+    }
+    side.close()
+
+    const restarted = await h.start()
+    await restarted.ready
+    const value = (id: string) =>
+      restarted.state(h.thread)?.options.find((o) => o.id === id)?.value
+    expect(value("model")).toBe("")
+    expect(value("permissionMode")).toBe("")
+    await restarted.command(send(h, "second"))
+    await driver(h).held()
+    const settings = read?.()
+    expect(settings).toMatchObject({ model: "", permissionMode: "" })
+    // The Claude driver maps "" to no model and no mode, so Claude Code
+    // takes its own.
+    expect(
+      claudeThreadOptions(settings ?? { model: "x", permissionMode: "x" }),
+    ).toEqual({})
+    driver(h).release()
+    await waitFor(() => restarted.state(h.thread)?.state === "idle", "b ends")
+    // Bug: a saved thread.update over the cap came back whole too. The
+    // runner writes one row for each option, and the store then gets the
+    // long values, as a runner before the cap left them.
+    const option = (id: "model" | "permissionMode", value: string) =>
+      restarted.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "option.set",
+        option: id,
+        value,
+      })
+    expect((await option("model", "m2")).state).toBe("accepted")
+    expect((await option("permissionMode", "plan")).state).toBe("accepted")
+    await h.runner.stop()
+    const again = new Database(join(h.folder, STORE_FILE))
+    const updates = again
+      .query("SELECT seq, body FROM entries WHERE thread = ?")
+      .all(h.thread) as { seq: number; body: string }[]
+    let rewrote = 0
+    for (const row of updates) {
+      const entry = JSON.parse(row.body) as Entry
+      if (entry.event.type !== "thread.update") continue
+      const event = {
+        ...entry.event,
+        ...("model" in entry.event ? { model: overCap } : {}),
+        ...("permissionMode" in entry.event ? { permissionMode: overCap } : {}),
+      }
+      again
+        .query("UPDATE entries SET body = ? WHERE thread = ? AND seq = ?")
+        .run(JSON.stringify({ ...entry, event }), h.thread, row.seq)
+      rewrote += 1
+    }
+    again.close()
+    expect(rewrote).toBe(2)
+    const third = await h.start()
+    await third.ready
+    const now = (id: string) =>
+      third.state(h.thread)?.options.find((o) => o.id === id)?.value
+    expect(now("model")).toBe("")
+    expect(now("permissionMode")).toBe("")
   })
 })

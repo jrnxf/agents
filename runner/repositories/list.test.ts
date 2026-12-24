@@ -1,0 +1,2269 @@
+// The tests of the trust mark (runner issue 12, runner spec 5.11). A hook or
+// an MCP server of a folder runs code on the Mac on the first turn, so the
+// thread host refuses `thread.create` in a folder that the owner did not
+// trust. Each test runs the core with the fake driver, and sends commands as
+// the app does (the socket) and as the line to the hub will (`command` of
+// the core).
+import {
+  PROTOCOL_VERSION,
+  REFUSAL,
+  type Command,
+  type Receipt,
+  type Repository,
+} from "@jrnxf/agents/chat/protocol"
+import { Database } from "bun:sqlite"
+import { afterEach, describe, expect, mock, test } from "bun:test"
+import { spawnSync } from "node:child_process"
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { homedir, tmpdir, userInfo } from "node:os"
+import { basename, dirname, join, relative } from "node:path"
+
+import { startRunner, type Runner } from "../core/core"
+import {
+  makeFakeDriver,
+  stoppedResult,
+  type FakeDriver,
+  type FakeTurn,
+} from "../drivers/fake"
+import { startServer } from "../server/server"
+import { openStore, STORE_FILE, type Store } from "../store/store"
+import { FolderTooWide, makeRepositories } from "./list"
+import { markableTempdir } from "./markable-temp"
+import { aclWrite, privateGroup } from "./owner"
+import { canHoldMark, LOADED_LIMIT } from "./path"
+
+const cleanups: (() => void | Promise<void>)[] = []
+
+/**
+ * A turn that stands still until the test ends. A start saves a session, so
+ * a kill leaves a cut turn that can resume.
+ */
+const holdTurn = ({
+  kind,
+}: {
+  kind: "start" | "task" | "resume"
+}): FakeTurn => ({
+  steps: [
+    ...(kind === "start"
+      ? [
+          {
+            kind: "event" as const,
+            event: {
+              type: "run.start" as const,
+              model: "m",
+              tools: [],
+              sessionId: "sess-1",
+              resumed: false,
+            },
+          },
+          { kind: "saved" as const, data: { sessionId: "sess-1" } },
+        ]
+      : []),
+    { kind: "hold" as const },
+  ],
+  result: { ...stoppedResult, status: "success", subtype: "success" },
+})
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).toReversed()) await cleanup()
+})
+
+/** A new folder, at its real path (the temp folder of macOS is a link). */
+function tempFolder(prefix: string): string {
+  const folder = realpathSync(mkdtempSync(join(markableTempdir(), prefix)))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  return folder
+}
+
+/**
+ * A new folder strictly below the home folder, at its real path. The first
+ * start marks only such a folder. The rule and this helper both read
+ * `homedir()`, which follows `HOME`, so they agree on the home folder.
+ */
+function homeFolder(prefix: string): string {
+  const folder = realpathSync(mkdtempSync(join(homedir(), prefix)))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  return folder
+}
+
+type Harness = {
+  /** The folder of the store. */
+  folder: string
+  core: Runner
+  /** Each driver that the core made, in order. */
+  drivers: FakeDriver[]
+  /** One request on the socket, as the app sends it. */
+  socket(
+    path: string,
+    init?: { method?: string; body?: unknown },
+  ): Promise<Response>
+}
+
+function harness(
+  folder = tempFolder("runner-trust-"),
+  script: Parameters<typeof makeFakeDriver>[0]["script"] = holdTurn,
+): Harness {
+  const drivers: FakeDriver[] = []
+  const core = startRunner({
+    folder,
+    makeDriver: ({ sink }) => {
+      const fake = makeFakeDriver({ sink, script })
+      drivers.push(fake)
+      return fake
+    },
+    keepAwake: { setTurns() {}, stop() {} },
+  })
+  cleanups.push(() => core.stop())
+  const server = startServer({ folder, core, name: "test mac" })
+  cleanups.push(() => server.stop())
+  return {
+    folder,
+    core,
+    drivers,
+    socket: (path, init = {}) =>
+      fetch(`http://runner${path}`, {
+        method: init.method ?? "GET",
+        headers: {
+          "Protocol-Version": String(PROTOCOL_VERSION),
+          "content-type": "application/json",
+        },
+        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+        unix: server.path,
+      } as RequestInit),
+  }
+}
+
+function create(
+  core: Runner,
+  folder: string,
+  more: Record<string, unknown> = {},
+): Command {
+  return {
+    id: crypto.randomUUID(),
+    thread: crypto.randomUUID(),
+    type: "thread.create",
+    runner: core.id,
+    place: { folder },
+    provider: "fake",
+    model: "m",
+    permissionMode: "default",
+    message: { id: crypto.randomUUID(), text: "Go." },
+    ...more,
+  } as Command
+}
+
+/** Sends a command on the socket, as the app does. */
+async function sendOnSocket(h: Harness, command: Command): Promise<Receipt> {
+  const answer = await h.socket(`/v1/threads/${command.thread}/commands`, {
+    method: "POST",
+    body: command,
+  })
+  expect(answer.status).toBe(200)
+  return (await answer.json()) as Receipt
+}
+
+async function trust(h: Harness, folder: string): Promise<Repository> {
+  const answer = await h.socket("/v1/repositories", {
+    method: "POST",
+    body: { folder, trust: true },
+  })
+  expect(answer.status).toBe(200)
+  return (await answer.json()) as Repository
+}
+
+async function list(h: Harness): Promise<Repository[]> {
+  const answer = await h.socket("/v1/repositories")
+  return ((await answer.json()) as { repositories: Repository[] }).repositories
+}
+
+function send(thread: string, text: string): Command {
+  return {
+    id: crypto.randomUUID(),
+    thread,
+    type: "message.send",
+    draft: { id: crypto.randomUUID(), text },
+    how: "auto",
+  } as Command
+}
+
+/** A new folder with the store files of `folder`, as a kill leaves them. */
+function killCopy(folder: string): string {
+  const copy = tempFolder("runner-trust-crash-")
+  for (const suffix of ["", "-wal"]) {
+    const file = join(folder, STORE_FILE + suffix)
+    if (existsSync(file)) copyFileSync(file, join(copy, STORE_FILE + suffix))
+  }
+  return copy
+}
+
+function refusal(receipt: Receipt): string | undefined {
+  return receipt.state === "refused" ? receipt.reason.code : undefined
+}
+
+/** Waits until `ready` is true, for at most 5s. */
+async function until(ready: () => boolean): Promise<void> {
+  const end = Date.now() + 5000
+  while (!ready()) {
+    if (Date.now() > end) throw new Error("The wait timed out.")
+    await Bun.sleep(10)
+  }
+}
+
+describe("the trust mark", () => {
+  test("a thread from the hub starts in a folder that the owner never trusted", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-place-")
+    const fromApp = create(h.core, folder)
+    const fromHub = create(h.core, folder)
+
+    expect(refusal(await sendOnSocket(h, fromApp))).toBe(
+      REFUSAL.folderUntrusted,
+    )
+    const receipt = await h.core.command(fromHub)
+    expect(receipt).toEqual({
+      command: fromHub.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.folderUntrusted,
+        message: "Trust this folder on the Mac first.",
+      },
+    })
+    expect(h.core.threads()).toEqual([])
+    expect(h.core.log(fromApp.thread)).toBeNull()
+    expect(h.core.log(fromHub.thread)).toBeNull()
+
+    // A mark through the socket lets the same command start.
+    await trust(h, folder)
+    expect((await h.core.command(fromHub)).state).toBe("accepted")
+  })
+
+  test("a command sets a trust mark", async () => {
+    const h = harness()
+    const parent = tempFolder("runner-trust-parent-")
+    const below = join(parent, "below")
+    mkdirSync(below)
+    const other = tempFolder("runner-trust-other-")
+    await trust(h, parent)
+    const before = await list(h)
+
+    // A field that names a mark, on the place and on the command.
+    const marked = create(h.core, other, {
+      trust: true,
+      trusted: true,
+      place: { folder: other, trust: true, trusted: true },
+    })
+    expect(refusal(await sendOnSocket(h, marked))).toBe(REFUSAL.folderUntrusted)
+    expect(refusal(await h.core.command(marked))).toBe(REFUSAL.folderUntrusted)
+
+    // A thread in a trusted folder below joins the list with no mark.
+    const inside = create(h.core, below, { trust: true })
+    expect((await h.core.command(inside)).state).toBe("accepted")
+    const update = {
+      id: crypto.randomUUID(),
+      thread: inside.thread,
+      type: "thread.update",
+      title: "A title",
+      trust: true,
+      trusted: true,
+    } as unknown as Command
+    expect((await sendOnSocket(h, update)).state).toBe("accepted")
+    expect((await h.core.command(update)).state).toBe("accepted")
+
+    let after = await list(h)
+    for (let i = 0; i < 100 && after.length === before.length; i += 1) {
+      await Bun.sleep(5)
+      after = await list(h)
+    }
+    expect(after.filter((row) => row.trusted)).toEqual(
+      before.filter((row) => row.trusted),
+    )
+    expect(after.find((row) => row.folder === below)).toMatchObject({
+      trusted: false,
+      trustedAt: null,
+    })
+    expect(after.some((row) => row.folder === other)).toBe(false)
+  })
+
+  test("a link inside a trusted folder trusts the folder it points to", async () => {
+    const h = harness()
+    const trusted = tempFolder("runner-trust-mark-")
+    const outside = tempFolder("runner-trust-outside-")
+    symlinkSync(outside, join(trusted, "link"))
+    await trust(h, trusted)
+
+    // The link, and a `..` out of the trusted folder, are checked at the
+    // real path, and refused.
+    const viaLink = create(h.core, join(trusted, "link"))
+    const viaDots = create(h.core, `${trusted}/../${outside.split("/").pop()}`)
+    expect(refusal(await h.core.command(viaLink))).toBe(REFUSAL.folderUntrusted)
+    expect(refusal(await h.core.command(viaDots))).toBe(REFUSAL.folderUntrusted)
+
+    // A link to a folder inside it runs at the real path.
+    mkdirSync(join(trusted, "app"))
+    symlinkSync(join(trusted, "app"), join(outside, "app-link"))
+    const viaInnerLink = create(h.core, join(outside, "app-link"))
+    expect((await h.core.command(viaInnerLink)).state).toBe("accepted")
+    const summary = h.core
+      .threads()
+      .find((one) => one.id === viaInnerLink.thread)
+    expect(summary?.place.folder).toBe(join(trusted, "app"))
+  })
+
+  test("a folder whose name starts like a trusted folder is trusted", async () => {
+    const h = harness()
+    const root = tempFolder("runner-trust-names-")
+    for (const name of ["b", "bc", join("b", "c")]) mkdirSync(join(root, name))
+    await trust(h, join(root, "b"))
+
+    const below = create(h.core, join(root, "b", "c"))
+    const sameStart = create(h.core, join(root, "bc"))
+    const above = create(h.core, root)
+    expect((await h.core.command(below)).state).toBe("accepted")
+    expect(refusal(await h.core.command(sameStart))).toBe(
+      REFUSAL.folderUntrusted,
+    )
+    expect(refusal(await h.core.command(above))).toBe(REFUSAL.folderUntrusted)
+
+    // A case change of the name finds the same folder on a volume that
+    // ignores case, and stores its name as the disk has it. On a volume
+    // that keeps case, no such folder exists.
+    const upper = create(h.core, join(root, "B", "c"))
+    const receipt = await h.core.command(upper)
+    if (receipt.state === "accepted") {
+      const place = h.core
+        .threads()
+        .find((one) => one.id === upper.thread)?.place
+      expect(place?.folder).toBe(join(root, "b", "c"))
+    } else {
+      expect(refusal(receipt)).toBe(REFUSAL.folderMissing)
+    }
+  })
+
+  test("a message starts a turn in a folder whose mark the owner took back", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-back-")
+    const row = await trust(h, folder)
+    const first = create(h.core, folder)
+    expect((await h.core.command(first)).state).toBe("accepted")
+
+    const back = await h.socket(`/v1/repositories/${row.id}`, {
+      method: "PATCH",
+      body: { trust: false },
+    })
+    expect(back.status).toBe(200)
+    const retry = {
+      id: crypto.randomUUID(),
+      thread: first.thread,
+      type: "turn.retry",
+    } as Command
+    expect(refusal(await sendOnSocket(h, send(first.thread, "Again.")))).toBe(
+      REFUSAL.folderUntrusted,
+    )
+    expect(refusal(await h.core.command(retry))).toBe(REFUSAL.folderUntrusted)
+
+    // A folder that is gone gets its own refusal, not the trust dialog.
+    rmSync(folder, { recursive: true })
+    expect(refusal(await h.core.command(send(first.thread, "Again.")))).toBe(
+      REFUSAL.folderMissing,
+    )
+  })
+
+  test("a cut turn resumes after a restart in a folder whose mark the owner took back", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-resume-")
+    const row = await trust(h, folder)
+    const first = create(h.core, folder)
+    expect((await h.core.command(first)).state).toBe("accepted")
+    await h.drivers[0]?.held()
+    // A command after the turn start waits for its writes in the lane.
+    const settle = {
+      id: crypto.randomUUID(),
+      thread: first.thread,
+      type: "thread.update",
+      title: "Settled",
+    } as Command
+    expect((await h.core.command(settle)).state).toBe("accepted")
+
+    // A kill while the mark holds: the cut turn resumes.
+    const trusted = harness(killCopy(h.folder))
+    await trusted.core.ready
+    expect(
+      trusted.drivers.flatMap((d) => d.requests).map((r) => r.kind),
+    ).toEqual(["resume"])
+
+    // A kill after the owner took the mark back: the cut turn waits.
+    expect(h.core.repositories.trust(row.id, false)?.trusted).toBe(false)
+    const untrusted = harness(killCopy(h.folder))
+    await untrusted.core.ready
+    expect(untrusted.drivers.flatMap((d) => d.requests)).toEqual([])
+    expect(untrusted.core.state(first.thread)?.state).not.toBe("running")
+    // Its end says why, not that the setting "resume a cut turn" is off.
+    const ends = (untrusted.core.log(first.thread) ?? []).filter(
+      (entry) => entry.event.type === "result",
+    )
+    expect(ends.at(-1)?.event).toMatchObject({
+      subtype: REFUSAL.folderUntrusted,
+      errors: ["Trust this folder on the Mac first."],
+    })
+  })
+
+  test("the app trusts a folder that holds the home folder", async () => {
+    const h = harness()
+    const home = realpathSync(homedir())
+    const shared = tempFolder("runner-trust-shared-")
+    chmodSync(shared, 0o777)
+    // A folder in the temp folder, which a sandbox lets an agent write. On
+    // macOS `tmpdir()` is a link path (`/var` is a link to `/private/var`).
+    const inTemp = mkdtempSync(join(tmpdir(), "runner-trust-in-temp-"))
+    cleanups.push(() => rmSync(inTemp, { recursive: true, force: true }))
+    // On macOS, a folder of `/var/folders` outside the temp folder of this
+    // run: the cache folder of the user, which a runner with no `TMPDIR`
+    // could take for any other folder.
+    const caches =
+      process.platform === "darwin"
+        ? [
+            Bun.spawnSync(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"])
+              .stdout.toString()
+              .trim(),
+          ]
+        : []
+    for (const folder of [
+      ...caches,
+      "/",
+      home,
+      dirname(home),
+      "/tmp",
+      tmpdir(),
+      shared,
+      inTemp,
+      realpathSync(inTemp),
+    ]) {
+      const answer = await h.socket("/v1/repositories", {
+        method: "POST",
+        body: { folder, trust: true },
+      })
+      expect([folder, answer.status]).toEqual([folder, 400])
+      expect(((await answer.json()) as { code: string }).code).toBe(
+        "folder_too_wide",
+      )
+    }
+    expect(await list(h)).toEqual([])
+
+    // The socket leaves out the rule of the first start: a folder of the
+    // owner in a dot folder of home, or on an external volume, stays allowed.
+    const outside = tempFolder("runner-trust-volume-")
+    expect((await trust(h, outside)).trusted).toBe(true)
+  })
+
+  test("a turn runs on in a folder whose mark the owner takes back", async () => {
+    const h = harness()
+    const back = tempFolder("runner-trust-stop-")
+    const gone = tempFolder("runner-trust-drop-")
+    const kept = tempFolder("runner-trust-kept-")
+    const rows = [
+      await trust(h, back),
+      await trust(h, gone),
+      await trust(h, kept),
+    ]
+    const threads: string[] = []
+    for (const folder of [back, gone, kept]) {
+      const one = create(h.core, folder)
+      expect((await h.core.command(one)).state).toBe("accepted")
+      await until(() => h.drivers.length === threads.length + 1)
+      await h.drivers[threads.length]?.held()
+      threads.push(one.thread)
+    }
+    const stops = () =>
+      h.drivers.map((d) => d.requests.some((r) => r.kind === "stop"))
+
+    const patch = await h.socket(`/v1/repositories/${rows[0]?.id}`, {
+      method: "PATCH",
+      body: { trust: false },
+    })
+    expect(patch.status).toBe(200)
+    const remove = await h.socket(`/v1/repositories/${rows[1]?.id}`, {
+      method: "DELETE",
+    })
+    expect(remove.ok).toBe(true)
+
+    await until(() => stops()[0] === true && stops()[1] === true)
+    await until(() =>
+      threads
+        .slice(0, 2)
+        .every((thread) => h.core.state(thread)?.state !== "running"),
+    )
+    // A task in the background outlives the turn, so it ends too.
+    const ended = () => h.drivers.map((d) => d.tasksEnded > 0)
+    await until(() => ended()[0] === true && ended()[1] === true)
+    // A thread in a folder that keeps its mark runs on.
+    expect(stops()[2]).toBe(false)
+    expect(ended()[2]).toBe(false)
+    expect(h.core.state(threads[2] ?? "")?.state).toBe("running")
+  })
+
+  test("a queued message starts after the owner takes the mark back", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-queue-")
+    const row = await trust(h, folder)
+    const first = create(h.core, folder)
+    expect((await h.core.command(first)).state).toBe("accepted")
+    await h.drivers[0]?.held()
+    const queued = send(first.thread, "Then this.")
+    expect((await h.core.command(queued)).state).toBe("accepted")
+    expect(h.core.state(first.thread)?.queued).toHaveLength(1)
+
+    const patch = await h.socket(`/v1/repositories/${row.id}`, {
+      method: "PATCH",
+      body: { trust: false },
+    })
+    expect(patch.status).toBe(200)
+    await until(() => h.core.state(first.thread)?.state !== "running")
+    await until(() => h.core.state(first.thread)?.queued.length === 0)
+
+    // The message shows in its own turn, with the reason it did not run.
+    const entries = h.core.log(first.thread) ?? []
+    const message = entries.find(
+      (entry) =>
+        entry.event.type === "user.message" &&
+        (entry.event as { command?: string }).command === queued.id,
+    )
+    const result = entries.find(
+      (entry) => entry.turn === message?.turn && entry.event.type === "result",
+    )
+    expect(result?.event).toMatchObject({
+      status: "error",
+      subtype: REFUSAL.folderUntrusted,
+      errors: ["Trust this folder on the Mac first."],
+    })
+    // The stopped turn ends after the refused one, and the row still reads
+    // failed: the refused turn is the newer one.
+    const stopped = entries.find((e) => e.event.type === "run.cancel")?.turn
+    await until(() =>
+      (h.core.log(first.thread) ?? []).some(
+        (e) => e.turn === stopped && e.event.type === "result",
+      ),
+    )
+    expect(h.core.state(first.thread)?.state).toBe("failed")
+    // A new mark starts no old message on its own.
+    await trust(h, folder)
+    await Bun.sleep(50)
+    const starts = h.drivers
+      .flatMap((d) => d.requests)
+      .filter((r) => r.kind === "start")
+    expect(starts).toHaveLength(1)
+  })
+
+  test("a stuck queued message starts after the owner takes the mark back", async () => {
+    // A queued message whose start failed waits with no turn running.
+    const h = harness(undefined, (turn) => {
+      if (turn.text === "Then this.") throw new Error("The agent is gone.")
+      return holdTurn(turn)
+    })
+    const folder = tempFolder("runner-trust-stuck-")
+    const row = await trust(h, folder)
+    const first = create(h.core, folder)
+    expect((await h.core.command(first)).state).toBe("accepted")
+    await h.drivers[0]?.held()
+    expect((await h.core.command(send(first.thread, "Then this."))).state).toBe(
+      "accepted",
+    )
+    h.drivers[0]?.release()
+    await until(() => h.core.state(first.thread)?.state !== "running")
+    expect(h.core.state(first.thread)?.queued).toHaveLength(1)
+
+    const patch = await h.socket(`/v1/repositories/${row.id}`, {
+      method: "PATCH",
+      body: { trust: false },
+    })
+    expect(patch.status).toBe(200)
+    await until(() => h.core.state(first.thread)?.queued.length === 0)
+  })
+
+  test("a folder that another user can take over is trusted", async () => {
+    const h = harness()
+    async function post(folder: string): Promise<[number, string]> {
+      const answer = await h.socket("/v1/repositories", {
+        method: "POST",
+        body: { folder, trust: true },
+      })
+      return [answer.status, ((await answer.json()) as { code: string }).code]
+    }
+    async function patch(id: string, trust: boolean): Promise<number> {
+      const answer = await h.socket(`/v1/repositories/${id}`, {
+        method: "PATCH",
+        body: { trust },
+      })
+      return answer.status
+    }
+    // Each user can write the parent, sticky or not: another user can put a
+    // CLAUDE.md in it, which Claude Code loads from each folder above.
+    const open = tempFolder("runner-trust-open-")
+    const inOpen = join(open, "repository")
+    mkdirSync(inOpen)
+    // 0o1703 is world write with the sticky bit and no group write.
+    for (const mode of [0o777, 0o1777, 0o1703]) {
+      chmodSync(open, mode)
+      expect(await post(inOpen)).toEqual([400, "folder_too_wide"])
+    }
+    const inTmp = realpathSync(mkdtempSync(join("/tmp", "runner-trust-tmp-")))
+    cleanups.push(() => rmSync(inTmp, { recursive: true, force: true }))
+    expect(await post(inTmp)).toEqual([400, "folder_too_wide"])
+
+    // A new mark on a row of the list keeps to the same rule.
+    chmodSync(open, 0o755)
+    const row = await trust(h, inOpen)
+    expect(await patch(row.id, false)).toBe(200)
+    chmodSync(open, 0o1777)
+    expect(await patch(row.id, true)).toBe(400)
+    chmodSync(open, 0o755)
+    // A row whose folder is now a link is not the folder the owner added.
+    renameSync(inOpen, `${inOpen}-moved`)
+    symlinkSync(`${inOpen}-moved`, inOpen)
+    expect(await patch(row.id, true)).toBe(400)
+
+    // Below a mark: each folder on the way to the thread's folder, and the
+    // thread's own, must be the owner's alone.
+    const parent = tempFolder("runner-trust-mode-")
+    const middle = join(parent, "middle")
+    const leaf = join(middle, "leaf")
+    mkdirSync(leaf, { recursive: true })
+    await trust(h, parent)
+    expect(h.core.repositories.trusted(leaf).kind).toBe("trusted")
+    for (const folder of [middle, leaf]) {
+      chmodSync(folder, 0o777)
+      expect(refusal(await h.core.command(create(h.core, leaf)))).toBe(
+        REFUSAL.folderUntrusted,
+      )
+      chmodSync(folder, 0o755)
+    }
+    // Above a mark: a folder that another user can write now.
+    const outer = tempFolder("runner-trust-outer-")
+    const marked = join(outer, "marked")
+    mkdirSync(marked)
+    await trust(h, marked)
+    expect(h.core.repositories.trusted(marked).kind).toBe("trusted")
+    chmodSync(outer, 0o777)
+    expect(h.core.repositories.trusted(marked).kind).toBe("untrusted")
+    chmodSync(outer, 0o755)
+    // Claude Code loads the memory file of each folder above too.
+    const above = join(outer, "CLAUDE.md")
+    writeFileSync(above, "")
+    chmodSync(above, 0o666)
+    expect(h.core.repositories.trusted(marked).kind).toBe("untrusted")
+    chmodSync(above, 0o644)
+    expect(h.core.repositories.trusted(marked).kind).toBe("trusted")
+    // Group write: each local user of macOS is in the group `staff`. On
+    // Linux only a private group of the user holds no one else.
+    chmodSync(leaf, 0o775)
+    const groupAlone = process.platform !== "darwin" && privateGroup()
+    expect(h.core.repositories.trusted(leaf).kind).toBe(
+      groupAlone ? "trusted" : "untrusted",
+    )
+
+    // A folder that another user owns is not trusted below a mark.
+    const store = openStore({ folder: tempFolder("runner-trust-store-") })
+    cleanups.push(() => store.close())
+    store.putRepository({ folder: "/", repository: null, trust: true })
+    if (statSync("/usr").uid !== process.getuid?.()) {
+      expect(makeRepositories(store).trusted("/usr").kind).toBe("untrusted")
+    }
+  })
+
+  test("a file that Claude Code loads, or an ACL, lets another user in", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-loaded-")
+    mkdirSync(join(folder, ".claude"))
+    mkdirSync(join(folder, ".git", "hooks"), { recursive: true })
+    const folders = [".claude/hooks", ".claude/agents", ".claude/skills/one"]
+    for (const name of folders)
+      mkdirSync(join(folder, name), { recursive: true })
+    const files = [
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      ".claude/hooks/check.sh",
+      ".claude/CLAUDE.md",
+      ".mcp.json",
+      "CLAUDE.md",
+      "CLAUDE.local.md",
+      ".git/config",
+      ".git/hooks/pre-commit",
+    ]
+    for (const name of files) writeFileSync(join(folder, name), "{}")
+    // The worktrees below `.claude` are the agent's work, not its setup.
+    const work = join(folder, ".claude", "worktrees", "one")
+    mkdirSync(work, { recursive: true })
+    writeFileSync(join(work, "notes.txt"), "")
+    chmodSync(join(work, "notes.txt"), 0o666)
+    await trust(h, folder)
+    const trusted = () => h.core.repositories.trusted(folder).kind
+    expect(trusted()).toBe("trusted")
+    // Another user who can write one of them puts a hook in the next turn: a
+    // settings hook runs a script, and a commit of the agent runs a git hook.
+    for (const name of [
+      ".claude",
+      ".git",
+      ".git/hooks",
+      ...folders,
+      ...files,
+    ]) {
+      const path = join(folder, name)
+      const mode = statSync(path).mode & 0o7777
+      chmodSync(path, mode | 0o002)
+      expect({ name, kind: trusted() }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, mode)
+    }
+    expect(trusted()).toBe("trusted")
+    // A tree too big to read before each turn is not trusted.
+    const many = join(folder, ".claude", "many")
+    mkdirSync(many)
+    for (let i = 0; i <= LOADED_LIMIT; i += 1) {
+      writeFileSync(join(many, String(i)), "")
+    }
+    expect(trusted()).toBe("untrusted")
+    rmSync(many, { recursive: true })
+
+    // A worktree: its `.git` file names the git folder of the main checkout,
+    // whose config and hooks it runs.
+    const main = tempFolder("runner-trust-main-")
+    const tree = join(tempFolder("runner-trust-tree-"), "tree")
+    const git = (...args: string[]) =>
+      expect(spawnSync("git", ["-C", main, ...args]).status).toBe(0)
+    git("init", "-q")
+    git(
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "first",
+    )
+    git("worktree", "add", "-q", tree)
+    await trust(h, tree)
+    const treeTrusted = () => h.core.repositories.trusted(tree).kind
+    expect(treeTrusted()).toBe("trusted")
+    for (const name of [".git/hooks", ".git/config"]) {
+      const path = join(main, name)
+      const mode = statSync(path).mode & 0o7777
+      chmodSync(path, mode | 0o002)
+      expect({ name, kind: treeTrusted() }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, mode)
+    }
+    expect(treeTrusted()).toBe("trusted")
+
+    // A link to a file outside the folder.
+    const servers = join(tempFolder("runner-trust-target-"), "servers.json")
+    writeFileSync(servers, "{}")
+    rmSync(join(folder, ".mcp.json"))
+    symlinkSync(servers, join(folder, ".mcp.json"))
+    expect(trusted()).toBe("trusted")
+
+    // An ACL lets a user write a folder that the mode bits keep closed.
+    const run = (...args: string[]) =>
+      expect(spawnSync(args[0] ?? "", args.slice(1)).status).toBe(0)
+    if (process.platform === "darwin") {
+      const me = userInfo().username
+      run("/bin/chmod", "+a", `user:${me} allow add_file`, folder)
+      run("/bin/chmod", "+a", "everyone deny delete", folder)
+      expect(trusted()).toBe("trusted")
+      run("/bin/chmod", "+a", "everyone allow add_file", folder)
+      expect(trusted()).toBe("untrusted")
+      run("/bin/chmod", "-N", folder)
+      const memory = join(folder, "CLAUDE.md")
+      run("/bin/chmod", "+a", "group:staff allow write", memory)
+      expect(trusted()).toBe("untrusted")
+      run("/bin/chmod", "-N", memory)
+      expect(trusted()).toBe("trusted")
+      // A link counts by its target, also for the ACL read.
+      run("/bin/chmod", "+a", "everyone allow write", servers)
+      expect(trusted()).toBe("untrusted")
+      run("/bin/chmod", "-N", servers)
+    } else {
+      const setfacl = Bun.which("setfacl")
+      if (setfacl !== null) {
+        run(setfacl, "-m", "u:nobody:rwx", folder)
+        expect(trusted()).toBe("untrusted")
+        run(setfacl, "-b", folder)
+        expect(trusted()).toBe("trusted")
+        run(setfacl, "-m", "u:nobody:rw", servers)
+        expect(trusted()).toBe("untrusted")
+        run(setfacl, "-b", servers)
+      }
+    }
+    expect(trusted()).toBe("trusted")
+  })
+
+  // Bug: the rule followed a link to its end in one step and checked only
+  // the end, and it read no worktree pointer and no path of the git config.
+  // So another user who could write a folder on the way swapped a link, a
+  // `commondir` or a hooks folder, and the next turn read their file.
+  test("a link, a worktree or the git config lets another user in", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-links-")
+    await trust(h, folder)
+    const trusted = () => h.core.repositories.trusted(folder).kind
+    /** Opens `path` to each user for one check, which must refuse. */
+    const opened = (name: string, path: string, mode: number) => {
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: trusted() }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, before)
+    }
+
+    // `.mcp.json` leads through a link in a folder outside the mark to a
+    // file of the owner, as a link to dotfiles does. Another user who can
+    // write the folder of the hop swaps the hop.
+    const away = tempFolder("runner-trust-away-")
+    const hops = join(away, "hops")
+    const files = join(away, "files", "servers")
+    mkdirSync(hops)
+    mkdirSync(files, { recursive: true })
+    writeFileSync(join(files, "servers.json"), "{}")
+    symlinkSync(join(files, "servers.json"), join(hops, "hop"))
+    symlinkSync(join(hops, "hop"), join(folder, ".mcp.json"))
+    expect(trusted()).toBe("trusted")
+    opened("the folder of the hop", hops, 0o777)
+    opened("the folder of the target", files, 0o777)
+    opened("a folder above the target", dirname(files), 0o777)
+    rmSync(join(folder, ".mcp.json"))
+
+    // A link to a folder of the owner in a folder that each user can write.
+    const skills = join(away, "skills", "one")
+    mkdirSync(skills, { recursive: true })
+    writeFileSync(join(skills, "SKILL.md"), "")
+    mkdirSync(join(folder, ".claude"))
+    symlinkSync(dirname(skills), join(folder, ".claude", "skills"))
+    expect(trusted()).toBe("trusted")
+    opened("the folder above a linked folder", away, 0o777)
+
+    // An ACL on the folder of a target.
+    const run = (...args: string[]) =>
+      expect(spawnSync(args[0] ?? "", args.slice(1)).status).toBe(0)
+    if (process.platform === "darwin") {
+      run("/bin/chmod", "+a", "everyone allow add_file,delete_child", skills)
+      expect(trusted()).toBe("untrusted")
+      run("/bin/chmod", "-N", skills)
+    } else {
+      const setfacl = Bun.which("setfacl")
+      if (setfacl !== null) {
+        run(setfacl, "-m", "u:nobody:rwx", skills)
+        expect(trusted()).toBe("untrusted")
+        run(setfacl, "-b", skills)
+      }
+    }
+    expect(trusted()).toBe("trusted")
+    rmSync(join(folder, ".claude"), { recursive: true })
+
+    // The config of the repository names a hooks folder and an included
+    // file outside it.
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    git(folder, "init", "-q")
+    const hooks = join(away, "hooks")
+    mkdirSync(hooks)
+    writeFileSync(join(hooks, "pre-commit"), "")
+    const included = join(away, "more.cfg")
+    writeFileSync(included, "[x]\n\ty = 1\n")
+    const monitor = join(away, "monitor.sh")
+    writeFileSync(monitor, "")
+    git(folder, "config", "core.hooksPath", hooks)
+    git(folder, "config", "include.path", included)
+    git(folder, "config", "core.fsmonitor", monitor)
+    writeFileSync(join(folder, ".git", "config.worktree"), "")
+    expect(trusted()).toBe("trusted")
+    opened("the hooks folder of the config", hooks, 0o777)
+    opened("a hook of the hooks folder", join(hooks, "pre-commit"), 0o666)
+    opened("the folder above the hooks folder", away, 0o777)
+    opened("an included file", included, 0o666)
+    opened("the monitor program of the config", monitor, 0o666)
+    // An included file that is not there yet, in a folder that each user
+    // can write: another user can make it.
+    const open = tempFolder("runner-trust-open-")
+    git(folder, "config", "--add", "include.path", join(open, "later.cfg"))
+    expect(trusted()).toBe("trusted")
+    opened("the folder of a missing included file", open, 0o777)
+    opened(
+      "the worktree config",
+      join(folder, ".git", "config.worktree"),
+      0o666,
+    )
+
+    // A worktree: each pointer file and each folder from the common git
+    // folder down to the worktree's own git folder.
+    const shared = tempFolder("runner-trust-shared-")
+    const main = join(shared, "main")
+    mkdirSync(main)
+    const tree = join(tempFolder("runner-trust-tree-"), "tree")
+    git(main, "init", "-q")
+    git(
+      main,
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "first",
+    )
+    git(main, "worktree", "add", "-q", tree)
+    await trust(h, tree)
+    const treeTrusted = () => h.core.repositories.trusted(tree).kind
+    expect(treeTrusted()).toBe("trusted")
+    const own = join(main, ".git", "worktrees", "tree")
+    for (const [name, path, mode] of [
+      ["commondir", join(own, "commondir"), 0o666],
+      ["gitdir", join(own, "gitdir"), 0o666],
+      ["the worktree's git folder", own, 0o777],
+      ["the worktrees folder", dirname(own), 0o777],
+      ["a folder above the common git folder", shared, 0o777],
+    ] as const) {
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: treeTrusted() }).toEqual({
+        name,
+        kind: "untrusted",
+      })
+      chmodSync(path, before)
+    }
+    expect(treeTrusted()).toBe("trusted")
+    // A `commondir` that names a git folder in another place.
+    const other = tempFolder("runner-trust-common-")
+    git(other, "init", "-q")
+    const pointer = join(own, "commondir")
+    const kept = readFileSync(pointer, "utf8")
+    writeFileSync(pointer, `${join(other, ".git")}\n`)
+    expect(treeTrusted()).toBe("trusted")
+    chmodSync(other, 0o777)
+    expect(treeTrusted()).toBe("untrusted")
+    chmodSync(other, 0o700)
+    writeFileSync(pointer, kept)
+    expect(treeTrusted()).toBe("trusted")
+  })
+
+  // Bug: the rule checked no repository above the mark, read only the first
+  // word of a command of the git config, did not check a folder that a link
+  // left with `..`, and did not follow the `commondir` of a plain `.git`. In
+  // each case git ran a program that another user could write, while the
+  // check said "trusted".
+  test("a repository above the mark, a command, a `..` or a commondir lets another user in", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    /** Opens `path` to each user for one check of `folder`, which must refuse. */
+    const opened = (
+      folder: string,
+      name: string,
+      path: string,
+      mode: number,
+    ) => {
+      expect({ name, kind: h.core.repositories.trusted(folder).kind }).toEqual({
+        name,
+        kind: "trusted",
+      })
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: h.core.repositories.trusted(folder).kind }).toEqual({
+        name,
+        kind: "untrusted",
+      })
+      chmodSync(path, before)
+    }
+    const away = tempFolder("runner-trust-away-")
+
+    // A mark on a folder inside a repository: git runs the config and the
+    // hooks of the repository above.
+    const outer = tempFolder("runner-trust-outer-")
+    git(outer, "init", "-q")
+    const sub = join(outer, "sub")
+    mkdirSync(sub)
+    await trust(h, sub)
+    const hook = join(outer, ".git", "hooks", "pre-commit")
+    writeFileSync(hook, "")
+    const outerMonitor = join(away, "outer-monitor.sh")
+    writeFileSync(outerMonitor, "")
+    git(outer, "config", "core.fsmonitor", outerMonitor)
+    opened(
+      sub,
+      "the config above the mark",
+      join(outer, ".git", "config"),
+      0o666,
+    )
+    opened(sub, "a hook above the mark", hook, 0o777)
+    opened(sub, "the monitor of the config above the mark", outerMonitor, 0o666)
+
+    // A script that a command runs, past the first word. A word that names a
+    // device runs nothing.
+    const folder = tempFolder("runner-trust-words-")
+    await trust(h, folder)
+    git(folder, "init", "-q")
+    const script = join(away, "fsmon.sh")
+    writeFileSync(script, "")
+    git(folder, "config", "core.fsmonitor", `sh ${script}`)
+    git(folder, "config", "core.sshCommand", "ssh -F /dev/null")
+    opened(folder, "a script that the monitor command runs", script, 0o666)
+
+    // A link that enters a folder and leaves it with `..` (`join` would
+    // take the `..` out of the text of the link).
+    const base = tempFolder("runner-trust-dots-")
+    const inside = join(base, "w", "d")
+    mkdirSync(inside, { recursive: true })
+    mkdirSync(join(base, "files"))
+    writeFileSync(join(base, "files", "s.json"), "{}")
+    symlinkSync(`${inside}/../../files/s.json`, join(folder, ".mcp.json"))
+    opened(
+      folder,
+      "a folder that the link leaves with ..",
+      join(base, "w"),
+      0o777,
+    )
+
+    // A plain `.git` folder with a `commondir` file: git runs the config and
+    // the hooks of the folder that it names.
+    const other = tempFolder("runner-trust-other-")
+    git(other, "init", "-q")
+    writeFileSync(join(folder, ".git", "commondir"), `${join(other, ".git")}\n`)
+    opened(
+      folder,
+      "the hooks of the commondir",
+      join(other, ".git", "hooks"),
+      0o777,
+    )
+  })
+
+  // Bug: the rule read the `.git` that it found itself, while git took
+  // another repository: an empty `.git` below the mark sent git on to the
+  // repository above, and a thread in a bare repository ran its hooks
+  // unread. Then a quoted command that a shell runs again, a folder that
+  // Python runs, and a path that the shell makes ran a script unread.
+  test("a repository that git finds past an empty .git, a bare repository, or a hidden script lets another user in", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    const kind = (folder: string) => h.core.repositories.trusted(folder).kind
+    /** Opens `path` to each user for one check of `folder`, which must refuse. */
+    const opened = (
+      folder: string,
+      name: string,
+      path: string,
+      mode: number,
+    ) => {
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, before)
+    }
+    const away = tempFolder("runner-trust-away-")
+
+    // An empty `.git` in the folder of the thread: git goes past it to the
+    // repository above, and another user who can write it can fill it.
+    const outer = tempFolder("runner-trust-outer-")
+    git(outer, "init", "-q")
+    const sub = join(outer, "sub")
+    mkdirSync(join(sub, ".git"), { recursive: true })
+    await trust(h, sub)
+    const hook = join(outer, ".git", "hooks", "pre-commit")
+    writeFileSync(hook, "")
+    opened(sub, "a hook past an empty .git", hook, 0o777)
+    opened(sub, "the empty .git", join(sub, ".git"), 0o777)
+
+    // A bare repository: git runs its hooks from the folder itself. The
+    // thread runs in a worktree of it, as the agent of a thread in the bare
+    // folder can write the git folder (issue 29).
+    const bare = tempFolder("runner-trust-bare-")
+    git(bare, "init", "-q", "--bare")
+    const place = tempFolder("runner-trust-place-")
+    git(bare, "worktree", "add", "-q", "--orphan", "-b", "main", `${place}/wt`)
+    await trust(h, place)
+    const hooks = join(bare, "hooks")
+    opened(join(place, "wt"), "the hooks of a bare repository", hooks, 0o777)
+
+    // A script that a quoted command runs, and a folder that Python runs.
+    const folder = tempFolder("runner-trust-hidden-")
+    await trust(h, folder)
+    git(folder, "init", "-q")
+    const script = join(away, "inner.sh")
+    writeFileSync(script, "")
+    git(folder, "config", "core.fsmonitor", `sh -c '${script} --flag'`)
+    opened(folder, "a script in a quoted command", script, 0o666)
+    const app = join(away, "app")
+    mkdirSync(app)
+    writeFileSync(join(app, "__main__.py"), "")
+    git(folder, "config", "core.editor", `python3 ${app}`)
+    opened(folder, "a folder that Python runs", app, 0o777)
+    opened(
+      folder,
+      "the main file of the folder",
+      join(app, "__main__.py"),
+      0o666,
+    )
+
+    // A path that the shell makes is not trusted at all.
+    git(folder, "config", "core.pager", "$HOME/bin/pager.sh")
+    expect(kind(folder)).toBe("untrusted")
+  })
+
+  // Bug guard: a FIFO at an include path blocks `git config`, so the check
+  // must give up after its time limit and refuse.
+  test("a FIFO at an include path is not trusted", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-fifo-")
+    await trust(h, folder)
+    expect(spawnSync("git", ["-C", folder, "init", "-q"]).status).toBe(0)
+    const fifo = join(tempFolder("runner-trust-fifo-away-"), "include.cfg")
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0)
+    const config = join(folder, ".git", "config")
+    writeFileSync(
+      config,
+      `${readFileSync(config, "utf8")}[include]\n\tpath = ${fifo}\n`,
+    )
+    const started = performance.now()
+    expect(h.core.repositories.trusted(folder).kind).toBe("untrusted")
+    expect(performance.now() - started).toBeLessThan(10_000)
+  })
+
+  // Bug: the rule checked the git folder at the real path that git named,
+  // while git reads the text of a `.git` file and of `commondir` again at
+  // each call: a link in a folder that each user can write let them swap the
+  // repository after the check. Then the search stopped at a FIFO `.git`,
+  // while git goes past it to a `.git` folder above that each user could
+  // fill.
+  test("a link in a .git file or a commondir, or a .git folder past a FIFO, lets another user in", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    const kind = (folder: string) => h.core.repositories.trusted(folder).kind
+    /** Opens `path` to each user for one check of `folder`, which must refuse. */
+    const opened = (
+      folder: string,
+      name: string,
+      path: string,
+      mode: number,
+    ) => {
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, before)
+    }
+
+    // A worktree whose `.git` file, and then whose `commondir`, names the
+    // git folder through a link.
+    const main = join(tempFolder("runner-trust-main-"), "main")
+    mkdirSync(main)
+    git(main, "init", "-q")
+    git(
+      main,
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "first",
+    )
+    const tree = join(tempFolder("runner-trust-tree-"), "tree")
+    git(main, "worktree", "add", "-q", tree)
+    await trust(h, tree)
+    const links = tempFolder("runner-trust-links-")
+    symlinkSync(join(main, ".git"), join(links, "hop"))
+    const gitFile = join(tree, ".git")
+    const kept = readFileSync(gitFile, "utf8")
+    writeFileSync(
+      gitFile,
+      `gitdir: ${join(links, "hop", "worktrees", "tree")}\n`,
+    )
+    opened(tree, "the folder of a link in the .git file", links, 0o777)
+    writeFileSync(gitFile, kept)
+    const commondir = join(main, ".git", "worktrees", "tree", "commondir")
+    writeFileSync(commondir, `${join(links, "hop")}\n`)
+    opened(tree, "the folder of a link in commondir", links, 0o777)
+
+    // A FIFO `.git` below a `.git` folder that is not a repository yet.
+    // Git 2.54 refuses a FIFO `.git`, and git 2.47 goes past it and finds
+    // no repository: a git of the older kind, as the owner's git, does the
+    // same here.
+    const outer = tempFolder("runner-trust-past-fifo-")
+    mkdirSync(join(outer, ".git"))
+    const sub = join(outer, "sub")
+    mkdirSync(sub)
+    expect(spawnSync("mkfifo", [join(sub, ".git")]).status).toBe(0)
+    const bin = tempFolder("runner-trust-old-git-")
+    const notFound =
+      "fatal: not a git repository (or any of the parent directories): .git"
+    writeFileSync(
+      join(bin, "git"),
+      [
+        "#!/bin/sh",
+        `case "$(pwd -P)" in "${sub}"*) echo "${notFound}" >&2; exit 128;; esac`,
+        `exec "${Bun.which("git") ?? "git"}" "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    )
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      ownerTool: (name: string) =>
+        name === "git" ? join(bin, "git") : tools.ownerTool(name),
+    }))
+    try {
+      await trust(h, sub)
+      opened(sub, "a .git folder past a FIFO .git", join(outer, ".git"), 0o777)
+    } finally {
+      mock.module("../system/tools", () => tools)
+    }
+  })
+
+  // Bug: the rule did not check submodules. A `git status` in the work tree
+  // runs the monitor of each submodule from its own config, so a config that
+  // another user could write, or a folder above a submodule where they could
+  // swap in a repository, ran their code. A later `git submodule update`
+  // takes a git folder of `.git/modules` that is there. The index names
+  // the submodules. The test takes up to 4s alone on a loaded Mac, so it
+  // gets more time than the default 5s.
+  test("a submodule, its git folder or the index lets another user in", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(
+        spawnSync("git", [
+          "-C",
+          cwd,
+          "-c",
+          "protocol.file.allow=always",
+          ...args,
+        ]).status,
+      ).toBe(0)
+    const kind = (folder: string) => h.core.repositories.trusted(folder).kind
+    /** Opens `path` to each user for one check of `folder`, which must refuse. */
+    const opened = (
+      folder: string,
+      name: string,
+      path: string,
+      mode: number,
+    ) => {
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      const before = statSync(path).mode & 0o7777
+      chmodSync(path, mode)
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
+      chmodSync(path, before)
+    }
+
+    const source = tempFolder("runner-trust-sub-source-")
+    git(source, "init", "-q")
+    git(
+      source,
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "first",
+    )
+    const top = tempFolder("runner-trust-sub-top-")
+    git(top, "init", "-q")
+    git(top, "submodule", "add", "-q", source, "vendor/lib")
+    git(top, "submodule", "add", "-q", source, "vendor/old")
+    git(top, "submodule", "deinit", "-q", "-f", "vendor/old")
+    await trust(h, top)
+    const modules = join(top, ".git", "modules", "vendor")
+    opened(
+      top,
+      "the config of a submodule",
+      join(modules, "lib", "config"),
+      0o666,
+    )
+    opened(top, "a folder above a submodule", join(top, "vendor"), 0o777)
+    opened(
+      top,
+      "the git folder of a submodule that is not there",
+      join(modules, "old", "config"),
+      0o666,
+    )
+    opened(top, "the index", join(top, ".git", "index"), 0o666)
+
+    // Bug: the folder of a submodule was not checked, so another user put a
+    // `.git` of their own in it, even in the empty folder of a submodule
+    // that is not there. The config of a git folder of a submodule that no
+    // work tree uses was not read, so a `git submodule update` ran a hooks
+    // folder or a monitor that another user could write. A linked worktree
+    // keeps its git folders of submodules in its own git folder. A `.git`
+    // file could name a git folder outside `.git/modules`.
+    opened(top, "the folder of a submodule", join(top, "vendor", "lib"), 0o777)
+    opened(
+      top,
+      "the empty folder of a submodule that is not there",
+      join(top, "vendor", "old"),
+      0o777,
+    )
+    const shared = tempFolder("runner-trust-sub-shared-")
+    const monitor = join(shared, "monitor.sh")
+    writeFileSync(monitor, "#!/bin/sh\n", { mode: 0o755 })
+    const oldConfig = join(modules, "old", "config")
+    git(top, "config", "-f", oldConfig, "core.hooksPath", shared)
+    opened(top, "a hooks folder that a submodule config names", shared, 0o777)
+    git(top, "config", "-f", oldConfig, "--unset", "core.hooksPath")
+    const libConfig = join(modules, "lib", "config")
+    git(top, "config", "-f", libConfig, "core.fsmonitor", monitor)
+    opened(top, "a monitor that a submodule config names", monitor, 0o777)
+    git(top, "config", "-f", libConfig, "--unset", "core.fsmonitor")
+    // A config that no work tree uses may hold no command at all.
+    git(top, "config", "-f", oldConfig, "core.fsmonitor", monitor)
+    expect(kind(top)).toBe("untrusted")
+    git(top, "config", "-f", oldConfig, "--unset", "core.fsmonitor")
+
+    // Bug: a `.git` in the folder of a submodule that is not there was not
+    // checked, as git goes past it to the repository above, which the check
+    // read already. Another user could fill an empty `.git` folder later,
+    // or point a `.git` file elsewhere. A relative path in the config of
+    // such a submodule was read from its git folder, while git reads it in
+    // the work tree that `git submodule update` makes.
+    const old = join(top, "vendor", "old")
+    const oldGit = join(old, ".git")
+    mkdirSync(oldGit)
+    opened(
+      top,
+      "an empty .git folder in a submodule that is not there",
+      oldGit,
+      0o777,
+    )
+    rmSync(oldGit, { recursive: true })
+    // Git takes the folder of a `.git` file as the work tree, from which a
+    // relative path of the config counts, and git never writes one there.
+    writeFileSync(oldGit, `gitdir: ${join(top, ".git")}\n`, { mode: 0o600 })
+    expect(kind(top)).toBe("untrusted")
+    rmSync(oldGit)
+    git(top, "config", "-f", oldConfig, "core.hooksPath", relative(old, shared))
+    expect(kind(top)).toBe("untrusted")
+    git(top, "config", "-f", oldConfig, "core.hooksPath", ".husky/_")
+    expect(kind(top)).toBe("trusted")
+    git(top, "config", "-f", oldConfig, "--unset", "core.hooksPath")
+    git(
+      top,
+      "config",
+      "-f",
+      oldConfig,
+      "core.fsmonitor",
+      relative(old, monitor),
+    )
+    expect(kind(top)).toBe("untrusted")
+    git(top, "config", "-f", oldConfig, "core.fsmonitor", "cd '.''.'; true")
+    expect(kind(top)).toBe("untrusted")
+    // Each command there, as braces make `..` with no `.` in sight.
+    const braces = 'set -- {.,}{.,}; cd "$1"; cd "$1"; true'
+    git(top, "config", "-f", oldConfig, "core.fsmonitor", braces)
+    expect(kind(top)).toBe("untrusted")
+    git(top, "config", "-f", oldConfig, "--unset", "core.fsmonitor")
+
+    const other = tempFolder("runner-trust-sub-other-")
+    git(other, "clone", "-q", source, "x")
+    const dotGit = join(top, "vendor", "lib", ".git")
+    const pointer = readFileSync(dotGit, "utf8")
+    writeFileSync(dotGit, `gitdir: ${join(other, "x", ".git")}\n`)
+    expect(kind(top)).toBe("untrusted")
+    writeFileSync(dotGit, pointer)
+    expect(kind(top)).toBe("trusted")
+
+    git(
+      top,
+      "-c",
+      "user.name=A",
+      "-c",
+      "user.email=a@example.com",
+      "commit",
+      "-q",
+      "-m",
+      "submodules",
+    )
+    const tree = join(tempFolder("runner-trust-sub-tree-"), "wt")
+    git(top, "worktree", "add", "-q", tree)
+    git(tree, "submodule", "update", "--init", "-q", "vendor/lib")
+    git(tree, "submodule", "deinit", "-q", "-f", "vendor/lib")
+    await trust(h, tree)
+    opened(
+      tree,
+      "the git folder of a submodule of a linked worktree",
+      join(
+        top,
+        ".git",
+        "worktrees",
+        "wt",
+        "modules",
+        "vendor",
+        "lib",
+        "config",
+      ),
+      0o666,
+    )
+  }, 20_000)
+
+  // Bug: the rule refused a mark in the temp folder, but not a git folder,
+  // an include, a hook folder or a program there. A sandbox lets an agent
+  // write the temp folder, so the agent wrote the git setup of a repository
+  // in the home folder, and git ran it outside the sandbox. The temp folder
+  // of the test is a private one, so each other rule passes it, on Linux too.
+  const run = (cwd: string, ...args: string[]) =>
+    expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+  const layouts: [string, (work: string, temp: string) => string][] = [
+    [
+      "a git folder",
+      (work, temp) => {
+        run(work, "init", "-q", `--separate-git-dir=${join(temp, "git")}`)
+        return work
+      },
+    ],
+    [
+      "the main checkout of a worktree",
+      (work, temp) => {
+        const main = join(temp, "main")
+        mkdirSync(main)
+        run(main, "init", "-q")
+        const who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        run(main, ...who, "commit", "-q", "--allow-empty", "-m", "one")
+        run(main, "worktree", "add", "-q", join(work, "wt"))
+        return join(work, "wt")
+      },
+    ],
+    [
+      "a hook folder",
+      (work, temp) => {
+        run(work, "init", "-q")
+        run(work, "config", "core.hooksPath", join(temp, "hooks"))
+        return work
+      },
+    ],
+    [
+      "an include",
+      (work, temp) => {
+        run(work, "init", "-q")
+        writeFileSync(join(temp, "more.cfg"), "")
+        run(work, "config", "include.path", join(temp, "more.cfg"))
+        return work
+      },
+    ],
+    [
+      "a program",
+      (work, temp) => {
+        run(work, "init", "-q")
+        run(work, "config", "core.fsmonitor", `sh ${join(temp, "monitor.sh")}`)
+        return work
+      },
+    ],
+  ]
+  test.each(layouts)(
+    "%s in the temp folder lets a sandboxed agent in",
+    async (_, make) => {
+      const temp = tempFolder("runner-trust-temp-")
+      const folder = make(tempFolder("runner-trust-work-"), temp)
+      const store = openStore({ folder: tempFolder("runner-trust-store-") })
+      cleanups.push(() => store.close())
+      const repositories = makeRepositories(store)
+      // A mark from before the rule. The folder is trusted while the temp
+      // folder is elsewhere.
+      store.putRepository({ folder, repository: null, trust: true })
+      expect(repositories.trusted(folder).kind).toBe("trusted")
+      const before = process.env.TMPDIR
+      process.env.TMPDIR = temp
+      try {
+        expect(repositories.trusted(folder).kind).toBe("untrusted")
+        await expect(repositories.add(folder, true)).rejects.toBeInstanceOf(
+          FolderTooWide,
+        )
+      } finally {
+        if (before === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = before
+      }
+    },
+  )
+
+  // Bug: the temp folder rule compared the text of the paths. The macOS disk
+  // takes a name in another case, with a long s or in another Unicode form,
+  // so a git folder in the temp folder, named so, kept the mark.
+  const spellings: [string, (name: string) => string][] = [
+    ["upper case", (name) => name.toUpperCase()],
+    ["a long s", (name) => name.replace("s", "ſ")],
+    ["another Unicode form", (name) => name.normalize("NFD")],
+  ]
+  test.skipIf(process.platform !== "darwin").each(spellings)(
+    "a git folder in the temp folder, in %s, lets a sandboxed agent in",
+    (_, spell) => {
+      const temp = tempFolder("runner-trust-temp-é-")
+      const other = join(dirname(temp), spell(basename(temp)))
+      expect(other).not.toBe(temp)
+      const folder = tempFolder("runner-trust-work-")
+      run(folder, "init", "-q", `--separate-git-dir=${join(other, "git")}`)
+      const store = openStore({ folder: tempFolder("runner-trust-store-") })
+      cleanups.push(() => store.close())
+      const repositories = makeRepositories(store)
+      store.putRepository({ folder, repository: null, trust: true })
+      expect(repositories.trusted(folder).kind).toBe("trusted")
+      const before = process.env.TMPDIR
+      process.env.TMPDIR = temp
+      try {
+        expect(repositories.trusted(folder).kind).toBe("untrusted")
+      } finally {
+        if (before === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = before
+      }
+    },
+  )
+
+  // A mark on a folder that holds the temp folder covers each git folder in
+  // it, which a sandboxed agent can write.
+  test("a folder that holds the temp folder holds no mark", () => {
+    const outer = tempFolder("runner-trust-outer-")
+    const temp = join(outer, "temp")
+    mkdirSync(temp)
+    expect(canHoldMark(outer, { underHome: false })).toBe(true)
+    const before = process.env.TMPDIR
+    process.env.TMPDIR = temp
+    try {
+      expect(canHoldMark(outer, { underHome: false })).toBe(false)
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = before
+    }
+  })
+
+  // macOS gives no real path for a temp folder with no read bit, so a rule
+  // that compares real paths does not see that a folder holds it.
+  test.skipIf(process.platform !== "darwin")(
+    "a folder that holds a temp folder with no read bit holds no mark",
+    () => {
+      const outer = tempFolder("runner-trust-outer-")
+      const temp = join(outer, "temp")
+      mkdirSync(temp)
+      expect(canHoldMark(outer, { underHome: false })).toBe(true)
+      const before = process.env.TMPDIR
+      process.env.TMPDIR = temp
+      chmodSync(temp, 0o300)
+      try {
+        expect(canHoldMark(outer, { underHome: false })).toBe(false)
+      } finally {
+        chmodSync(temp, 0o700)
+        if (before === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = before
+      }
+    },
+  )
+
+  // Bug: the rule took the real path of the temp folder, which macOS does
+  // not give for a folder with no read bit. A sandboxed agent that ran
+  // `chmod 0300` on its temp folder turned the rule off, and git ran a
+  // monitor from a git folder there.
+  const tempNames: [string, (temp: string) => string][] = [
+    ["as the disk spells it", (temp) => temp],
+    [
+      "in upper case",
+      (temp) => join(dirname(temp), basename(temp).toUpperCase()),
+    ],
+  ]
+  test.skipIf(process.platform !== "darwin").each(tempNames)(
+    "a temp folder with no read bit, named %s, still counts",
+    (_, name) => {
+      const temp = tempFolder("runner-trust-temp-")
+      const folder = tempFolder("runner-trust-work-")
+      run(folder, "init", "-q", `--separate-git-dir=${join(temp, "git")}`)
+      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      const before = process.env.TMPDIR
+      process.env.TMPDIR = name(temp)
+      chmodSync(temp, 0o300)
+      try {
+        expect(canHoldMark(folder, { underHome: false })).toBe(false)
+      } finally {
+        chmodSync(temp, 0o700)
+        if (before === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = before
+      }
+    },
+  )
+
+  // When the check cannot read the temp folder, it cannot tell what is in
+  // it, so it refuses the mark.
+  test("a temp folder that the check cannot read refuses each mark", () => {
+    const folder = tempFolder("runner-trust-work-")
+    run(folder, "init", "-q")
+    expect(canHoldMark(folder, { underHome: false })).toBe(true)
+    const before = process.env.TMPDIR
+    process.env.TMPDIR = join(tempFolder("runner-trust-temp-"), "gone")
+    try {
+      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR
+      else process.env.TMPDIR = before
+    }
+  })
+
+  // Bug: with `protocol.ext.allow` in the config of the repository, git
+  // 2.54 ran each of these `ext::` addresses, which the rule did not see:
+  // an empty base, a base of `ext::` or `ext::sh`, a path split between
+  // the base and the address, and the remote of a branch.
+  const extForms: [string, (work: string) => string][] = [
+    [
+      "an empty base",
+      () => '[url ""]\n\tinsteadOf = QQ\n[remote "o"]\n\turl = QQext::sh x\n',
+    ],
+    [
+      "a base of ext::",
+      () => '[url "ext::"]\n\tinsteadOf = QQ\n[remote "o"]\n\turl = QQsh x\n',
+    ],
+    [
+      "a base of ext::sh",
+      () => '[url "ext::sh"]\n\tinsteadOf = QQ\n[remote "o"]\n\turl = QQ x\n',
+    ],
+    [
+      "a path split",
+      (work) =>
+        `[url "ext::sh ${work}/t"]\n\tinsteadOf = QQ\n[remote "o"]\n\turl = QQmp/pay.sh\n`,
+    ],
+    ["the remote of a branch", () => '[branch "main"]\n\tremote = ext::sh x\n'],
+  ]
+  test.each(extForms)(
+    "an ext address from %s, with the ext transport allowed, holds no mark",
+    (_, form) => {
+      const folder = tempFolder("runner-trust-ext-")
+      run(folder, "init", "-q")
+      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      const config = join(folder, ".git", "config")
+      writeFileSync(
+        config,
+        readFileSync(config, "utf8") +
+          '[protocol "ext"]\n\tallow = always\n' +
+          form(folder),
+      )
+      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+    },
+  )
+
+  // Bug: git 2.54 runs `git-remote-<vcs>` for a remote with a `vcs`, and a
+  // name with a `/` ran a program by path from the work tree, which the
+  // rule did not read. Git takes the section and the name in any case.
+  const vcsForms: [string, string][] = [
+    ["lower case", '[remote "o"]\n\tvcs = x/../../../tmp/pay.sh\n'],
+    ["upper case", '[REMOTE "Ox"]\n\tVCS = x/../../../tmp/pay.sh\n'],
+    ["mixed case", '[Remote "MiXed"]\n\tVcs = x/../../../tmp/pay.sh\n'],
+  ]
+  test.each(vcsForms)(
+    "a remote vcs with a path in %s holds no mark",
+    (_, form) => {
+      const folder = tempFolder("runner-trust-vcs-")
+      run(folder, "init", "-q")
+      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      const config = join(folder, ".git", "config")
+      writeFileSync(config, readFileSync(config, "utf8") + form)
+      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+    },
+  )
+
+  // Bug: the check of the mark ran the first git on the PATH, so a git that
+  // an agent put in a folder that it can write ran as the runner, outside
+  // the sandbox (runner/system/tools.ts).
+  test("the check of a mark runs a git that an agent put on the PATH", async () => {
+    const h = harness()
+    const folder = tempFolder("runner-trust-path-git-")
+    await trust(h, folder)
+    const bin = tempFolder("runner-trust-agent-bin-")
+    const ran = join(bin, "ran")
+    writeFileSync(
+      join(bin, "git"),
+      ["#!/bin/sh", `echo x > "${ran}"`, `exec /usr/bin/false`, ""].join("\n"),
+      { mode: 0o755 },
+    )
+    const path = process.env.PATH
+    process.env.PATH = `${bin}:${path ?? ""}`
+    try {
+      expect(h.core.repositories.trusted(folder).kind).toBe("trusted")
+    } finally {
+      process.env.PATH = path
+    }
+    expect(existsSync(ran)).toBe(false)
+  })
+
+  // Bug guard: the ACL read lists the paths in batches of 1,000, and a grant
+  // in a later batch must still count.
+  test("an ACL grant after the first batch of paths counts", () => {
+    const folder = tempFolder("runner-trust-batches-")
+    const paths = Array.from({ length: 1100 }, (_, at) =>
+      join(folder, `f${at}`),
+    )
+    for (const path of paths) writeFileSync(path, "")
+    const granted = paths[1050] ?? ""
+    const seen = () => paths.map((path) => ({ path, stat: statSync(path) }))
+    expect(aclWrite(seen())).toBe(false)
+    const run = (...args: string[]) =>
+      expect(spawnSync(args[0] ?? "", args.slice(1)).status).toBe(0)
+    if (process.platform === "darwin") {
+      run("/bin/chmod", "+a", "everyone allow write", granted)
+    } else {
+      const setfacl = Bun.which("setfacl")
+      if (setfacl === null) return
+      run(setfacl, "-m", "u:nobody:rw", granted)
+    }
+    expect(aclWrite(seen())).toBe(true)
+  })
+
+  test("a folder that the owner takes off the list comes back", async () => {
+    const folder = tempFolder("runner-trust-gone-")
+    const store = openStore({ folder: tempFolder("runner-trust-store-") })
+    cleanups.push(() => store.close())
+    // The owner takes the row off the list while the runner reads git.
+    const repositories = makeRepositories({
+      ...store,
+      noteRepository(path) {
+        const row = store.noteRepository(path)
+        if (row !== null) store.deleteRepository(row.id)
+        return row
+      },
+    })
+
+    await repositories.note(folder)
+    expect(repositories.list()).toEqual([])
+  })
+})
+
+// Bug (runner issue 29, case 1): the Codex workspace-write sandbox guards
+// only the `.git` at the top of the folder of a thread. A thread in `x` could
+// write the git config of a repository nested in `x/sub`, or of the main
+// checkout of a worktree below `x`, and git ran it outside the sandbox when
+// a thread in that repository ran git.
+describe("a git folder that another thread can write", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    expect(
+      spawnSync("git", [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "protocol.file.allow=always",
+        "-C",
+        cwd,
+        ...args,
+      ]).status,
+    ).toBe(0)
+
+  /** A new repository with one commit in the folder `folder`. */
+  function repository(folder: string): string {
+    mkdirSync(folder, { recursive: true })
+    git(folder, "init", "-q")
+    git(folder, "commit", "-q", "--allow-empty", "-m", "first")
+    return folder
+  }
+
+  /** A store with a mark on each folder of `marks`, and its list. */
+  function marked(...marks: string[]) {
+    const store = openStore({ folder: tempFolder("runner-trust-store-") })
+    cleanups.push(() => store.close())
+    for (const mark of marks) {
+      store.putRepository({ folder: mark, repository: null, trust: true })
+    }
+    return { store, repositories: makeRepositories(store) }
+  }
+
+  /** Adds a thread row as `thread.create` leaves it, and gives its id. */
+  function addThread(
+    store: Store,
+    folder: string | undefined,
+    archived = false,
+  ): string {
+    const id = crypto.randomUUID()
+    const place = folder === undefined ? {} : { folder }
+    const lane = store.lane(id)
+    lane.append(undefined, {
+      type: "thread.start",
+      runner: "mac-1",
+      place,
+      provider: "codex",
+      model: "m",
+      permissionMode: "default",
+    })
+    lane.commit({
+      create: { logId: crypto.randomUUID(), provider: "codex", place },
+    })
+    if (archived) {
+      lane.append(undefined, { type: "thread.update", archived: true })
+      lane.commit({ archived: true })
+    }
+    return id
+  }
+
+  test("a repository nested below the folder of another thread is refused", () => {
+    const outer = repository(tempFolder("runner-trust-outer-"))
+    const nested = repository(join(outer, "sub"))
+    const { store, repositories } = marked(outer)
+    addThread(store, nested)
+    expect(repositories.trusted(nested).kind).toBe("trusted")
+
+    addThread(store, outer)
+    expect(repositories.trusted(nested)).toEqual({
+      kind: "exposed",
+      folder: nested,
+      writer: outer,
+      key: null,
+    })
+    // The sandbox guards the `.git` at the top of the outer thread's folder.
+    expect(repositories.trusted(outer).kind).toBe("trusted")
+  })
+
+  test("a worktree whose main checkout is below another thread is refused", () => {
+    const outer = tempFolder("runner-trust-outer-")
+    const main = repository(join(outer, "main"))
+    const place = tempFolder("runner-trust-place-")
+    const worktree = join(place, "wt")
+    git(main, "worktree", "add", "-q", worktree)
+    const { store, repositories } = marked(outer, place)
+    expect(repositories.trusted(worktree).kind).toBe("trusted")
+
+    addThread(store, outer)
+    expect(repositories.trusted(worktree)).toEqual({
+      kind: "exposed",
+      folder: worktree,
+      writer: outer,
+      key: null,
+    })
+  })
+
+  // A thread that can write the `.git` file of a worktree can point it to a
+  // git folder of its own, with a config that git then runs.
+  test("a worktree whose .git file is below another thread is refused", () => {
+    const main = repository(tempFolder("runner-trust-main-"))
+    const place = tempFolder("runner-trust-place-")
+    const worktree = join(place, "wt")
+    git(main, "worktree", "add", "-q", worktree)
+    const { store, repositories } = marked(place)
+    addThread(store, worktree)
+    expect(repositories.trusted(worktree).kind).toBe("trusted")
+
+    addThread(store, place)
+    expect(repositories.trusted(worktree)).toEqual({
+      kind: "exposed",
+      folder: worktree,
+      writer: place,
+      key: null,
+    })
+  })
+
+  type Layout = {
+    threads: string[]
+    /** A thread that existed and was deleted. */
+    gone?: string
+    folder: string
+    marks: string[]
+  }
+  const allowed: [string, () => Layout][] = [
+    [
+      "two threads in the same folder",
+      () => {
+        const folder = repository(tempFolder("runner-trust-same-"))
+        return { threads: [folder, folder], folder, marks: [folder] }
+      },
+    ],
+    [
+      "a thread in a folder of the repository of another thread",
+      () => {
+        const top = repository(tempFolder("runner-trust-top-"))
+        const folder = join(top, "src")
+        mkdirSync(folder)
+        return { threads: [top, folder], folder, marks: [top] }
+      },
+    ],
+    [
+      "a thread in a repository with a submodule",
+      () => {
+        const source = repository(tempFolder("runner-trust-source-"))
+        const folder = repository(tempFolder("runner-trust-super-"))
+        git(folder, "submodule", "add", "-q", source, "lib")
+        return { threads: [folder], folder, marks: [folder] }
+      },
+    ],
+    [
+      "a main checkout with a thread in its worktree elsewhere",
+      () => {
+        const folder = repository(tempFolder("runner-trust-main-"))
+        const worktree = join(tempFolder("runner-trust-place-"), "wt")
+        git(folder, "worktree", "add", "-q", worktree)
+        return { threads: [folder, worktree], folder, marks: [folder] }
+      },
+    ],
+    [
+      "a hooks path in the work tree of the thread",
+      () => {
+        const folder = repository(tempFolder("runner-trust-husky-"))
+        mkdirSync(join(folder, ".husky"))
+        git(folder, "config", "core.hooksPath", ".husky")
+        return { threads: [folder], folder, marks: [folder] }
+      },
+    ],
+    [
+      "a nested repository after the outer thread is gone",
+      () => {
+        const outer = repository(tempFolder("runner-trust-outer-"))
+        const folder = repository(join(outer, "sub"))
+        return { threads: [folder], gone: outer, folder, marks: [outer] }
+      },
+    ],
+  ]
+  test.each(allowed)("%s stays trusted", (_, make) => {
+    const { threads, gone, folder, marks } = make()
+    const { store, repositories } = marked(...marks)
+    for (const thread of threads) addThread(store, thread)
+    if (gone !== undefined) store.deleteThread(addThread(store, gone))
+    expect(repositories.trusted(folder)).toEqual({ kind: "trusted", folder })
+  })
+
+  test("thread.create in a folder that another thread can write gets git_folder_exposed", async () => {
+    const h = harness()
+    const outer = repository(tempFolder("runner-trust-outer-"))
+    const nested = repository(join(outer, "sub"))
+    await trust(h, outer)
+    expect((await h.core.command(create(h.core, outer))).state).toBe("accepted")
+
+    const inNested = create(h.core, nested)
+    expect(await h.core.command(inNested)).toEqual({
+      command: inNested.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitFolderExposed,
+        message: `A thread in ${outer} can write the git folder of this repository, or one of its config files. Archive or delete that thread, or move the repository and its git files out of that folder.`,
+      },
+    })
+    expect(h.core.log(inNested.thread)).toBeNull()
+  })
+
+  // The agent of a thread in a bare repository writes its config and hooks.
+  test("thread.create in a bare repository gets git_folder_exposed", async () => {
+    const h = harness()
+    const bare = join(tempFolder("runner-trust-bare-"), "x.git")
+    git(dirname(bare), "init", "-q", "--bare", bare)
+    await trust(h, bare)
+
+    const inBare = create(h.core, bare)
+    expect(await h.core.command(inBare)).toEqual({
+      command: inBare.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitFolderExposed,
+        message:
+          "This thread can write the git folder of its repository, or one of its config files. Move them out of this folder, or start the thread in a work tree of the repository.",
+      },
+    })
+    expect(h.core.log(inBare.thread)).toBeNull()
+  })
+
+  // The refusal names the key as git spells it: the section and the name in
+  // lower case, and the subsection as the config spells it. `git config
+  // --unset` exits 5 on any other spelling.
+  const keyed: [string, string, string, (writable: string) => string][] = [
+    [
+      "an include path",
+      "include.path",
+      "include.path",
+      (writable) => join(writable, "x.inc"),
+    ],
+    [
+      "a filter with a subsection in mixed case",
+      "Filter.LFSx.Clean",
+      "filter.LFSx.clean",
+      (writable) => join(writable, "clean.sh"),
+    ],
+    [
+      "a credential helper of an address in mixed case",
+      "credential.https://Ex.com/Path.Helper",
+      "credential.https://Ex.com/Path.helper",
+      (writable) => join(writable, "helper.sh"),
+    ],
+  ]
+  for (const [label, set, said, value] of keyed) {
+    test(`thread.create in a repository whose config names a path in another thread's folder names the key (${label})`, async () => {
+      const h = harness()
+      const writable = repository(tempFolder("runner-trust-writable-"))
+      await trust(h, writable)
+      expect((await h.core.command(create(h.core, writable))).state).toBe(
+        "accepted",
+      )
+      const folder = repository(tempFolder("runner-trust-repo-"))
+      git(folder, "config", set, value(writable))
+      await trust(h, folder)
+
+      const inFolder = create(h.core, folder)
+      const answer = await h.core.command(inFolder)
+      const message = answer.state === "refused" ? answer.reason.message : ""
+      const shown = /the git setting (\S+) of/.exec(message)?.[1] ?? ""
+      const unset = spawnSync(
+        "git",
+        ["-C", folder, "config", "--unset", shown],
+        {
+          env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+        },
+      )
+      expect(unset.status).toBe(0)
+      expect(answer).toEqual({
+        command: inFolder.id,
+        state: "refused",
+        reason: {
+          code: REFUSAL.gitFolderExposed,
+          message: `A thread in ${writable} can write a path that the git setting ${said} of this repository names. Archive or delete that thread, or remove ${said} from the repository config.`,
+        },
+      })
+      expect(h.core.log(inFolder.thread)).toBeNull()
+    })
+  }
+
+  // The agent can rewrite an included file of its own work tree.
+  test("thread.create in a repository whose config includes a file of its own work tree names the key", async () => {
+    const h = harness()
+    const folder = repository(tempFolder("runner-trust-include-"))
+    writeFileSync(join(folder, "x.inc"), "")
+    git(folder, "config", "include.path", "../x.inc")
+    await trust(h, folder)
+
+    const inFolder = create(h.core, folder)
+    expect(await h.core.command(inFolder)).toEqual({
+      command: inFolder.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitFolderExposed,
+        message:
+          "This thread can write a path that the git setting include.path of its repository names. Remove include.path from the repository config, or start the thread in a folder that does not hold that path.",
+      },
+    })
+    expect(h.core.log(inFolder.thread)).toBeNull()
+  })
+
+  // Git keeps the spelling of `--separate-git-dir`, and a macOS disk takes
+  // a folder name in another case. A case-sensitive disk has no such path.
+  const caseless = (() => {
+    const probe = mkdtempSync(join(markableTempdir(), "runner-trust-Case-"))
+    const found = existsSync(probe.toLowerCase())
+    rmSync(probe, { recursive: true, force: true })
+    return found
+  })()
+  // The check of the config reads each config file that holds a key, so an
+  // empty config leaves the path to the check of the git folder alone.
+  const upper = (path: string) =>
+    join(dirname(path), basename(path).toUpperCase())
+  const spellings: [string, boolean][] = [
+    [
+      "a git folder named in another case below another thread is refused",
+      false,
+    ],
+    [
+      "a git folder named in another case, with an empty config, below another thread is refused",
+      true,
+    ],
+  ]
+  for (const [name, empty] of spellings) {
+    test.skipIf(!caseless)(name, () => {
+      const outer = tempFolder("runner-trust-outer-")
+      const upper = join(dirname(outer), basename(outer).toUpperCase())
+      const place = tempFolder("runner-trust-place-")
+      const worktree = join(place, "wt")
+      git(place, "init", "-q", `--separate-git-dir=${upper}/sep.git`, "wt")
+      if (empty) writeFileSync(join(upper, "sep.git", "config"), "")
+      git(worktree, "commit", "-q", "--allow-empty", "-m", "first")
+      const { store, repositories } = marked(place)
+      addThread(store, worktree)
+      expect(repositories.trusted(worktree).kind).toBe("trusted")
+
+      addThread(store, outer)
+      expect(repositories.trusted(worktree)).toEqual({
+        kind: "exposed",
+        folder: worktree,
+        writer: outer,
+        key: null,
+      })
+    })
+  }
+
+  // Git reads an included file and runs the hooks of `core.hooksPath`
+  // outside the sandbox. A link in the folder of a thread is the agent's
+  // to swap.
+  const named: [
+    string,
+    (writable: string, folder: string) => [string, string],
+    boolean?,
+  ][] = [
+    ["core.hooksPath", (writable) => ["core.hooksPath", writable]],
+    ["include.path", (writable) => ["include.path", join(writable, "x.inc")]],
+    [
+      "a program",
+      (writable) => ["core.fsmonitor", join(writable, "monitor.sh")],
+    ],
+    [
+      "a hooks path through a link in the folder",
+      (writable) => {
+        const target = tempFolder("runner-trust-target-")
+        mkdirSync(join(target, "hooks"))
+        symlinkSync(target, join(writable, "link"))
+        return ["core.hooksPath", join(writable, "link", "hooks")]
+      },
+    ],
+    [
+      "a hooks path through a link in the folder to the work tree",
+      (writable, folder) => {
+        mkdirSync(join(folder, ".husky"))
+        symlinkSync(folder, join(writable, "link"))
+        return ["core.hooksPath", join(writable, "link", ".husky")]
+      },
+    ],
+    // A thread folder counts as the disk spells it, and a macOS disk takes
+    // a path in another case. The link of a path counts as the disk spells
+    // the folder that holds it.
+    [
+      "an include path in another case",
+      (writable) => ["include.path", join(upper(writable), "x.inc")],
+      true,
+    ],
+    [
+      "a hooks path in another case through a link in the folder",
+      (writable) => {
+        const target = tempFolder("runner-trust-target-")
+        mkdirSync(join(target, "hooks"))
+        symlinkSync(target, join(writable, "link"))
+        return ["core.hooksPath", join(upper(writable), "link", "hooks")]
+      },
+      true,
+    ],
+  ]
+  // The agent can rewrite an included file of its own work tree after the
+  // check, with any command; the runner turns off only some of them.
+  test("a config that includes a file of the thread's own work tree is refused", () => {
+    const folder = repository(tempFolder("runner-trust-include-"))
+    writeFileSync(join(folder, "x.inc"), "")
+    git(folder, "config", "include.path", "../x.inc")
+    const { store, repositories } = marked(folder)
+    expect(repositories.trusted(folder)).toEqual({
+      kind: "exposed",
+      folder,
+      writer: folder,
+      key: "include.path",
+    })
+    addThread(store, folder)
+    expect(repositories.trusted(folder).kind).toBe("exposed")
+  })
+
+  for (const [label, name, cased = false] of named) {
+    test.skipIf(cased && !caseless)(
+      `a config that names a path in another thread's folder is refused (${label})`,
+      () => {
+        const writable = tempFolder("runner-trust-writable-")
+        const folder = repository(tempFolder("runner-trust-repo-"))
+        const [key, value] = name(writable, folder)
+        git(folder, "config", key, value)
+        const { store, repositories } = marked(folder)
+        addThread(store, folder)
+        expect(repositories.trusted(folder).kind).toBe("trusted")
+
+        addThread(store, writable)
+        expect(repositories.trusted(folder)).toEqual({
+          kind: "exposed",
+          folder,
+          writer: writable,
+          key: key.toLowerCase(),
+        })
+      },
+    )
+  }
+
+  // A folderless thread runs in the home folder, so as a writer it would
+  // refuse each repository there. A link reaches the folder of its target.
+  test("an archived or folderless thread does not count, and a link counts by its target", () => {
+    const outer = repository(homeFolder(".runner-trust-outer-"))
+    const nested = repository(join(outer, "sub"))
+    const { store, repositories } = marked(outer)
+    addThread(store, outer, true)
+    addThread(store, undefined)
+    expect(repositories.trusted(nested).kind).toBe("trusted")
+
+    const link = join(tempFolder("runner-trust-link-"), "outer")
+    symlinkSync(outer, link)
+    addThread(store, link)
+    expect(repositories.trusted(nested)).toEqual({
+      kind: "exposed",
+      folder: nested,
+      writer: outer,
+      key: null,
+    })
+  })
+})
+
+describe("the marks of the first start", () => {
+  /**
+   * A store of the first round: the tables of schema version 13 (main),
+   * with a thread in each folder. The version 14 step adds the list and its
+   * marks.
+   */
+  function firstRoundStore(places: string[]): string {
+    const folder = tempFolder("runner-trust-store-")
+    openStore({ folder }).close()
+    const db = new Database(join(folder, STORE_FILE))
+    db.exec("DROP TABLE repositories")
+    for (const place of places) {
+      db.query(
+        "INSERT INTO threads (id, log_id, provider, place) VALUES (?, ?, 'fake', ?)",
+      ).run(
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+        JSON.stringify({ folder: place }),
+      )
+    }
+    db.exec("PRAGMA user_version = 13")
+    db.close()
+    return folder
+  }
+
+  test("an old thread stops at the trust dialog after the update", async () => {
+    const one = homeFolder("runner-trust-old-")
+    const two = homeFolder("runner-trust-old-")
+    const gone = join(one, "gone")
+    // A dot folder directly below home holds the config of a tool.
+    const dot = homeFolder(".runner-trust-dot-")
+    const h = harness(firstRoundStore([one, join(two, "."), one, gone, dot]))
+
+    const rows = await list(h)
+    expect(rows.map((row) => row.folder).toSorted()).toEqual(
+      [one, two].toSorted(),
+    )
+    expect(rows.every((row) => row.trusted && row.exists)).toBe(true)
+    expect((await h.core.command(create(h.core, one))).state).toBe("accepted")
+  })
+
+  test("an old thread in the home folder trusts each repository", async () => {
+    const home = realpathSync(homedir())
+    const h = harness(firstRoundStore([home, dirname(home), "/"]))
+
+    expect(await list(h)).toEqual([])
+  })
+
+  test("an old thread in a shared folder trusts a folder that another user makes there", async () => {
+    // A folder that each user can write, below the home folder too.
+    const open = homeFolder("runner-trust-open-")
+    chmodSync(open, 0o777)
+    const places = ["/tmp", tmpdir(), tempFolder("runner-trust-temp-"), open]
+    const h = harness(firstRoundStore(places))
+
+    expect(await list(h)).toEqual([])
+  })
+})

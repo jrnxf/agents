@@ -1,0 +1,501 @@
+// The repository that git finds from a folder, and the paths that its config
+// names (runner spec 5.11): each config file that git reads, each file that
+// an `include.path` names, `core.hooksPath`, and each program that a
+// command of the config names by its path. An `includeIf` is unsafe. The trust
+// rule of `path.ts` checks each one, because another user who can write one
+// of them can make git run a command. The global and system config are not
+// read: they are the owner's own setup, not the repository's. The parse of
+// the text of `git config` is pure, so a test reads fixed text.
+import { spawnSync } from "node:child_process"
+
+import { ownerTool, trustedPath } from "../system/tools"
+
+/**
+ * The paths of the config of one repository, as git names them: each one is
+ * absolute, or relative to the folder where git runs. A relative path keeps
+ * its `..` parts, because a `..` after a link goes to the folder above the
+ * target of the link. `unsafe` is true when a command holds a word whose
+ * path the rule cannot know before the shell runs it: a `$`, a `$(`, a
+ * backtick, a `~name`, a `${IFS}` or a backslash at the end of a line,
+ * when the config holds an `includeIf`, whose file git may take later, and
+ * when an include path or `core.hooksPath` starts with `~name`, `%(` or
+ * `:(`, which git expands or strips to a path that the rule does not know,
+ * when a command starts with `%(` or `:(`, and when the base of an
+ * `insteadOf` is the start of `ext::`, which makes an `ext::` address from
+ * the rest of a remote address, and when the config sets `protocol.allow`
+ * or `protocol.ext.allow` to a value other than `never`, which lets git
+ * run an `ext::` address from any key that names a remote, and when a
+ * `remote.<name>.vcs` holds a `/`, which makes git run `git-remote-<vcs>`
+ * as a path. `commands` is true when the config holds a command: a key
+ * whose value git runs, or an `ext::` address, whose words git runs.
+ * `keys` gives the first key that names each path, as git spells it: the
+ * section and the name in lower case, and a quoted subsection as the config
+ * spells it (`core.hookspath`, `filter.LFSx.clean`). Git folds an old-style
+ * subsection (`[filter.LFSx]`) to lower case, and the key follows git.
+ */
+export type ConfigPaths = {
+  files: string[]
+  hooks: string[]
+  programs: string[]
+  unsafe: boolean
+  commands: boolean
+  keys: Map<string, string>
+}
+
+/**
+ * The keys whose value is a command that git runs (git-config(1)): a
+ * monitor, an editor, a pager, a proxy, a helper, a filter, a driver, a
+ * tool, a key command, a remote program, a mail program, a tunnel, a web
+ * server or a hook of the config (`hook.<name>.command`, which git runs as
+ * a hook, and the hook of `git gc`).
+ */
+const COMMAND_KEY = new RegExp(
+  "^(" +
+    [
+      "core\\.(fsmonitor|sshcommand|editor|pager|askpass|gitproxy|alternaterefscommand)",
+      "sequence\\.editor",
+      "pager\\..+",
+      "interactive\\.difffilter",
+      "gpg(\\..+)?\\.program",
+      "gpg\\.ssh\\.defaultkeycommand",
+      "diff\\.external",
+      "(filter|diff|merge)\\..+\\.(clean|smudge|process|textconv|command|driver)",
+      "(difftool|mergetool|man|browser|guitool)\\..+\\.(cmd|path)",
+      "credential(\\..+)?\\.helper",
+      "remote\\..+\\.(uploadpack|receivepack)",
+      "trailer\\..+\\.(command|cmd)",
+      "tar\\..+\\.command",
+      "sendemail\\.(.+\\.)?(smtpserver|sendmailcmd|tocmd|cccmd|headercmd)",
+      "uploadpack\\.packobjectshook",
+      "hook\\..+\\.command",
+      "gc\\.(recenthook|recentobjectshook)",
+      "imap\\.tunnel",
+      "instaweb\\.httpd",
+      "svn(-remote\\..+)?\\.authorsprog",
+    ].join("|") +
+    ")$",
+)
+
+/**
+ * The keys whose value runs as a shell command only when it starts with
+ * `!`: an alias, and the update mode of a submodule.
+ */
+const BANG_KEY = /^(alias\..+|submodule\..+\.update)$/
+
+/**
+ * The keys whose value is a remote address: an `ext::` address is a command
+ * that git runs (git-remote-ext(1)).
+ */
+const URL_KEY = /^remote\..+\.(url|pushurl)$/
+
+/** The prefix of an address of the `ext` transport. */
+const EXT = "ext::"
+
+/** The most times that a quoted word is split again (`sh -c '...'`). */
+const MAX_DEPTH = 8
+
+/**
+ * The words of a command as the shell splits them: at a space and at each
+ * of ``;&|()<>` ``, with the quotes and the backslashes removed. A leading
+ * `!` (a shell command of git) is not part of a word.
+ */
+function wordsOf(command: string): string[] {
+  const text = command.trim().replace(/^!/, "")
+  const words: string[] = []
+  let word = ""
+  let quote: string | null = null
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at] ?? ""
+    if (quote !== null) {
+      if (char === quote) quote = null
+      else if (char === "\\" && quote === '"' && at + 1 < text.length) {
+        at += 1
+        word += text[at] ?? ""
+      } else word += char
+    } else if (char === '"' || char === "'") {
+      quote = char
+    } else if (char === "\\" && at + 1 < text.length) {
+      at += 1
+      word += text[at] ?? ""
+    } else if (/[\s;&|()<>`]/.test(char)) {
+      if (word !== "") words.push(word)
+      word = ""
+    } else {
+      word += char
+    }
+  }
+  if (word !== "") words.push(word)
+  return words
+}
+
+/**
+ * The words of an `ext::` command: git splits it at each space, with no
+ * shell. `%%` is a `%`, and `%S`, `%s`, `%G` and `%V` are filled in by git.
+ * Null when a word holds an escaped space (`% `), whose path the rule does
+ * not rebuild.
+ */
+function extWordsOf(command: string): string[] | null {
+  const words = command.split(" ").filter((word) => word !== "")
+  if (words.some((word) => /(^|[^%])(%%)*%$/.test(word))) return null
+  return words.map((word) => word.replaceAll("%%", "%"))
+}
+
+/**
+ * Adds the paths that the words of a command name to `programs`: each word
+ * that holds a `/` (or starts with `~/`), as the program or as a script that
+ * a program runs (`sh /srv/x.sh`, `env /srv/x`, `true;/srv/x`), and the part
+ * of a word after each `=` (`-oProxyCommand=/srv/x`). A word with a space
+ * came from quotes, and a shell can run it again (`sh -c 'exec /srv/x'`), so
+ * its words count too, and the check of a `$` is on those words. A word
+ * that starts with `-` also names the path after its option letters
+ * (`env -S/srv/x`, `ssh -F/srv/x`). A word with no `/` is a program that
+ * the shell finds on the PATH, or a plain argument. False when a word holds
+ * a path that the rule cannot know: a `$` or a backtick in a word with a
+ * `/`, or a `~name`, also after a `:` (`PATH=/a:~bob/bin`).
+ */
+function addPrograms(
+  words: string[],
+  home: string,
+  programs: Set<string>,
+  depth = 0,
+): boolean {
+  for (const word of words) {
+    // A word with a space is split again, and its own words get the check
+    // of a `$`: `sh -c './bin/x "$@"' --` runs `./bin/x`. As one word it
+    // is a path with a space that no shell expands.
+    const split = /\s/.test(word)
+    if (split) {
+      if (depth >= MAX_DEPTH) return false
+      if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
+    } else if (/^~[^/]/.test(word)) return false
+    // The shell expands a glob or a brace to paths that the rule does not
+    // read (`/tm?/x`, `.{.,}/x`), and a word that starts with `.` can make
+    // `..` with no `/` (`cd .?`, `cd .$E.`).
+    else if (
+      (word.includes("/") || word.startsWith(".")) &&
+      /[$*?[{]/.test(word)
+    ) {
+      return false
+    }
+    for (const path of pathsOf(word)) {
+      if (!split && (/[$`]/.test(path) || /(^|:)~[^/]/.test(path))) {
+        return false
+      }
+      programs.add(expandHome(path, home))
+    }
+  }
+  return true
+}
+
+/**
+ * The paths that one word can name: the word, the part after each `=`
+ * (`-oProxyCommand=/srv/x`), and in a word that starts with `-`, the part
+ * after each letter before the first `/` (`-S/srv/x`, `-vF/srv/x`), when
+ * no `=` comes first. Only a part with a `/` names a path.
+ */
+function pathsOf(word: string): string[] {
+  const parts = word.split("=")
+  const paths = new Set(parts.map((_, at) => parts.slice(at).join("=")))
+  const stop = word.search(/[/=]/)
+  if (word.startsWith("-") && word[stop] === "/") {
+    for (let at = 1; at <= stop; at += 1) paths.add(word.slice(at))
+  }
+  return [...paths].filter((path) => path.includes("/"))
+}
+
+/**
+ * Adds the paths that the command `command` names to `programs` (`addPrograms`).
+ * False when the rule cannot know them: a backslash at the end of a line
+ * joins two lines into one word, `$IFS` splits a word where the rule does
+ * not, and the output of a command (`$(...)` or a backtick) can be any
+ * path.
+ */
+function addCommand(
+  command: string,
+  home: string,
+  programs: Set<string>,
+): boolean {
+  if (/\\\r?\n/.test(command) || /\$\{?IFS\b/.test(command)) return false
+  if (/\$\(|`/.test(command)) return false
+  return addPrograms(wordsOf(command), home, programs)
+}
+
+/** A path that git reads from a config value: `~/` is the home folder. */
+function expandHome(value: string, home: string): string {
+  return value.startsWith("~/") ? `${home}/${value.slice(2)}` : value
+}
+
+/**
+ * True when git reads a path value of the config as the rule does: git also
+ * expands `~name/` (the home folder of a user) and `%(prefix)/` (the
+ * folder of git itself), and strips a leading `:(optional)`, which the
+ * rule does not.
+ */
+function knownPath(value: string): boolean {
+  return !/^~(?!\/)/.test(value) && !/^[%:]\(/.test(value)
+}
+
+/** The folder part of a path, with no `..` removed. */
+function folderOf(path: string): string {
+  const at = path.lastIndexOf("/")
+  if (at < 0) return "."
+  return at === 0 ? "/" : path.slice(0, at)
+}
+
+/**
+ * The paths that the output of `git config --includes --show-origin --null
+ * --list` names. Each record is `file:<origin>`, a NUL, then the key, a
+ * newline and the value, and a NUL. An include path is relative to the file
+ * that holds it. `core.hooksPath` is relative to the work tree. An origin
+ * that is not a file (`command line:`) names no path.
+ */
+export function configPaths(text: string, home: string): ConfigPaths {
+  const fields = text.split("\0")
+  const files = new Set<string>()
+  const hooks = new Set<string>()
+  const programs = new Set<string>()
+  const keys = new Map<string, string>()
+  const keyOf = (paths: Iterable<string>, key: string) => {
+    for (const path of paths) if (!keys.has(path)) keys.set(path, key)
+  }
+  let unsafe = false
+  let commands = false
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const origin = fields[at] ?? ""
+    const entry = fields[at + 1] ?? ""
+    if (!origin.startsWith("file:")) continue
+    const file = origin.slice("file:".length)
+    files.add(file)
+    const cut = entry.indexOf("\n")
+    // Git gives the section and the name in lower case, and a quoted
+    // subsection (`url.<base>.insteadOf`) as the config spells it. Git folds
+    // an old-style subsection (`[filter.LFSx]`) to lower case.
+    // The rule matches `key`, and `keys` keeps `named`, the spelling that
+    // `git config --unset` takes.
+    const named = cut < 0 ? entry : entry.slice(0, cut)
+    const key = named.toLowerCase()
+    const value = cut < 0 ? "" : entry.slice(cut + 1)
+    const base = /^url\.(.*)\.(insteadof|pushinsteadof)$/i.exec(named)?.[1]
+    const ext = base?.startsWith(EXT)
+      ? base
+      : URL_KEY.test(key) && value.startsWith(EXT)
+        ? value
+        : null
+    // Git runs an `ext::` address only when the config allows the `ext`
+    // transport. An allow in the repository lets an `ext::` address of any
+    // key run (`branch.<name>.remote`, an `insteadOf` that adds `ext::`).
+    // Git stops on a value that it does not know, and on no value.
+    if (
+      (key === "protocol.allow" || key === "protocol.ext.allow") &&
+      value !== "never"
+    ) {
+      unsafe = true
+      continue
+    }
+    // A base that is the start of `ext::` (`ext`, `e`, an empty one) makes
+    // an `ext::` address from the rest of the address of a remote, which may
+    // be in another file, so the rule does not know its words.
+    if (base !== undefined && EXT.startsWith(base) && base !== EXT) {
+      unsafe = true
+      commands = true
+      continue
+    }
+    if (ext !== null) {
+      const words = extWordsOf(ext.slice(EXT.length))
+      if (words === null || !addPrograms(words, home, programs)) unsafe = true
+      keyOf(programs, named)
+      commands = true
+      continue
+    }
+    if (value === "") continue
+    // Git runs `git-remote-<vcs>` for a remote with a `vcs`, and a name with
+    // a `/` runs as a path from the work tree, which the rule does not read.
+    if (/^remote\..+\.vcs$/.test(key) && value.includes("/")) {
+      unsafe = true
+      commands = true
+      continue
+    }
+    // Git takes an `includeIf` file only when its condition holds, and it
+    // lists the keys of the file only then. The branch (`onbranch:`), the
+    // remotes (`hasconfig:`) and the path of the agent's folder (`gitdir:`
+    // through a link) can differ at the agent's git call, so the rule cannot
+    // know that the file stays out.
+    if (/^includeif\..+\.path$/.test(key)) {
+      unsafe = true
+      continue
+    }
+    if (
+      (key === "include.path" || key === "core.hookspath") &&
+      !knownPath(value)
+    ) {
+      unsafe = true
+      continue
+    }
+    const path = expandHome(value, home)
+    if (key === "include.path") {
+      const included = path.startsWith("/") ? path : `${folderOf(file)}/${path}`
+      files.add(included)
+      keyOf([included], named)
+    } else if (key === "core.hookspath") {
+      hooks.add(path)
+      keyOf([path], named)
+    } else if (
+      COMMAND_KEY.test(key) ||
+      (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
+    ) {
+      // Git runs `%(prefix)/bin/x` of a monitor or a key program from the
+      // folder of git itself, after it strips a leading `:(optional)`.
+      if (/^[%:]\(/.test(value) || !addCommand(value, home, programs)) {
+        unsafe = true
+      }
+      keyOf(programs, named)
+      commands = true
+    }
+  }
+  return {
+    files: [...files],
+    hooks: [...hooks],
+    programs: [...programs],
+    unsafe,
+    commands,
+    keys,
+  }
+}
+
+/**
+ * The environment of each git call of the rule: the trusted folders of the
+ * `PATH` (`trustedPath`), no system or global config, which belong to the
+ * owner and not to the repository, and no prompt.
+ */
+function gitEnv(more: Record<string, string> = {}): Record<string, string> {
+  return {
+    PATH: trustedPath(),
+    HOME: process.env.HOME ?? "",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    LC_ALL: "C",
+    ...more,
+  }
+}
+
+/**
+ * The output of one git call in the folder `folder`, or its error when git
+ * fails or runs too long. The git is the owner's (`ownerTool`), as for each
+ * other git call of the runner: one that an agent put on the `PATH` would
+ * run as the runner.
+ */
+function git(
+  folder: string,
+  args: string[],
+  more: Record<string, string> = {},
+): { ok: true; out: string } | { ok: false; err: string } {
+  try {
+    const run = spawnSync(
+      ownerTool("git"),
+      ["-c", "core.fsmonitor=false", ...args],
+      {
+        cwd: folder,
+        encoding: "utf8",
+        env: gitEnv(more),
+        // A FIFO at a config path blocks the read. A check that waits longer
+        // fails closed.
+        timeout: 2_000,
+      },
+    )
+    if (run.status === 0) return { ok: true, out: run.stdout }
+    return { ok: false, err: run.stderr ?? "" }
+  } catch {
+    return { ok: false, err: "" }
+  }
+}
+
+/**
+ * The repository that git finds from a folder: `gitDir`, the git folder of
+ * the work tree, `common`, the folder with the shared config and hooks, and
+ * `top`, the root of the work tree, or null in a bare repository. Each is
+ * absolute, as git names it.
+ */
+export type Repository = { top: string | null; gitDir: string; common: string }
+
+/** The error of git when its search finds no repository. */
+const NOT_FOUND =
+  /^fatal: not a git repository \(or any (of the parent directories|parent up to mount point)/
+
+/**
+ * The repository that git finds from the folder `folder` (`Repository`), as
+ * the agent's git does: git looks in the folder and in each folder above it,
+ * and goes past a `.git` that is not a repository. "none" when git finds no
+ * repository. Null when git fails, or when the folder is inside the git
+ * folder of a work tree, where git runs with no work tree.
+ */
+export function findRepository(folder: string): Repository | "none" | null {
+  const asked = [
+    "rev-parse",
+    "--path-format=absolute",
+    "--is-bare-repository",
+    "--is-inside-git-dir",
+    "--git-dir",
+    "--git-common-dir",
+  ]
+  // One call answers for a work tree. With no work tree (a bare repository,
+  // or inside a git folder), `--show-toplevel` fails, and the call below
+  // asks again without it.
+  const one = git(folder, [...asked, "--show-toplevel"])
+  if (one.ok) {
+    const [bare, inside, gitDir, common, top] = one.out.split("\n")
+    if (bare === "false" && inside === "false" && gitDir && common && top) {
+      return { top, gitDir, common }
+    }
+  } else if (NOT_FOUND.test(one.err)) {
+    return "none"
+  }
+  const found = git(folder, asked)
+  if (!found.ok) {
+    // Only the search that found nothing is "none": a `.git` file that names
+    // a missing folder fails too, and another user could make that folder.
+    return NOT_FOUND.test(found.err) ? "none" : null
+  }
+  const [bare, inside, gitDir, common] = found.out.split("\n")
+  if (gitDir === undefined || common === undefined) return null
+  if (gitDir === "" || common === "") return null
+  if (bare === "true") return { top: null, gitDir, common }
+  if (inside !== "false") return null
+  const top = git(folder, ["rev-parse", "--show-toplevel"])
+  if (!top.ok) return null
+  const path = top.out.replace(/\n$/, "")
+  return path === "" ? null : { top: path, gitDir, common }
+}
+
+/**
+ * The paths of the submodules in the index of the repository whose git
+ * folder is `gitDir`, relative to the root of its work tree `top`, or null
+ * when git fails. A `git status` goes into each one that is there and runs
+ * the monitor of its own config.
+ */
+export function submodulePaths(top: string, gitDir: string): string[] | null {
+  const run = git(top, ["ls-files", "--stage", "-z"], { GIT_DIR: gitDir })
+  if (!run.ok) return null
+  const paths = new Set<string>()
+  for (const line of run.out.split("\0")) {
+    const tab = line.indexOf("\t")
+    if (line.startsWith("160000 ") && tab > 0) paths.add(line.slice(tab + 1))
+  }
+  return [...paths]
+}
+
+/**
+ * The text of the config of the repository whose git folder is `gitDir`,
+ * with git run in the folder `folder`, or null when git fails. It reads only
+ * the files of the repository (`gitEnv`). With `GIT_DIR`, git names each
+ * file at an absolute path. `git config` runs no hook, and
+ * `core.fsmonitor=false` keeps it from starting a monitor.
+ */
+export function readConfig(folder: string, gitDir: string): string | null {
+  const run = git(
+    folder,
+    ["config", "--includes", "--show-origin", "--null", "--list"],
+    { GIT_DIR: gitDir },
+  )
+  return run.ok ? run.out : null
+}

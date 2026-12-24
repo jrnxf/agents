@@ -18,6 +18,7 @@ import {
   hubFrameSchema,
   type IndexThread,
   LINE_CLOSE,
+  type LineEntries,
   type LineMachine,
   type Log,
   MAX_BATCH_ENTRIES,
@@ -41,6 +42,13 @@ import {
   type InfoNext,
   type WelcomeNext,
 } from "./check"
+import {
+  createFileSender,
+  FILE_RETRY,
+  fetchCommandFiles,
+  HubFilesUnavailable,
+  type HubTarget,
+} from "./files"
 import {
   type LineWatch,
   MACHINE_EVERY_MS,
@@ -98,7 +106,10 @@ export type LineCore = Pick<
   | "markSeen"
   | "watch"
   | "logAfter"
->
+> &
+  // The store of the files that a command of the hub names. With none, the
+  // line gets no files.
+  Partial<Pick<Runner, "attachments">>
 
 /** One WebSocket of the line. */
 export type LineSocket = {
@@ -232,6 +243,8 @@ type Copy = {
   state: string
   /** The seen mark that both sides hold. */
   seen: number
+  /** The batch in flight: its files go to the hub after its `ack`. */
+  sent: Pick<LineEntries, "log" | "entries"> | null
 }
 
 /** One connect: a socket and what it knows of the copy. */
@@ -261,7 +274,13 @@ export function openHubLine(options: HubLineOptions): HubLine {
   const timers = options.timers ?? systemTimers
   const log = options.log ?? console.log
 
-  const backoff = makeBackoff()
+  let backoff = makeBackoff()
+  /**
+   * A 403 on the upgrade logs once for each run of them: a hub that keeps
+   * answering 403 would log at each try. A `welcome` or a new pairing ends
+   * the run.
+   */
+  let forbiddenLogged = false
   let running = false
   let halt: LineHalt | null = null
   /** A newer line of the same runner took over (4409): no tries from here. */
@@ -289,6 +308,24 @@ export function openHubLine(options: HubLineOptions): HubLine {
    * sends again on a new line runs after the first run, not beside it.
    */
   const commands = new Map<string, Promise<void>>()
+  /**
+   * Sends the files that the acked entries name to the hub (hub copy spec
+   * 5.10). None without an attachment store. Its `stop` is for good, as the
+   * runner stops the line only when it exits.
+   */
+  const files =
+    core.attachments === undefined
+      ? null
+      : createFileSender({ store: core.attachments, hub: filesHub, log })
+
+  /**
+   * Where a put of a file goes: the hub of the line that got `welcome`.
+   * With no such line, null, and the sender waits for the next `welcome`.
+   */
+  function filesHub(): HubTarget | null {
+    if (current === null || !current.welcomed) return null
+    return { url: current.paired.url, credential: current.paired.credential }
+  }
 
   function logOnce(line: Connection, key: string, message: string): void {
     if (line.logged.has(key)) return
@@ -466,7 +503,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
             : `The line to ${paired.url} sent no welcome in time. It connects again.`,
         )
         terminate(line)
-        backoff.closed(timers.now())
+        backoff.closed(timers.now(), 1006)
         schedule()
       },
     })
@@ -530,7 +567,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     code: number,
     opened: boolean,
   ): Promise<void> {
-    backoff.closed(timers.now())
+    backoff.closed(timers.now(), code)
     // A probe or a check takes time. A pairing of now, or a newer line, may
     // come in it: the answer of this line must then stop nothing.
     const stale = () => line.pairing !== pairings || current !== null
@@ -548,6 +585,14 @@ export function openHubLine(options: HubLineOptions): HubLine {
           if (next === "stop") {
             endWake()
             return
+          }
+          if (status === 403 && !forbiddenLogged) {
+            // The peer rule and the Host check of the guard both answer 403
+            // `forbidden`, so the log names no cause.
+            forbiddenLogged = true
+            log(
+              `The hub at ${line.paired.url} refused the line (403). The runner is still paired, and tries again with the backoff.`,
+            )
           }
         }
         schedule()
@@ -661,6 +706,16 @@ export function openHubLine(options: HubLineOptions): HubLine {
         if (copy === undefined) return
         copy.waiting = Math.max(0, copy.waiting - 1)
         copy.hub = each.type === "want" || each.log === copy.log ? each.seq : 0
+        if (each.type === "ack") {
+          // The copy holds the entries of the batch up to `seq`, so the
+          // files that they name go to the hub now. `acked` returns at
+          // once: a file never holds back the next batch (rule 3).
+          const sent = copy.sent
+          copy.sent = null
+          if (sent !== null && sent.log === each.log) {
+            files?.acked(sent.entries.filter((entry) => entry.seq <= each.seq))
+          }
+        }
         pump(line, each.thread, copy)
         return
       }
@@ -680,7 +735,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         }
         return
       case "command":
-        runCommand(each.command)
+        runCommand(line, each.command)
         return
       case "ping":
         send(line, { type: "pong" })
@@ -690,11 +745,23 @@ export function openHubLine(options: HubLineOptions): HubLine {
     }
   }
 
-  function runCommand(command: Command): void {
+  function runCommand(line: Connection, command: Command): void {
     const { thread } = command
     const next = (commands.get(thread) ?? Promise.resolve()).then(async () => {
       try {
-        const receipt = await core.command(command)
+        // The files that the command names come from the hub first (hub
+        // copy spec 5.10). A file that the hub lacks refuses the command.
+        const files = await commandFiles(line, command)
+        // The line closed first: the hub sends the command again.
+        if (files === "closed") return
+        const receipt =
+          files.kind === "refused"
+            ? {
+                command: command.id,
+                state: "refused" as const,
+                reason: files.reason,
+              }
+            : await core.command(command)
         // The receipt goes on the line of now, which may be a newer one.
         if (current?.welcomed === true) {
           send(current, { type: "receipt", thread, receipt })
@@ -707,6 +774,97 @@ export function openHubLine(options: HubLineOptions): HubLine {
     void next.then(() => {
       if (commands.get(thread) === next) commands.delete(thread)
     })
+  }
+
+  /**
+   * Gets the files of a command from the hub. It tries again, with longer
+   * waits, while the hub does not answer and the line of the command is
+   * open. `closed`: that line closed, so the hub sends the command again on
+   * the next line. A fetch stops when its line closes, or after 60s with
+   * no byte from the hub, and then tries again. The tries hold the later
+   * commands of the thread while the line is open, and end when it closes.
+   */
+  async function commandFiles(
+    line: Connection,
+    command: Command,
+  ): Promise<Awaited<ReturnType<typeof fetchCommandFiles>> | "closed"> {
+    const store = core.attachments
+    if (store === undefined) return { kind: "ready" }
+    const hub = { url: line.paired.url, credential: line.paired.credential }
+    // The line has no close hook here, so a check in steps of the first wait
+    // stops the fetch soon after the line closes or a new line replaces it.
+    const lineAbort = new AbortController()
+    const watch = timers.setInterval(() => {
+      if (current !== line) lineAbort.abort()
+    }, FILE_RETRY.firstMs)
+    // The idle limit starts again with each chunk of a file, so a large file
+    // on a slow link gets through, and a hub that stops sending does not.
+    const idleMs = 60_000
+    let idle: unknown = null
+    const fetchIdle = async (
+      input: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const stop = new AbortController()
+      const touch = () => {
+        if (idle !== null) timers.clearTimeout(idle)
+        idle = timers.setTimeout(() => stop.abort(), idleMs)
+      }
+      touch()
+      const response = await fetch(input, {
+        ...init,
+        signal: AbortSignal.any([lineAbort.signal, stop.signal]),
+      })
+      touch()
+      if (response.body === null) return response
+      const body = response.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, out) {
+            touch()
+            out.enqueue(chunk)
+          },
+        }),
+      )
+      return new Response(body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      })
+    }
+    try {
+      let delay: number = FILE_RETRY.firstMs
+      for (;;) {
+        if (current !== line) return "closed"
+        try {
+          return await fetchCommandFiles(command, {
+            store,
+            hub,
+            fetch: fetchIdle,
+          })
+        } catch (error) {
+          // An abort comes back as `HubFilesUnavailable` too.
+          if (!(error instanceof HubFilesUnavailable)) throw error
+          if (current !== line) return "closed"
+          logOnce(
+            line,
+            "files",
+            `The files of a command did not come from the hub. The line tries again. ${error.message}`,
+          )
+        }
+        // The wait goes in steps of the first wait, so a closed line ends
+        // the tries soon.
+        for (let waited = 0; waited < delay && current === line;) {
+          await new Promise<void>((resolve) => {
+            timers.setTimeout(resolve, FILE_RETRY.firstMs)
+          })
+          waited += FILE_RETRY.firstMs
+        }
+        delay = Math.min(delay * 2, FILE_RETRY.maxMs)
+      }
+    } finally {
+      timers.clearInterval(watch)
+      if (idle !== null) timers.clearTimeout(idle)
+    }
   }
 
   /**
@@ -745,7 +903,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       // Keep it: it stops a welcome with the right id and version that
       // fails its schema.
       close(line, LINE_CLOSE.frameInvalid.code, LINE_CLOSE.frameInvalid.reason)
-      backoff.closed(timers.now())
+      backoff.closed(timers.now(), LINE_CLOSE.frameInvalid.code)
       schedule()
       return
     }
@@ -780,9 +938,12 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const go: "go" = next
     void go
     line.welcomed = true
+    // The files that wait for a hub go to this one.
+    files?.resume()
     // The first frame that counts. Each bad `welcome` returned above.
     line.watch?.heard()
     backoff.opened(timers.now())
+    forbiddenLogged = false
     log(`The line to the hub ${line.paired.hub.name} is open.`)
     const items: IndexThread[] = []
     for (const summary of core.threads()) {
@@ -829,6 +990,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         summary: json,
         state: "",
         seen: summary.seenSeq ?? 0,
+        sent: null,
       })
     } else {
       known.log = head.id
@@ -893,6 +1055,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       const batch = nextBatch(thread, read, 0)
       if (batch !== null) {
         copy.waiting++
+        copy.sent = batch
         send(line, batch)
       }
       // After the batch, so the hub never asks again for what the batch
@@ -1003,7 +1166,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     clearWait()
     if (current !== null) {
       terminate(current)
-      backoff.closed(timers.now())
+      backoff.closed(timers.now(), 1006)
     }
     void open()
   }
@@ -1013,6 +1176,9 @@ export function openHubLine(options: HubLineOptions): HubLine {
     pairings++
     if (current !== null) close(current, 1000, "pairing")
     clearWait()
+    // The tries of the pairing of before count no more.
+    backoff = makeBackoff()
+    forbiddenLogged = false
     halt = null
     replaced = false
     void open()
@@ -1028,7 +1194,14 @@ export function openHubLine(options: HubLineOptions): HubLine {
   return {
     state,
     async pair(body) {
-      await pairing.pair(body)
+      const before = await pairing.state()
+      const after = await pairing.pair(body)
+      // Another hub: the files of the hub of before go to no hub. A refused
+      // `hub.json` keeps its hub id, but the answer of `state()` drops it,
+      // so the files of a refused pairing go to no hub either.
+      const was = before.state === "paired" ? before.hub.id : null
+      const now = after.state === "paired" ? after.hub.id : null
+      if (was === null || was !== now) files?.forget()
       if (running) restart()
       return state()
     },
@@ -1040,6 +1213,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       endWake()
       halt = null
       replaced = false
+      // The files that wait for the hub stay on the Mac.
+      files?.forget()
       return pairing.leave()
     },
     line: () => pairing.line(),
@@ -1058,6 +1233,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       endWake()
       clearWait()
       if (current !== null) close(current, 1000, "stop")
+      // The holds stay: the files go after the next start of the runner.
+      await files?.stop()
     },
   }
 }

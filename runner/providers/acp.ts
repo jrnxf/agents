@@ -25,12 +25,10 @@ import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { Readable, Writable } from "node:stream"
 
-import {
-  agentCommand,
-  scrubSecrets,
-  type AcpAgent,
-} from "../drivers/acp/driver"
+import { agentCommand, type AcpAgent } from "../drivers/acp/driver"
 import { killGroup } from "../drivers/claude/process"
+import { scrubSecrets } from "../drivers/scrub"
+import { cleanChoices } from "../thread/choices"
 
 import type {
   AcpAgentRow,
@@ -327,9 +325,16 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
         : result.ready
           ? {}
           : { reason: result.reason }),
-      models: withDefault(row.models).map((one) => ({ ...one, efforts: [] })),
+      models: withDefault(
+        cleanChoices(row.models ?? [], { agent: row.name, list: "model" }),
+      ).map((one) => ({
+        ...one,
+        efforts: [],
+      })),
       defaultModel: "",
-      modes: withDefault(row.modes),
+      modes: withDefault(
+        cleanChoices(row.modes ?? [], { agent: row.name, list: "mode" }),
+      ),
       defaultMode: "",
       agent: {
         command: row.command,
