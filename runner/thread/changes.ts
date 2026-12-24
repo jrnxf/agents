@@ -31,7 +31,13 @@ import { access, lstat, open } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
-import { HOOK_LIST, hooksOff, NO_TRACE, SAFE_CONFIG } from "../github/git"
+import {
+  HOOK_LIST,
+  hookNames,
+  hooksOff,
+  NO_TRACE,
+  SAFE_CONFIG,
+} from "../github/git"
 import { ownerTool, trustedPath } from "../system/tools"
 
 /**
@@ -157,22 +163,28 @@ async function git(
     ...NO_TRACE,
     ...config,
   }
-  const listed = await gitOnce(cwd, HOOK_LIST, signal, undefined, env)
+  // The output goes to `names` as it comes, so the runner never holds it.
+  const names = hookNames()
+  const listed = await gitOnce(cwd, HOOK_LIST, signal, undefined, env, names)
   // 1: no hook key.
   if (listed.code !== 0 && listed.code !== 1) {
     throw new Error(`git config ended with code ${listed.code}.`)
   }
-  const off = hooksOff(listed.out, env)
+  const off = hooksOff(names.end(), env)
   return gitOnce(cwd, args, signal, input, { ...env, ...off })
 }
 
-/** One git call, with `SAFE_CONFIG` and the environment `env`. */
+/**
+ * One git call, with `SAFE_CONFIG` and the environment `env`. With `names`,
+ * the stdout goes there and the stderr nowhere.
+ */
 async function gitOnce(
   cwd: string,
   args: readonly string[],
   signal: AbortSignal,
   input: string | ReadableStream<Uint8Array> | undefined,
   env: Record<string, string | undefined>,
+  names?: { push: (chunk: Uint8Array) => void },
 ): Promise<{ code: number; out: string; err: string }> {
   if (signal.aborted) throw new ChangesTimeout()
   const child = Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
@@ -180,9 +192,15 @@ async function gitOnce(
     signal,
     stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
     stdout: "pipe",
-    stderr: "pipe",
+    stderr: names === undefined ? "pipe" : "ignore",
     env,
   })
+  if (names !== undefined) {
+    for await (const chunk of child.stdout) names.push(chunk)
+    const code = await child.exited
+    if (signal.aborted) throw new ChangesTimeout()
+    return { code, out: "", err: "" }
+  }
   if (typeof input === "string" && child.stdin !== undefined) {
     // Git can exit before it reads all of its input. The EPIPE is no crash.
     void Promise.resolve(child.stdin.write(input)).catch(() => {})

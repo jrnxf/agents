@@ -188,6 +188,55 @@ describe("the owner commit", () => {
     expect(marked(marks)).toEqual([])
   })
 
+  // Bug: an agent that put about 600 hook keys in the folder config made
+  // the hook list of git() pass 64 KiB, so every owner commit failed with
+  // "The output of git was too long to check".
+  test("an owner commit runs with over 64 KiB of hook keys, and none of the hooks", async () => {
+    const folder = repository()
+    const marks = temp("marks")
+    const pad = marker(marks, "pad")
+    let config = ""
+    for (let i = 0; i < 1000; i++) {
+      const name = `pad-${String(i).padStart(4, "0")}${"x".repeat(60)}`
+      config += `[hook "${name}"]\n\tcommand = ${pad}\n\tevent = reference-transaction\n`
+    }
+    writeFileSync(join(folder, ".git", "config"), config, { flag: "a" })
+    git(folder, "config", "hook.last.command", marker(marks, "last"))
+    git(folder, "config", "hook.last.event", "reference-transaction")
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+
+    expect(await commit(folder, ["b.txt"])).toBeNull()
+    expect(committed(folder)).toEqual(["b.txt"])
+    expect(marked(marks)).toEqual([])
+  })
+
+  // Bug: the environment of a Bun child is UTF-8 text, so the key that
+  // turned off a hook whose name is not UTF-8 named another hook, and that
+  // hook ran in the owner commit.
+  test("an owner commit refuses a hook name that is not UTF-8, and runs no hook", async () => {
+    const folder = repository()
+    const marks = temp("marks")
+    writeFileSync(
+      join(folder, ".git", "config"),
+      Buffer.concat([
+        Buffer.from('[hook "'),
+        Buffer.from([0xff]),
+        Buffer.from(
+          `"]\n\tcommand = ${marker(marks, "bad")}\n\tevent = post-index-change\n`,
+        ),
+      ]),
+      { flag: "a" },
+    )
+    const before = head(folder)
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+
+    expect(await commit(folder, ["b.txt"])).toMatchObject({
+      code: "git_failed",
+    })
+    expect(head(folder)).toBe(before)
+    expect(marked(marks)).toEqual([])
+  })
+
   test("an owner commit takes a file the owner did not pick", async () => {
     const folder = repository()
     writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")

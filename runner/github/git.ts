@@ -84,9 +84,81 @@ export const HOOK_LIST = [
 const HOOK_KEY = /^hook\.(.*)\.(?:command|event)$/s
 
 /**
- * The environment keys that turn off each hook that `listed` names, the
- * output of `HOOK_LIST`. Git 2.54 runs a hook of the config
- * (`hook.<name>.command` with `hook.<name>.event`) despite
+ * The most bytes of environment that the keys of `hooksOff` may take. The
+ * real call gets them in its environment, and an exec refuses a larger
+ * one: measured `E2BIG` at about 2 MiB of environment on Linux, where
+ * `getconf ARG_MAX` prints 2097152. So a config with more hook names than
+ * this cannot have each one turned off, and the call stops. The bound is
+ * on the distinct names only: git prints a key each time the config holds
+ * it, and a repeat takes no room.
+ */
+const HOOK_ENV_LIMIT_BYTES = 2 * 1024 * 1024
+
+/**
+ * The bytes of environment that the two keys of one name take, past the
+ * name itself: `GIT_CONFIG_KEY_<n>=hook.` and `.enabled`, then
+ * `GIT_CONFIG_VALUE_<n>=false`, with a count of up to six digits, a NUL
+ * after each, and a pointer of 8 bytes to each.
+ */
+const OFF_KEY_BYTES = 82
+
+const TOO_MANY_HOOKS =
+  "The git config of this folder names more hooks than the runner can turn off. Remove the `hook.*` keys that you do not need."
+
+/**
+ * The hook names of the output of `HOOK_LIST`, read chunk by chunk, so the
+ * runner holds each distinct name once and never the whole output. `end`
+ * gives the names. It throws a `GitError` when the names would take more
+ * than `HOOK_ENV_LIMIT_BYTES` in the environment of the real call, or when
+ * a name is not UTF-8: the environment of a Bun child is UTF-8 text, so
+ * the key that turns such a hook off would name another hook.
+ */
+export function hookNames() {
+  const names = new Set<string>()
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  let rest = ""
+  let bytes = 0
+  let failure: string | null = null
+  const add = (key: string) => {
+    const name = HOOK_KEY.exec(key)?.[1]
+    if (name === undefined || names.has(name)) return
+    names.add(name)
+    bytes += Buffer.byteLength(name) + OFF_KEY_BYTES
+    if (bytes > HOOK_ENV_LIMIT_BYTES) failure = TOO_MANY_HOOKS
+  }
+  const take = (text: string, last: boolean) => {
+    const keys = (rest + text).split("\0")
+    rest = last ? "" : (keys.pop() ?? "")
+    if (rest.length > HOOK_ENV_LIMIT_BYTES) failure = TOO_MANY_HOOKS
+    for (const key of keys) if (failure === null) add(key)
+  }
+  return {
+    push(chunk: Uint8Array) {
+      if (failure !== null) return
+      try {
+        take(decoder.decode(chunk, { stream: true }), false)
+      } catch {
+        failure = "A hook name in the git config of this folder is not UTF-8."
+      }
+    },
+    end(): ReadonlySet<string> {
+      if (failure === null) {
+        try {
+          take(decoder.decode(), true)
+        } catch {
+          failure = "A hook name in the git config of this folder is not UTF-8."
+        }
+      }
+      if (failure !== null) throw new GitError(failure)
+      return names
+    },
+  }
+}
+
+/**
+ * The environment keys that turn off each hook of `names`, as `hookNames`
+ * reads them from the output of `HOOK_LIST`. Git 2.54 runs a hook of the
+ * config (`hook.<name>.command` with `hook.<name>.event`) despite
  * `core.hooksPath=/dev/null`, and has no key that turns off all of them,
  * so each name gets `hook.<name>.enabled=false`. The keys come after the
  * `GIT_CONFIG_COUNT` keys that `env` holds already. They are in the
@@ -102,14 +174,9 @@ const HOOK_KEY = /^hook\.(.*)\.(?:command|event)$/s
  * hook that an agent adds to the global config in the gap still runs.
  */
 export function hooksOff(
-  listed: string,
+  names: ReadonlySet<string>,
   env: Record<string, string | undefined>,
 ): Record<string, string> {
-  const names = new Set<string>()
-  for (const key of listed.split("\0")) {
-    const name = HOOK_KEY.exec(key)?.[1]
-    if (name !== undefined) names.add(name)
-  }
   if (names.size === 0) return {}
   const start = Number(env.GIT_CONFIG_COUNT) || 0
   const off: Record<string, string> = {}
@@ -166,24 +233,35 @@ export async function git(
     LC_ALL: "C",
     ...NO_TRACE,
   }
-  // The list call reads no stdin: `input` goes to the real call only.
+  // The list call reads no stdin: `input` goes to the real call only. Its
+  // output goes to `names` as it comes, so its size has no cap.
+  const names = hookNames()
   const listed = await gitOnce(folder, HOOK_LIST, env, {
     ...more,
     input: undefined,
+    onStdout: names.push,
   })
   // 1: no hook key.
   if (listed.code !== 0 && listed.code !== 1) {
     throw new GitError("git cannot read the config of this folder.")
   }
-  return gitOnce(folder, args, { ...env, ...hooksOff(listed.out, env) }, more)
+  return gitOnce(folder, args, { ...env, ...hooksOff(names.end(), env) }, more)
 }
 
-/** One git call, with `SAFE_CONFIG` and the environment `env`. */
+/**
+ * One git call, with `SAFE_CONFIG` and the environment `env`. With
+ * `onStdout`, the stdout goes there and the stderr nowhere.
+ */
 async function gitOnce(
   folder: string,
   args: readonly string[],
   env: Record<string, string | undefined>,
-  more: { limitMs?: number; signal?: AbortSignal; input?: string },
+  more: {
+    limitMs?: number
+    signal?: AbortSignal
+    input?: string
+    onStdout?: (chunk: Uint8Array) => void
+  },
 ): Promise<LimitedRun> {
   const limitMs = more.limitMs ?? LOCAL_LIMIT_MS
   let done: LimitedRun
@@ -195,6 +273,9 @@ async function gitOnce(
       tailBytes: OUTPUT_TAIL_BYTES,
       ...(more.signal === undefined ? {} : { signal: more.signal }),
       ...(more.input === undefined ? {} : { input: more.input }),
+      ...(more.onStdout === undefined
+        ? {}
+        : { onStdout: more.onStdout, stderr: "ignore" as const }),
       env,
     })
   } catch (error) {
@@ -205,6 +286,10 @@ async function gitOnce(
       throw new GitError("The calling turn ended.")
     }
     if (error instanceof MissingTool) throw new GitError(error.message)
+    // The keys of `hooksOff` passed the room that an exec gives.
+    if (error instanceof Error && "code" in error && error.code === "E2BIG") {
+      throw new GitError(TOO_MANY_HOOKS)
+    }
     throw new GitError("git cannot start in the folder of this thread.")
   }
   if (done.cut) throw new GitError("The output of git was too long to check.")
