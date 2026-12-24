@@ -20,6 +20,7 @@ import { join } from "node:path"
 import {
   assetOf,
   installScript,
+  parseProbe,
   parseScript,
   REMOTE_FOLDER,
   REMOVE_SCRIPT,
@@ -243,4 +244,16 @@ test("a runner that no version started stops the remove, and its binaries stay",
       join(home, REMOTE_FOLDER, "versions", "0.1.0-pre.9", "agents-runner"),
     ),
   ).toBe(true)
+})
+
+// Measured in podman with systemd 257 and sshd with UsePAM yes: the runner
+// stays in the session scope of the ssh login, so KillUserProcesses=yes ends
+// it at logout whether linger is on or off.
+test("a Linux host that ends the processes of a session at logout stops the runner, also with linger on", () => {
+  expect(
+    parseProbe("uname Linux x86_64\nkill b true\nlinger yes\n")?.stopsAtLogout,
+  ).toBe(true)
+  expect(
+    parseProbe("uname Linux x86_64\nkill b false\nlinger no\n")?.stopsAtLogout,
+  ).toBe(false)
 })

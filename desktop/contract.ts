@@ -173,7 +173,7 @@ export type RemoteMachine = {
   /** `other`: a runner that the app did not start serves the host. */
   managed: "plain" | "other" | null
   agents: string[]
-  /** The host ends the processes of a session at logout, and linger is off. */
+  /** The host ends the processes of a session at logout, linger or not. */
   stopsAtLogout: boolean
   fault: RemoteFault | null
   /** When the app last connected, in ms since the epoch. */

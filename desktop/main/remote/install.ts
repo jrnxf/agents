@@ -28,7 +28,11 @@ export type Probe = {
   sum: "sha256sum" | "shasum" | null
   /** The agents that the login shell of the remote finds. */
   agents: string[]
-  /** logind ends the processes of a session at logout, and linger is off. */
+  /**
+   * logind ends the processes of a session at logout
+   * (`KillUserProcesses=yes`). The runner stays in the session scope of the
+   * ssh login, so it stops at logout whether linger is on or off.
+   */
   stopsAtLogout: boolean
 }
 
@@ -47,7 +51,6 @@ for agent in claude codex; do
 done
 if [ "$(uname -s)" = Linux ]; then
   printf 'kill %s\\n' "$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses 2>/dev/null)"
-  printf 'linger %s\\n' "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)"
 fi
 `
 
@@ -59,7 +62,6 @@ export function parseProbe(text: string): Probe | null {
   const tools = new Set<string>()
   const agents: string[] = []
   let kill = false
-  let linger = false
   for (const line of text.split("\n")) {
     const space = line.indexOf(" ")
     if (space < 0) continue
@@ -81,8 +83,6 @@ export function parseProbe(text: string): Probe | null {
       agents.push(value)
     } else if (key === "kill") {
       kill = value === "b true"
-    } else if (key === "linger") {
-      linger = value === "yes"
     }
   }
   if (os === null || cpu === null) return null
@@ -97,7 +97,7 @@ export function parseProbe(text: string): Probe | null {
         ? "shasum"
         : null,
     agents,
-    stopsAtLogout: os === "Linux" && kill && !linger,
+    stopsAtLogout: os === "Linux" && kill,
   }
 }
 

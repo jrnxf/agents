@@ -392,7 +392,7 @@ export function machineNotices(
   }
   if (machine.stopsAtLogout) {
     notices.push(
-      `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. Run "loginctl enable-linger" on the host to keep it.`,
+      `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. Linger does not keep it. To keep it, set KillUserProcesses=no in /etc/systemd/logind.conf on the host.`,
     )
   }
   return notices
