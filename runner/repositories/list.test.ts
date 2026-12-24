@@ -1963,7 +1963,7 @@ describe("a git folder that another thread can write", () => {
       reason: {
         code: REFUSAL.gitFolderExposed,
         message:
-          "This thread can write the git folder of its repository, or a file that its git config names. Start the thread in the work tree of the repository instead.",
+          "This thread can write the git folder of its repository, or a file that its git config names. Remove the setting that names a file in this folder, move the git folder out of this folder, or start the thread in a work tree of the repository.",
       },
     })
     expect(h.core.log(inBare.thread)).toBeNull()
@@ -1977,14 +1977,26 @@ describe("a git folder that another thread can write", () => {
     rmSync(probe, { recursive: true, force: true })
     return found
   })()
-  test.skipIf(!caseless)(
-    "a git folder named in another case below another thread is refused",
-    () => {
+  // The check of the config reads each config file that holds a key, so an
+  // empty config leaves the path to the check of the git folder alone.
+  const spellings: [string, boolean][] = [
+    [
+      "a git folder named in another case below another thread is refused",
+      false,
+    ],
+    [
+      "a git folder named in another case, with an empty config, below another thread is refused",
+      true,
+    ],
+  ]
+  for (const [name, empty] of spellings) {
+    test.skipIf(!caseless)(name, () => {
       const outer = tempFolder("runner-trust-outer-")
       const upper = join(dirname(outer), basename(outer).toUpperCase())
       const place = tempFolder("runner-trust-place-")
       const worktree = join(place, "wt")
       git(place, "init", "-q", `--separate-git-dir=${upper}/sep.git`, "wt")
+      if (empty) writeFileSync(join(upper, "sep.git", "config"), "")
       git(worktree, "commit", "-q", "--allow-empty", "-m", "first")
       const { store, repositories } = marked(place)
       addThread(store, worktree)
@@ -1996,15 +2008,22 @@ describe("a git folder that another thread can write", () => {
         folder: worktree,
         writer: outer,
       })
-    },
-  )
+    })
+  }
 
   // Git reads an included file and runs the hooks of `core.hooksPath`
   // outside the sandbox. A link in the folder of a thread is the agent's
   // to swap.
-  const named: [string, (writable: string) => [string, string]][] = [
+  const named: [
+    string,
+    (writable: string, folder: string) => [string, string],
+  ][] = [
     ["core.hooksPath", (writable) => ["core.hooksPath", writable]],
     ["include.path", (writable) => ["include.path", join(writable, "x.inc")]],
+    [
+      "a program",
+      (writable) => ["core.fsmonitor", join(writable, "monitor.sh")],
+    ],
     [
       "a hooks path through a link in the folder",
       (writable) => {
@@ -2012,6 +2031,14 @@ describe("a git folder that another thread can write", () => {
         mkdirSync(join(target, "hooks"))
         symlinkSync(target, join(writable, "link"))
         return ["core.hooksPath", join(writable, "link", "hooks")]
+      },
+    ],
+    [
+      "a hooks path through a link in the folder to the work tree",
+      (writable, folder) => {
+        mkdirSync(join(folder, ".husky"))
+        symlinkSync(folder, join(writable, "link"))
+        return ["core.hooksPath", join(writable, "link", ".husky")]
       },
     ],
   ]
@@ -2036,7 +2063,7 @@ describe("a git folder that another thread can write", () => {
     (_, name) => {
       const writable = tempFolder("runner-trust-writable-")
       const folder = repository(tempFolder("runner-trust-repo-"))
-      git(folder, "config", ...name(writable))
+      git(folder, "config", ...name(writable, folder))
       const { store, repositories } = marked(folder)
       addThread(store, folder)
       expect(repositories.trusted(folder).kind).toBe("trusted")
