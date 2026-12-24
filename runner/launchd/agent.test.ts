@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import {
   makeLaunchAgent,
@@ -25,6 +25,8 @@ import {
   type Clock,
   type Launchctl,
 } from "./agent"
+import { OLD_BINARY_FILE } from "./paths"
+import { OLD_LABELS } from "./plist"
 import { STARTS_FILE } from "./starts"
 
 import type { RunnerLink } from "./link"
@@ -184,7 +186,7 @@ function setup() {
   const root = mkdtempSync(join(tmpdir(), "runner-launchd-"))
   folders.push(root)
   mkdirSync(join(root, "app"))
-  const bundled = join(root, "app", "agents-runner")
+  const bundled = join(root, "app", "tiller-runner")
   writeFileSync(bundled, "v1")
   const launchd = fakeLaunchd()
   const time = fakeClock()
@@ -217,7 +219,7 @@ function setup() {
     make,
     agent: make(),
     plist: join(root, "agents", "test.runner.plist"),
-    binary: join(data, "bin", "agents-runner"),
+    binary: join(data, "bin", "tiller-runner"),
     marker: join(data, "bin", "update-pending"),
     starts: join(root, "logs", STARTS_FILE),
   }
@@ -284,6 +286,41 @@ describe("the launch agent", () => {
       "print=113",
       "bootstrap=0",
     ])
+  })
+
+  test("an install after the rename leaves the old agent loaded", async () => {
+    const s = setup()
+    const agents = dirname(s.plist)
+    const bin = dirname(s.binary)
+    const old = OLD_LABELS[0] ?? ""
+    // The old job runs, and the move by hand brought its binary along.
+    s.launchd.state.loaded = true
+    mkdirSync(agents, { recursive: true })
+    writeFileSync(join(agents, `${old}.plist`), "the old plist")
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, OLD_BINARY_FILE), "the old runner")
+    const calls: string[] = []
+    const agent = makeLaunchAgent({
+      bundled: s.bundled,
+      removed: { get: () => false, set: () => {} },
+      launchctl: (args) => {
+        calls.push(args.join(" "))
+        return s.launchd.launchctl(args)
+      },
+      link: s.launchd.link,
+      clock: s.time.clock,
+      uid: 501,
+      label: "test.runner",
+      agentsFolder: agents,
+      logFolder: join(dirname(agents), "logs"),
+      dataFolder: dirname(bin),
+    })
+
+    expect(await agent.install()).toBe("up")
+    expect(calls).toContain(`bootout gui/501/${old}`)
+    expect(existsSync(join(agents, `${old}.plist`))).toBe(false)
+    expect(existsSync(join(bin, OLD_BINARY_FILE))).toBe(false)
+    expect(readFileSync(s.binary, "utf8")).toBe("v1")
   })
 
   test("an update writes over the running binary in place", async () => {
@@ -566,7 +603,7 @@ describe("the launch agent", () => {
     // A chain of two links on the way to the data folder.
     symlinkSync(join(root, "real"), join(root, "middle"))
     symlinkSync(join(root, "middle"), join(root, "first"))
-    const bundled = join(root, "agents-runner")
+    const bundled = join(root, "tiller-runner")
     writeFileSync(bundled, "v1")
     const launchd = fakeLaunchd()
     const plist = join(root, "agents", "test.runner.plist")
@@ -589,7 +626,7 @@ describe("the launch agent", () => {
     unlinkSync(join(root, "middle"))
     symlinkSync(join(root, "agent"), join(root, "middle"))
     await agent.install()
-    const real = `<string>${join(root, "real", "data", "bin", "agents-runner")}</string>`
+    const real = `<string>${join(root, "real", "data", "bin", "tiller-runner")}</string>`
     expect(readFileSync(plist, "utf8")).toContain(real)
     // The next start of the shell reads the moved link. Neither its install
     // nor its update may point launchd at a binary in the agent's folder.
@@ -597,7 +634,7 @@ describe("the launch agent", () => {
     await expect(late.install()).rejects.toThrow("remove the runner in the app")
     mkdirSync(join(root, "agent", "data", "bin"))
     writeFileSync(
-      join(root, "agent", "data", "bin", "agents-runner"),
+      join(root, "agent", "data", "bin", "tiller-runner"),
       "planted",
     )
     await expect(late.update()).rejects.toThrow("remove the runner in the app")

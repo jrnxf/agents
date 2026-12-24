@@ -819,7 +819,7 @@ const shellTableRoutes = [
 // --- The phone home list (thread screens issue 09) --------------------------
 // On the phone each new thread entry (compose, the sheet, the palette and
 // the N key) opens the new thread here, so the home list stays under it in
-// the push stack. The deep link `agents://threads/new` opens it too, and a
+// the push stack. The deep link `tiller://threads/new` opens it too, and a
 // wide window shows the same page as `/`.
 const phoneNewThreadRoute = createRoute({
   getParentRoute: () => shellRoute,

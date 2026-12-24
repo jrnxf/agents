@@ -121,7 +121,7 @@ A release is a version tag on `main`, a GitHub release that carries the packed a
 4. The push starts the Release workflow. It does these steps, and stops at the first that fails:
    1. It refuses a tag that is not on `main`, or whose `package.json` version is not the tag without its `v`.
    2. It packs the tag with `bun install --frozen-lockfile` and `bun pm pack`. The pack builds the console and the type declarations.
-   3. It builds `agents-runner-linux-x64` and `agents-runner-linux-arm64` from the tag with `scripts/build-runner.ts --sums`, which also writes `SHA256SUMS` in the format that `sha256sum -c` reads (runner issue 35).
+   3. It builds `tiller-runner-linux-x64` and `tiller-runner-linux-arm64` from the tag with `scripts/build-runner.ts --sums`, which also writes `SHA256SUMS` in the format that `sha256sum -c` reads (runner issue 35).
    4. It makes the GitHub release with the `.tgz` file, the runner binaries and `SHA256SUMS`, in one call. A version with a `-`, such as `0.1.0-pre.7`, is marked as a pre-release.
    5. It publishes the same file to npm with the tag `next`, then moves `latest` to it. npm needs a `--tag` for a pre-release version.
 

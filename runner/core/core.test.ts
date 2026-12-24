@@ -1304,7 +1304,7 @@ describe("the thread host", () => {
   // Support` as on the Mac.
   test("the agent's change of its copy leaves the stored file", async () => {
     const h = harness()
-    h.folder = join(h.folder, "Application Support", "agents")
+    h.folder = join(h.folder, "Application Support", "tiller")
     const sdk = fakeQuery([{ messages: load("attachments") }])
     h.make = ({ sink, settings, files }) =>
       makeClaudeDriver({
