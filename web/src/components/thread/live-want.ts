@@ -55,7 +55,8 @@ export type LiveDraw = {
  * What the row draws from the state of the hold. A label shows the work time
  * of the turn (`workMs`), also while it holds as the next state waits. The
  * value of the held label keeps the ms of its first show, as `sameWords`
- * leaves out the clock, so the clock went back by up to 3s in a gap.
+ * leaves out the clock, so the clock went back by as long as the label had
+ * been up.
  */
 export function liveDraw(
   state: LiveHold<LiveRow | null>,
@@ -75,8 +76,9 @@ export function liveDraw(
  * than the row drew before in the turn. With no label (the faded slot, or
  * the row that closes) it is the last label, with the ms of its last live
  * frame. After the end the work time comes from the service, and it can be
- * under the last live count (`shownWorkMs`). Returns `last` itself when
- * nothing it draws changed.
+ * under the last live count (`shownWorkMs`). A clock frame that comes late
+ * sets the clock of the page back (`clockOffsetMs`). Returns `last` itself
+ * when nothing it draws changed.
  */
 export function drawnRow(
   last: LiveRow | null,

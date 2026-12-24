@@ -175,8 +175,16 @@ function apply(log: ThreadLog, event: Event, seq: number): ThreadLog {
  * is each draw of a label, its slot or its close, with the ms it shows.
  * `held` is each draw of a label of a running turn that does not show the
  * work time of the turn.
+ * `lag` sets the clock of the page back by that much at the input of the
+ * call, as a clock frame that comes late does (`clockOffsetMs`).
  */
-function play(textMs: number, inputMs: number, runMs: number, phase: number) {
+function play(
+  textMs: number,
+  inputMs: number,
+  runMs: number,
+  phase: number,
+  lag = 0,
+) {
   const { events, said, thinking, last } = turn(textMs, inputMs, runMs)
   let log = initialThreadLog()
   let clock = 0
@@ -184,6 +192,7 @@ function play(textMs: number, inputMs: number, runMs: number, phase: number) {
   let wake: number | null = null
   let index = 0
   let tick = phase
+  let offset = 0
   const drawn: { at: number; label: string }[] = []
   const times: { at: number; ms: number }[] = []
   const held: string[] = []
@@ -193,12 +202,15 @@ function play(textMs: number, inputMs: number, runMs: number, phase: number) {
       const event = events[index]
       index += 1
       if (event !== undefined) log = apply(log, event, index)
+      if (event !== undefined && "body" in event) {
+        if (event.body.type === "tool.input") offset = -lag
+      }
     }
     if (at >= tick) {
       clock = at
       tick += 1000
     }
-    const view = threadTurns({ log, now: clock }).at(-1)
+    const view = threadTurns({ log, now: clock + offset }).at(-1)
     if (view === undefined) throw new Error("no turn")
     const want = liveWant(view)
     const {
@@ -259,7 +271,8 @@ test("a call that lasts its reveal always shows, no label shows while a text str
           const name = `text ${textMs}ms, input ${inputMs}ms, run ${runMs}ms, phase ${phase}ms`
           // The clock of the row never goes back: not as a label holds in a
           // gap, not in the faded slot, and not as the row closes at the end.
-          // A label that held drew the ms of its first show, 1-3s back.
+          // A label that held drew the ms of its first show, back by as long
+          // as it had been up.
           for (const [i, { at, ms }] of run.times.entries()) {
             const before = run.times[i - 1]
             if (before !== undefined && ms < before.ms) {
@@ -319,3 +332,26 @@ test("a call that lasts its reveal always shows, no label shows while a text str
     held: [],
   })
 }, 30_000)
+
+// Value: a clock frame that comes late sets the clock of the page back, and
+// the work time of the turn with it. The row keeps its highest time
+// (`drawnRow`), so its clock does not go back.
+test("the clock of the row never goes back when a late clock frame sets the clock of the page back", () => {
+  const back: string[] = []
+  for (const lag of [100, 400, 900]) {
+    for (const inputMs of [100, 700, 1500]) {
+      for (let phase = 0; phase < 1000; phase += 100) {
+        const run = play(277, inputMs, 1200, phase, lag)
+        for (const [i, { at, ms }] of run.times.entries()) {
+          const before = run.times[i - 1]
+          if (before !== undefined && ms < before.ms) {
+            back.push(
+              `lag ${lag}ms, input ${inputMs}ms, phase ${phase}ms: ${before.ms} to ${ms} at ${at}`,
+            )
+          }
+        }
+      }
+    }
+  }
+  expect(back.slice(0, 3)).toEqual([])
+})

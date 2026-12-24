@@ -465,8 +465,9 @@ const LIVE_MOVE_MS = 220
  * The step that runs now, under the text, where new text comes. A text
  * takes its place in one frame. In a quiet gap after a label the row fades
  * out in 180ms and keeps its slot, so the next label takes the slot with no
- * move. The row opens in 220ms at its first label or after a text, and closes
- * in 220ms (its height, the 8px gap and a fade) when the turn ends or a
+ * move. The row opens in 220ms at its first label, after a text and after a
+ * card, but at once in a thread that opens with a label up (`still`). It
+ * closes in 220ms (its height, the 8px gap and a fade) when the turn ends or a
  * card shows with the row up (`close`). Under reduced motion it opens and
  * closes at once. A turn that ends with an end line has `close` unset: the
  * line takes the place of the row in one frame.
@@ -479,11 +480,15 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
   if (drawn !== last) setLast(drawn)
   const up = mode === "live" || mode === "slot"
   const [was, setWas] = React.useState(mode)
-  const [closing, setClosing] = React.useState(false)
+  // The mode the row closes from. A close from the faded slot keeps its
+  // label hidden, so only the empty slot closes.
+  const [closing, setClosing] = React.useState<"live" | "slot" | null>(null)
   if (mode !== was) {
     setWas(mode)
     setClosing(
-      !up && mode === "end" && close && (was === "live" || was === "slot"),
+      !up && mode === "end" && close && (was === "live" || was === "slot")
+        ? was
+        : null,
     )
   }
   // A row in the first draw of the turn, as a thread opens, shows at once.
@@ -496,7 +501,7 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
   React.useEffect(() => {
     if (!closing) return
     const timer = setTimeout(
-      () => setClosing(false),
+      () => setClosing(null),
       reducedMotion() ? 0 : LIVE_MOVE_MS + 100,
     )
     return () => clearTimeout(timer)
@@ -514,7 +519,7 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
           event.target === event.currentTarget &&
           event.propertyName === "grid-template-rows"
         ) {
-          setClosing(false)
+          setClosing(null)
         }
       }}
       className={cn(
@@ -528,7 +533,7 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
       <div
         className={cn(
           "min-h-0 overflow-hidden",
-          mode === "slot" &&
+          (mode === "slot" || closing === "slot") &&
             "opacity-0 transition-opacity duration-180 ease-out-strong motion-reduce:transition-none",
         )}
       >
