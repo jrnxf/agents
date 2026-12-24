@@ -1,6 +1,6 @@
 // The liveness of the line of the runner to the hub (hub copy spec 5.3).
 // Each number of that section lives here, and only here. No data gives the
-// numbers 20s, 45s and 60s: a test with a fake clock guards each one
+// numbers 20s and 45s: a test with a fake clock guards each one
 // (`liveness.test.ts`).
 //
 // A Mac sleeps, and a socket that died in a sleep gives no close event. So
@@ -19,10 +19,16 @@ export const WAKE_TICK_MS = 5_000
 export const WAKE_GAP_MS = 15_000
 /** The first wait of the backoff. */
 export const BACKOFF_FIRST_MS = 1_000
-/** The longest wait of the backoff. */
-export const BACKOFF_MAX_MS = 60_000
-/** A line that stays open this long, from its `welcome`, resets the backoff. */
-export const BACKOFF_RESET_MS = 60_000
+/** The longest wait of the backoff, as socket.io and Phoenix (issue 16). */
+export const BACKOFF_MAX_MS = 5_000
+/**
+ * The backoff resets at `welcome`, but only for a line that stays open this
+ * long from its `welcome`. A hub that welcomes each line and closes it at
+ * once then gets tries at the growing wait, not one each 0.5s. It equals
+ * the longest wait: a line that lives this long gives at most one try each
+ * 5s, which the cap allows anyway.
+ */
+export const BACKOFF_RESET_MS = 5_000
 /** The runner sends a `machine` frame this often (hub copy spec 5.12). */
 export const MACHINE_EVERY_MS = 60_000
 
@@ -49,18 +55,29 @@ export const systemTimers: Timers = {
 
 /**
  * The wait before try number `attempt` (0 for the first try after a drop):
- * 1s, then double, at most 60s, with full jitter.
+ * 1s, then double, at most 5s, with full jitter.
  */
 export function backoffDelay(attempt: number, random: number): number {
   const cap = Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** attempt)
   return Math.floor(random * cap)
 }
 
+/**
+ * The close codes that keep the backoff even after a `welcome` (hub copy
+ * spec 5.2): 4400 `frame_invalid` and 1013 `busy`. The hub accepted the
+ * line, but a try each second would not fix the cause.
+ */
+const KEEP_BACKOFF_CODES: ReadonlySet<number> = new Set([4400, 1013])
+
 export type Backoff = {
   /** A line got its `welcome` at this time. */
   opened(at: number): void
-  /** The line closed at this time. A line open for 60s resets the backoff. */
-  closed(at: number): void
+  /**
+   * The line closed at this time with this code. A line that stayed open
+   * `BACKOFF_RESET_MS` from its `welcome` resets the backoff, unless the
+   * code is 4400 or 1013.
+   */
+  closed(at: number, code: number): void
   /** The wait before the next try. Each call counts one try. */
   next(random: number): number
 }
@@ -72,8 +89,14 @@ export function makeBackoff(): Backoff {
     opened(at) {
       openedAt = at
     },
-    closed(at) {
-      if (openedAt !== null && at - openedAt >= BACKOFF_RESET_MS) attempt = 0
+    closed(at, code) {
+      if (
+        openedAt !== null &&
+        at - openedAt >= BACKOFF_RESET_MS &&
+        !KEEP_BACKOFF_CODES.has(code)
+      ) {
+        attempt = 0
+      }
       openedAt = null
     },
     next(random) {

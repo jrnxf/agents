@@ -21,7 +21,10 @@ import { defineTool, ok } from "../tools/tool"
 import { makeTokenRegistry, type TokenRegistry } from "./registry"
 import { startToolServer, type ToolServer } from "./server"
 
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+import type {
+  PermissionResult,
+  SDKMessage,
+} from "@anthropic-ai/claude-agent-sdk"
 import type { Command } from "@jrnxf/agents/chat/protocol"
 
 import type { Driver, DriverSink, ToolServerAccess } from "../queue/types"
@@ -704,5 +707,131 @@ describe("the tool server", () => {
     for (const text of [...s.logs, ...bodies]) {
       expect(text.includes(token) || text.includes(other.token)).toBe(false)
     }
+  })
+
+  // Bug: the setting never goes past the plan mode that the owner set, so
+  // an approved ExitPlanMode changed nothing, and its card asked the owner
+  // a choice that the runner ignored. Claude Code takes a deny of
+  // ExitPlanMode as "keep planning".
+  test("ExitPlanMode in a thread that the owner set to plan gets a deny with no card", async () => {
+    const exit = { toolName: "ExitPlanMode", input: { plan: "Edit a file." } }
+    const sdk = fakeQuery([
+      {
+        messages: turn("plan", "plan"),
+        ask: { ...exit, at: 3, toolUseID: "exit-owner" },
+      },
+      {
+        messages: turn("default", "plan"),
+        ask: { ...exit, at: 3, toolUseID: "exit-agent" },
+      },
+    ])
+    const answers = new Map<string, PermissionResult | null>()
+    const s = setup(undefined, undefined, (sink, access, folder, settings) =>
+      makeClaudeDriver({
+        sink,
+        threadTools: access,
+        cwd: tmpdir(),
+        dataFolder: folder,
+        options: () => claudeThreadOptions(settings()),
+        ownerMode: () => settings().ownerMode ?? "",
+        projectSettings: () => false,
+        query: ({ prompt, options }) => {
+          const canUseTool = options?.canUseTool
+          if (canUseTool === undefined) throw new Error("No canUseTool.")
+          return sdk.query({
+            prompt,
+            options: {
+              ...options,
+              canUseTool: async (name, input, ask) => {
+                const answer = await canUseTool(name, input, ask)
+                answers.set(ask.toolUseID, answer)
+                return answer
+              },
+            },
+          })
+        },
+      }),
+    )
+    const cards = (thread: string) =>
+      (s.runner.log(thread) ?? []).filter(
+        (entry) => entry.event.type === "approval",
+      )
+
+    const owned = await claudeThread(s, "plan")
+    await turnsEnd(s, owned, 1)
+    expect(cards(owned)).toEqual([])
+    const refused = answers.get("exit-owner")
+    expect(refused?.behavior).toBe("deny")
+    expect(refused?.behavior === "deny" ? refused.message : "").toContain(
+      "The owner set this thread to plan mode",
+    )
+    expect(s.runner.modeOf(owned)?.setting).toBe("plan")
+
+    // A plan that the agent took by itself still asks the owner.
+    const taken = await claudeThread(s, "default")
+    await waitFor(() => cards(taken).length > 0, "the approval card")
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread: taken,
+      type: "approval.answer",
+      approval: String(cards(taken)[0]?.event.id),
+      answer: "deny",
+    })
+    expect(receipt.state).toBe("accepted")
+    await turnsEnd(s, taken, 1)
+    expect(answers.get("exit-agent")?.behavior).toBe("deny")
+  })
+
+  // Bug: a process that started with no mode took the owner mode
+  // acceptEdits, then made a plan round trip. The driver went back to no
+  // mode, so the next message of the owner sent acceptEdits to Claude Code
+  // again, and its answer reached the sink as a new running mode.
+  test("a plan round trip keeps the owner mode that a no-mode process took", async () => {
+    const live = load("live-query")
+    const readBack = live.findIndex(
+      (m) => m.type === "user" && "isReplay" in m && m.isReplay === true,
+    )
+    const end = live.findIndex((m) => m.type === "result")
+    const status = (permissionMode: string) =>
+      ({
+        type: "system",
+        subtype: "status",
+        status: null,
+        permissionMode,
+        uuid: crypto.randomUUID(),
+        session_id: live[0]?.session_id,
+      }) as SDKMessage
+    const sdk = fakeQuery([
+      {
+        holdAt: readBack + 1,
+        messages: [
+          ...live.slice(0, readBack + 1),
+          status("plan"),
+          ...live.slice(readBack + 1, end),
+          status("acceptEdits"),
+          ...live.slice(end),
+        ],
+      },
+    ])
+    const s = claudeSetup(sdk)
+    const thread = await claudeThread(s, "")
+    await sdk.held()
+    const receipt = await s.runner.command({
+      id: crypto.randomUUID(),
+      thread,
+      type: "option.set",
+      option: "permissionMode",
+      value: "acceptEdits",
+    })
+    expect(receipt.state).toBe("accepted")
+    expect(sdk.calls[0]?.changes).toEqual([{ mode: "acceptEdits" }])
+    sdk.release()
+    await turnsEnd(s, thread, 1)
+
+    await send(s, thread)
+    await turnsEnd(s, thread, 2)
+    expect(sdk.calls).toHaveLength(1)
+    expect(sdk.calls[0]?.prompts).toHaveLength(2)
+    expect(sdk.calls[0]?.changes).toEqual([{ mode: "acceptEdits" }])
   })
 })

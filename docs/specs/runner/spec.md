@@ -1,6 +1,6 @@
 # Spec: the runner on the Mac
 
-Status: approved. The owner made the picks of the second round on 2026-12-21 (section 6). No question is open. The 17 issue files in `issues/` (01 to 17) build the spec: 01 to 08 the first round, 09 to 17 the second round. Each issue file names its pull request when it lands.
+Status: approved. The owner made the picks of the second round on 2026-12-21 (section 6). No question is open. The issue files in `issues/` build the spec: 01 to 08 the first round, 09 to 17 the second round, 18 and later the issues that came after. Each issue file names its pull request when it lands.
 Date: 2026-12-20. Second round: 2026-12-21.
 
 This is the second of eight specs for threads that a person drives (decision [0014](../../decisions/0014-thread-system-plan.md), decision 1). It builds on [the thread protocol](../thread-protocol/spec.md). The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -39,8 +39,8 @@ A pinned link to a public repository names its commit. The facts of other produc
 
 | Fact | Where |
 |---|---|
-| The queue of one thread exists, with no I/O. It takes `message.send`, `queue.remove` and `turn.cancel`, and talks to the agent through a `Driver` with `start`, `steer` and `stop`. The runner calls `ended` when a turn ends | `runner/queue/types.ts`, `runner/queue/queue.ts` (PR 429) |
-| The fixes of the queue call the driver first and make the entries after it. The append of the store gives each entry its `seq` | `runner/queue/queue.ts` on the branch of PR 436 |
+| The queue of one thread exists, with no I/O. It takes `message.send`, `queue.remove` and `turn.cancel`, and talks to the agent through a `Driver` with `start`, `steer` and `stop`. The runner calls `ended` when a turn ends | `runner/queue/types.ts`, `runner/queue/queue.ts` |
+| The fixes of the queue call the driver first and make the entries after it. The append of the store gives each entry its `seq` | `runner/queue/queue.ts` |
 | The rule of one effect, the refusals that depend on a state, and the fall-back of `steer` and `interrupt` to `auto` are pure functions | `chat/protocol/commands.ts` (`decide`, `refuseForState`, `sendHow`) |
 | The entry, the log, the cursor and the state of a thread have zod schemas | `chat/protocol/thread.ts` |
 | The frames of the line of the runner and the rules of the copy are pure functions. A batch holds at most 500 entries and 1 MB | `chat/protocol/line.ts`, `chat/protocol/copy.ts` |
@@ -267,9 +267,9 @@ One thread host holds one thread. It is code with no socket: the line to the app
 - After each change, it gives the whole state of the thread to its readers (protocol section 5.3).
 - At start, it rebuilds the queued messages of a thread from the `queued` table and the kept receipts from the `receipts` table. The turn of the queue comes from the restart outcome, never from the saved state (section 5.5).
 
-The queue of today keeps its state and its receipts in memory. The thread host needs to make a queue from a saved state. The queue also needs a `resume(turn, data, note)` entry point. It runs in the serial lane of the queue, calls `resume` of the driver, and sets the turn that runs. So a `message.send` during a resumed turn goes to the queue, as during any turn. It gives back the first entry of the new turn: a `run.start` that the runner writes, with `resumed` true (section 5.5). Both are small changes of `runner/queue/`, in issue 06.
+The thread host makes each queue from its saved state: the queued messages and the kept receipts from the store, with no turn. The queue has a `resume` entry point. It runs in the serial lane of the queue, calls `resume` of the driver, and sets the turn that runs. So a `message.send` during a resumed turn goes to the queue, as during any turn. It gives back the first entry of the new turn: a `run.start` that the runner writes, with `resumed` true (section 5.5).
 
-**The order of the driver call and the commit.** PR 436 sets the order in `runner/queue/queue.ts`. The queue calls the driver first and waits until the driver took the request. Then it makes the entries, and the append stages them (rule 3). The thread host then commits the entries, the receipt and the queue change in one transaction. So no entry names a turn that the driver refused.
+**The order of the driver call and the commit.** `runner/queue/queue.ts` sets the order. The queue calls the driver first and waits until the driver took the request. Then it makes the entries, and the append stages them (rule 3). The thread host then commits the entries, the receipt and the queue change in one transaction. So no entry names a turn that the driver refused.
 
 A crash between the driver call and the commit leaves this:
 
@@ -351,7 +351,7 @@ Each output is one step of rule 2, so its writes commit in one transaction. Each
 - The first entry of the new turn is a `run.start` that the runner writes, with `resumed` true. It takes `model` and `tools` from the last `run.start` of the log, and `sessionId` from the `driver` table. The note goes to the driver only, as the prompt of the resume. The runner writes no `user.message` for it. So the note never shows as the owner's words, and `turn.retry` still starts the owner's last message. The `run.start` of the driver for that turn follows it, as on any resume. The driver picks the `resumed` value of its own `run.start`, because the client handles both. A reversible pick of the coordinator. The owner may change it.
 - For `wait`, the runner commits the `result`.
 - A crash can come before the driver saves its session or writes its first `run.start`, most often in the first turn of a thread. Then the runner has no data for a resume and no fields for its `run.start`. The rule gives `wait` with the subtype `runner_restart_no_session`.
-- After a `wait`, the thread waits for the next command of the owner. The queued messages stay. A `message.send` of the owner starts the first queued message and queues its own, as PR 436 makes it.
+- After a `wait`, the thread waits for the next command of the owner. The queued messages stay. A `message.send` of the owner starts the first queued message and queues its own, as `runner/queue/queue.ts` does.
 - A turn that ends with its own `result` sets the count to 0.
 - For `resume`, the queued messages start after the resumed turn, as at the end of any turn.
 
@@ -614,6 +614,8 @@ A thread can run in a new git worktree of its repository, so two threads of one 
 - A file that git ignores (such as `node_modules`) is not kept. An unarchive does not bring it back.
 - A worktree folder that the owner removed by hand: the runner runs `git worktree prune` and sets `removed` in the summary. A new message in that thread gets the refusal `worktree_gone`. An unarchive makes it again.
 
+**The setup of a new worktree.** After `git worktree add`, the runner copies the ignored files that `.worktreeinclude` of the main checkout names, as Claude Code, the Codex app, Conductor and Orca do. The copy runs no code, follows no symbolic link and writes over no file. Then it starts the setup steps of `.tiller/worktree.jsonc` in the background, only when the owner approved their hash on the Mac. The first turn starts at once, the default of Orca and T3 Code. The `worktree` of the summary gets an optional `setup`: `running`, `done`, `failed` or `skipped`. The owner decided the approval by hash and the file `.tiller/worktree.jsonc` on 2026-12-23. [Issue 30](issues/30-worktree-setup.md) holds the design and the sources.
+
 ### 5.13 A background shell across turns
 
 The owner picked that a shell lives across turns, through the live query, as in Claude Code (section 6, the picks of the second round, question 7.6). Issue 15 built the live query, the next message in it and the end of the tasks. Issue 16 builds the task turn, the list of tasks and `task.stop`.
@@ -658,8 +660,10 @@ All changes are additive under protocol rule 7. The protocol spec records each o
 | The settings answer gets optional `paused` | `chat/protocol/settings.ts` |
 | New paths of the runner: `GET` and `POST /v1/repositories`, `PATCH` and `DELETE /v1/repositories/:id`. Runner: yes. Hub: not in this round | Protocol section 5.11, `runner/server/server.ts` |
 | The tool `thread.start` gets optional `worktree`, and the tool server gets `/mcp/chat` | `runner/tools/`, `runner/mcp/` |
+| The list item of `GET /v1/repositories` gets optional `setup: {hash, steps, approved}`, and `PATCH /v1/repositories/:id` gets optional `setup`, a hash (issue 30). Runner: yes. Hub: not in this round | `chat/protocol/repositories.ts`, `runner/server/server.ts` |
+| The `worktree` of the summary gets optional `setup`: `running`, `done`, `failed` or `skipped` (issue 30) | `chat/protocol/thread.ts` |
 
-**The fit with the tools build.** The tools build changes `runner/server/server.ts`, `runner/thread/host.ts` and `chat/protocol/`. Three issues of this round build on its code. Issue 11 needs the tool server and its token (tools issue 02, built in PR 507). Issue 13 needs the tool `thread.start` (tools issue 03, built in PR 522). Issue 17 needs the settings path and the `settings` table (tools issue 07). The other issues start from main. No issue of this round changes a line that the tools build adds, except to add a field, a tool or a path next to it.
+**The fit with the tools build.** The tools build changes `runner/server/server.ts`, `runner/thread/host.ts` and `chat/protocol/`. Three issues of this round build on its code. Issue 11 needs the tool server and its token (tools issue 02, built). Issue 13 needs the tool `thread.start` (tools issue 03, built). Issue 17 needs the settings path and the `settings` table (tools issue 07). The other issues start from main. No issue of this round changes a line that the tools build adds, except to add a field, a tool or a path next to it.
 
 The gaps of other specs that this round closes:
 
@@ -681,7 +685,7 @@ New tables, with Drizzle, in `runner/store/` (AGENTS.md):
 |---|---|---|
 | `attachments` | The hash, the kind, the media type, the size, the width and the height, the first name, the time of the upload | The hash |
 | `attachment_refs` | The thread (or `hub`) and the hash | The thread and the hash |
-| `repositories` | An id, the folder, the repository or null, the time it was added, the time it was trusted or null | The id. The folder is unique |
+| `repositories` | An id, the folder, the repository or null, the time it was added, the time it was trusted or null, the hash of the approved setup steps or null (issue 30) | The id. The folder is unique |
 | `worktrees` | The thread, the main checkout, the folder, the branch, the base commit, the snapshot ref or null, the time it was removed or null | The thread |
 
 - The `settings` table of the tools spec gets `paused` (0 or 1, default 0).
@@ -826,6 +830,13 @@ The pick changes the Claude driver: one process lives while a task lives (sectio
 | No, as today: a shell ends at the next message | No product checked | One process for each turn. No turn starts with no message | A dev server dies at the next message. The next turn waits up to 5s |
 | A shell tool of the runner, outside Claude Code | Conductor (its run scripts are its own processes, with a stop), Superset (a run pane) | The same tool for the Codex and ACP drivers later | A second shell next to the Bash tool of Claude Code. The agent must learn it |
 
+### The owner's picks of 2026-12-23
+
+The owner decided the two choices of issue 30 on 2026-12-23. Issue 30 keeps the options and what competitors do.
+
+1. **Who approves a setup script.** The exact steps, by their hash. A change asks again (issue 30, item 5).
+2. **Where the setup script is set.** `.tiller/worktree.jsonc`, a file of its own (issue 30, item 3).
+
 ## 7. Open questions
 
 No question is open. The owner answered questions 7.1 and 7.2 on 2026-12-20, and questions 7.3 to 7.6 on 2026-12-21. Section 6 keeps the options and the data of each.
@@ -838,7 +849,7 @@ Issues 02 to 06 were written while questions 7.1 and 7.2 were open, so each hold
 
 | Issue | What it builds | Why it held under both answers of section 7 |
 |---|---|---|
-| [01](issues/01-queue-trial.md) | The queue of a thread. Done in PR 429 | The owner picked plain TypeScript |
+| [01](issues/01-queue-trial.md) | The queue of a thread. Built, in `runner/queue/` | The owner picked plain TypeScript |
 | [02](issues/02-store.md) | The store: the tables, the append that owns `seq`, one transaction for each command, the read after a cursor | The store is the same for a launchd agent and a child of the app, and for each line to the app |
 | [03](issues/03-claude-driver.md) | The Claude driver over the Agent SDK, with the sink and the contract test of the `Driver` | A driver has no socket and no process life of its own |
 | [04](issues/04-restart-rule.md) | The restart rule as a pure function | A restart happens in each answer of question 7.1: a crash, an update, a log out |
@@ -859,7 +870,7 @@ These parts wait:
 | Wave | Issues |
 |---|---|
 | 1 | Issue 01, done |
-| 2 | Issue 02: the store. Issue 03: the Claude driver. Issue 04: the restart rule. Issue 05: the keep-awake. The four do not depend on each other. Issues 02 and 03 wait for PR 436 |
+| 2 | Issue 02: the store. Issue 03: the Claude driver. Issue 04: the restart rule. Issue 05: the keep-awake. The four do not depend on each other. Issues 02 and 03 needed the fixes of the queue in section 2, which are built |
 | 3 | Issue 06: the thread host, on issues 02, 03 and 04 |
 | 4 | [Issue 08](issues/08-socket-server.md): the server on the Unix socket, on issue 06 |
 | 5 | [Issue 07](issues/07-launch-agent.md): the runner as a launch agent, on issue 08 and its list paths |
@@ -878,12 +889,14 @@ These parts wait:
 | [15](issues/15-live-query.md) | A background shell across turns, part one: the measure of `perTaskStopAffordance`, the live query, the next message in it, and the end of the tasks (section 5.13) | Issue 06 |
 | [16](issues/16-task-turns.md) | A background shell across turns, part two: the task turn (`begin`, `origin: "task"`), `tasks` in the summary and `task.stop` (section 5.13) | Issue 15 |
 | [17](issues/17-pause-new-runs.md) | "Pause new runs": `paused` in the settings, the held starts and "Take new runs" (section 5.14) | Tools issue 07 (the settings path) |
+| [30](issues/30-worktree-setup.md) | The setup of a new worktree: the copy of `.worktreeinclude`, the setup steps of `.tiller/worktree.jsonc` and their approval by hash (section 5.12) | Issues 12 and 13 |
 
 | Wave | Issues |
 |---|---|
 | 6 | Issues 09, 12 and 15. They do not depend on each other |
 | 7 | Issues 10, 11, 13 and 16. Issue 17 when tools issue 07 lands |
 | 8 | Issue 14 |
+| 9 | Issue 30 |
 
 The screens of these parts belong to the desktop shell and thread screens specs: "Add a repository", the trust dialog, the place pill, the task list, the toggle and its banner.
 
@@ -906,6 +919,7 @@ The second round is done when these are true too:
 12. An archive of a worktree thread with an untracked file and a changed file removes the folder. An unarchive brings back both files, and keeps a commit that landed on the branch after the archive.
 13. With `paused` on, a `message.send` to an idle thread queues it, and a running turn ends with its own `result`. "Take new runs" starts it.
 14. A recording with a background shell shows the second message in the same Claude Code process, and a task turn with `origin: "task"`.
+15. A new worktree has the ignored files that `.worktreeinclude` names, and no file reached through a symbolic link. A setup script runs only after the owner approved its hash on the Mac, and the first turn does not wait for it.
 
 ## 10. Out of scope
 
@@ -915,7 +929,7 @@ The second round is done when these are true too:
 - The tools for threads and child threads: the spec of those tools. A worktree for a child thread is in scope since the second round (section 5.12).
 - The desktop shell and its screens: the spec of the desktop shell. The runner parts of its gaps for the repository list and "Pause new runs" are in scope since the second round (sections 5.11 and 5.14).
 - The attachments, the repository list, the trust mark, the worktree place, a background shell across turns and "Pause new runs" left this list in the second round (sections 5.9 to 5.14).
-- A setup script for a new worktree, and a copy of ignored files (such as `.env`) into it. Superset ([`setup-teardown-scripts.mdx`](https://github.com/superset-sh/superset/blob/28ea40d08ae3af3d9875d7b188b6cba242ed0e42/apps/docs/content/docs/setup-teardown-scripts.mdx)) and Orca ([orca.dev](https://orca.dev/docs/migrate-from-conductor)) run a setup script from a file of the repository. Conductor runs one after it makes a workspace ([conductor.build scripts](https://www.conductor.build/docs/reference/scripts)). Claude Code copies the files that `.worktreeinclude` names ([worktrees](https://code.claude.com/docs/en/worktrees.md)). A later round.
+- A run script and a teardown script for a worktree, and a first turn that waits for the setup (issue 30, "What it does not do").
 - The full diff of a worktree and the review of changes: a spec of its own. The summary carries only the counts (section 5.12).
 - The repository list and the trust marks through the hub: the spec of the hub copy (section 5.11).
 - `Range` reads of an attachment, and video.

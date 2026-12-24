@@ -156,6 +156,11 @@ export type ClaudeDriverOptions = {
   folder?: string
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
+  /**
+   * The mode that the owner set last. The setting can hold a plan mode
+   * that the agent took by itself, so only this tells them apart.
+   */
+  ownerMode?: () => string
   /** The saved data of the thread, from the store. */
   data?: ClaudeData
   /** The query of the SDK. The tests pass a fake that plays recordings. */
@@ -278,6 +283,15 @@ type Live = {
    * and an approved ExitPlanMode.
    */
   mode: string | null
+  /**
+   * The mode of `options` when the agent took plan by itself in this
+   * process. When the agent leaves plan, `options` takes the mode that
+   * Claude Code reports. Only a process that started with no mode and has
+   * no `prePlan` goes back to no mode. In a process that started with no
+   * mode, a `prePlan` mode means the owner gave it a mode later, so the
+   * reported mode stays. It clears when the agent leaves plan.
+   */
+  prePlan?: ClaudeThreadOptions["mode"]
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
   /** The process loaded the project and local settings of the folder. */
@@ -627,6 +641,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         }
       }
       if (toolName === ASK_TOOL) return question(turn, input, options)
+      // The setting never goes past the plan mode that the owner set, so an
+      // approved ExitPlanMode would change nothing. Claude Code takes a
+      // deny of it as "keep planning". A plan that the agent took by itself
+      // still asks: `q.options.mode` follows the agent, the owner mode not.
+      if (toolName === "ExitPlanMode" && config.ownerMode?.() === "plan") {
+        return {
+          behavior: "deny",
+          message:
+            "The owner set this thread to plan mode, so stay in plan mode. Give your plan as text and end your turn. Do not call ExitPlanMode again: the owner changes the mode to leave plan.",
+          toolUseID: options.toolUseID,
+        }
+      }
       const ask: ApprovalAsk = {
         step: turn.steps.get(options.toolUseID) ?? null,
         toolName,
@@ -1397,14 +1423,22 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           isClaudeMode(mode) &&
           mode !== q.options.mode
         ) {
-          // A process that started with no mode and leaves the plan mode
-          // that it took goes back to no mode, as the setting does. So the
-          // next message of the owner joins it, and its tasks live on.
-          const { mode: plan, ...rest } = q.options
-          q.options =
-            plan === "plan" && options.mode === undefined
-              ? rest
-              : { ...q.options, mode }
+          // The options take the mode that Claude Code reports, so a later
+          // change of the owner compares with the true mode. A process that
+          // started with no mode and leaves the plan mode that it took goes
+          // back to no mode, as the setting does, unless the owner gave it a
+          // mode before that plan (`prePlan`). So the next message of the
+          // owner joins it, and its tasks live on.
+          const { mode: was, ...noMode } = q.options
+          let next: ClaudeThreadOptions["mode"] = mode
+          if (mode === "plan") q.prePlan = was
+          else if (was === "plan") {
+            if (q.prePlan === undefined && options.mode === undefined) {
+              next = undefined
+            }
+            q.prePlan = undefined
+          }
+          q.options = next === undefined ? noMode : { ...noMode, mode: next }
           sink.modeChanged(mode)
         }
         if (

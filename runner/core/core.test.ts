@@ -3309,6 +3309,59 @@ describe("the task turn", () => {
     expect(runner.state(other.thread)?.commands).toEqual(second)
   })
 
+  // The Claude driver sends its list again at the init of each turn, and an ACP
+  // agent may send the same list again. Only a new list is news, as in the
+  // Claude ACP adapter, so a repeated list must not wake the hub line.
+  test("a repeated identical list of the driver changes nothing", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    let changes = 0
+    const stop = runner.watch(() => {
+      changes += 1
+    })
+    const list = [
+      { name: "compact", description: "Compact.", source: "agent" as const },
+    ]
+    driver(h).reportCommands(list)
+    driver(h).reportCommands(list.map((row) => ({ ...row })))
+    stop()
+    expect(changes).toBe(1)
+    expect(runner.state(h.thread)?.commands).toEqual(list)
+  })
+
+  // Bug: a new list of the driver sent no state frame, so a client of the
+  // local stream saw the new menu only at the next commit of the thread.
+  test("a new list of the driver reaches an open stream at once", async () => {
+    const h = harness()
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await driver(h).held()
+    const follow = runner.follow(h.thread, null)
+    if (follow === null) throw new Error("The core holds no such thread.")
+    const frames = follow.frames[Symbol.asyncIterator]()
+    for (;;) {
+      const next = await frames.next()
+      if (next.done === true) throw new Error("The stream ended.")
+      if (next.value.type === "live") break
+    }
+    const list = [
+      { name: "compact", description: "Compact.", source: "agent" as const },
+    ]
+    driver(h).reportCommands(list)
+    driver(h).reportCommands(list.map((row) => ({ ...row })))
+    follow.close()
+    const lists: unknown[] = []
+    for (let next = await frames.next(); next.done !== true;) {
+      const frame = next.value
+      if (frame.type === "state" && frame.state.commands !== undefined)
+        lists.push(frame.state.commands)
+      next = await frames.next()
+    }
+    expect(lists).toEqual([list])
+  })
+
   // Bug: an OpenCode command file with a 5 MB description went whole into the
   // state, the state frame passed the 4 MB cap of the hub, and the hub line
   // closed and opened again without end.

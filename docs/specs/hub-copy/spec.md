@@ -168,11 +168,11 @@ The known flaw of a long socket is a socket that died in a sleep and gives no cl
 - **The hub** sets `idleTimeout: 60` on the WebSocket. Bun pings before the timeout and closes a line that gives no pong (section 2.4).
 - **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again. A frame before `welcome` does not count, so a line with no `welcome` 45s after the connect is dropped too.
 - **A wake.** The runner runs a timer each 5s. When the wall clock moved 15s more than the timer, the Mac slept. The runner then closes the line and connects at once, with no backoff. So a wake reconnects in about 5s, not 45s.
-- **The backoff.** 1s, then double, at most 60s, with full jitter. It resets after a line stays open for 60s. This follows T3 Code (section 2.5).
+- **The backoff.** 1s, then double, at most 5s. The jitter is full: each wait is a random time from 0 up to the cap of its step (1s, 2s, 4s, then 5s), so many runners do not connect in step after a restart. The backoff resets at `welcome`, as socket.io does in `onreconnect` ([manager.ts](https://github.com/socketio/socket.io/blob/main/packages/socket.io-client/lib/manager.ts)) and Phoenix in `onConnOpen` ([socket.js](https://github.com/phoenixframework/phoenix/blob/main/assets/js/phoenix/socket.js)). gRPC resets at the SETTINGS frame too ([connection-backoff.md](https://github.com/grpc/grpc/blob/master/doc/connection-backoff.md)). The reset needs a line that stayed open 5s from its `welcome`. So a hub that welcomes each line and closes it at once, with any code, gets the growing wait, not a try each 0.5s. Such a hub gets one try each 2.5s on average, and a single wait can be near 0. A hub that holds each line 5s before it closes it gets at most one try each 5s. A close with 4400 (`frame_invalid`) or 1013 (`busy`) keeps the backoff, even after 5s. The 5s cap follows socket.io (`reconnectionDelayMax`) and Phoenix (`reconnectAfterMs`). Issue 16 has the measures.
 - **What stops the tries**: 4401, 4403, 4426, and a 401 on the upgrade. The runner shows the reason in `GET /v1/hub` (sign-in spec section 5.8).
 - **After each connect**, the runner sends `hello`, then `index`. The copy rules do the rest (protocol section 5.7). No other state carries across a drop.
 
-No data gives the numbers 20s, 45s and 60s. They are constants in one file. The build adds a test with a fake clock for each one.
+No data gives the numbers 20s and 45s. They are constants in one file. The build adds a test with a fake clock for each one.
 
 ### 5.4 Versions on the line
 
@@ -220,7 +220,7 @@ The hub serves the paths of protocol section 5.11 from the copy, with a device c
 - `GET /v1/threads`: the summaries of `thread_copies` with no `gone_at`, newest `lastAt` first, 200 on a page. Each summary gets `owner` (with the runner name, section 5.13), `mailboxWaiting` and the gap fields.
 - `GET /v1/threads/events`: the changes after a `change` cursor, then `live`. A write wakes the streams through an in-process bus.
 - `GET /v1/threads/:thread/events`: the entries after the cursor from `thread_entries`, then each new entry, `state` and delta as it comes. `tail=<n>` and `GET …/history` read the index of the turn starts.
-- Each stream of the copy has three bounds, as Mercure has. It ends at its first quiet tick after 10 minutes plus up to 2 random minutes, and the reader reads again from its cursor. A credential holds at most 16 streams of the copy, and one more gets 429 `stream_limit` with `Retry-After`. The socket of a stream that takes no bytes for 60s closes, as nginx `send_timeout` does. A keepalive comment each 15s keeps a good stream open.
+- Each stream of the copy has three bounds, as Mercure has. It ends at its first quiet tick after 10 minutes plus up to 2 random minutes, and the reader reads again from its cursor. A credential holds at most 32 streams of the copy (one page opens up to 6, so 32 covers 5 tabs), and one more gets 429 `stream_limit` with `Retry-After`. The socket of a stream that takes no bytes for 60s closes, as nginx `send_timeout` does. A keepalive comment each 15s keeps a good stream open.
 - `PUT /v1/threads/:thread/seen`: the larger value wins.
 - `GET /v1/runners`: the runners for Machines (section 5.12).
 - `DELETE /v1/runners/:id/copy`: deletes the copy of a removed runner (section 5.9).
@@ -251,6 +251,8 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 **Take back.** `DELETE /v1/threads/:thread/mailbox/:command`, from any signed-in device, not only the sender. One owner holds each device. The hub refuses a command that it sent (`mailbox_sent`).
 
 **The device of a message.** Section 6.1.4 holds the costly choice. The pick: the hub writes `from` on each command that it takes, and the runner keeps it on the `user.message` that the command writes.
+
+The owner's git buttons on the phone send their commands through this route ([the owner's git buttons spec](../owner-git/spec.md), issue 06).
 
 ### 5.9 A removed runner
 
