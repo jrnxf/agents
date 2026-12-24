@@ -25,12 +25,9 @@ import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { Readable, Writable } from "node:stream"
 
-import {
-  agentCommand,
-  scrubSecrets,
-  type AcpAgent,
-} from "../drivers/acp/driver"
+import { agentCommand, type AcpAgent } from "../drivers/acp/driver"
 import { killGroup } from "../drivers/claude/process"
+import { scrubSecrets } from "../drivers/scrub"
 import { cleanChoices } from "../thread/choices"
 
 import type {

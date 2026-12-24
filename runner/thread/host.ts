@@ -105,7 +105,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
-import type { Repositories } from "../repositories/list"
+import type { Repositories, Trust } from "../repositories/list"
 import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
@@ -166,8 +166,6 @@ export const HOST_REFUSAL = {
   attachments: "attachments_unsupported",
   /** `option.set` names an option that the thread does not have, or a value that it does not take. */
   option: "option_unknown",
-  /** `turn.retry` while a turn runs. */
-  turnRuns: "turn_running",
   /** `turn.retry` in a thread with no message. */
   nothingToRetry: "nothing_to_retry",
   /** `thread.create` for a thread that the runner holds. */
@@ -678,8 +676,21 @@ const missingRefusal: Refusal = {
   message: "The folder of this thread is not on this Mac.",
 }
 
-function trustRefusal(kind: "untrusted" | "missing"): Refusal {
-  return kind === "missing" ? missingRefusal : untrustedRefusal
+/** The refusal of a folder that the trust rule does not trust. */
+function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
+  if (trust.kind === "missing") return missingRefusal
+  if (trust.kind === "untrusted") return untrustedRefusal
+  if (trust.writer === trust.folder) {
+    return {
+      code: REFUSAL.gitFolderExposed,
+      message:
+        "This thread can write the git folder of its repository, or a file that its git config names. Remove the setting that names a file in this folder, move the git folder out of this folder, or start the thread in a work tree of the repository.",
+    }
+  }
+  return {
+    code: REFUSAL.gitFolderExposed,
+    message: `A thread in ${trust.writer} can write the git folder of this repository, or a file that its git config names. Archive or delete that thread, or move the repository and its git files out of that folder.`,
+  }
 }
 
 /**
@@ -985,7 +996,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const folder = facts.place.folder
     if (folder === undefined) return null
     const trust = options.repositories.trusted(folder)
-    return trust.kind === "trusted" ? null : trustRefusal(trust.kind)
+    return trust.kind === "trusted" ? null : trustRefusal(trust)
   }
 
   function folderTrusted(): boolean {
@@ -1843,7 +1854,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       case "turn.retry": {
         if (queueState.turn !== null) {
           const receipt = refused(command, {
-            code: HOST_REFUSAL.turnRuns,
+            code: REFUSAL.turnRunning,
             message: "A turn runs. Cancel it before a retry.",
           })
           keepReceipt(command, receipt)
@@ -2026,6 +2037,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         keepReceipt(command, receipt)
         return receipt
       }
+      // The owner's git buttons (owner git issue 01): the schemas come
+      // first. Owner git issues 02 to 04 add the handlers.
+      case "git.draft":
+      case "git.commit":
+      case "git.push":
+      case "pr.create": {
+        const receipt = refused(command, {
+          code: REFUSAL.commandUnknown,
+          message: `This runner does not know the command ${command.type}.`,
+        })
+        keepReceipt(command, receipt)
+        return receipt
+      }
       case "thread.delete": {
         // The turn, the kept process group and each wait for an answer
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
@@ -2129,7 +2153,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       const trust = options.repositories.trusted(place.folder)
       if (trust.kind !== "trusted") {
         closed = true
-        return refused(command, trustRefusal(trust.kind))
+        return refused(command, trustRefusal(trust))
       }
       place = { ...place, folder: trust.folder }
     }

@@ -5,10 +5,12 @@ import {
   firstGap,
   PROTOCOL_VERSION,
   searchAnswerSchema,
+  terminalFrameSchema,
   threadSummarySchema,
   uploadAnswerSchema,
   type Command,
   type Receipt,
+  type TerminalFrame,
 } from "@jrnxf/agents/chat/protocol"
 import { afterEach, describe, expect, test } from "bun:test"
 import {
@@ -35,6 +37,9 @@ import {
   type FakeDriver,
   type FakeTurn,
 } from "../drivers/fake"
+import { makeTokenRegistry } from "../mcp/registry"
+import { startToolServer } from "../mcp/server"
+import { openTerminals } from "../terminal/terminals"
 import {
   guardFolder,
   SOCKET_FILE,
@@ -575,6 +580,17 @@ describe("the server on the Unix socket", () => {
     expect(made.status).toBe(403)
     expect(((await made.json()) as { code?: string }).code).toBe("from_refused")
     expect(h.core.threads()).toEqual([])
+    // Only the hub writes a device `from`: an app on the Mac cannot claim
+    // the owner's phone.
+    const device = { kind: "device", device: other, name: "x", client: "x" }
+    expect(
+      (
+        await h.post(`/v1/threads/${forged}/commands`, {
+          ...create(forged, "Push."),
+          from: device,
+        })
+      ).status,
+    ).toBe(403)
 
     const thread = crypto.randomUUID()
     const first = await h.post(
@@ -1246,4 +1262,148 @@ describe("the attachment paths", () => {
       201,
     )
   })
+})
+
+// Thread screens issue 17: the terminals of a thread (runner spec 5.17).
+describe("the terminals of a thread", () => {
+  /** The SSE blocks of a terminal, and the frames in them. */
+  function framesOf(reader: {
+    read(): Promise<{ done: true } | { done: false; value: string }>
+  }) {
+    let rest = ""
+    let screen = ""
+    /** The next SSE block, with no blank line. */
+    async function block(): Promise<string> {
+      for (;;) {
+        const cut = rest.indexOf("\n\n")
+        if (cut !== -1) {
+          const text = rest.slice(0, cut)
+          rest = rest.slice(cut + 2)
+          return text
+        }
+        const chunk = await reader.read()
+        if (chunk.done) {
+          throw new Error(`The stream ended. The screen:\n${screen}`)
+        }
+        rest += chunk.value
+      }
+    }
+    /** Reads frames until the check holds. A frame can end mid-line. */
+    async function until(
+      check: (frame: TerminalFrame, screen: string) => boolean,
+    ): Promise<void> {
+      for (;;) {
+        const data = /^data: (.*)$/m.exec(await block())?.[1]
+        if (data === undefined) continue
+        const frame = terminalFrameSchema.parse(JSON.parse(data))
+        if (frame.type === "output") screen += frame.data
+        if (check(frame, screen)) return
+      }
+    }
+    return { block, until }
+  }
+
+  // Bug: the paths answer for a thread that does not exist, or the shell's
+  // output never reaches the app. And: a sandboxed agent reaches a shell of
+  // the owner through the tool server, which listens on TCP for each thread
+  // with a token. The line to the hub routes frames by type and has no
+  // terminal frame (runner/hub/line.ts), so it has no path to test.
+  test("a shell answers on the socket, and on no other server", async () => {
+    const folder = tempFolder()
+    const home = tempFolder()
+    const core = startRunner({
+      folder,
+      makeDriver: ({ sink }) =>
+        makeFakeDriver({ sink, script: () => turn(false) }),
+      keepAwake: { setTurns() {}, stop() {} },
+    })
+    cleanups.push(() => core.stop())
+    const terminals = openTerminals({
+      core,
+      shell: "/bin/sh",
+      env: { PATH: process.env.PATH, HOME: home },
+      endWaitMs: 500,
+    })
+    const server = startServer({ folder, core, name: "test mac", terminals })
+    cleanups.push(() => server.stop())
+    const call = (path: string, method = "GET", body?: unknown) =>
+      fetch(`http://runner${path}`, {
+        method,
+        headers: {
+          "content-type": "application/json",
+          "Protocol-Version": String(PROTOCOL_VERSION),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        unix: server.path,
+      } as RequestInit)
+
+    const thread = crypto.randomUUID()
+    await call(`/v1/threads/${thread}/commands`, "POST", create(thread, "a"))
+    await waitFor(
+      () => core.threads().some((row) => row.id === thread),
+      "the thread",
+    )
+
+    // The tool server on TCP, with a token of this very thread.
+    const registry = makeTokenRegistry()
+    const tools = startToolServer({
+      registry,
+      tools: { thread: [], pr: [], chat: [] },
+      log: () => {},
+    })
+    cleanups.push(() => tools.stop())
+    const tcp = await fetch(`${tools.url}/v1/terminals/${thread}`, {
+      method: "POST",
+      headers: {
+        host: new URL(tools.url).host,
+        authorization: `Bearer ${registry.issue(thread)}`,
+        "content-type": "application/json",
+        "Protocol-Version": String(PROTOCOL_VERSION),
+      },
+      body: JSON.stringify({ cols: 80, rows: 24 }),
+    })
+    expect(tcp.status).toBe(404)
+    expect(terminals.list(thread)).toEqual([])
+
+    const unknown = await call(`/v1/terminals/${crypto.randomUUID()}`, "POST", {
+      cols: 80,
+      rows: 24,
+    })
+    expect(unknown.status).toBe(404)
+    expect(await unknown.json()).toMatchObject({ code: "thread_unknown" })
+
+    const created = await call(`/v1/terminals/${thread}`, "POST", {
+      cols: 80,
+      rows: 24,
+    })
+    expect(created.status).toBe(201)
+    const { id } = (await created.json()) as { id: string }
+
+    const read = await call(`/v1/terminals/${thread}/${id}`)
+    expect(read.headers.get("content-type")).toBe("text/event-stream")
+    if (read.body === null) throw new Error("No body.")
+    const reader = read.body.pipeThrough(new TextDecoderStream()).getReader()
+    cleanups.push(() => reader.cancel().catch(() => undefined))
+    const frames = framesOf(reader)
+    // A comment comes at once, before the quiet shell prints a byte, so
+    // the bridge of the app does not give up.
+    expect(await frames.block()).toBe(": open")
+    // The prompt: a shell with a line editor drops input before it.
+    await frames.until((_, screen) => /[$#] $/.test(screen))
+
+    const input = await call(`/v1/terminals/${thread}/${id}`, "POST", {
+      data: "printf 'h%s\\n' i\n",
+    })
+    expect(input.status).toBe(204)
+    // The output of printf, after the echo of the typed line, which holds
+    // no "hi".
+    await frames.until((_, screen) => screen.includes("\r\nhi\r\n"))
+
+    const ended = await call(`/v1/terminals/${thread}/${id}`, "DELETE")
+    expect(ended.status).toBe(204)
+    await frames.until((frame) => frame.type === "exit")
+    expect(await (await call(`/v1/terminals/${thread}`)).json()).toEqual({
+      terminals: [],
+    })
+  }, 20_000)
 })

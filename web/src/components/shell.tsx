@@ -67,6 +67,7 @@ import {
 } from "@/lib/keys"
 import { readsHost, shell } from "@/lib/shell"
 import { openLayer, shortcutKey } from "@/lib/shortcut"
+import { toggleTerminal } from "@/lib/terminal"
 import { useThreadAtEnd } from "@/lib/thread-at-end"
 import { cn } from "@/lib/utils"
 
@@ -405,6 +406,10 @@ function ShellBody() {
         case "key-list":
           setKeysOpen((on) => !on)
           return
+        case "terminal":
+          // Only a thread of this Mac has a drawer: elsewhere it does nothing.
+          if (open.thread !== undefined) toggleTerminal(open.thread)
+          return
       }
     },
     [
@@ -505,7 +510,14 @@ function ShellBody() {
   React.useEffect(() => {
     if (!shell) return
     void shell.setMenuKeys(menuKeys())
-    return shell.onMenu((command) => runCommandRef.current(command))
+    return shell.onMenu((command) => {
+      // A command of the key table that comes through onMenu does nothing
+      // under an open layer, as its key does, so it cannot change the page
+      // behind a dialog. The key list still opens. A Go screen or a Dock
+      // thread comes through onGo, and this check does not cover it.
+      if (command !== "key-list" && layerOpen()) return
+      runCommandRef.current(command)
+    })
   }, [])
 
   // The sheet is for a narrow window. It closes when the window gets wide.

@@ -136,6 +136,8 @@
     "@tiptap/pm": "3.35.2",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.3",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "ajv": "8.20.0",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",

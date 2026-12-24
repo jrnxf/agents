@@ -84,6 +84,7 @@ import type {
   DeviceFrom,
   DiffAnchor,
   Draft,
+  GitDraft,
   MessageFrom,
   Note,
   OpenBlock,
@@ -992,6 +993,10 @@ export const placeChangesSchema = z.looseObject({
   branch: z
     .looseObject({ ...placeFileListSchema.shape, base: z.string() })
     .optional(),
+  ahead: z.number().int().nonnegative().optional(),
+  filtered: z.array(z.string()).optional(),
+  head: commitShaSchema.optional(),
+  current: z.string().optional(),
 })
 
 export const slashCommandSchema = z.looseObject({
@@ -1005,6 +1010,19 @@ export const slashCommandSchema = z.looseObject({
     ),
 })
 
+export const gitDraftSchema = z.looseObject({
+  kind: z.enum(["commit", "pr"]),
+  command: z.uuid(),
+  state: z.enum(["drafting", "ready", "failed"]),
+  subject: z.string().optional(),
+  title: z.string().optional(),
+  body: z.string().optional(),
+  paths: z.array(z.string()).optional(),
+  cut: z.array(z.string()).optional(),
+  chars: z.number().int().nonnegative().optional(),
+  model: z.string().optional(),
+})
+
 export const sessionInfoSchema = z.looseObject({
   state: sessionStateSchema,
   reason: z.string().optional(),
@@ -1013,6 +1031,7 @@ export const sessionInfoSchema = z.looseObject({
   queued: z.array(queuedDraftSchema),
   changes: z.union([placeChangesSchema, z.literal("reading")]).optional(),
   commands: z.array(slashCommandSchema).optional(),
+  gitDraft: gitDraftSchema.optional().catch(undefined),
 })
 
 export const openBlockSchema = z.looseObject({
@@ -1432,6 +1451,7 @@ export type SchemaProofs = [
   Expect<Proof<PlaceFileList, typeof placeFileListSchema>>,
   Expect<Proof<PlaceChanges, typeof placeChangesSchema>>,
   Expect<Proof<SessionInfo, typeof sessionInfoSchema>>,
+  Expect<Proof<GitDraft, typeof gitDraftSchema>>,
   Expect<Proof<SlashCommand, typeof slashCommandSchema>>,
   Expect<Proof<OpenBlock, typeof openBlockSchema>>,
   Expect<Proof<OpenToolOutput, typeof openToolOutputSchema>>,

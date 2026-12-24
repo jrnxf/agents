@@ -100,12 +100,22 @@ export type ThreadSlots = {
    * state of a runner that is down (desktop shell spec 5.5).
    */
   down?: React.ReactNode
+  /**
+   * The terminal drawer, under the composer (issue 17). It shows only for a
+   * thread of this Mac in the shell.
+   */
+  terminal?: React.ReactNode
 }
 
-/** What a slot reads of the thread: its log and its turns. */
+/** What a slot reads of the thread: its log, its turns and the end scroll. */
 export type ThreadViewState = {
   log: ThreadLog
   turns: readonly ThreadTurn[]
+  /**
+   * Scrolls the conversation to its end, where it follows the newest entry
+   * again. The composer calls it at each send.
+   */
+  toEnd: () => void
 }
 
 const ThreadViewContext = React.createContext<ThreadViewState | null>(null)
@@ -893,12 +903,39 @@ function AfterComposer({
   return null
 }
 
+/**
+ * Gives the composer the scroll to the end, for a send. Comparable chats
+ * show a sent message at the end, also when the owner scrolled up. A send
+ * also ends the open at a kept place (`onSend`), so its jump does not come
+ * after the send.
+ */
+function SendScroll({
+  scrollRef,
+  onSend,
+}: {
+  scrollRef: React.RefObject<(() => void) | null>
+  onSend: () => void
+}) {
+  const { scrollToEnd } = useConversationScroller()
+  React.useLayoutEffect(() => {
+    scrollRef.current = () => {
+      onSend()
+      scrollToEnd({ behavior: "auto" })
+    }
+    return () => {
+      scrollRef.current = null
+    }
+  }, [scrollRef, scrollToEnd, onSend])
+  return null
+}
+
 function Turns({
   turns,
   threadId,
   earlier,
   jump,
   endScrollRef,
+  sendScrollRef,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
@@ -910,6 +947,8 @@ function Turns({
    */
   jump: { turn: string | undefined; key: string } | undefined
   endScrollRef: React.RefObject<(() => void) | null>
+  /** Set to the scroll to the end of a send. */
+  sendScrollRef: React.RefObject<(() => void) | null>
 }) {
   // Read once: the view opens where the owner left it, or at the turn of a
   // hit of the log search.
@@ -1088,6 +1127,7 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
+      <SendScroll scrollRef={sendScrollRef} onSend={restored} />
       {opensAt && restoring && (
         <RestoreScroll
           anchor={jump === undefined ? restore : jump.turn}
@@ -1169,7 +1209,12 @@ export function ThreadView({
     () => ({ log, info, now, turns }),
     [log, info, now, turns],
   )
-  const slotState = React.useMemo(() => ({ log, turns }), [log, turns])
+  const sendScrollRef = React.useRef<(() => void) | null>(null)
+  const toEnd = React.useCallback(() => sendScrollRef.current?.(), [])
+  const slotState = React.useMemo(
+    () => ({ log, turns, toEnd }),
+    [log, turns, toEnd],
+  )
   const endScrollRef = React.useRef<(() => void) | null>(null)
   // A hit before the first entry of the log is in a page that has not
   // loaded (thread protocol 5.14): the jump has no turn until it does.
@@ -1217,6 +1262,9 @@ export function ThreadView({
     threadPlace?.folder !== undefined
       ? thread
       : null
+  // The terminal needs the shell and a thread of this Mac (issue 17).
+  const terminalOn =
+    shell !== undefined && place === "This Mac" && thread !== undefined
   const { openLast } = useOpenInEditor(openIn ?? "")
   const openPath = React.useMemo(
     () =>
@@ -1309,6 +1357,7 @@ export function ThreadView({
                     threadId={threadId}
                     earlier={earlier}
                     endScrollRef={endScrollRef}
+                    sendScrollRef={sendScrollRef}
                     jump={jump}
                   />
                 ) : (
@@ -1320,6 +1369,7 @@ export function ThreadView({
                 {slots.planLine}
                 {slots.composer}
                 {log.live && <AfterComposer scrollRef={endScrollRef} />}
+                {terminalOn && slots.terminal}
               </div>
               {!phone && panelOpen && slots.panel}
             </div>

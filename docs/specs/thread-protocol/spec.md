@@ -220,6 +220,15 @@ The `session` frame can carry `commands`: the commands and skills that the agent
 - A pick puts `/name ` in the draft. The agent expands the command itself, so the app sends plain text.
 - An app that does not know the field ignores it (rule 7).
 
+#### The owner's git fields
+
+The owner's git buttons ([owner git spec 5.7](../owner-git/spec.md#57-what-this-spec-asks-of-the-protocol-spec)) add five optional fields. An app that does not know them ignores them (rule 7).
+
+- `changes` gets `ahead` (the commits that wait for a push), `filtered` (the changed paths that have a git filter), `head` (the full id of `HEAD`) and `current` (the short name of the current branch). The runner leaves `ahead` and `head` out on the base branch, on a detached `HEAD`, and when it has no owner git.
+- The `session` frame can carry `gitDraft`, the last draft that a `git.draft` asked for: `kind`, `command`, `state` (`drafting`, `ready` or `failed`), and the text fields. A `gitDraft` that an app cannot read counts as no draft. The schema is `gitDraftSchema` in `chat/protocol/schema.ts`.
+- A hub that cannot parse a `gitDraft`, such as one with a newer `state`, drops it from its copy, and an app reads that as no draft. A hub from before this field passes it on as it came.
+- The refusal codes `turn_running`, `head_moved`, `clean_filter` and `git_failed` are in `REFUSAL` of `chat/protocol/commands.ts`.
+
 ### 5.4 How an app reads a thread
 
 An app reads a thread from a source with one call, as today: `GET /v1/threads/:thread/events`, an SSE stream. The frames are the session frames of today: `clock`, `session`, each entry as an `event` frame with its cursor, `snapshot`, `live`, the deltas, and `reset`.
@@ -256,10 +265,12 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `pr.merge` | `repository`, `number` and `when`: `now`, `green` (merge when the checks pass) or `off` (take back "merge when green"). Optional: `head`, the head commit that the owner saw. The runner then merges only that commit | New (tools for threads spec 5.9) |
 | `pr.ready` | `repository` and `number`. The pull request leaves the draft state | New (tools for threads spec 5.9) |
 | `pr.fix` | `repository`, `number` and `on`, a boolean: auto-fix of the pull request on or off | New (tools for threads spec 5.9) |
+| `git.draft` | `kind`: `commit` or `pr`. For a commit, `paths`, the ticked paths. The answer comes in the session field `gitDraft` | New ([owner git spec 5.4](../owner-git/spec.md#54-the-draft)). The runner refuses it with `command_unknown` until owner git issue 04 |
+| `git.commit` | `paths` (one or more), `message` and `head`, the full id of `HEAD` that the owner saw | New ([owner git spec 5.2](../owner-git/spec.md#52-the-commit)). Refused with `command_unknown` until owner git issue 02 |
+| `git.push` | `head` | New ([owner git spec 5.3](../owner-git/spec.md#53-the-push-and-the-pull-request)). Refused with `command_unknown` until owner git issue 03 |
+| `pr.create` | `title`, `body`, `draft` (a boolean) and `head` | New ([owner git spec 5.3](../owner-git/spec.md#53-the-push-and-the-pull-request)). Refused with `command_unknown` until owner git issue 03 |
 
 The three watch commands `pr.merge`, `pr.ready` and `pr.fix` are in `commandSchema`, and `prCommandSchema` in `chat/protocol/commands.ts` also holds them alone. The thread host runs them through the pull request watch. A runner with no watch refuses each one with the code `github_unavailable`. Only the tool server, the watch and the hub may set `from`. The hub sets only the `device` kind (section 5.2), from the credential of the command. The [child thread tools task](../thread-tools/issues/03-child-threads.md) will make the app socket refuse `thread.create` and `message.send` with `from` (tools for threads spec 5.8).
-
-The [owner's git buttons spec](../owner-git/spec.md) adds four commands, `git.draft`, `git.commit`, `git.push` and `pr.create`, and the session field `gitDraft` (its section 5.7).
 
 A receipt is `{ command, state, reason?, seq? }`. The state is `accepted` or `refused`. A refusal has a code and a message. `seq` is the last entry that the command wrote, when it wrote one.
 
@@ -416,6 +427,8 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `pairing_limit` | 429 | Too many failed redeems in the last minute |
   | `runner_mismatch` | 403 | The runner id of `hello` is not the id of the credential |
   | `stream_limit` | 429 | Hub only: the credential holds 32 streams of the copy already. `Retry-After` gives the seconds to wait, 5 to 10. The app tries again with its backoff |
+  | `mailbox_full` | 429 | Hub only: the mailbox holds 1,000 waiting and sent commands for the runner of the thread already (hub copy spec 5.8). The app sends the command again later |
+  | `thread_exists` | 409 | Hub only: a `thread.create` names a thread whose copy is gone, or whose copy is on another runner. A `thread.create` of a live copy on the same runner goes to the runner: a repeat with the same ids gets the kept receipt (rule 6), and a new id gets this code from the runner |
 
 - The sign-in codes are `ACCESS_REFUSAL` in `chat/protocol/access.ts`. A reader that does not know one still reads the `{ code, message }` of the error.
 - The paths of sign-in and pairing (sign-in spec 5.5 to 5.8 and 5.10) are additions to this protocol. Their bodies and answers are the schemas of `chat/protocol/access.ts`: the pairings, `POST /v1/pair/redeem`, the access list of the hub (`/v1/devices` and `/v1/runners/access`), and `GET`, `PUT` and `DELETE /v1/hub` on the socket of a runner. Only the answer of a redeem holds a credential, and a browser gets that credential in its cookie, not in the body. The access lists and their rows, the state of a pairing and the hub state of a runner are plain objects: a parse drops each field that the schema does not name, so a secret that a hub puts in a row by mistake stays out of the state of the app. The real guard is what the hub sends. A dropped field is an ignored field, so this fits rule 7. Each URL of a hub that a credential goes to in these schemas is `https:`, or `http:` on a loopback address (127.0.0.0/8 or `[::1]`, never `localhost`) only, with no user name or password (sign-in spec 5.8). The `link` of a pairing follows the rule of `allowsOrigin` instead (sign-in spec 5.8), so it alone may use `http://localhost`, and it too has no user name or password.
