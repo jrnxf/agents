@@ -21,7 +21,7 @@ import { readMachines, writeMachines } from "./remote/machines"
 
 // remote.ts imports `electron` for its trust dialog: the fake comes first.
 installElectron()
-const { reconnectMachine } = await import("./remote")
+const { reconnectMachine, removeMachine } = await import("./remote")
 
 const roots: string[] = []
 
@@ -160,4 +160,26 @@ test("a runner of another binary shows its own version from the versions folder,
   ]) {
     expect(versionOf(path)).toBeNull()
   }
+})
+
+// "Remove from this Mac" while the host answers and its runner does not
+// stop: the machine stays, so the owner learns that a runner still runs
+// there (the dialog text of the Machines page says so).
+test("Remove from this Mac keeps the machine when the runner on the host does not stop", async () => {
+  const { home, folder, ssh } = host()
+  runner(home, "0.1.0-pre.9", {
+    ok: false,
+    action: "stop",
+    managed: "other",
+    error: "A runner that `start` did not start serves this data folder.",
+  })
+  await known(folder, "0.1.0-pre.9")
+
+  const result = await removeMachine(
+    deps(folder, ssh, "0.1.0-pre.9"),
+    "m1",
+    "mac",
+  )
+  expect(result).toMatchObject({ ok: false, fault: { kind: "stop" } })
+  expect(readMachines(folder)).toHaveLength(1)
 })
