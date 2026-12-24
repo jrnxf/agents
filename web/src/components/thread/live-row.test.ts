@@ -242,6 +242,7 @@ function play(textMs: number, inputMs: number, runMs: number, phase: number) {
 // but the call is lost only by how they meet: the clock of the model, the
 // wait after a text, and the holds. One timing passed while the band of
 // lost calls only moved, so this sweeps the input time and the clock phase.
+// About 3.5s on an idle machine and up to 7.6s at a load of about 20, past bun's 5s default.
 test("a call that lasts its reveal always shows, no label shows while a text streams, Thinking only while a thought streams, and the clock of the row never goes back", () => {
   const lost: string[] = []
   const short: string[] = []
@@ -317,4 +318,4 @@ test("a call that lasts its reveal always shows, no label shows while a text str
     back: [],
     held: [],
   })
-})
+}, 30_000)

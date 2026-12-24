@@ -465,7 +465,7 @@ const LIVE_MOVE_MS = 220
  * The step that runs now, under the text, where new text comes. A text
  * takes its place in one frame. In a quiet gap after a label the row fades
  * out in 180ms and keeps its slot, so the next label takes the slot with no
- * move. The row opens in 220ms when it comes back after a text, and closes
+ * move. The row opens in 220ms at its first label or after a text, and closes
  * in 220ms (its height, the 8px gap and a fade) when the turn ends or a
  * card shows with the row up (`close`). Under reduced motion it opens and
  * closes at once. A turn that ends with an end line has `close` unset: the
