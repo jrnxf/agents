@@ -202,6 +202,7 @@ function startLine(
   } = {},
 ) {
   const clock = fakeClock()
+  const logs: string[] = []
   const sockets: FakeSocket[] = []
   const connect: Connect = (_url, authorization, on) => {
     const socket: FakeSocket = {
@@ -233,10 +234,10 @@ function startLine(
     connect,
     probe: input.probe ?? (async () => null),
     timers: clock.timers,
-    log: () => {},
+    log: (message) => logs.push(message),
   })
   line.start()
-  return { line, clock, sockets, ...fake }
+  return { line, clock, sockets, logs, ...fake }
 }
 
 function last(sockets: FakeSocket[]): FakeSocket {
@@ -1003,4 +1004,30 @@ test("an image waits while the line is down and goes after the next welcome", as
   } finally {
     await files.stop()
   }
+})
+
+// Bug: a hub that welcomes each line and closes it at once logged "open" at
+// each try, about 1,440 lines an hour at the 5s cap.
+test("a hub that closes each line at once after welcome logs once, and the line that stays open logs the count", async () => {
+  const { line, clock, sockets, logs } = startLine()
+  await settle()
+  const welcome = { type: "welcome", version: PROTOCOL_VERSION, hub: "hub-1" }
+  for (let i = 0; i < 20; i++) {
+    await answer(last(sockets), welcome)
+    last(sockets).on.close(1000, true)
+    await settle()
+    await clock.advance(5_000)
+  }
+  expect(sockets).toHaveLength(21)
+  expect(logs).toEqual([
+    "The line to the hub Hub is open.",
+    "The hub Hub closed the line right after it opened. The runner tries again with the backoff, and logs again when a line stays open.",
+  ])
+  // A line that stays open 5s from its welcome ends the run.
+  await answer(last(sockets), welcome)
+  await clock.advance(5_000)
+  expect(logs.slice(2)).toEqual([
+    "The line to the hub Hub is open, after 20 lines that closed right after they opened.",
+  ])
+  await line.stop()
 })
