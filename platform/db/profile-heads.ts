@@ -3,7 +3,7 @@
 // 0080). A head profile that differs from the approved one waits for the
 // owner, and the sidebar lists it under Needs you.
 
-import { and, desc, eq, isNull, ne, or, sql } from "drizzle-orm"
+import { and, desc, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import { profileHeads, repositoryProfiles } from "./schema"
@@ -25,10 +25,13 @@ export type ProfileHeadRead = {
   readAt: Date
 }
 
-/** A head profile that the owner has not approved. */
+/**
+ * A head profile that the owner has not approved. `removed`: the head has
+ * no profile file, and runs still use the approved profile.
+ */
 export type WaitingProfile = {
   repository: string
-  state: "valid" | "invalid"
+  state: "valid" | "invalid" | "removed"
   /** True when the repository has an approved profile: a change. */
   changed: boolean
   /** When the head took this content. */
@@ -119,8 +122,9 @@ export async function profileHeadNames(db: Db): Promise<Map<string, string>> {
 
 /**
  * The head profiles that wait for the owner, newest wait first: profile
- * files whose hash is not the approved hash of the repository, and files
- * that fail a check, the pool check too. An approved profile that the pool
+ * files whose hash is not the approved hash of the repository, files that
+ * fail a check, the pool check too, and a head with no profile file in a
+ * repository with an approved profile. An approved profile that the pool
  * refuses only since the last read is not here: the caller checks those.
  */
 export async function waitingProfiles(db: Db): Promise<WaitingProfile[]> {
@@ -138,28 +142,39 @@ export async function waitingProfiles(db: Db): Promise<WaitingProfile[]> {
         eq(repositoryProfiles.repository, profileHeads.repository),
       )
       .where(
-        and(
-          ne(profileHeads.state, "none"),
-          or(
-            eq(profileHeads.state, "invalid"),
-            isNull(repositoryProfiles.hash),
-            isNull(profileHeads.hash),
-            ne(profileHeads.hash, repositoryProfiles.hash),
+        or(
+          and(
+            eq(profileHeads.state, "none"),
+            isNotNull(repositoryProfiles.hash),
+          ),
+          and(
+            ne(profileHeads.state, "none"),
+            or(
+              eq(profileHeads.state, "invalid"),
+              isNull(repositoryProfiles.hash),
+              isNull(profileHeads.hash),
+              ne(profileHeads.hash, repositoryProfiles.hash),
+            ),
           ),
         ),
       )
       .orderBy(desc(profileHeads.changedAt)),
   )
-  return rows.flatMap((row): WaitingProfile[] =>
-    row.state === "valid" || row.state === "invalid"
-      ? [
-          {
-            repository: row.name,
-            state: row.state,
-            changed: row.approved !== null,
-            since: row.changedAt,
-          },
-        ]
-      : [],
-  )
+  return rows.flatMap((row): WaitingProfile[] => {
+    const state =
+      row.state === "valid" || row.state === "invalid"
+        ? row.state
+        : row.state === "none"
+          ? "removed"
+          : null
+    if (state === null) return []
+    return [
+      {
+        repository: row.name,
+        state,
+        changed: row.approved !== null,
+        since: row.changedAt,
+      },
+    ]
+  })
 }

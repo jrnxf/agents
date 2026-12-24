@@ -110,7 +110,7 @@ The workspace row of a run keeps the profile hash that the run uses.
 
 The owner approves in the web app:
 
-- The settings page of a repository shows "Profile: approved", "Profile: changed, awaits approval" or "No profile".
+- The settings page of a repository shows "Profile: approved", "Profile: changed, awaits approval", "Profile: removed, awaits approval" or "No profile".
 - For a changed profile, it shows the full text of both files and a diff against the approved content. **Approve** writes the row. The button sends the hash that the page showed. The service refuses the approval when the hash on the default branch differs from it, so the owner approves only what they read.
 - The service checks the content before the button shows: one profile file only, the format of 3.1, the platform maximums, and the memory against the pool (3.4). A profile that fails a check shows the reason, and has no **Approve**.
 - No route lets a run or a tool approve a profile, as with the network level (M4 6.15).
@@ -180,6 +180,7 @@ The service builds the image of a profile when the owner approves it, and again 
 | No profile files on the default branch | The base image, the platform defaults, no check. The transcript says "No run profile: platform defaults" |
 | An approved profile, and the default branch holds the same content | The approved profile |
 | An approved profile, and the default branch holds other content | The approved profile. The start form and the transcript say "The profile changed and waits for approval" (choice 7) |
+| An approved profile, and the default branch has no profile files | The approved profile, as for a change (choice 7). The transcript says "The profile changed and waits for approval". The settings page says "Profile: removed, awaits approval", shows the approved files as removed, and the repository is in Needs you. **Approve removal** ends the approval, and the next runs get the base image, the platform defaults and no check |
 | Profile files, and no approval yet | The base image and the platform defaults, no check. The start form and the transcript say "The profile waits for approval" |
 
 ## 4. The first profile: `jrnxf/agents`
