@@ -1052,20 +1052,23 @@ test("a Codex thread keeps the owner's untrusted mark for its folder, matched as
       },
     ),
   ).toBe("untrusted")
-  // A FIFO counts as no file, and does not block the runner: a plain read
-  // waits for a writer, here the one that writes an untrusted entry after 2s.
+  // A FIFO counts as no file, and its open does not wait for a writer. A
+  // blocking open stops the whole test process, timers too, until the
+  // writer below opens the FIFO after 10s. The row then fails by its time,
+  // and the test timeout fires after the open, so the suite goes on.
   const fifo = join(codexHome, "config.toml")
   spawnSync("mkfifo", [fifo])
   const writers: { kill(): void }[] = []
   try {
+    const began = performance.now()
     const level = await ownLevel((dir) => {
-      const script = 'sleep 2; printf "%s" "$1" > "$2"'
-      writers.push(
-        Bun.spawn(["sh", "-c", script, "sh", entry(dir, "untrusted"), fifo]),
-      )
+      const text = JSON.stringify(entry(dir, "untrusted"))
+      const write = `await Bun.sleep(10_000); require("node:fs").writeFileSync(${JSON.stringify(fifo)}, ${text})`
+      writers.push(Bun.spawn([process.execPath, "-e", write]))
       return null
     })
     expect(level).toBe("trusted")
+    expect(performance.now() - began).toBeLessThan(5_000)
   } finally {
     for (const writer of writers) writer.kill()
     rmSync(fifo, { force: true })
@@ -1130,7 +1133,7 @@ test("a Codex thread keeps the owner's untrusted mark for its folder, matched as
   expect(resumed?.config?.projects?.[later.dir]).toEqual({
     trust_level: "untrusted",
   })
-})
+}, 5_000)
 
 // Bug: a start of Codex that throws before the spawn, as a missing
 // interpreter does, leaves its temp folder, one more at each turn.

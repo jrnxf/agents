@@ -432,8 +432,9 @@ function ownerUntrusts(cwd: string, env: NodeJS.ProcessEnv): boolean {
 /**
  * The text of the file at `path`, or null when it is not a regular file (a
  * FIFO, a device or a folder): a plain read of a FIFO blocks the runner until
- * a writer opens it, and a read of `/dev/zero` never ends. Codex refuses such
- * a file too ("is not a file"). The open follows links, as Codex does, and
+ * a writer opens it, and a read of `/dev/zero` never ends. Codex refuses the
+ * thread start for such a file too (`thread/start` fails with -32600). The
+ * open follows links, as Codex does, and
  * does not block on a FIFO. The check reads the file that is open, so the
  * path cannot change between the check and the read.
  */
@@ -442,7 +443,11 @@ function readRegular(path: string): string | null {
   try {
     return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : null
   } finally {
-    closeSync(fd)
+    try {
+      closeSync(fd)
+    } catch {
+      // A failed close keeps the result: the file can only narrow trust.
+    }
   }
 }
 
