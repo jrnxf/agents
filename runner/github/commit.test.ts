@@ -237,6 +237,31 @@ describe("the owner commit", () => {
     expect(marked(marks)).toEqual([])
   })
 
+  // Bug risk: a hook key can split across two chunks of the list output.
+  // A name that the read loses stays on, and its hook runs.
+  test("the hook list read keeps a key that splits across two chunks", () => {
+    const names = gitModule.hookNames()
+    names.push(new TextEncoder().encode("hook.a.comm"))
+    names.push(new TextEncoder().encode("and\0"))
+
+    expect(names.end()).toEqual(new Set(["a"]))
+  })
+
+  // Bug risk: when the list call fails, no hook is known, so none is turned
+  // off. The call must stop, not go on with every hook on.
+  test("a git call refuses a config that git cannot read", async () => {
+    const folder = repository()
+    writeFileSync(
+      join(folder, ".git", "config"),
+      '[hook "h"]\n\tcommand = true\n\tevent = post-index-change\n[bad\n',
+      { flag: "a" },
+    )
+
+    await expect(gitModule.git(folder, ["add", "b.txt"])).rejects.toThrow(
+      new gitModule.GitError("git cannot read the config of this folder."),
+    )
+  })
+
   test("an owner commit takes a file the owner did not pick", async () => {
     const folder = repository()
     writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
