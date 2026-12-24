@@ -26,6 +26,8 @@ export type HiddenApp = {
   page: Page
   /** The lines that the main process wrote. */
   logs: string[]
+  /** Says that the app will quit on its own, so its quit prints no line. */
+  expectQuit(): void
   /** Quits the app and removes its data folder. */
   close(): Promise<void>
 }
@@ -93,6 +95,9 @@ export async function startHiddenApp(
     app,
     page,
     logs,
+    expectQuit() {
+      closing = true
+    },
     async close() {
       closing = true
       await closeApp(app, child)

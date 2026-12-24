@@ -48,6 +48,7 @@ test("a restart to update quits the app and leaves the runner running", async ()
       .poll(() => runner.requests.filter(fromThreadList).length)
       .toBeGreaterThan(0)
 
+    hidden.expectQuit()
     const exited = new Promise((resolve) => app.process().once("exit", resolve))
     // The app quits on the click, and can close the page before the click
     // call returns. The exit and the log line below prove the click.
