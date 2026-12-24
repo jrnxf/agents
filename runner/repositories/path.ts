@@ -632,13 +632,15 @@ function climbs(path: string): boolean {
  * names, read with git in the folder `base`, is the owner's alone: each
  * config file that git reads, each included file, each entry below
  * `core.hooksPath`, and each program that a command of the config names by
- * its path. A relative program word counts from each folder in `from`.
+ * its path, and no thread can write a local repository that a remote names.
+ * A relative program word counts from each folder in `from`.
  * In the config of a git folder that no work tree uses (`unused`), git
  * reads a relative `core.hooksPath` in the work tree that a later `git
  * submodule update` makes, which can be any path of the work tree, so a
- * relative path with `..` is refused: it can lead out of the work tree that
- * the mark trusts. Each command is refused there too: a command can leave
- * that work tree before its words run (`cd ..`, `cd ~`, `cd {.,}{.,}`), and
+ * relative path with `..` (of the hooks or of a remote) is refused: it can
+ * lead out of the work tree that the mark trusts. Each command is refused
+ * there too: a command can leave that work tree before its words run (`cd
+ * ..`, `cd ~`, `cd {.,}{.,}`), and
  * git writes no command to the config of a submodule. False when git fails,
  * or when a command holds a path that the rule cannot know.
  */
@@ -653,7 +655,12 @@ function ownConfig(
   if (text === null) return false
   const named = configPaths(text, homedir())
   if (named.unsafe) return false
-  if (unused && (named.commands || named.hooks.some(climbs))) return false
+  if (
+    unused &&
+    (named.commands || named.hooks.some(climbs) || named.remotes.some(climbs))
+  ) {
+    return false
+  }
   // The agent of a thread can write each path in the folder of that thread
   // (`writerOf`), and git reads or runs what the config names outside the
   // sandbox. A path counts by its spelling on the disk, and so does each
@@ -693,6 +700,13 @@ function ownConfig(
   for (const hooks of named.hooks) {
     if (exposed(base, hooks, true)) return false
     if (!ownFoundTree(targetOf(base, hooks, check), check)) return false
+  }
+  // The owner's push to a local remote runs the hooks of that repository,
+  // which no option of the push turns off (`--no-verify`, `-c
+  // core.hooksPath`), so a remote counts as a hooks folder: one in the work
+  // tree is the threads' by design.
+  for (const remote of named.remotes) {
+    if (exposed(base, remote, true)) return false
   }
   for (const program of named.programs) {
     for (const folder of from) {

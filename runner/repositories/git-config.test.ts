@@ -95,6 +95,19 @@ test("each config file, included file, hooks folder and program of a config coun
     "url.ext::/srv/w/Rewrite.sh %G.insteadof\nmine:",
     "file:.git/config",
     "remote.origin.pushurl\nhttps://example.com/repo.git",
+    // A remote that names a local repository, also through an `insteadOf`.
+    "file:.git/config",
+    "remote.lib.url\n../lib.git",
+    "file:.git/config",
+    "remote.lib.pushurl\nfile://localhost/srv/a%20b.git",
+    "file:.git/config",
+    "branch.main.pushremote\nmine:x.git",
+    "file:.git/config",
+    "url./srv/mirror/.insteadof\nmine:",
+    "file:.git/config",
+    "remote.gh.url\ngit@github.com:org/repo.git",
+    "file:.git/config",
+    "remote.home.url\n~/repos/x.git",
     "command line:",
     "core.fsmonitor\nfalse",
     "",
@@ -149,6 +162,13 @@ test("each config file, included file, hooks folder and program of a config coun
     unsafe: false,
     commands: true,
     keys: expect.any(Map),
+    remotes: [
+      "../lib.git",
+      "/srv/a b.git",
+      "/srv/mirror/x.git",
+      "/home/user/repos/x.git",
+      "/srv/mirror/",
+    ],
   })
   expect(configPaths("", "/home/user")).toEqual({
     files: [],
@@ -157,6 +177,7 @@ test("each config file, included file, hooks folder and program of a config coun
     unsafe: false,
     commands: false,
     keys: new Map(),
+    remotes: [],
   })
 })
 

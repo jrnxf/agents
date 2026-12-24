@@ -2187,6 +2187,86 @@ describe("a git folder that another thread can write", () => {
     )
   }
 
+  // The owner's push to a local remote runs the hooks of that repository,
+  // also with `--no-verify` and `-c core.hooksPath=/dev/null`. The agent of
+  // another thread can write a repository in its folder after the check.
+  const remotes: [
+    string,
+    (writable: string, folder: string) => [string, string][],
+    (writable: string) => string,
+  ][] = [
+    [
+      "an absolute remote path",
+      (writable) => [["remote.origin.url", join(writable, "bare.git")]],
+      () => "remote.origin.url",
+    ],
+    [
+      "a relative remote path",
+      (writable, folder) => [
+        ["remote.origin.url", relative(folder, join(writable, "bare.git"))],
+      ],
+      () => "remote.origin.url",
+    ],
+    [
+      "a file:// remote",
+      (writable) => [
+        ["remote.origin.url", `file://${join(writable, "bare.git")}`],
+      ],
+      () => "remote.origin.url",
+    ],
+    [
+      "a push address",
+      (writable) => [
+        ["remote.origin.url", "https://example.com/org/repo.git"],
+        ["remote.origin.pushurl", join(writable, "bare.git")],
+      ],
+      () => "remote.origin.pushurl",
+    ],
+    [
+      "an insteadOf to a file:// folder",
+      (writable) => [
+        [`url.file://${writable}/.insteadOf`, "gh:"],
+        ["remote.origin.url", "gh:bare.git"],
+      ],
+      (writable) => `url.file://${writable}/.insteadof`,
+    ],
+    [
+      "the push remote of a branch",
+      (writable) => [["branch.main.pushRemote", join(writable, "bare.git")]],
+      () => "branch.main.pushremote",
+    ],
+  ]
+  for (const [label, config, key] of remotes) {
+    test(`a config that names a path in another thread's folder is refused (${label})`, () => {
+      const writable = tempFolder("runner-trust-writable-")
+      const folder = repository(tempFolder("runner-trust-repo-"))
+      for (const [name, value] of config(writable, folder)) {
+        git(folder, "config", name, value)
+      }
+      const { store, repositories } = marked(folder)
+      addThread(store, folder)
+      expect(repositories.trusted(folder).kind).toBe("trusted")
+
+      addThread(store, writable)
+      expect(repositories.trusted(folder)).toEqual({
+        kind: "exposed",
+        folder,
+        writer: writable,
+        key: key(writable),
+      })
+    })
+  }
+
+  // A remote in the work tree is the threads' by design, as a hooks folder
+  // there is (`core.hooksPath=.husky`).
+  test("a remote in the work tree of the repository stays trusted", () => {
+    const folder = repository(tempFolder("runner-trust-repo-"))
+    git(folder, "config", "remote.origin.url", "./sub/bare.git")
+    const { store, repositories } = marked(folder)
+    addThread(store, folder)
+    expect(repositories.trusted(folder).kind).toBe("trusted")
+  })
+
   // A folderless thread runs in the home folder, so as a writer it would
   // refuse each repository there. A link reaches the folder of its target.
   test("an archived or folderless thread does not count, and a link counts by its target", () => {

@@ -32,6 +32,8 @@ import { ownerTool, trustedPath } from "../system/tools"
  * section and the name in lower case, and a quoted subsection as the config
  * spells it (`core.hookspath`, `filter.LFSx.clean`). Git folds an old-style
  * subsection (`[filter.LFSx]`) to lower case, and the key follows git.
+ * `remotes` gives each local repository that a remote of the config names
+ * (`localPath`), absolute or relative to the root of the work tree.
  */
 export type ConfigPaths = {
   files: string[]
@@ -40,6 +42,7 @@ export type ConfigPaths = {
   unsafe: boolean
   commands: boolean
   keys: Map<string, string>
+  remotes: string[]
 }
 
 /**
@@ -243,6 +246,44 @@ function folderOf(path: string): string {
 }
 
 /**
+ * The keys whose value names a remote: its address and its push address,
+ * and the remote of a branch or of each push, which git takes as an address
+ * when it is not the name of a remote.
+ */
+const REMOTE_KEY =
+  /^(remote\..+\.(url|pushurl)|branch\..+\.(remote|pushremote)|remote\.pushdefault)$/
+
+/**
+ * The path of the local repository that a remote address names, or null
+ * for an address of the network or of a remote helper (`<name>::`). Git
+ * takes an address with no `:`, or with a `/` before its first `:`, as a
+ * path from the root of the work tree, and expands `~/`. A `file://`
+ * address names the path from the `/` after its host, with each `%xx`
+ * decoded. False when the rule cannot know the path: a `~name`, or a
+ * `%xx` that is not UTF-8.
+ */
+function localPath(address: string, home: string): string | null | false {
+  if (/^[a-z][a-z0-9+.-]*::/i.test(address)) return null
+  const at = address.indexOf("://")
+  if (at >= 0) {
+    const slash = address.indexOf("/", at + 3)
+    if (address.slice(0, at) !== "file" || slash < 0) return null
+    try {
+      return decodeURIComponent(
+        address.slice(slash).replaceAll(/%(?![0-9a-f]{2})/gi, "%25"),
+      )
+    } catch {
+      return false
+    }
+  }
+  const colon = address.indexOf(":")
+  const slash = address.indexOf("/")
+  if (colon >= 0 && (slash < 0 || slash > colon)) return null
+  if (/^~[^/]/.test(address)) return false
+  return expandHome(address, home)
+}
+
+/**
  * The paths that the output of `git config --includes --show-origin --null
  * --list` names. Each record is `file:<origin>`, a NUL, then the key, a
  * newline and the value, and a NUL. An include path is relative to the file
@@ -255,6 +296,9 @@ export function configPaths(text: string, home: string): ConfigPaths {
   const hooks = new Set<string>()
   const programs = new Set<string>()
   const keys = new Map<string, string>()
+  const remotes = new Set<string>()
+  const addresses: [string, string][] = []
+  const rewrites: [string, string, string][] = []
   const keyOf = (paths: Iterable<string>, key: string) => {
     for (const path of paths) if (!keys.has(path)) keys.set(path, key)
   }
@@ -307,6 +351,11 @@ export function configPaths(text: string, home: string): ConfigPaths {
       commands = true
       continue
     }
+    // A push to a local repository runs its hooks. Git rewrites an address
+    // that starts with the value of an `insteadOf` (an empty one matches
+    // each address) to start with its base.
+    if (REMOTE_KEY.test(key)) addresses.push([value, named])
+    if (base !== undefined) rewrites.push([base, value, named])
     if (value === "") continue
     // Git runs `git-remote-<vcs>` for a remote with a `vcs`, and a name with
     // a `/` runs as a path from the work tree, which the rule does not read.
@@ -352,6 +401,28 @@ export function configPaths(text: string, home: string): ConfigPaths {
       commands = true
     }
   }
+  // Each address counts as it is and with each rewrite, and so does each
+  // base, as the rest of an address may come from another config.
+  const candidates: [string, string][] = [
+    ...addresses.flatMap(([address, key]) => [
+      [address, key] as [string, string],
+      ...rewrites
+        .filter(([, prefix]) => address.startsWith(prefix))
+        .map(([base, prefix, rewrite]): [string, string] => [
+          base + address.slice(prefix.length),
+          rewrite,
+        ]),
+    ]),
+    ...rewrites.map(([base, , key]): [string, string] => [base, key]),
+  ]
+  for (const [address, key] of candidates) {
+    const path = localPath(address, home)
+    if (path === false) unsafe = true
+    else if (path !== null) {
+      remotes.add(path)
+      keyOf([path], key)
+    }
+  }
   return {
     files: [...files],
     hooks: [...hooks],
@@ -359,6 +430,7 @@ export function configPaths(text: string, home: string): ConfigPaths {
     unsafe,
     commands,
     keys,
+    remotes: [...remotes],
   }
 }
 
