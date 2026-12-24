@@ -96,6 +96,12 @@ export type HubMailbox = {
   closed(runner: string): void
   /** A receipt came on the line of `runner`. */
   receipt(runner: string, thread: string, receipt: Receipt): Promise<void>
+  /**
+   * Calls `listener` when the runner refuses a command whose POST answered
+   * `waiting` already: no wait holds it, so the device learns of the refusal
+   * only from a push (spec 5.11). The answer removes it.
+   */
+  onRefused(listener: (thread: string, command: string) => void): () => void
   /** Ends each wait, and waits a short time for the chains to end. */
   close(): Promise<void>
 }
@@ -111,6 +117,7 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
   const { db, line, bus, log } = options
   const chains = new Map<string, Promise<void>>()
   const waits = new Map<string, Set<(receipt: Receipt | null) => void>>()
+  const refusedListeners = new Set<(thread: string, command: string) => void>()
   let closing = false
 
   function publish(result: MailboxResult): void {
@@ -262,8 +269,23 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
       publish(result)
       // A receipt of a command of another runner, or one that came again,
       // changes nothing and answers no wait.
-      if (result.kind === "moved" && result.changes.length > 0) {
-        settle(receipt.command, receipt)
+      if (result.kind !== "moved" || result.changes.length === 0) return
+      // A wait that holds the command answers its POST with the receipt.
+      const answered = waits.has(receipt.command)
+      settle(receipt.command, receipt)
+      if (answered || receipt.state !== "refused") return
+      for (const listener of refusedListeners) {
+        try {
+          listener(thread, receipt.command)
+        } catch (error) {
+          log(`a refused listener failed: ${String(error)}`)
+        }
+      }
+    },
+    onRefused(listener) {
+      refusedListeners.add(listener)
+      return () => {
+        refusedListeners.delete(listener)
       }
     },
     async close() {

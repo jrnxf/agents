@@ -1,6 +1,6 @@
 # Spec: the hub copy and the mailbox
 
-Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. 14 issue files are in `issues/`.
+Status: approved. The owner decided the five choices of section 6.1 on 2026-12-21. Section 6.2 holds the reversible choices of this spec. Nothing in it is built. 17 issue files are in `issues/`.
 Date: 2026-12-21.
 
 This is one of the eight specs of decision [0014](../../decisions/0014-thread-system-plan.md), item 1. The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [sign-in spec](../sign-in/spec.md) and uses its credentials as they are.
@@ -254,6 +254,8 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 
 **The device of a message.** Section 6.1.4 holds the costly choice. The pick: the hub writes `from` on each command that it takes, and the runner keeps it on the `user.message` that the command writes. The hub drops any `from` of the body. It writes `{ kind: "device", device, name, client }` from the credential and its device row, on the commands whose schema has `from` (`thread.create`, `message.send` and `pr.fix`). The name has at most 100 characters, so the field adds at most about 0.5 KiB to a message. The runner takes the `device` kind as the owner's words: no heading for the agent, and a steer steers.
 
+**The permission mode of a thread.** The owner picked this on 2026-12-24: a phone may start a thread in every permission mode, also the mode that skips approvals. The hub and the runner put no limit on the mode of a `thread.create` from a device. The cost: a stolen device credential can start a thread that runs tools on the Mac with no approval. The bound is the removal of the credential: the hub then refuses its next request and closes its streams within 1s (sign-in spec section 5.10).
+
 **The files of a command.** Before the runner runs a command from the line, it gets each file that the command names and that it lacks from the hub (section 5.10). A file that the hub lacks refuses the command with `attachment_unknown`. While the hub does not answer, the runner tries again with longer waits until the line closes. Then the hub sends the command again on the next line.
 
 Comparable products do the same. Happy stores each message on its server, and the machine reads from its last `seq`. T3 Code keeps a durable outbox with retries. Happy writes `sentFrom` on each message, and Paseo keeps the author in its queue rows.
@@ -294,9 +296,9 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 
 | What changed | Push text | Setting |
 |---|---|---|
-| `needsYou` became true: an approval | Title, then "Wants to <tool summary>" | "Push to the phone" |
+| `needsYou` became true: an approval | Title, then "Wants to <tool summary>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
 | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
-| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
+| `needsYou` became true with no open card (protocol section 5.18): a failed turn, a cut turn that waits, a limit stop, or a failed check that no agent fixes (a failed turn pushes even when a card from before its result is still open) | Title, then "Failed", "A cut turn waits", "A limit stopped the turn" or "A check failed" | "Push to the phone" |
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
@@ -305,6 +307,8 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 - The URL opens the thread: `/threads/:thread`.
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).
 - The push of a new pairing stays with the sign-in spec.
+- No push for an entry older than 24h on the clock of the hub, the TTL of a push. A Mac with a long history that joins the hub sends no push for its old cards.
+- The key of an entry fact holds the log id too (`entry:<log id>:<seq>`): a log that the runner builds again starts its `seq` at 1, and its facts are new.
 
 **The Mac.** The Mac app shows its own alerts from the list stream while it runs (desktop shell spec section 5.18). With a hub, that list holds the copies of the other runners too, so the Mac alerts for a thread of another Mac. With the app quit, the Mac gets no alert, unless the owner turned on push in the web app in Safari on the Mac, which is one more Web Push device. A native push to the Mac app needs a signed app. It waits for the final name (decision 0014, item 7). Whether Safari on macOS takes Web Push from an installed web app is not checked yet.
 
@@ -420,7 +424,7 @@ Each one has a recommendation. None changes what gets built first.
 
 ## 8. Waves
 
-The 14 issue files are in `issues/`, one pull request each. No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
+The 17 issue files are in `issues/`, one pull request each. No time is given: no measured base exists for one. The waves below follow the decisions of section 6.1.
 
 | Wave | What it builds |
 |---|---|

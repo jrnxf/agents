@@ -1,9 +1,9 @@
 // The queries of the Web Push subscriptions (spec 5.12).
 
-import { asc, eq, sql } from "drizzle-orm"
+import { asc, eq, lt, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
-import { pushSubscriptions } from "./schema"
+import { pushSubscriptions, threadPushClaims } from "./schema"
 
 export type PushSubscriptionRecord = {
   endpoint: string
@@ -76,4 +76,33 @@ export async function listPushSubscriptions(
     endpoint: row.endpoint,
     keys: { p256dh: row.p256dh, auth: row.auth },
   }))
+}
+
+/**
+ * Claims one push about a runner thread (hub copy spec 5.11). Returns true
+ * when this call claimed it, and false when a claim of the same key holds
+ * already: a batch that came again, or a check after a restart.
+ */
+export async function claimThreadPush(
+  db: Db,
+  claim: { thread: string; key: string; at: Date },
+): Promise<boolean> {
+  const rows = await run(
+    db.orm
+      .insert(threadPushClaims)
+      .values({ threadId: claim.thread, key: claim.key, at: claim.at })
+      .onConflictDoNothing()
+      .returning({ key: threadPushClaims.key }),
+  )
+  return rows.length > 0
+}
+
+/** Deletes each claim of a push from before `before`. */
+export async function pruneThreadPushClaims(
+  db: Db,
+  before: Date,
+): Promise<void> {
+  await run(
+    db.orm.delete(threadPushClaims).where(lt(threadPushClaims.at, before)),
+  )
 }
