@@ -218,8 +218,9 @@ export function RunNow({
     observer.observe(node)
     return () => observer.disconnect()
   }, [agents.length])
-  // The row that this tab wrote last, or the stored row at mount. Two tabs
-  // at two widths then do not write over each other at each minute.
+  // The row that this tab wrote or read last. It is first read at the first
+  // settle. Two tabs at two widths then do not write over each other at each
+  // minute.
   const written = React.useRef<string | null>(null)
   React.useLayoutEffect(() => {
     const node = row.current
@@ -236,8 +237,9 @@ export function RunNow({
       setFit({ shown: fit.shown - 1 })
       return
     }
-    // The skeleton of the next visit draws this row. Only a row that this
-    // tab has not written yet is written, not the same row at each minute.
+    // The skeleton of the next visit draws this row. Only a row that differs
+    // from the last one this tab wrote or read is written, not the same row at
+    // each minute.
     const rest = agents.length - fit.shown
     const settled: RunNowRow = {
       width: node.clientWidth,
