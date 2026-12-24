@@ -752,7 +752,11 @@ export function ThreadComposer({
                     }
                   : undefined
               }
-              onRetry={() => void dispatch(retryOutgoing(message))}
+              onRetry={() => {
+                // A retry is a send again, so it shows at the end too.
+                toEnd()
+                void dispatch(retryOutgoing(message))
+              }}
               onRemove={() => putBack(message)}
             />
           )

@@ -350,8 +350,10 @@ test("a thread opens at the message the owner left at the top", async () => {
 // Value 74: the owner reads up a long thread, types, then sends. Typing must
 // not move the view, and the send must show the new message at the end, as
 // comparable chats do. Only a real layout proves it: the scroller stops
-// following the end when the owner scrolls up. The thread opens at the place
-// the owner left, so the view is the one of a restored place.
+// following the end when the owner scrolls up. The thread opens again at the
+// message the owner left at the top, so the view does not follow the end. The
+// jump to that message is done before the send. A send while the jump waits
+// is a check of thread-pages.spec.ts.
 test("a send while scrolled up must show the new message at the end", async () => {
   await page.goto(`app://app/threads/${LONG}`)
   const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
