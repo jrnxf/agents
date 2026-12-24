@@ -41,11 +41,13 @@ import {
   startHubFileSweeper,
   type HubFileSweeper,
 } from "./hub/files"
+import { createLineServer } from "./hub/line"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { createModelPicker } from "./model-pick/router"
 import { createSdkRouterCall } from "./model-pick/sdk-call"
 import { createModelProxy, type ModelProxy } from "./model-proxy"
 import { startNotifier, type Notifier } from "./notify/notifier"
+import { startThreadPush, type ThreadPushWatch } from "./notify/thread-push"
 import { createRunWatchers } from "./notify/watchers"
 import { createWebPushChannel } from "./notify/web-push"
 import { createProfileHeads, type ProfileHeads } from "./profile/heads"
@@ -491,11 +493,18 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       dataDir: resolve(config.dataDir),
       minFreeDiskGb: config.sandbox.minFreeDiskGb,
     })
+    // The line of each runner (hub copy spec 5.2). The service makes it, so
+    // the push of runner threads hears the writes of its copy.
+    const line = createLineServer({
+      db,
+      log: (message) => log(`line: ${message}`),
+    })
     server = startServer({
       config,
       deps: {
         registry,
         db,
+        line,
         executor,
         sandbox,
         version,
@@ -533,11 +542,19 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       db,
       log,
     })
+    // The push of runner threads (hub copy spec 5.11). It starts last: no
+    // step after it can fail, and no await since the server started lets a
+    // line write a copy before it listens. With no VAPID keys push is off.
+    const threadPush =
+      channel === undefined
+        ? undefined
+        : startThreadPush({ db, line, channel, log })
     return serviceOf({
       db,
       executor,
       triggers,
       server,
+      threadPush,
       sampler,
       notifier,
       relay,
@@ -600,6 +617,7 @@ export function serviceOf(parts: {
   server: HttpServer
   sampler?: Pick<MachineSampler, "stop">
   notifier?: Pick<Notifier, "stop">
+  threadPush?: Pick<ThreadPushWatch, "stop">
   relay?: RelayPuller
   sweeper?: Pick<Sweeper, "stop">
   attachmentSweeper?: Pick<AttachmentSweeper, "stop">
@@ -619,6 +637,7 @@ export function serviceOf(parts: {
     server,
     sampler,
     notifier,
+    threadPush,
     relay,
     sweeper,
     attachmentSweeper,
@@ -652,6 +671,7 @@ export function serviceOf(parts: {
         await attempt(() => triggers.stop())
         await attempt(async () => sampler?.stop())
         await attempt(async () => notifier?.stop())
+        await attempt(async () => threadPush?.stop())
         parts.credentialHealth?.close()
         // A new run gets 503 from here. The live runs write to the pool, so
         // the pool closes after them.

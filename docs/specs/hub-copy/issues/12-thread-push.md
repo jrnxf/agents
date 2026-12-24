@@ -1,6 +1,6 @@
 # Push for runner threads
 
-Status: not built.
+Status: built. The "Done" push and three texts of needs-you wait on later issues (see "Not in this issue").
 
 Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.11, decision 6.2 item 7, and "done when" item 6.
 
@@ -10,16 +10,20 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.11, decision
 
    | What changed | Push text | Setting |
    |---|---|---|
-   | `needsYou` became true: an approval | Title, then "Wants to <tool summary>" | "Push to the phone" |
-   | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
+   | `needsYou` is true with an open approval | Title, then "Wants to <tool name>" | "Push to the phone" |
+   | `needsYou` is true with an open question | Title, then "Asks a question" | "Push to the phone" |
    | The state became `failed` | Title, then "Failed" | "Push to the phone" |
-   | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
+   | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends": off, see below |
    | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
-2. One push for each fact: the key is the thread id and the `seq` of the entry that made it.
-3. No push while an app streams that thread on the hub.
-4. The URL opens the thread: `/threads/:thread`.
+   The approval push names the tool only, as the push of host runs does. The input of the tool stays out: it can hold a secret, and a push shows on the lock screen.
+
+2. One push for each fact: the key is the thread id and `entry:<log id>:<seq>` of the entry that made it, or `command:<id>` for a refused command. The hub claims the key in `thread_push_claims` before it sends, so a batch that comes again, or a restart of the hub, sends no second push. A claim goes after 48h.
+3. No push while an app streams that thread on the hub. The hub still claims the fact, so the push does not go when the stream closes.
+4. The URL opens the thread: `/threads/:thread`. The web app shows a hub thread there only after hub copy issue 15.
 5. The push of host runs stays as it is (`platform/notify/notifier.ts`).
+6. No push while the copy is behind its summary, and none for an entry older than 24h on the clock of the hub: the TTL of a push. So a Mac with a long history that joins the hub sends no push for its old cards.
+7. A refused command pushes only when its POST already answered `waiting`. A POST that waits gets the refusal in its answer.
 
 ## Why
 
@@ -36,11 +40,19 @@ The phone tells the owner when a Mac thread needs them, while the Mac app is shu
 
 1. "a replayed batch pushes the same fact twice"
 2. "a thread that an app streams still pushes"
+3. "a log that copies for the first time pushes each old approval"
+4. "the push texts of a runner thread": one table test. The payload is a contract.
 
 ## Files
 
-New: `platform/notify/thread-push.ts`. Changed: `platform/db/copy.ts` (a hook after each write), `platform/db/push.ts`.
+New: `platform/notify/thread-push.ts`, `platform/db/migrations/0087_thread_push_claims.sql`. Changed: `platform/db/push.ts` (the claim), `platform/db/copy-reads.ts` (the newest card and result entries), `platform/hub/bus.ts` (a listener with the thread of each write), `platform/hub/line.ts` (`isWatched`), `platform/hub/mailbox.ts` (a listener for a late refusal), `platform/main.ts`. `platform/db/copy.ts` does not change: the line wakes the bus after each copy write.
 
 ## Dependencies
 
 Issues 02, 03 and 05 (the open streams). Sign-in issue 07 (push rows per device).
+
+## Not in this issue
+
+- The "Done" push. No stored "Push when a thread ends" switch exists yet, so the rule runs with the switch off. The switch is its own later issue, and it stays off by default.
+- "A cut turn waits", "A limit stopped the turn" and "A check failed" (spec 5.11, row 3). They wait on thread-protocol issue 11: the runner sets `needsYou` only for `waiting` and `failed` (`runner/core/core.ts`).
+- The tap opens `/threads/:thread`. The web app shows a hub thread there after hub copy issue 15.

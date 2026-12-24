@@ -18,6 +18,7 @@ import {
   desc,
   eq,
   gt,
+  inArray,
   isNotNull,
   isNull,
   lt,
@@ -428,4 +429,43 @@ async function foldLog(
     after = lastRow.seq
   }
   return fold
+}
+
+// --- The push of runner threads (spec 5.11) ---------------------------------
+
+/** The entry types that the push rule of a runner thread reads. */
+export const PUSH_ENTRY_TYPES = [
+  "approval",
+  "approval.update",
+  "question",
+  "question.update",
+  "result",
+] as const
+
+/** The most entries that the push rule reads of one thread. */
+export const PUSH_ENTRY_ROWS = 32
+
+/**
+ * The newest card and result entries of a copy, at most `PUSH_ENTRY_ROWS`,
+ * in the order of the log. The push rule finds the open card and the last
+ * result in them.
+ */
+export async function readPushEntries(
+  db: Db,
+  thread: string,
+): Promise<Entry[]> {
+  const rows = await run(
+    db.orm
+      .select()
+      .from(threadEntries)
+      .where(
+        and(
+          eq(threadEntries.threadId, thread),
+          inArray(threadEntries.type, [...PUSH_ENTRY_TYPES]),
+        ),
+      )
+      .orderBy(desc(threadEntries.seq))
+      .limit(PUSH_ENTRY_ROWS),
+  )
+  return rows.toReversed().map(entryOf)
 }
