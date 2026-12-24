@@ -963,7 +963,14 @@ function textFiles(
   return files.length === 0 ? null : files
 }
 
-export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
+export function ThreadTurnView({
+  turn,
+  last = false,
+}: {
+  turn: ThreadTurn
+  /** The turn is the last of the thread. */
+  last?: boolean
+}) {
   const summaries = useSummaries()
   const live = useLiveRow(turn)
   // A label that holds past the end of the turn keeps the turn live: the
@@ -1065,14 +1072,28 @@ export function ThreadTurnView({ turn }: { turn: ThreadTurn }) {
       )}
       {/* Under the text, where new text comes, as Codex and Claude Code place their live line. */}
       <LiveStep draw={live} close={!ended} />
-      {!holding && turn.cut !== null && (
-        <CutTurnLine turn={turn.id} line={turn.cut} />
-      )}
       {!holding &&
-        turn.lines.map((line, index) => <SystemLine key={index} line={line} />)}
-      {!holding && turn.failed !== null && (
-        <FailedTurnLine line={turn.failed} />
-      )}
+        (turn.cut !== null ||
+          turn.lines.length > 0 ||
+          turn.failed !== null) && (
+          <div
+            data-slot="thread-end-lines"
+            className={cn(
+              "flex flex-col justify-center gap-2",
+              // The line takes the 22px box of the row it replaces, so the
+              // turn does not move. An older turn keeps the line at 16px.
+              last && ended && "min-h-[22px]",
+            )}
+          >
+            {turn.cut !== null && (
+              <CutTurnLine turn={turn.id} line={turn.cut} />
+            )}
+            {turn.lines.map((line, index) => (
+              <SystemLine key={index} line={line} />
+            ))}
+            {turn.failed !== null && <FailedTurnLine line={turn.failed} />}
+          </div>
+        )}
     </div>
   )
 }

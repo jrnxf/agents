@@ -83,7 +83,9 @@ function RetryButton({ retry }: { retry: Retry }) {
     <Button
       size="xs"
       variant="outline"
-      className="ml-1 shrink-0"
+      // 1px into the gap above and below, so the line has the 22px of the
+      // live row that it replaces.
+      className="-my-px ml-1 shrink-0"
       disabled={retry.retrying}
       onClick={retry.run}
     >
