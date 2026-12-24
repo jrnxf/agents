@@ -315,6 +315,13 @@ async function refsOf(
 type DiffFile = Omit<PlaceFile, "uncommitted"> & {
   /** The blob of a deleted file, to tell an untracked copy that is the same. */
   before?: string
+  /**
+   * The old blob of a binary file whose mode is the same and whose new id
+   * is all zeros: git did not hash the work tree file. The read hashes it,
+   * and drops the row when the two match, as for a text file whose only
+   * change is its time.
+   */
+  binaryFrom?: string
 }
 
 /**
@@ -328,6 +335,8 @@ export function parseDiff(out: string): Map<string, DiffFile> {
   // file whose only change is its time as `M` with no count line, because
   // the index is not refreshed.
   const statOnly = new Set<string>()
+  // The old blob of each such file, for a binary file, which has a count line.
+  const unhashed = new Map<string, string>()
   const parts = out.split("\0")
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i] ?? ""
@@ -337,8 +346,10 @@ export function parseDiff(out: string): Map<string, DiffFile> {
       const fields = part.split(" ")
       const status = fields.at(-1) ?? ""
       const file = files.get(path) ?? { path, added: 0, removed: 0 }
-      if (status === "M" && fields[0] === `:${fields[1] ?? ""}`)
+      if (status === "M" && fields[0] === `:${fields[1] ?? ""}`) {
         statOnly.add(path)
+        if (/^0+$/.test(fields[3] ?? "")) unhashed.set(path, fields[2] ?? "")
+      }
       if (status === "A") file.new = true
       if (status === "D") {
         file.deleted = true
@@ -353,6 +364,8 @@ export function parseDiff(out: string): Map<string, DiffFile> {
     const file = files.get(path) ?? { path, added: 0, removed: 0 }
     if (added === "-" || removed === "-") {
       file.binary = true
+      const from = unhashed.get(path)
+      if (from !== undefined) file.binaryFrom = from
     } else {
       file.added = Number(added)
       file.removed = Number(removed)
@@ -361,6 +374,53 @@ export function parseDiff(out: string): Map<string, DiffFile> {
   }
   for (const path of statOnly) files.delete(path)
   return files
+}
+
+/**
+ * Drops each binary row whose work tree file hashes to its old blob: its
+ * only change is its time. One `git hash-object` call hashes them all, with
+ * no filter. A path that `--stdin-paths` cannot take (one that starts with
+ * `"`, or holds a line break) keeps its row. When git fails, every row stays.
+ */
+async function dropSameBinaries(
+  top: string,
+  diffs: readonly (Map<string, DiffFile> | null)[],
+  signal: AbortSignal,
+  config: Record<string, string>,
+): Promise<void> {
+  const paths = new Set<string>()
+  for (const diff of diffs) {
+    for (const file of diff?.values() ?? []) {
+      if (file.binaryFrom === undefined) continue
+      if (file.path.startsWith('"') || file.path.includes("\n")) continue
+      paths.add(file.path)
+    }
+  }
+  if (paths.size === 0) return
+  const list = [...paths]
+  let hashed: { code: number; out: string }
+  try {
+    hashed = await git(
+      top,
+      ["hash-object", "--no-filters", "--stdin-paths"],
+      signal,
+      `${list.join("\n")}\n`,
+      config,
+    )
+  } catch (error) {
+    if (error instanceof ChangesTimeout) throw error
+    return
+  }
+  if (hashed.code !== 0) return
+  const ids = hashed.out.split("\n")
+  const hash = new Map(list.map((path, i) => [path, ids[i] ?? ""]))
+  for (const diff of diffs) {
+    if (diff === null) continue
+    for (const file of diff.values()) {
+      if (file.binaryFrom === undefined) continue
+      if (hash.get(file.path) === file.binaryFrom) diff.delete(file.path)
+    }
+  }
 }
 
 /**
@@ -557,7 +617,7 @@ function countKey(row: Row): string {
 
 /** A row with its counts: the marks and fields of the wire only. */
 function finish(row: Row, counts: Map<string, Count>): PlaceFile {
-  const { before: _before, fresh, ...file } = row
+  const { before: _before, binaryFrom: _binaryFrom, fresh, ...file } = row
   if (fresh !== true) return file
   const count = counts.get(countKey(row))
   if (count === undefined) return file
@@ -647,11 +707,12 @@ export async function readChanges(
   const untracked = ok(others, "ls-files")
     .split("\0")
     .filter((path) => path !== "" && !path.endsWith("/"))
-  const uncommitted = rowsOf(parseDiff(ok(againstHead, "diff")), untracked)
-  const branch =
-    againstBase === null
-      ? null
-      : rowsOf(parseDiff(ok(againstBase, "diff")), untracked)
+  const headDiff = parseDiff(ok(againstHead, "diff"))
+  const baseDiff =
+    againstBase === null ? null : parseDiff(ok(againstBase, "diff"))
+  await dropSameBinaries(top, [headDiff, baseDiff], signal, config)
+  const uncommitted = rowsOf(headDiff, untracked)
+  const branch = baseDiff === null ? null : rowsOf(baseDiff, untracked)
   const views = {
     uncommitted: capped(uncommitted.values()),
     branch:

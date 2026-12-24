@@ -120,13 +120,22 @@ describe("readChanges", () => {
   test("a read writes no index and lists no file whose only change is its time", async () => {
     // `GIT_OPTIONAL_LOCKS=0` does not stop the write of `git diff`.
     const folder = repository()
+    // Git gives a binary file counts of `-`, changed or not.
+    writeFileSync(join(folder, "b.bin"), Buffer.from([0, 1, 2]))
+    writeFileSync(join(folder, "c.bin"), Buffer.from([0, 1, 2]))
+    git(folder, "add", "b.bin", "c.bin")
+    git(folder, "commit", "-q", "-m", "binaries")
     const past = new Date(1_000_000_000_000)
     utimesSync(join(folder, "a.txt"), past, past)
+    utimesSync(join(folder, "b.bin"), past, past)
+    writeFileSync(join(folder, "c.bin"), Buffer.from([0, 1, 3]))
     const index = readFileSync(join(folder, ".git", "index"))
 
     const changes = await readChanges(folder)
 
-    expect(changes?.uncommitted.files).toEqual([])
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "c.bin", added: 0, removed: 0, binary: true },
+    ])
     expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(true)
   })
 
