@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -18,6 +25,7 @@ import {
   makeFakeCodex,
   openTurnsOf,
   receivedBy,
+  tempsOf,
   type FakeCodexStep,
 } from "./fake-app-server"
 import { codexServerName } from "./map"
@@ -778,6 +786,88 @@ test("a Codex CLI with no sign-in fails the turn with the line to sign in", asyn
   const exit = record.calls.findIndex((call) => call.kind === "exited")
   expect(exit).toBeGreaterThan(-1)
   expect(exit).toBeLessThan(end)
+})
+
+// Bug: a Codex thread in the auto mode can write the shared temp folders,
+// `$TMPDIR` and `/tmp`, so it can plant a git config or a hook outside its
+// folder, which git then runs outside the sandbox.
+test("a Codex thread can write the shared temp folder", async () => {
+  let mode = "read-only"
+  const record = recordingSink()
+  const { driver, clock, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      startTurn("t2", answer("t2", "Hi again.")),
+      ...boot("resume"),
+      startTurn("t3", answer("t3", "Back.")),
+    ],
+    record.sink,
+    { options: () => ({ model: "", mode }) },
+  )
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  // Codex makes its `TMPDIR` writable, so the process gets a folder of its
+  // own that no other user and no other thread can write.
+  const [temp = null] = tempsOf(dir)
+  expect(temp).not.toBeNull()
+  const own = temp ?? ""
+  expect(own.startsWith(join(tmpdir(), "tiller-codex-"))).toBe(true)
+  expect(statSync(own).mode & 0o777).toBe(0o700)
+  const params = (method: string) =>
+    receivedBy(dir)
+      .filter((one) => one.method === method)
+      .map((one) => one.params as Record<string, unknown>)
+  expect(params("thread/start")[0]?.config).toMatchObject({
+    "sandbox_workspace_write.exclude_slash_tmp": true,
+    "sandbox_workspace_write.exclude_tmpdir_env_var": false,
+  })
+  // A change to the auto mode in a running thread sends the same policy.
+  mode = "auto"
+  await driver.start("turn-2", draft("d2", "Say hi again."))
+  await record.ended("turn-2")
+  expect(params("turn/start")[1]?.sandboxPolicy).toMatchObject({
+    type: "workspaceWrite",
+    excludeTmpdirEnvVar: false,
+    excludeSlashTmp: true,
+  })
+  // The folder goes with the process.
+  clock.advance(120_000)
+  const deadline = Date.now() + 5_000
+  while (!record.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > deadline) throw new Error("No exit.")
+    await Bun.sleep(10)
+  }
+  expect(existsSync(own)).toBe(false)
+  // Each thread resumes after its idle exit, in a new process, so the
+  // `thread/resume` of the next turn sends the same keys.
+  await driver.start("turn-3", draft("d3", "Back?"))
+  await record.ended("turn-3")
+  expect(params("thread/resume")[0]?.config).toMatchObject({
+    "sandbox_workspace_write.exclude_slash_tmp": true,
+    "sandbox_workspace_write.exclude_tmpdir_env_var": false,
+  })
+})
+
+// Bug: a start of Codex that throws before the spawn, as a missing
+// interpreter does, leaves its temp folder, one more at each turn.
+test("a Codex start that throws leaves no temp folder", async () => {
+  const record = recordingSink()
+  const path = join(folder(), "codex")
+  writeFileSync(path, "#!/does/not/exist/interp\n", { mode: 0o755 })
+  // The driver makes its temp folders in `tmpdir()`, which reads `TMPDIR`.
+  const { driver } = make([], record.sink, { path })
+  const temps = folder()
+  const before = process.env.TMPDIR
+  process.env.TMPDIR = temps
+  try {
+    await driver.start("turn-1", draft("d1", "Hi."))
+    expect((await record.ended("turn-1")).result.status).toBe("error")
+  } finally {
+    if (before === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = before
+  }
+  expect(readdirSync(temps)).toEqual([])
 })
 
 // Bug: the driver gives Codex the token of another thread, or a token that
