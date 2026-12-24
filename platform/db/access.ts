@@ -60,6 +60,29 @@ export async function findCredentialByDigest(
 }
 
 /**
+ * The name and the client of a device credential, or null when no device
+ * credential has this id. The hub writes them on each command of the device
+ * (hub copy spec 6.1.4).
+ */
+export async function readDevice(
+  db: Db,
+  id: string,
+): Promise<{ name: string; client: AccessClient } | null> {
+  const [row] = await run(
+    db.orm
+      .select({
+        name: accessCredentials.name,
+        client: accessCredentials.client,
+      })
+      .from(accessCredentials)
+      .where(
+        and(eq(accessCredentials.id, id), eq(accessCredentials.kind, "device")),
+      ),
+  )
+  return row ?? null
+}
+
+/**
  * Writes the last use of a credential, unless another request wrote one at
  * `notAfter` or later. So two services or two requests at one time write it
  * once. A use with no `address` (an open line) keeps the last address.

@@ -105,7 +105,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
-import type { Repositories } from "../repositories/list"
+import type { Repositories, Trust } from "../repositories/list"
 import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
@@ -685,8 +685,21 @@ const missingRefusal: Refusal = {
   message: "The folder of this thread is not on this Mac.",
 }
 
-function trustRefusal(kind: "untrusted" | "missing"): Refusal {
-  return kind === "missing" ? missingRefusal : untrustedRefusal
+/** The refusal of a folder that the trust rule does not trust. */
+function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
+  if (trust.kind === "missing") return missingRefusal
+  if (trust.kind === "untrusted") return untrustedRefusal
+  if (trust.writer === trust.folder) {
+    return {
+      code: REFUSAL.gitFolderExposed,
+      message:
+        "This thread can write the git folder of its repository, or a file that its git config names. Remove the setting that names a file in this folder, move the git folder out of this folder, or start the thread in a work tree of the repository.",
+    }
+  }
+  return {
+    code: REFUSAL.gitFolderExposed,
+    message: `A thread in ${trust.writer} can write the git folder of this repository, or a file that its git config names. Archive or delete that thread, or move the repository and its git files out of that folder.`,
+  }
 }
 
 /**
@@ -992,7 +1005,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const folder = facts.place.folder
     if (folder === undefined) return null
     const trust = options.repositories.trusted(folder)
-    return trust.kind === "trusted" ? null : trustRefusal(trust.kind)
+    return trust.kind === "trusted" ? null : trustRefusal(trust)
   }
 
   function folderTrusted(): boolean {
@@ -2181,7 +2194,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       const trust = options.repositories.trusted(place.folder)
       if (trust.kind !== "trusted") {
         closed = true
-        return refused(command, trustRefusal(trust.kind))
+        return refused(command, trustRefusal(trust))
       }
       place = { ...place, folder: trust.folder }
     }

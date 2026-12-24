@@ -39,7 +39,9 @@ const OUTPUT_TAIL_BYTES = 65_536
 
 /**
  * Config of each call. It wins over each file of the folder:
- * - no hook runs (`pre-push`, `reference-transaction`, `pre-auto-gc`);
+ * - no hook of a hooks folder runs (`pre-push`, `reference-transaction`,
+ *   `pre-auto-gc`). A hook of the config (`hook.<name>.command`) still
+ *   runs, so each call takes `hooksOff` too;
  * - no file system monitor runs;
  * - no `gc` or `maintenance` runs after a fetch;
  * - no missing object is fetched from a promisor remote, as a fetch runs
@@ -69,6 +71,58 @@ export const NO_TRACE = {
   GIT_TRACE2_PERF: "0",
 }
 
+/** The args of git that list each config key of a hook, each after a NUL. */
+export const HOOK_LIST = [
+  "config",
+  "--null",
+  "--name-only",
+  "--get-regexp",
+  String.raw`^hook\..*\.(command|event)$`,
+]
+
+/** A config key of a hook, with the name of the hook. */
+const HOOK_KEY = /^hook\.(.*)\.(?:command|event)$/s
+
+/**
+ * The environment keys that turn off each hook that `listed` names, the
+ * output of `HOOK_LIST`. Git 2.54 runs a hook of the config
+ * (`hook.<name>.command` with `hook.<name>.event`) despite
+ * `core.hooksPath=/dev/null`, and has no key that turns off all of them,
+ * so each name gets `hook.<name>.enabled=false`. The keys come after the
+ * `GIT_CONFIG_COUNT` keys that `env` holds already. They are in the
+ * environment, not in `-c`, as git splits `-c` at the first `=`, and a
+ * name can hold one.
+ *
+ * The limit: git reads the config again in the real call, a median of
+ * 1.7ms and a p95 of 2.6ms after the list call ends (200 calls, Linux).
+ * An agent that adds a hook in that gap can still run it: a review won the
+ * race on the old upstream ref write 40 of 40 times at a 300-700µs delay.
+ * So `setUpstream` writes config keys, not a ref, and fires no hook event.
+ * The `init` and `fetch` of the temporary bare repo still write refs, so a
+ * hook that an agent adds to the global config in the gap still runs.
+ */
+export function hooksOff(
+  listed: string,
+  env: Record<string, string | undefined>,
+): Record<string, string> {
+  const names = new Set<string>()
+  for (const key of listed.split("\0")) {
+    const name = HOOK_KEY.exec(key)?.[1]
+    if (name !== undefined) names.add(name)
+  }
+  if (names.size === 0) return {}
+  const start = Number(env.GIT_CONFIG_COUNT) || 0
+  const off: Record<string, string> = {}
+  let count = start
+  for (const name of names) {
+    off[`GIT_CONFIG_KEY_${count}`] = `hook.${name}.enabled`
+    off[`GIT_CONFIG_VALUE_${count}`] = "false"
+    count += 1
+  }
+  off.GIT_CONFIG_COUNT = String(count)
+  return off
+}
+
 const MISSING_OBJECTS =
   "The commit of this branch is not in this folder's own objects."
 
@@ -90,6 +144,47 @@ export async function git(
     input?: string
   } = {},
 ): Promise<LimitedRun> {
+  const env = {
+    ...process.env,
+    // A runner started from another checkout must not inherit its
+    // repository or object store.
+    GIT_DIR: undefined,
+    GIT_COMMON_DIR: undefined,
+    GIT_WORK_TREE: undefined,
+    GIT_OBJECT_DIRECTORY: undefined,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+    ...more.env,
+    // An inherited `-c hook.<name>.enabled=true` wins over `hooksOff`, and
+    // `GIT_CONFIG` points the list call of `git config` at another file.
+    GIT_CONFIG_PARAMETERS: undefined,
+    GIT_CONFIG: undefined,
+    // ssh and a credential helper come from a trusted folder too.
+    PATH: trustedPath(),
+    GIT_TERMINAL_PROMPT: "0",
+    // The Git Credential Manager opens no window.
+    GCM_INTERACTIVE: "never",
+    LC_ALL: "C",
+    ...NO_TRACE,
+  }
+  // The list call reads no stdin: `input` goes to the real call only.
+  const listed = await gitOnce(folder, HOOK_LIST, env, {
+    ...more,
+    input: undefined,
+  })
+  // 1: no hook key.
+  if (listed.code !== 0 && listed.code !== 1) {
+    throw new GitError("git cannot read the config of this folder.")
+  }
+  return gitOnce(folder, args, { ...env, ...hooksOff(listed.out, env) }, more)
+}
+
+/** One git call, with `SAFE_CONFIG` and the environment `env`. */
+async function gitOnce(
+  folder: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  more: { limitMs?: number; signal?: AbortSignal; input?: string },
+): Promise<LimitedRun> {
   const limitMs = more.limitMs ?? LOCAL_LIMIT_MS
   let done: LimitedRun
   try {
@@ -100,24 +195,7 @@ export async function git(
       tailBytes: OUTPUT_TAIL_BYTES,
       ...(more.signal === undefined ? {} : { signal: more.signal }),
       ...(more.input === undefined ? {} : { input: more.input }),
-      env: {
-        ...process.env,
-        // A runner started from another checkout must not inherit its
-        // repository or object store.
-        GIT_DIR: undefined,
-        GIT_COMMON_DIR: undefined,
-        GIT_WORK_TREE: undefined,
-        GIT_OBJECT_DIRECTORY: undefined,
-        GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-        ...more.env,
-        // ssh and a credential helper come from a trusted folder too.
-        PATH: trustedPath(),
-        GIT_TERMINAL_PROMPT: "0",
-        // The Git Credential Manager opens no window.
-        GCM_INTERACTIVE: "never",
-        LC_ALL: "C",
-        ...NO_TRACE,
-      },
+      env,
     })
   } catch (error) {
     if (error instanceof TimeLimitReached) {
@@ -468,7 +546,7 @@ export async function pushBranch(request: Push) {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 
-  const tracked = await setUpstream(folder, branch, sha, signal).catch(
+  const tracked = await setUpstream(folder, branch, signal).catch(
     (error: unknown) => {
       if (!(error instanceof GitError) || signal?.aborted) throw error
       return false
@@ -480,22 +558,24 @@ export async function pushBranch(request: Push) {
 async function setUpstream(
   folder: string,
   branch: string,
-  sha: string,
   signal?: AbortSignal,
 ) {
-  // A push by URL leaves no tracking ref in the folder. Record it first,
-  // then let git branch set both branch.remote and branch.merge in one call.
-  const ref = `refs/remotes/origin/${branch}`
-  const updated = await git(folder, ["update-ref", "--no-deref", ref, sha], {
-    signal,
-  })
-  if (updated.code !== 0) return false
-  const tracked = await git(
+  // Only the config: a ref write fires `reference-transaction`, and a hook
+  // added after the list call runs (`hooksOff`). A config write fires no
+  // hook. A push by URL leaves no tracking ref, so `git status` says the
+  // upstream is gone until the next fetch writes it.
+  const remote = await git(
     folder,
-    ["branch", `--set-upstream-to=${ref}`, branch],
+    ["config", `branch.${branch}.remote`, "origin"],
     { signal },
   )
-  return tracked.code === 0
+  if (remote.code !== 0) return false
+  const merge = await git(
+    folder,
+    ["config", `branch.${branch}.merge`, `refs/heads/${branch}`],
+    { signal },
+  )
+  return merge.code === 0
 }
 
 /** The git folders of a checkout, as absolute paths. */

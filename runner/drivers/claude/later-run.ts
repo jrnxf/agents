@@ -98,6 +98,9 @@ const BASH_FILES = [
   ".profile",
 ]
 
+/** The files that an X session runs at login. */
+const X_FILES = [".xsession", ".xsessionrc", ".xprofile", ".xinitrc"]
+
 /**
  * The parts of a Claude Code config folder that run code or instruct the
  * next session: hooks and the status line (settings), plugins, skills,
@@ -106,6 +109,7 @@ const BASH_FILES = [
  */
 const CLAUDE_FILES = ["settings.json", "settings.local.json", "CLAUDE.md"]
 const CLAUDE_FOLDERS = ["hooks", "plugins", "skills", "commands", "agents"]
+const CODEX_FILES = ["config.toml", "hooks.json"]
 
 /**
  * The names that git, a hook manager, Claude Code or VS Code reads in any
@@ -121,6 +125,9 @@ const CLAUDE_FOLDERS = ["hooks", "plugins", "skills", "commands", "agents"]
  * Husky, lefthook and pre-commit name the commands of the hooks. A project
  * `.claude/settings.json` holds hooks too. VS Code runs a task of
  * `.vscode/tasks.json` with `"runOn": "folderOpen"`.
+ * Codex loads the `.codex/config.toml` of each folder from the project root
+ * down to the folder of its thread, with its MCP commands and its rules
+ * (runner issue 33). Its sandbox guards only the `.codex` at the top.
  */
 const ANY_DEPTH = [
   "**/.git/hooks/**",
@@ -150,6 +157,9 @@ const ANY_DEPTH = [
   "**/.claude/settings.json",
   "**/.claude/settings.local.json",
   "**/.vscode/**",
+  "**/.codex/config.toml",
+  "**/.codex/hooks.json",
+  "**/.codex/rules/**",
 ]
 
 /**
@@ -165,6 +175,10 @@ export function denyLaterRun(home = homedir(), env: Env = process.env) {
   const folders: string[] = []
   const configHome = env.XDG_CONFIG_HOME || join(home, ".config")
   const configHomes = unique([configHome, join(home, ".config")])
+  const dataHomes = unique([
+    ...absolute([env.XDG_DATA_HOME]),
+    join(home, ".local", "share"),
+  ])
 
   // Claude Code: its hooks, plugins and MCP servers run in its next
   // session, the owner's own sessions too, with no sandbox.
@@ -175,22 +189,50 @@ export function denyLaterRun(home = homedir(), env: Env = process.env) {
   }
   files.push(join(home, ".claude.json"))
 
+  // Codex: the MCP commands and hooks of its config and the rules of its
+  // `rules` folder run in its next session, the owner's own too.
+  for (const folder of unique([join(home, ".codex"), env.CODEX_HOME])) {
+    files.push(...CODEX_FILES.map((name) => join(folder, name)))
+    folders.push(join(folder, "rules"))
+  }
+
   // The shell: each start or end of a shell runs these, the Terminal of the
   // owner and each `zsh -c` too.
   for (const folder of unique([home, env.ZDOTDIR])) {
     files.push(...ZSH_FILES.map((name) => join(folder, name)))
   }
   files.push(...BASH_FILES.map((name) => join(home, name)))
+  folders.push(join(home, ".bashrc.d"))
   folders.push(...configHomes.map((folder) => join(folder, "fish")))
+  files.push(...X_FILES.map((name) => join(home, name)))
 
   // macOS loads each plist of the launch agents folder at login and runs
   // its program, the plist of the runner too. A key in `authorized_keys`
   // lets someone sign in, and `ProxyCommand` in `config` runs at the next
   // `ssh`. The logs of the runner run nothing, but the owner reads them
-  // after an incident.
+  // after an incident. On Linux the systemd user manager loads each unit
+  // and drop-in of the `systemd` folders of the config home, the data home
+  // and `$XDG_RUNTIME_DIR` (the runner's unit too), and reads
+  // `environment.d`. The D-Bus session bus runs the `Exec=` of a service
+  // file in `dbus-1/services` on demand. A desktop session runs each entry
+  // of `autostart`, and an X session runs the X files at login.
   folders.push(defaultAgentsFolder(home))
   folders.push(join(home, ".ssh"))
-  folders.push(env.AGENTS_RUNNER_LOGS ?? defaultLogFolder(home))
+  folders.push(
+    env.AGENTS_RUNNER_LOGS ?? defaultLogFolder(home, process.platform, env),
+  )
+  for (const name of ["systemd", "environment.d", "autostart"]) {
+    folders.push(...configHomes.map((folder) => join(folder, name)))
+  }
+  for (const name of ["systemd", "dbus-1"]) {
+    folders.push(...dataHomes.map((folder) => join(folder, name)))
+  }
+  const uid = process.platform === "linux" ? process.getuid?.() : undefined
+  const runtimeDirs = unique([
+    ...absolute([env.XDG_RUNTIME_DIR]),
+    uid === undefined ? undefined : `/run/user/${uid}`,
+  ])
+  folders.push(...runtimeDirs.map((folder) => join(folder, "systemd")))
 
   // The global and system git config: `core.hooksPath`, `core.fsmonitor`,
   // `core.pager` or a `!` alias runs a command in each checkout. Git reads

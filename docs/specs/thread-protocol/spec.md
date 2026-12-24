@@ -395,6 +395,7 @@ Each source serves the same paths. An app has one client code and a base URL for
 | `GET /v1/threads/events` | The summaries that change | Yes | Yes |
 | `GET /v1/threads/:thread/events` | The stream of a thread | Yes | Yes, from the copy |
 | `GET /v1/threads/:thread/history` | A page of older entries | Yes | Yes, from the copy |
+| `GET /v1/threads/:thread/files?q=` | The files of the thread's folder for the @ list (section 5.25) | Yes | No (phone PR) |
 | `POST /v1/threads/:thread/commands` | A command | Answers with the receipt | Answers with `waiting` |
 | `DELETE /v1/threads/:thread/mailbox/:command` | Takes a waiting command back | No | Yes |
 | `PUT /v1/threads/:thread/seen` | The seen mark | Yes | Yes |
@@ -427,6 +428,8 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `pairing_limit` | 429 | Too many failed redeems in the last minute |
   | `runner_mismatch` | 403 | The runner id of `hello` is not the id of the credential |
   | `stream_limit` | 429 | Hub only: the credential holds 32 streams of the copy already. `Retry-After` gives the seconds to wait, 5 to 10. The app tries again with its backoff |
+  | `mailbox_full` | 429 | Hub only: the mailbox holds 1,000 waiting and sent commands for the runner of the thread already (hub copy spec 5.8). The app sends the command again later |
+  | `thread_exists` | 409 | Hub only: a `thread.create` names a thread whose copy is gone, or whose copy is on another runner. A `thread.create` of a live copy on the same runner goes to the runner: a repeat with the same ids gets the kept receipt (rule 6), and a new id gets this code from the runner |
 
 - The sign-in codes are `ACCESS_REFUSAL` in `chat/protocol/access.ts`. A reader that does not know one still reads the `{ code, message }` of the error.
 - The paths of sign-in and pairing (sign-in spec 5.5 to 5.8 and 5.10) are additions to this protocol. Their bodies and answers are the schemas of `chat/protocol/access.ts`: the pairings, `POST /v1/pair/redeem`, the access list of the hub (`/v1/devices` and `/v1/runners/access`), and `GET`, `PUT` and `DELETE /v1/hub` on the socket of a runner. Only the answer of a redeem holds a credential, and a browser gets that credential in its cookie, not in the body. The access lists and their rows, the state of a pairing and the hub state of a runner are plain objects: a parse drops each field that the schema does not name, so a secret that a hub puts in a row by mistake stays out of the state of the app. The real guard is what the hub sends. A dropped field is an ignored field, so this fits rule 7. Each URL of a hub that a credential goes to in these schemas is `https:`, or `http:` on a loopback address (127.0.0.0/8 or `[::1]`, never `localhost`) only, with no user name or password (sign-in spec 5.8). The `link` of a pairing follows the rule of `allowsOrigin` instead (sign-in spec 5.8), so it alone may use `http://localhost`, and it too has no user name or password.
@@ -680,6 +683,23 @@ Reversible: a new path. A reader that does not know it never calls it, and the i
 7. The default list leaves out archived threads, and the Archived view lists them.
 8. Each new field and frame has fixtures in `tests/fixtures/protocol/`, and a reader of today skips each one.
 9. `bun preflight` passes.
+
+### 5.25 The file list of a thread
+
+Reversible: a new path. A reader that does not know it never calls it, and the runner keeps no state for it past 10s. The picks are in decision 0019.
+
+- `GET /v1/threads/:thread/files?q=<text>`: the best files and folders of the thread's folder for `q`, for the @ list of the composer (thread screens spec section 5.17). The answer is `{ files, truncated }`. A row is `{ path, kind }`: the path from the folder, with `/` between the parts, and `file` or `folder`. At most 50 rows, best first.
+- `q` is 0 to 200 characters, with no control character. Another `q` answers 400 `query_invalid`. An empty `q` gives the first 50 rows in path order. An unknown thread answers 404 `thread_unknown`.
+- The folder is the folder of the thread's place, at its real path. A thread with no place folder, or whose folder is gone, gets an empty list. The home folder of such a thread is not listed.
+- The list holds the files that git does not ignore: `git ls-files -z --cached --others --exclude-standard --deduplicate`. A folder that is in no work tree gets the same walk with an empty repository of the runner, so its `.gitignore` still counts. A tracked file that is gone from the disk is not listed. A folder row comes from the paths below it.
+- git runs with the safe config of the runner (`SAFE_CONFIG`) and no trace2 target (`NO_TRACE`). An agent can write `.git/config`, so the list runs no file system monitor, hook or trace2 target of it.
+- git never goes into a link: it lists a link as one path. The runner keeps a link only when its real path is inside the real folder, with no `.git` part, and is a file or a folder. The row has the kind of the target. A path whose folder is not at its own real path is not listed.
+- The runner first strips one trailing `/` from each path of git: git ends a nested repository that it does not go into with `/`. Then it drops each path with an empty, `.`, `..` or `.git` part, in any case: an index that git did not write can hold such paths, and git lists them. It also drops a path with a control or format character (`\p{Cc}`, `\p{Cf}`), such as a right-to-left override, and a path longer than 4096 UTF-16 units (`FILE_PATH_MAX`).
+- At most 25,000 paths, 8 MiB of git output and 5s. Past a limit, the runner stops git, and the answer says `truncated: true`, with rows from the part that git listed. After 5s the list is empty.
+- The runner keeps one list of each folder for 10s. Two reads in the 10s share one git run.
+- The runner ranks the rows with fuzzysort 4.0.2 by the path. The web bundle does not grow, and each app gets the same rows.
+- A pick puts the path in the message as text, so no message of the protocol changes. The hub path is the phone PR. Until then, the hub has no such path. The app takes a 404 as an empty list, and shows only threads.
+- Claude Code, Codex, T3 Code, Zed and Cursor all leave out git-ignored files by default. Only T3 Code states a rule for links, and this is that rule (decision 0019).
 
 ## 6. The owner's decisions
 

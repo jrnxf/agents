@@ -168,20 +168,33 @@ describe("the terminals of a thread", () => {
     await readUntil(terminals, "b", b, `cwd=${realpathSync(homedir())}\r\n`)
   }, 20_000)
 
-  test("a key of the runner does not reach the shell", async () => {
+  test("a key of the runner does not reach the shell, the SSH agent does", async () => {
     // Risk: a key of the runner leaks into a shell that an agent's folder
     // can steer. The runner reads its data folder from AGENTS_RUNNER_DATA
-    // (runner/main.ts).
+    // (runner/main.ts). And with no SSH agent, a git push over SSH in the
+    // shell asks for a passphrase or fails.
     const data = tempFolder()
     const { terminals } = open([{ id: "a", archived: false, place: {} }], {
       ...process.env,
       AGENTS_RUNNER_DATA: data,
+      SSH_AUTH_SOCK: "/home/user/.ssh/agent.sock",
+      ANTHROPIC_API_KEY: "sk-ant-fake",
+      CLAUDE_CODE_OAUTH_TOKEN: "fake-oauth-token",
+      AGENTS_MCP_TOKEN: "fake-mcp-token",
     })
     const id = await start(terminals, "a")
     terminals.write("a", id, `env; echo "end-$((2+3))"\n`)
     const seen = await readUntil(terminals, "a", id, "end-5")
     expect(seen).toContain("TERM=xterm-256color")
-    expect(seen).not.toContain("AGENTS_RUNNER_DATA")
+    expect(seen).toContain("SSH_AUTH_SOCK=/home/user/.ssh/agent.sock")
+    for (const key of [
+      "AGENTS_RUNNER_DATA",
+      "ANTHROPIC_API_KEY",
+      "CLAUDE_CODE_OAUTH_TOKEN",
+      "AGENTS_MCP_TOKEN",
+    ]) {
+      expect(seen).not.toContain(key)
+    }
   }, 20_000)
 
   test("archive, delete and the stop of the runner end the shell", async () => {

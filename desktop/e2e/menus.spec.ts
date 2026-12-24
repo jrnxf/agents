@@ -111,12 +111,13 @@ test("each menu item shows the key of the key list, and a click does its action"
         aria: item.getAttribute("aria-keyshortcuts") ?? "",
       })),
     )
-  expect(rows.length).toBe(10)
+  expect(rows.length).toBe(11)
   for (const { id, aria } of rows) {
     // ⌘⇧L is "Meta+Shift+L" in the list on a Mac ("Control+Shift+L" on
-    // Linux, where CI runs) and "CmdOrCtrl+Shift+L" in the menu.
+    // Linux, where CI runs) and "CmdOrCtrl+Shift+L" in the menu. The
+    // terminal key is the Control key on each system: "Ctrl+`".
     const fromList = aria
-      .replace(/^(Meta|Control)/, "CmdOrCtrl")
+      .replace(/^(Meta|Control)/, id === "terminal" ? "Ctrl" : "CmdOrCtrl")
       .replace("BracketRight", "]")
       .replace("BracketLeft", "[")
       .replace("Comma", ",")
