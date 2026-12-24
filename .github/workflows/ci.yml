@@ -74,10 +74,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The runner binary for a Linux machine (runner spec 5.18). It builds the
-  # x64 target once and runs it, so a target that embeds the Claude Code of
-  # another platform fails here, before a thread on the remote fails at its
-  # first turn.
+  # The runner binaries for a Linux machine (runner spec 5.18). It builds both
+  # Linux targets with their SHA256SUMS, as the Release workflow does, and runs
+  # the x64 one, so a target that embeds the Claude Code of another platform
+  # fails here, before a thread on the remote fails at its first turn.
   runner-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -94,14 +94,16 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      - name: Build the Linux runner, run it, and run its Claude Code
+      - name: Build the Linux runners and their checksums, run the x64 one, and run its Claude Code
         env:
           WORK: ${{ runner.temp }}/runner-check
         run: |
           set -eu
           unset XDG_DATA_HOME XDG_STATE_HOME
           mkdir -p "$WORK/home" "$WORK/cli"
-          bun scripts/build-runner.ts --target linux-x64 --out "$WORK/dist"
+          bun scripts/build-runner.ts --target linux-x64 --target linux-arm64 --out "$WORK/dist" --sums
+          (cd "$WORK/dist" && sha256sum --strict -c SHA256SUMS)
+          [ "$(wc -l < "$WORK/dist/SHA256SUMS")" -eq 2 ]
           bin="$WORK/dist/agents-runner-linux-x64"
           HOME="$WORK/home" "$bin" service status --json | jq -e '.ok and (.installed | not)'
           HOME="$WORK/home" CLAUDE_CODE_TMPDIR="$WORK/cli" "$bin" & pid=$!

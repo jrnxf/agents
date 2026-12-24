@@ -69,7 +69,8 @@ const MAX_HOPS = 40
  * and the temp folder as the disk spells it, with its device and inode, or
  * null for them when the check cannot read them. `writerOf` gives the
  * folder of a thread whose agent can write a real path (`WriterOf`), and
- * `writer` keeps the one that the git check found.
+ * `writer` keeps the one that the git check found, with `key`, the config
+ * key that names the path, or null for a path of the git folder.
  */
 type Check = {
   seen: Seen[]
@@ -79,6 +80,7 @@ type Check = {
   tempId: Id | null
   writerOf: WriterOf
   writer: string | null
+  key: string | null
 }
 
 /**
@@ -101,6 +103,7 @@ function newCheck(writerOf: WriterOf = noWriter): Check {
     tempId: idOf(resolve(tmpdir())),
     writerOf,
     writer: null,
+    key: null,
   }
 }
 
@@ -676,7 +679,10 @@ function ownConfig(
     for (const way of ways) {
       if (hooks && covers(work, way)) continue
       check.writer = check.writerOf(way)
-      if (check.writer !== null) return true
+      if (check.writer !== null) {
+        check.key = named.keys.get(name) ?? null
+        return true
+      }
     }
     return false
   }
@@ -776,6 +782,7 @@ function ownGit(
       // on a disk that spells the folder `a`), so the path counts as the
       // disk spells it too (`spelled`).
       check.writer = check.writerOf(spelled(path))
+      check.key = null
       if (check.writer !== null) return false
     }
   }
@@ -883,9 +890,11 @@ function ownAbove(real: string, check: Check): boolean {
 /**
  * What `ownPath` says: the mark trusts the folder, or it does not. `writer`
  * is the folder of the thread whose agent can write the git setup, when
- * that is why.
+ * that is why, and `key` the config key that names the path it can write.
  */
-export type Owned = { own: true } | { own: false; writer: string | null }
+export type Owned =
+  | { own: true }
+  | { own: false; writer: string | null; key: string | null }
 
 /**
  * Whether the mark on `mark` still trusts the real folder `real` below
@@ -903,7 +912,7 @@ export function ownPath(
   mark: string,
   writerOf: WriterOf = noWriter,
 ): Owned {
-  const no: Owned = { own: false, writer: null }
+  const no: Owned = { own: false, writer: null, key: null }
   if (!covers(mark, real)) return no
   const check = newCheck(writerOf)
   let folder = real
@@ -917,7 +926,7 @@ export function ownPath(
   if (ownAbove(mark, check) && ownGit(real, check) && !aclWrite(check.seen)) {
     return { own: true }
   }
-  return { own: false, writer: check.writer }
+  return { own: false, writer: check.writer, key: check.key }
 }
 
 /**

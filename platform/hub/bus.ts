@@ -36,6 +36,11 @@ export type CopyBus = {
   onList(wake: () => void): () => void
   /** Calls `wake` after each write of `thread`. The answer removes it. */
   onThread(thread: string, wake: () => void): () => void
+  /**
+   * Calls `listener` with the thread of each write, as the push of runner
+   * threads needs it (spec 5.11). The answer removes it.
+   */
+  onWrite(listener: (thread: string) => void): () => void
 }
 
 export function createCopyBus(
@@ -43,6 +48,7 @@ export function createCopyBus(
 ): CopyBus {
   const list = new Set<() => void>()
   const threads = new Map<string, Set<() => void>>()
+  const writes = new Set<(thread: string) => void>()
 
   function call(wakes: Iterable<() => void>): void {
     for (const wake of wakes) {
@@ -59,6 +65,7 @@ export function createCopyBus(
       // A copy, so a wake that removes its listener does not skip the next.
       call([...list])
       call([...(threads.get(thread) ?? [])])
+      call([...writes].map((listener) => () => listener(thread)))
     },
     onList(wake) {
       list.add(wake)
@@ -79,6 +86,12 @@ export function createCopyBus(
         if (listeners.size === 0 && threads.get(thread) === listeners) {
           threads.delete(thread)
         }
+      }
+    },
+    onWrite(listener) {
+      writes.add(listener)
+      return () => {
+        writes.delete(listener)
       }
     },
   }
