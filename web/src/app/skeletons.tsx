@@ -165,6 +165,7 @@ function PickBar({
       size="pick"
       render={<span />}
       nativeButton={false}
+      tabIndex={-1}
       inert
       aria-hidden
       className="relative min-w-0 shrink text-transparent"
