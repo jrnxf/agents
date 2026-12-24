@@ -6,8 +6,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   unlinkSync,
+  utimesSync,
   watch,
   writeFileSync,
   type FSWatcher,
@@ -113,6 +115,19 @@ describe("readChanges", () => {
         more: 0,
       },
     })
+  })
+
+  test("a read writes no index and lists no file whose only change is its time", async () => {
+    // `GIT_OPTIONAL_LOCKS=0` does not stop the write of `git diff`.
+    const folder = repository()
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "a.txt"), past, past)
+    const index = readFileSync(join(folder, ".git", "index"))
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([])
+    expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(true)
   })
 
   test("after a commit, the branch view keeps the file and the uncommitted view empties", async () => {

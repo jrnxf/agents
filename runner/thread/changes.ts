@@ -151,7 +151,8 @@ async function git(
       ...process.env,
       // A program that git runs comes from a trusted folder too.
       PATH: trustedPath(),
-      // Git skips its optional write of the index after a refresh.
+      // Git takes no optional lock of the index. `diff.autoRefreshIndex=false`
+      // stops the refresh write that `git diff` makes.
       GIT_OPTIONAL_LOCKS: "0",
       LC_ALL: "C",
       ...NO_TRACE,
@@ -323,6 +324,9 @@ type DiffFile = Omit<PlaceFile, "uncommitted"> & {
  */
 export function parseDiff(out: string): Map<string, DiffFile> {
   const files = new Map<string, DiffFile>()
+  // A file whose stat changed but whose content did not: git lists it as
+  // `M` with no count, because the index is not refreshed.
+  const statOnly = new Set<string>()
   const parts = out.split("\0")
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i] ?? ""
@@ -332,6 +336,8 @@ export function parseDiff(out: string): Map<string, DiffFile> {
       const fields = part.split(" ")
       const status = fields.at(-1) ?? ""
       const file = files.get(path) ?? { path, added: 0, removed: 0 }
+      if (status === "M" && fields[0] === `:${fields[1] ?? ""}`)
+        statOnly.add(path)
       if (status === "A") file.new = true
       if (status === "D") {
         file.deleted = true
@@ -342,6 +348,7 @@ export function parseDiff(out: string): Map<string, DiffFile> {
     }
     const [added = "", removed = "", ...rest] = part.split("\t")
     const path = rest.join("\t")
+    statOnly.delete(path)
     const file = files.get(path) ?? { path, added: 0, removed: 0 }
     if (added === "-" || removed === "-") {
       file.binary = true
@@ -351,6 +358,7 @@ export function parseDiff(out: string): Map<string, DiffFile> {
     }
     files.set(path, file)
   }
+  for (const path of statOnly) files.delete(path)
   return files
 }
 
@@ -608,6 +616,8 @@ export async function readChanges(
     git(
       top,
       [
+        "-c",
+        "diff.autoRefreshIndex=false",
         "diff",
         "--raw",
         "--no-abbrev",
