@@ -220,22 +220,33 @@ export function ConversationContent({
         window.addEventListener("pointerup", end, on)
         window.addEventListener("pointercancel", end, on)
         // A press can lose its pointerup, out of the window or under a
-        // context menu. So a move of the same pointer with no button held
-        // ends it, and so does a menu of the main button (a ctrl+press). No
-        // such move comes during a scrollbar drag. A right press or the menu
-        // key during a drag gives a menu of another button and moves with a
-        // button held, and the drag goes on.
+        // context menu. So a move with no button held ends it. No such move
+        // comes during a scrollbar drag.
         window.addEventListener(
           "pointermove",
           (move) => {
-            if (move.pointerId === event.pointerId && move.buttons === 0) end()
+            if (move.buttons === 0) end()
           },
           on,
         )
+        // A ctrl+press gives a menu of the main button at once, and its drag
+        // can go on. So the press stops holding, and a scroll up counts only
+        // when the content did not shrink. A right press or the menu key
+        // during a drag gives a menu of another button.
         window.addEventListener(
           "contextmenu",
           (menu) => {
-            if (menu.button === 0) end()
+            if (menu.button !== 0 || held.current !== release) return
+            held.current = null
+            let top = view.scrollTop
+            let height = view.scrollHeight
+            const scroll = () => {
+              const shrank = view.scrollHeight < height - 0.5
+              if (view.scrollTop < top - 0.5 && !shrank) owner(view)
+              top = view.scrollTop
+              height = view.scrollHeight
+            }
+            view.addEventListener("scroll", scroll, { signal: release.signal })
           },
           on,
         )
