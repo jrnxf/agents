@@ -368,10 +368,8 @@ test("a drop and a hub restart leave the copy short of the log", async () => {
   const port = hub.server.port
   cleanups.push(() => hub.server.stop())
   const proxy = await startProxy(port, 1_500_000)
-  // The backoff grows while the hub is down, and a line that was open for
-  // less than 60s keeps it. With full jitter, the try after the restart
-  // can come up to 60s later, past the 20s wait. A fixed jitter of 0.01
-  // keeps each wait under 0.6s.
+  // The backoff grows while the hub is down, up to 5s. A fixed jitter of
+  // 0.01 keeps each wait under 0.06s, so the test stays fast.
   const timers = { ...systemTimers, random: () => 0.01 }
   const line = startLine(core, await pairingFor(core, proxy.url), timers)
 

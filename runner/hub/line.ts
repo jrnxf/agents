@@ -466,7 +466,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
             : `The line to ${paired.url} sent no welcome in time. It connects again.`,
         )
         terminate(line)
-        backoff.closed(timers.now())
+        backoff.closed(timers.now(), 1006)
         schedule()
       },
     })
@@ -530,7 +530,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     code: number,
     opened: boolean,
   ): Promise<void> {
-    backoff.closed(timers.now())
+    backoff.closed(timers.now(), code)
     // A probe or a check takes time. A pairing of now, or a newer line, may
     // come in it: the answer of this line must then stop nothing.
     const stale = () => line.pairing !== pairings || current !== null
@@ -745,7 +745,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       // Keep it: it stops a welcome with the right id and version that
       // fails its schema.
       close(line, LINE_CLOSE.frameInvalid.code, LINE_CLOSE.frameInvalid.reason)
-      backoff.closed(timers.now())
+      backoff.closed(timers.now(), LINE_CLOSE.frameInvalid.code)
       schedule()
       return
     }
@@ -1003,7 +1003,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     clearWait()
     if (current !== null) {
       terminate(current)
-      backoff.closed(timers.now())
+      backoff.closed(timers.now(), 1006)
     }
     void open()
   }
