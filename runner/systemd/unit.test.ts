@@ -2,6 +2,7 @@
 // systemctl and a fake socket, in a temporary home folder.
 import { afterAll, expect, test } from "bun:test"
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -20,7 +21,7 @@ afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true })
 })
 
-function setup(home: string) {
+function setup(home: string, env: Record<string, string> = {}) {
   const bundled = join(home, "download", "agents-runner")
   mkdirSync(join(home, "download"), { recursive: true })
   writeFileSync(bundled, "#!/bin/sh\n")
@@ -28,7 +29,7 @@ function setup(home: string) {
   const unit = makeUserUnit({
     bundled,
     home,
-    env: {},
+    env,
     systemctl: async (args) => {
       calls.push(args.join(" "))
       return 0
@@ -52,21 +53,55 @@ function tempHome(name: string): string {
   return home
 }
 
-test("a home folder with a space or a % starts the runner, with no value from the Mac", async () => {
+test("a home folder with a space or a % starts the runner, and the unit holds only its two folders", async () => {
   // Bug: a path with a space splits ExecStart in two words, a % reads as a
   // specifier, and the runner never starts; or an Environment= line puts a
-  // value of the Mac in the remote.
-  const home = tempHome("the owner %h $HOME")
+  // value of the Mac, such as its PATH, in the remote.
+  const home = tempHome("the owner %h")
   const { unit } = setup(home)
 
   expect(await unit.install()).toBe("up")
 
   const text = readFileSync(unit.unitPath, "utf8")
-  const rest = ".local/share/agents/runner/bin/agents-runner"
+  const base = `${join(home, "..")}/the owner %%h`
   expect(text).toContain(
-    `ExecStart="${join(home, "..")}/the owner %%h $$HOME/${rest}"\n`,
+    `ExecStart="${base}/.local/share/agents/runner/bin/agents-runner"\n`,
   )
-  expect(text).not.toMatch(/^Environment/m)
+  expect(text.match(/^Environment=.*$/gm)).toEqual([
+    `Environment="AGENTS_RUNNER_DATA=${base}/.local/share/agents/runner"`,
+    `Environment="AGENTS_RUNNER_LOGS=${base}/.local/state/agents/logs"`,
+  ])
+})
+
+test("a path with a $, a quote or a backslash fails with a clear error before the unit", async () => {
+  // Bug: systemd refuses a quote or a backslash in the program path, and it
+  // does not expand a $ there, so the runner never starts, and the error
+  // blames the user manager.
+  for (const name of ["a$b", 'a"b', "a\\b", "a'b"]) {
+    const { unit, calls } = setup(tempHome(name))
+
+    await expect(unit.install()).rejects.toThrow(
+      /a systemd unit cannot hold it/,
+    )
+    expect(existsSync(unit.unitPath)).toBe(false)
+    expect(calls).toEqual([])
+  }
+})
+
+test("status and a second install from a shell with another XDG_DATA_HOME use the folders of the unit", async () => {
+  // Bug: the runner under systemd gets the environment of the user
+  // manager, so a status from another shell polls a socket where no runner
+  // is, and a second install moves the runner to an empty store.
+  const home = tempHome("user")
+  await setup(home, { XDG_DATA_HOME: join(home, "data") }).unit.install()
+  const { unit } = setup(home)
+
+  const data = join(home, "data", "agents", "runner")
+  expect((await unit.status()).socket).toBe(join(data, "runner.sock"))
+  await unit.install()
+  expect(readFileSync(unit.unitPath, "utf8")).toContain(
+    `Environment="AGENTS_RUNNER_DATA=${data}"`,
+  )
 })
 
 test("a second install leaves one unit and restarts the runner on the new binary", async () => {

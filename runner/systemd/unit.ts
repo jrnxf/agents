@@ -13,6 +13,7 @@ import {
   chmod,
   copyFile,
   mkdir,
+  readFile,
   realpath,
   rename,
   rm,
@@ -59,13 +60,14 @@ export type UnitState = {
   /** The unit file exists. */
   installed: boolean
   status: AgentStatus
+  /** The socket of the runner, in the data folder that the unit pins. */
+  socket: string
   /** The linger of the user: false means that a logout stops the runner. */
   linger: boolean | null
 }
 
 export type UserUnit = {
   readonly unitPath: string
-  readonly socketPath: string
   /** Copies the binary, writes the unit, enables it and (re)starts it. */
   install(): Promise<AgentStatus>
   status(): Promise<UnitState>
@@ -104,33 +106,53 @@ const systemRead: ReadCommand = ([name = "", ...args]) =>
   })
 
 /**
- * One word of `ExecStart`, in double quotes (`systemd.syntax(7)`): `\` and
- * `"` take a backslash, a `%` specifier and a `$` variable are doubled, so
- * the path stays as it is. A path with a line break cannot be a word.
+ * Refuses a path that a unit cannot hold. systemd refuses `"`, `'`, `\` and
+ * a control character in the program path, and it does not expand `$`
+ * there, so an escape of `$` breaks the path.
  */
-export function execWord(path: string): string {
-  if (!isAbsolute(path) || /[\n\r]/.test(path)) {
+export function unitSafe(path: string): string {
+  if (!isAbsolute(path) || /["'\\$]|\p{Cc}/u.test(path)) {
     throw new UnitError(
-      `The runner path ${JSON.stringify(path)} cannot go in a unit.`,
+      `The runner path ${JSON.stringify(path)} holds a $, a quote, a backslash or a control character, and a systemd unit cannot hold it. Set AGENTS_RUNNER_DATA to a folder without them.`,
     )
   }
-  const escaped = path
-    .replaceAll("\\", "\\\\")
-    .replaceAll('"', '\\"')
-    .replaceAll("%", "%%")
-    .replaceAll("$", () => "$$")
-  return `"${escaped}"`
+  return path
 }
 
 /**
- * The unit text. It holds no `Environment=` line: the runner reads the
- * `PATH` of the login shell itself (`runner/launchd/shell-path.ts`).
+ * One word of the unit, in double quotes (`systemd.syntax(7)`). A `%`
+ * specifier is doubled, so the value stays as it is.
+ */
+function quoted(value: string): string {
+  return `"${value.replaceAll("%", "%%")}"`
+}
+
+/** The program of `ExecStart`, as one word. */
+export function execWord(path: string): string {
+  return quoted(unitSafe(path))
+}
+
+/** The folders that the `Environment=` lines of a unit text pin. */
+function pinned(text: string | null) {
+  const value = (name: string) => {
+    const line = new RegExp(`^Environment="AGENTS_RUNNER_${name}=(.*)"$`, "m")
+    return line.exec(text ?? "")?.[1]?.replaceAll("%%", "%")
+  }
+  return { data: value("DATA"), logs: value("LOGS") }
+}
+
+/**
+ * The unit text. Two `Environment=` lines pin the data and log folders of
+ * the install, because the runner under systemd gets the environment of
+ * the user manager, not of the SSH shell. No other variable goes in: the
+ * runner reads the `PATH` of the login shell itself
+ * (`runner/launchd/shell-path.ts`).
  * - `Restart=on-failure`, as the `KeepAlive` of the plist: a runner that
  *   stops a loop of failed starts exits 0 and stays down (runner issue 27).
  * - `KillMode=mixed`: a stop sends `SIGTERM` to the runner only, so it
  *   suspends its turns and the next start resumes them (spec 5.5).
  */
-export function makeUnit(program: string): string {
+export function makeUnit(program: string, data: string, logs: string): string {
   return [
     "# Written by `agents-runner service install` (runner spec 5.18).",
     "[Unit]",
@@ -138,6 +160,8 @@ export function makeUnit(program: string): string {
     "",
     "[Service]",
     `ExecStart=${execWord(program)}`,
+    `Environment=${quoted(`AGENTS_RUNNER_DATA=${unitSafe(data)}`)}`,
+    `Environment=${quoted(`AGENTS_RUNNER_LOGS=${unitSafe(logs)}`)}`,
     "Restart=on-failure",
     `RestartSec=${THROTTLE_S}`,
     "KillMode=mixed",
@@ -181,13 +205,34 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
   const read = options.read ?? systemRead
   const clock = options.clock ?? systemClock
   const uid = options.uid ?? process.getuid?.() ?? 0
-  const dataFolder =
-    env.AGENTS_RUNNER_DATA ?? defaultDataFolder(home, "linux", env)
-  const logFolder =
-    env.AGENTS_RUNNER_LOGS ?? defaultLogFolder(home, "linux", env)
   const unitPath = join(unitFolder(home, env), UNIT_NAME)
-  const socketPath = join(dataFolder, SOCKET_FILE)
-  const link = options.link ?? socketLink(socketPath)
+  const fallback = {
+    data: defaultDataFolder(home, "linux", env),
+    logs: defaultLogFolder(home, "linux", env),
+  }
+
+  /**
+   * The folders of the runner. A unit pins them, so a status, a remove or a
+   * second install from a shell with another environment finds the runner
+   * where it runs. An `AGENTS_RUNNER_DATA` set for an install wins.
+   */
+  async function folders(installing: boolean) {
+    const text = existsSync(unitPath) ? await readFile(unitPath, "utf8") : null
+    const pin = pinned(text)
+    const pick = (
+      set: string | undefined,
+      kept: string | undefined,
+      base: string,
+    ) => resolve(installing ? (set ?? kept ?? base) : (kept ?? set ?? base))
+    const data = pick(env.AGENTS_RUNNER_DATA, pin.data, fallback.data)
+    const logs = pick(env.AGENTS_RUNNER_LOGS, pin.logs, fallback.logs)
+    return { data, logs }
+  }
+
+  /** The link of the runner in this data folder. */
+  function linkOf(data: string): RunnerLink {
+    return options.link ?? socketLink(join(data, SOCKET_FILE))
+  }
 
   async function must(args: readonly string[]) {
     const status = await systemctl(args)
@@ -198,7 +243,7 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
     }
   }
 
-  async function waitUp(): Promise<AgentStatus> {
+  async function waitUp(link: RunnerLink): Promise<AgentStatus> {
     const deadline = clock.now() + (THROTTLE_S + 10) * 1_000
     for (;;) {
       if (await link.info()) return "up"
@@ -208,10 +253,14 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
   }
 
   async function install(): Promise<AgentStatus> {
-    await mkdir(dataFolder, { recursive: true, mode: 0o700 })
+    const { data, logs } = await folders(true)
+    // A path that a unit cannot hold fails here, before any write.
+    unitSafe(data)
+    unitSafe(logs)
+    await mkdir(data, { recursive: true, mode: 0o700 })
     // The unit names the real path, so a link on the way to the data
     // folder that changes later cannot point systemd at another binary.
-    const real = await realpath(dataFolder)
+    const real = unitSafe(await realpath(data))
     const binFolder = join(real, "bin")
     const binPath = join(binFolder, BINARY_FILE)
     await mkdir(binFolder, { recursive: true, mode: 0o700 })
@@ -219,14 +268,15 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
       await replace(binPath, (temp) => copyFile(options.bundled, temp), 0o755)
     }
     await mkdir(join(unitPath, ".."), { recursive: true })
-    await replace(unitPath, (temp) => writeFile(temp, makeUnit(binPath)), 0o644)
-    await mkdir(logFolder, { recursive: true, mode: 0o700 })
+    const text = makeUnit(binPath, real, logs)
+    await replace(unitPath, (temp) => writeFile(temp, text), 0o644)
+    await mkdir(logs, { recursive: true, mode: 0o700 })
     await must(["daemon-reload"])
     await must(["enable", UNIT_NAME])
     // A restart starts a stopped unit too, and makes a running one run the
     // binary that this install copied. One unit holds one runner.
     await must(["restart", UNIT_NAME])
-    return waitUp()
+    return waitUp(linkOf(real))
   }
 
   async function linger(): Promise<boolean | null> {
@@ -242,23 +292,24 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
   }
 
   async function status(): Promise<UnitState> {
-    const [up, lingers] = await Promise.all([link.info(), linger()])
+    const { data } = await folders(false)
+    const [up, lingers] = await Promise.all([linkOf(data).info(), linger()])
     return {
       installed: existsSync(unitPath),
       status: up ? "up" : "down",
+      socket: join(data, SOCKET_FILE),
       linger: lingers,
     }
   }
 
   async function uninstall() {
+    const { data } = await folders(false)
     if (existsSync(unitPath)) await must(["disable", "--now", UNIT_NAME])
     await rm(unitPath, { force: true })
-    const real = existsSync(dataFolder)
-      ? await realpath(dataFolder)
-      : dataFolder
+    const real = existsSync(data) ? await realpath(data) : data
     await rm(join(real, "bin", BINARY_FILE), { force: true })
     await must(["daemon-reload"])
   }
 
-  return { unitPath, socketPath, install, status, uninstall }
+  return { unitPath, install, status, uninstall }
 }

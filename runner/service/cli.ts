@@ -56,10 +56,7 @@ function serviceOf(platform: NodeJS.Platform, bundled: string | null) {
     return {
       install: () => makeUserUnit({ bundled: binary() }).install(),
       remove: () => unit().uninstall(),
-      status: async (): Promise<State> => {
-        const made = unit()
-        return { ...(await made.status()), socket: made.socketPath }
-      },
+      status: (): Promise<State> => unit().status(),
     }
   }
   if (platform === "darwin") {
