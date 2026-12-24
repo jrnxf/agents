@@ -29,6 +29,7 @@ export function keepAwakeOnPower(): { awake: KeepAwake; held: () => boolean } {
       return { stop() {} }
     },
     pid: 4242,
+    platform: "darwin",
   })
   return { awake, held: () => children.some((child) => child.alive) }
 }
