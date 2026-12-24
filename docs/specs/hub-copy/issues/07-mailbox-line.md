@@ -54,3 +54,14 @@ The thread tools issue 03 refuses `from` on the socket too. Build on its check i
 ## Dependencies
 
 Issues 01, 03, 04 and 05. Sign-in issue 04 (the credential id of the request).
+
+## What changed in the build
+
+- The routes live in `platform/http/routes/mailbox.ts`, and the delivery in `platform/hub/mailbox.ts`: one chain for each runner, so a send and a drop never run beside each other.
+- The hub drops `sent` commands at three points, not one: when the line closes, when a new line opens, and once at the start of the hub. A hub that stopped with a command sent could else never take it back.
+- The mailbox holds at most 1,000 commands for each runner (429 `mailbox_full`). A body has at most 128 KiB. One credential holds at most 32 waits for a receipt. A closed line answers `waiting` at once.
+- Only a receipt on the line of the runner of the command settles it.
+- The hub writes `from` only on `thread.create`, `message.send` and `pr.fix`, the commands whose schema has the field.
+- The runner line gets the files of a command from the hub before the core runs it (`fetchCommandFiles`). Without this, the Mac refused each phone message with an image.
+- The `thread.read` tool shows no `from` for a device message: it is the owner's.
+- Test 4 is one assertion in the test of `from` on the socket in `runner/server/server.test.ts`. Three tests were added: "a runner settles a command of another runner", "a command that the hub sent before its restart cannot be taken back" and "a message from the phone with an image is refused by the Mac".

@@ -8,9 +8,14 @@
 //
 // A fake socket, a fake hub pairing with the rules of `pairing.ts`, and a
 // fake clock whose timers fire only when a test moves it.
-import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION, REFUSAL } from "@jrnxf/agents/chat/protocol"
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
+import { makeAttachmentStore } from "../attachments/store"
+import { openStore } from "../store/store"
 import {
   openHubLine,
   type Connect,
@@ -534,4 +539,114 @@ test("a read of before that finds no hub keeps the wake timer of a new pairing",
   await clock.advance(5_000)
   expect(sockets).toHaveLength(3)
   await line.stop()
+})
+
+// Bug: the hub keeps the file of a phone message, and the line passed the
+// command to the core with no fetch, so the Mac refused each message with
+// an image as `attachment_unknown` (hub copy spec 5.10).
+test("a message from the phone with an image is refused by the Mac", async () => {
+  const image = new TextEncoder().encode("the bytes of a photo")
+  const id = new Bun.CryptoHasher("sha256").update(image).digest("hex")
+  const asked: (string | null)[] = []
+  const hub = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (request) => {
+      asked.push(request.headers.get("authorization"))
+      return new URL(request.url).pathname === `/v1/runner/files/${id}`
+        ? new Response(image)
+        : new Response("", { status: 404 })
+    },
+  })
+  const folder = mkdtempSync(join(tmpdir(), "runner-line-files-"))
+  const rows = openStore({ folder })
+  const attachments = makeAttachmentStore({ folder, rows: rows.attachments })
+  try {
+    const paired: PairedFile = { ...PAIRED, url: hub.url.origin }
+    const pairing: HubPairing = {
+      ...fakePairing().pairing,
+      line: async () => paired,
+    }
+    const sent: unknown[] = []
+    const sockets: FakeSocket[] = []
+    const thread = crypto.randomUUID()
+    // The core refuses a message whose file the Mac does not hold, as the
+    // thread host does.
+    const withFiles: LineCore = {
+      ...core,
+      attachments,
+      command: async (command) =>
+        (await attachments.open(id)) === null
+          ? {
+              command: command.id,
+              state: "refused",
+              reason: { code: REFUSAL.attachmentUnknown, message: "none" },
+            }
+          : { command: command.id, state: "accepted" },
+    }
+    const line = openHubLine({
+      core: withFiles,
+      pairing,
+      name: "Mac",
+      folder,
+      connect: (_url, authorization, on) => {
+        sockets.push({ on, at: 0, authorization, closed: null })
+        return {
+          send: (text) => sent.push(JSON.parse(text)),
+          close: () => {},
+          terminate: () => {},
+        }
+      },
+      probe: async () => null,
+      timers: fakeClock().timers,
+      log: () => {},
+    })
+    line.start()
+    await settle()
+    await answer(last(sockets), {
+      type: "welcome",
+      version: PROTOCOL_VERSION,
+      hub: PAIRED.hub.id,
+    })
+    const command = crypto.randomUUID()
+    last(sockets).on.message(
+      JSON.stringify({
+        type: "command",
+        command: {
+          id: command,
+          thread,
+          type: "message.send",
+          how: "auto",
+          draft: {
+            id: crypto.randomUUID(),
+            text: "Look at this.",
+            attachments: [
+              { id, name: "photo.png", kind: "image", bytes: image.length },
+            ],
+          },
+        },
+      }),
+    )
+    const receipt = async () => {
+      for (let i = 0; i < 200; i++) {
+        const found = sent.find(
+          (frame) => (frame as { type?: unknown }).type === "receipt",
+        )
+        if (found !== undefined) return found
+        await Bun.sleep(5)
+      }
+      return null
+    }
+    expect(await receipt()).toEqual({
+      type: "receipt",
+      thread,
+      receipt: { command, state: "accepted" },
+    })
+    expect(asked).toEqual([`Bearer ${PAIRED.credential}`])
+    await line.stop()
+  } finally {
+    rows.close()
+    rmSync(folder, { recursive: true, force: true })
+    await hub.stop(true)
+  }
 })

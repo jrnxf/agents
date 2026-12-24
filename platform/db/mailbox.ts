@@ -21,21 +21,38 @@ import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
 import { mailboxCommands } from "./schema"
 
+/** A command that changed state, with the thread of the command. */
+export type MailboxRowChange = MailboxChange & { thread: string }
+
 /** What an event did to the mailbox. */
 export type MailboxResult =
-  | { kind: "moved"; changes: readonly MailboxChange[] }
+  | { kind: "moved"; changes: readonly MailboxRowChange[] }
   | { kind: "refused"; reason: Refusal }
 
 type MailboxRow = typeof mailboxCommands.$inferSelect
 
 /**
- * Moves the mailbox for one event, in one transaction. `device` is the id of
- * the device that sent a stored command (sign-in spec).
+ * The options of one move.
+ * - device: the id of the device that sent a stored command (sign-in spec).
+ * - guard: the event moves a held command only when it is of this runner
+ *   and of this thread. A receipt names the runner of its line, and a take
+ *   back the thread of its path. A command of another runner or thread is
+ *   one that this event cannot see: a receipt changes nothing, and a take
+ *   back gets `mailbox_unknown`.
+ * - cap: a store is refused with `mailbox_full` when the runner holds this
+ *   many commands already, in any state.
  */
+export type MoveOptions = {
+  device?: string
+  guard?: { runner?: string; thread?: string }
+  cap?: number
+}
+
+/** Moves the mailbox for one event, in one transaction. */
 export async function moveMailboxRows(
   db: Db,
   event: MailboxEvent,
-  options: { device?: string } = {},
+  options: MoveOptions = {},
 ): Promise<MailboxResult> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -48,9 +65,32 @@ export async function moveMailboxRows(
       ...(runner === null ? [] : [eq(mailboxCommands.runnerId, runner)]),
       ...(id === null ? [] : [eq(mailboxCommands.id, id)]),
     ]
-    const rows = where.length === 0 ? [] : await lockRows(tx, or(...where))
+    const locked = where.length === 0 ? [] : await lockRows(tx, or(...where))
+    const { guard } = options
+    const rows =
+      guard === undefined
+        ? locked
+        : locked.filter(
+            (row) =>
+              row.id !== id ||
+              ((guard.runner === undefined || row.runnerId === guard.runner) &&
+                (guard.thread === undefined || row.threadId === guard.thread)),
+          )
     const move = moveMailbox(rows.map(heldOf), event)
     if (move.kind === "refused") return move
+    if (
+      event.type === "store" &&
+      options.cap !== undefined &&
+      rows.filter((row) => row.runnerId === event.runner).length >= options.cap
+    ) {
+      return {
+        kind: "refused",
+        reason: {
+          code: MAILBOX_FULL,
+          message: `The mailbox holds ${options.cap} commands for this Mac already.`,
+        },
+      }
+    }
     for (const change of move.changes) {
       const done = await write(tx, event, change, move.mailbox, options.device)
       if (!done) {
@@ -63,7 +103,17 @@ export async function moveMailboxRows(
         }
       }
     }
-    return { kind: "moved", changes: move.changes }
+    const threads = new Map(rows.map((row) => [row.id, row.threadId]))
+    if (event.type === "store") {
+      threads.set(event.command.id, event.command.thread)
+    }
+    return {
+      kind: "moved",
+      changes: move.changes.map((change) => ({
+        ...change,
+        thread: threads.get(change.command) ?? "",
+      })),
+    }
   })
 }
 
@@ -132,6 +182,80 @@ export async function countWaiting(
       .groupBy(mailboxCommands.threadId),
   )
   return new Map(rows.map((row) => [row.thread, Number(row.count)]))
+}
+
+/**
+ * The refusal of a store when the runner holds `cap` commands already (hub
+ * copy spec 5.8). `POST /v1/threads/:thread/commands` answers it with 429.
+ */
+export const MAILBOX_FULL = "mailbox_full"
+
+/** A command that the mailbox holds, as the hub stored it. */
+export type HeldRow = {
+  /** The JSON of the command as the hub stored it, `from` too. */
+  command: unknown
+  thread: string
+  runner: string
+  state: string
+  reason: Refusal | null
+}
+
+/** One command of the mailbox by its id, or null. */
+export async function readHeldCommand(
+  db: Db,
+  id: string,
+): Promise<HeldRow | null> {
+  const [row] = await run(
+    db.orm
+      .select({
+        command: mailboxCommands.command,
+        thread: mailboxCommands.threadId,
+        runner: mailboxCommands.runnerId,
+        state: mailboxCommands.state,
+        reason: mailboxCommands.reason,
+      })
+      .from(mailboxCommands)
+      .where(eq(mailboxCommands.id, id)),
+  )
+  if (row === undefined) return null
+  return { ...row, reason: (row.reason as Refusal | null) ?? null }
+}
+
+/**
+ * The runner of a `thread.create` of `thread` that the mailbox holds, or
+ * null. A thread that its runner has not made yet has no copy, so a second
+ * command of it finds its runner here.
+ */
+export async function readHeldCreate(
+  db: Db,
+  thread: string,
+): Promise<string | null> {
+  const rows = await run(
+    db.orm
+      .select({
+        runner: mailboxCommands.runnerId,
+        command: mailboxCommands.command,
+      })
+      .from(mailboxCommands)
+      .where(eq(mailboxCommands.threadId, thread))
+      .orderBy(asc(mailboxCommands.position)),
+  )
+  const create = rows.find((row) => {
+    const command = row.command as { type?: unknown } | null
+    return command?.type === "thread.create"
+  })
+  return create?.runner ?? null
+}
+
+/** Each runner with a command that the hub sent and that has no receipt. */
+export async function readSentRunners(db: Db): Promise<string[]> {
+  const rows = await run(
+    db.orm
+      .selectDistinct({ runner: mailboxCommands.runnerId })
+      .from(mailboxCommands)
+      .where(eq(mailboxCommands.state, "sent")),
+  )
+  return rows.map((row) => row.runner)
 }
 
 // Writes one change. False when a stored command lost a race with another

@@ -161,7 +161,12 @@ function readTurn(
       typeof message?.text === "string"
         ? cut(message.text, messageLimit)
         : null,
-    ...(message?.from === undefined ? {} : { from: message.from }),
+    // A message from a device of the owner is the owner's words, so it has
+    // no `from` here, as a message typed on the Mac (hub copy spec 6.1.4).
+    ...(message?.from === undefined ||
+    (message.from as { kind?: unknown } | null)?.kind === "device"
+      ? {}
+      : { from: message.from }),
     answer: answer === null ? null : cut(answer, answerLimit),
     status,
   }

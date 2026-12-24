@@ -64,6 +64,23 @@ export async function storeMachine(
   )
 }
 
+/**
+ * The removal mark of a runner that opened a line, or null for a runner
+ * that never did (hub copy spec 5.9).
+ */
+export async function readRunnerRemoval(
+  db: Db,
+  runner: string,
+): Promise<{ removedAt: Date | null } | null> {
+  const [row] = await run(
+    db.orm
+      .select({ removedAt: hubRunners.removedAt })
+      .from(hubRunners)
+      .where(eq(hubRunners.id, runner)),
+  )
+  return row ?? null
+}
+
 /** The seen mark of the hub for each of these threads that has one. */
 export async function readSeenMarks(
   db: Db,
