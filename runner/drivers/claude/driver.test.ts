@@ -939,10 +939,11 @@ describe("the Claude driver", () => {
   // end of the line. The cause can hold the password of a proxy URL, which
   // Claude Code prints as it is, with no escape (claude 2.1.332).
   const failed = "Claude Code returned an error result: "
-  const head = `${failed}Invalid proxy URL in HTTPS_PROXY: "`
+  const headOf = (key: string) => `${failed}Invalid proxy URL in ${key}: "`
+  const head = headOf("HTTPS_PROXY")
   const tail = '" cannot be parsed as a URL.'
-  const proxy = (value: string) =>
-    `${head}${value}${tail}\nProxy settings must be a complete URL including the scheme, e.g. "http://proxy.example.com:8080".\nFix or unset HTTPS_PROXY and restart Claude Code.`
+  const proxy = (value: string, key = "HTTPS_PROXY") =>
+    `${headOf(key)}${value}${tail}\nProxy settings must be a complete URL including the scheme, e.g. "http://proxy.example.com:8080".\nFix or unset ${key} and restart Claude Code.`
   const kept = `${failed}git@github.com:org/repo and ssh://git@host.example.com/org/repo are not reachable`
   test.each([
     [
@@ -989,6 +990,21 @@ describe("the Claude driver", () => {
       "no scheme and no quotes",
       `${failed}could not reach user:fixture-secret@proxy.example.com:8080`,
       `${failed}could not reach user:[redacted]@proxy.example.com:8080`,
+    ],
+    [
+      "a value with no @",
+      proxy("http://proxy.example.com:99999/?token=fixture-secret"),
+      `${head}[redacted]${tail}`,
+    ],
+    [
+      "a lowercase key",
+      proxy("http://user:fixture/secret@proxy.example.com:8080", "https_proxy"),
+      `${headOf("https_proxy")}[redacted]@proxy.example.com:8080${tail}`,
+    ],
+    [
+      "a URL password outside the proxy line",
+      `${failed}could not reach https://user:fixture-secret@host.example.com`,
+      `${failed}could not reach https://user:[redacted]@host.example.com`,
     ],
     ["a git address, kept as it is", kept, kept],
   ])(
