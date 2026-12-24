@@ -6,11 +6,13 @@
 // out of scope.
 //
 //   bun scripts/build-runner.ts [--out dist/runner]
-//     [--target arm64|x64|linux-x64|linux-arm64] [--build <id>]
+//     [--target arm64|x64|linux-x64|linux-arm64]... [--build <id>] [--sums]
 //
 // `arm64` and `x64` are the Mac targets. With no `--target`, it builds both
 // Mac targets. `--build` names the build in the log of the runner. It
 // defaults to the commit of the checkout.
+// `--target` may repeat. `--sums` also writes `SHA256SUMS` in the out
+// folder, in the format of `sha256sum`, for the release (runner issue 35).
 //
 // The Agent SDK finds its Claude Code CLI with `require.resolve`, which
 // fails inside a compiled binary: measured on 2026-12-20, the binary threw
@@ -35,7 +37,7 @@ import {
   rmSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 
 type Os = "darwin" | "linux"
@@ -220,11 +222,12 @@ if (import.meta.main) {
   const { values } = parseArgs({
     options: {
       out: { type: "string", default: join(root, "dist", "runner") },
-      target: { type: "string" },
+      target: { type: "string", multiple: true },
       build: { type: "string" },
+      sums: { type: "boolean", default: false },
     },
   })
-  const names = values.target === undefined ? ["arm64", "x64"] : [values.target]
+  const names = values.target ?? ["arm64", "x64"]
   const chosen = names.map((name) => {
     const target = targets[name]
     if (target === undefined) {
@@ -235,8 +238,22 @@ if (import.meta.main) {
     return target
   })
   const build = values.build ?? (await commit())
+  const out = resolve(values.out)
+  const files: string[] = []
   for (const { os, cpu } of chosen) {
-    const file = await buildRunner({ out: resolve(values.out), os, cpu, build })
+    const file = await buildRunner({ out, os, cpu, build })
+    files.push(file)
     console.log(file)
+  }
+  if (values.sums) {
+    // One file at a time: each binary is about 200 MiB.
+    let sums = ""
+    for (const file of files) {
+      const bytes = await Bun.file(file).bytes()
+      const hash = createHash("sha256").update(bytes).digest("hex")
+      sums += `${hash}  ${basename(file)}\n`
+    }
+    await Bun.write(join(out, "SHA256SUMS"), sums)
+    console.log(join(out, "SHA256SUMS"))
   }
 }
