@@ -278,17 +278,20 @@ test("a server that pings and never welcomes is dropped and tried again", async 
 test("a wake waits for the backoff", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
-  // Six refused upgrades: the next wait of the backoff is about 60s.
+  // Six refused upgrades: the next wait of the backoff is about 5s.
   for (let i = 0; i < 6; i++) {
     await refuseUpgrade(sockets)
     await waitForConnect(clock, sockets)
   }
   await refuseUpgrade(sockets)
   const before = sockets.length
+  const refused = clock.mono()
   clock.sleep(10 * 60_000)
   // The next tick of the 5s timer finds the sleep.
   await clock.advance(5_000)
   expect(sockets).toHaveLength(before + 1)
+  // The wake connected, not the backoff: its wait of about 5s ends later.
+  expect(last(sockets).at).toBeLessThan(refused + 4_999)
 
   // A wake with a line that died in the sleep: no close event came.
   await welcome(last(sockets))
@@ -317,7 +320,7 @@ test("a sleep of 14s is no wake, and a sleep of 16s is one", async () => {
   await line.stop()
 })
 
-test("the backoff grows past 60s", async () => {
+test("the backoff grows to 5s", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
   const waits: number[] = []
@@ -326,29 +329,90 @@ test("the backoff grows past 60s", async () => {
     waits.push(await waitForConnect(clock, sockets))
   }
   // Full jitter with a random of almost 1: each wait is just under its cap.
-  expect(waits.slice(0, 3)).toEqual([999, 1_999, 3_999])
-  expect(Math.max(...waits)).toBe(59_999)
-  expect(waits.slice(-3)).toEqual([59_999, 59_999, 59_999])
+  expect(waits.slice(0, 4)).toEqual([999, 1_999, 3_999, 4_999])
+  expect(Math.max(...waits)).toBe(4_999)
+  expect(waits.slice(-3)).toEqual([4_999, 4_999, 4_999])
   await line.stop()
 })
 
-test("the backoff does not reset after a line stays open for 60s", async () => {
+// Full jitter, not equal jitter: a wait can be 0, so many runners spread
+// over the whole step after a restart.
+test("each wait is random from 0 up to the cap of its step", async () => {
+  const { line, clock, sockets } = startLine()
+  clock.clock.random = 0.5
+  await settle()
+  const waits: number[] = []
+  for (let i = 0; i < 5; i++) {
+    await refuseUpgrade(sockets)
+    waits.push(await waitForConnect(clock, sockets))
+  }
+  expect(waits).toEqual([500, 1_000, 2_000, 2_500, 2_500])
+  await line.stop()
+})
+
+/** The line got its `welcome`, stays open for `ms`, then closes with `code`. */
+async function openFor(
+  clock: ReturnType<typeof fakeClock>,
+  sockets: FakeSocket[],
+  ms: number,
+  code: number,
+) {
+  const socket = last(sockets)
+  await welcome(socket)
+  await clock.advance(ms)
+  socket.on.close(code, true)
+  await settle()
+}
+
+// Bug: a line that drops after less than 60s keeps the backoff, so the try
+// after a hub restart can wait up to 60s (issue 16).
+test("the backoff resets at welcome", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
   for (let i = 0; i < 8; i++) {
     await refuseUpgrade(sockets)
     await waitForConnect(clock, sockets)
   }
-  const socket = last(sockets)
-  await welcome(socket)
-  for (let i = 0; i < 3; i++) {
-    await clock.advance(20_000)
-    socket.on.message(JSON.stringify({ type: "pong" }))
-  }
-  socket.on.close(1001, true)
-  await settle()
-  // The first wait again: at most 1s.
+  // A restart of the hub, 5s after the `welcome`: the first wait again.
+  await openFor(clock, sockets, 5_000, 1001)
   expect(await waitForConnect(clock, sockets)).toBe(999)
+  await line.stop()
+})
+
+test("a close with 4400 after welcome keeps the backoff", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  for (let i = 0; i < 8; i++) {
+    await refuseUpgrade(sockets)
+    await waitForConnect(clock, sockets)
+  }
+  // A line open for 30s: a close with 1001 would reset the backoff.
+  await openFor(clock, sockets, 30_000, 4400)
+  expect(await waitForConnect(clock, sockets)).toBe(4_999)
+  await openFor(clock, sockets, 30_000, 1013)
+  expect(await waitForConnect(clock, sockets)).toBe(4_999)
+  await line.stop()
+})
+
+// Bug: a reset at each `welcome` lets a hub that welcomes each line and
+// closes it at once get a try each 0.5s, whatever the close code.
+test("a hub that closes each line at once after welcome gets the growing wait", async () => {
+  const { line, clock, sockets } = startLine()
+  await settle()
+  await refuseUpgrade(sockets)
+  const waits = [await waitForConnect(clock, sockets)]
+  // Each line lives just under the 5s of the reset.
+  const lines: [ms: number, code: number][] = [
+    [0, 1001],
+    [0, 1000],
+    [4_999, 1001],
+    [4_999, 1000],
+  ]
+  for (const [ms, code] of lines) {
+    await openFor(clock, sockets, ms, code)
+    waits.push(await waitForConnect(clock, sockets))
+  }
+  expect(waits).toEqual([999, 1_999, 3_999, 4_999, 4_999])
   await line.stop()
 })
 

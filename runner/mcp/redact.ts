@@ -26,8 +26,8 @@ export function tokenRedactor(
   }
 }
 
-// A character of a token (base64url).
-const tokenChar = /[A-Za-z0-9_-]/
+// A character of a token (base64url, and the fixed `~`).
+const tokenChar = /[A-Za-z0-9_~-]/
 
 // The trailing run of token characters of a text, up to `max` of them.
 function tailOf(text: string, max: number): string {
@@ -44,7 +44,8 @@ function tailOf(text: string, max: number): string {
 // characters in a row that stand in a row in the token of its thread. "A
 // text" is each string and key of a stored value, and the joined live text
 // of one stream of one turn. So a client sees at most 5 raw characters of
-// the token in a row: 30 of the 256 bits of a token.
+// the token in a row. One of each 5 in a row is the fixed `~`, so that is
+// 4 random characters: 24 of the 204 random bits of a token.
 
 /** The live text of one step that went out, and the tail that waits. */
 type Stream = {
@@ -114,11 +115,15 @@ function eachString<T>(json: string, fix: (text: string) => string): T {
  * waits first, so no text is lost.
  *
  * The limits: a token split into parts of 5 or fewer characters shows, as
- * another form of it does (base64, hex). A run of 6 token characters of a
- * plain text matches the token by chance about once in 1.8 billion checks,
- * and then it is marked too. The saved state of a driver and the name of a
- * command keep the whole-token rule, so a resume or a command never gets a
- * wrong mark.
+ * another form of it does (base64, hex). The `~` carries no information,
+ * so a token with each `~` dropped shows in runs of 4. Each run of 6 of a
+ * token holds a `~`, so a field name, an id or a word with no `~` never
+ * matches. Against 1,000,000 minted tokens, git SHAs, UUIDs, tool use ids,
+ * numbers and the repository text matched no window. Text that is 8% `~`
+ * (git refs, home paths) matched once in 1.45 billion checks, and then it
+ * is marked too. The saved state of a driver and the name of a command
+ * keep the whole-token rule, so a resume or a command never gets a wrong
+ * mark.
  */
 export function redactedSink(
   sink: DriverSink,

@@ -283,6 +283,15 @@ type Live = {
    * and an approved ExitPlanMode.
    */
   mode: string | null
+  /**
+   * The mode of `options` when the agent took plan by itself in this
+   * process. When the agent leaves plan, `options` takes the mode that
+   * Claude Code reports. Only a process that started with no mode and has
+   * no `prePlan` goes back to no mode. In a process that started with no
+   * mode, a `prePlan` mode means the owner gave it a mode later, so the
+   * reported mode stays. It clears when the agent leaves plan.
+   */
+  prePlan?: ClaudeThreadOptions["mode"]
   /** The folder of the copies in `additionalDirectories` of the process. */
   files: string | null
   /** The process loaded the project and local settings of the folder. */
@@ -1414,14 +1423,22 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           isClaudeMode(mode) &&
           mode !== q.options.mode
         ) {
-          // A process that started with no mode and leaves the plan mode
-          // that it took goes back to no mode, as the setting does. So the
-          // next message of the owner joins it, and its tasks live on.
-          const { mode: plan, ...rest } = q.options
-          q.options =
-            plan === "plan" && options.mode === undefined
-              ? rest
-              : { ...q.options, mode }
+          // The options take the mode that Claude Code reports, so a later
+          // change of the owner compares with the true mode. A process that
+          // started with no mode and leaves the plan mode that it took goes
+          // back to no mode, as the setting does, unless the owner gave it a
+          // mode before that plan (`prePlan`). So the next message of the
+          // owner joins it, and its tasks live on.
+          const { mode: was, ...noMode } = q.options
+          let next: ClaudeThreadOptions["mode"] = mode
+          if (mode === "plan") q.prePlan = was
+          else if (was === "plan") {
+            if (q.prePlan === undefined && options.mode === undefined) {
+              next = undefined
+            }
+            q.prePlan = undefined
+          }
+          q.options = next === undefined ? noMode : { ...noMode, mode: next }
           sink.modeChanged(mode)
         }
         if (
