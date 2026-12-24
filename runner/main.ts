@@ -231,6 +231,7 @@ async function makeDriver(
         sink,
         path,
         cwd: place.folder ?? homedir(),
+        folderless: place.folder === undefined,
         records,
         models: codexModels,
         // A new driver of the thread gets a new token (tools for threads
