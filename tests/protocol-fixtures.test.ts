@@ -6,6 +6,7 @@ import {
   checkEvent,
   commandSchema,
   entrySchema,
+  fileAnswerSchema,
   followEntries,
   gapFrameSchema,
   historyPageSchema,
@@ -42,6 +43,7 @@ const schemas: Record<string, z.ZodType> = {
   gap: gapFrameSchema,
   history: historyPageSchema,
   search: searchAnswerSchema,
+  "file-list": fileAnswerSchema,
 }
 
 function lines(file: string): unknown[] {

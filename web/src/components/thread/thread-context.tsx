@@ -14,6 +14,8 @@ export type ThreadViewContext = {
   now: number
   /** The turns of the view, for the steps that Spent counts. */
   turns: readonly ThreadTurn[]
+  /** Scrolls the conversation to its end, for a send from the panel. */
+  toEnd: () => void
 }
 
 const Context = React.createContext<ThreadViewContext | null>(null)
