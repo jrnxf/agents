@@ -241,17 +241,29 @@ export function ConversationContent({
         )
         // A ctrl+press gives a menu of the main button at once, and its drag
         // can go on. So the press stops holding, and a scroll up counts only
-        // when the view is not at its end after it. A right press or the menu
-        // key during a drag gives a menu of another button.
+        // after a move of the pointer since the last scroll event, and when
+        // the view is not at its end after it. A right press or the menu key
+        // during a drag gives a menu of another button.
         window.addEventListener(
           "contextmenu",
           (menu) => {
             if (menu.button !== 0 || held.current !== release) return
             held.current = null
             let top = view.scrollTop
+            // A move with no button held ends the press, so a move here is
+            // a drag. A scroll that the layout makes comes with no move.
+            let moved = false
+            window.addEventListener(
+              "pointermove",
+              () => {
+                moved = true
+              },
+              on,
+            )
             const scroll = () => {
               const end = view.scrollHeight - view.clientHeight - view.scrollTop
-              if (view.scrollTop < top - 0.5 && end > 0.5) owner(view)
+              if (moved && view.scrollTop < top - 0.5 && end > 0.5) owner(view)
+              moved = false
               top = view.scrollTop
             }
             view.addEventListener("scroll", scroll, { signal: release.signal })
