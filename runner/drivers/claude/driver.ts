@@ -1448,7 +1448,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         .initializationResult()
         .then((result) => commandList.rows(result.commands))
         .catch((error: unknown) => {
-          if (commandsFailed) return
+          if (q.abort.signal.aborted || commandsFailed) return
           commandsFailed = true
           console.error("The slash menu could not read the commands.", error)
         })
