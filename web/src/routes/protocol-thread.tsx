@@ -18,6 +18,7 @@ import {
   RunnerDownNotice,
   useRunnerView,
 } from "@/components/runner-state"
+import { TerminalDrawer } from "@/components/thread/terminal-drawer"
 import { ThreadActionsProvider } from "@/components/thread/thread-actions"
 import { ThreadCards } from "@/components/thread/thread-cards"
 import { ThreadComposer } from "@/components/thread/thread-composer"
@@ -126,6 +127,7 @@ export function ProtocolThreadPage({
           summaries={summaries}
         />
       ),
+      terminal: <TerminalDrawer client={client} threadId={threadId} />,
     }),
     [client, threadId, summaries],
   )
