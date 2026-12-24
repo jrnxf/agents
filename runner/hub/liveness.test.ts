@@ -285,10 +285,13 @@ test("a wake waits for the backoff", async () => {
   }
   await refuseUpgrade(sockets)
   const before = sockets.length
+  const refused = clock.mono()
   clock.sleep(10 * 60_000)
   // The next tick of the 5s timer finds the sleep.
   await clock.advance(5_000)
   expect(sockets).toHaveLength(before + 1)
+  // The wake connected, not the backoff: its wait of about 5s ends later.
+  expect(last(sockets).at).toBeLessThan(refused + 4_999)
 
   // A wake with a line that died in the sleep: no close event came.
   await welcome(last(sockets))
@@ -329,6 +332,21 @@ test("the backoff grows to 5s", async () => {
   expect(waits.slice(0, 4)).toEqual([999, 1_999, 3_999, 4_999])
   expect(Math.max(...waits)).toBe(4_999)
   expect(waits.slice(-3)).toEqual([4_999, 4_999, 4_999])
+  await line.stop()
+})
+
+// Full jitter, not equal jitter: a wait can be 0, so many runners spread
+// over the whole step after a restart.
+test("each wait is random from 0 up to the cap of its step", async () => {
+  const { line, clock, sockets } = startLine()
+  clock.clock.random = 0.5
+  await settle()
+  const waits: number[] = []
+  for (let i = 0; i < 5; i++) {
+    await refuseUpgrade(sockets)
+    waits.push(await waitForConnect(clock, sockets))
+  }
+  expect(waits).toEqual([500, 1_000, 2_000, 2_500, 2_500])
   await line.stop()
 })
 
