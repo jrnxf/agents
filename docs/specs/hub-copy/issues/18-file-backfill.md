@@ -19,7 +19,7 @@ The sender of issue 17 hears only an `ack`. A thread that the hub copied before 
 Two more cases leave the same gap:
 
 - The line drops after the hub took a batch and before its `ack` reached the runner. The `want` of the next line starts after that batch.
-- The runner pairs again with the same hub after a refusal (`signin_required`). A refused pairing names no hub id, so issue 17 lets go of the files of before.
+- The runner pairs again with the same hub after a refusal (`signin_required`). The refused `hub.json` keeps the hub id and name, but the answer of `state()` (`RunnerHub`) drops the id, so issue 17 lets go of the files of before. The cheap fix: a pairing method that returns the hub of `hub.json` for a paired and for a refused file, and the line compares that id with the new one.
 
 ## Acceptance check
 

@@ -946,12 +946,18 @@ test("a runner that pairs with another hub sends its files to that hub only", as
 // Only the entries that an ack of their own log covers name files for the
 // hub.
 test("an image waits while the line is down and goes after the next welcome", async () => {
-  const puts: { path: string; status: number; body: string }[] = []
+  const puts: {
+    path: string
+    status: number
+    auth: string | null
+    body: string
+  }[] = []
   const files = startFileLine(async (request) => {
     const status = puts.length === 0 ? 503 : 201
     puts.push({
       path: new URL(request.url).pathname,
       status,
+      auth: request.headers.get("authorization"),
       body: await request.text(),
     })
     return new Response("{}", { status })
@@ -973,19 +979,28 @@ test("an image waits while the line is down and goes after the next welcome", as
     // The try after the first wait finds no line.
     await Bun.sleep(FILE_RETRY.firstMs + 500)
     expect(puts).toHaveLength(1)
+    expect(files.attachments.held(HUB_OWNER)).toEqual([first.id])
 
+    // A new socket, and no `welcome` yet: still no put.
     await files.clock.advance(60_000)
+    expect(files.sockets.length).toBeGreaterThan(1)
+    await Bun.sleep(100)
+    expect(puts).toHaveLength(1)
+    // The `welcome` alone sends the file: no new ack.
     await files.welcome()
     await until(() => puts.length > 1)
+    await until(() => files.attachments.held(HUB_OWNER).length === 0)
+    expect(files.attachments.held(HUB_OWNER)).toEqual([])
     // The batch of the second entry, then an ack of another log.
     await files.want(thread, 1)
     await files.ack(thread, { log: "log-other", seq: 2 })
     await Bun.sleep(200)
 
     const path = `/v1/runner/files/${first.id}`
+    const auth = `Bearer ${PAIRED.credential}`
     expect(puts).toEqual([
-      { path, status: 503, body: "the bytes of a photo" },
-      { path, status: 201, body: "the bytes of a photo" },
+      { path, status: 503, auth, body: "the bytes of a photo" },
+      { path, status: 201, auth, body: "the bytes of a photo" },
     ])
   } finally {
     await files.stop()

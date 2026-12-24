@@ -158,6 +158,9 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   }
 
   async function sendOne(id: string): Promise<Outcome> {
+    // Before any await: a `forget` while the store opens the file aborts
+    // this signal, so the put never goes to the hub of before.
+    const signal = abort.signal
     const target = options.hub()
     if (target === null) return "pause"
     const opened = await store.open(id)
@@ -179,7 +182,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
         // No redirect: Bun follows a 307 to another origin with the body,
         // so the bytes would leave for a server that is not the hub.
         redirect: "error",
-        signal: abort.signal,
+        signal,
       })
     } catch {
       return "retry"

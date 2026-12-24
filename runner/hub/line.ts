@@ -1179,7 +1179,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       const before = await pairing.state()
       const after = await pairing.pair(body)
       // Another hub: the files of the hub of before go to no hub. A refused
-      // pairing names no hub id, so its files go to no hub either.
+      // `hub.json` keeps its hub id, but the answer of `state()` drops it,
+      // so the files of a refused pairing go to no hub either.
       const was = before.state === "paired" ? before.hub.id : null
       const now = after.state === "paired" ? after.hub.id : null
       if (was === null || was !== now) files?.forget()
