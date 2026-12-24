@@ -219,7 +219,7 @@ export type ThreadTurn = {
    * steps.
    */
   answer: { lead: string; body: string; streaming: boolean } | null
-  /** The stop line, the limit line and the refusal line, in that order. */
+  /** The refusal lines, the merge lines, the limit line and the stop line, in that order. */
   lines: ThreadLine[]
   /**
    * The last of `lines` came with the end of the turn: the limit line or
