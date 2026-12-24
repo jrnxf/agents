@@ -493,6 +493,9 @@ function permissionModeOf(message: SDKMessage): string | null {
 /** The hook matcher of the runner tools: `mcp__thread__send` and the rest. */
 const TOOL_MATCHER = `^mcp__(${TOOL_SERVERS.join("|")})__`
 
+/** The plan mode of Claude Code. */
+const PLAN_MODE = "plan" satisfies PermissionMode
+
 /** The narrower of two modes. A mode with no rank counts as the narrowest. */
 function narrowest(known: string | null, mode: string): string {
   if (known === null) return mode
@@ -680,7 +683,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // approved ExitPlanMode would change nothing. Claude Code takes a
       // deny of it as "keep planning". A plan that the agent took by itself
       // still asks: `q.options.mode` follows the agent, the owner mode not.
-      if (toolName === "ExitPlanMode" && config.ownerMode?.() === "plan") {
+      if (toolName === "ExitPlanMode" && config.ownerMode?.() === PLAN_MODE) {
         return {
           behavior: "deny",
           message:
@@ -1472,8 +1475,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           // owner joins it, and its tasks live on.
           const { mode: was, ...noMode } = q.options
           let next: ClaudeThreadOptions["mode"] = mode
-          if (mode === "plan") q.prePlan = was
-          else if (was === "plan") {
+          if (mode === PLAN_MODE) q.prePlan = was
+          else if (was === PLAN_MODE) {
             if (q.prePlan === undefined && options.mode === undefined) {
               next = undefined
             }
