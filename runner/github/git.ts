@@ -98,6 +98,8 @@ const HOOK_KEY = /^hook\.(.*)\.(?:command|event)$/s
  * An agent that adds a hook in that gap can still run it: a review won the
  * race on the old upstream ref write 40 of 40 times at a 300-700µs delay.
  * So `setUpstream` writes config keys, not a ref, and fires no hook event.
+ * The `init` and `fetch` of the temporary bare repo still write refs, so a
+ * hook that an agent adds to the global config in the gap still runs.
  */
 export function hooksOff(
   listed: string,
@@ -149,9 +151,11 @@ async function git(
     GIT_WORK_TREE: undefined,
     GIT_OBJECT_DIRECTORY: undefined,
     GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-    // An inherited `-c hook.<name>.enabled=true` wins over `hooksOff`.
-    GIT_CONFIG_PARAMETERS: undefined,
     ...more.env,
+    // An inherited `-c hook.<name>.enabled=true` wins over `hooksOff`, and
+    // `GIT_CONFIG` points the list call of `git config` at another file.
+    GIT_CONFIG_PARAMETERS: undefined,
+    GIT_CONFIG: undefined,
     // ssh and a credential helper come from a trusted folder too.
     PATH: trustedPath(),
     GIT_TERMINAL_PROMPT: "0",

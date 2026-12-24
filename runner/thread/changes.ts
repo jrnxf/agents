@@ -143,8 +143,10 @@ async function git(
 ): Promise<{ code: number; out: string; err: string }> {
   const env = {
     ...process.env,
-    // An inherited `-c` wins over `hooksOff` and `noFilters`.
+    // An inherited `-c` wins over `hooksOff` and `noFilters`, and
+    // `GIT_CONFIG` points the list call of `git config` at another file.
     GIT_CONFIG_PARAMETERS: undefined,
+    GIT_CONFIG: undefined,
     // A program that git runs comes from a trusted folder too.
     PATH: trustedPath(),
     // Git takes no optional lock of the index. `diff.autoRefreshIndex=false`
