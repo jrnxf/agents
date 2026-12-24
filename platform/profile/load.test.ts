@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test"
 
 import {
+  MOVE_PROFILE_ERROR,
   readProfile,
   TWO_PROFILE_FILES_ERROR,
   type ProfileRead,
@@ -84,6 +85,17 @@ test("the first profile of the spec loads, with its limits", async () => {
 
 test("a repository with no profile file has none", async () => {
   expect(await load({ "README.md": "hi" })).toEqual({ kind: "none" })
+})
+
+test("a repository whose profile is still in the old folder gets the move reason, not none", async () => {
+  for (const name of ["profile.jsonc", "profile.json", "Containerfile"]) {
+    expect(await reasons({ [`.agents/${name}`]: "{}" })).toEqual([
+      MOVE_PROFILE_ERROR,
+    ])
+  }
+  expect(await load({ ".agents/skills/x/SKILL.md": "hi" })).toEqual({
+    kind: "none",
+  })
 })
 
 test("a repository with both profile files gets the two-file error", async () => {

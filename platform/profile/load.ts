@@ -27,6 +27,16 @@ export const PROFILE_FILE_MAX_BYTES = 64 * 1024
 export const TWO_PROFILE_FILES_ERROR = `Two profile files in ${PROFILE_DIR}/: keep one`
 
 /**
+ * The folder of the profile files before the rename (the tiller identifiers
+ * spec, section 5.8). The loader never reads a file there: it only sees
+ * whether one is there, so a repository that has not moved its folder gets
+ * a reason that names the move, not "no profile".
+ */
+export const OLD_PROFILE_DIR = ".agents"
+
+export const MOVE_PROFILE_ERROR = `The profile files are in ${OLD_PROFILE_DIR}/, and tiller reads only ${PROFILE_DIR}/: move them to ${PROFILE_DIR}/ and approve the profile again`
+
+/**
  * The bytes of files of the repository at the commit that the caller reads,
  * by their paths from the root, in the order of `paths`: null when the
  * commit has no such file.
@@ -64,10 +74,10 @@ export type ProfileRead =
 export async function readProfile(
   read: ReadRepositoryFiles,
 ): Promise<ProfileRead> {
-  const [jsonc = null, json = null, image = null] = await read([
-    `${PROFILE_DIR}/profile.jsonc`,
-    `${PROFILE_DIR}/profile.json`,
-    `${PROFILE_DIR}/${CONTAINERFILE_NAME}`,
+  const names = [...PROFILE_FILE_NAMES, CONTAINERFILE_NAME]
+  const [jsonc = null, json = null, image = null, ...old] = await read([
+    ...names.map((name) => `${PROFILE_DIR}/${name}`),
+    ...names.map((name) => `${OLD_PROFILE_DIR}/${name}`),
   ])
   if (jsonc !== null && json !== null) {
     return {
@@ -84,7 +94,15 @@ export async function readProfile(
         ? ["profile.json", json]
         : null
   if (found === null) {
-    if (image === null) return { kind: "none" }
+    if (image === null) {
+      if (old.every((file) => file === null)) return { kind: "none" }
+      return {
+        kind: "invalid",
+        reasons: [MOVE_PROFILE_ERROR],
+        files: null,
+        hash: null,
+      }
+    }
     return {
       kind: "invalid",
       reasons: [
