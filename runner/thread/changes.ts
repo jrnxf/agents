@@ -160,8 +160,9 @@ async function git(
     },
   })
   if (typeof input === "string" && child.stdin !== undefined) {
-    void child.stdin.write(input)
-    void child.stdin.end()
+    // Git can exit before it reads all of its input. The EPIPE is no crash.
+    void Promise.resolve(child.stdin.write(input)).catch(() => {})
+    void Promise.resolve(child.stdin.end()).catch(() => {})
   }
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
@@ -379,8 +380,13 @@ export function parseDiff(out: string): Map<string, DiffFile> {
 /**
  * Drops each binary row whose work tree file hashes to its old blob: its
  * only change is its time. One `git hash-object` call hashes them all, with
- * no filter. A path that `--stdin-paths` cannot take (one that starts with
- * `"`, or holds a line break) keeps its row. When git fails, every row stays.
+ * the conversions of the diff (eol, ident, encoding). No filter driver
+ * runs, because `config` turns the drivers off, as for the diff. Only plain
+ * files at or under `COUNT_LIMIT_BYTES` are hashed, `COUNT_BUDGET_BYTES` in
+ * all, so a big file cannot make each read time out. Every other file keeps
+ * its row. So does a path that `--stdin-paths` cannot take: one that starts
+ * with `"`, holds a line break or ends in a CR. When git fails, every row
+ * stays.
  */
 async function dropSameBinaries(
   top: string,
@@ -392,17 +398,34 @@ async function dropSameBinaries(
   for (const diff of diffs) {
     for (const file of diff?.values() ?? []) {
       if (file.binaryFrom === undefined) continue
-      if (file.path.startsWith('"') || file.path.includes("\n")) continue
-      paths.add(file.path)
+      const { path } = file
+      if (path.startsWith('"') || path.includes("\n") || path.endsWith("\r"))
+        continue
+      paths.add(path)
     }
   }
   if (paths.size === 0) return
-  const list = [...paths]
+  // As countAll does: plain files only, each within the size limit, and all
+  // within the byte budget.
+  const infos = await Promise.all(
+    [...paths].map((path) => lstat(join(top, path)).catch(() => null)),
+  )
+  if (signal.aborted) throw new ChangesTimeout()
+  const list: string[] = []
+  let budget = COUNT_BUDGET_BYTES
+  for (const [i, path] of [...paths].entries()) {
+    const info = infos[i]
+    if (info === null || info === undefined || !info.isFile()) continue
+    if (info.size > COUNT_LIMIT_BYTES || info.size > budget) continue
+    budget -= info.size
+    list.push(path)
+  }
+  if (list.length === 0) return
   let hashed: { code: number; out: string }
   try {
     hashed = await git(
       top,
-      ["hash-object", "--no-filters", "--stdin-paths"],
+      ["hash-object", "--stdin-paths"],
       signal,
       `${list.join("\n")}\n`,
       config,

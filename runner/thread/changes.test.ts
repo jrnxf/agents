@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, jest, test } from "bun:test"
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -137,6 +138,32 @@ describe("readChanges", () => {
       { path: "c.bin", added: 0, removed: 0, binary: true },
     ])
     expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(true)
+  })
+
+  test("keeps a touched binary file whose eol conversion changes it, and runs no clean filter", async () => {
+    // `git diff` applies the conversion of the `text` attribute, so a hash of
+    // the raw bytes matches the old blob and would drop a real change.
+    const folder = repository()
+    writeFileSync(join(folder, "b.norm"), Buffer.from("\0a\r\nb\r\n"))
+    git(folder, "add", "b.norm")
+    git(folder, "commit", "-q", "-m", "crlf")
+    writeFileSync(join(folder, ".gitattributes"), "*.norm text filter=x\n")
+    git(folder, "add", ".gitattributes")
+    git(folder, "commit", "-q", "-m", "attributes")
+    const marker = join(folder, ".git", "filter-ran")
+    git(folder, "config", "filter.x.clean", `touch "${marker}" && cat`)
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "b.norm"), past, past)
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([
+      { path: "b.norm", added: 0, removed: 0, binary: true },
+    ])
+    expect(existsSync(marker)).toBe(false)
+    // The filter is live: a plain hash-object runs it.
+    git(folder, "hash-object", "b.norm")
+    expect(existsSync(marker)).toBe(true)
   })
 
   test("after a commit, the branch view keeps the file and the uncommitted view empties", async () => {
