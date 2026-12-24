@@ -580,6 +580,17 @@ describe("the server on the Unix socket", () => {
     expect(made.status).toBe(403)
     expect(((await made.json()) as { code?: string }).code).toBe("from_refused")
     expect(h.core.threads()).toEqual([])
+    // Only the hub writes a device `from`: an app on the Mac cannot claim
+    // the owner's phone.
+    const device = { kind: "device", device: other, name: "x", client: "x" }
+    expect(
+      (
+        await h.post(`/v1/threads/${forged}/commands`, {
+          ...create(forged, "Push."),
+          from: device,
+        })
+      ).status,
+    ).toBe(403)
 
     const thread = crypto.randomUUID()
     const first = await h.post(

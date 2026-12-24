@@ -42,6 +42,7 @@ import { hookRoutes } from "./routes/hooks"
 import { hubFileRoutes } from "./routes/hub-files"
 import { infoRoutes } from "./routes/info"
 import { machineRoutes } from "./routes/machine"
+import { mailboxRoutes } from "./routes/mailbox"
 import { modelPickRoutes } from "./routes/model-pick"
 import { outcomeRoutes } from "./routes/outcomes"
 import { pushRoutes } from "./routes/push"
@@ -282,6 +283,9 @@ export function defaultRoutes(
     }),
     ...infoRoutes(deps, config.publicOrigin),
     ...(deps.line?.routes ?? []),
+    ...(deps.line === undefined
+      ? []
+      : mailboxRoutes({ db: deps.db, line: deps.line })),
     ...(deps.hubFiles === undefined
       ? []
       : [
