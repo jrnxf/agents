@@ -9,7 +9,14 @@
 // or a cancel: a stop, a closed card and a lost answer never let a command
 // run.
 
-import { readFileSync, realpathSync } from "node:fs"
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join, resolve, sep } from "node:path"
@@ -367,9 +374,10 @@ function trustConfig(cwd: string, untrusted: boolean): Record<string, unknown> {
  * root of its checkout, then, for a linked worktree, its main checkout. Each
  * one by its real path first, then by its given path, with exact, case
  * sensitive keys. The first entry with a `trust_level` decides. A missing
- * file, a file that does not parse, or no entry gives false: the thread
- * folder is trusted. The file can hold tokens, so no other value of it, and
- * no parse error, leaves this function.
+ * file, a file that is not a regular file (`readRegular`), a file that does
+ * not parse, or no entry gives false: the thread folder is trusted. The file
+ * can hold tokens, so no other value of it, and no parse error, leaves this
+ * function.
  */
 function ownerUntrusts(cwd: string, env: NodeJS.ProcessEnv): boolean {
   const given = env["CODEX_HOME"]
@@ -378,9 +386,9 @@ function ownerUntrusts(cwd: string, env: NodeJS.ProcessEnv): boolean {
     : join(env["HOME"] || homedir(), ".codex")
   let projects: unknown
   try {
-    const parsed: unknown = Bun.TOML.parse(
-      readFileSync(join(home, "config.toml"), "utf8"),
-    )
+    const text = readRegular(join(home, "config.toml"))
+    if (text === null) return false
+    const parsed: unknown = Bun.TOML.parse(text)
     projects =
       typeof parsed === "object" && parsed !== null
         ? (parsed as Record<string, unknown>)["projects"]
@@ -419,6 +427,28 @@ function ownerUntrusts(cwd: string, env: NodeJS.ProcessEnv): boolean {
     }
   }
   return false
+}
+
+/**
+ * The text of the file at `path`, or null when it is not a regular file (a
+ * FIFO, a device or a folder): a plain read of a FIFO blocks the runner until
+ * a writer opens it, and a read of `/dev/zero` never ends. Codex refuses the
+ * thread start for such a file too (`thread/start` fails with -32600). The
+ * open follows links, as Codex does, and
+ * does not block on a FIFO. The check reads the file that is open, so the
+ * path cannot change between the check and the read.
+ */
+function readRegular(path: string): string | null {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  try {
+    return fstatSync(fd).isFile() ? readFileSync(fd, "utf8") : null
+  } finally {
+    try {
+      closeSync(fd)
+    } catch {
+      // A failed close keeps the result: the file can only narrow trust.
+    }
+  }
 }
 
 function input(text: string) {
@@ -514,11 +544,6 @@ export function makeCodexDriver(
     log,
   })
   let proc: Proc | null = null
-  // The owner's own Codex trust of the thread folder (`ownerUntrusts`), read
-  // once, at the first process start of the driver: the `thread/start` of a
-  // new thread, or the first `thread/resume` after a restart of the runner.
-  // `inside` is read again at each process start.
-  let ownerUntrusted: boolean | null = null
   let live: Turn | null = null
   const turns = new Map<string, Turn>()
   // The Codex turns that ended. A notification of one of them is late.
@@ -1025,8 +1050,9 @@ export function makeCodexDriver(
       if (refused !== null) throw new Error(refused.reason)
       const { model, mode } = turn.options
       const preset = presetOf(mode)
-      ownerUntrusted ??= ownerUntrusts(config.cwd, env)
-      const untrusted = (config.inside?.() ?? true) || ownerUntrusted
+      // Both are read at each process start, as Codex reads its config.
+      const untrusted =
+        (config.inside?.() ?? true) || ownerUntrusts(config.cwd, env)
       const common = {
         cwd: config.cwd,
         ...(model === "" ? {} : { model }),
