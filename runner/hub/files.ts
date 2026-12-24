@@ -176,6 +176,9 @@ export function createFileSender(options: FileSenderOptions): FileSender {
           "Content-Type": "application/octet-stream",
         },
         body: opened.file,
+        // No redirect: Bun follows a 307 to another origin with the body,
+        // so the bytes would leave for a server that is not the hub.
+        redirect: "error",
         signal: abort.signal,
       })
     } catch {
