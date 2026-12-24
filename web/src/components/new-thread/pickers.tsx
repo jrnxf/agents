@@ -51,7 +51,7 @@ import type {
 
 import type { RepositoryMode, StartAgent } from "@/api/new-thread-view"
 
-function Chevron() {
+export function Chevron() {
   return <ChevronDownIcon aria-hidden className="size-3.5 opacity-60" />
 }
 
@@ -61,7 +61,7 @@ const fixedLabel =
 
 /** The mono name of an agent or a repository in a picker. */
 // oxlint-disable-next-line shadcn/no-arbitrary-values -- the mono face at 11px reads as large as the 12px sans of the foot
-const monoName = "truncate font-mono text-[0.6875rem]"
+export const monoName = "truncate font-mono text-[0.6875rem]"
 
 export function AgentPicker({
   agents,
@@ -217,7 +217,9 @@ export function RepositoryPicker({
             <PromptInputButton
               size="pick"
               className="min-w-0 shrink"
-              data-need={picked === null ? "" : undefined}
+              data-need={
+                picked === null && pick.expected === null ? "" : undefined
+              }
               data-chosen={picked === null ? undefined : ""}
             />
           )
@@ -226,7 +228,18 @@ export function RepositoryPicker({
         {trigger === undefined && (
           <>
             <FolderGit2Icon aria-hidden />
-            {picked === null ? (
+            {picked === null && pick.expected !== null ? (
+              // The list loads: the name that it will likely confirm holds
+              // its width under a skeleton, so the foot does not wrap late.
+              // It is no pick: the value stays empty until the list has it.
+              <span
+                aria-hidden
+                className={cn(monoName, "relative text-transparent")}
+              >
+                {pick.expected}
+                <Skeleton className="absolute inset-0" />
+              </span>
+            ) : picked === null ? (
               <span className="truncate">Select repository</span>
             ) : (
               <span className={monoName}>{picked.name}</span>
