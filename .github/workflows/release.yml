@@ -1,5 +1,6 @@
 # Publishes a release: a version tag on main, a GitHub release that carries
-# the packed app as a .tgz file, and the same file on npm as @jrnxf/agents.
+# the packed app as a .tgz file with the Linux runner binaries and their
+# SHA256SUMS, and the same .tgz file on npm as @jrnxf/agents.
 # docs/release.md has the steps around it.
 #
 # A pushed v* tag starts it. A manual run (workflow_dispatch) publishes a tag
@@ -7,7 +8,8 @@
 #
 # npm and the GitHub release always hold the same bytes. If the release
 # already has the .tgz file, the job publishes that file. Otherwise it packs
-# the tag and makes the release first. It never replaces a release file.
+# the tag, builds the runner binaries and makes the release first. It never
+# replaces a release file.
 #
 # The npm publish uses trusted publishing (OIDC), so no npm token is stored.
 # The trusted publisher on npmjs.com names this file (release.yml) and the
@@ -120,6 +122,13 @@ jobs:
           bun install --frozen-lockfile
           bun pm pack --destination "$RUNNER_TEMP/release"
 
+      # The runner binaries for a machine that the Mac app adds over SSH, with
+      # their checksums (runner issue 35). The release takes them in the same
+      # call as the .tgz file: an immutable release takes no file later.
+      - name: Build the runner binaries
+        if: steps.release.outputs.packed == 'true'
+        run: bun scripts/build-runner.ts --out "$RUNNER_TEMP/runner" --target linux-x64 --target linux-arm64 --sums
+
       # npm publishes the version inside the file, not the one in its name.
       - name: Check the file
         id: file
@@ -149,7 +158,7 @@ jobs:
           if [[ "$VERSION" == *-* ]]; then
             prerelease=(--prerelease)
           fi
-          gh release create "$TAG" "$FILE_PATH" --verify-tag "${prerelease[@]}" --title "$VERSION" \
+          gh release create "$TAG" "$FILE_PATH" "$RUNNER_TEMP"/runner/* --verify-tag "${prerelease[@]}" --title "$VERSION" \
             --notes "Packed from $TAG by the release workflow. Edit these notes to say what changed for a user."
 
       # Trusted publishing needs npm 11.5.1 or later, and a dist-tag change
