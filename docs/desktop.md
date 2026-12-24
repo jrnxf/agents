@@ -2,12 +2,12 @@
 
 The Mac app is a window for the threads of your own Mac. It holds the web UI and a small program, the runner. The runner owns the threads and runs the agents. The app starts the runner and keeps it running.
 
-The app shows the name tiller. Its bundle id, its link scheme, the launch agent and its data folder still use `agents`, until the move of the tiller identifiers spec (`docs/specs/tiller-identifiers/`). That move changes `desktop/identity.ts`, `LINK_SCHEME` in `chat/protocol/link-scheme.ts` and the label list of `runner/launchd/plist.ts`. This page then changes with them.
+The app, its bundle id, its link scheme, the launch agent and its data folders use the name tiller (`docs/specs/tiller-identifiers/`). A rename changes `desktop/identity.ts`, `LINK_SCHEME` in `chat/protocol/link-scheme.ts` and the label list of `runner/launchd/plist.ts`.
 
 | Name today | Where it shows |
 |---|---|
 | `tiller` | The `.app` folder, the menu and the Dock |
-| `Agents` | The data folder of the window, in `~/Library/Application Support` |
+| `tiller` | The data folder of the window, in `~/Library/Application Support` |
 | `co.jrnxf.tiller` | The bundle id |
 | `tiller://` | The link scheme |
 | `co.jrnxf.tiller.runner` | The label of the launch agent |
@@ -152,4 +152,3 @@ With `AGENTS_DESKTOP_APP` set to a package, each hidden app has the process name
 
 - The package has no Developer ID signature and no notarization.
 - The app has no update feed. A new build means a new copy.
-- The name is a placeholder.
