@@ -18,6 +18,7 @@ import {
   hubFrameSchema,
   type IndexThread,
   LINE_CLOSE,
+  type LineEntries,
   type LineMachine,
   type Log,
   MAX_BATCH_ENTRIES,
@@ -41,7 +42,13 @@ import {
   type InfoNext,
   type WelcomeNext,
 } from "./check"
-import { FILE_RETRY, fetchCommandFiles, HubFilesUnavailable } from "./files"
+import {
+  createFileSender,
+  FILE_RETRY,
+  fetchCommandFiles,
+  HubFilesUnavailable,
+  type HubTarget,
+} from "./files"
 import {
   type LineWatch,
   MACHINE_EVERY_MS,
@@ -236,6 +243,8 @@ type Copy = {
   state: string
   /** The seen mark that both sides hold. */
   seen: number
+  /** The batch in flight: its files go to the hub after its `ack`. */
+  sent: Pick<LineEntries, "log" | "entries"> | null
 }
 
 /** One connect: a socket and what it knows of the copy. */
@@ -293,6 +302,24 @@ export function openHubLine(options: HubLineOptions): HubLine {
    * sends again on a new line runs after the first run, not beside it.
    */
   const commands = new Map<string, Promise<void>>()
+  /**
+   * Sends the files that the acked entries name to the hub (hub copy spec
+   * 5.10). None without an attachment store. Its `stop` is for good, as the
+   * runner stops the line only when it exits.
+   */
+  const files =
+    core.attachments === undefined
+      ? null
+      : createFileSender({ store: core.attachments, hub: filesHub, log })
+
+  /**
+   * Where a put of a file goes: the hub of the line that got `welcome`.
+   * With no such line, null, and the sender waits for the next `welcome`.
+   */
+  function filesHub(): HubTarget | null {
+    if (current === null || !current.welcomed) return null
+    return { url: current.paired.url, credential: current.paired.credential }
+  }
 
   function logOnce(line: Connection, key: string, message: string): void {
     if (line.logged.has(key)) return
@@ -665,6 +692,16 @@ export function openHubLine(options: HubLineOptions): HubLine {
         if (copy === undefined) return
         copy.waiting = Math.max(0, copy.waiting - 1)
         copy.hub = each.type === "want" || each.log === copy.log ? each.seq : 0
+        if (each.type === "ack") {
+          // The copy holds the entries of the batch up to `seq`, so the
+          // files that they name go to the hub now. `acked` returns at
+          // once: a file never holds back the next batch (rule 3).
+          const sent = copy.sent
+          copy.sent = null
+          if (sent !== null && sent.log === each.log) {
+            files?.acked(sent.entries.filter((entry) => entry.seq <= each.seq))
+          }
+        }
         pump(line, each.thread, copy)
         return
       }
@@ -887,6 +924,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const go: "go" = next
     void go
     line.welcomed = true
+    // The files that wait for a hub go to this one.
+    files?.resume()
     // The first frame that counts. Each bad `welcome` returned above.
     line.watch?.heard()
     backoff.opened(timers.now())
@@ -936,6 +975,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         summary: json,
         state: "",
         seen: summary.seenSeq ?? 0,
+        sent: null,
       })
     } else {
       known.log = head.id
@@ -1000,6 +1040,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       const batch = nextBatch(thread, read, 0)
       if (batch !== null) {
         copy.waiting++
+        copy.sent = batch
         send(line, batch)
       }
       // After the batch, so the hub never asks again for what the batch
@@ -1135,7 +1176,13 @@ export function openHubLine(options: HubLineOptions): HubLine {
   return {
     state,
     async pair(body) {
-      await pairing.pair(body)
+      const before = await pairing.state()
+      const after = await pairing.pair(body)
+      // Another hub: the files of the hub of before go to no hub. A refused
+      // pairing names no hub id, so its files go to no hub either.
+      const was = before.state === "paired" ? before.hub.id : null
+      const now = after.state === "paired" ? after.hub.id : null
+      if (was === null || was !== now) files?.forget()
       if (running) restart()
       return state()
     },
@@ -1147,6 +1194,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       endWake()
       halt = null
       replaced = false
+      // The files that wait for the hub stay on the Mac.
+      files?.forget()
       return pairing.leave()
     },
     line: () => pairing.line(),
@@ -1165,6 +1214,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       endWake()
       clearWait()
       if (current !== null) close(current, 1000, "stop")
+      // The holds stay: the files go after the next start of the runner.
+      await files?.stop()
     },
   }
 }
