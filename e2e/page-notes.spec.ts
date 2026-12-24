@@ -203,7 +203,8 @@ test("a send request from a page frame sends a message", async ({ page }) => {
   // A press in the clobbering form, with Pick on. The app stays responsive,
   // and the pick has a plain path. The form clobbers the checks of a
   // Playwright click too, so the mouse presses the box of the label. The
-  // frame is short, and the form can sit below its fold (on Linux it does).
+  // test first scrolls the label into view, in case a short frame puts the
+  // form below its fold.
   await frame.evaluate(() => {
     const label = document.querySelector("label")
     if (label === null) throw new Error("The page has no label.")
