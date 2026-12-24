@@ -367,7 +367,7 @@ Section 6, item 4 holds the pick.
 
 ### 5.6 The keep-awake
 
-The runner holds one idle-sleep assertion of macOS while any turn runs and the Mac is on power. It lets the assertion go when the last turn ends or when the Mac switches to battery. A closed lid still sleeps: an idle-sleep assertion does not stop the sleep of a closed lid.
+The runner holds one idle-sleep assertion of macOS while any turn runs and the Mac is on power. It lets the assertion go when the last turn ends or when the Mac switches to battery. A closed lid still sleeps: an idle-sleep assertion does not stop the sleep of a closed lid. On another OS the keep-awake does nothing: it starts no process.
 
 - The decision is a pure function: the number of turns that run, the power source, and the setting. Its output: hold, or let go.
 - The holder runs `caffeinate -i -w <pid of the runner>`, as T3 Code does. So the assertion ends with the runner, also after a crash. The builder may use the IOKit call through `bun:ffi` in its place, if the issue file finds a reason.
