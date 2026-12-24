@@ -713,6 +713,9 @@ export function ThreadComposer({
       onChange={setText}
       threadId={threadId}
       commands={state?.commands}
+      findFiles={(q, signal) =>
+        client.files(threadId, q, signal).then((answer) => answer.files)
+      }
       phone={phone}
       addFiles={addFiles}
       label="Message"
