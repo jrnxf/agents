@@ -175,7 +175,7 @@ export async function checkUpgrade(
   if (status === 403) {
     // The peer rule and the Host check of the guard both answer 403
     // `forbidden`. No log here: the line client logs once for each run of
-    // them, as a hub that keeps answering 403 gets a try each 5s.
+    // them, as a hub that keeps answering 403 gets a try at most each 5s.
     return "retry"
   }
   return "other"

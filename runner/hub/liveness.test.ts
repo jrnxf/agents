@@ -381,7 +381,7 @@ test("the backoff resets at welcome", async () => {
 })
 
 // Bug: a new pairing kept the failure count of the pairing before, so its
-// first try could wait 5s.
+// first retry could wait 5s.
 test("a new pairing starts the backoff and the 403 log again", async () => {
   const { line, clock, sockets, logs } = startLine({ probe: 403 })
   const refusals = () =>
@@ -393,8 +393,10 @@ test("a new pairing starts the backoff and the 403 log again", async () => {
   }
   expect(refusals()).toBe(1)
   // The owner pairs again: the new line connects at once.
+  const before = sockets.length
   await line.pair({ url: PAIRED.url, code: "123456" })
   await settle()
+  expect(sockets.length).toBe(before + 1)
   await refuseUpgrade(sockets)
   expect(refusals()).toBe(2)
   expect(await waitForConnect(clock, sockets)).toBe(999)
