@@ -284,3 +284,86 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   expect(alias.programs).toContain("./bin/x")
   expect(programs("alias.x", "!sh -c './bin/$X \"$@\"' --").unsafe).toBe(true)
 })
+
+// Bug: the rule read each word of a command of the config that holds a `/`
+// as a program in the work tree, so a common alias with a revision, a branch
+// or a format (`!git fetch origin && git rebase origin/main`) refused its own
+// thread (issue 29).
+const parse = (key: string, value: string) =>
+  configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+
+test.each([
+  "!git fetch origin && git rebase origin/main",
+  "!git log --date=format:%Y/%m/%d",
+  "!git rebase -i origin/main",
+  "!git rebase --onto origin/main HEAD~3",
+  "!git log --pretty=format:'%h %ad' --date=format:'%d/%m/%Y'",
+  "!git push origin HEAD:refs/for/main",
+  "!git push origin feature/x",
+  "!git checkout feature/x",
+  "!git diff origin/main...HEAD",
+  "!git log -- scripts/x.sh",
+  "!git -p log origin/main",
+])(
+  "a word that git takes as a revision, a branch or a format names no program: %s",
+  (value) => {
+    expect(parse("alias.x", value)).toEqual({
+      ...parse("alias.x", "!true"),
+      programs: [],
+    })
+  },
+)
+
+// Each of these can run a file that the thread can write, so the word stays
+// a program, or the config is unsafe.
+test.each([
+  ["alias.x", "!./scripts/lint.sh", "./scripts/lint.sh"],
+  ["alias.x", "!scripts/x.sh", "scripts/x.sh"],
+  ["alias.x", "!bin/x", "bin/x"],
+  ["alias.x", "!sh scripts/x.sh", "scripts/x.sh"],
+  ["core.pager", "bin/less", "bin/less"],
+  [
+    "alias.x",
+    "!open https://example.com/org/repo/pulls",
+    "https://example.com/org/repo/pulls",
+  ],
+  ["alias.x", "!git rebase -x origin/main main", "origin/main"],
+  ["alias.x", "!git rebase --exe=origin/main main", "origin/main"],
+  ["alias.x", "!git rebase -ix origin/main main", "origin/main"],
+  ["alias.x", "!git fetch --upload-pack=x/y origin", "x/y"],
+  ["alias.x", "!git fetch --upload-pac=x/y origin", "x/y"],
+  ["alias.x", "!git push --rec=x/y origin main", "x/y"],
+  ["alias.x", "!git pull -s x/y origin main", "x/y"],
+  ["alias.x", "!git merge -s x/y main", "x/y"],
+  ["alias.x", "!git push sub/bare.git main", "sub/bare.git"],
+  ["alias.x", "!git push --repo=x -f sub/bare.git main", "sub/bare.git"],
+  ["alias.x", "!git push -o x sub/bare.git main", "sub/bare.git"],
+  ["alias.x", "!git -C sub/dir status", "sub/dir"],
+  ["alias.x", "!git -c core.pager=x/y log", "x/y"],
+  ["alias.x", "!git --exec-path=x/y log", "x/y"],
+  ["alias.x", "!git x/y", "x/y"],
+  ["alias.x", "!git a origin/main", "origin/main"],
+  ["alias.x", "!git config core.fsmonitor x/y && git status", "x/y"],
+  ["alias.x", "!git grep -Ox/y hi", "x/y"],
+  ["alias.x", "!git status && git x/y", "x/y"],
+  ["alias.x", "!git log\nsh x/y", "x/y"],
+  ["alias.x", "!git checkout feature/x; scripts/x.sh", "scripts/x.sh"],
+  ["alias.x", "!git log | scripts/x.sh", "scripts/x.sh"],
+  [
+    "alias.x",
+    "!git fetch origin && git rebase origin/main && ./scripts/x.sh",
+    "./scripts/x.sh",
+  ],
+  ["alias.x", "!git log >x/y && sh x/y", "x/y"],
+  ["alias.x", "!./scripts/*.sh", null],
+  ["alias.x", "!.{.,}/x", null],
+  ["alias.x", "!git log origin/*", null],
+  ["alias.x", "!PATH=bin/x:$PATH git status", null],
+])(
+  "%s = %s can run a file of the work tree, so it counts",
+  (key, value, path) => {
+    const config = parse(key, value)
+    if (path === null) expect(config.unsafe).toBe(true)
+    else expect(config.programs).toContain(path)
+  },
+)

@@ -95,14 +95,22 @@ const EXT = "ext::"
 const MAX_DEPTH = 8
 
 /**
- * The words of a command as the shell splits them: at a space and at each
- * of ``;&|()<>` ``, with the quotes and the backslashes removed. A leading
- * `!` (a shell command of git) is not part of a word.
+ * A word of a command as the shell splits it, and `after`, the operators
+ * (``;&|()<>` `` or a line end) between it and the word before it.
  */
-function wordsOf(command: string): string[] {
+type Part = { word: string; after: string }
+
+/**
+ * The words of a command as the shell splits them (`Part`): at a space, a
+ * line end and at each of ``;&|()<>` ``, with the quotes and the
+ * backslashes removed. A leading `!` (a shell command of git) is not part
+ * of a word.
+ */
+function partsOf(command: string): Part[] {
   const text = command.trim().replace(/^!/, "")
-  const words: string[] = []
+  const parts: Part[] = []
   let word = ""
+  let after = ""
   let quote: string | null = null
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at] ?? ""
@@ -118,14 +126,128 @@ function wordsOf(command: string): string[] {
       at += 1
       word += text[at] ?? ""
     } else if (/[\s;&|()<>`]/.test(char)) {
-      if (word !== "") words.push(word)
+      if (word !== "") {
+        parts.push({ word, after })
+        after = ""
+      }
       word = ""
+      if (/[;&|()<>`\n]/.test(char)) after += char
     } else {
       word += char
     }
   }
-  if (word !== "") words.push(word)
-  return words
+  if (word !== "") parts.push({ word, after })
+  return parts
+}
+
+/** The words of a command as the shell splits them (`partsOf`). */
+function wordsOf(command: string): string[] {
+  return partsOf(command).map((part) => part.word)
+}
+
+/**
+ * The simple commands of a command: a new one starts after each of
+ * ``;&|()` `` and a line end.
+ */
+function commandsOf(command: string): Part[][] {
+  const commands: Part[][] = []
+  for (const part of partsOf(command)) {
+    const last = commands.at(-1)
+    if (last === undefined || /[;&|()`\n]/.test(part.after)) {
+      commands.push([part])
+    } else last.push(part)
+  }
+  return commands
+}
+
+/**
+ * The options of git before its subcommand that change nothing that git
+ * reads or runs. Each other one (`-C`, `-c`, `--git-dir`, `--exec-path`)
+ * keeps each word of the command a path.
+ */
+const GIT_GLOBAL = new Set(["--no-pager", "-P", "-p", "--paginate"])
+
+/**
+ * The git subcommands whose words git takes as revisions, branches, paths
+ * of the index or formats, and never runs as a program, but for the
+ * options in `long` and the letters in `short`, which name a program
+ * (`rebase --exec`, `fetch --upload-pack`, `merge --strategy`). A
+ * subcommand with `remote` takes a remote as its first word, and a remote
+ * that is a folder runs its hooks (`git push sub/x`). An alias cannot hide
+ * one of them (git-config(1)), and a subcommand with a `/` runs as a path
+ * (`git x/y` runs `git-x/y`), so only these names count.
+ */
+const GIT_ARGS: Record<
+  string,
+  { long: string[]; short: string; remote?: true }
+> = {
+  log: { long: [], short: "" },
+  show: { long: [], short: "" },
+  diff: { long: [], short: "" },
+  status: { long: [], short: "" },
+  checkout: { long: [], short: "" },
+  switch: { long: [], short: "" },
+  branch: { long: [], short: "" },
+  reset: { long: [], short: "" },
+  rebase: { long: ["exec", "strategy"], short: "xs" },
+  merge: { long: ["strategy"], short: "s" },
+  fetch: { long: ["upload-pack"], short: "", remote: true },
+  pull: { long: ["upload-pack", "strategy"], short: "s", remote: true },
+  push: { long: ["receive-pack", "exec"], short: "", remote: true },
+}
+
+/**
+ * True when the word `word` can be an option that names a program: git
+ * takes a long option by any start of its name (`--exe`), and short
+ * options in one word (`-ix`).
+ */
+function namesProgram(
+  word: string,
+  rule: { long: string[]; short: string },
+): boolean {
+  if (word.startsWith("--")) {
+    const name = word.slice(2).split("=")[0] ?? ""
+    return name !== "" && rule.long.some((long) => long.startsWith(name))
+  }
+  if (/^-[^-]/.test(word)) {
+    return rule.short.split("").some((letter) => word.includes(letter, 1))
+  }
+  return false
+}
+
+/**
+ * The places in the simple command `parts` of the words that git takes as
+ * a revision, a branch, a path of the index or a format, and never runs
+ * (`GIT_ARGS`): `origin/main` in `git rebase origin/main`, or
+ * `--date=format:%Y/%m/%d` in `git log`. None when the command is not git
+ * with one of those subcommands, or a word can be an option that names a
+ * program. A word that starts with `.`, `/` or `~`, holds a space or
+ * follows a `<` or a `>` keeps its check, and so does each word that can
+ * be the remote: up to the first word that follows no option with no `=`,
+ * as the rule does not know which options take a value (`push -o x sub/x`).
+ */
+function gitArgs(parts: Part[]): Set<number> {
+  const free = new Set<number>()
+  if (parts[0]?.word !== "git") return free
+  let at = 1
+  while (at < parts.length && GIT_GLOBAL.has(parts[at]?.word ?? "")) at += 1
+  const name = parts[at]?.word ?? ""
+  const rule = Object.hasOwn(GIT_ARGS, name) ? GIT_ARGS[name] : undefined
+  if (rule === undefined) return free
+  const rest = parts.slice(at + 1)
+  if (rest.some((part) => namesProgram(part.word, rule))) return free
+  let remote = rule.remote === true
+  let bare = false
+  for (const [index, { word, after }] of rest.entries()) {
+    const option = word.startsWith("-") && word !== "-"
+    const plain =
+      !/[<>]/.test(after) && !/^[./~]/.test(word) && !/\s/.test(word)
+    if (!option && remote) {
+      if (!bare) remote = false
+    } else if (plain) free.add(at + 1 + index)
+    bare = option && word !== "--" && !word.includes("=")
+  }
+  return free
 }
 
 /**
@@ -217,7 +339,18 @@ function addCommand(
 ): boolean {
   if (/\\\r?\n/.test(command) || /\$\{?IFS\b/.test(command)) return false
   if (/\$\(|`/.test(command)) return false
-  return addPrograms(wordsOf(command), home, programs)
+  for (const parts of commandsOf(command)) {
+    const free = gitArgs(parts)
+    const words: string[] = []
+    for (const [at, { word }] of parts.entries()) {
+      // A word that git never runs names no program, and keeps the check of
+      // a `$`, a glob and a `~name`.
+      if (!free.has(at)) words.push(word)
+      else if (!addPrograms([word], home, new Set())) return false
+    }
+    if (!addPrograms(words, home, programs)) return false
+  }
+  return true
 }
 
 /** A path that git reads from a config value: `~/` is the home folder. */
