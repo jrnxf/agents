@@ -3104,6 +3104,42 @@ test("a create with an effort at the start of the runner is refused", async () =
   expect(receipt.state).toBe("accepted")
 })
 
+// Bug: a thread in a folder below the folder of another thread trusts its
+// folder for Codex, so a `.codex/config.toml` that the other thread wrote
+// there loads, widens the sandbox and starts an MCP command (runner issue
+// 33).
+test("a thread inside the folder of another thread is inside for its driver", async () => {
+  const h = harness()
+  const outer = mkdtempSync(join(markableTempdir(), "runner-core-outer-"))
+  folders.push(outer)
+  Bun.spawnSync(["git", "init", "-q"], { cwd: outer })
+  mkdirSync(join(outer, "sub"))
+  const inside = new Map<string, () => boolean>()
+  h.make = (input) => {
+    inside.set(input.thread, input.insideOtherThread)
+    const made = makeFakeDriver({ sink: input.sink, script: holdTurn })
+    h.drivers.push(made)
+    return made
+  }
+  const runner = await h.start()
+  await runner.repositories.add(outer, true)
+  const open = async (folder: string) => {
+    const thread = crypto.randomUUID()
+    const receipt = await runner.command({
+      ...create({ thread }, "Hi."),
+      place: { folder },
+    })
+    expect(receipt.state).toBe("accepted")
+    return inside.get(thread)?.() ?? null
+  }
+
+  expect(await open(outer)).toBe(false)
+  expect(await open(join(outer, "sub"))).toBe(true)
+  // A second thread in the same folder writes nothing that the first does
+  // not, so it does not count.
+  expect(await open(outer)).toBe(false)
+})
+
 describe("the task turn", () => {
   // Bug: a message of the owner during a turn that the agent started by
   // itself at the end of a task went into that turn, so two answers mixed

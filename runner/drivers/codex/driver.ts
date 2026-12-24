@@ -9,9 +9,10 @@
 // or a cancel: a stop, a closed card and a lost answer never let a command
 // run.
 
+import { realpathSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve, sep } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 
 import { redactedSink, tokenRedactor } from "../../mcp/redact"
 import {
@@ -131,6 +132,12 @@ export type CodexDriverOptions = {
    * gives it to Codex in its `config`, never on the command line.
    */
   threadTools?: ToolServerAccess
+  /**
+   * True when the thread has no folder, or its folder lies inside the folder
+   * of another thread. Codex then trusts no folder of the thread (runner
+   * issue 33). Read at each process start. Absent: true.
+   */
+  inside?: () => boolean
   now?: () => number
   timers?: Timers
   idleMs?: number
@@ -311,6 +318,38 @@ function mcpConfig(
       server(tools.urls[name]),
     ]),
   )
+}
+
+/**
+ * The trust decision of the runner for each folder from the thread folder up
+ * to `/`, as a `projects` table in the `config` of `thread/start` and
+ * `thread/resume` (runner issue 33). Codex loads the `.codex/config.toml` of
+ * each folder from the project root down to the thread folder, only for a
+ * trusted folder, and such a file can widen the sandbox or start an MCP
+ * command outside it. With no decision, `codex app-server` trusts the
+ * project by itself and writes that to `CODEX_HOME/config.toml`, the owner's
+ * file. So each folder above the thread folder is untrusted, and the thread
+ * folder is trusted unless `inside`. Both the given path and its real path
+ * get an entry. The key is the one word `projects` with a table: a dotted
+ * key splits the path at its dots.
+ */
+function trustConfig(cwd: string, inside: boolean): Record<string, unknown> {
+  const starts = [resolve(cwd)]
+  try {
+    starts.push(realpathSync(cwd))
+  } catch {
+    // A folder that is gone keeps only its given path.
+  }
+  const projects: Record<string, { trust_level: string }> = {}
+  for (const start of starts) {
+    for (let at = dirname(start); ; at = dirname(at)) {
+      projects[at] = { trust_level: "untrusted" }
+      if (dirname(at) === at) break
+    }
+  }
+  const level = inside ? "untrusted" : "trusted"
+  for (const start of starts) projects[start] = { trust_level: level }
+  return { projects }
 }
 
 function input(text: string) {
@@ -916,7 +955,11 @@ export function makeCodexDriver(
         ...(model === "" ? {} : { model }),
         sandbox: preset.sandbox,
         approvalPolicy: preset.approvalPolicy,
-        config: { ...sandboxConfig, ...mcpConfig(config.threadTools) },
+        config: {
+          ...sandboxConfig,
+          ...mcpConfig(config.threadTools),
+          ...trustConfig(config.cwd, config.inside?.() ?? true),
+        },
       }
       const opened =
         threadId === null

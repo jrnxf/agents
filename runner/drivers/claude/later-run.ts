@@ -106,6 +106,7 @@ const BASH_FILES = [
  */
 const CLAUDE_FILES = ["settings.json", "settings.local.json", "CLAUDE.md"]
 const CLAUDE_FOLDERS = ["hooks", "plugins", "skills", "commands", "agents"]
+const CODEX_FILES = ["config.toml", "hooks.json"]
 
 /**
  * The names that git, a hook manager, Claude Code or VS Code reads in any
@@ -121,6 +122,9 @@ const CLAUDE_FOLDERS = ["hooks", "plugins", "skills", "commands", "agents"]
  * Husky, lefthook and pre-commit name the commands of the hooks. A project
  * `.claude/settings.json` holds hooks too. VS Code runs a task of
  * `.vscode/tasks.json` with `"runOn": "folderOpen"`.
+ * Codex loads the `.codex/config.toml` of each folder from the project root
+ * down to the folder of its thread, with its MCP commands and its rules
+ * (runner issue 33). Its sandbox guards only the `.codex` at the top.
  */
 const ANY_DEPTH = [
   "**/.git/hooks/**",
@@ -150,6 +154,9 @@ const ANY_DEPTH = [
   "**/.claude/settings.json",
   "**/.claude/settings.local.json",
   "**/.vscode/**",
+  "**/.codex/config.toml",
+  "**/.codex/hooks.json",
+  "**/.codex/rules/**",
 ]
 
 /**
@@ -174,6 +181,13 @@ export function denyLaterRun(home = homedir(), env: Env = process.env) {
     files.push(join(folder, ".claude.json"))
   }
   files.push(join(home, ".claude.json"))
+
+  // Codex: the MCP commands and hooks of its config and the rules of its
+  // `rules` folder run in its next session, the owner's own too.
+  for (const folder of unique([join(home, ".codex"), env.CODEX_HOME])) {
+    files.push(...CODEX_FILES.map((name) => join(folder, name)))
+    folders.push(join(folder, "rules"))
+  }
 
   // The shell: each start or end of a shell runs these, the Terminal of the
   // owner and each `zsh -c` too.

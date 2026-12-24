@@ -3,12 +3,13 @@ import {
   existsSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { makeTokenRegistry } from "../../mcp/registry"
 import { AskRefused, type DriverSink } from "../../queue/types"
@@ -847,6 +848,78 @@ test("a Codex thread can write the shared temp folder", async () => {
     "sandbox_workspace_write.exclude_slash_tmp": true,
     "sandbox_workspace_write.exclude_tmpdir_env_var": false,
   })
+})
+
+// Bug: the driver sends Codex no trust decision, so Codex trusts the folder
+// of each thread by itself and writes that to the owner's Codex config. A
+// `.codex/config.toml` that another thread wrote below its own folder then
+// loads, widens the sandbox and starts an MCP command (runner issue 33).
+test("a Codex thread tells Codex which folders to trust, and trusts no folder above its own", async () => {
+  const record = recordingSink()
+  const { driver, clock, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      ...boot("resume"),
+      startTurn("t2", answer("t2", "Back.")),
+    ],
+    record.sink,
+    { inside: () => false },
+  )
+  const projectsOf = (folder: string, method: string, at = 0) =>
+    (receivedBy(folder)
+      .filter((one) => one.method === method)
+      .map((one) => one.params as { config?: Record<string, unknown> })[at]
+      ?.config?.["projects"] ?? {}) as Record<string, { trust_level?: string }>
+  const levels = (projects: Record<string, { trust_level?: string }>) =>
+    Object.fromEntries(
+      Object.entries(projects).map(([key, value]) => [key, value.trust_level]),
+    )
+  const expected = (folder: string, level: string) => {
+    const own = [folder, realpathSync(folder)]
+    const table: Record<string, string> = {}
+    for (const start of own) {
+      for (let at = dirname(start); ; at = dirname(at)) {
+        table[at] = "untrusted"
+        if (dirname(at) === at) break
+      }
+    }
+    for (const path of own) table[path] = level
+    return table
+  }
+
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  const started = levels(projectsOf(dir, "thread/start"))
+  expect(started).toEqual(expected(dir, "trusted"))
+  expect(started["/"]).toBe("untrusted")
+  expect(started[dirname(dir)]).toBe("untrusted")
+
+  // After its idle exit the thread resumes in a new process, with the same
+  // decision: `thread/resume` loads the project layers again.
+  clock.advance(120_000)
+  const deadline = Date.now() + 5_000
+  while (!record.calls.some((call) => call.kind === "exited")) {
+    if (Date.now() > deadline) throw new Error("No exit.")
+    await Bun.sleep(10)
+  }
+  await driver.start("turn-2", draft("d2", "Back?"))
+  await record.ended("turn-2")
+  expect(levels(projectsOf(dir, "thread/resume"))).toEqual(started)
+
+  // A thread inside the folder of another thread, or with no folder, trusts
+  // no folder at all.
+  const nested = recordingSink()
+  const inner = make(
+    [...boot(), startTurn("t1", answer("t1", "Hi."))],
+    nested.sink,
+    { inside: () => true },
+  )
+  await inner.driver.start("turn-1", draft("d1", "Say hi."))
+  await nested.ended("turn-1")
+  expect(levels(projectsOf(inner.dir, "thread/start"))).toEqual(
+    expected(inner.dir, "untrusted"),
+  )
 })
 
 // Bug: a start of Codex that throws before the spawn, as a missing

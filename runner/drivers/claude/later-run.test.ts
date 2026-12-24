@@ -151,6 +151,25 @@ describe("the deny rules of the places that run code later", () => {
       ]),
     ).toEqual([])
   })
+
+  test("a thread cannot write a Codex config at any depth or in CODEX_HOME", () => {
+    // Bug: a Claude thread writes a `.codex/config.toml` below its folder,
+    // and a later Codex thread there loads it: its MCP command runs outside
+    // the sandbox (runner issue 33, case 3).
+    const rules = denyLaterRun(HOME, { CODEX_HOME: `${HOME}/cx` })
+
+    expect(
+      uncovered(rules, [
+        `${HOME}/src/app/sub/.codex/config.toml`,
+        `${HOME}/src/app/sub/.codex/hooks.json`,
+        `${HOME}/src/app/sub/.codex/rules/default.rules`,
+        `${HOME}/.codex/config.toml`,
+        `${HOME}/.codex/rules/default.rules`,
+        `${HOME}/cx/config.toml`,
+        `${HOME}/cx/hooks.json`,
+      ]),
+    ).toEqual([])
+  })
 })
 
 describe("the deny rules that the driver reads as it starts", () => {
