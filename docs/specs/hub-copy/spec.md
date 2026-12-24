@@ -252,6 +252,8 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 
 **The device of a message.** Section 6.1.4 holds the costly choice. The pick: the hub writes `from` on each command that it takes, and the runner keeps it on the `user.message` that the command writes.
 
+The owner's git buttons on the phone send their commands through this route ([the owner's git buttons spec](../owner-git/spec.md), issue 06).
+
 ### 5.9 A removed runner
 
 The sign-in spec removes the credential and closes the line. This spec adds:
