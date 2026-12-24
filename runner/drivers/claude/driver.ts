@@ -682,7 +682,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // The setting never goes past the plan mode that the owner set, so an
       // approved ExitPlanMode would change nothing. Claude Code takes a
       // deny of it as "keep planning". A plan that the agent took by itself
-      // still asks: `q.options.mode` follows the agent, the owner mode not.
+      // still asks: options with no mode follow only plan, the owner mode not.
       if (toolName === "ExitPlanMode" && config.ownerMode?.() === PLAN_MODE) {
         return {
           behavior: "deny",
@@ -1471,7 +1471,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           // change of the owner compares with the true mode. Two cases keep
           // no mode, as the setting does, so the next message of the owner
           // joins the process, and its tasks live on. Options with no mode
-          // take no mode but plan: Claude Code that its settings start in
+          // take only plan: Claude Code that its settings start in
           // plan reports the mode that it leaves plan for (measured on
           // claude 2.1.332). A process that started with no mode and leaves
           // the plan mode that it took goes back to no mode, unless the
