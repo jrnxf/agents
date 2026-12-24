@@ -1,8 +1,19 @@
 // The tests of the changes of a place (thread protocol spec 5.3): each one
 // reads a git repository of its own in a temp folder.
 import { afterEach, describe, expect, jest, test } from "bun:test"
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
-import { mkdirSync, watch, type FSWatcher } from "node:fs"
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  utimesSync,
+  watch,
+  writeFileSync,
+  type FSWatcher,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
@@ -104,6 +115,19 @@ describe("readChanges", () => {
         more: 0,
       },
     })
+  })
+
+  test("a read writes no index and lists no file whose only change is its time", async () => {
+    // `GIT_OPTIONAL_LOCKS=0` does not stop the write of `git diff`.
+    const folder = repository()
+    const past = new Date(1_000_000_000_000)
+    utimesSync(join(folder, "a.txt"), past, past)
+    const index = readFileSync(join(folder, ".git", "index"))
+
+    const changes = await readChanges(folder)
+
+    expect(changes?.uncommitted.files).toEqual([])
+    expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(true)
   })
 
   test("after a commit, the branch view keeps the file and the uncommitted view empties", async () => {
@@ -651,5 +675,121 @@ describe("the watch", () => {
     // The first read, then one more for the asks that came during it.
     expect(reads).toBe(2)
     expect(changed).toBe(1)
+  })
+})
+
+describe("the commands of the place", () => {
+  // The bug: a read of the changes runs a command that an agent wrote into
+  // the git config of the place, outside the sandbox of the agent.
+  test("a read runs no filter, monitor or submodule command of the place", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const script = (name: string, body: string) => {
+      const path = join(marks, `${name}.sh`)
+      writeFileSync(path, `#!/bin/sh\ntouch '${join(marks, name)}'\n${body}`)
+      chmodSync(path, 0o755)
+      return path
+    }
+    // A submodule with a dirty file and a filter of its own.
+    const inner = mkdtempSync(join(tmpdir(), "runner-inner-"))
+    folders.push(inner)
+    git(inner, "init", "-q", "-b", "main")
+    writeFileSync(join(inner, "f.txt"), "one\n")
+    git(inner, "add", "-A")
+    git(inner, "commit", "-q", "-m", "inner")
+    git(
+      folder,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      inner,
+      "inner",
+    )
+    writeFileSync(join(folder, "req.txt"), "one\n")
+    git(folder, "add", "req.txt")
+    git(folder, "commit", "-q", "-m", "submodule")
+    // Out of the index, so its count is against the old blob.
+    git(folder, "rm", "-q", "--cached", "b.txt")
+    writeFileSync(join(folder, "b.txt"), "gone\nback\n")
+    writeFileSync(join(folder, "a.txt"), "one\ntwo\nthree\n")
+    const sub = join(folder, "inner")
+    git(sub, "config", "filter.inner.clean", script("inner", "cat\n"))
+    writeFileSync(join(sub, ".gitattributes"), "f.txt filter=inner\n")
+    writeFileSync(join(sub, "f.txt"), "two\n")
+    // Git splits a `-c` option at the first `=`, so this name escapes one.
+    git(folder, "config", "filter.x=y.clean", script("clean", "cat\n"))
+    git(folder, "config", "filter.x=y.required", "true")
+    // A driver with no command that must run: git fails the diff.
+    git(folder, "config", "filter.req.required", "true")
+    writeFileSync(join(folder, "req.txt"), "one\ntwo\n")
+    git(folder, "config", "core.fsmonitor", script("monitor", ""))
+    // A driver in the owner's global config, which an agent can write too.
+    const home = mkdtempSync(join(tmpdir(), "runner-home-"))
+    folders.push(home)
+    // A driver with an empty name, which `.gitignore filter=` names.
+    writeFileSync(
+      join(home, "gitconfig"),
+      [
+        `[filter "g"]\n\tclean = ${script("global", "cat\n")}\n\trequired = true`,
+        `[filter ""]\n\tclean = ${script("empty", "cat\n")}\n\trequired = true`,
+        // Each git call writes a trace to these files.
+        `[trace2]\n\tnormalTarget = ${join(marks, "normal")}`,
+        `\teventTarget = ${join(marks, "event")}`,
+        `\tperfTarget = ${join(marks, "perf")}\n`,
+      ].join("\n"),
+    )
+    writeFileSync(join(folder, ".gitignore"), "ignored/\nmore/\n")
+    writeFileSync(
+      join(folder, ".gitattributes"),
+      "*.txt filter=x=y\na.txt filter=g\n.gitignore filter=\nreq.txt filter=req\n",
+    )
+
+    const global = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = join(home, "gitconfig")
+    let changes: PlaceChanges | null
+    try {
+      changes = await readChanges(folder)
+    } finally {
+      if (global === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = global
+    }
+
+    expect(readdirSync(marks).filter((name) => !name.endsWith(".sh"))).toEqual(
+      [],
+    )
+    // The submodule is out: its only change is in its work tree.
+    expect(changes?.uncommitted.files).toEqual([
+      { path: ".gitattributes", added: 4, removed: 0, new: true },
+      { path: ".gitignore", added: 1, removed: 0 },
+      { path: "a.txt", added: 1, removed: 0 },
+      { path: "b.txt", added: 1, removed: 0 },
+      { path: "req.txt", added: 1, removed: 0 },
+    ])
+  })
+
+  // The bug: a read of a partial clone fetches a missing object, and the
+  // fetch runs the upload-pack command of the config of the place.
+  test("a read fetches no missing object", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const fetch = join(marks, "fetch.sh")
+    writeFileSync(fetch, `#!/bin/sh\ntouch '${join(marks, "fetch")}'\nexit 1\n`)
+    chmodSync(fetch, 0o755)
+    const blob = git(folder, "rev-parse", "HEAD:a.txt")
+    unlinkSync(join(folder, ".git/objects", blob.slice(0, 2), blob.slice(2)))
+    git(folder, "config", "extensions.partialClone", "origin")
+    git(folder, "config", "remote.origin.promisor", "true")
+    // A local promisor remote, so the test needs no network.
+    git(folder, "config", "remote.origin.url", `file://${marks}`)
+    git(folder, "config", "remote.origin.uploadpack", fetch)
+    writeFileSync(join(folder, "a.txt"), "one\ntwo\nthree\n")
+
+    // The old blob is gone, so git cannot count the change.
+    await expect(readChanges(folder)).rejects.toThrow()
+    expect(readdirSync(marks)).toEqual(["fetch.sh"])
   })
 })
