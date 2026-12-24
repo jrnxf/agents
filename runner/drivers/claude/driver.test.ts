@@ -806,6 +806,46 @@ describe("the Claude driver", () => {
     expect(fake.calls[1]?.options.permissionMode).toBeUndefined()
   })
 
+  // Bug: Claude Code that its settings start in plan (defaultMode) reports
+  // the mode that it leaves plan for (measured on claude 2.1.332). The
+  // driver wrote it into the options of a process that the owner gave no
+  // mode, so the next message of the owner started a new process, and the
+  // background tasks of the live query ended.
+  test("a mode that Claude Code takes in a process with no mode keeps the live query", async () => {
+    const [init, ...rest] = liveQuery
+    if (init === undefined) throw new Error("The recording is empty.")
+    const left = {
+      type: "system",
+      subtype: "status",
+      status: null,
+      permissionMode: "default",
+      uuid: crypto.randomUUID(),
+      session_id: init.session_id,
+    } as SDKMessage
+    const record = recordingSink()
+    const { fake, driver } = make(
+      [
+        {
+          messages: [
+            { ...init, permissionMode: "plan" } as SDKMessage,
+            ...rest.slice(0, liveQueryFirstEnd - 1),
+            left,
+            ...rest.slice(liveQueryFirstEnd - 1),
+          ],
+        },
+        { messages: load("text") },
+      ],
+      record.sink,
+    )
+    await driver.start("turn-1", { id: "d1", text: "Start the server." })
+    await record.ended("turn-1")
+    await driver.start("turn-2", { id: "d2", text: "Fetch the page." })
+    const outcome = await record.ended("turn-2")
+    expect(fake.calls).toHaveLength(1)
+    expect(outcome.result.text).toBe("200")
+    expect(fake.calls[0]?.stoppedTasks).toEqual([])
+  })
+
   // Bug: a live process that started without the bypass flag refuses the
   // mode bypassPermissions (measured on claude 2.1.332), so the switch
   // failed.
