@@ -1,0 +1,387 @@
+// `agents-runner start --json` and `stop --json` (runner spec 5.19). The Mac
+// app runs them over SSH on a machine that it adds, as a plain process with
+// no service: `start` at each connect, `stop` before a remove or an update.
+// Each prints exactly one JSON line.
+//
+// `start` detaches the runner with `detached: true`, which calls `setsid()`
+// in the child, so the runner outlives the SSH session that started it. A
+// Mac has no `setsid` program, so the detach lives here, not in a shell line.
+//
+// The runner writes the run file (`runner.json` in the data folder) once it
+// serves, only when `start` started it (`AGENTS_RUNNER_PLAIN=1`). A runner
+// that a service or a terminal started has no run file, so `start` reports
+// it as `managed: "other"`, and `stop` leaves it alone.
+//
+// `stop` sends SIGTERM only to the pid of the run file, and only while that
+// pid has the start time of the file and runs the same binary as `stop`
+// itself. A pid that the system gave to another process, or a run file that
+// names a process of the owner, gets no signal.
+import { randomUUID } from "node:crypto"
+import {
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { join } from "node:path"
+import { z } from "zod"
+
+import { parseStart, psEnv, sameStart } from "../drivers/claude/process"
+import { defaultDataFolder, SOCKET_FILE } from "../launchd/paths"
+import { readSmallFile } from "../launchd/starts"
+import { systemTool } from "../system/tools"
+
+/** The run file in the data folder. */
+export const RUN_FILE = "runner.json"
+
+/** Set by `start` for the runner that it starts. */
+export const PLAIN_ENV = "AGENTS_RUNNER_PLAIN"
+
+/** How long `start` waits for the socket of a new runner. */
+export const START_WAIT_MS = 15_000
+
+/** How long `stop` waits, as `TimeoutStopSec=30` of the service (spec 5.18). */
+export const STOP_WAIT_MS = 30_000
+
+/** How long one read of `GET /v1/info` may take. The first one waits 3s. */
+const INFO_TIMEOUT_MS = 5_000
+
+const POLL_MS = 100
+
+const runFileSchema = z.object({
+  pid: z.number().int().positive(),
+  startedAt: z.number(),
+  build: z.string(),
+  binary: z.string(),
+  socket: z.string(),
+})
+
+export type RunFile = z.infer<typeof runFileSchema>
+
+export type StartLine =
+  | {
+      ok: true
+      action: "start"
+      status: "up"
+      managed: "plain" | "other"
+      /** Whether this call started the runner. */
+      started: boolean
+      socket: string
+      id: string
+      build: string | null
+    }
+  | {
+      ok: true
+      action: "start"
+      status: "down"
+      /**
+       * `start-limit`: the runner failed to start 5 times in 5m and stops
+       * the loop (runner issue 27). `exited`: it exited before it served.
+       * `timeout`: it did not serve in time, and `start` ended it.
+       */
+      reason: "start-limit" | "exited" | "timeout"
+      error: string
+    }
+  | { ok: false; action: "start"; error: string }
+
+export type StopLine =
+  | { ok: true; action: "stop"; status: "down"; stopped: boolean }
+  | { ok: false; action: "stop"; managed?: "other"; error: string }
+
+type Options = {
+  /** The data folder: `AGENTS_RUNNER_DATA` or the default one. */
+  folder: string
+  /** The command that runs this runner with no argument. */
+  command: string[]
+  /** The binary that runs this command, which a runner of the run file must run too. */
+  execPath: string
+  startWaitMs?: number
+  stopWaitMs?: number
+}
+
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The run file, or null when there is none or it has a wrong shape. */
+export function readRunFile(folder: string): RunFile | null {
+  const text = readSmallFile(join(folder, RUN_FILE), 4 * 1024)
+  if (text === null) return null
+  try {
+    const parsed = runFileSchema.safeParse(JSON.parse(text))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Writes the run file: a new file, then a rename over the old one, so the
+ * write never goes through a link at the path.
+ */
+export function writeRunFile(folder: string, run: RunFile) {
+  const path = join(folder, RUN_FILE)
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, JSON.stringify(run), { flag: "wx", mode: 0o600 })
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+/** Removes the run file of this process, and only that one. */
+export function removeRunFile(folder: string, pid = process.pid) {
+  if (readRunFile(folder)?.pid !== pid) return
+  rmSync(join(folder, RUN_FILE), { force: true })
+}
+
+/** The start time of a process, by `ps -o lstart=`, or null when it is gone. */
+export async function processStart(pid: number): Promise<number | null> {
+  const ps = Bun.spawn([systemTool("ps"), "-o", "lstart=", "-p", String(pid)], {
+    stdout: "pipe",
+    stderr: "ignore",
+    env: psEnv(),
+  })
+  const text = await new Response(ps.stdout).text()
+  if ((await ps.exited) !== 0) return null
+  return parseStart(text)
+}
+
+function realPath(path: string): string | null {
+  try {
+    return realpathSync(path)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The real path of the binary that a process runs, or null. On Linux the
+ * kernel gives it. On macOS the first text file of `lsof` is the binary,
+ * which the process cannot change, as it can change its `argv[0]`.
+ */
+async function processBinary(pid: number): Promise<string | null> {
+  if (process.platform === "linux") {
+    try {
+      return realPath(
+        readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, ""),
+      )
+    } catch {
+      return null
+    }
+  }
+  const lsof = Bun.spawn(
+    [systemTool("lsof"), "-a", "-p", String(pid), "-d", "txt", "-Fn"],
+    { stdout: "pipe", stderr: "ignore" },
+  )
+  const text = await new Response(lsof.stdout).text()
+  await lsof.exited
+  const line = text.split("\n").find((part) => part.startsWith("n"))
+  return line === undefined ? null : realPath(line.slice(1))
+}
+
+/**
+ * Whether the runner of the run file still runs: the pid has the start time
+ * of the file, and it runs `execPath`.
+ */
+export async function runsStill(
+  run: RunFile,
+  execPath: string,
+): Promise<boolean> {
+  const started = await processStart(run.pid)
+  if (started === null || !sameStart(started, run.startedAt)) return false
+  const binary = await processBinary(run.pid)
+  return binary !== null && binary === realPath(execPath)
+}
+
+const infoSchema = z.object({ id: z.string() })
+
+/** The id of the runner that serves `socket`, or null when none answers. */
+async function readInfo(socket: string): Promise<{ id: string } | null> {
+  try {
+    const response = await fetch("http://runner/v1/info", {
+      unix: socket,
+      keepalive: false,
+      signal: AbortSignal.timeout(INFO_TIMEOUT_MS),
+    })
+    if (!response.ok) return null
+    const parsed = infoSchema.safeParse(await response.json())
+    return parsed.success ? { id: parsed.data.id } : null
+  } catch {
+    return null
+  }
+}
+
+function socketOf(folder: string, run: RunFile | null): string {
+  return run?.socket ?? join(folder, SOCKET_FILE)
+}
+
+function upLine(
+  socket: string,
+  id: string,
+  run: RunFile | null,
+  started: boolean,
+): StartLine {
+  return {
+    ok: true,
+    action: "start",
+    status: "up",
+    managed: run === null ? "other" : "plain",
+    started,
+    socket,
+    id,
+    build: run?.build ?? null,
+  }
+}
+
+/** Waits for a runner of this folder that serves and has a run file. */
+async function waitUp(
+  folder: string,
+  until: number,
+  gone: () => boolean,
+): Promise<{ socket: string; id: string; run: RunFile } | null> {
+  while (Date.now() < until && !gone()) {
+    const run = readRunFile(folder)
+    if (run !== null) {
+      const info = await readInfo(run.socket)
+      if (info !== null) return { socket: run.socket, id: info.id, run }
+    }
+    await pause(POLL_MS)
+  }
+  return null
+}
+
+export async function startRunner(options: Options): Promise<StartLine> {
+  const { folder } = options
+  const run = readRunFile(folder)
+  const socket = socketOf(folder, run)
+  const live = run !== null && (await runsStill(run, options.execPath))
+  const info = await readInfo(socket)
+  if (info !== null) return upLine(socket, info.id, live ? run : null, false)
+  const until = Date.now() + (options.startWaitMs ?? START_WAIT_MS)
+  if (live) {
+    // A runner of this command that does not answer yet: it starts.
+    const up = await waitUp(folder, until, () => false)
+    if (up !== null) return upLine(up.socket, up.id, up.run, false)
+    return {
+      ok: true,
+      action: "start",
+      status: "down",
+      reason: "timeout",
+      error: `The runner with pid ${run.pid} runs but does not answer on ${socket}.`,
+    }
+  }
+  let child: ReturnType<typeof Bun.spawn>
+  try {
+    child = Bun.spawn(options.command, {
+      // `setsid()` in the child: the end of the SSH session does not end it.
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore"],
+      env: { ...process.env, [PLAIN_ENV]: "1" },
+    })
+  } catch (error) {
+    return { ok: false, action: "start", error: message(error) }
+  }
+  child.unref()
+  let exit: number | null = null
+  void child.exited.then((code) => {
+    exit = code
+  })
+  const up = await waitUp(folder, until, () => exit !== null)
+  if (up !== null) return upLine(up.socket, up.id, up.run, true)
+  if (exit === 0) {
+    // The runner exits 0 before it serves only when it stops the loop.
+    return {
+      ok: true,
+      action: "start",
+      status: "down",
+      reason: "start-limit",
+      error:
+        "The runner failed to start 5 times in 5m, so it stops the loop. Its log says why.",
+    }
+  }
+  if (exit !== null) {
+    return {
+      ok: true,
+      action: "start",
+      status: "down",
+      reason: "exited",
+      error: `The runner exited with status ${exit} before it served. Its log says why.`,
+    }
+  }
+  child.kill("SIGTERM")
+  return {
+    ok: true,
+    action: "start",
+    status: "down",
+    reason: "timeout",
+    error: `The runner did not serve ${socket} in ${Math.round((options.startWaitMs ?? START_WAIT_MS) / 1000)}s, so it was stopped.`,
+  }
+}
+
+export async function stopRunner(options: Options): Promise<StopLine> {
+  const { folder } = options
+  const run = readRunFile(folder)
+  const live = run !== null && (await runsStill(run, options.execPath))
+  if (run === null || !live) {
+    if (run !== null) rmSync(join(folder, RUN_FILE), { force: true })
+    if ((await readInfo(socketOf(folder, run))) !== null) {
+      return {
+        ok: false,
+        action: "stop",
+        managed: "other",
+        error:
+          "A runner that `start` did not start serves this data folder. Stop it with the tool that started it, such as `agents-runner service remove`.",
+      }
+    }
+    return { ok: true, action: "stop", status: "down", stopped: false }
+  }
+  try {
+    process.kill(run.pid, "SIGTERM")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+      return { ok: false, action: "stop", error: message(error) }
+    }
+  }
+  const until = Date.now() + (options.stopWaitMs ?? STOP_WAIT_MS)
+  while (Date.now() < until) {
+    if ((await processStart(run.pid)) === null) break
+    if (!(await runsStill(run, options.execPath))) break
+    await pause(POLL_MS)
+  }
+  if (await runsStill(run, options.execPath)) {
+    return {
+      ok: false,
+      action: "stop",
+      error: `The runner with pid ${run.pid} did not stop in ${Math.round((options.stopWaitMs ?? STOP_WAIT_MS) / 1000)}s.`,
+    }
+  }
+  rmSync(join(folder, RUN_FILE), { force: true })
+  return { ok: true, action: "stop", status: "down", stopped: true }
+}
+
+/**
+ * `start` or `stop` with `--json`, from `runner/main.ts`. It gives the exit
+ * status: 0 when the line has `ok: true`.
+ */
+export async function runRemote(
+  action: "start" | "stop",
+  args: readonly string[],
+  options: { command: string[]; folder?: string },
+): Promise<number> {
+  const line =
+    args.length !== 1 || args[0] !== "--json"
+      ? { ok: false, action, error: `Usage: agents-runner ${action} --json` }
+      : await (action === "start" ? startRunner : stopRunner)({
+          folder: options.folder ?? defaultDataFolder(),
+          command: options.command,
+          execPath: process.execPath,
+        })
+  process.stdout.write(`${JSON.stringify(line)}\n`)
+  return line.ok ? 0 : 1
+}
