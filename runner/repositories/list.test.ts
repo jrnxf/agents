@@ -2024,7 +2024,7 @@ describe("a git folder that another thread can write", () => {
         state: "refused",
         reason: {
           code: REFUSAL.gitFolderExposed,
-          message: `A thread in ${writable} can write a path that the git setting ${said} of this repository names. Archive or delete that thread, or remove ${said} from the repository config.`,
+          message: `A thread in ${writable} can write a path that the git setting ${said} of this repository names. Archive or delete that thread, or remove each ${said} line from the git config file that sets it.`,
         },
       })
       expect(h.core.log(inFolder.thread)).toBeNull()
@@ -2046,7 +2046,7 @@ describe("a git folder that another thread can write", () => {
       reason: {
         code: REFUSAL.gitFolderExposed,
         message:
-          "This thread can write a path that the git setting include.path of its repository names. Remove include.path from the repository config, or start the thread in a folder that does not hold that path.",
+          "This thread can write a path that the git setting include.path of its repository names. Remove each include.path line from the git config file that sets it, or start the thread in a folder that does not hold that path.",
       },
     })
     expect(h.core.log(inFolder.thread)).toBeNull()
