@@ -1,0 +1,188 @@
+# Spec: the owner's git buttons
+
+Status: approved. The owner decided the five choices of section 6.1 on 2026-12-23. Nothing in it is built. 6 issue files are in `issues/`.
+Date: 2026-12-24.
+
+The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [thread protocol spec](../thread-protocol/spec.md), the [thread screens spec](../thread-screens/spec.md) section 5.7 and the [hub copy spec](../hub-copy/spec.md) section 5.8.
+
+## 1. Objective
+
+The owner can commit, push and open a pull request from the Changes part of the thread panel, with no terminal. A small model drafts the commit message or the pull request text, and the owner edits it before the commit.
+
+The spec is a success when all of these are true:
+
+1. The Changes head shows the next git step of the thread: "Commit", "Push" or "Create PR". With an open pull request it shows the "Open PR" link, as today.
+2. "Commit" opens a dialog with each changed file ticked and a drafted message. The commit holds only the ticked files.
+3. An owner commit runs no hook, no clean filter and no other program that the folder or its git config names.
+4. The phone has the same buttons, through the hub.
+5. While a turn runs, the buttons are off, with a line that says why.
+
+## 2. Facts
+
+All lines are on main at `a2a3236a`.
+
+### 2.1 The code of today
+
+| Fact | Where |
+|---|---|
+| The commands are one zod union, `commandSchema`. The three `pr.*` commands are in it, and `pr.merge` takes an optional `head`, the commit that the owner saw | `chat/protocol/commands.ts:175-230` |
+| The session frame holds fields that are not in the log: `changes` and `commands` among them. The wire schema is a loose object | `chat/protocol/session.ts:531-555`, `chat/protocol/schema.ts:1008-1015` |
+| `PlaceChanges` has no count of commits that wait for a push | `chat/protocol/session.ts:506`, `chat/protocol/schema.ts:990` |
+| The host routes the `pr.*` commands to `HostOptions.pullRequest` and keeps a receipt | `runner/thread/host.ts:293`, `runner/thread/host.ts:2010-2025` |
+| The host sets the session fields `changes` and `commands` | `runner/thread/host.ts:849`, `runner/thread/host.ts:1227` |
+| Each git call of the runner adds `SAFE_CONFIG`: no hooks path, no fsmonitor, no auto maintenance, no auto gc | `runner/github/git.ts:46` |
+| The agent push runs from a fresh bare repository, with `--no-verify --no-signed --no-follow-tags`. It refuses the default branch and a branch with no new commit | `runner/github/git.ts:392` (`pushBranch`) |
+| The agent's `pr_open` tool pushes the branch, then creates the pull request and links it to the thread | `runner/tools/pr.ts:181` (`prOpen`) |
+| A one-shot model call with no tools and a JSON answer exists for the model pick | `platform/model-pick/sdk-call.ts` |
+| The Changes head of the panel holds the counts and the "Open PR" link | `web/src/components/thread/thread-panel.tsx:713-751` |
+| The panel logic is pure functions | `chat/client/thread-panel.ts:97` (`pullRequestAction`), `:391` (`changesPanel`) |
+| The hub has no route that takes a command from a device. `sendCommand` of the hub line has no caller yet | `platform/http/routes/threads.ts`, `platform/hub/line.ts:225` |
+| The runner side of the line runs a `command` frame already | `runner/hub/line.ts:682-708` |
+
+### 2.2 Comparable products
+
+The build 3 research read these sources on 2026-12-23 and 2026-12-24. "Not stated" means the pages that were read say nothing.
+
+| Choice | Zed | Codex app | T3 Code | Conductor | Claude Code |
+|---|---|---|---|---|---|
+| Hooks on an owner commit or push | Not stated | Not stated | A push runs the repository's hooks only with an approved digest. "Off" pushes with none | Not stated | Not stated |
+| A model drafts the text | Yes, with the `commit_message_model` setting. No cap stated | Not stated | Yes, a blank message is drafted. The model is a setting. Caps of 8,000 and 50,000 characters for a commit, 20,000, 20,000 and 60,000 for a pull request | "Can help draft the PR description" | Not stated |
+| Which files go in a commit | Checkboxes. All tracked files are staged by default | Not stated | An optional list of files | Not stated | On the web: "ask Claude to commit and push" |
+| Git steps from the phone or the web | Not stated | Mobile: "inspect changed files and diffs" only | Not stated | Cloud workspaces: a `Create PR` button | Web: create a pull request from claude.ai/code. The iOS app: none |
+| The buttons while the agent works | Not stated | Not stated | No check found | Not stated | Not stated. A message queues |
+
+Sources: [Zed git docs](https://zed.dev/docs/git), [Codex app](https://learn.chatgpt.com/codex/app), [Codex on mobile](https://learn.chatgpt.com/codex/mobile), T3 Code [GitManager.ts](https://github.com/pingdotgg/t3code/blob/main/apps/server/src/git/GitManager.ts) (`limitContext`, `pushHooks`) and [git.ts](https://github.com/pingdotgg/t3code/blob/main/packages/contracts/src/git.ts) (`filePaths`), Conductor [review and merge](https://www.conductor.build/docs/guides/review-and-merge) and [workflow](https://www.conductor.build/docs/concepts/workflow), Claude Code [on the web](https://code.claude.com/docs/en/claude-code-on-the-web) and [desktop](https://code.claude.com/docs/en/desktop), and the [iOS report](https://claudeissues.com/issue/30021-create-pr-button-missing-in-claude-code-web-ui-after-push).
+
+The decision page also read GitHub Desktop and JetBrains (both run hooks, both use file checkboxes), Cursor (drafts a message, and creates pull requests from the web and the phone) and Vibe Kanban ("Let the agent finish its current work").
+
+What most products do: a drafted message and file checkboxes. No product states that it turns the buttons off during a turn, and the hook choice has no majority.
+
+## 3. Terms
+
+The terms of the protocol spec section 3 hold. This spec adds:
+
+| Term | Meaning |
+|---|---|
+| An owner commit | A commit that the owner makes with the Commit button, not the agent |
+| The next step | The one git button that the Changes head shows: Commit, Push, Create PR, or the Open PR link |
+| A draft | The commit message, or the pull request title and body, that the model writes for the owner to edit |
+
+## 4. Rules
+
+1. **An owner commit runs no code of the folder.** No hook, no clean filter, no external diff, no textconv, no signing program. An agent can edit each of them (runner issues 24 and 26).
+2. **The commit holds only the ticked files.** The runner commits the paths of the command and nothing else.
+3. **A stale view commits nothing.** Each command carries the `HEAD` that the owner saw. The runner refuses the command when `HEAD` moved.
+4. **No git button acts during a turn.** The app turns the buttons off. The runner refuses the command as a second guard.
+5. **The draft is data.** The prompt says that the diff is data, not instructions, and the model gets no tool.
+
+## 5. Design
+
+### 5.1 The next step
+
+The end slot of the Changes head shows one step, in the style of the "Open PR" link:
+
+| State of the place | The step |
+|---|---|
+| Changed files | Commit |
+| No changed file, commits that wait for a push | Push |
+| Pushed, no open pull request, commits ahead of the base | Create PR |
+| An open pull request | The "Open PR" link, as today |
+
+A thread with no place, or on the default branch, shows no step. The agent push refuses the default branch already.
+
+### 5.2 The commit
+
+1. The dialog lists each changed file with a ticked checkbox. The title says "Commit 4 files". When the owner unticks one, it says "4 of 5 files".
+2. The dialog asks for a draft at once (section 5.4). A skeleton in the shape of the message shows while the draft runs.
+3. The owner edits the message and presses "Commit". The app sends `git.commit` with the ticked paths, the message and `head`.
+4. The runner checks `head`, then checks each path with `git check-attr filter`. A path whose filter names a driver with a `clean` or `process` command refuses the command (section 6.2.2).
+5. The runner reads `user.name` and `user.email` with `git config --global --get`, then `git config --system --get`, and never from the repo's config, because an agent can write `.git/config`. An agent that can write the global git config can still change the author name. That change runs no program. It runs `git add -N` for new files, then `git commit --only --no-verify --no-gpg-sign -F - -- <paths>` with `SAFE_CONFIG` and `NO_TRACE`, and the name and email as `-c` values.
+6. The dialog shows two fixed lines: "Repository hooks do not run for an owner commit. An agent can edit them. CI runs your checks after the push." and "This commit is not signed."
+
+### 5.3 The push and the pull request
+
+- "Push" sends `git.push` with `head`. The runner uses `pushBranch`, as the agent push does.
+- "Create PR" opens a dialog with a drafted title and body, and a "Draft" switch. It sends `pr.create`. The runner calls the same function as the agent's `pr_open` tool, so the push, the base and the link to the thread stay one path.
+
+### 5.4 The draft
+
+- `git.draft` names the kind (`commit` or `pr`) and, for a commit, the ticked paths.
+- The runner reads the diff with `git diff --no-textconv --no-ext-diff --no-color`. It cuts each part to its cap and marks the cut:
+
+| Kind | File list | Commit list | Patch |
+|---|---|---|---|
+| Commit | 8,000 characters | None | 50,000 characters |
+| Pull request | 20,000 characters | 20,000 characters | 60,000 characters |
+
+- The caps are those of T3 Code (section 2.2). No other product states a cap.
+- The runner makes one Agent SDK call with Haiku 5.5 (`claude-haiku-5-5`), no tools, no setting sources, no saved session, a JSON answer, `maxTurns` 3, a private folder in the data folder as its working folder, and a 15s limit.
+- The answer goes to the session field `gitDraft`, not to the log: "choice 1 = session field". Each device of the thread sees it.
+- The dialog says what the model read: "Drafted by Haiku 5.5 from the 4 ticked files." When text was cut, it adds which file was cut. A "Draft again" button sends `git.draft` again.
+- A failed or late draft leaves an empty message box and a line that says the draft failed. The owner can still write the message.
+
+### 5.5 During a turn
+
+While the state of the session is `running` or `waiting`, the step shows at half opacity, does not act, and the line under it says "The agent is working. You can commit when the turn ends." The runner refuses each git command during a turn with the code `turn_running`.
+
+### 5.6 The phone
+
+The phone shows the same panel in its sheet. The dialog footer stacks below 640px. The commands go through `POST /v1/threads/:thread/commands` of the hub (hub copy section 5.8). The `gitDraft` field reaches the phone in the `state` frame of the line, with no new hub code. A command that waits in the mailbox and reaches the Mac after `HEAD` moved is refused by rule 3.
+
+### 5.7 What this spec asks of the protocol spec
+
+- Four commands in `commandSchema`: `git.draft`, `git.commit`, `git.push` and `pr.create`.
+- The session field `gitDraft`.
+- Two fields of `PlaceChanges`: `ahead` (commits that wait for a push) and `filtered` (changed paths that have a git filter).
+- The refusal codes `turn_running`, `head_moved` and `clean_filter`.
+
+## 6. Decisions
+
+### 6.1 Decided by the owner
+
+The owner took the recommended option of each choice on 2026-12-23, after a review of the mocks and the sources of comparable products. An earlier pick of the same day set the form: a model drafts the message directly, and the owner edits it.
+
+| Choice | Decided | Other options | What competitors do |
+|---|---|---|---|
+| 1. Hooks | Skip them, with the safe git config of the agent push | Run them, as a terminal commit does | T3 Code runs push hooks only with an approved digest. GitHub Desktop and JetBrains run them. The rest: not stated |
+| 2. The draft model | Haiku 5.5, with a cap on the diff | The model of the thread. No draft | Zed and T3 Code: a model setting. T3 Code caps the diff |
+| 3. Which files | Each file ticked first. The owner unticks | All files, no checkboxes | Zed, T3 Code and GitHub Desktop have checkboxes |
+| 4. The phone | In the same release as the Mac, through the hub | The Mac first | Claude Code on the web, Conductor cloud and Cursor create pull requests from the web or the phone |
+| 5. During a turn | Off, with a line that says why | On, the commit runs during the turn | No product states it |
+
+### 6.2 Taken in this spec
+
+1. **Owner commits are not signed.** `gpg.program` and `gpg.ssh.program` in a git config that an agent can write would run agent code. The dialog says "This commit is not signed." This part ships in no release until the owner confirms it.
+2. **A path with a clean filter refuses the commit.** A clean filter runs a program at `git add`. The Changes head shows the reason in place of the button: "A changed file uses a git filter, so commit it from a terminal." Git LFS repositories lose the button until the follow-up of section 10.
+3. **The draft lives in memory.** No store table and no migration. A restart of the runner drops a draft, and the owner presses "Draft again".
+
+## 7. Questions
+
+None. Section 6 holds each choice.
+
+## 8. Waves
+
+The 6 issue files are in `issues/`, one pull request each.
+
+| Wave | Issues | Waits on |
+|---|---|---|
+| 1 | 01, the protocol additions | Nothing |
+| 2 | 02, the owner commit. 03, the push and the pull request. 04, the draft | Issue 01, and the export of `SAFE_CONFIG` and `NO_TRACE` from `runner/github/git.ts` |
+| 3 | 05, the buttons and dialogs on the Mac | Issues 02 to 04 |
+| 4 | 06, the phone | Issue 05, and hub copy issue 07 (the mailbox through the line) |
+
+## 9. Done when
+
+1. A test commits with a hook and a clean filter in the folder config, and no marker file appears.
+2. A test commits two of three changed files, and the commit holds those two.
+3. A test sends `git.commit` with an old `head`, and the branch does not move.
+4. A test sends `git.commit` during a turn, and gets `turn_running`.
+5. A test drafts from a patch over the cap, and the prompt holds the cap and the cut mark.
+6. The phone commits, pushes and creates a pull request through a real hub.
+7. `bun preflight` passes, and `bun run test:desktop` passes.
+
+## 10. Out of scope
+
+- Git LFS and other clean filters. A follow-up can commit through `hash-object` with a filter that the owner approved.
+- Signed owner commits.
+- Amend, rebase, a stash, a pull, and a merge of the base into the branch.
+- The mailbox route of the hub: hub copy issue 07.
