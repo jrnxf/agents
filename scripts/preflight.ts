@@ -18,6 +18,41 @@ const serial: Check[] = [
   { label: "browser tests", cmd: ["bun", "run", "test:e2e"] },
 ]
 
+// A test gate prints its counts on its result line. When no count line shows
+// (the format changed), the line says so instead of a quiet blank.
+const counts: Record<string, (output: string) => string> = {
+  tests: bunCounts,
+  "browser tests": playwrightCounts,
+}
+
+// The last count of each word in the output, colors removed.
+function lastCounts(output: string, pattern: RegExp) {
+  const found = new Map<string, number>()
+  for (const [, n, word] of Bun.stripANSI(output).matchAll(pattern)) {
+    if (word !== undefined) found.set(word, Number(n))
+  }
+  return found
+}
+
+// bun test ends with lines such as " 87 pass" and " 0 fail". It prints skip
+// and todo only when they are above 0, so a missing count is 0.
+function bunCounts(output: string) {
+  const found = lastCounts(output, /^\s*(\d+) (pass|skip|fail|todo)$/gm)
+  if (found.size === 0) return "no test counts found"
+  const words = ["pass", "skip", "fail"]
+  if ((found.get("todo") ?? 0) > 0) words.push("todo")
+  return words.map((w) => `${found.get(w) ?? 0} ${w}`).join(", ")
+}
+
+// The list reporter of Playwright ends with lines such as "  41 passed (1.2m)".
+function playwrightCounts(output: string) {
+  const found = lastCounts(output, /^\s*(\d+) (passed|skipped|failed|flaky)/gm)
+  if (found.size === 0) return "no test counts found"
+  const words = ["passed", "skipped", "failed"]
+  if ((found.get("flaky") ?? 0) > 0) words.push("flaky")
+  return words.map((w) => `${found.get(w) ?? 0} ${w}`).join(", ")
+}
+
 async function run({ label, cmd }: Check) {
   const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" })
   const [stdout, stderr] = await Promise.all([
@@ -25,7 +60,9 @@ async function run({ label, cmd }: Check) {
     new Response(proc.stderr).text(),
   ])
   const pass = (await proc.exited) === 0
-  console.log(`  ${pass ? "✅" : "🚨"} ${label}`)
+  const count = counts[label]
+  const note = count ? ` (${count(`${stdout}${stderr}`)})` : ""
+  console.log(`  ${pass ? "✅" : "🚨"} ${label}${note}`)
   return { label, pass, output: `${stdout}${stderr}`.trim() }
 }
 
