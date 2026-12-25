@@ -41,6 +41,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useUploads } from "@/hooks/use-uploads"
+import { remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
 import type { RunView as RunStream, RunSteer } from "@jrnxf/agents/chat/client"
@@ -86,6 +87,9 @@ function chatFiles(run: ApiRun, view: RunStream, live: boolean): Sized[] {
   ]
 }
 
+/** True when the steer field of the last run page offered skills. */
+export const RUN_SKILLS = "run-composer-skills"
+
 export function Composer({
   run,
   mode,
@@ -107,6 +111,14 @@ export function Composer({
   // A run with no workspace has no skills: its slash rule knows none, so
   // the composer offers no skill menu.
   const hasSkills = run.workspace !== null
+  // The skeleton of the next run page draws the steer placeholder that this
+  // field shows now. The long one wraps on a narrow phone, so a skeleton
+  // with the short one would grow 18px at the swap. Only the steer field
+  // offers skills: a run that ended asks for more with a short text.
+  const steerSkills = mode === "steer" && hasSkills
+  React.useEffect(() => {
+    remember(RUN_SKILLS, steerSkills)
+  }, [steerSkills])
 
   const [skill, setSkill] = React.useState<string | null>(null)
   // The slash word that the owner types, or null when the menu is closed.

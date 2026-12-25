@@ -33,6 +33,7 @@ import { RunNowSkeleton } from "@/components/new-thread/run-now"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { expectedRepository } from "@/components/repository-field"
+import { RUN_SKILLS } from "@/components/run/composer"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -549,6 +550,9 @@ const RUN_OPTIONS = ["h-8 w-[9.1875rem] rounded-md"]
 
 /** The run view while the run row and the first frames of its stream load. */
 export function RunSkeleton() {
+  // The steer field of the last run page: with skills, its long placeholder
+  // and the Skills button. The long text wraps on a narrow phone.
+  const skills = recall<boolean>(RUN_SKILLS) === true
   // The shape of the run screen: the slim header, the chat and the composer.
   return (
     <div data-screen="run" aria-busy className="flex h-full min-h-0 flex-col">
@@ -578,8 +582,14 @@ export function RunSkeleton() {
             the model and effort menu. */}
         <div className="mx-auto w-full max-w-3xl">
           <ComposerSkeleton
-            placeholder="Steer the agent."
-            tools={[]}
+            placeholder={
+              skills
+                ? "Steer the agent. Type / for a skill."
+                : "Steer the agent."
+            }
+            tools={
+              skills ? [<FootBar key="skills" bar="w-7 rounded-md" />] : []
+            }
             options={RUN_OPTIONS.map((bar) => (
               <FootBar key={bar} bar={bar} />
             ))}
