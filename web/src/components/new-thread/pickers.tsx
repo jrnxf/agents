@@ -56,7 +56,7 @@ export function Chevron() {
 }
 
 /** A value in the foot that the owner cannot change, as a picker reads. */
-const fixedLabel =
+export const fixedLabel =
   "inline-flex h-7 min-w-0 items-center gap-1 px-2 text-xs whitespace-nowrap text-muted-foreground [&>svg]:size-4 [&>svg]:shrink-0"
 
 /** The mono name of an agent or a repository in a picker. */
@@ -315,8 +315,43 @@ export function RepositoryPicker({
   )
 }
 
-const effortName = (effort: Effort) =>
+export const effortName = (effort: Effort) =>
   `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`
+
+/**
+ * The text of the model picker: the model, or with Auto the model that the
+ * router picked, else "Auto". `pick` is the pick of the router once it
+ * answers with a model of its own.
+ */
+export function modelShown(value: string, pick: ApiModelPick | null): string {
+  if (value !== AUTO) return modelLabel(value)
+  return pick === null ? "Auto" : modelLabel(pick.model)
+}
+
+/**
+ * The face of the effort picker: a menu, or with Auto a fixed label, as the
+ * router picks the effort too. Null: the agent has no effort to pick.
+ */
+export type EffortFace = { fixed: boolean; label: string }
+
+export function effortShown(
+  efforts: readonly Effort[],
+  value: Effort | null,
+  auto: boolean,
+  routed: ApiModelPick | null,
+): EffortFace | null {
+  if (efforts.length === 0) return null
+  if (auto) {
+    return {
+      fixed: true,
+      label:
+        routed !== null && !routed.fallback
+          ? effortName(routed.effort)
+          : "Auto",
+    }
+  }
+  return { fixed: false, label: value === null ? "Default" : effortName(value) }
+}
 
 /**
  * The model of the start. "Auto" lets the router pick the model and the
@@ -344,11 +379,7 @@ export function ModelPicker({
   // The name holds the text of the button, so a screen reader and voice
   // control hear the model too (WCAG 2.5.3). While the router picks, the
   // button shows a bar, and the name says Auto.
-  const shown = !auto
-    ? modelLabel(value)
-    : picked
-      ? modelLabel(routed.model)
-      : "Auto"
+  const shown = modelShown(value, picked ? routed : null)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -413,21 +444,20 @@ export function EffortPicker({
   routed: ApiModelPick | null
   onChange: (effort: Effort) => void
 }) {
-  if (agent.efforts.length === 0) return null
-  if (auto) {
+  const face = effortShown(agent.efforts, value, auto, routed)
+  if (face === null) return null
+  if (face.fixed) {
     return (
       <span
         data-slot="effort-picker"
         title="The router picks the effort too"
         className={fixedLabel}
       >
-        {routed !== null && !routed.fallback
-          ? effortName(routed.effort)
-          : "Auto"}
+        {face.label}
       </span>
     )
   }
-  const shown = value === null ? "Default" : effortName(value)
+  const shown = face.label
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
