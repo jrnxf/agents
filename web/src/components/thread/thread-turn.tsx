@@ -963,6 +963,28 @@ function textFiles(
   return files.length === 0 ? null : files
 }
 
+/**
+ * The box of the line that ends a turn. In the last turn it is the 22px of
+ * the live row that the line replaces, so the turn does not move. An older
+ * turn keeps the line at its own height.
+ */
+function EndLine({
+  last,
+  children,
+}: {
+  last: boolean
+  children: React.ReactNode
+}) {
+  return (
+    <div
+      data-slot="thread-end-line"
+      className={cn("flex flex-col justify-center", last && "min-h-[22px]")}
+    >
+      {children}
+    </div>
+  )
+}
+
 export function ThreadTurnView({
   turn,
   last = false,
@@ -980,14 +1002,7 @@ export function ThreadTurnView({
   // row in one frame. Else the row closes. A system line that showed while
   // the turn ran (a cancelled merge) is no end line: with it, the row left
   // in one frame and the turn moved 30px.
-  const [linesRunning, setLinesRunning] = React.useState(turn.lines.length)
-  if (turn.running && !turn.waiting && turn.lines.length !== linesRunning) {
-    setLinesRunning(turn.lines.length)
-  }
-  const ended =
-    turn.cut !== null ||
-    turn.failed !== null ||
-    turn.lines.length > linesRunning
+  const ended = turn.cut !== null || turn.failed !== null || turn.lineEnds
   return (
     // 8px between the blocks of the agent, as T3 Code spaces its rows.
     <div data-slot="thread-turn" className="flex flex-col gap-2">
@@ -1076,22 +1091,31 @@ export function ThreadTurnView({
         (turn.cut !== null ||
           turn.lines.length > 0 ||
           turn.failed !== null) && (
-          <div
-            data-slot="thread-end-lines"
-            className={cn(
-              "flex flex-col justify-center gap-2",
-              // The line takes the 22px box of the row it replaces, so the
-              // turn does not move. An older turn keeps the line at 16px.
-              last && ended && "min-h-[22px]",
+          <div data-slot="thread-end-lines" className="flex flex-col gap-2">
+            {turn.cut !== null &&
+              (turn.lineEnds ? (
+                <CutTurnLine turn={turn.id} line={turn.cut} />
+              ) : (
+                <EndLine last={last}>
+                  <CutTurnLine turn={turn.id} line={turn.cut} />
+                </EndLine>
+              ))}
+            {turn.lines.map((line, index) =>
+              turn.lineEnds &&
+              turn.cut === null &&
+              index === turn.lines.length - 1 ? (
+                <EndLine key={index} last={last}>
+                  <SystemLine line={line} />
+                </EndLine>
+              ) : (
+                <SystemLine key={index} line={line} />
+              ),
             )}
-          >
-            {turn.cut !== null && (
-              <CutTurnLine turn={turn.id} line={turn.cut} />
+            {turn.failed !== null && (
+              <EndLine last={last}>
+                <FailedTurnLine line={turn.failed} />
+              </EndLine>
             )}
-            {turn.lines.map((line, index) => (
-              <SystemLine key={index} line={line} />
-            ))}
-            {turn.failed !== null && <FailedTurnLine line={turn.failed} />}
           </div>
         )}
     </div>
