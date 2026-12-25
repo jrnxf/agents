@@ -321,7 +321,7 @@ describe("the owner commit", () => {
     expect(head(folder)).toBe(before)
   })
 
-  test("a ticked path with glob characters commits other files", async () => {
+  test("a ticked path with glob characters commits only that file", async () => {
     const folder = repository()
     for (const name of ["[id].tsx", "i.tsx", "d.tsx"]) {
       writeFileSync(join(folder, name), `${name}\n`)

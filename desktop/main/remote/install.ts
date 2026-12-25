@@ -335,12 +335,21 @@ export const startLineSchema = z.discriminatedUnion("status", [
     socket: z.string(),
     id: z.string(),
     build: z.string().nullable(),
+    // An older runner gives neither field.
+    version: z.string().nullable().default(null),
+    order: z
+      .union([z.literal(-1), z.literal(0), z.literal(1)])
+      .nullable()
+      .default(null),
   }),
   z.object({
     ok: z.literal(true),
     action: z.literal("start"),
     status: z.literal("down"),
-    reason: z.enum(["start-limit", "exited", "timeout"]),
+    // `newer`: a newer runner served the store, so the runner of this app
+    // does not start. `version` is the one of that newer runner.
+    reason: z.enum(["start-limit", "exited", "timeout", "newer"]),
+    version: z.string().optional(),
     error: z.string(),
   }),
 ])
