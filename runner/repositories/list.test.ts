@@ -12,7 +12,7 @@ import {
   type Repository,
 } from "@jrnxf/agents/chat/protocol"
 import { Database } from "bun:sqlite"
-import { afterEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -28,6 +28,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs"
+import * as fs from "node:fs"
 import { homedir, tmpdir, userInfo } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 
@@ -2802,6 +2803,19 @@ describe("a git folder that another thread can write", () => {
         },
         remote,
       ],
+      [
+        "a gitdir file with a NUL after its path",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "safe"))
+          mkdirSync(join(elsewhere, "r"))
+          symlinkSync(join(elsewhere, "safe"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "l1"))
+          const named = `gitdir: ${join(elsewhere, "l1")}\0junk\n`
+          writeFileSync(join(elsewhere, "r", ".git"), named)
+          git(folder, "config", remote, join(elsewhere, "r"))
+        },
+        remote,
+      ],
     ]
     const results = cases.map(([label, plant]) => {
       const writable = tempFolder("runner-trust-writable-")
@@ -2843,6 +2857,46 @@ describe("a git folder that another thread can write", () => {
     expect([before, repositories.trusted(folder).kind]).toEqual([
       "untrusted",
       "untrusted",
+    ])
+  })
+
+  // Bug: a `.git` file or a `commondir` of a remote that the rule could not
+  // read added nothing, but git follows it.
+  test("a pointer file of a remote that the rule cannot read is not trusted", () => {
+    const elsewhere = tempFolder("runner-trust-elsewhere-")
+    mkdirSync(join(elsewhere, "big"))
+    const named = `gitdir: ${join(elsewhere, "g")}${"\n".repeat(5000)}`
+    writeFileSync(join(elsewhere, "big", ".git"), named)
+    mkdirSync(join(elsewhere, "latin.git"))
+    const latin = Buffer.concat([
+      Buffer.from(`${elsewhere}/`),
+      Buffer.from([255]),
+    ])
+    writeFileSync(join(elsewhere, "latin.git", "commondir"), latin)
+    // A read error, which no file gives whatever the user is.
+    mkdirSync(join(elsewhere, "shut.git"))
+    const shut = join(elsewhere, "shut.git", "commondir")
+    writeFileSync(shut, "../c\n")
+    const read = fs.readFileSync
+    const reads = spyOn(fs, "readFileSync").mockImplementation(((
+      ...args: Parameters<typeof read>
+    ) => {
+      if (args[0] === shut) throw new Error("EACCES")
+      return read(...args)
+    }) as typeof read)
+    // One expect for all cases, so that a failure shows each case that fails.
+    const kinds = ["big", "latin.git", "shut.git"].map((name) => {
+      const folder = repository(tempFolder("runner-trust-repo-"))
+      git(folder, "config", "remote.origin.url", join(elsewhere, name))
+      const { store, repositories } = marked(folder)
+      addThread(store, folder)
+      return [name, repositories.trusted(folder).kind]
+    })
+    reads.mockRestore()
+    expect(kinds).toEqual([
+      ["big", "untrusted"],
+      ["latin.git", "untrusted"],
+      ["shut.git", "untrusted"],
     ])
   })
 

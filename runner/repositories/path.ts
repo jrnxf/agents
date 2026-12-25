@@ -483,19 +483,24 @@ const POINTER_LIMIT = 4096
 
 /**
  * The path that the pointer file `file` names after `prefix`, with no line
- * end, or null when it is not a file of `POINTER_LIMIT` bytes or less that
- * starts with `prefix` and names a path.
+ * end and up to a NUL, as git reads it. It is null when the text does not
+ * start with `prefix` or names no path: git stops there. It is false when
+ * the rule cannot read the file (not a file, more than `POINTER_LIMIT`
+ * bytes, a read error, text that is not UTF-8): git can still follow it.
  */
-function pointerText(file: Seen, prefix: string): string | null {
-  if (!file.stat.isFile() || file.stat.size > POINTER_LIMIT) return null
+function pointerText(file: Seen, prefix: string): string | null | false {
+  if (!file.stat.isFile() || file.stat.size > POINTER_LIMIT) return false
   let text: string
   try {
     text = readFileSync(file.path, "utf8")
   } catch {
-    return null
+    return false
   }
+  if (text.includes("\uFFFD")) return false
   if (!text.startsWith(prefix)) return null
-  const named = text.slice(prefix.length).replace(/[\r\n]+$/, "")
+  // Git drops each CR and LF at the end, then reads a C string.
+  const line = text.slice(prefix.length).replace(/[\r\n]+$/, "")
+  const named = line.split("\0")[0] ?? ""
   return named === "" ? null : named
 }
 
@@ -516,7 +521,7 @@ function ownPointer(
   check: Check,
 ): boolean {
   const named = pointerText(file, prefix)
-  if (named === null) return false
+  if (typeof named !== "string") return false
   const found = targetOf(from, named, check)
   if (found === null || found === "missing" || !found.stat.isDirectory()) {
     return false
@@ -681,9 +686,10 @@ function statOf(path: string): Seen | null {
  * folder that a `gitdir:` file there names, and the common git folder that
  * the `commondir` of that git folder names. Each of the four counts, as an
  * agent can make one that comes first later. A file that names no git
- * folder adds nothing: git stops there.
+ * folder adds nothing: git stops there. It is null when the rule cannot
+ * read a pointer file there (`pointerText`), as git can still follow it.
  */
-function repositoryWays(path: string): string[] {
+function repositoryWays(path: string): string[] | null {
   const ways: string[] = []
   // No `join` or `resolve`: they drop `<link>/..` as text, and git takes
   // `..` from the folder that the link leads to.
@@ -699,12 +705,14 @@ function repositoryWays(path: string): string[] {
     let gitDir = way
     if (found.stat.isFile()) {
       const named = pointerText(found, "gitdir: ")
+      if (named === false) return null
       if (named === null) continue
       gitDir = isAbsolute(named) ? named : `${dirname(way)}${sep}${named}`
       ways.push(gitDir)
     } else if (!found.stat.isDirectory()) continue
     const pointer = statOf(`${gitDir}${sep}commondir`)
     const common = pointer === null ? null : pointerText(pointer, "")
+    if (common === false) return null
     if (common !== null) {
       ways.push(isAbsolute(common) ? common : `${gitDir}${sep}${common}`)
     }
@@ -936,7 +944,9 @@ function ownConfig(
     const path = (
       isAbsolute(remote) ? remote : `${base}${sep}${remote}`
     ).replace(/(?<=[^/])\/+$/, "")
-    for (const way of repositoryWays(path)) {
+    const ways = repositoryWays(path)
+    if (ways === null) return false
+    for (const way of ways) {
       if (dangles(way)) return false
       if (!exposed(base, way, true, true)) continue
       check.key = named.keys.get(remote) ?? null
