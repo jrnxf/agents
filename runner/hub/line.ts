@@ -505,9 +505,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
     current = line
     // The silence limit counts from the connect, and a frame counts only
     // after a good `welcome`. So a server that never answers the upgrade, or
-    // that sends frames and never a `welcome`, is dropped too. The ping
-    // waits for `welcome`: the hub closes a line that sends another frame
-    // before it.
+    // that sends only `ping` or `pong` and never a `welcome`, is dropped
+    // too. Another frame before `welcome` closes the line with 4400. The
+    // ping waits for `welcome`: the hub closes a line that sends another
+    // frame before it.
     line.watch = watchLine(timers, {
       ping: () => {
         if (line.welcomed) send(line, { type: "ping" })
@@ -539,6 +540,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
         message: (text) => {
           if (current !== line) return
           // A frame before `welcome` does not count: `welcome` resets it.
+          // The frames run in one chain, so no frame overtakes a `welcome`
+          // that the runner still checks.
           if (line.welcomed) line.watch?.heard()
           line.frames = line.frames
             .then(() => (current === line ? frame(line, text) : undefined))
@@ -690,6 +693,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
     try {
       value = JSON.parse(text)
     } catch {
+      // Before `welcome`, the line is not the hub that this runner speaks.
+      if (!line.welcomed) {
+        closeInvalid(line)
+        return
+      }
       logOnce(
         line,
         "json",
@@ -699,6 +707,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
     }
     const read = readFrame(hubFrameSchema, value)
     if (read.kind === "unknown") {
+      if (!line.welcomed) {
+        closeInvalid(line)
+        return
+      }
       logOnce(
         line,
         `type:${read.type}`,
@@ -734,6 +746,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
         await welcome(line, value)
         return
       }
+      if (!line.welcomed) {
+        closeInvalid(line)
+        return
+      }
       logOnce(
         line,
         `invalid:${String(type)}`,
@@ -744,8 +760,25 @@ export function openHubLine(options: HubLineOptions): HubLine {
     await take(line, read.frame)
   }
 
+  /**
+   * A bad frame, or a frame before `welcome`: the runner closes the line with
+   * 4400 and connects again with the backoff (hub copy spec 5.2, the 4400
+   * row).
+   */
+  function closeInvalid(line: Connection): void {
+    close(line, LINE_CLOSE.frameInvalid.code, LINE_CLOSE.frameInvalid.reason)
+    backoff.closed(timers.now(), LINE_CLOSE.frameInvalid.code)
+    schedule()
+  }
+
   async function take(line: Connection, each: HubFrame): Promise<void> {
-    if (each.type !== "welcome" && !line.welcomed) return
+    // Before `welcome`, only `ping` and `pong` pass, as in graphql-ws. The
+    // runner does not answer the `ping`: the hub closes a line that sends a
+    // frame before its `welcome`.
+    if (each.type !== "welcome" && !line.welcomed) {
+      if (each.type !== "ping" && each.type !== "pong") closeInvalid(line)
+      return
+    }
     switch (each.type) {
       case "welcome":
         await welcome(line, each)
@@ -958,9 +991,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       // the 4400 row: "Connects again with the backoff".
       // Keep it: it stops a welcome with the right id and version that
       // fails its schema.
-      close(line, LINE_CLOSE.frameInvalid.code, LINE_CLOSE.frameInvalid.reason)
-      backoff.closed(timers.now(), LINE_CLOSE.frameInvalid.code)
-      schedule()
+      closeInvalid(line)
       return
     }
     if (next === "stop") {

@@ -144,6 +144,7 @@ The terms of the [protocol spec](../thread-protocol/spec.md) section 3 hold. Thi
 - Each frame is one text message of JSON. No binary message. One message holds one frame of `chat/protocol/line.ts`.
 - The hub sets `maxPayloadLength` to 4 MB. A batch is at most 1 MB, and a `state` or a `snapshot` fits in the rest. A larger message closes the line with 1009 (Bun). The entry limit of 64 KiB (protocol section 5.15) does not change it.
 - The runner sends `hello` first. The hub answers `welcome` or closes the line. Each other frame before `welcome` closes the line with 4400.
+- Each frame of the hub other than `ping` or `pong` before `welcome` makes the runner close the line with 4400.
 - The hub keeps the line of each runner in a map by runner id. A new line of the same runner closes the old one with 4409 (rule 2).
 - The hub reads frames of one line in order, one at a time. Each frame that changes the store is one transaction.
 - Under backpressure (`send` gives -1), the hub sends no more `command` frames until `drain`. `entries` frames need no such rule: the runner sends a batch only after a `want` or an `ack` (protocol section 5.7).
@@ -152,7 +153,7 @@ The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 
 | Code | Reason | The runner then |
 |---|---|---|
-| 4400 | `frame_invalid`: a frame fails its schema, or comes before `welcome` | Connects again with the backoff |
+| 4400 | `frame_invalid`: a frame fails its schema, or comes before `welcome`. The hub closes with it, and the runner too on a frame of the hub before `welcome` | Connects again with the backoff |
 | 4401 | `signin_required`: the credential was removed while the line was open | Stops. Reports `refused` (sign-in spec) |
 | 4403 | `runner_mismatch` (sign-in spec) | Stops. Reports `refused` |
 | 4409 | `replaced`: a newer line of the same runner opened | Does not connect again from this line |
@@ -166,7 +167,7 @@ The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 The known flaw of a long socket is a socket that died in a sleep and gives no close event (protocol question 7.1). A Mac sleeps. So each side checks the other.
 
 - **The hub** sets `idleTimeout: 60` on the WebSocket. Bun pings before the timeout and closes a line that gives no pong (section 2.4).
-- **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again. A frame before `welcome` does not count, so a line with no `welcome` 45s after the connect is dropped too.
+- **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again. A frame before `welcome` does not count, so a line with no `welcome` 45s after the connect is dropped too: a server that is silent, or that sends only `ping` or `pong`.
 - **A wake.** The runner runs a timer each 5s. When the wall clock moved 15s more than the timer, the Mac slept. The runner then closes the line and connects at once, with no backoff. So a wake reconnects in about 5s, not 45s.
 - **The backoff.** 1s, then double, at most 5s. The jitter is full: each wait is a random time from 0 up to the cap of its step (1s, 2s, 4s, then 5s), so many runners do not connect in step after a restart. The backoff resets at `welcome`, as socket.io does in `onreconnect` ([manager.ts](https://github.com/socketio/socket.io/blob/main/packages/socket.io-client/lib/manager.ts)) and Phoenix in `onConnOpen` ([socket.js](https://github.com/phoenixframework/phoenix/blob/main/assets/js/phoenix/socket.js)). gRPC resets at the SETTINGS frame too ([connection-backoff.md](https://github.com/grpc/grpc/blob/master/doc/connection-backoff.md)). The reset needs a line that stayed open 5s from its `welcome`. So a hub that welcomes each line and closes it at once, with any code, gets the growing wait, not a try each 0.5s. Such a hub gets one try each 2.5s on average, and a single wait can be near 0. A hub that holds each line 5s before it closes it gets at most one try each 5s. A close with 4400 (`frame_invalid`) or 1013 (`busy`) keeps the backoff, even after 5s. The 5s cap follows socket.io (`reconnectionDelayMax`) and Phoenix (`reconnectAfterMs`). Issue 16 has the measures.
 - **The log.** The runner logs "The line to the hub <name> is open." at a `welcome`. A close within 5s of a `welcome` starts a run of short lines. The first one logs that the hub closed the line right after it opened. The rest of the run logs nothing. The next line that stays open 5s logs "open" with the count of short lines: at 5s, or at its close if its timer is late. A new pairing ends the run. So a hub that welcomes each line and closes it at once gives two log lines, not one at each try.

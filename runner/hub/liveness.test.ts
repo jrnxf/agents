@@ -252,28 +252,35 @@ test("a line with no frame for 45s stays open", async () => {
   await line.stop()
 })
 
-test("a server that pings and never welcomes is dropped and tried again", async () => {
+// Bug: a server that is not the hub sends frames and never a `welcome`, and
+// the line stays open until the 45s limit.
+test("a frame before welcome other than ping or pong closes the line with 4400", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
+  // A silent server: the line drops at the 45s limit from the connect.
+  const silent = last(sockets)
+  silent.on.open()
+  await clock.advance(44_999)
+  expect(silent.terminated).toBe(false)
+  await clock.advance(1)
+  expect(silent.terminated).toBe(true)
+  expect(await waitForConnect(clock, sockets)).toBe(999)
+  // A ping and a pong before `welcome` leave the line open.
   const socket = last(sockets)
   socket.on.open()
-  // A frame each 10s and never a `welcome`: the frames do not count, so the
-  // line drops at the 45s limit from the connect.
-  for (let i = 0; i < 4; i++) {
-    await clock.advance(10_000)
-    socket.on.message(
-      JSON.stringify(
-        i === 3
-          ? { type: "seen", thread: "thread-1", seq: 1 }
-          : { type: "ping" },
-      ),
-    )
-  }
+  socket.on.message(JSON.stringify({ type: "ping" }))
+  socket.on.message(JSON.stringify({ type: "pong" }))
+  await settle()
+  expect(socket.closed).toBeNull()
   expect(socket.terminated).toBe(false)
-  await clock.advance(10_000)
-  expect(socket.terminated).toBe(true)
-  // The first wait of the backoff is under 1s, so the new try came already.
-  expect(sockets).toHaveLength(2)
+  // Another frame closes it with 4400, and the backoff goes on: the next
+  // wait is the second step.
+  socket.on.message(
+    JSON.stringify({ type: "seen", thread: "thread-1", seq: 1 }),
+  )
+  await settle()
+  expect(socket.closed).toBe(4400)
+  expect(await waitForConnect(clock, sockets)).toBe(1_999)
   await line.stop()
 })
 
