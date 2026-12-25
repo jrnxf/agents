@@ -26,7 +26,11 @@ import { runStateOf } from "@/api/transcript"
 import { RunSkeleton } from "@/app/skeletons"
 import { SendArrival } from "@/components/new-thread/send-motion"
 import { PageHeader } from "@/components/page"
-import { runComposerFace } from "@/components/run/composer"
+import {
+  isChatTip,
+  runComposerFace,
+  runHasComposer,
+} from "@/components/run/composer"
 import { forgetDrawnFaces, threadFaceKey } from "@/components/run/kept-face"
 import { RunView as RunScreen } from "@/components/run/run-view"
 import { useWatchRun } from "@/hooks/use-watch-run"
@@ -39,11 +43,14 @@ type ChatSession = { view: SessionView; connection: Connection }
 /** The run screen. It reads the run row from the API and the steps from the session. */
 export function RunPage({
   runId,
+  faceKey = runId,
   session,
   outgoing = false,
   onReady,
 }: {
   runId: string
+  /** The key of the face of its skeleton (RunSkeleton). */
+  faceKey?: string
   session: ChatSession
   /** The thread moves on to a newer run, which loads behind this one. */
   outgoing?: boolean
@@ -54,6 +61,7 @@ export function RunPage({
     <RunPageBody
       key={runId}
       runId={runId}
+      faceKey={faceKey}
       session={session}
       outgoing={outgoing}
       onReady={onReady}
@@ -75,6 +83,9 @@ export function ThreadPage({ threadId }: { threadId: string }) {
       <RunStage
         chain={first.data.run.chain}
         runId={threadRunOf(first.data, threadId)}
+        // The skeleton of the route drew the face of the thread, so the
+        // skeletons of the run keep it.
+        faceKey={threadFaceKey(threadId)}
       />
       <SendArrival threadId={threadId} />
     </div>
@@ -92,11 +103,15 @@ export function ThreadPage({ threadId }: { threadId: string }) {
 export function RunStage({
   chain,
   runId: target,
+  faceKey: targetFace = target,
   onShow,
 }: {
   /** The thread: the id of its first run. */
   chain: string
   runId: string
+  /** The key of the face that the skeleton of the route drew for the run
+   *  of `runId`, so each skeleton of one load draws one face. */
+  faceKey?: string
   /** Runs when a swap brings a new run to the front. */
   onShow?: (runId: string) => void
 }) {
@@ -114,6 +129,7 @@ export function RunStage({
     <div className="relative h-full min-h-0">
       {runIds.map((runId) => {
         const behind = runId !== current
+        const faceKey = runId === target ? targetFace : runId
         return (
           // One key per run, so the run that loaded behind keeps its state
           // when it comes to the front.
@@ -126,10 +142,11 @@ export function RunStage({
             className={behind ? "invisible absolute inset-0" : "h-full min-h-0"}
           >
             <React.Suspense
-              fallback={behind ? null : <RunSkeleton faceKey={runId} />}
+              fallback={behind ? null : <RunSkeleton faceKey={faceKey} />}
             >
               <RunPage
                 runId={runId}
+                faceKey={faceKey}
                 session={session}
                 outgoing={runId !== target}
                 onReady={behind ? () => setCurrent(runId) : undefined}
@@ -239,11 +256,13 @@ function useEarlierRuns(
 
 function RunPageBody({
   runId,
+  faceKey,
   session,
   outgoing,
   onReady,
 }: {
   runId: string
+  faceKey: string
   session: ChatSession
   outgoing: boolean
   onReady: (() => void) | undefined
@@ -328,8 +347,8 @@ function RunPageBody({
     if (!loading) onReady?.()
   }, [loading, onReady])
   React.useEffect(() => {
-    if (!loading) forgetDrawnFaces([runId, threadFaceKey(chain)])
-  }, [loading, runId, chain])
+    if (!loading) forgetDrawnFaces([faceKey, runId, threadFaceKey(chain)])
+  }, [loading, faceKey, runId, chain])
 
   if (gone || failed) {
     return (
@@ -344,11 +363,23 @@ function RunPageBody({
     )
   }
   if (loading) {
-    const state = runStateOf(run.data.run, view)
+    // The row tells the composer, so a first visit draws the right one.
+    const row = run.data.run
+    const state = runStateOf(row, view)
+    const { placeholder, skills } = runComposerFace(row, state)
+    const tip = isChatTip(
+      runId,
+      run.data.chain,
+      outgoing ? runId : run.data.tip,
+    )
     return (
       <RunSkeleton
-        faceKey={runId}
-        composer={runComposerFace(run.data.run, state)}
+        faceKey={faceKey}
+        row={{
+          composer: runHasComposer(row, state, tip),
+          placeholder,
+          skills,
+        }}
       />
     )
   }

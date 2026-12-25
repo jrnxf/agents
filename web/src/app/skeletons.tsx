@@ -4,7 +4,6 @@
 
 import { useQueryClient } from "@tanstack/react-query"
 import { BotIcon, FolderGit2Icon, FolderXIcon } from "lucide-react"
-import * as React from "react"
 
 import { nowLabel } from "@/api/home-view"
 import {
@@ -34,12 +33,13 @@ import { RunNowSkeleton } from "@/components/new-thread/run-now"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { expectedRepository } from "@/components/repository-field"
+import { composerPlaceholder, RUN_FIELD } from "@/components/run/composer"
 import {
-  composerPlaceholder,
-  RUN_FIELD,
-  type RunComposerFace,
-} from "@/components/run/composer"
-import { drawFace, drawnFace, keptRunFace } from "@/components/run/kept-face"
+  type DrawnFace,
+  drawnFace,
+  keptRunFace,
+  useDrawnFace,
+} from "@/components/run/kept-face"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -578,28 +578,30 @@ const RUN_SKELETON_FIELD = cn(
 /**
  * The run view while the run row and the first frames of its stream load.
  * It draws the page of the last visit of `faceKey` (kept-face.ts): the
- * composer or none, and the heights of the header row and the composer.
- * With the row, the caller gives the face of its composer. A skeleton that
- * follows another of the same load keeps the face that the first drew.
+ * composer or none, and the heights of the header row and the composer. A
+ * skeleton that follows another of the same load keeps the face that the
+ * first drew, so the Skills button changes with the page. Only the row
+ * tells if the page has a composer, so with the row, that comes from it.
  */
 export function RunSkeleton({
   faceKey,
-  composer,
+  row,
 }: {
-  /** The run, or the thread with threadFaceKey. */
+  /** The key of the load: the run, or the thread with threadFaceKey. Each
+   *  skeleton of one load gets the same key. */
   faceKey?: string
-  composer?: Pick<RunComposerFace, "placeholder" | "skills">
+  /** The face that the run row tells, once it is in. */
+  row?: DrawnFace
 }) {
   const kept = keptRunFace(faceKey)
-  const known = composer ?? kept ?? NO_ROW_COMPOSER
-  const face = drawnFace(faceKey) ?? {
+  const known = row ?? kept ?? NO_ROW_COMPOSER
+  const drawn = drawnFace(faceKey) ?? {
     composer: kept?.composer ?? true,
     placeholder: known.placeholder,
     skills: known.skills,
   }
-  React.useEffect(() => {
-    if (faceKey !== undefined) drawFace(faceKey, face)
-  })
+  const face = row === undefined ? drawn : { ...drawn, composer: row.composer }
+  useDrawnFace(faceKey, face)
   // The kept heights hold at the width they were kept at.
   const keepHeader = (el: HTMLElement | null) => {
     const box = kept?.header

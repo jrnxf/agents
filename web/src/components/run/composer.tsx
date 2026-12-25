@@ -7,6 +7,7 @@ import { SquareSlashIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
 import { useRunControls } from "./controls"
+import { COMPOSER_REST } from "./kept-face"
 import { ModelMenu } from "./model-menu"
 import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
 import { sizeLabel, type Sized } from "@/api/attachments"
@@ -128,6 +129,52 @@ export function runComposerFace(
   const skills = run.workspace !== null
   const mode = composerMode(state)
   return { mode, placeholder: composerPlaceholder(mode, skills), skills }
+}
+
+/**
+ * True when an ended run takes a follow-up from its page (interactive
+ * session spec 5.2): only the tip of a chat, never a ticket run, and not
+ * after its workspace went. The route checks the rest, such as a newer run.
+ */
+export function runGoesOn(
+  run: ApiRun,
+  state: ApiRunState,
+  tip: boolean,
+): boolean {
+  return (
+    (state === "succeeded" || state === "failed" || state === "cancelled") &&
+    run.trigger.kind !== "ticket" &&
+    tip &&
+    // An agent with no workspace goes on too. The route refuses the rest.
+    (run.workspace === null || run.workspace.state !== "removed")
+  )
+}
+
+/** True when the run page shows a composer: a live or queued run, or an
+ *  ended run that goes on. */
+export function runHasComposer(
+  run: ApiRun,
+  state: ApiRunState,
+  tip: boolean,
+): boolean {
+  return (
+    state === "running" ||
+    state === "waiting" ||
+    state === "queued" ||
+    runGoesOn(run, state, tip)
+  )
+}
+
+/** True when `runId` is the tip of its chat: the run that the API names,
+ *  else the newest run. */
+export function isChatTip(
+  runId: string,
+  chain: readonly { id: string }[],
+  tip: string | null | undefined,
+): boolean {
+  return tip == null
+    ? chain.length === 0 || chain.at(-1)?.id === runId
+    : tip === runId
 }
 
 export function Composer({
@@ -353,7 +400,20 @@ export function Composer({
           },
         }
 
-  return (
+  const queueShown =
+    live &&
+    (queueOutgoing !== null || queueShows(queue.queued, queue.held, view.notes))
+  // At rest, the composer has the height that the run skeleton keeps
+  // (kept-face.ts): no text, skill, attachment, queue, menu or error line.
+  const rest =
+    text === "" &&
+    skill === null &&
+    uploads.length === 0 &&
+    menu === null &&
+    !queueShown &&
+    refusal === null &&
+    error === null
+  const shell = (
     <ComposerShell
       value={text}
       onChange={onTextChange}
@@ -406,28 +466,24 @@ export function Composer({
             />
           )}
           {/* An ended run has nothing left to send now (spec 5.3). */}
-          {live &&
-            (queueOutgoing !== null ||
-              queueShows(queue.queued, queue.held, view.notes)) && (
-              <ComposerQueue
-                queued={queue.queued}
-                label="queued for the next step"
-                held={queue.held}
-                notes={view.notes}
-                outgoing={queueOutgoing}
-                sendNow={{
-                  run: (id) => sendNow.mutate(id),
-                  pending: sendNow.isPending
-                    ? (sendNow.variables ?? null)
-                    : null,
-                  can: mode === "steer",
-                }}
-                remove={{
-                  run: (id) => remove.mutate(id),
-                  pending: remove.isPending ? (remove.variables ?? null) : null,
-                }}
-              />
-            )}
+          {queueShown && (
+            <ComposerQueue
+              queued={queue.queued}
+              label="queued for the next step"
+              held={queue.held}
+              notes={view.notes}
+              outgoing={queueOutgoing}
+              sendNow={{
+                run: (id) => sendNow.mutate(id),
+                pending: sendNow.isPending ? (sendNow.variables ?? null) : null,
+                can: mode === "steer",
+              }}
+              remove={{
+                run: (id) => remove.mutate(id),
+                pending: remove.isPending ? (remove.variables ?? null) : null,
+              }}
+            />
+          )}
         </>
       }
       attachments={
@@ -512,6 +568,11 @@ export function Composer({
       }
       error={refusal ?? error?.message}
     />
+  )
+  return (
+    <div {...{ [COMPOSER_REST]: String(rest) }} className="contents">
+      {shell}
+    </div>
   )
 }
 
