@@ -708,6 +708,49 @@ function repositoryWays(path: string): string[] {
   return ways
 }
 
+/**
+ * The ways to the absolute path `path`, one name at a time, as `walk` goes:
+ * its spelling on the disk, the place of each link on the way and of each
+ * link that a link leads to, and the path past a missing name. `dangling`
+ * holds each link whose target is not all there, or each link of a loop.
+ */
+function follow(path: string): { ways: string[]; dangling: string[] } {
+  const ways = [spelled(path)]
+  const left = path.split(sep).filter((part) => part !== "")
+  // Each link whose target the walk is still in, with the count of the
+  // names after that target.
+  let open: { place: string; after: number }[] = []
+  let folder: string = sep
+  let hops = 0
+  while (left.length > 0) {
+    const part = left.shift() ?? ""
+    open = open.filter((link) => left.length >= link.after)
+    // `folder` holds no link, so `join` takes `.` and `..` as the disk does.
+    const next = join(folder, part)
+    let to: string
+    try {
+      if (!lstatSync(next).isSymbolicLink()) {
+        folder = next
+        continue
+      }
+      to = readlinkSync(next)
+    } catch {
+      ways.push(join(spelled(folder), part, ...left))
+      return { ways, dangling: open.map((link) => link.place) }
+    }
+    const place = join(spelled(folder), part)
+    ways.push(place)
+    open.push({ place, after: left.length })
+    hops += 1
+    if (hops > MAX_HOPS) {
+      return { ways, dangling: open.map((link) => link.place) }
+    }
+    if (isAbsolute(to)) folder = sep
+    left.unshift(...to.split(sep).filter((part) => part !== ""))
+  }
+  return { ways, dangling: [] }
+}
+
 /** The text of the line `line` with no space at its end, up to a NUL. */
 function cString(line: string): string {
   return line.replace(/[\t\n\r ]+$/, "").split("\0")[0] ?? ""
@@ -830,7 +873,7 @@ function ownConfig(
   // The agent of a thread can write each path in the folder of that thread
   // (`writerOf`), and git reads or runs what the config names outside the
   // sandbox. A path counts by its spelling on the disk, and so does each
-  // link on the way: the agent of a thread can swap a link in its folder.
+  // link that `follow` meets: an agent can swap a link in its folder.
   // A hooks folder below `base` (the work tree, or a git folder that the
   // check of the git folder read) counts as that check says: the threads
   // write the work tree by design (`core.hooksPath=.husky`), and each git
@@ -844,16 +887,7 @@ function ownConfig(
     hooks = false,
     anyGit = false,
   ): boolean => {
-    const path = resolve(from, name)
-    const ways = [spelled(path)]
-    for (let at = path; dirname(at) !== at; at = dirname(at)) {
-      try {
-        if (!lstatSync(at).isSymbolicLink()) continue
-      } catch {
-        continue
-      }
-      ways.push(join(spelled(dirname(at)), basename(at)))
-    }
+    const ways = follow(resolve(from, name)).ways
     for (const way of ways) {
       if (hooks && covers(work, way)) continue
       check.writer = anyGit ? threadOf(way, check) : check.writerOf(way)
@@ -865,15 +899,11 @@ function ownConfig(
     }
     return false
   }
-  // A link to no path, outside the work tree, can lead into the folder of a
-  // thread once an agent makes its target.
-  const dangles = (path: string): boolean => {
-    for (let at = path; dirname(at) !== at; at = dirname(at)) {
-      if (covers(work, at) || !linkAt(at)) continue
-      if (statOf(at) === null) return true
-    }
-    return false
-  }
+  // A link to no path, or of a loop, outside the work tree can lead into
+  // the folder of a thread once an agent makes its target, also when a link
+  // in the work tree leads to it.
+  const dangles = (path: string): boolean =>
+    follow(path).dangling.some((link) => !covers(work, link))
   for (const file of named.files) {
     if (exposed(base, file)) return false
     if (!ownFound(targetOf(base, file, check), check)) return false
@@ -897,10 +927,7 @@ function ownConfig(
   // hooks folder: one in the work tree is the threads' by design.
   for (const remote of named.remotes) {
     for (const way of repositoryWays(resolve(base, remote))) {
-      if (dangles(way)) {
-        check.writer = null
-        return false
-      }
+      if (dangles(way)) return false
       if (!exposed(base, way, true, true)) continue
       check.key = named.keys.get(remote) ?? null
       const file = check.key === null ? named.legacy.get(remote) : undefined

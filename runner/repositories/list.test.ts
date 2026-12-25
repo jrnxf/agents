@@ -2466,10 +2466,12 @@ describe("a git folder that another thread can write", () => {
       "URL: https://example.com/org/repo.git\n",
     )
     mkdirSync(join(writable, "rem"))
+    mkdirSync(join(writable, "br"))
     const results = (
       [
         ["remotes/leg", join(writable, "evil")],
         ["remotes", join(writable, "rem")],
+        ["branches", join(writable, "br")],
       ] as const
     ).map(([name, target]) => {
       const folder = repository(tempFolder("runner-trust-repo-"))
@@ -2505,6 +2507,9 @@ describe("a git folder that another thread can write", () => {
       `gitdir: ${join(elsewhere, "lnk")}\n`,
     )
     symlinkSync(join(writable, "c.git"), join(elsewhere, "lnk"))
+    symlinkSync(join(elsewhere, "gone"), join(elsewhere, "l2"))
+    symlinkSync(join(elsewhere, "lb"), join(elsewhere, "la"))
+    symlinkSync(join(elsewhere, "la"), join(elsewhere, "lb"))
     const cases: [string, (folder: string) => void][] = [
       [
         "an old remote file",
@@ -2534,6 +2539,20 @@ describe("a git folder that another thread can write", () => {
           git(folder, "config", "remote.origin.url", remote)
         },
       ],
+      [
+        "a link in the work tree to a link to no path outside it",
+        (folder) => {
+          symlinkSync(join(elsewhere, "l2"), join(folder, "sub"))
+          git(folder, "config", "remote.origin.url", "./sub/r.git")
+        },
+      ],
+      [
+        "a link loop outside the work tree",
+        (folder) => {
+          const remote = join(elsewhere, "la", "r.git")
+          git(folder, "config", "remote.origin.url", remote)
+        },
+      ],
     ]
     const kinds = cases.map(([label, plant]) => {
       const folder = repository(tempFolder("runner-trust-repo-"))
@@ -2555,7 +2574,9 @@ describe("a git folder that another thread can write", () => {
     const results = (
       [
         ["remotes/leg", `URL: ${writable}\0x\n`, writable],
+        ["remotes/end", `URL: ${writable} \r\n`, writable],
         ["branches/old", `${vertical}\n`, vertical],
+        ["branches/nul", `${writable}\0x\n`, writable],
       ] as const
     ).map(([name, text, writer]) => {
       const folder = repository(tempFolder("runner-trust-repo-"))
@@ -2581,6 +2602,172 @@ describe("a git folder that another thread can write", () => {
         writer,
       ]),
     )
+  })
+
+  // Bug: the rule checked each link on the path as written, not a link that
+  // a link leads to. The agent of a thread could point such a link in its
+  // folder out at the check, and swap it after.
+  test("a link that a link leads to in another thread's folder is refused", () => {
+    const remote = "remote.origin.url"
+    const cases: [
+      string,
+      (folder: string, writable: string, elsewhere: string) => void,
+      string | null,
+    ][] = [
+      [
+        "a remote in the work tree",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "safe"))
+          symlinkSync(join(elsewhere, "safe"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(folder, "sub"))
+          git(folder, "config", remote, "./sub/r.git")
+        },
+        remote,
+      ],
+      [
+        "a remote outside the work tree",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "safe"))
+          symlinkSync(join(elsewhere, "safe"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "l1"))
+          git(folder, "config", remote, join(elsewhere, "l1", "r.git"))
+        },
+        remote,
+      ],
+      [
+        "the git folder of a gitdir file",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "real.git"))
+          git(join(elsewhere, "real.git"), "init", "-q", "--bare")
+          symlinkSync(join(elsewhere, "real.git"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "lnk"))
+          mkdirSync(join(elsewhere, "a"))
+          writeFileSync(
+            join(elsewhere, "a", ".git"),
+            `gitdir: ${join(elsewhere, "lnk")}\n`,
+          )
+          git(folder, "config", remote, join(elsewhere, "a"))
+        },
+        remote,
+      ],
+      [
+        "an old remote file",
+        (folder, writable, elsewhere) => {
+          writeFileSync(
+            join(elsewhere, "evil"),
+            "URL: https://example.com/org/repo.git\n",
+          )
+          symlinkSync(join(elsewhere, "evil"), join(writable, "l2"))
+          mkdirSync(join(folder, ".git", "remotes"))
+          const leg = join(folder, ".git", "remotes", "leg")
+          symlinkSync(join(writable, "l2"), leg)
+        },
+        null,
+      ],
+      [
+        "an old remote folder",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "rem"))
+          symlinkSync(join(elsewhere, "rem"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(folder, ".git", "remotes"))
+        },
+        null,
+      ],
+      [
+        "an include path",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "safe"))
+          writeFileSync(join(elsewhere, "safe", "inc"), "[x]\n\ty = 1\n")
+          symlinkSync(join(elsewhere, "safe"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "l1"))
+          git(folder, "config", "include.path", join(elsewhere, "l1", "inc"))
+        },
+        "include.path",
+      ],
+      [
+        "a hooks path",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "safe", "hooks"), { recursive: true })
+          symlinkSync(join(elsewhere, "safe"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "l1"))
+          const hooks = join(elsewhere, "l1", "hooks")
+          git(folder, "config", "core.hooksPath", hooks)
+        },
+        "core.hookspath",
+      ],
+      [
+        "a link in the work tree to a missing folder in a thread folder",
+        (folder, writable) => {
+          symlinkSync(join(writable, "x"), join(folder, "sub"))
+          git(folder, "config", remote, "./sub/r.git")
+        },
+        remote,
+      ],
+    ]
+    const results = cases.map(([label, plant]) => {
+      const writable = tempFolder("runner-trust-writable-")
+      const elsewhere = tempFolder("runner-trust-elsewhere-")
+      const folder = repository(tempFolder("runner-trust-repo-"))
+      plant(folder, writable, elsewhere)
+      const { store, repositories } = marked(folder)
+      addThread(store, folder)
+      const before = repositories.trusted(folder).kind
+      addThread(store, writable)
+      const after = repositories.trusted(folder)
+      return [label, before, after, folder, writable] as const
+    })
+    expect(results).toEqual(
+      results.map(([label, , , folder, writable], at) => [
+        label,
+        "trusted",
+        {
+          kind: "exposed",
+          folder,
+          writer: writable,
+          key: cases[at]?.[2] ?? null,
+        },
+        folder,
+        writable,
+      ]),
+    )
+    // A loop through the folder of a thread is not trusted, before and
+    // after that thread: git cannot read the remote either.
+    const writable = tempFolder("runner-trust-writable-")
+    const folder = repository(tempFolder("runner-trust-repo-"))
+    symlinkSync(join(writable, "b"), join(folder, "lp"))
+    symlinkSync(join(folder, "lp"), join(writable, "b"))
+    git(folder, "config", remote, "./lp/r.git")
+    const { store, repositories } = marked(folder)
+    addThread(store, folder)
+    const before = repositories.trusted(folder).kind
+    addThread(store, writable)
+    expect([before, repositories.trusted(folder).kind]).toEqual([
+      "untrusted",
+      "untrusted",
+    ])
+  })
+
+  // Bug guard: the refusal names an old remote file outside the work tree
+  // (a linked worktree reads that of its main checkout) by its absolute path.
+  test("the refusal names an old remote file of a linked worktree by its absolute path", () => {
+    const writable = tempFolder("runner-trust-writable-")
+    const main = repository(tempFolder("runner-trust-repo-"))
+    const worktree = join(main, "wt")
+    git(main, "worktree", "add", "-q", worktree)
+    mkdirSync(join(main, ".git", "remotes"))
+    const file = join(main, ".git", "remotes", "leg")
+    writeFileSync(file, `URL: ${join(writable, "l.git")}\n`)
+    const { store, repositories } = marked(main)
+    addThread(store, worktree)
+    expect(repositories.trusted(worktree).kind).toBe("trusted")
+    addThread(store, writable)
+    expect(repositories.trusted(worktree)).toEqual({
+      kind: "exposed",
+      folder: worktree,
+      writer: writable,
+      key: null,
+      file,
+    })
   })
 
   // A folderless thread runs in the home folder, so as a writer it would
