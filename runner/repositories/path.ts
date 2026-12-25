@@ -27,8 +27,8 @@ import {
 
 import {
   configPaths,
+  configWorkTree,
   findRepository,
-  mainWorkTree,
   readConfig,
   submodulePaths,
   type Setting,
@@ -90,9 +90,9 @@ const MAX_HOPS = 40
  * null when it can write a path of the git folder, and `file`, the old
  * remote file that names a remote with no key, or null.
  * `root` is the root of the work tree of the repository of the thread,
- * from which the refusal names that file, or null. `main` is the main work
- * tree of a linked worktree (`mainWorkTree`), the root folder when git
- * names none of its own, or null. `asks` gives each shell setting of each
+ * from which the refusal names that file, or null. `main` is the work tree
+ * that `core.worktree` of the common git folder of a linked worktree names
+ * (`configWorkTree`), or null. `asks` gives each shell setting of each
  * config that the check read (`ConfigPaths`).
  */
 type Check = {
@@ -890,6 +890,17 @@ function legacyRemotes(
 }
 
 /**
+ * True when git finds, from the folder of the path `way`, the repository
+ * whose common git folder is `common` or a superproject of it (a repository
+ * whose common git folder holds `common`), or when git fails there.
+ */
+function inRepository(way: string, common: string): boolean {
+  const found = findRepository(dirname(way))
+  if (found === "none") return false
+  return found === null || covers(spelled(found.common), spelled(common))
+}
+
+/**
  * True when each file and folder that the config of the git folder `gitDir`
  * names, read with git in the folder `base`, is the owner's alone: each
  * config file that git reads, each included file, each entry below
@@ -899,9 +910,9 @@ function legacyRemotes(
  * file of the common git folder `common` (`legacyRemotes`). A link to no
  * path on the way to such a repository, outside the work tree, fails closed.
  * A relative program word counts from each folder in `from`. A program of
- * a known tool in the work tree or a git folder of the repository, in the
- * work tree of its superproject (`root`) or in its main work tree (`main`)
- * is a shell setting.
+ * a known tool in a git folder of the repository, in a work tree of the
+ * repository or of a superproject of it (`inRepository`, `root`), or in the
+ * work tree that `core.worktree` names (`main`) is a shell setting.
  * In the config of a git folder that no work tree uses (`unused`), git
  * reads a relative `core.hooksPath` in the work tree that a later `git
  * submodule update` makes, which can be any path of the work tree, so a
@@ -938,8 +949,9 @@ function ownConfig(
     .filter((one) => one !== null)
     .map(spelled)
   for (const [program, settings] of named.tools) {
-    const ways = follow(program).ways
-    if (ways.some((way) => folders.some((folder) => covers(folder, way)))) {
+    const inside = (way: string) =>
+      folders.some((folder) => covers(folder, way)) || inRepository(way, common)
+    if (follow(program).ways.some(inside)) {
       for (const one of settings) ask(one)
     }
   }
@@ -1146,13 +1158,9 @@ function ownGit(
       return false
     }
     if (repository.gitDir !== repository.common) {
-      const main = mainWorkTree(top ?? own)
+      const main = configWorkTree(common)
       if (main === null) return false
-      // Git names the common git folder when it does not know the main work
-      // tree, which can then be any folder: the root folder stands for it.
-      if (!main.bare) {
-        check.main = spelled(main.path) === spelled(common) ? sep : main.path
-      }
+      if (main !== "") check.main = resolve(common, main)
     }
   }
   if (!ownWay(real, own, top === null, check)) return false

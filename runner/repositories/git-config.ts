@@ -854,18 +854,21 @@ export function findRepository(folder: string): Repository | "none" | null {
 }
 
 /**
- * The main work tree of the linked worktree in the folder `folder`, as git
- * lists it first, with `bare` true for a bare repository, or null when git
- * fails.
+ * The value of `core.worktree` in the config of the git folder `common`, as
+ * git reads it there, "" when the key is not set, or null when git fails.
+ * The config of a linked worktree does not hold the `config.worktree` file
+ * of the main work tree, so the call reads the common git folder itself.
  */
-export function mainWorkTree(
-  folder: string,
-): { path: string; bare: boolean } | null {
-  const run = git(folder, ["worktree", "list", "--porcelain", "-z"])
-  if (!run.ok) return null
-  const [first = "", second] = run.out.split("\0")
-  if (!first.startsWith("worktree ")) return null
-  return { path: first.slice(9), bare: second === "bare" }
+export function configWorkTree(common: string): string | null {
+  const run = git(common, [
+    "--git-dir=.",
+    "config",
+    "--default",
+    "",
+    "--get",
+    "core.worktree",
+  ])
+  return run.ok ? run.out.replace(/\n$/, "") : null
 }
 
 /**

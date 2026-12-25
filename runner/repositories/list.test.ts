@@ -1177,9 +1177,9 @@ describe("the trust mark", () => {
     }
   })
 
-  // Bug: the rule took the program of a known tool in the work tree of the
-  // superproject or of the main work tree.
-  test("a known tool program in the superproject or the main work tree is a shell setting", async () => {
+  // Bug: the rule took the program of a known tool in another work tree of
+  // the repository or in the work tree of the superproject.
+  test("a known tool program in another work tree or the superproject is a shell setting", async () => {
     const h = harness()
     const git = (cwd: string, ...args: string[]) =>
       expect(
@@ -1214,6 +1214,20 @@ describe("the trust mark", () => {
     git(split, "commit", "-q", "--allow-empty", "-m", "first")
     git(split, "worktree", "add", "-q", join(place, "split"))
     git(join(outer, "sub"), "worktree", "add", "-q", join(place, "sub"))
+    const away = tempFolder("runner-trust-tool-away-")
+    const work = join(away, "main")
+    mkdirSync(join(away, "else"))
+    git(away, "init", "-q", `--separate-git-dir=${away}/else/.git`, work)
+    git(work, "commit", "-q", "--allow-empty", "-m", "first")
+    git(work, "worktree", "add", "-q", join(place, "away"))
+    const moved = tempFolder("runner-trust-tool-moved-")
+    git(moved, "init", "-q")
+    git(moved, "commit", "-q", "--allow-empty", "-m", "first")
+    git(moved, "worktree", "add", "-q", join(place, "moved"))
+    const there = tempFolder("runner-trust-tool-there-")
+    git(moved, "config", "core.worktree", there)
+    const other = join(tempFolder("runner-trust-tool-other-"), "other")
+    git(main, "worktree", "add", "-q", other)
     await trust(h, docs)
     await trust(h, place)
     const tools = { ...(await import("../system/tools")) }
@@ -1227,6 +1241,9 @@ describe("the trust mark", () => {
         [worktree, main, main],
         [join(place, "split"), split, split],
         [join(place, "sub"), join(outer, "sub"), outer],
+        [join(place, "away"), work, work],
+        [join(place, "moved"), moved, there],
+        [worktree, main, other],
       ] as const) {
         const program = join(top, "tools", "git-crypt")
         mkdirSync(dirname(program), { recursive: true })
